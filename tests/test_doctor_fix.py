@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from typer.testing import CliRunner
 
-from vision import cli, clis, providers
+from vision import cli, clis, providers, selfupdate
 
 
 def _plain(output: str) -> str:
@@ -29,6 +29,8 @@ class DoctorFixTests(unittest.TestCase):
             patch("vision.clis.cli_version", side_effect=lambda p, *a, **k: after.get(p) or next(i for i in infos if i.provider == p)),
             patch("vision.clis.check_update", side_effect=lambda p, **k: clis.UpdateCheck(p, current="1.0", latest="1.0")),
             patch("vision.clis.login_status", return_value=(True, "ok")),
+            patch("vision.selfupdate.check", return_value=selfupdate.Check(1, False)),
+            patch("vision.selfupdate.commit", return_value=""),
             patch("vision.cli.subprocess.run", side_effect=lambda cmd, **k: runs.append(cmd)),
             patch("importlib.util.find_spec", self.text_only),
             patch("vision.service.installed", return_value=installed),

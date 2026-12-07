@@ -28,6 +28,21 @@ def git(answers: dict):
 ON_MASTER = {"symbolic-ref": (0, "master\n")}
 
 
+class CommitTests(unittest.TestCase):
+    def test_names_the_commit_running_here_and_its_day(self):
+        with patch.object(selfupdate, "is_checkout", return_value=True), patch.object(selfupdate, "_git", git({"log": (0, "ac67334 2026-12-07\n")})):
+            self.assertEqual(selfupdate.commit(), "ac67334 · 2026-12-07")
+
+    def test_says_nothing_when_git_cannot(self):
+        with patch.object(selfupdate, "is_checkout", return_value=False):
+            self.assertEqual(selfupdate.commit(), "")  # installed from a tarball
+        with patch.object(selfupdate, "is_checkout", return_value=True):
+            with patch.object(selfupdate, "_git", git({"log": (128, "")})):
+                self.assertEqual(selfupdate.commit(), "")
+            with patch.object(selfupdate, "_git", side_effect=FileNotFoundError("git")):
+                self.assertEqual(selfupdate.commit(), "")
+
+
 class BehindTests(unittest.TestCase):
     def behind(self, answers, checkout=True):
         with patch.object(selfupdate, "is_checkout", return_value=checkout), patch.object(selfupdate, "_git", git(answers)):
