@@ -11,3 +11,9 @@ cat > "$CI_PRIMARY_REPOSITORY_PATH/ios/VisionRemote/Local.xcconfig" <<EOF
 DEVELOPMENT_TEAM = $VISION_TEAM_ID
 BUNDLE_ID_PREFIX = $VISION_BUNDLE_PREFIX
 EOF
+
+# MLX (the on-device models) compiles Metal shaders, and Xcode 26 ships the Metal toolchain as a separate
+# download: fetch it when this Xcode doesn't have it yet.
+if ! xcrun metal -v >/dev/null 2>&1; then
+    xcodebuild -downloadComponent MetalToolchain
+fi
