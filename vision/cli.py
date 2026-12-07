@@ -476,12 +476,32 @@ def _update_cell(check: clis.UpdateCheck | None):
     return Text("up to date", style="ok")
 
 
+def _own_update_cell(own):
+    """The same for Vision itself (a selfupdate.Check): where it stands against the branch it runs from,
+    and what brings it up to date."""
+    from vision import selfupdate
+
+    if own is None:
+        return Text("")
+    if own.available is None:
+        return Text("? couldn't tell", style="dim")
+    if own.available:
+        return Text("available · " + ("vision upgrade" if selfupdate.installed() else "git pull"), style="warn")
+    return Text("up to date", style="ok")
+
+
 def _versions_renderable(
-    infos: list[clis.CliInfo] | None = None, providers=clis.PROVIDERS, vision: bool = True, checks: dict[str, clis.UpdateCheck] | None = None, check: bool = True
+    infos: list[clis.CliInfo] | None = None, providers=clis.PROVIDERS, vision: bool = True, checks: dict[str, clis.UpdateCheck] | None = None, check: bool = True,
+    own=None,
 ):
-    """Vision's own version and the provider CLIs it drives (all three by default), as one small table.
-    With `check`, an update column says whether a newer release is out (given `checks`, or looked up)."""
+    """Vision's own version (with the commit it runs, when it is a checkout) and the provider CLIs it
+    drives (all three by default), as one small table. With `check`, an update column says whether a
+    newer release is out (given `checks` and `own`, Vision's selfupdate.Check, or looked up)."""
+    from vision import selfupdate
+
     infos = clis.cli_versions(providers) if infos is None else infos
+    if check and vision and own is None:
+        own = selfupdate.check()
     if check and checks is None:
         checks = {i.provider: clis.check_update(i.provider) for i in infos if i.ok}
     t = Table(header_style="table.header", show_edge=False, border_style=LINE)
@@ -491,7 +511,8 @@ def _versions_renderable(
         t.add_column("update")
     t.add_column("where", style="dim")
     if vision:
-        t.add_row("Vision", __version__, *([""] if check else []), short_path(str(Path(__file__).resolve().parent)))
+        t.add_row("Vision", " · ".join(filter(None, (__version__, selfupdate.commit()))), *([_own_update_cell(own)] if check else []),
+                  short_path(str(Path(__file__).resolve().parent)))
     for i in infos:
         if i.ok:
             t.add_row(i.label, i.version, *([_update_cell((checks or {}).get(i.provider))] if check else []), short_path(i.path or ""))

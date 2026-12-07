@@ -71,6 +71,18 @@ def branch() -> str | None:
     return (out.stdout.strip() or None) if out.returncode == 0 else None
 
 
+def commit() -> str:
+    """The commit running here and its day, as "ac67334 · 2026-12-07"; "" when this isn't a checkout or
+    git can't say. The version number alone doesn't tell two installs apart: it only moves at a release."""
+    if not is_checkout():
+        return ""
+    try:
+        out = _git("log", "-1", "--format=%h %cs")
+        return " · ".join(out.stdout.split()) if out.returncode == 0 else ""
+    except Exception:  # noqa: BLE001 - no git, a hung or broken checkout: the version stands alone
+        return ""
+
+
 def remote_head(name: str) -> str | None:
     """The newest commit of `name` on the remote; "" when the remote answers and has no such branch, None
     when it can't be asked."""

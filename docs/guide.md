@@ -652,8 +652,9 @@ All three CLI providers work in the directory where you launch Vision (or `[brai
 to the provider you want with `claude`, `codex login` or `grok login`; `vision doctor` checks all three
 (version, login, and subscription usage; `--no-usage` skips the usage tables).
 
-`vision --version` (or `vision version`, `/version` in chat) lists Vision's version next to the installed
-Claude Code, Codex and Grok CLI versions, with an update column (`up to date` / `2.1.280 available`); name one
+`vision --version` (or `vision version`, `/version` in chat) lists Vision's version and the commit it runs
+(`0.1.0 · ac67334 · 2026-12-07`) next to the installed Claude Code, Codex and Grok CLI versions, with an update
+column (`up to date` / `2.1.280 available`; for Vision itself, `available · vision upgrade`); name one
 or more (`vision version codex`, `/version grok`) for a subset. The chat's bottom status bar shows the same for the
 provider in use (`Claude Code up to date`, or `Codex 0.156.0 available · /update`); it is checked in the background
 once every six hours, and again right after `/update`. Latest versions come from Claude Code's release feed, npm

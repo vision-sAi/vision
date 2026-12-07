@@ -10,7 +10,7 @@ from unittest.mock import patch
 from fake_exe import python_command
 from rich.console import Console
 
-from vision import clis
+from vision import clis, selfupdate
 from vision.config import BrainConfig
 from vision.cli import _update_summary, _usage_selection, _versions_renderable
 
@@ -142,10 +142,30 @@ class UpdateCheckTests(unittest.TestCase):
     def test_versions_table_shows_the_update_column(self):
         infos = [clis.CliInfo("claude", path="/x/claude", version="2.1.278")]
         checks = {"claude": clis.UpdateCheck("claude", current="2.1.278", latest="2.1.280", at=1)}
-        text = _render(_versions_renderable(infos, checks=checks))
+        current = selfupdate.Check(1, False)
+        text = _render(_versions_renderable(infos, checks=checks, own=current))
         self.assertIn("2.1.280 available", text)
         checks["claude"].latest = "2.1.278"
-        self.assertIn("up to date", _render(_versions_renderable(infos, checks=checks)))
+        self.assertIn("up to date", _render(_versions_renderable(infos, checks=checks, own=current)))
+
+    def test_versions_table_says_where_vision_itself_stands(self):
+        def row(own, installed=True):
+            with patch.object(selfupdate, "commit", return_value="ac67334 · 2026-12-07"), patch.object(selfupdate, "installed", return_value=installed):
+                text = _render(_versions_renderable([], own=own))
+            return next(line for line in text.splitlines() if "Vision" in line)
+
+        self.assertIn("· ac67334 · 2026-12-07", row(selfupdate.Check(1, False)))  # which commit, not only 0.1.0
+        self.assertIn("up to date", row(selfupdate.Check(1, False)))
+        self.assertIn("available · vision upgrade", row(selfupdate.Check(1, True)))
+        self.assertIn("available · git pull", row(selfupdate.Check(1, True), installed=False))
+        self.assertIn("? couldn't tell", row(selfupdate.Check(1, None)))
+
+    def test_versions_table_looks_vision_up_when_not_told(self):
+        with patch.object(selfupdate, "check", return_value=selfupdate.Check(1, True)) as check:
+            self.assertIn("available", _render(_versions_renderable([])))
+            _render(_versions_renderable([], check=False))  # no update column: nothing to ask the remote
+            _render(_versions_renderable([], vision=False))
+        self.assertEqual(check.call_count, 1)
 
     def test_grok_latest_uses_its_own_checker(self):
         out = '{"currentVersion":"1.0.34","latestVersion":"1.0.35","updateAvailable":true,"error":null}\n'
