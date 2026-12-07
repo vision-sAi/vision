@@ -153,8 +153,9 @@ if [ "$voice" = 0 ]; then
     elif has torch; then kept+=(voice-cpu)
     fi
 fi
-has fastapi && ! wants serve && kept+=(serve)
-has cryptography && ! has fastapi && ! wants weather && kept+=(weather)
+# qrcode is what tells serve apart: only serve brings it, where fastapi also comes with the voice build (gradio).
+has qrcode && ! wants serve && kept+=(serve)
+has cryptography && ! has qrcode && ! wants weather && kept+=(weather)
 sync=(sync --frozen --inexact)  # --inexact: a re-run never removes what an earlier one installed
 for extra in ${extras[@]+"${extras[@]}"}; do sync+=(--extra "$extra"); done  # bash 3.2 (macOS): empty array + set -u
 say "installing: text chat${extras[*]+ + ${extras[*]}}"
