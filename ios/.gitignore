@@ -2,7 +2,13 @@ build.log
 archive/
 DerivedData/
 xcuserdata/
-**/*.xcodeproj/project.xcworkspace/
+**/*.xcodeproj/project.xcworkspace/*
+# …except the pinned Swift package versions, which Xcode Cloud requires
+!**/*.xcodeproj/project.xcworkspace/xcshareddata/
+**/*.xcodeproj/project.xcworkspace/xcshareddata/*
+!**/*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+**/*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/*
+!**/*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 VisionRemote/Local.xcconfig
 **/xcshareddata/xcodecloud/
 VisionRemote/simbuild/
