@@ -50,6 +50,8 @@ jobs:
         with:
           workspaces: desktop/src-tauri
       - run: npm ci
+      - name: The app's version is the same everywhere it is written
+        run: node scripts/version.mjs  # the release workflow runs this first, on all three systems
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - if: github.event_name == 'pull_request'
         run: npm run build

@@ -4,8 +4,10 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = join(new URL(".", import.meta.url).pathname, "..");
+// fileURLToPath, not the URL's pathname: on Windows that one starts "/D:/", and join then names the drive twice.
+const root = fileURLToPath(new URL("..", import.meta.url));
 const files = {
   tauri: join(root, "src-tauri/tauri.conf.json"),
   npm: join(root, "package.json"),
