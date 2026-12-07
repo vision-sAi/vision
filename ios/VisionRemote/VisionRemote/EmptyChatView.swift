@@ -15,7 +15,14 @@ struct EmptyChatView: View {
     var body: some View {
         VStack(spacing: 16) {
             VisionFace(mood: mood, width: 99)
-            if !client.isConfigured {
+            if client.onPhone {
+                // A chat with the phone's own model: no computer, no folder, works anywhere.
+                Label(phoneModelName.map { "\($0) on this iPhone" } ?? "On this iPhone", systemImage: "iphone")
+                    .themeFont(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 36)
+                    .accessibilityLabel("Runs on this iPhone, offline")
+            } else if !client.isConfigured {
                 Button("Set up Vision", action: onSetUp)
                     .themeFont(.footnote)
                     .foregroundStyle(.tint)
@@ -79,7 +86,12 @@ struct EmptyChatView: View {
         .containerRelativeFrame(.vertical) { height, _ in max(220, height - 48) }
     }
 
+    private var phoneModelName: String? {
+        (client.active?.modelID ?? client.phoneDraftModel).flatMap(PhoneModel.named)?.label
+    }
+
     private var mood: VisionFaceMood {
+        if client.onPhone { return .idle }
         guard client.isConfigured else { return .asleep }
         switch client.connection {
         case .online: return .idle
@@ -102,6 +114,8 @@ struct WelcomeView: View {
     @State private var checking = false
     @State private var problem: String?
     @State private var connectedTo: String?
+    @State private var showPhoneModels = false
+    @ObservedObject private var phone = PhoneModels.shared
 
     var body: some View {
         NavigationStack {
@@ -132,6 +146,17 @@ struct WelcomeView: View {
                     Button("Not now") { dismiss() }
                         .themeFont(.body)
                 }
+            }
+            .navigationDestination(isPresented: $showPhoneModels) {
+                PhoneModelsView()
+                    .toolbar {
+                        // Once a model is ready, straight into a chat with it.
+                        if phone.anyReady {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Start chat") { useOnPhone() }.fontWeight(.semibold)
+                            }
+                        }
+                    }
             }
             .navigationDestination(isPresented: $showManual) {
                 ConnectionEntry(title: "Add Vision", url: "", token: "")
@@ -208,6 +233,16 @@ struct WelcomeView: View {
                 // No camera to scan with (the simulator): typing the address is the way in.
                 bigButton("Enter address manually", systemImage: "keyboard") { showManual = true }
             }
+            if !client.isConfigured {
+                // No computer: Vision can still run here, on a model on the phone itself.
+                Button {
+                    if phone.anyReady { useOnPhone() } else { showPhoneModels = true }
+                } label: {
+                    Label("Use it on this iPhone instead", systemImage: "iphone")
+                }
+                .accessibilityHint(phone.anyReady ? "Starts a chat with a model on this iPhone, offline"
+                                                  : "Shows the models you can download to this iPhone")
+            }
         }
         .themeFont(.body)
         .disabled(checking || connectedTo != nil)
@@ -222,6 +257,14 @@ struct WelcomeView: View {
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
+    }
+
+    /// A chat on the phone's own model, and no more welcome screen at launch: the Settings connection row
+    /// pairs a computer later.
+    private func useOnPhone() {
+        UserDefaults.standard.set(true, forKey: "phoneOnly")
+        client.startNewChat()
+        dismiss()
     }
 
     /// Paired with an address that did not answer.

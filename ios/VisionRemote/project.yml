@@ -6,6 +6,16 @@ options:
     iOS: "18.0"
   xcodeVersion: "15.0"
   createIntermediateGroups: true
+packages:                              # on-device models (PhoneModels.swift)
+  mlx-swift-lm:
+    url: https://github.com/ml-explore/mlx-swift-lm
+    minorVersion: 3.33.0
+  mlx-swift:
+    url: https://github.com/ml-explore/mlx-swift
+    minorVersion: 0.33.0
+  swift-transformers:
+    url: https://github.com/huggingface/swift-transformers
+    minorVersion: 1.4.0
 configFiles:                           # team + bundle id prefix; override them in Local.xcconfig
   Debug: Signing.xcconfig
   Release: Signing.xcconfig
@@ -28,6 +38,12 @@ targets:
     dependencies:
       - target: VisionActivity                       # the Live Activities and widgets, embedded in the app
       - target: VisionNotify                         # unseals a push before it is shown
+      - package: mlx-swift-lm                        # MLX models running on the phone
+        products: [MLXLLM, MLXLMCommon]
+      - package: swift-transformers                  # their tokenizers
+        products: [Tokenizers]
+      - package: mlx-swift                           # MLX itself (its GPU cache limit)
+        products: [MLX]
     info:
       path: VisionRemote/Info.plist
       properties:

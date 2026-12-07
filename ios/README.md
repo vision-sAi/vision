@@ -144,6 +144,13 @@ window. More Visions are added later under Settings → the connection row.
   card. It follows the phone's light and dark; there is no other theme to pick.
 - The drawer lists the scouts under their row, each with its buddy and what it's up to in that state's colour
   (amber when it needs you); a tap opens its page.
+- **Models on this iPhone** (Settings): chats that run on the phone itself, with no computer and no
+  signal. Apple Intelligence is built in (iOS 26, on phones that have it); MLX models (Llama 3.2 1B and
+  3B, Qwen 3.5 2B and 4B, Gemma 4 E2B) download from Hugging Face, 0.7 to 3.6 GB each, and run on a real
+  iPhone only. A new chat's model menu lists them under **iPhone**; away from the computer a new chat
+  starts on the phone's default model. These chats are text only (no photos, voice, shell or tools),
+  stay on the phone (they aren't on the computer or the desktop app), and show a phone icon in the
+  drawer. Building needs Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
 - If the app is backgrounded during a silent text reply, the machine carries on; on return the reply is
   picked up, and the combined typed/voice transcript comes back from the server. Voice history lasts while the server runs;
   resuming an older native session restores its typed history.

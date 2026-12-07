@@ -24,6 +24,14 @@ struct SettingsView: View {
 
                 connectionSection
 
+                Section {
+                    NavigationLink {
+                        PhoneModelsView()
+                    } label: {
+                        SettingsLabel("Models on this iPhone", systemImage: "iphone", tint: .indigo)
+                    }
+                }
+
                 if client.connection == .online, let drift = client.staleness {
                     Section {
                         Label {
@@ -943,12 +951,16 @@ final class ModelPickerState: ObservableObject {
     }
 
     func commit(_ client: VisionClient) {
-        guard client.connection == .online,
-              let model, let provider = currentTab,
+        guard let model, let provider = currentTab,
+              client.connection == .online || PhoneModel.named(model) != nil,
               provider.models.contains(where: { $0.id == model }) else { return }
         rememberedModels[provider.tab] = model
-        guard model != catalogue?.current else { return }
+        if PhoneModel.named(model) != nil { effort = "" }
+        // A draft leaving the phone for the machine's current model still has to say so.
+        let leavingPhone = client.active == nil && client.phoneDraftModel != nil && PhoneModel.named(model) == nil
+        guard model != catalogue?.current || leavingPhone else { return }
         client.switchModel(model)
+        if leavingPhone { effort = catalogue?.effort }
     }
 
     func commitEffort(_ client: VisionClient) {
@@ -959,12 +971,42 @@ final class ModelPickerState: ObservableObject {
         client.switchModel(current, effort: effort)
     }
 
+    /// The phone's own models as a provider tab ("iPhone"), strongest first like the machine's; `keep` stays
+    /// listed even if it is no longer downloaded (the model a phone chat is on).
+    private static func phoneTab(keep: String? = nil) -> ModelCatalogue.Tab? {
+        let models = PhoneModel.catalogue.filter { PhoneModels.shared.isReady($0) || $0.id == keep }
+        guard !models.isEmpty else { return nil }
+        return .init(tab: "iPhone", models: models.reversed().map { .init(id: $0.id, label: $0.label, description: $0.blurb) })
+    }
+
+    private func showPhone(_ tabs: [ModelCatalogue.Tab], current: String, server: ModelCatalogue? = nil) {
+        catalogue = ModelCatalogue(tabs: tabs, efforts: server?.efforts ?? [], current: current, effort: server?.effort ?? "")
+        tab = "iPhone"
+        model = current
+        effort = ""
+        rememberedModels["iPhone"] = current
+    }
+
     func load(_ client: VisionClient) async {
-        guard client.connection == .online else { return }
         error = nil
+        // A phone chat picks among the phone's models only: its words never went to the machine.
+        if let chat = client.active, chat.source == "phone" {
+            showPhone([Self.phoneTab(keep: chat.modelID)].compactMap { $0 }, current: chat.modelID)
+            return
+        }
+        let phone = client.active == nil ? Self.phoneTab() : nil   // a draft can go either way
+        guard client.connection == .online else {
+            if let phone { showPhone([phone], current: client.phoneDraftModel ?? phone.models.last?.id ?? "") }
+            return
+        }
         do {
-            let result = try await client.fetchModels()
+            var result = try await client.fetchModels()
             guard !Task.isCancelled else { return }
+            if let phone { result = ModelCatalogue(tabs: result.tabs + [phone], efforts: result.efforts, current: result.current, effort: result.effort) }
+            if let id = client.phoneDraftModel, client.active == nil, phone != nil {
+                showPhone(result.tabs, current: id, server: result)
+                return
+            }
             catalogue = result
             let provider = result.tabs.first { $0.models.contains { $0.id == result.current } }
                 ?? result.tabs.first
@@ -1050,10 +1092,10 @@ struct ModelPickerButton: View {
     var body: some View {
         PickerPillButton(kind: .model, title: state.selectedLabel(fallback: client.modelLabel), isExpanded: $isExpanded)
             .accessibilityLabel("Choose model and provider")
-            .disabled(client.connection != .online || client.busy)
+            .disabled(client.busy || !(client.connection == .online || client.onPhone || (client.active == nil && PhoneModels.shared.anyReady)))
             .onChange(of: client.activeChatID) { _, _ in isExpanded = false }
             // Effort is in the id too, so a level changed from the machine shows up on the effort pill.
-            .task(id: "\(client.activeChatID ?? "")|\(client.modelLabel)|\(client.effort)|\(client.nextModel ?? "")|\(client.nextEffort ?? "")|\(client.connection == .online)") {
+            .task(id: "\(client.activeChatID ?? "")|\(client.modelLabel)|\(client.effort)|\(client.nextModel ?? "")|\(client.nextEffort ?? "")|\(client.connection == .online)|\(client.phoneDraftModel ?? "")|\(client.draft != nil)|\(PhoneModels.shared.ready.count)") {
                 await state.load(client)
             }
             .task {

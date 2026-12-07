@@ -438,8 +438,9 @@ struct ChatsView: View, Equatable {
                 .shadow(color: (theme.backdrop ? (theme.accent ?? .accentColor) : .black).opacity(theme.backdrop ? 0.35 : 0.18), radius: 10, y: 4)
             }
             .buttonStyle(PressScaleStyle())
-            .disabled(client.connection != .online)
-            .opacity(client.connection == .online ? 1 : 0.5)
+            // Away from the computer a new chat runs on the phone, if it has a model.
+            .disabled(client.connection != .online && !PhoneModels.shared.anyReady)
+            .opacity(client.connection == .online || PhoneModels.shared.anyReady ? 1 : 0.5)
             .accessibilityLabel("New chat")
             Spacer()
             Button { sheet = .settings } label: {
@@ -481,6 +482,9 @@ struct ChatsView: View, Equatable {
                 HStack(spacing: 5) {
                     if chat.isTerminal {
                         Image(systemName: "terminal").imageScale(.small)
+                    } else if chat.source == "phone" {
+                        Image(systemName: "iphone").imageScale(.small)
+                            .accessibilityLabel("On this iPhone")
                     }
                     // The model is what gives way when the line is too long: the time and the folder stay whole.
                     if !chat.model.isEmpty {
