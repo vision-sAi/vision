@@ -123,12 +123,24 @@ final class VisionClient: ObservableObject {
     /// Bumped when the machine says the scheduled tasks changed (or one ran), so an open list refetches.
     @Published private(set) var scheduledVersion = 0
 
+    // MARK: phone chats (PhoneModels.swift)
+    /// Chats with a model running on this iPhone: in `chats` and `transcripts` like the machine's (source "phone"),
+    /// kept here and on disk, never sent to the machine.
+    private var phoneRecords: [PhoneChatRecord] = []
+    private var phoneReplies: [String: Task<Void, Never>] = [:]
+    /// The phone model the draft on screen will open its chat with; nil: the draft opens one on the machine.
+    @Published private(set) var phoneDraftModel: String?
+
     // The chat on screen: none while a new one is being drafted.
     var active: ChatInfo? { draft != nil ? nil : chats.first { $0.id == activeChatID } ?? chats.last }
     /// Where the chat the next message opens will work, with no chat on screen: the draft's folder, else the
     /// one last picked on this machine, else the machine's own. Home written as ~, like a chat's `folder`.
     var nextFolder: String? { (draft?.folder ?? lastFolder).map(homeAsTilde) ?? machineFolder }
     var messages: [Message] { active.flatMap { transcripts[$0.id] } ?? [] }
+    /// The chat on screen runs on this iPhone, or the draft on screen will.
+    var onPhone: Bool { active.map { $0.source == "phone" } ?? (draft != nil && phoneDraftModel != nil) }
+    /// A message can go now: to the machine while it is connected, or to the phone's own model.
+    var canTalk: Bool { onPhone || (connection == .online && active?.source != "phone") }
     var busy: Bool { active?.busy ?? false }
     var modelLabel: String { active?.model ?? "" }
     /// How full the active chat's context is, once its brain has reported a turn.
@@ -179,6 +191,7 @@ final class VisionClient: ObservableObject {
         if let sizes = UserDefaults.standard.dictionary(forKey: "replyImageSizes") as? [String: [Double]] {
             replyImageSizes = sizes.compactMapValues { $0.count == 2 ? CGSize(width: $0[0], height: $0[1]) : nil }
         }
+        loadPhoneChats()
         rememberCurrent()   // a phone paired before the saved list existed keeps its one
         sharePairing()      // a phone paired before the widgets existed hands them its pairing now
         VisionClient.shared = self
@@ -324,8 +337,8 @@ final class VisionClient: ObservableObject {
 
     /// Everything that belongs to the Vision in use, dropped when the app points somewhere else.
     private func clearServerState() {
-        chats.removeAll()
-        transcripts.removeAll()
+        chats.removeAll { $0.source != "phone" }
+        transcripts = transcripts.filter { id, _ in phoneRecords.contains { $0.id == id } }
         activeChatID = nil
         draft = nil
         machineFolder = nil
@@ -601,6 +614,14 @@ final class VisionClient: ObservableObject {
             sendFrame(["type": "restart"])
             return
         }
+        if let chat = active, chat.source == "phone" {
+            sendPhone(text, in: chat.id)
+            return
+        }
+        if active == nil, let model = phoneDraftModel {
+            sendPhone(text, in: openPhoneChat(model: model))
+            return
+        }
         guard let chat = active else {
             // Nothing open (a draft, or the last chat was closed): this first message opens one.
             pendingSend = (text, voice, images, thumbnails)
@@ -677,6 +698,10 @@ final class VisionClient: ObservableObject {
 
     func cancel() {
         player.stop()
+        if let chat = active, chat.source == "phone" {
+            phoneReplies[chat.id]?.cancel()
+            return
+        }
         sendFrame(["type": "cancel"], chat: activeChatID)
     }
 
@@ -684,7 +709,7 @@ final class VisionClient: ObservableObject {
     /// and what it printed goes to the model with the next message.
     func runShell(_ command: String) {
         let command = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !command.isEmpty, let chat = active else { return }
+        guard !command.isEmpty, let chat = active, chat.source != "phone" else { return }
         if let idx = chats.firstIndex(where: { $0.id == chat.id }) { chats[idx].suggestion = "" }
         sendFrame(["type": "shell", "text": command], chat: chat.id)
     }
@@ -704,6 +729,9 @@ final class VisionClient: ObservableObject {
         pendingSend = nil
         pendingQuestions = nil
         draft = Draft(folder: folder.flatMap { $0.isEmpty ? nil : $0 } ?? draft?.folder)
+        // Away from the machine (or never paired), a new chat is one on the phone, if it has a model ready.
+        if connection != .online { phoneDraftModel = PhoneModels.shared.defaultModel?.id }
+        else if folder != nil { phoneDraftModel = nil }
         if machineFolder == nil {
             Task { if let listing = try? await fetchFolders() { machineFolder = listing.label } }
         }
@@ -1022,10 +1050,14 @@ final class VisionClient: ObservableObject {
         draft = nil
         activeChatID = id
         pendingQuestions = questionsByChat[id]
-        if transcripts[id] == nil { Task { await fetchHistory(chat: id) } }
+        if transcripts[id] == nil, !phoneRecords.contains(where: { $0.id == id }) { Task { await fetchHistory(chat: id) } }
     }
 
     func close(chat id: String) {
+        if phoneRecords.contains(where: { $0.id == id }) {
+            closePhone(id)
+            return
+        }
         sendFrame(["type": "close"], chat: id)
     }
 
@@ -1042,6 +1074,11 @@ final class VisionClient: ObservableObject {
     /// row moves at once and the machine's `chat` frame confirms it.
     func setPinned(_ id: String, _ on: Bool) {
         if let i = chats.firstIndex(where: { $0.id == id }) { chats[i].pinned = on }
+        if let i = phoneRecords.firstIndex(where: { $0.id == id }) {
+            phoneRecords[i].pinned = on
+            PhoneChatStore.save(phoneRecords)
+            return
+        }
         sendFrame(["type": "pin", "pinned": on], chat: id)
     }
 
@@ -1051,13 +1088,18 @@ final class VisionClient: ObservableObject {
     /// Open the chat on screen in a terminal window on the machine (`vision --join`); the machine keeps
     /// running it, the window mirrors it. A terminal chat is already one, so there is nothing to open.
     func openOnMachine() {
-        guard let chat = activeChat, chat.source != "terminal" else { return }
+        guard let chat = activeChat, chat.source != "terminal", chat.source != "phone" else { return }
         sendFrame(["type": "open_terminal"], chat: chat.id)
     }
 
     func switchModel(_ id: String, effort: String? = nil) {
+        if let model = PhoneModel.named(id) {
+            if let chat = active { setPhoneModel(model, in: chat.id) } else { phoneDraftModel = model.id }
+            return
+        }
         guard active != nil else {
             // No chat open: held for the one the next message opens.
+            phoneDraftModel = nil
             nextModel = id
             if let effort { nextEffort = effort }
             return
@@ -1365,7 +1407,7 @@ final class VisionClient: ObservableObject {
         applyUpdate(ev["update"] as? String)
         if let state = Self.threadsCard(ev["threads_live"]) { ThreadsLiveActivity.shared.apply(state) }
         let snapshots = ev["chats"] as? [[String: Any]] ?? []
-        let list = snapshots.compactMap(ChatInfo.init)
+        let list = snapshots.compactMap(ChatInfo.init) + chats.filter { $0.source == "phone" }
         chats = list
         projects = (ev["projects"] as? [[String: Any]] ?? []).compactMap(ProjectInfo.init)
         // Threads may have moved on while the socket was down: the counts are the project's again until
@@ -2263,6 +2305,146 @@ final class VisionClient: ObservableObject {
                 try? await Task.sleep(for: .seconds(max(wait, 30)))
             }
         }
+    }
+}
+
+
+// MARK: - phone chats
+
+extension VisionClient {
+    private static func phoneInfo(_ record: PhoneChatRecord, busy: Bool = false) -> ChatInfo {
+        let model = PhoneModel.named(record.model)
+        var info = ChatInfo(["chat": record.id, "source": "phone", "title": record.title, "provider": "iPhone",
+                             "model": model?.label ?? record.model, "model_id": record.model,
+                             "created": record.created, "updated": record.updated])!
+        info.pinned = record.pinned
+        info.busy = busy
+        return info
+    }
+
+    private static func messages(_ record: PhoneChatRecord) -> [Message] {
+        record.turns.map { turn in
+            var message = Message(role: turn.role == "user" ? .user : turn.role == "note" ? .note : .assistant, text: turn.text)
+            message.durationMs = turn.durationMs
+            message.isError = turn.error ?? false
+            return message
+        }
+    }
+
+    fileprivate func loadPhoneChats() {
+        phoneRecords = PhoneChatStore.load()
+        for record in phoneRecords {
+            chats.append(Self.phoneInfo(record))
+            transcripts[record.id] = Self.messages(record)
+        }
+    }
+
+    /// A new chat on the phone with `model`, on screen at once; returns its id.
+    fileprivate func openPhoneChat(model: String) -> String {
+        let now = Date().timeIntervalSince1970
+        let record = PhoneChatRecord(id: "phone-" + UUID().uuidString, title: "", model: model, created: now, updated: now, pinned: false, turns: [])
+        phoneRecords.append(record)
+        chats.append(Self.phoneInfo(record))
+        transcripts[record.id] = []
+        draft = nil
+        pendingQuestions = nil
+        phoneDraftModel = nil
+        activeChatID = record.id
+        PhoneChatStore.save(phoneRecords)
+        return record.id
+    }
+
+    fileprivate func setPhoneModel(_ model: PhoneModel, in chat: String) {
+        guard let i = phoneRecords.firstIndex(where: { $0.id == chat }), phoneRecords[i].model != model.id else { return }
+        phoneRecords[i].model = model.id
+        PhoneRunner.shared.forget(chat: chat)
+        if let c = chats.firstIndex(where: { $0.id == chat }) {
+            chats[c].model = model.label
+            chats[c].modelID = model.id
+        }
+        PhoneChatStore.save(phoneRecords)
+    }
+
+    fileprivate func closePhone(_ id: String) {
+        phoneReplies[id]?.cancel()
+        phoneReplies[id] = nil
+        PhoneRunner.shared.forget(chat: id)
+        phoneRecords.removeAll { $0.id == id }
+        PhoneChatStore.save(phoneRecords)
+        chats.removeAll { $0.id == id }
+        transcripts[id] = nil
+        if activeChatID == id { activeChatID = chats.last?.id }
+    }
+
+    /// A message to the phone's own model, and its reply streamed in as it is written.
+    fileprivate func sendPhone(_ text: String, in id: String) {
+        guard let r = phoneRecords.firstIndex(where: { $0.id == id }) else { return }
+        guard phoneReplies[id] == nil else { toast = "Wait for the reply, or stop it"; return }
+        guard let model = PhoneModel.named(phoneRecords[r].model), PhoneModels.shared.isReady(model) else {
+            toast = "That model isn't on this iPhone. Download it in Settings."
+            return
+        }
+        player.stop()
+        let history = phoneRecords[r].turns.compactMap { turn -> PhoneTurn? in
+            guard turn.role != "note", !(turn.error ?? false) else { return nil }
+            return PhoneTurn(user: turn.role == "user", text: turn.text)
+        }
+        let now = Date()
+        phoneRecords[r].turns.append(.init(role: "user", text: text))
+        phoneRecords[r].updated = now.timeIntervalSince1970
+        if phoneRecords[r].title.isEmpty { phoneRecords[r].title = Self.phoneTitle(text) }
+        PhoneChatStore.save(phoneRecords)
+        if let c = chats.firstIndex(where: { $0.id == id }) {
+            chats[c] = Self.phoneInfo(phoneRecords[r], busy: true)
+        }
+        var reply = Self.liveReply(since: now)
+        reply.status = PhoneRunner.shared.isLoaded(model) ? "thinking…" : "loading \(model.label)…"
+        transcripts[id, default: []].append(Message(role: .user, text: text))
+        transcripts[id, default: []].append(reply)
+
+        phoneReplies[id] = Task { [weak self] in
+            var raw = ""
+            var shown = Date.distantPast
+            var failure: String?
+            do {
+                for try await piece in PhoneRunner.shared.reply(chat: id, model: model, history: history, prompt: text) {
+                    raw += piece
+                    // A token at a time would redraw the transcript a hundred times a second: twenty is plenty.
+                    if Date().timeIntervalSince(shown) > 0.05 {
+                        shown = Date()
+                        let seen = ThinkStrip.visible(raw)
+                        self?.withStreaming(id) { $0.text = seen.text; $0.status = seen.thinking || seen.text.isEmpty ? "thinking…" : "" }
+                    }
+                }
+            } catch is CancellationError {
+                failure = "cancelled"
+            } catch {
+                failure = Task.isCancelled ? "cancelled" : error.localizedDescription
+            }
+            self?.endPhoneReply(id, raw: raw, failure: failure)
+        }
+    }
+
+    private func endPhoneReply(_ id: String, raw: String, failure: String?) {
+        phoneReplies[id] = nil
+        let text = ThinkStrip.visible(raw).text
+        finishStreaming(id, text: text, error: failure ?? "")
+        guard let r = phoneRecords.firstIndex(where: { $0.id == id }) else { return }
+        let done = transcripts[id]?.last
+        var turn = PhoneChatRecord.Turn(role: "assistant", text: done?.text ?? text, durationMs: done?.durationMs)
+        if failure != nil && failure != "cancelled" { turn.error = true }
+        if !turn.text.isEmpty { phoneRecords[r].turns.append(turn) }
+        phoneRecords[r].updated = Date().timeIntervalSince1970
+        PhoneChatStore.save(phoneRecords)
+        if let c = chats.firstIndex(where: { $0.id == id }) { chats[c] = Self.phoneInfo(phoneRecords[r]) }
+    }
+
+    /// A chat's name from its first message: the first line, cut at a word near 40 characters.
+    private static func phoneTitle(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        guard line.count > 40 else { return line }
+        let cut = line.prefix(40)
+        return (cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? String(cut)) + "…"
     }
 }
 

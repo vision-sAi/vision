@@ -171,6 +171,7 @@ struct ChatView: View {
     enum AttachMode { case menu, camera, photos }
     @State private var uploading = false
     @State private var showSettings = false
+    @State private var showPhoneModels = false        // `--open phone-models` (simulator screenshots)
     @State private var showWelcome = false            // nothing paired yet: the first-launch screen
     @State private var showFolders = false            // the folder picker, from an empty chat's folder line
     @State private var showSessions = false
@@ -379,11 +380,22 @@ struct ChatView: View {
             client.willSwitchChat = { swapShot = shotter.take(); swapShotOpacity = 1 }
             if client.isConfigured {
                 client.connect()
-            } else {
-                showWelcome = true
+            } else if !UserDefaults.standard.bool(forKey: "phoneOnly") || !PhoneModels.shared.anyReady {
+                showWelcome = true   // not after "Use it on this iPhone instead", while a model is still there
             }
             #if DEBUG
             if CommandLine.arguments.contains("--compose") { ComposeRequest.pending = true }   // as Message Vision leaves it
+            // `--phone-ask "text"`: a new chat on the phone's default model, sent that text (simulator checks).
+            if let i = CommandLine.arguments.firstIndex(of: "--phone-ask"), i + 1 < CommandLine.arguments.count {
+                let text = CommandLine.arguments[i + 1]
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    showWelcome = false
+                    client.startNewChat()
+                    if let model = PhoneModels.shared.defaultModel { client.switchModel(model.id) }
+                    client.send(text)
+                }
+            }
             #endif
             if CommandLine.arguments.contains("--drawer-cycle") {   // PROFILE-TEMP
                 Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { _ in
@@ -406,6 +418,7 @@ struct ChatView: View {
                     case "widgets": showGlances = true
                     #endif
                     case "settings": showSettings = true
+                    case "phone-models": showPhoneModels = true
                     case "voice": startVoice()
                     case "question":
                         client.pendingQuestions = QuestionForm(questions: [
@@ -545,6 +558,7 @@ struct ChatView: View {
         }
         .topBar(!pushed) { chatBar }
         .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(isPresented: $showPhoneModels) { NavigationStack { PhoneModelsView() } }
         .fullScreenCover(isPresented: $showWelcome) { WelcomeView() }
         .sheet(isPresented: $showFolders) {
             FolderPickerView { path in
@@ -625,7 +639,7 @@ struct ChatView: View {
             ChromeGlyph { Image(systemName: "apple.terminal") }.modifier(ChromeLabel(sized: glass))
         }
         .accessibilityLabel("Open on computer")
-        .disabled(client.connection != .online || client.activeChat == nil || client.activeChat?.source == "terminal")
+        .disabled(client.connection != .online || client.activeChat == nil || ["terminal", "phone"].contains(client.activeChat?.source ?? ""))
         if glass { button.chromeButton() } else { button }
     }
 
@@ -708,7 +722,7 @@ struct ChatView: View {
                     if shown.isEmpty {
                         EmptyChatView(onSetUp: { showWelcome = true },
                                       // The chip rides along under a drawer swipe, so the finger lifts on it: that's a swipe, not a tap.
-                                      onFolder: client.connection == .online ? { if !drawerAway { showFolders = true } } : nil)
+                                      onFolder: client.connection == .online && !client.onPhone ? { if !drawerAway { showFolders = true } } : nil)
                     }
                     // A chat seen before: its bubbles stand in at their height until scrolled near (BubbleSlot), so
                     // switching back in builds a screen of bubbles, not the thread. The last few draw at once (on
@@ -1173,7 +1187,7 @@ struct ChatView: View {
                     .drawerSwipeGuard()
                     .layoutPriority(1)
                 // With no chat open the pills show the defaults the next chat starts on, effort included.
-                if client.connection == .online, !client.effort.isEmpty || (client.active == nil && !(picker.effort ?? "").isEmpty) {
+                if client.connection == .online, !client.onPhone, !client.effort.isEmpty || (client.active == nil && !(picker.effort ?? "").isEmpty) {
                     EffortPickerButton(state: picker, isExpanded: $effortsExpanded)
                         .drawerSwipeGuard()
                         .layoutPriority(1)
@@ -1248,7 +1262,7 @@ struct ChatView: View {
             Image(systemName: "plus")
                 .font(.system(size: 25, weight: .regular))
                 .frame(width: 34, height: 40)
-                .foregroundStyle(client.connection == .online ? Color.primary : Color.secondary)
+                .foregroundStyle(client.connection == .online && !client.onPhone ? Color.primary : Color.secondary)
                 // The menu's glass takes the button's place, then hands it back once it has shrunk home.
                 .opacity(attach == .menu ? 0 : 1)
                 .blur(radius: attach == .menu ? 4 : 0)
@@ -1257,14 +1271,14 @@ struct ChatView: View {
                 .onCardFrame { attachFrame = $0 }
         }
         .buttonStyle(PressHapticButtonStyle())
-        .disabled(client.connection != .online || uploading)
+        .disabled(client.connection != .online || client.onPhone || uploading)   // the phone's models read text only
         .accessibilityLabel("Add attachment")
     }
 
     /// A call is offered whenever the composer is otherwise idle: with something to send, the
     /// trailing slot belongs to sending it.
     private var canStartVoice: Bool {
-        client.connection == .online && !uploading
+        client.connection == .online && !client.onPhone && !uploading
             && attachments.isEmpty && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -1666,7 +1680,11 @@ struct ChatView: View {
     // MARK: actions
 
     private func sendDraft(now: Bool = false) {
-        guard !uploading, client.connection == .online else { return }
+        guard !uploading, client.canTalk else { return }
+        if client.onPhone && !attachments.isEmpty {
+            client.toast = "Photos and files go to the computer. The iPhone's models read text only."
+            return
+        }
         inputFocused = false
         let text = draft
         let photos = attachments
