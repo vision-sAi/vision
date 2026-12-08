@@ -567,7 +567,12 @@ fn shell(command: &str) -> std::process::Command {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new("powershell");
+        // By its full path, so a PATH without System32 can't stop it starting.
+        let powershell = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| "powershell".into());
+        let mut cmd = std::process::Command::new(powershell);
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]);
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: its output comes to the app
         cmd
@@ -621,7 +626,14 @@ fn child_env(vars: impl Iterator<Item = (String, String)>, home: Option<&std::pa
         out.push(("APPDIR".into(), None));
         out.push(("PYTHONDONTWRITEBYTECODE".into(), None));
     }
-    let path = get("PATH").unwrap_or_default();
+    // Windows names it `Path` and its variable names ignore case; looked up as `PATH` only, it came back
+    // empty, so the shell's PATH was ~/.local/bin alone and the update stopped with "program not found".
+    let path = if cfg!(windows) {
+        vars.iter().find(|(n, _)| n.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone())
+    } else {
+        get("PATH")
+    }
+    .unwrap_or_default();
     let mut entries: Vec<String> = home.map(|h| h.join(".local/bin").display().to_string()).into_iter().collect();
     for e in path.split(PATH_SEPARATOR) {
         let shims = e.replace('\\', "/").trim_end_matches('/').ends_with("vision/shims");
@@ -928,6 +940,14 @@ mod tests {
     fn outside_an_appimage_only_path_changes() {
         let got = env(&[("PYTHONHOME", "/opt/py"), ("PATH", "/usr/bin")]);
         assert_eq!(got, vec![("PATH".to_string(), Some("/home/me/.local/bin:/usr/bin".to_string()))]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_keeps_its_path_whatever_its_case() {
+        let got = env(&[("Path", r"C:\Windows\system32;C:\Windows")]);
+        let path = got.iter().find(|(n, _)| n == "PATH").and_then(|(_, v)| v.clone()).unwrap();
+        assert!(path.ends_with(r";C:\Windows\system32;C:\Windows"), "{path}");
     }
 
     #[test]
