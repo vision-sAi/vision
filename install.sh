@@ -48,9 +48,12 @@ ok "uv $(uv --version 2>/dev/null | awk '{print $2}')"
 # the code: a git checkout when git is here (so an update is a pull), a tarball otherwise
 mkdir -p "$dest"
 if [ -z "${VISION_TARBALL:-}" ] && have git && [ -d "$dest/.git" ]; then
+    # an install from when the clone below was one commit deep: the rest of its history, once, so
+    # Vision can count its commits for its version (a few MB; failing changes nothing but the number)
+    [ "$(git -C "$dest" rev-parse --is-shallow-repository 2>/dev/null)" = true ] && { git -C "$dest" fetch --quiet --unshallow || true; }
     git -C "$dest" pull --quiet --ff-only || die "Couldn't update $dest (local changes?). Fix it there, or remove it and run this again."
 elif [ -z "${VISION_TARBALL:-}" ] && have git && [ -z "$(ls -A "$dest")" ]; then
-    git clone --quiet --depth 1 --branch "$branch" "$repo" "$dest" || die "Couldn't download Vision from $repo."
+    git clone --quiet --single-branch --branch "$branch" "$repo" "$dest" || die "Couldn't download Vision from $repo."
 else
     tmp="$(mktemp)"
     curl -fsSL "${VISION_TARBALL:-$repo/archive/refs/heads/$branch.tar.gz}" -o "$tmp" || { rm -f "$tmp"; die "Couldn't download Vision from $repo."; }

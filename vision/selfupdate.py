@@ -71,9 +71,34 @@ def branch() -> str | None:
     return (out.stdout.strip() or None) if out.returncode == 0 else None
 
 
+_version: list[str] = []
+
+
+def version() -> str:
+    """Vision's version with the commit count as its last number: "0.2.83". Nobody bumps it: every merge
+    to the main branch is one commit, so it goes up by itself, and two installs on the same commit say
+    the same. The first two numbers are __version__'s, moved by hand at a milestone (scripts/version.py).
+    __version__ as written when the commits can't be counted: no git (a tarball install), or a checkout
+    cut off from its past (the installers used to clone one commit deep; they fetch the rest now)."""
+    if _version:
+        return _version[0]
+    from vision import __version__
+
+    found = __version__
+    if is_checkout():
+        try:
+            shallow, count = _git("rev-parse", "--is-shallow-repository"), _git("rev-list", "--count", "HEAD")
+            if shallow.returncode == 0 and shallow.stdout.strip() == "false" and count.returncode == 0 and count.stdout.strip().isdigit():
+                found = ".".join([*__version__.split(".")[:2], count.stdout.strip()])
+        except Exception:  # noqa: BLE001 - no git, a hung or broken checkout: the written version stands
+            pass
+    _version.append(found)  # for this process: the code running here doesn't change under it
+    return found
+
+
 def commit() -> str:
     """The commit running here and its day, as "ac67334 · 2026-12-07"; "" when this isn't a checkout or
-    git can't say. The version number alone doesn't tell two installs apart: it only moves at a release."""
+    git can't say."""
     if not is_checkout():
         return ""
     try:

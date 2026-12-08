@@ -511,7 +511,7 @@ def _versions_renderable(
         t.add_column("update")
     t.add_column("where", style="dim")
     if vision:
-        t.add_row("Vision", " · ".join(filter(None, (__version__, selfupdate.commit()))), *([_own_update_cell(own)] if check else []),
+        t.add_row("Vision", " · ".join(filter(None, (selfupdate.version(), selfupdate.commit()))), *([_own_update_cell(own)] if check else []),
                   short_path(str(Path(__file__).resolve().parent)))
     for i in infos:
         if i.ok:
@@ -1316,7 +1316,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             directory=short_path(brain.workdir),
             voice=cfg.voice.voice if state["speak"] else "off",
             resumed=bool(brain.session_id),
-            version=__version__,
+            version=_own_version(),
             scouts=len(found) or None,
             needing=sum(scout_needs(p) > 0 for p in found),
         )
@@ -5409,6 +5409,12 @@ def setup(
         console.print(f"[ok]✓[/ok] speaker model ({voiceid.MODEL_REPO})" if path else
                       f"[warn]![/warn] speaker model ({voiceid.MODEL_REPO}) could not be fetched; every voice is heard until it is")
     console.print(f"[ok]✓[/ok] config: {CONFIG_PATH}")
+
+
+def _own_version() -> str:
+    from vision import selfupdate
+
+    return selfupdate.version()
 
 
 def _run_installer(provider: str, cmd: str) -> None:

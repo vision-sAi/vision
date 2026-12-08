@@ -2479,7 +2479,7 @@ class Hub:
         chats = sorted(self.chats.values(), key=lambda c: c.created)
         return {
             "type": "hello",
-            "version": __version__,
+            "version": selfupdate.version(),
             "protocol": PROTOCOL,
             "update": self.update_how,
             "threads_live": self.live and self.live.last,  # the Lock Screen card as it stands; None before any thread changed
