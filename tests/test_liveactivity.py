@@ -181,6 +181,9 @@ class PostTests(unittest.TestCase):
     def test_a_card_change_goes_on_the_live_activity_topic(self):
         cfg = PushConfig(team_id="T", key_id="K", topic="com.example.app")
         mine = patch.object(push, "direct", return_value=True)  # a key of one's own, not the relay
+        curl = patch.object(push, "_curl_http2", return_value=True)  # the curl path, whatever this machine's curl is
+        curl.start()
+        self.addCleanup(curl.stop)
         mine.start()
         self.addCleanup(mine.stop)
         with patch.object(push, "make_token", return_value="jwt"), patch("subprocess.run") as run:
