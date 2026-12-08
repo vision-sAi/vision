@@ -1,8 +1,11 @@
 name: desktop release
 
-# A `desktop-v<version>` tag builds the desktop app for macOS (one universal app for Apple Silicon and
-# Intel), Linux (deb, rpm, AppImage) and Windows (NSIS, MSI; not code signed) into a draft GitHub Release, with the updater's latest.json and
-# signatures. Publishing the draft is what ships it: installed apps see it on their next check.
+# Each merge to master that changes the desktop app builds it for macOS (one universal app for Apple
+# Silicon and Intel), Linux (deb, rpm, AppImage) and Windows (NSIS, MSI; not code signed) into a draft
+# GitHub Release, with the updater's latest.json and signatures. Nobody bumps the version: its last number
+# is the commit count (scripts/version.mjs --from-git), the same number Vision itself shows for that commit.
+# Publishing the draft is what ships it, and its tag desktop-v<version> is made then: installed apps see it
+# on their next check. A newer merge replaces a draft still waiting, so there is only ever one.
 #
 # Updates are signed with the updater key, and the Mac app with a Developer ID and notarized, when their
 # secrets are there (desktop/README.md, "Releasing"):
@@ -11,14 +14,58 @@ name: desktop release
 #   APPLE_API_ISSUER, APPLE_API_KEY, APPLE_API_KEY_P8               the Mac app (without them, unsigned)
 on:
   push:
-    tags: ["desktop-v*"]
+    branches: [master]
+    paths: ["desktop/**", ".github/workflows/desktop-release.yml"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+# A newer merge replaces the draft, so a run still building for an older one stops.
+concurrency:
+  group: desktop-release
+  cancel-in-progress: true
+
 jobs:
+  draft:
+    name: draft release
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.draft.outputs.version }}
+      id: ${{ steps.draft.outputs.id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the version counts every commit
+      - id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(node desktop/scripts/version.mjs --from-git)"
+          tag="desktop-v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # The drafts an earlier merge left unpublished: this one supersedes them.
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq '.[] | select(.draft and (.tag_name | startswith("desktop-v"))) | .id' |
+            while read -r old; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$old"; done
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::notice::$tag is already published; nothing to build."
+            exit 0
+          fi
+          id="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+            -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="Vision desktop $tag" -F draft=true \
+            -f body='**macOS** (Apple Silicon and Intel): the .dmg.
+          **Linux**: the .AppImage (updates itself), or the .rpm (Fedora) / .deb (Ubuntu, Debian).
+          **Windows**: the -setup.exe. It isn'"'"'t code signed yet, so SmartScreen asks before the first run.
+          Vision runs on a computer with `vision serve`; the app sets it up if this computer doesn'"'"'t have it.' \
+            --jq .id)"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "::notice::Draft $tag made; its installers follow."
+
   build:
     name: build (${{ matrix.name }})
+    needs: draft
+    if: needs.draft.outputs.id != ''
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -32,11 +79,13 @@ jobs:
           - { os: windows-latest, name: windows, args: "", targets: "" }
     steps:
       - uses: actions/checkout@v7
-      - name: The tag matches the app's version
+        with:
+          fetch-depth: 0
+      - name: The app takes the draft's version
         working-directory: desktop
         run: |
-          version="$(node scripts/version.mjs)"
-          [ "desktop-v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, app version $version: run scripts/version.mjs"; exit 1; }
+          version="$(node scripts/version.mjs --from-git)"
+          [ "$version" = "${{ needs.draft.outputs.version }}" ] || { echo "built $version, the draft is ${{ needs.draft.outputs.version }}"; exit 1; }
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -96,12 +145,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "Vision desktop ${{ github.ref_name }}"
-          releaseBody: |
-            **macOS** (Apple Silicon and Intel): the .dmg.
-            **Linux**: the .AppImage (updates itself), or the .rpm (Fedora) / .deb (Ubuntu, Debian).
-            **Windows**: the -setup.exe. It isn't code signed yet, so SmartScreen asks before the first run.
-            Vision runs on a computer with `vision serve`; the app sets it up if this computer doesn't have it.
-          releaseDraft: true
+          releaseId: ${{ needs.draft.outputs.id }}
+          tagName: desktop-v${{ needs.draft.outputs.version }}  # the updater's links name the tag it gets when published
           args: ${{ matrix.args }} ${{ env.UPDATER_ARGS }}
