@@ -3207,6 +3207,17 @@ class Hub:
 
         selfupdate.watch(changed)
 
+    def check_update_now(self) -> dict:
+        """Settings' "Check for updates": ask the remote now, not at the watch's next turn, and tell every
+        app if the answer moved. `known` is False when the remote couldn't be asked."""
+        fresh = selfupdate.check(max_age=0)
+        if fresh.available is not None:
+            how = selfupdate.how() if fresh.available else None
+            if how != self.update_how:
+                self.update_how = how
+                self.post({"type": "update", "update": how})
+        return {"update": self.update_how, "known": fresh.available is not None}
+
     # -- event fan-out (events queued from any thread, sent in order from the loop)
     def post(self, ev: dict) -> None:
         if ev.get("type") == "done" and ev.get("chat") in self._push_done:
@@ -3606,6 +3617,11 @@ def create_app(hub: Hub) -> FastAPI:
     async def restart() -> dict:
         """`vision restart`: restart once every chat is quiet (see Hub.request_restart)."""
         return {"waiting": hub.request_restart("vision restart")}
+
+    @app.post("/update/check", dependencies=[Depends(bearer)])
+    async def update_check() -> dict:
+        """Whether a newer Vision is out, asked of the remote now (Hub.check_update_now)."""
+        return await asyncio.to_thread(hub.check_update_now)
 
     @app.get("/health", dependencies=[Depends(bearer)])
     async def health() -> dict:
