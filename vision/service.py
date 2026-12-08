@@ -9,6 +9,7 @@ neither systemd nor launchd would find them there. No root: all three are per-us
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import shlex
 import shutil
@@ -150,25 +151,26 @@ def _registry_path() -> list[str]:
                 value, _ = winreg.QueryValueEx(k, "Path")
         except OSError:
             continue
-        found += [os.path.expandvars(d) for d in str(value).split(os.pathsep) if d]
+        found += [os.path.expandvars(d) for d in str(value).split(";") if d]
     return found
 
 
 def full_path(saved: str) -> str:
     """Windows: `saved` with the registry's PATH entries it lacks after it, so the service always has the
-    login's own tools (git, the brains' CLIs) whatever shell installed it."""
-    entries = [d for d in saved.split(os.pathsep) if d]
+    login's own tools (git, the brains' CLIs) whatever shell installed it. Windows separators and case
+    (`;`, ntpath) on any host, so the tests mean the same on Linux CI."""
+    entries = [d for d in saved.split(";") if d]
     try:
         extra = _registry_path()
     except Exception:  # noqa: BLE001 - no registry to read: the saved PATH stands
         extra = []
-    seen = {os.path.normcase(os.path.normpath(d)) for d in entries}
+    seen = {ntpath.normcase(ntpath.normpath(d)) for d in entries}
     for d in extra:
-        key = os.path.normcase(os.path.normpath(d))
+        key = ntpath.normcase(ntpath.normpath(d))
         if key not in seen:
             seen.add(key)
             entries.append(d)
-    return os.pathsep.join(entries)
+    return ";".join(entries)
 
 
 def supervise(sleep: Callable[[float], None] = time.sleep) -> None:
