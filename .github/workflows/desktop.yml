@@ -1,11 +1,10 @@
 name: desktop
 
-# The desktop app (desktop/) on Linux and macOS. Pull requests run the Rust tests and build the web
-# side; master and manual runs build the installers too and return them as artifacts.
+# The desktop app (desktop/) on Linux, macOS and Windows. Pull requests run the Rust tests and build the
+# web side; a manual run builds the installers too and returns them as artifacts. Master isn't built here:
+# a desktop merge is built by the release workflow (desktop-release.yml), and a second build of the same
+# commit only competed with it for the scarce macOS runners.
 on:
-  push:
-    branches: [master]
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
   pull_request:
     paths: ["desktop/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
@@ -13,7 +12,7 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its run still going; master runs all finish.
+# A new push to a pull request cancels its run still going; a manual run finishes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
