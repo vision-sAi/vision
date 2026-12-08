@@ -310,6 +310,25 @@ class WizardTests(WizardCase):
         self.assertIn("Node.js is installed", self.text(io))
         self.assertIn("Codex is installed", self.text(io))
 
+    def test_node_has_an_install_line_on_each_system_with_a_package_manager(self):
+        node = providers.PREREQS["npm"]
+
+        def line(platform, have, root=False):
+            with patch("sys.platform", platform), patch("shutil.which", side_effect=lambda n: f"/usr/bin/{n}" if n in have else None), \
+                    patch("os.geteuid", return_value=0 if root else 1000, create=True):
+                return node.install_cmd()
+
+        self.assertEqual(line("win32", {"winget"}), "winget install -e --id OpenJS.NodeJS.LTS")
+        self.assertEqual(line("darwin", {"brew"}), "brew install node")
+        self.assertEqual(line("darwin", set()), "")  # no Homebrew: the page
+        self.assertEqual(line("linux", {"apt-get", "sudo"}), "sudo apt-get install -y nodejs npm")
+        self.assertEqual(line("linux", {"dnf", "sudo"}), "sudo dnf install -y nodejs npm")
+        self.assertEqual(line("linux", {"pacman", "sudo"}), "sudo pacman -S --needed --noconfirm nodejs npm")
+        self.assertEqual(line("linux", {"zypper", "sudo"}), "sudo zypper install -y nodejs npm")
+        self.assertEqual(line("linux", {"apt-get"}, root=True), "apt-get install -y nodejs npm")  # root needs no sudo
+        self.assertEqual(line("linux", {"apt-get"}), "")  # no sudo to ask and not root: the page
+        self.assertEqual(line("linux", {"sudo"}), "")
+
     def test_an_installer_missing_what_it_needs_is_not_run(self):
         io = ScriptedIO(ticks=["codex"])
         with patch.object(providers.Prereq, "install_cmd", return_value=""), patch("shutil.which", return_value=None):
