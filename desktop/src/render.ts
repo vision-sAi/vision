@@ -512,7 +512,10 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
     return box;
   }
   box.append(...replyBody(m));
-  if (m.streaming) {
+  // While a tool or agent runs, its own row carries the spinner and says what it is doing: a second
+  // line under it ("using Bash…") only repeated that.
+  const toolRunning = m.tools.some((t) => !t.done) || m.agents.some((a) => !a.done);
+  if (m.streaming && !toolRunning) {
     const s = el("div", "status");
     s.append(el("span", "spark"), document.createTextNode(m.status || "Thinking…"));
     box.append(s);
