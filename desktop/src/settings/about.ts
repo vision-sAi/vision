@@ -10,6 +10,11 @@ import type { Page, SettingsHost } from "./index";
 import { section, setRow } from "./ui";
 
 const RELEASES = "https://github.com/vision-sAi/vision/releases";
+
+/** Whether a copy installed this way (lib.rs, install_kind) updates itself in place: the Mac app, an AppImage and a
+ *  Windows install do; an rpm or deb is the system's to update, so it is offered the download. One answer for
+ *  the sidebar's row and this page: they disagreed once, and on Windows this page only opened the browser. */
+export const selfUpdates = (kind: string) => kind === "app" || kind === "appimage" || kind === "installer";
 const GUIDE = "https://github.com/vision-sAi/vision/blob/master/docs/guide.md";
 
 export const page: Page = {
@@ -45,7 +50,7 @@ function appSection(version: string, kind: string, host: SettingsHost): HTMLElem
   const button = el("button", "chip-btn bordered", "Check for updates") as HTMLButtonElement;
   const [row, hint] = liveRow(`Vision desktop ${version}`, kind === "dev" ? "A development build. Updates come with releases." : "", button);
   if (kind === "dev") { button.remove(); return section("This app", row); }
-  const selfUpdates = kind === "app" || kind === "appimage";
+  const updatesItself = selfUpdates(kind);
   button.onclick = async () => {
     button.disabled = true;
     button.textContent = "Checking…";
@@ -59,9 +64,9 @@ function appSection(version: string, kind: string, host: SettingsHost): HTMLElem
         return;
       }
       hint.textContent = `Vision desktop ${found.version} is out.`;
-      button.textContent = selfUpdates ? "Restart to update" : "Download";
+      button.textContent = updatesItself ? "Restart to update" : "Download";
       button.onclick = async () => {
-        if (!selfUpdates) { host.installAppUpdate(); return; }  // the releases page: a package updates with the system
+        if (!updatesItself) { host.installAppUpdate(); return; }  // the releases page: a package updates with the system
         button.disabled = true;
         button.textContent = "Downloading…";
         hint.textContent = `Getting Vision desktop ${found.version}. The app restarts when it's in.`;

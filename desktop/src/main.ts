@@ -12,6 +12,7 @@ import * as scouts from "./scouts";
 import * as schedules from "./schedules";
 import * as usage from "./usage";
 import * as settings from "./settings";
+import { selfUpdates } from "./settings/about";
 import * as notifications from "./settings/notifications";
 import * as mic from "./mic";
 import { buddy } from "./buddy";
@@ -832,11 +833,11 @@ function drawAppUpdate() {
   const row = $("app-update");
   row.hidden = !appUpdate;
   if (!appUpdate) return;
-  const selfUpdates = installKind === "app" || installKind === "appimage" || installKind === "installer";
+  const updatesItself = selfUpdates(installKind);
   row.replaceChildren(icon("Sparkles", 15), el("span", "app-update-text", `Vision ${appUpdate.version} is out`),
-    el("span", "app-update-act", selfUpdates ? "Restart to update" : "Download"));
+    el("span", "app-update-act", updatesItself ? "Restart to update" : "Download"));
   row.onclick = async () => {
-    if (!selfUpdates) { openUrl(RELEASES); return; }
+    if (!updatesItself) { openUrl(RELEASES); return; }
     row.replaceChildren(el("span", "state running"), el("span", "app-update-text", "Downloading…"));
     try {
       await appUpdate!.downloadAndInstall();
@@ -1689,7 +1690,7 @@ settings.setHost({
     return appUpdate ? { version: appUpdate.version, notes: appUpdate.body ?? "" } : null;
   },
   installAppUpdate: async () => {
-    if (!appUpdate || !(installKind === "app" || installKind === "appimage")) { openUrl(RELEASES); return; }
+    if (!appUpdate || !selfUpdates(installKind)) { openUrl(RELEASES); return; }
     await appUpdate.downloadAndInstall();
     await relaunch();
   },
