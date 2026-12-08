@@ -3615,6 +3615,39 @@ def create_app(hub: Hub) -> FastAPI:
         h["phones"] = len(getattr(hub, "phones", ()))  # how the guided setup knows the scan worked
         return h
 
+    @app.get("/pairing", dependencies=[Depends(bearer)])
+    async def pairing() -> dict:
+        """The phone's pairing code, for the desktop app to show: what `vision pair` prints. `qr` is the
+        code's modules, row by row ("1" dark), for the app to draw; `reach` says how far the address goes
+        (pairing_reach) and `tailscale` whether Tailscale could take it further (tailscale_state). The caller already holds the token the code carries, so it learns nothing new."""
+        return await asyncio.to_thread(pairing_for_app)
+
+    @app.post("/pairing/tailscale", dependencies=[Depends(bearer)])
+    async def pairing_tailscale() -> dict:
+        """Publish this Vision on the tailnet, so the code works away from this Wi-Fi, and give the new
+        code. Refused when Tailscale Serve already publishes something else: this would replace it."""
+        def publish() -> dict:
+            before = pairing_for_app()
+            if before["tailscale"] not in ("ready", "serving"):
+                raise HTTPException(status_code=409, detail={
+                    "missing": "Tailscale isn't installed on this computer.", "off": "Tailscale is installed here but not connected.",
+                    "busy": "Tailscale Serve on this computer already publishes something else."}[before["tailscale"]])
+            if why := tailscale_serve(before["port"]):
+                raise HTTPException(status_code=502, detail=why)
+            return pairing_for_app()
+
+        return await asyncio.to_thread(publish)
+
+    def pairing_for_app() -> dict:
+        from vision.remote import running_server
+
+        running = running_server()
+        info = pairing_info(hub.cfg, None, running.get("port") if running else None, None)
+        reach = pairing_reach(info)
+        return {"url": info["url"], "local": info["local"], "name": info["name"], "port": info["port"], "reach": reach,
+                "tailscale": "serving" if reach == "anywhere" else tailscale_state(info["port"]),
+                "qr": ["".join("1" if cell else "0" for cell in row) for row in qr_matrix(info["payload"])]}
+
     def chat_or_404(cid: str | None) -> Chat:
         chat = hub.chat(cid)
         if chat is None:
@@ -4747,7 +4780,7 @@ def tailscale_url(port: int) -> str | None:
     Tailscale merely being up is not enough: without a serve config the https:// name answers nothing,
     and a QR pointing there would send the phone to a dead address.
     """
-    exe = shutil.which("tailscale")
+    exe = tailscale_exe()
     if not exe:
         return None
     try:
@@ -4758,6 +4791,67 @@ def tailscale_url(port: int) -> str | None:
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return f"https://{name}" if name and published else None
+
+
+def tailscale_exe() -> str | None:
+    """The tailscale command, looked for where its installer puts it when it isn't on PATH: on Windows
+    the folder joins the system PATH only for programs started after the install, and the Mac app (the
+    App Store's and the standalone one) keeps its command inside the app and links it nowhere."""
+    exe = shutil.which("tailscale")
+    if exe:
+        return exe
+    if sys.platform == "win32":
+        places = [os.path.join(os.environ.get(root, ""), "Tailscale", "tailscale.exe") for root in ("ProgramFiles", "ProgramW6432")]
+    elif sys.platform == "darwin":
+        places = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
+    else:
+        places = ["/usr/bin/tailscale", "/usr/local/bin/tailscale", "/snap/bin/tailscale"]  # a service's PATH can be short
+    return next((p for p in places if os.path.isfile(p)), None)
+
+
+def tailscale_state(port: int) -> str:
+    """Where Tailscale stands for reaching this Vision from anywhere: "missing" (not installed), "off"
+    (installed, not connected), "serving" (Serve publishes this port), "busy" (Serve publishes something
+    else, which turning it on for Vision would replace) or "ready" (connected, Serve unused)."""
+    exe = tailscale_exe()
+    if not exe:
+        return "missing"
+    try:
+        r = subprocess.run([exe, "status", "--json"], capture_output=True, text=True, timeout=5, encoding="utf-8", errors="replace")
+        if json.loads(r.stdout).get("BackendState") != "Running":
+            return "off"
+        r = subprocess.run([exe, "serve", "status", "--json"], capture_output=True, text=True, timeout=5, encoding="utf-8", errors="replace")
+        serving = json.loads(r.stdout or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "off"
+    if f":{port}" in r.stdout:
+        return "serving"
+    return "busy" if serving else "ready"
+
+
+def tailscale_serve(port: int) -> str:
+    """Publish this Vision on the tailnet (`tailscale serve --bg <port>`): "" when it is, else why not in
+    Tailscale's own words. A tailnet with Serve switched off answers with the page that switches it on
+    and then waits, so the wait is cut short and that page is the reason."""
+    exe = tailscale_exe()
+    if not exe:
+        return "Tailscale isn't installed on this computer."
+    try:
+        r = subprocess.run([exe, "serve", "--bg", str(port)], capture_output=True, text=True, timeout=20, encoding="utf-8", errors="replace",
+                           stdin=subprocess.DEVNULL)
+        said = (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        err = e.stderr.decode("utf-8", "replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        return (out + err).strip() or "Tailscale didn't answer."
+    except OSError as e:
+        return str(e)
+    if r.returncode == 0:
+        return ""
+    if "denied" in said.lower() and sys.platform not in ("win32", "darwin"):
+        # Linux: Serve is root's to set until the user is made the operator, once
+        return "Tailscale lets only root do this until you run `sudo tailscale set --operator=$USER` once on that computer. Then try again."
+    return said or f"tailscale serve failed ({r.returncode})"
 
 
 def lan_ip() -> str | None:
@@ -4794,14 +4888,27 @@ def pairing_payload(url: str, token: str, local: str | None = None, name: str = 
     return json.dumps(body)
 
 
-def qr_lines(payload: str) -> list[str]:
-    """The pairing QR as terminal lines (half-block characters, two modules per row)."""
+def qr_matrix(payload: str) -> list[list[bool]]:
+    """The pairing QR as rows of modules, dark ones True, with a one-module quiet border."""
     import qrcode
 
     qr = qrcode.QRCode(border=1, error_correction=qrcode.constants.ERROR_CORRECT_L)
     qr.add_data(payload)
     qr.make(fit=True)
-    m = qr.get_matrix()
+    return [[bool(cell) for cell in row] for row in qr.get_matrix()]
+
+
+def pairing_reach(info: dict) -> str:
+    """How far a pairing code's address goes: "anywhere" (Tailscale, a public URL), "wifi" (this
+    network only) or "computer" (bound to loopback: no phone can reach it)."""
+    if info["url"] != info["local"]:
+        return "anywhere"
+    return "computer" if info["local"].startswith(("http://127.", "http://localhost")) else "wifi"
+
+
+def qr_lines(payload: str) -> list[str]:
+    """The pairing QR as terminal lines (half-block characters, two modules per row)."""
+    m = qr_matrix(payload)
     if len(m) % 2:
         m.append([False] * len(m[0]))
     blocks = {(True, True): "█", (True, False): "▀", (False, True): "▄", (False, False): " "}
