@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from vision import clis, config, providers, theme
+from vision import clis, config, procs, providers, theme
 from vision.config import load_config, save_provider_table
 
 SERVER, HOSTED, AGENT = "_server", "_hosted", "_agent"
@@ -408,15 +408,41 @@ class Wizard:
         self._ok(f"{p.label} is ready")
         return True
 
+    def _prereq(self, p) -> bool:
+        """What the installer itself needs (Node for an npm package): offered first, so the installer
+        is never run just to fail. False when it is still missing: the provider is skipped, and said so."""
+        io = self.io
+        missing = providers.missing_prereq(p.name)
+        if missing is None:
+            return True
+        need, tool = missing
+        cmd = tool.install_cmd()
+        io.say(f"  {p.product} installs with `{need}`, which comes with {tool.name}, and this computer doesn't have it yet.")
+        if cmd:
+            io.say(f"  {tool.name}'s installer:\n  [dim]$[/dim] [bold]{cmd}[/bold]")
+            if io.confirm("Run it now?", default=True):
+                io.run(cmd, shell=True)
+                procs.refresh_path()
+                if shutil.which(need):
+                    self._ok(f"{tool.name} is installed")
+                    return True
+                self._warn(f"{tool.name} didn't install.")
+        how = f"`{cmd}`" if cmd else f"[link={tool.url}]{tool.url}[/link]" if tool.url else f"`{need}`"
+        self._warn(f"Skipped {p.label}: it needs {tool.name} first. Install it ({how}), open a new terminal, then `vision providers`.")
+        return False
+
     def _install(self, p) -> bool:
         io = self.io
+        failed = False
         if p.install_cmd:
+            if not self._prereq(p):
+                return False
             io.say(f"  {p.product} isn't installed yet. Its installer:\n  [dim]$[/dim] [bold]{p.install_cmd}[/bold]")
             if io.confirm("Run it now?", default=True):
-                if io.run(p.install_cmd, shell=True) != 0:
-                    self._warn("The installer didn't finish cleanly.")
+                failed = io.run(p.install_cmd, shell=True) != 0
             else:
                 io.ask("Run it yourself, then press Enter")
+            procs.refresh_path()
         else:
             where = p.install_url or p.install_hint
             io.say(f"  {p.product} isn't installed yet. It installs from [link={where}]{where}[/link]")
@@ -426,7 +452,10 @@ class Wizard:
         if self._ready(p.name):
             self._ok(f"{p.product} is installed")
             return True
-        self._warn(f"Can't see `{p.cli}` yet. If it did install, open a new terminal so it's on PATH, then `vision providers`.")
+        if failed:
+            self._warn(f"The installer failed, so {p.product} isn't installed. `vision providers` tries it again.")
+        else:
+            self._warn(f"Can't see `{p.cli}` yet. If it did install, open a new terminal so it's on PATH, then `vision providers`.")
         return False
 
     def _name(self, default: str) -> str | None:

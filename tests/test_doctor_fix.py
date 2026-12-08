@@ -16,6 +16,7 @@ def _plain(output: str) -> str:
 class DoctorFixTests(unittest.TestCase):
     def setUp(self):
         real = importlib.util.find_spec
+        self.missing = {}  # provider -> what its installer needs and this machine lacks
         self.text_only = lambda name, *a, **k: None if name in ("numpy", "sounddevice", "soundfile", "faster_whisper") else real(name, *a, **k)
 
     def run_doctor(self, *args, infos, after=None, runs=None, service_state=None):
@@ -32,6 +33,8 @@ class DoctorFixTests(unittest.TestCase):
             patch("vision.selfupdate.check", return_value=selfupdate.Check(1, False)),
             patch("vision.selfupdate.commit", return_value=""),
             patch("vision.cli.subprocess.run", side_effect=lambda cmd, **k: runs.append(cmd)),
+            patch("vision.procs.refresh_path"),
+            patch("vision.providers.missing_prereq", side_effect=lambda p: self.missing.get(p)),
             patch("importlib.util.find_spec", self.text_only),
             patch("vision.service.installed", return_value=installed),
             patch("vision.service.running", return_value=running),
@@ -46,6 +49,14 @@ class DoctorFixTests(unittest.TestCase):
         finally:
             for p in patches:
                 p.stop()
+
+    def test_an_installer_missing_what_it_needs_says_so_and_is_not_run(self):
+        self.missing["codex"] = ("npm", providers.Prereq("Node.js", "https://nodejs.org"))
+        runs = []
+        r = self.run_doctor("--fix", "--yes", infos=[clis.CliInfo(p, error="not installed") for p in clis.PROVIDERS], runs=runs)
+        self.assertEqual(r.exit_code, 0, r.output)
+        self.assertIn("install Codex (`npm i -g @openai/codex`): it needs Node.js first (`npm` isn't on PATH): https://nodejs.org", _plain(r.output))
+        self.assertNotIn("npm i -g @openai/codex", runs)
 
     def test_a_missing_cli_with_an_installer_is_installed_and_checked_again(self):
         missing = [clis.CliInfo(p, error="not installed") for p in clis.PROVIDERS]

@@ -193,6 +193,31 @@ def user_shell(command: str) -> list[str]:
     return [exe, "-NoProfile", "-NonInteractive", "-Command", setup + command]
 
 
+def refresh_path() -> None:
+    """Add to this process's PATH what an installer has just added to the user's. Windows keeps PATH
+    in the registry and a running process never hears of a change, so a tool installed a moment ago
+    stays invisible until a new terminal; elsewhere installers use directories already on PATH."""
+    if not WINDOWS:
+        return
+    import winreg
+
+    have = {p.rstrip("\\").lower() for p in os.environ.get("PATH", "").split(os.pathsep) if p}
+    new: list[str] = []
+    for root, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                      (winreg.HKEY_CURRENT_USER, "Environment")):
+        try:
+            with winreg.OpenKey(root, key) as k:
+                value = str(winreg.QueryValueEx(k, "Path")[0])
+        except OSError:
+            continue
+        for part in os.path.expandvars(value).split(os.pathsep):
+            if part and part.rstrip("\\").lower() not in have:
+                have.add(part.rstrip("\\").lower())
+                new.append(part)
+    if new:
+        os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", ""), *new])
+
+
 def bash() -> str | None:
     """Where bash is, None if nowhere. On Windows that means Git Bash, the one Claude Code uses too:
     the `bash` in System32 is WSL's launcher, which runs commands in another machine's filesystem."""

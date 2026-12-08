@@ -61,6 +61,42 @@ class AcpAgent:
 
 
 @dataclass(frozen=True)
+class Prereq:
+    """Something a provider's installer needs that Vision doesn't ship: what it is called, where it
+    comes from, and the one line that installs it where a package manager makes that possible."""
+
+    name: str  # "Node.js"
+    url: str
+    installers: tuple[tuple[str, str, str], ...] = ()  # (sys.platform, the manager it needs on PATH, the line)
+
+    def install_cmd(self) -> str:
+        """The line for this machine, "" when it has no package manager Vision knows a line for."""
+        import shutil
+        import sys
+
+        return next((line for platform, manager, line in self.installers if platform == sys.platform and shutil.which(manager)), "")
+
+
+# Linux is left to the page: every distribution packages Node its own way.
+PREREQS = {
+    "npm": Prereq("Node.js", "https://nodejs.org", (
+        ("win32", "winget", "winget install -e --id OpenJS.NodeJS.LTS"),
+        ("darwin", "brew", "brew install node"),
+    )),
+}
+
+
+def missing_prereq(name: str) -> tuple[str, Prereq] | None:
+    """(the command, how to get it) when provider `name`'s installer needs something that isn't on PATH."""
+    import shutil
+
+    need = cap(name, "install_needs", "")
+    if not need or shutil.which(need):
+        return None
+    return need, PREREQS.get(need) or Prereq(need, "")
+
+
+@dataclass(frozen=True)
 class Provider:
     name: str  # "claude", as in [providers] enabled and on the wire
     label: str  # "Claude", the /model tab and every short mention
@@ -75,6 +111,7 @@ class Provider:
     turn_env: tuple[tuple[str, str], ...] = ()  # set for its own turns
     install_hint: str = ""  # `vision doctor`'s "Install:" line
     install_cmd: str = ""  # a shell line the guided setup can run to install it ("" = only a page to visit)
+    install_needs: str = ""  # a command that line needs on PATH first ("npm"); PREREQS says how to get it
     install_url: str = ""  # where to get it when there is no command
     login_cmd: tuple[str, ...] = ()  # what to run, interactively, to log in
     update_args: tuple[str, ...] = ("update",)
@@ -166,7 +203,7 @@ REGISTRY: dict[str, Provider] = {p.name: p for p in (
         "vision.codex:CodexBrain", "OpenAI Codex",
         cli="codex", home_env="CODEX_HOME", npm_package="@openai/codex", reads_instructions=("AGENTS.md",),
         install_hint="npm i -g @openai/codex, then run `codex login`", models_args=("debug", "models"),
-        install_cmd="npm i -g @openai/codex", login_cmd=("codex", "login"),
+        install_cmd="npm i -g @openai/codex", install_needs="npm", login_cmd=("codex", "login"),
         has_usage=True, banked_resets=True, conversation="vision.codex_voice:CodexConversation",
         default_effort_note="Codex default", title_scanner="_scan_codex", icon="terminal", tint="#0F997A",
         hooks={

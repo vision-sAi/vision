@@ -99,6 +99,32 @@ class Shells(unittest.TestCase):
             self.assertIsNone(procs.bash())
 
 
+@unittest.skipUnless(procs.WINDOWS, "PATH lives in the registry only on Windows")
+class RefreshPath(unittest.TestCase):
+    def registry(self, paths):
+        import winreg
+
+        opened = mock.patch.object(winreg, "OpenKey", side_effect=lambda root, name: mock.MagicMock(__enter__=mock.Mock(return_value=root)))
+        read = mock.patch.object(winreg, "QueryValueEx", side_effect=lambda root, name: (paths[root], 1))
+        return opened, read
+
+    def test_what_an_installer_added_to_the_registry_joins_this_process(self):
+        import winreg
+
+        paths = {winreg.HKEY_LOCAL_MACHINE: "C:\\here\\;C:\\tools\\nodejs\\", winreg.HKEY_CURRENT_USER: "%APPDATA%\\npm;c:\\HERE"}
+        opened, read = self.registry(paths)
+        with mock.patch.dict(os.environ, {"PATH": "C:\\here", "APPDATA": "C:\\data\\Roaming"}), opened, read:
+            procs.refresh_path()
+            self.assertEqual(os.environ["PATH"].split(os.pathsep), ["C:\\here", "C:\\tools\\nodejs\\", "C:\\data\\Roaming\\npm"])
+
+    def test_a_registry_that_cannot_be_read_changes_nothing(self):
+        import winreg
+
+        with mock.patch.dict(os.environ, {"PATH": "C:\\here"}), mock.patch.object(winreg, "OpenKey", side_effect=OSError):
+            procs.refresh_path()
+            self.assertEqual(os.environ["PATH"], "C:\\here")
+
+
 class Locks(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
