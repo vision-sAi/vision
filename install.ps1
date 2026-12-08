@@ -40,10 +40,13 @@ Ok (uv --version)
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 $empty = -not (Get-ChildItem -Force $dest | Select-Object -First 1)
 if ((Have 'git') -and (Test-Path (Join-Path $dest '.git'))) {
+    # an install from when the clone below was one commit deep: the rest of its history, once, so
+    # Vision can count its commits for its version (a few MB; failing changes nothing but the number)
+    if ((git -C $dest rev-parse --is-shallow-repository) -eq 'true') { git -C $dest fetch --quiet --unshallow }
     git -C $dest pull --quiet --ff-only
     if ($LASTEXITCODE) { Die "Couldn't update $dest (local changes?). Fix it there, or remove it and run this again." }
 } elseif ((Have 'git') -and $empty) {
-    git clone --quiet --depth 1 --branch $branch $repo $dest
+    git clone --quiet --single-branch --branch $branch $repo $dest
     if ($LASTEXITCODE) { Die "Couldn't download Vision from $repo." }
 } else {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "vision-$PID.tar.gz"

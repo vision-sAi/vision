@@ -150,11 +150,12 @@ class UpdateCheckTests(unittest.TestCase):
 
     def test_versions_table_says_where_vision_itself_stands(self):
         def row(own, installed=True):
-            with patch.object(selfupdate, "commit", return_value="ac67334 · 2026-12-07"), patch.object(selfupdate, "installed", return_value=installed):
+            with patch.object(selfupdate, "commit", return_value="ac67334 · 2026-12-07"), patch.object(selfupdate, "installed", return_value=installed), \
+                    patch.object(selfupdate, "version", return_value="0.2.83"):
                 text = _render(_versions_renderable([], own=own))
             return next(line for line in text.splitlines() if "Vision" in line)
 
-        self.assertIn("· ac67334 · 2026-12-07", row(selfupdate.Check(1, False)))  # which commit, not only 0.1.0
+        self.assertIn("0.2.83 · ac67334 · 2026-12-07", row(selfupdate.Check(1, False)))
         self.assertIn("up to date", row(selfupdate.Check(1, False)))
         self.assertIn("available · vision upgrade", row(selfupdate.Check(1, True)))
         self.assertIn("available · git pull", row(selfupdate.Check(1, True), installed=False))

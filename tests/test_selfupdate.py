@@ -43,6 +43,45 @@ class CommitTests(unittest.TestCase):
                 self.assertEqual(selfupdate.commit(), "")
 
 
+class VersionTests(unittest.TestCase):
+    def setUp(self):
+        selfupdate._version.clear()
+        self.addCleanup(selfupdate._version.clear)
+
+    def version(self, answers, checkout=True):
+        selfupdate._version.clear()
+        with patch.object(selfupdate, "is_checkout", return_value=checkout), patch.object(selfupdate, "_git", git(answers)), \
+                patch("vision.__version__", "0.2.0"):
+            return selfupdate.version()
+
+    def test_the_last_number_is_the_count_of_commits(self):
+        self.assertEqual(self.version({"rev-parse": (0, "false\n"), "rev-list": (0, "83\n")}), "0.2.83")
+
+    def test_the_written_version_stands_when_the_commits_cannot_be_counted(self):
+        self.assertEqual(self.version({}, checkout=False), "0.2.0")  # a tarball install
+        self.assertEqual(self.version({"rev-parse": (0, "true\n"), "rev-list": (0, "1\n")}), "0.2.0")  # cut off from its past
+        self.assertEqual(self.version({"rev-parse": (0, "false\n"), "rev-list": (128, "")}), "0.2.0")
+        selfupdate._version.clear()
+        with patch.object(selfupdate, "is_checkout", return_value=True), patch.object(selfupdate, "_git", side_effect=FileNotFoundError("git")):
+            self.assertEqual(selfupdate.version(), __import__("vision").__version__)
+
+    def test_git_is_asked_once(self):
+        with patch.object(selfupdate, "is_checkout", return_value=True), \
+                patch.object(selfupdate, "_git", side_effect=git({"rev-parse": (0, "false\n"), "rev-list": (0, "7\n")})) as asked:
+            self.assertEqual(selfupdate.version(), selfupdate.version())
+            self.assertEqual(asked.call_count, 2)
+
+    def test_every_place_the_version_is_written_agrees(self):
+        import importlib.util
+
+        import vision
+
+        spec = importlib.util.spec_from_file_location("vision_version_script", REPO / "scripts" / "version.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        self.assertEqual(set(script.read().values()), {vision.__version__}, script.read())
+
+
 class BehindTests(unittest.TestCase):
     def behind(self, answers, checkout=True):
         with patch.object(selfupdate, "is_checkout", return_value=checkout), patch.object(selfupdate, "_git", git(answers)):
