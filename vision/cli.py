@@ -5410,6 +5410,19 @@ def setup(
     console.print(f"[ok]✓[/ok] config: {CONFIG_PATH}")
 
 
+def _run_installer(provider: str, cmd: str) -> None:
+    """A provider CLI's installer, for `doctor --fix`. Raises with the reason when what the installer
+    itself needs is missing, rather than running it to fail with the shell's own error."""
+    from vision import procs, providers
+
+    if missing := providers.missing_prereq(provider):
+        need, tool = missing
+        how = tool.install_cmd() or tool.url
+        raise RuntimeError(f"it needs {tool.name} first (`{need}` isn't on PATH)" + (f": {how}" if how else ""))
+    subprocess.run(cmd, shell=True, check=True)
+    procs.refresh_path()
+
+
 @app.command()
 def doctor(
     usage: bool = typer.Option(True, "--usage/--no-usage", help="Also show every provider's subscription usage."),
@@ -5446,7 +5459,7 @@ def doctor(
     infos = {i.provider: i for i in clis.cli_versions()}
     for i in list(infos.values()):
         install_cmd = cap(i.provider, "install_cmd", "")
-        if not i.ok and install_cmd and repair(f"install {i.label} (`{install_cmd}`)", lambda c=install_cmd: subprocess.run(c, shell=True, check=True)):
+        if not i.ok and install_cmd and repair(f"install {i.label} (`{install_cmd}`)", lambda p=i.provider, c=install_cmd: _run_installer(p, c)):
             infos[i.provider] = clis.cli_version(i.provider)
     with console.status("[dim]checking for CLI updates…[/dim]"):
         checks = {p: clis.check_update(p) for p, i in infos.items() if i.ok}

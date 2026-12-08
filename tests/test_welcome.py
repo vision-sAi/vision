@@ -90,6 +90,7 @@ class WizardCase(unittest.TestCase):
                          patch("vision.config.save_brain_defaults", side_effect=lambda m, e: self.saved.append((m, e))),
                          patch("vision.cli.save_brain_defaults", side_effect=lambda m, e: self.saved.append((m, e))),
                          patch.object(clis, "refresh_models_soon"),
+                         patch.object(welcome.procs, "refresh_path"),  # the registry's PATH would bring this machine's CLIs back
                          # no CLI anywhere: not on PATH, and not at the ~/.local/bin fallbacks the finders try
                          patch.dict(os.environ, {"PATH": "/nonexistent", "HOME": self.tmp.name}),
                          patch.object(welcome, "list_models", side_effect=lambda url, key="", timeout=4: self.servers.get(url))]
@@ -242,6 +243,38 @@ class WizardTests(WizardCase):
         self.assertIn("Can't see `grok` yet", self.text(io))
         self.assertIn("Nothing's ready yet", self.text(io))
         self.assertEqual((ready, self.saved), ([], []))
+
+    def test_an_installer_that_fails_is_reported_as_that(self):
+        io = ScriptedIO(ticks=["claude"], run_rc=1)
+        ready = self.wizard(io).run()
+        self.assertEqual(io.ran, [providers.REGISTRY["claude"].install_cmd])
+        self.assertIn("The installer failed, so Claude Code isn't installed", self.text(io))
+        self.assertNotIn("If it did install", self.text(io))
+        self.assertEqual(ready, [])
+
+    def test_what_an_installer_needs_is_installed_first(self):
+        io = ScriptedIO(ticks=["codex"], confirms=[True, True, False])  # Node, Codex, no sign-in
+
+        def find():
+            if "npm i -g @openai/codex" not in io.ran:
+                raise RuntimeError("not found")
+            return "/usr/bin/codex"
+
+        with patch.object(providers.Prereq, "install_cmd", return_value="get-node"), patch("vision.codex.find_codex", side_effect=find),                 patch("shutil.which", side_effect=lambda n: "/usr/bin/npm" if n == "npm" and "get-node" in io.ran else None):
+            self.wizard(io).run()
+        self.assertEqual(io.ran, ["get-node", "npm i -g @openai/codex"])
+        self.assertIn("installs with `npm`, which comes with Node.js", self.text(io))
+        self.assertIn("Node.js is installed", self.text(io))
+        self.assertIn("Codex is installed", self.text(io))
+
+    def test_an_installer_missing_what_it_needs_is_not_run(self):
+        io = ScriptedIO(ticks=["codex"])
+        with patch.object(providers.Prereq, "install_cmd", return_value=""), patch("shutil.which", return_value=None):
+            ready = self.wizard(io).run()
+        self.assertEqual(io.ran, [])  # no `npm i` just to watch it fail
+        self.assertIn("Skipped Codex: it needs Node.js first. Install it (https://nodejs.org)", self.text(io))
+        self.assertNotIn("Can't see `codex` yet", self.text(io))
+        self.assertEqual(ready, [])
 
     def test_a_pasted_key_is_saved_privately_and_a_long_model_list_is_narrowed(self):
         self.servers["https://openrouter.ai/api/v1"] = [f"m/{i}" for i in range(40)]
