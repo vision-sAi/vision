@@ -5627,6 +5627,7 @@ all-cpu = [
 serve = [
     { name = "cryptography" },
     { name = "fastapi" },
+    { name = "httpx", extra = ["http2"] },
     { name = "imageio-ffmpeg" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -5707,7 +5708,6 @@ voice-nvidia = [
 ]
 weather = [
     { name = "cryptography" },
-    { name = "httpx", extra = ["http2"] },
 ]
 
 [package.metadata]
@@ -5717,7 +5717,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'serve'", specifier = ">=0.110" },
     { name = "faster-whisper", marker = "extra == 'voice-common'", specifier = ">=1.1" },
     { name = "faster-whisper", marker = "extra == 'voice-mac'", specifier = ">=1.1" },
-    { name = "httpx", extras = ["http2"], marker = "extra == 'weather'", specifier = ">=0.27" },
+    { name = "httpx", extras = ["http2"], marker = "extra == 'serve'", specifier = ">=0.27" },
     { name = "imageio-ffmpeg", marker = "extra == 'serve'", specifier = ">=0.5" },
     { name = "mlx-audio", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'voice-mac'", specifier = ">=0.5.7" },
     { name = "numpy", marker = "extra == 'serve'" },
