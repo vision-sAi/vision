@@ -53,13 +53,15 @@ the installers as artifacts (unsigned; releases are below).
 
 ## Releasing
 
-    node scripts/version.mjs 0.2.0      # tauri.conf.json, package.json and Cargo.toml together
-    git commit -am "Desktop app 0.2.0" && git tag desktop-v0.2.0 && git push origin master desktop-v0.2.0
+Nothing to run: every merge to master that changes `desktop/` runs `.github/workflows/desktop-release.yml`,
+which builds a universal macOS app (Apple Silicon and Intel), Linux deb, rpm and AppImage, and a Windows
+`-setup.exe` and `.msi` (not code signed: SmartScreen asks before the first run), in a **draft** GitHub
+Release with the updater's `latest.json`. A newer merge replaces a draft still waiting, so there is only ever
+one. The version's last number is the commit count, the same number Vision itself shows for that commit;
+the first two are written in the files and moved at a milestone with `node scripts/version.mjs 0.3`.
 
-The tag runs `.github/workflows/desktop-release.yml`: a universal macOS app (Apple Silicon and Intel),
-Linux deb, rpm and AppImage, and a Windows `-setup.exe` and `.msi` (not code signed: SmartScreen asks before
-the first run), in a **draft** GitHub Release with the updater's `latest.json`. Look it over and
-publish it; installed apps find it on their next check (at launch and every six hours). The Mac app, an
+Look the draft over and publish it; that makes its `desktop-v<version>` tag, and installed apps find it on
+their next check (at launch and every six hours). The Mac app, an
 AppImage and a Windows install update themselves ("Restart to update"; on Windows the new setup runs, closes
 the app and opens the new one); an rpm or deb install is offered the download.
 
