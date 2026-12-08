@@ -511,7 +511,10 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
     box.append(el("div", "note-text", m.text));
     return box;
   }
-  box.append(...replyBody(m));
+  // A turn that failed before saying anything (a usage limit) arrives with its error as its text too:
+  // the error box below says it once.
+  const echo = !!m.error && m.text.trim() === m.error.trim();
+  box.append(...replyBody(echo ? { ...m, text: "" } : m));
   // While a tool or agent runs, its own row carries the spinner and says what it is doing: a second
   // line under it ("using Bash…") only repeated that.
   const toolRunning = m.tools.some((t) => !t.done) || m.agents.some((a) => !a.done);
