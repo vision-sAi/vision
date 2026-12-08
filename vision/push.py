@@ -16,7 +16,7 @@ Apple carry ciphertext; the app's notification extension unseals it on the phone
 Devices live in ~/.local/share/vision/push_devices.json (0600): [{token, key, sandbox, name, seen}].
 A token Apple calls dead is dropped; one registered against the other environment (a development
 build uses Apple's sandbox, TestFlight and the App Store the production host) is retried there and
-remembered. Signing and sealing need the `cryptography` package (the `weather` extra brings it, and httpx).
+remembered. Signing and sealing need the `cryptography` package (the `serve` extra brings it, and httpx).
 """
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ _lock = threading.Lock()
 _jwt: tuple[float, str, str] | None = None  # (minted, key id, token)
 _curl_h2: bool | None = None  # whether the curl on PATH speaks HTTP/2, once checked
 NO_HTTP2 = ("push needs HTTP/2, which is all APNs speaks: a curl built with it, or httpx[http2] "
-            "(the `weather` extra brings it)")
+            "(the `serve` extra brings it)")
 
 
 class PushError(Exception):
