@@ -36,8 +36,9 @@ function deliver(handler: { line: (t: string) => void; done: (c: number) => void
 }
 
 /** Run a setup step to the end; each line it prints goes to `line`. Resolves with its exit code. */
-export async function step(action: string, line: (text: string) => void, name?: string): Promise<number> {
+export async function step(action: string, line: (text: string) => void, name?: string, started?: (run: number) => void): Promise<number> {
   const run = await invoke<number>("setup_run", { action, name: name ?? null });
+  started?.(run);  // what `setup_cancel` takes, for a step the user gives up on
   return new Promise((resolve) => {
     const handler = { line, done: resolve };
     runs.set(run, handler);
@@ -175,7 +176,8 @@ export async function subscriptions(first = false) {
   card.append(foot);
   show(card);
 
-  const busy = new Set<string>();
+  const busy = new Map<string, number | null>();  // provider -> its running step (null until it has started)
+  const cancelled = new Set<string>();
   const draw = async () => {
     let rows: Json[];
     try { rows = await invoke<Json[]>("provider_status"); } catch (e) {
@@ -190,14 +192,23 @@ export async function subscriptions(first = false) {
       const status = el("div", "sub-status");
       if (busy.has(r.name)) {
         status.append(el("span", "state running"), el("span", "dim small", r.installed ? "Finish signing in in your browser…" : "Installing…"));
+        // A sign-in waits on the browser for as long as it takes, and a closed tab tells it nothing.
+        const run = busy.get(r.name);
+        if (run != null) {
+          const stop = el("button", "link small", "Cancel");
+          stop.onclick = () => { cancelled.add(r.name); stop.remove(); invoke("setup_cancel", { run }).catch(() => {}); };
+          status.append(stop);
+        }
       } else if (r.signed_in) {
         status.append(el("span", "pill ready", "Ready"));
       } else {
         const act = async (action: string) => {
-          busy.add(r.name); draw();
+          busy.set(r.name, null); draw();
           const lines: string[] = [];
-          const code = await step(action, (t) => lines.push(t), r.name).catch((e) => { lines.push(String(e)); return -1; });
+          const code = await step(action, (t) => lines.push(t), r.name, (run) => { busy.set(r.name, run); draw(); })
+            .catch((e) => { lines.push(String(e)); return -1; });
           busy.delete(r.name);
+          if (cancelled.delete(r.name)) { draw(); return; }  // stopped on purpose: nothing went wrong
           if (code !== 0) host.toast(`${r.product}: ${lines.filter(Boolean).slice(-1)[0] ?? "it didn't finish"}`);
           draw();
         };
