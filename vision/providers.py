@@ -70,18 +70,34 @@ class Prereq:
     installers: tuple[tuple[str, str, str], ...] = ()  # (sys.platform, the manager it needs on PATH, the line)
 
     def install_cmd(self) -> str:
-        """The line for this machine, "" when it has no package manager Vision knows a line for."""
+        """The line for this machine, "" when it has no package manager Vision knows a line for. A line
+        that starts with sudo runs as it is for root, and is left out where there is no sudo to ask."""
+        import os
         import shutil
         import sys
 
-        return next((line for platform, manager, line in self.installers if platform == sys.platform and shutil.which(manager)), "")
+        for platform, manager, line in self.installers:
+            if platform != sys.platform or not shutil.which(manager):
+                continue
+            if line.startswith("sudo "):
+                if getattr(os, "geteuid", lambda: 1)() == 0:
+                    return line.removeprefix("sudo ")
+                if not shutil.which("sudo"):
+                    continue
+            return line
+        return ""
 
 
-# Linux is left to the page: every distribution packages Node its own way.
+# Linux: the distribution's own package, through whichever manager it has. It asks for the password
+# itself (the guided setup runs it in the terminal); a distribution with none of these gets the page.
 PREREQS = {
     "npm": Prereq("Node.js", "https://nodejs.org", (
         ("win32", "winget", "winget install -e --id OpenJS.NodeJS.LTS"),
         ("darwin", "brew", "brew install node"),
+        ("linux", "apt-get", "sudo apt-get install -y nodejs npm"),
+        ("linux", "dnf", "sudo dnf install -y nodejs npm"),
+        ("linux", "pacman", "sudo pacman -S --needed --noconfirm nodejs npm"),
+        ("linux", "zypper", "sudo zypper install -y nodejs npm"),
     )),
 }
 
