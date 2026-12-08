@@ -39,8 +39,9 @@ CODEX_HOME = os.path.expanduser(os.environ.get("CODEX_HOME", "~/.codex"))
 CODEX_MODELS_CACHE = os.path.join(CODEX_HOME, "models_cache.json")
 GROK_HOME = os.path.expanduser(os.environ.get("GROK_HOME", "~/.grok"))
 GROK_MODELS_CACHE = os.path.join(GROK_HOME, "models_cache.json")
-# Typed nickname for a provider's newest model (`/model grok` → Grok's current default); see provider_default.
-NICKNAMES = {"grok": "grok"}
+# Typed nickname for a provider's own default model (`/model grok` → Grok's newest, `/model claude` → the
+# one Claude Code starts on); see provider_default.
+NICKNAMES = {"grok": "grok", "claude": "claude"}
 PROVIDER_LABELS = {p.name: p.label for p in _REGISTRY.values()}
 PROVIDER_CLIS = {p.name: p.product for p in _REGISTRY.values()}
 
@@ -49,7 +50,7 @@ PROVIDER_CLIS = {p.name: p.product for p in _REGISTRY.values()}
 class ModelInfo:
     provider: str  # "claude" | "codex" | "grok" | "local"
     alias: str  # what cfg.brain.model holds
-    label: str  # "Fable 5.1", "GPT-5.6 Sol"
+    label: str  # "Opus 5.5", "GPT-5.6 Sol"
     description: str
     efforts: tuple[str, ...]  # base levels the model honours, ascending; () = no effort setting at all
     top: str | None = None  # "ultracode" | "ultra" | None
@@ -66,10 +67,23 @@ class ModelInfo:
         return self.efforts + ((self.top,) if self.top else ())
 
 
-# Fallback if Claude Code has not been asked yet; normally its own catalogue replaces this list (below).
-# Verified on Claude Code 2.1.273: Fable 5.1, Opus 5 and Sonnet 5 honour every level including
-# xhigh/max and accept ultracode; Haiku 4.5 has no effort parameter at all (every value is dropped).
-_CLAUDE_FALLBACK = [
+# Vision keeps no list of Claude's models. The list is Claude Code's own (below), and until it has been
+# read there is one row: Claude Code's default, run with no --model at all. A list written here names
+# last season's models from the day Anthropic ships new ones, and a new install showed exactly that.
+# The row's alias is the provider's nickname, so once the list is read "claude" goes on meaning the model
+# Claude Code starts on, by then with its real name and effort levels.
+DEFAULT_ALIAS = "claude"
+_CLAUDE_DEFAULT = [ModelInfo("claude", DEFAULT_ALIAS, "Default", "whichever model Claude Code runs by default", EFFORT_ORDER)]
+# What Vision does keep, for the family nicknames Claude Code takes as --model: its own one-line
+# description and the order the picker shows them in. Both apply only to a row Claude Code lists.
+_CLAUDE_FAMILIES = {
+    "fable": "most capable, slowest; best for hard problems",
+    "opus": "very capable, good all-rounder",
+    "sonnet": "fast and strong; best for voice conversations",
+    "haiku": "fastest and lightest",
+}
+# The tests' Claude list (see CATALOGUES_ON): their expectations name these, and nothing else reads them.
+_CLAUDE_TEST_MODELS = [
     ModelInfo("claude", "fable", "Fable 5.1", "most capable, slowest; best for hard problems", EFFORT_ORDER, "ultracode"),
     ModelInfo("claude", "opus", "Opus 5", "very capable, good all-rounder", EFFORT_ORDER, "ultracode"),
     ModelInfo("claude", "sonnet", "Sonnet 5", "fast and strong; best for voice conversations", EFFORT_ORDER, "ultracode"),
@@ -79,7 +93,7 @@ _CLAUDE_FALLBACK = [
 # Every provider's list comes from the provider itself and is refreshed while Vision runs (clis.refresh_models),
 # so a new model, family or effort level shows up without an edit: Claude Code's `initialize` control
 # response (cached below), the Codex and Grok CLIs' own caches, and the local server's /v1/models.
-# Tests use the fallbacks and never ask: their expectations name those models.
+# Tests never ask: they get a fixed list each, whose models their expectations name.
 CATALOGUES_ON = "unittest" not in sys.modules
 CLAUDE_MODELS_CACHE = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")), "vision", "claude_models.json")
 
@@ -128,7 +142,7 @@ def claude_models_from_catalogue(rows) -> list[ModelInfo]:
     """ModelInfo rows from Claude Code's `initialize` models list. A known family keeps its short alias
     ("fable", even when Claude Code lists "claude-fable-5-1[1m]") and Vision's own description; a new one
     is named by whatever Claude Code's picker would pass as --model. Any model taking xhigh gets ultracode."""
-    known = {m.alias: m for m in _CLAUDE_FALLBACK}
+    known = _CLAUDE_FAMILIES
     out: list[ModelInfo] = []
     for r in rows if isinstance(rows, list) else []:
         if not isinstance(r, dict):
@@ -144,25 +158,38 @@ def claude_models_from_catalogue(rows) -> list[ModelInfo]:
         levels = (r.get("supportedEffortLevels") or []) if r.get("supportsEffort") else []
         efforts = tuple(lv for lv in EFFORT_ORDER if lv in levels)
         desc = str(r.get("description") or "").partition(" · ")[2].strip().rstrip(".")
-        desc = known[alias].description if alias in known else (desc[:1].lower() + desc[1:] if desc else "Claude model")
+        desc = known[alias] if alias in known else (desc[:1].lower() + desc[1:] if desc else "Claude model")
         out.append(ModelInfo("claude", alias, _id_label(resolved), desc, efforts, "ultracode" if "xhigh" in efforts else None, model_id=resolved))
-    order = [m.alias for m in _CLAUDE_FALLBACK]
+    order = list(known)
     out.sort(key=lambda m: order.index(m.alias) if m.alias in order else len(order))
     return out
 
 
-def _claude_models_from_cache() -> list[ModelInfo] | None:
+def claude_default_from_catalogue(rows) -> str:
+    """The alias of the model Claude Code itself starts on: what its "default" row resolves to, as the
+    list above names it. "" when the list has no such row, or names a model the list leaves out."""
+    listed = claude_models_from_catalogue(rows)
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict) and r.get("value") == "default":
+            resolved = str(r.get("resolvedModel") or "").split("[")[0]
+            return next((m.alias for m in listed if m.model_id == resolved), "")
+    return ""
+
+
+def _claude_rows_from_cache():
     if not CATALOGUES_ON:
         return None
     try:
         with open(CLAUDE_MODELS_CACHE, encoding="utf-8") as f:
-            return claude_models_from_catalogue(json.load(f).get("models")) or None
+            return json.load(f).get("models")
     except (OSError, ValueError, AttributeError):
         return None
 
 
-_cached = _claude_models_from_cache()
-CLAUDE_MODELS = _cached or list(_CLAUDE_FALLBACK)
+_rows = _claude_rows_from_cache()
+_cached = claude_models_from_catalogue(_rows) or None
+CLAUDE_MODELS = _cached or list(_CLAUDE_DEFAULT if CATALOGUES_ON else _CLAUDE_TEST_MODELS)
+_CLAUDE_OWN_DEFAULT = [claude_default_from_catalogue(_rows)]  # what Claude Code starts on, "" until its list says
 # Providers whose list came from the provider itself (a CLI cache or a fetch), not a fallback above: only
 # these can say a saved model is gone (see usable_model).
 LIVE: set[str] = {"claude"} if _cached else set()
@@ -343,6 +370,7 @@ def set_claude_catalogue(rows) -> bool:
         return False
     _swap("claude", new)
     LIVE.add("claude")
+    _CLAUDE_OWN_DEFAULT[0] = claude_default_from_catalogue(rows)
     if CATALOGUES_ON:
         try:
             os.makedirs(os.path.dirname(CLAUDE_MODELS_CACHE), exist_ok=True)
@@ -417,12 +445,14 @@ def endpoint_model(alias: str) -> str:
 
 
 def provider_default(provider: str) -> str:
-    """The model a provider means when none is named: Opus for Claude, else the provider's first listed
-    model (Codex's own priority order, Grok's newest, whatever the local server serves)."""
+    """The model a provider means when none is named: for Claude the one Claude Code itself starts on,
+    else the provider's first listed model (Codex's own priority order, Grok's newest, whatever the local
+    server serves)."""
     models = _LISTS.get(provider) or []
     preferred = _REGISTRY[provider].default_model if provider in _REGISTRY else ""
-    if preferred and any(m.alias == preferred for m in models):
-        return preferred
+    for alias in ((_CLAUDE_OWN_DEFAULT[0] if provider == "claude" else ""), preferred):
+        if alias and any(m.alias == alias for m in models):
+            return alias
     return models[0].alias if models else ""
 
 
@@ -497,7 +527,7 @@ def provider_for(alias: str) -> str:
     head, sep, _ = a.partition("/")
     if sep and head in _REGISTRY and not _REGISTRY[head].builtin:
         return head  # a config-defined server's model: "ollama/qwen3"
-    for m in _CLAUDE_FALLBACK + _CODEX_FALLBACK + _GROK_FALLBACK + _LOCAL_FALLBACK:  # dropped from a fetched list since
+    for m in _CODEX_FALLBACK + _GROK_FALLBACK + _LOCAL_FALLBACK:  # dropped from a fetched list since (a Claude name falls through to Claude)
         if m.alias == a:
             return m.provider
     if a.startswith("grok"):

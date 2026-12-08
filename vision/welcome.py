@@ -568,7 +568,8 @@ class Wizard:
         from vision import models
         from vision.models import coerce_effort, find, model_label, provider_default
 
-        clis.refresh_models_soon(ready, max_age=0)  # their lists, for /model
+        asked = self._ask_for_lists(ready)  # a CLI that has never given its list is asked now: the picker below shows it
+        clis.refresh_models_soon([n for n in ready if n not in asked], max_age=0)  # the rest of their lists, for /model
         for n in ready:  # a server's list is needed now, to offer its models below
             if providers.endpoint_for(n, self.cfg) is not None and not provider_default(n):
                 try:
@@ -601,6 +602,32 @@ class Wizard:
         if not self.first_run:  # the first chat opens full screen over it, with set_up_note() instead
             io.say(self._card(ready, model_label(model) or model) if changed or chosen else "[dim]Nothing changed.[/dim]")
         return ready
+
+    def _ask_for_lists(self, ready: list[str]) -> list[str]:
+        """Each CLI's own model list, read before the picker for one that has never given it (a new
+        install). Vision has no list of Claude's models to show in the meantime, and a CLI installed long
+        ago lists only the models it knew then, so it is offered its update first. A CLI that can't be
+        asked (offline) keeps what it has: for Claude, the one row that is Claude Code's default.
+        Returns the providers asked."""
+        from vision import models
+
+        asked: list[str] = []
+        if not models.CATALOGUES_ON:
+            return asked
+        io = self.io
+        for n in ready:
+            p = providers.REGISTRY[n]
+            if not p.cli or n in models.LIVE:
+                continue
+            with io.working(f"Checking {p.product} is up to date…"):
+                check = clis.check_update(n)
+            if check.available and io.confirm(f"{p.product} {check.current} is behind ({check.latest} is out), so its model list may be too. Update it now?", default=True):
+                if clis.update_cli(n, stream=True).returncode != 0:
+                    self._warn(f"{p.product} didn't update. `vision update {n}` tries it again.")
+            with io.working(f"Asking {p.product} for its models…"):
+                clis.refresh_models(n, max_age=0)
+            asked.append(n)
+        return asked
 
     def _card(self, ready: list[str], model: str):
         from rich.box import ROUNDED

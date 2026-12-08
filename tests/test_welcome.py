@@ -210,6 +210,49 @@ class WizardTests(WizardCase):
         self.assertEqual(io.asked[-1], ("Which model should Vision start on?", ["opus", "sonnet"]))
         self.assertIn("All set.", self.text(io))
 
+    def claude_signed_in(self):
+        creds = Path(self.tmp.name) / ".claude"
+        creds.mkdir()
+        (creds / ".credentials.json").write_text("{}")
+        return patch("vision.brain.find_claude", return_value="/usr/local/bin/claude")
+
+    def test_a_cli_that_never_gave_its_models_is_asked_before_the_picker(self):
+        from vision import models
+
+        io, asked = ScriptedIO(ticks=["claude"], picks=["opus"]), []
+        with self.claude_signed_in(), patch.object(models, "CATALOGUES_ON", True), patch.object(models, "LIVE", set()), \
+                patch.object(clis, "check_update", return_value=clis.UpdateCheck("claude", current="2.1.300", latest="2.1.300")), \
+                patch.object(clis, "update_cli") as update, patch.object(clis, "refresh_models", side_effect=lambda n, **k: asked.append((n, k))), \
+                patch.object(clis, "refresh_models_soon") as soon:
+            self.wizard(io, first_run=True).run()
+        self.assertEqual(asked, [("claude", {"max_age": 0})])  # read now, not in the background behind the picker
+        self.assertEqual(io.checks[-2:], ["Checking Claude Code is up to date…", "Asking Claude Code for its models…"])
+        self.assertEqual(soon.call_args.args[0], [])  # and not asked a second time
+        update.assert_not_called()
+        self.assertEqual(io.asked[-1][0], "Which model should Vision start on?")
+
+    def test_an_old_cli_is_offered_its_update_before_its_models_are_read(self):
+        from vision import models
+
+        io, order = ScriptedIO(ticks=["claude"], picks=["opus"]), []
+        with self.claude_signed_in(), patch.object(models, "CATALOGUES_ON", True), patch.object(models, "LIVE", set()), \
+                patch.object(clis, "check_update", return_value=clis.UpdateCheck("claude", current="2.1.100", latest="2.1.300")), \
+                patch.object(clis, "update_cli", side_effect=lambda n, **k: order.append("update") or clis.UpdateResult(n, "2.1.100", "2.1.300", 0)), \
+                patch.object(clis, "refresh_models", side_effect=lambda n, **k: order.append("models")):
+            self.wizard(io, first_run=True).run()
+        self.assertIn("Claude Code 2.1.100 is behind (2.1.300 is out), so its model list may be too. Update it now?", io.asked)
+        self.assertEqual(order, ["update", "models"])
+
+    def test_a_cli_whose_models_are_known_is_not_asked_again(self):
+        from vision import models
+
+        io = ScriptedIO(ticks=["claude"], picks=["opus"])
+        with self.claude_signed_in(), patch.object(models, "CATALOGUES_ON", True), patch.object(models, "LIVE", {"claude"}), \
+                patch.object(clis, "check_update") as check, patch.object(clis, "refresh_models") as refresh:
+            self.wizard(io, first_run=True).run()
+        check.assert_not_called()
+        refresh.assert_not_called()
+
     def test_a_cli_that_is_ready_and_on_is_left_alone(self):
         creds = Path(self.tmp.name) / ".codex"
         creds.mkdir()
