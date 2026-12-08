@@ -91,7 +91,7 @@ serve = [
   "numpy",
 ]
 # `vision weather`: ES256 signing of Apple WeatherKit tokens (needs an Apple Developer account)
-weather = ["cryptography>=42"]
+weather = ["cryptography>=42", "httpx[http2]>=0.27"]  # httpx: APNs over HTTP/2 where curl lacks it (Windows)
 all = ["vision[voice-common,voice-nvidia,serve,weather]"]
 # Repeats torch: uv only applies a torch source to an extra that names torch itself, not one an alias pulls in.
 all-cpu = ["vision[voice-common,voice-cpu,serve,weather]", "torch", "torchaudio"]
