@@ -381,6 +381,38 @@ class WavTests(unittest.TestCase):
         self.assertEqual(len(data), 44 + 2400 * 2)
 
 
+
+class CheckUpdateNowTests(unittest.TestCase):
+    """POST /update/check: Settings' "Check for updates" for the computer's Vision."""
+
+    def test_it_asks_now_and_tells_the_apps_only_when_the_answer_moves(self):
+        from unittest import mock
+        from vision import selfupdate
+        from vision.config import Config
+
+        cfg = Config()
+        hub = server.Hub(cfg, _StubBrain(cfg.brain), "tok", log=lambda *_: None, open_initial=False)
+        sent, ages = [], []
+        hub.post = sent.append
+
+        def answer(available):
+            def check(*, max_age):
+                ages.append(max_age)
+                return selfupdate.Check(time.time(), available)
+            return check
+
+        with mock.patch.object(selfupdate, "how", return_value="vision upgrade"):
+            with mock.patch.object(selfupdate, "check", answer(True)):
+                self.assertEqual(hub.check_update_now(), {"update": "vision upgrade", "known": True})
+                hub.check_update_now()
+            with mock.patch.object(selfupdate, "check", answer(None)):
+                self.assertEqual(hub.check_update_now(), {"update": "vision upgrade", "known": False})
+            with mock.patch.object(selfupdate, "check", answer(False)):
+                self.assertEqual(hub.check_update_now(), {"update": None, "known": True})
+        self.assertEqual(ages, [0, 0, 0, 0], "never the cached answer")
+        self.assertEqual(sent, [{"type": "update", "update": "vision upgrade"}, {"type": "update", "update": None}])
+
+
 if __name__ == "__main__":
     unittest.main()
 

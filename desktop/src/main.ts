@@ -1677,6 +1677,12 @@ settings.setHost({
     if (code === 0) { updateHow = null; drawNotice(); }
     return code;
   },
+  checkServerUpdate: async () => {
+    const r = await http("POST", "/update/check");
+    updateHow = r.update ?? null;
+    drawNotice();
+    return { update: updateHow, known: !!r.known };
+  },
   disconnect: async () => {
     await invoke("forget");
     chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; paired = null;
