@@ -318,7 +318,11 @@ function handle(ev: Json) {
       else {
         const last = [...list].reverse().find((m) => m.role !== "note");
         const sent = splitAttachments(ev.text ?? "");
-        if (last?.role === "user" && sameTurn(last.text, sent.text)) from = list.indexOf(last);
+        // An image-only message echoes back as empty text: match it on its pictures instead.
+        const same = last?.role === "user" && (last.text || sent.text
+          ? sameTurn(last.text, sent.text)
+          : (last.images?.length ?? 0) === sent.images.length);
+        if (same) from = list.indexOf(last!);
         else list.push({ ...blank("user", sent.text), images: sent.images });
       }
       liveStart.set(chat, from);
@@ -417,7 +421,7 @@ function handle(ev: Json) {
 
 /** The server adds attachment paths to the text it echoes back: the same turn if the typed part matches. */
 function sameTurn(sent: string, echoed: string | undefined) {
-  return !!echoed && (sent === echoed || echoed.startsWith(sent));
+  return echoed !== undefined && (sent === echoed || echoed.startsWith(sent));
 }
 
 /** A project as the server has it now (a retired one too): in the list, and drawn wherever it shows. */
@@ -1672,6 +1676,12 @@ settings.setHost({
     const code = await step("upgrade", line).catch((e) => { line(String(e)); return -1; });
     if (code === 0) { updateHow = null; drawNotice(); }
     return code;
+  },
+  checkServerUpdate: async () => {
+    const r = await http("POST", "/update/check");
+    updateHow = r.update ?? null;
+    drawNotice();
+    return { update: updateHow, known: !!r.known };
   },
   disconnect: async () => {
     await invoke("forget");

@@ -97,7 +97,24 @@ function serverSection(host: SettingsHost): HTMLElement {
   const [row, hint] = liveRow(version ? `Vision ${version}` : "Vision", how ? "A newer version is out." : "Up to date.", button);
   const box = section(`Vision on ${where}`, row);
   if (!upgradable) button.remove();
-  if (!how) return box;
+  if (!how) {
+    const look = el("button", "chip-btn bordered", "Check for updates") as HTMLButtonElement;
+    row.append(look);
+    look.onclick = async () => {
+      look.disabled = true;
+      look.textContent = "Checking…";
+      try {
+        const found = await host.checkServerUpdate();
+        if (found.update) { box.replaceWith(serverSection(host)); return; }  // drawn again with its way to update
+        hint.textContent = found.known ? "Up to date." : "Couldn't reach where Vision updates from. Try again in a bit.";
+      } catch (err) {
+        hint.textContent = `Couldn't look for updates: ${err}`;
+      }
+      look.textContent = "Check for updates";
+      look.disabled = false;
+    };
+    return box;
+  }
   if (upgradable) {
     button.onclick = async () => {
       button.disabled = true;

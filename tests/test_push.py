@@ -179,10 +179,48 @@ class SendTests(unittest.TestCase):
     def test_a_key_of_ones_own_goes_straight_to_apple(self):
         self.assertTrue(push.direct(self.cfg))
         with patch.object(push, "_post_relay") as relay, patch.object(push, "make_token", return_value="jwt"), \
-                patch("subprocess.run") as run:
+                patch.object(push, "_curl_http2", return_value=True), patch("subprocess.run") as run:
             run.return_value.returncode, run.return_value.stdout, run.return_value.stderr = 0, "\n200", ""
             self.assertEqual(push._post(self.cfg, "aa", False, "{}", 5), (200, ""))
         relay.assert_not_called()
+
+    def test_without_an_http2_curl_httpx_carries_it(self):
+        try:
+            import httpx
+        except ImportError:
+            self.skipTest("httpx not installed")
+        seen = {}
+
+        class Answer:
+            status_code, text = 400, '{"reason": "BadDeviceToken"}'
+
+        class Client:
+            def __init__(self, http2, timeout):
+                seen["http2"] = http2
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def post(self, url, headers, content):
+                seen.update(url=url, headers=headers)
+                return Answer()
+
+        with patch.object(push, "_curl_http2", return_value=False), patch.object(push, "make_token", return_value="jwt"), \
+                patch.object(httpx, "Client", Client), patch("subprocess.run") as run:
+            self.assertEqual(push._post(self.cfg, "aa", True, "{}", 5, kind="liveactivity"), (400, "BadDeviceToken"))
+        run.assert_not_called()
+        self.assertTrue(seen["http2"])
+        self.assertEqual(seen["url"], "https://api.sandbox.push.apple.com/3/device/aa")
+        self.assertEqual((seen["headers"]["authorization"], seen["headers"]["apns-topic"]),
+                         ("bearer jwt", self.cfg.topic.strip() + ".push-type.liveactivity"))
+
+    def test_no_way_to_speak_http2_says_so(self):
+        with patch.object(push, "_curl_http2", return_value=False), patch.object(push, "_httpx_http2", return_value=False):
+            with self.assertRaisesRegex(push.PushError, "HTTP/2"):
+                push.send(self.cfg, "Reminder", path=Path(self.dir.name) / "none.json")
 
 
 if __name__ == "__main__":

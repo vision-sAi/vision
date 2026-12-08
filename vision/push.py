@@ -5,7 +5,8 @@ Apple only takes pushes for an app from whoever holds the APNs key of the accoun
 Someone who builds the app under their own Apple Developer account gives Vision that key ([push] in the
 config, the .p8 beside it): Vision signs an ES256 provider token with it and posts straight to Apple.
 APNs speaks HTTP/2 only, which the standard library does not, so the request goes through `curl`
-(headers on stdin, never in the process list). Without a key of one's own, pushes go through a relay
+(headers on stdin, never in the process list) when it is built with HTTP/2, else through httpx[http2]
+(Windows' own curl.exe, and Git's, lack it). Without a key of one's own, pushes go through a relay
 ([push] relay), a server that holds the key of the account the app was built under.
 
 What Apple carries is sealed: the app makes a random key when it registers (POST /push/register, over
@@ -15,7 +16,7 @@ Apple carry ciphertext; the app's notification extension unseals it on the phone
 Devices live in ~/.local/share/vision/push_devices.json (0600): [{token, key, sandbox, name, seen}].
 A token Apple calls dead is dropped; one registered against the other environment (a development
 build uses Apple's sandbox, TestFlight and the App Store the production host) is retried there and
-remembered. Signing and sealing need the `cryptography` package (the `weather` extra brings it).
+remembered. Signing and sealing need the `cryptography` package (the `serve` extra brings it, and httpx).
 """
 from __future__ import annotations
 
@@ -41,6 +42,9 @@ BODY_MAX = 600  # characters of a reply that travel; the phone shows about four 
 
 _lock = threading.Lock()
 _jwt: tuple[float, str, str] | None = None  # (minted, key id, token)
+_curl_h2: bool | None = None  # whether the curl on PATH speaks HTTP/2, once checked
+NO_HTTP2 = ("push needs HTTP/2, which is all APNs speaks: a curl built with it, or httpx[http2] "
+            "(the `serve` extra brings it)")
 
 
 class PushError(Exception):
@@ -190,39 +194,87 @@ def payload(enc: str) -> dict:
                     "mutable-content": 1}, "enc": enc}
 
 
+def _curl_http2() -> bool:
+    """Whether the `curl` on PATH speaks HTTP/2 (Windows' own curl.exe and Git for Windows' do not)."""
+    global _curl_h2
+    if _curl_h2 is None:
+        exe, ok = shutil.which("curl"), False
+        if exe:
+            try:
+                r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
+                ok = "HTTP2" in r.stdout.split()
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        _curl_h2 = ok
+    return _curl_h2
+
+
+def _httpx_http2() -> bool:
+    """Whether httpx with its HTTP/2 support (the `h2` package) is installed: the way to Apple without such a curl."""
+    try:
+        import h2  # noqa: F401
+        import httpx  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def _post(cfg: PushConfig, token: str, sandbox: bool, data: str, timeout: float, kind: str = "alert") -> tuple[int, str]:
     """One APNs request; (HTTP status, Apple's reason or ""). `kind` "liveactivity" is a change to a Lock
     Screen card (liveactivity.py), which Apple takes on the app's topic with its own suffix."""
     if not direct(cfg):
         return _post_relay(cfg.relay, token, sandbox, data, timeout, kind)
+    host = HOSTS[sandbox]
+    url = f"https://{host}/3/device/{token}"
     topic = cfg.topic.strip() + (".push-type.liveactivity" if kind == "liveactivity" else "")
-    conf = "\n".join([
-        f'url = "https://{HOSTS[sandbox]}/3/device/{token}"',
-        f'header = "authorization: bearer {make_token(cfg)}"',
-        f'header = "apns-topic: {topic}"',
-        f'header = "apns-push-type: {kind}"',
-        'header = "apns-priority: 10"',
-        f'header = "apns-expiration: {int(time.time()) + LIFETIME_S}"',
-        'header = "content-type: application/json"',
-    ]) + "\n"
+    headers = {
+        "authorization": f"bearer {make_token(cfg)}",
+        "apns-topic": topic,
+        "apns-push-type": kind,
+        "apns-priority": "10",
+        "apns-expiration": str(int(time.time()) + LIFETIME_S),
+        "content-type": "application/json",
+    }
+    if _curl_http2():
+        code, out = _send_curl(url, headers, data, timeout, host)
+    elif _httpx_http2():
+        code, out = _send_httpx(url, headers, data, timeout, host)
+    else:
+        raise PushError(NO_HTTP2)
+    try:
+        reason = str(json.loads(out).get("reason") or "") if out.strip() else ""
+    except ValueError:
+        reason = out.strip()[:120]
+    if code == 403:
+        global _jwt
+        _jwt = None  # an expired or refused provider token: mint afresh next time
+    return code, reason
+
+
+def _send_curl(url: str, headers: dict, data: str, timeout: float, host: str) -> tuple[int, str]:
+    """Headers go on stdin, so the provider token never shows in the process list."""
+    conf = "\n".join([f'url = "{url}"'] + [f'header = "{k}: {v}"' for k, v in headers.items()]) + "\n"
     try:
         r = subprocess.run(
             ["curl", "--silent", "--http2", "--max-time", str(int(timeout)), "--write-out", "\n%{http_code}",
              "--data-binary", data, "--config", "-"],
             input=conf, capture_output=True, text=True, encoding="utf-8", timeout=timeout + 5)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise PushError(f"could not reach {HOSTS[sandbox]}: {e}") from e
+        raise PushError(f"could not reach {host}: {e}") from e
     out, _, code = r.stdout.rpartition("\n")
     if r.returncode != 0 or not code.strip().isdigit():
-        raise PushError(f"could not reach {HOSTS[sandbox]}: {r.stderr.strip() or f'curl exit {r.returncode}'}")
+        raise PushError(f"could not reach {host}: {r.stderr.strip() or f'curl exit {r.returncode}'}")
+    return int(code), out
+
+
+def _send_httpx(url: str, headers: dict, data: str, timeout: float, host: str) -> tuple[int, str]:
+    import httpx
     try:
-        reason = str(json.loads(out).get("reason") or "") if out.strip() else ""
-    except ValueError:
-        reason = out.strip()[:120]
-    if int(code) == 403:
-        global _jwt
-        _jwt = None  # an expired or refused provider token: mint afresh next time
-    return int(code), reason
+        with httpx.Client(http2=True, timeout=timeout) as client:
+            r = client.post(url, headers=headers, content=data.encode("utf-8"))
+    except httpx.HTTPError as e:
+        raise PushError(f"could not reach {host}: {e}") from e
+    return r.status_code, r.text
 
 
 def _post_relay(relay: str, token: str, sandbox: bool, data: str, timeout: float, kind: str) -> tuple[int, str]:
@@ -253,8 +305,8 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
     if not ready(cfg):
         raise PushError("push is off: it needs [push] relay, or your own APNs key in [push], and the "
                         "`cryptography` package")
-    if post is _post and direct(cfg) and not shutil.which("curl"):
-        raise PushError("push needs curl (APNs is HTTP/2 only)")
+    if post is _post and direct(cfg) and not (_curl_http2() or _httpx_http2()):
+        raise PushError(NO_HTTP2)
     targets = devices(path)
     if not targets:
         return []

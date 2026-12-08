@@ -84,6 +84,7 @@ serve = [
   "python-multipart>=0.0.9",
   "qrcode>=7",
   "cryptography>=42",  # seals push notifications for the phone (vision/push.py)
+  "httpx[http2]>=0.27",  # carries them to Apple over HTTP/2 where curl lacks it (Windows; vision/push.py)
   "pillow>=10",  # Library thumbnails (vision/library.py)
   "imageio-ffmpeg>=0.5",  # a static ffmpeg, so videos from the phone digest on any machine (vision/server.py)
   # server.py imports vision.tts (the phone's speech classes) and tts.py needs numpy to import: without it, a

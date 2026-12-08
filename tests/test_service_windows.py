@@ -23,6 +23,7 @@ class Supervisor(unittest.TestCase):
                       mock.patch.object(service, "LOG", self.dir / "serve.log"),
                       mock.patch.object(service, "PIDS", self.dir / "pids.json"),
                       mock.patch.object(service, "unit_path", lambda: unit),
+                      mock.patch.object(service, "_registry_path", lambda: [r"C:\tools", r"C:\Program Files\Git\cmd"]),
                       mock.patch.object(service.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -49,7 +50,8 @@ class Supervisor(unittest.TestCase):
     def test_the_server_gets_the_saved_path_a_hidden_console_and_the_service_flag(self):
         popen, _ = self.run_with([0])
         kwargs = popen.call_args.kwargs
-        self.assertEqual(kwargs["env"]["PATH"], r"C:\tools")
+        # The saved PATH first, then what the login's own PATH adds (once): a bare install still finds git.
+        self.assertEqual(kwargs["env"]["PATH"], r"C:\tools;C:\Program Files\Git\cmd")
         self.assertEqual(kwargs["env"][service.ENV], "1")
         self.assertEqual(kwargs["creationflags"], 0x08000000)
         self.assertTrue(popen.call_args.args[0][0].endswith("python.exe"))

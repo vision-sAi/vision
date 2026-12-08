@@ -9,6 +9,7 @@ neither systemd nor launchd would find them there. No root: all three are per-us
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import shlex
 import shutil
@@ -136,11 +137,49 @@ def _pids() -> dict:
         return {}
 
 
+def _registry_path() -> list[str]:
+    """Windows: the PATH a new login gets, the system's then the user's, from the registry. The shell that
+    ran `vision service install` may have had a cut-down one (the desktop app's setup passed on only
+    ~/.local/bin), and a server without git can't count its version or see an update."""
+    import winreg
+
+    found: list[str] = []
+    for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                      (winreg.HKEY_CURRENT_USER, "Environment")):
+        try:
+            with winreg.OpenKey(hive, key) as k:
+                value, _ = winreg.QueryValueEx(k, "Path")
+        except OSError:
+            continue
+        found += [os.path.expandvars(d) for d in str(value).split(";") if d]
+    return found
+
+
+def full_path(saved: str) -> str:
+    """Windows: `saved` with the registry's PATH entries it lacks after it, so the service always has the
+    login's own tools (git, the brains' CLIs) whatever shell installed it. Windows separators and case
+    (`;`, ntpath) on any host, so the tests mean the same on Linux CI."""
+    entries = [d for d in saved.split(";") if d]
+    try:
+        extra = _registry_path()
+    except Exception:  # noqa: BLE001 - no registry to read: the saved PATH stands
+        extra = []
+    seen = {ntpath.normcase(ntpath.normpath(d)) for d in entries}
+    for d in extra:
+        key = ntpath.normcase(ntpath.normpath(d))
+        if key not in seen:
+            seen.add(key)
+            entries.append(d)
+    return ";".join(entries)
+
+
 def supervise(sleep: Callable[[float], None] = time.sleep) -> None:
     """Windows: what systemd and launchd do elsewhere. Keeps `vision serve` going on the PATH saved at
-    install. The server gets a hidden console of its own, which every brain it starts then shares;
-    without one, each of them would flash a console window on the screen."""
-    env = {**os.environ, "PATH": json.loads(unit_path().read_text(encoding="utf-8"))["path"], ENV: "1"}
+    install, with the login's own PATH added (full_path). The server gets a hidden console of its own,
+    which every brain it starts then shares; without one, each of them would flash a console window on
+    the screen."""
+    saved = json.loads(unit_path().read_text(encoding="utf-8"))["path"]
+    env = {**os.environ, "PATH": full_path(saved), ENV: "1"}
     argv = [str(Path(sys.executable).with_name("python.exe")), *command()[1:]]
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     while True:
@@ -275,7 +314,7 @@ def install() -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     if k == "runkey":
         stop()  # an earlier install, if any
-        path.write_text(json.dumps({"path": env_path}), encoding="utf-8")
+        path.write_text(json.dumps({"path": without_shims(full_path(env_path))}), encoding="utf-8")
         _set_login_entry(_supervisor())
         _start_supervisor()
     elif k == "systemd":

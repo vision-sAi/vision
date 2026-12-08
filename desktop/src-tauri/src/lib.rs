@@ -626,8 +626,8 @@ fn child_env(vars: impl Iterator<Item = (String, String)>, home: Option<&std::pa
         out.push(("APPDIR".into(), None));
         out.push(("PYTHONDONTWRITEBYTECODE".into(), None));
     }
-    // Windows names it `Path` and its variable names ignore case; looked up as `PATH` only, it came back
-    // empty, so the shell's PATH was ~/.local/bin alone and the update stopped with "program not found".
+    // Windows names it `Path`, and its variables ignore case: an exact match found nothing there, so every
+    // command the app ran (`vision service install` too, which saves it for good) had only ~/.local/bin.
     let path = if cfg!(windows) {
         vars.iter().find(|(n, _)| n.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone())
     } else {
@@ -944,10 +944,11 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_keeps_its_path_whatever_its_case() {
-        let got = env(&[("Path", r"C:\Windows\system32;C:\Windows")]);
-        let path = got.iter().find(|(n, _)| n == "PATH").and_then(|(_, v)| v.clone()).unwrap();
-        assert!(path.ends_with(r";C:\Windows\system32;C:\Windows"), "{path}");
+    fn windows_path_is_found_under_its_own_name() {
+        // Windows calls it `Path`: missing it left `vision service install` with only ~/.local/bin, for good.
+        let got = env(&[("Path", r"C:\Windows\system32;C:\Program Files\Git\cmd")]);
+        let path = got.iter().find(|(k, _)| k == "PATH").and_then(|(_, v)| v.clone()).unwrap();
+        assert!(path.ends_with(r";C:\Windows\system32;C:\Program Files\Git\cmd"), "{path}");
     }
 
     #[test]
