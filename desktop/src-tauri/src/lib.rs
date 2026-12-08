@@ -621,7 +621,14 @@ fn child_env(vars: impl Iterator<Item = (String, String)>, home: Option<&std::pa
         out.push(("APPDIR".into(), None));
         out.push(("PYTHONDONTWRITEBYTECODE".into(), None));
     }
-    let path = get("PATH").unwrap_or_default();
+    // Windows names it `Path`, and its variables ignore case: an exact match found nothing there, so every
+    // command the app ran (`vision service install` too, which saves it for good) had only ~/.local/bin.
+    let path = if cfg!(windows) {
+        vars.iter().find(|(n, _)| n.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone())
+    } else {
+        get("PATH")
+    }
+    .unwrap_or_default();
     let mut entries: Vec<String> = home.map(|h| h.join(".local/bin").display().to_string()).into_iter().collect();
     for e in path.split(PATH_SEPARATOR) {
         let shims = e.replace('\\', "/").trim_end_matches('/').ends_with("vision/shims");
@@ -928,6 +935,15 @@ mod tests {
     fn outside_an_appimage_only_path_changes() {
         let got = env(&[("PYTHONHOME", "/opt/py"), ("PATH", "/usr/bin")]);
         assert_eq!(got, vec![("PATH".to_string(), Some("/home/me/.local/bin:/usr/bin".to_string()))]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_path_is_found_under_its_own_name() {
+        // Windows calls it `Path`: missing it left `vision service install` with only ~/.local/bin, for good.
+        let got = env(&[("Path", r"C:\Windows\system32;C:\Program Files\Git\cmd")]);
+        let path = got.iter().find(|(k, _)| k == "PATH").and_then(|(_, v)| v.clone()).unwrap();
+        assert!(path.ends_with(r";C:\Windows\system32;C:\Program Files\Git\cmd"), "{path}");
     }
 
     #[test]
