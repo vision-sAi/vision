@@ -66,12 +66,18 @@ When it delegates to subagents (Claude Code's Agent tool: Explore, Plan, general
 its own block above the reply — `⠋ Explore what it was asked` with the tool calls it makes listed
 underneath as they happen, ending in `✓ … · 3 tools · 4.2s` — so you can watch what they are up to
 instead of just seeing `using Agent…`. The block stays in the transcript afterwards.
-Vision runs on Opus 5 at medium effort out of the box; the input box's bottom-right corner shows the model
-typed input actually goes to and its effort (e.g. `Opus 5 (high)`, where the Grok CLI puts its own),
+Vision runs on Opus at medium effort out of the box; the input box's bottom-right corner shows the model
+typed input actually goes to and its effort (e.g. `Opus 5.5 (high)`, where the Grok CLI puts its own),
 and while `/talk` is on the status line under it names the voice model too. `/model` and `/effort` open arrow-key pickers for Claude,
 Codex and Grok models and only show effort levels supported by the selected model. `/model sonnet`,
 `/model gpt-6-astra`, `/model grok-4.6`, or `/effort low` set one directly, and
 `/model default` puts the session back on the saved default model and effort.
+Vision has no list of Claude's models of its own: the names, versions and effort levels in `/model` are
+the ones Claude Code gives for your account, re-read while Vision runs, so a new model shows up without
+a Vision update. Until Claude Code has been asked once (a new install with no network) the Claude tab
+has one row, **Default**, which runs whichever model Claude Code starts on; `/model claude` picks that
+model at any time. The guided setup reads the list before its model question, and offers Claude Code's
+update first when the installed one is behind.
 Switching models on the same provider keeps the existing session and its full transcript, with no
 summary-generation turn. Claude ↔ Codex ↔ Grok cannot share a session, so Vision reads all saved
 user/assistant messages from the previous provider's session files and sends them with your next message
@@ -83,14 +89,14 @@ that are set up here (`failover = "ask"` under `[brain]`, the default): pick one
 carries on there from the transcript so far, with your message sent again. `failover = ["codex", "grok"]`
 switches to the first of those that is ready without asking (a note in the chat says so), and
 `failover = "off"` leaves it to you. Once a turn has reported the provider's rate-limit windows, the
-corner label also shows how much of the tightest one is left (`Opus 5 (high) · 38% left`); at or under
+corner label also shows how much of the tightest one is left (`Opus 5.5 (high) · 38% left`); at or under
 `quota_warn_pct` (15 by default) the figure turns amber and a note says when the window resets. The
 figure comes from what turns and `/usage` already recorded, never from an extra call.
 The legacy `full` suffix (`/model sonnet full`) still works but is no longer needed; old `handoff`
 config settings are ignored. The incoming model's normal context limits still apply.
 `/default` (or `vision default`, optionally with `--model opus --effort high`) walks through both pickers
 and saves the choice to the config file; `/default reset` (or `vision default --reset`) puts it back to
-Opus 5 · medium, the factory default: quick to start and enough for everyday work, with `/effort high`
+Opus · medium, the factory default: quick to start and enough for everyday work, with `/effort high`
 one command away for the hard ones.
 `/compare` puts one prompt to several exact brains at once and shows the answers side by side:
 `/compare opus:high gpt-6-astra:medium grok-4.6 is this migration safe to run twice?` names each brain
@@ -466,7 +472,7 @@ cannot grant a permission. `[router] mode` picks how far this goes:
 
 Routing is code, not a prompt (`vision/routing.py`), in this order: your explicit choice; a weather
 request; a request for current information (search only); a basic question (the front end answers);
-everything else goes to `default_agent` at `default_effort` (Opus 5 · medium), or at `high_effort`
+everything else goes to `default_agent` at `default_effort` (Opus · medium), or at `high_effort`
 for architecture, hard debugging, repository-wide changes, security-sensitive work, multi-stage
 research, work spanning several systems and a request that already failed at medium. Say it or type it:
 
@@ -481,7 +487,7 @@ only search the web for this                    /search latest python release
 A choice that cannot be honoured is an error you see, never a quiet substitute: an agent not in
 `[router.agents]`, an effort the model does not support, a CLI that is not installed. The supervisor
 (`vision/supervisor.py`) launches the agent as a task-mode worker in its own session, shows
-`Launching Opus 5 · medium effort` and then real states (`Opus 5 is running tests…`), enforces the
+`Launching Opus 5.5 · medium effort` and then real states (`Opus 5.5 is running tests…`), enforces the
 `[router.limits]` timeout, question rounds and token budget, refuses to launch the same request twice
 while a run is alive, and reports only what the worker's structured result said: a run with no valid
 `completed` result is failed, whatever it wrote in prose. When the agent stops to ask, its question is

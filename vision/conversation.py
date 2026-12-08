@@ -497,14 +497,14 @@ class ClaudeConversation:
         self.timing = None
 
     def _command(self) -> list[str]:
-        from vision.models import provider_for
+        from vision.models import DEFAULT_ALIAS, provider_for
 
         cfg = self.cfg.conversation
         if provider_for(cfg.model) != "claude" or not cfg.model.strip():
             raise BrainError("[conversation].model must be a Claude model, such as sonnet.")
         cmd = [
             find_claude(), "-p", "--output-format", "stream-json", "--input-format", "stream-json",
-            "--verbose", "--include-partial-messages", "--model", cfg.model,
+            "--verbose", "--include-partial-messages", *(() if cfg.model == DEFAULT_ALIAS else ("--model", cfg.model)),
             "--system-prompt", conversation_prompt(self.cfg.brain.address_user_as, cfg.web, front_end=self.cfg.router.mode == "on"),
             "--tools", "WebSearch,WebFetch" if cfg.web else "",
             # Nothing is pre-approved: every web call comes to Vision as a can_use_tool control request

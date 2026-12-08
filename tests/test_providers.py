@@ -879,6 +879,12 @@ class ModeTests(unittest.TestCase):
         settings = json.loads(cmd[cmd.index("--settings") + 1])
         self.assertEqual(settings, {"fastMode": True})
 
+    def test_claude_codes_own_default_is_run_by_naming_no_model(self):
+        cmd = self._brain("auto")._command()
+        self.assertEqual(cmd[cmd.index("--model") + 1], "opus")
+        with patch("vision.brain.find_claude", return_value="claude"):
+            self.assertNotIn("--model", Brain(BrainConfig(model="claude"))._command())
+
     def test_unknown_mode_falls_back_to_auto(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "config.toml"
@@ -2534,6 +2540,16 @@ class ClaudeCatalogueTests(unittest.TestCase):
         poem = got["claude-poem-1"]
         self.assertEqual((poem.label, poem.efforts, poem.description), ("Poem 1", ("low", "high"), "writes verse"))
 
+    def test_claude_codes_own_default_is_the_model_its_default_row_resolves_to(self):
+        from vision import models
+
+        self.assertEqual(models.claude_default_from_catalogue(self.ROWS), "opus")
+        pro = [dict(self.ROWS[0], resolvedModel="claude-haiku-4-5-20251001"), *self.ROWS[1:]]  # another plan starts elsewhere
+        self.assertEqual(models.claude_default_from_catalogue(pro), "haiku")
+        self.assertEqual(models.claude_default_from_catalogue(self.ROWS[1:]), "")  # no default row
+        self.assertEqual(models.claude_default_from_catalogue([dict(self.ROWS[0], resolvedModel="claude-gone-1")]), "")
+        self.assertEqual(models.claude_default_from_catalogue(None), "")
+
     def test_an_unusable_catalogue_keeps_the_current_list(self):
         from vision import models
 
@@ -2569,6 +2585,67 @@ class ClaudeCatalogueTests(unittest.TestCase):
                 models._swap(p, rows)
             models.LIVE.clear()
             models.LIVE.update(live)
+
+
+class NoClaudeListTests(unittest.TestCase):
+    """Vision ships no list of Claude's models: until Claude Code has given its own there is one row, its
+    default, and after that every name, the default included, is Claude Code's."""
+
+    def setUp(self):
+        from vision import models
+
+        saved, live, own = {p: list(models._LISTS[p]) for p in models._LISTS}, set(models.LIVE), models._CLAUDE_OWN_DEFAULT[0]
+
+        def restore():
+            for p, rows in saved.items():
+                models._swap(p, rows)
+            models.LIVE.clear()
+            models.LIVE.update(live)
+            models._CLAUDE_OWN_DEFAULT[0] = own
+        self.addCleanup(restore)
+        models.LIVE.discard("claude")
+        models._swap("claude", list(models._CLAUDE_DEFAULT))
+
+    def test_before_claude_code_is_asked_there_is_one_row_and_no_model_names(self):
+        from vision import models
+
+        self.assertEqual([(m.alias, m.label) for m in models.CLAUDE_MODELS], [("claude", "Default")])
+        self.assertEqual(models.provider_default("claude"), "claude")
+        self.assertEqual((models.provider_for("claude"), models.model_label("claude")), ("claude", "Default"))
+        # a saved family nickname still runs (Claude Code takes it as --model) and is named without a version
+        self.assertEqual(models.usable_model("opus"), ("opus", ""))
+        self.assertEqual((models.provider_for("opus"), models.model_label("opus")), ("claude", "Opus"))
+        self.assertEqual(models.usable_model("claude"), ("claude", ""))
+
+    def test_no_shipped_name_carries_a_version(self):
+        from vision import models
+
+        shipped = " ".join([*models._CLAUDE_FAMILIES, *models._CLAUDE_FAMILIES.values(), *(m.label + m.description for m in models._CLAUDE_DEFAULT)])
+        self.assertNotRegex(shipped, r"\d")
+
+    def test_claude_codes_list_names_everything_once_it_arrives(self):
+        from vision import models
+
+        rows = [dict(ClaudeCatalogueTests.ROWS[0], resolvedModel="claude-haiku-4-5-20251001"), *ClaudeCatalogueTests.ROWS[1:]]
+        with patch.object(models, "CATALOGUES_ON", False):  # nothing saved to this machine's cache
+            self.assertTrue(models.set_claude_catalogue(rows))
+        self.assertEqual([m.label for m in models.CLAUDE_MODELS], ["Fable 5.1", "Opus 5.5", "Haiku 4.5", "Poem 1"])
+        self.assertEqual(models.provider_default("claude"), "haiku")  # where Claude Code starts, not a family Vision prefers
+        # saved before the list was read: still Claude Code's default, now under its real name
+        self.assertEqual((models.usable_model("claude"), models.model_label("claude")), (("claude", ""), "Haiku 4.5"))
+        self.assertEqual(models.efforts_for("claude"), ())
+        model, note = models.usable_model("sonnet")  # a family Claude Code no longer lists
+        self.assertEqual(model, "haiku")
+        self.assertIn("sonnet is no longer offered by Claude Code", note)
+
+    def test_without_a_default_row_claude_starts_on_opus_when_listed_else_the_first(self):
+        from vision import models
+
+        with patch.object(models, "CATALOGUES_ON", False):
+            self.assertTrue(models.set_claude_catalogue(ClaudeCatalogueTests.ROWS[1:]))
+            self.assertEqual(models.provider_default("claude"), "opus")
+            self.assertTrue(models.set_claude_catalogue(ClaudeCatalogueTests.ROWS[2:]))
+            self.assertEqual(models.provider_default("claude"), "fable")
 
 
 class RetiredModelTests(unittest.TestCase):

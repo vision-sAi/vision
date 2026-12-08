@@ -775,7 +775,8 @@ def _active_summary(cfg: Config, brain, talk: bool, sep: str = " · ") -> str:
     return _voice_summary(cfg, sep) if talk else _brain_summary(cfg, brain, sep)
 
 
-FACTORY_MODEL, FACTORY_EFFORT = BrainConfig.model, BrainConfig.effort  # Opus 5 · medium
+FACTORY_MODEL, FACTORY_EFFORT = BrainConfig.model, BrainConfig.effort
+FACTORY_LABEL = f"{model_label(FACTORY_MODEL)} · {FACTORY_EFFORT}"  # named by Claude Code's own list: "Opus 5.5 · medium"
 
 
 def _saved_defaults() -> tuple[str, str]:
@@ -800,7 +801,7 @@ HELP_TEXT = (
     "crossing providers: Vision carries the previous transcript from disk) · "
     "[bold]/effort[/bold] pick a model-supported effort · "
     "[bold]/fast[/bold] toggle faster, higher-usage inference (/fast on or /fast off) · "
-    "[bold]/default[/bold] choose and save the default model and effort (/default reset → Opus 5 · medium)\n"
+    "[bold]/default[/bold] choose and save the default model and effort (/default reset → " + FACTORY_LABEL + ")\n"
     "[bold]/speak[/bold] toggle spoken replies · [bold]/voice <name>[/bold] change voice\n"
     "[bold]/listen[/bold] say one turn with the mic · [bold]/talk[/bold] voice conversation on/off "
     "(hands-free, right here in the chat; /talk ptt for push-to-talk, Enter on an empty box to start and send; "
@@ -847,7 +848,7 @@ HELP_TEXT = (
     "[bold]/weather [place][/bold] · [bold]/cancel[/bold] stop the running or waiting agent · "
     "[bold]/router off|audit|on [save][/bold] the front end: off = the voice model decides delegation itself; audit = routes are logged "
     "(not shown), nothing changes; on = basic questions stay with the conversation model, the weather and current facts come as data, "
-    "everything else goes to the default agent (Opus 5 · medium, high for hard tasks)\n"
+    "everything else goes to the default agent (" + FACTORY_LABEL + ", high for hard tasks)\n"
     "[dim]Type / for the command menu (↑/↓ choose · Enter runs · Tab fills in · Esc hides) · "
     "Enter sends (mid-reply it queues) · Ctrl-X sends it into the running reply now (empty box: the oldest queued one) · "
     "↑ on an empty box picks a queued message: Enter edits, Del removes, Esc leaves (the queue waits meanwhile) · "
@@ -907,7 +908,7 @@ def _menu_commands(cfg: Config, brain_ref: Callable[[], object]) -> list[SlashCo
         SlashCommand("providers", "which providers /model offers", lambda: [(n, "") for n in providers_registry()]),
         SlashCommand("effort", "reasoning effort for this session", efforts),
         SlashCommand("fast", "toggle faster, higher-usage inference", lambda: [("on", "use the fast service tier"), ("off", "use standard inference")]),
-        SlashCommand("default", "choose and save the default model + effort", lambda: [("reset", "back to Opus 5 · medium")]),
+        SlashCommand("default", "choose and save the default model + effort", lambda: [("reset", f"back to {FACTORY_LABEL}")]),
         SlashCommand("session", "resume an earlier conversation, or join one open on the phone", sessions, aliases=("sessions", "resume")),
         SlashCommand("cd", "change the working directory (~, .., - or a path)", typed_args=lambda arg: _cd_choices(arg, brain_ref().workdir)),
         SlashCommand("instructions", "the folder's .vision.md instructions in effect, and their text"),
@@ -5645,7 +5646,7 @@ def doctor(
 def default(
     model: Optional[str] = typer.Option(None, "--model", "-m", help="Default model alias or full name (e.g. opus)."),
     effort: Optional[str] = typer.Option(None, "--effort", "-e", help="Default reasoning effort (model-dependent)."),
-    reset: bool = typer.Option(False, "--reset", help="Go back to Vision's factory default: Opus 5 · medium."),
+    reset: bool = typer.Option(False, "--reset", help=f"Go back to Vision's factory default: {FACTORY_LABEL}."),
 ):
     """Choose and save Vision's default model and effort level (arrow-key pickers unless given as options)."""
     cfg = load_config()

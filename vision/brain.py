@@ -854,7 +854,7 @@ class Brain:
         model setting, else the setting itself, else Claude Code's own default. None if unknown."""
         if self.model and self._model_seen_for == self.cfg.model:
             return self.model
-        return self.cfg.model or claude_default_model()
+        return (self.cfg.model if self.cfg.model != models.DEFAULT_ALIAS else "") or claude_default_model()
 
     # -- session helpers -------------------------------------------------
     @staticmethod
@@ -1010,7 +1010,7 @@ class Brain:
         ]
         if self.task_mode:
             cmd += ["--json-schema", json.dumps(RESULT_SCHEMA)]
-        if self.cfg.model:
+        if self.cfg.model and self.cfg.model != models.DEFAULT_ALIAS:  # "claude": its own default, so nothing is named
             cmd += ["--model", self.cfg.model]
         if self.cfg.effort:
             cmd += ["--effort", self.cfg.effort]  # "ultracode" is accepted as-is: xhigh + workflow orchestration
