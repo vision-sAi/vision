@@ -4493,8 +4493,10 @@ def _print_pairing(info: dict) -> None:
         console.print("   " + line, markup=False, highlight=False)
     console.print("   [dim]scan it with the Vision Remote app[/dim]")
     console.print(f"   [dim]or enter by hand:[/dim] {info['url']}  [dim]token[/dim] {info['token']}")
-    if info["url"] == info["local"]:
-        where = "on this computer only" if info["local"].startswith("http://127.") else "on this Wi-Fi only"
+    from vision.server import pairing_reach
+
+    if (reach := pairing_reach(info)) != "anywhere":
+        where = "on this computer only" if reach == "computer" else "on this Wi-Fi only"
         console.print(f"   [warn]{where}:[/warn] [dim]for anywhere, `tailscale serve --bg {info['port']}` then `vision pair` "
                       "for a new code (docs/guide.md, Remote).[/dim]")
     console.print()

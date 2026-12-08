@@ -23,7 +23,7 @@ class AuthTests(unittest.TestCase):
         from types import SimpleNamespace
         from fastapi.testclient import TestClient
 
-        hub = SimpleNamespace(authorized=lambda token: token == "tok", log=lambda _: None, clients=set(), phones=set(),
+        hub = SimpleNamespace(authorized=lambda token: token == "tok", log=lambda _: None, clients=set(), phones=set(), cfg=None,
                               hello=lambda: {"type": "hello", "chats": []}, status=lambda: {"rows": [], "problems": []})
         return TestClient(server.create_app(hub))
 
@@ -34,6 +34,102 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(ok.json()["phones"], 0)
         self.assertEqual(client.get("/health", params={"token": "tok"}).status_code, 401)
         self.assertEqual(client.get("/health").status_code, 401)
+
+    def test_the_pairing_code_is_given_to_a_caller_with_the_token_and_drawn_as_modules(self):
+        from types import SimpleNamespace
+
+        client = self._client()
+        info = {"url": "https://machine.tail.ts.net", "local": "http://10.0.1.5:8765", "name": "machine", "port": 8765,
+                "payload": server.pairing_payload("https://machine.tail.ts.net", "tok", "http://10.0.1.5:8765", "machine")}
+        with patch.object(server, "pairing_info", return_value=info), patch("vision.remote.running_server", return_value={"port": 8765}):
+            self.assertEqual(client.get("/pairing").status_code, 401)
+            got = client.get("/pairing", headers={"Authorization": "Bearer tok"})
+        self.assertEqual(got.status_code, 200, got.text)
+        body = got.json()
+        self.assertEqual((body["url"], body["name"], body["reach"], body["tailscale"]), ("https://machine.tail.ts.net", "machine", "anywhere", "serving"))
+        self.assertNotIn("token", body)  # only inside the code, which is what the phone reads
+        self.assertEqual(len(body["qr"]), len(body["qr"][0]))  # square
+        self.assertTrue(set("".join(body["qr"])) <= set("01"))
+        self.assertEqual(body["qr"], ["".join("1" if c else "0" for c in row) for row in server.qr_matrix(info["payload"])])
+
+    def test_tailscale_is_switched_on_for_vision_from_the_app_unless_it_would_replace_something(self):
+        client, auth = self._client(), {"Authorization": "Bearer tok"}
+        wifi = {"url": "http://10.0.1.5:8765", "local": "http://10.0.1.5:8765", "name": "machine", "port": 8765,
+                "payload": server.pairing_payload("http://10.0.1.5:8765", "tok")}
+        away = {**wifi, "url": "https://machine.tail.ts.net", "payload": server.pairing_payload("https://machine.tail.ts.net", "tok", wifi["local"])}
+        served = []
+
+        def serve(port):
+            served.append(port)
+            return ""
+
+        with patch("vision.remote.running_server", return_value={"port": 8765}), \
+                patch.object(server, "pairing_info", side_effect=lambda *a, **k: away if served else wifi):
+            self.assertEqual(client.post("/pairing/tailscale").status_code, 401)
+            for state, word in (("missing", "isn't installed"), ("off", "not connected"), ("busy", "already publishes")):
+                with patch.object(server, "tailscale_state", return_value=state), patch.object(server, "tailscale_serve", side_effect=serve):
+                    self.assertEqual(client.get("/pairing", headers=auth).json()["tailscale"], state)
+                    refused = client.post("/pairing/tailscale", headers=auth)
+                self.assertEqual(refused.status_code, 409)
+                self.assertIn(word, refused.json()["detail"])
+            self.assertEqual(served, [])
+            with patch.object(server, "tailscale_state", return_value="ready"), patch.object(server, "tailscale_serve", return_value="Serve is not enabled: https://login.tailscale.com/f/serve"):
+                failed = client.post("/pairing/tailscale", headers=auth)
+            self.assertEqual((failed.status_code, failed.json()["detail"]), (502, "Serve is not enabled: https://login.tailscale.com/f/serve"))
+            with patch.object(server, "tailscale_state", return_value="ready"), patch.object(server, "tailscale_serve", side_effect=serve):
+                done = client.post("/pairing/tailscale", headers=auth)
+        self.assertEqual(served, [8765])
+        self.assertEqual((done.status_code, done.json()["reach"], done.json()["url"]), (200, "anywhere", "https://machine.tail.ts.net"))
+
+    def test_tailscales_state_is_read_from_its_own_status(self):
+        from types import SimpleNamespace
+
+        def state(status, serving="{}", exe="tailscale"):
+            outs = iter([status, serving])
+            with patch.object(server, "tailscale_exe", return_value=exe), \
+                    patch.object(server.subprocess, "run", side_effect=lambda *a, **k: SimpleNamespace(stdout=next(outs), stderr="", returncode=0)):
+                return server.tailscale_state(8765)
+
+        self.assertEqual(state("", exe=None), "missing")
+        self.assertEqual(state('{"BackendState": "NeedsLogin"}'), "off")
+        self.assertEqual(state("not json"), "off")
+        self.assertEqual(state('{"BackendState": "Running"}'), "ready")
+        self.assertEqual(state('{"BackendState": "Running"}', '{"Web": {"m:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8765"}}}}}'), "serving")
+        self.assertEqual(state('{"BackendState": "Running"}', '{"Web": {"m:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}}'), "busy")
+
+    def test_tailscale_is_found_where_each_system_installs_it(self):
+        def found(platform, there):
+            with patch.object(server.shutil, "which", return_value=None), patch.object(server.sys, "platform", platform), \
+                    patch.object(server.os.path, "isfile", side_effect=lambda p: p.replace("\\", "/") in there), \
+                    patch.dict(server.os.environ, {"ProgramFiles": "C:/Program Files", "ProgramW6432": "C:/Program Files"}):
+                return (server.tailscale_exe() or "").replace("\\", "/")
+
+        mac = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+        self.assertEqual(found("darwin", {mac}), mac)  # the app keeps its command inside itself
+        self.assertEqual(found("win32", {"C:/Program Files/Tailscale/tailscale.exe"}), "C:/Program Files/Tailscale/tailscale.exe")
+        self.assertEqual(found("linux", {"/usr/bin/tailscale"}), "/usr/bin/tailscale")
+        self.assertEqual(found("linux", {mac}), "")
+        with patch.object(server.shutil, "which", return_value="/somewhere/tailscale"):
+            self.assertEqual(server.tailscale_exe(), "/somewhere/tailscale")  # PATH first, everywhere
+
+    def test_linux_is_told_how_to_let_itself_set_tailscale_serve(self):
+        from types import SimpleNamespace
+
+        denied = SimpleNamespace(returncode=1, stdout="", stderr="Access denied: serve config denied\n")
+        with patch.object(server, "tailscale_exe", return_value="tailscale"), patch.object(server.subprocess, "run", return_value=denied):
+            with patch.object(server.sys, "platform", "linux"):
+                self.assertIn("sudo tailscale set --operator=$USER", server.tailscale_serve(8765))
+            with patch.object(server.sys, "platform", "darwin"):
+                self.assertEqual(server.tailscale_serve(8765), "Access denied: serve config denied")
+        ok = SimpleNamespace(returncode=0, stdout="Available within your tailnet", stderr="")
+        with patch.object(server, "tailscale_exe", return_value="tailscale"), patch.object(server.subprocess, "run", return_value=ok):
+            self.assertEqual(server.tailscale_serve(8765), "")
+
+    def test_how_far_a_pairing_code_reaches(self):
+        reach = lambda url, local: server.pairing_reach({"url": url, "local": local})  # noqa: E731
+        self.assertEqual(reach("https://machine.tail.ts.net", "http://10.0.1.5:8765"), "anywhere")
+        self.assertEqual(reach("http://10.0.1.5:8765", "http://10.0.1.5:8765"), "wifi")
+        self.assertEqual(reach("http://127.0.0.1:8765", "http://127.0.0.1:8765"), "computer")
 
     def test_the_socket_takes_the_token_from_the_header_only(self):
         from starlette.websockets import WebSocketDisconnect

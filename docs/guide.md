@@ -695,7 +695,9 @@ directly (the QR carries the LAN address). Away from home, Tailscale Serve (`tai
 carries it to your own tailnet devices only, and Vision puts its https address in the QR; with
 `[remote] host = "127.0.0.1"` nothing listens on the LAN at all. Tailscale Funnel or a Cloudflare Tunnel
 publish it to the whole internet instead, so prefer Serve. Every request needs the bearer token in `~/.config/vision/remote_token`. `vision serve` prints the address, the token and a QR code
-the app scans to pair; the code also carries the computer's name, which is what the app lists the
+the app scans to pair (`vision pair` shows it again, and so does the desktop app: Settings › Computer ›
+Pair a phone, where **Use Tailscale for anywhere** runs that `tailscale serve` for you when the code
+would only work on this Wi-Fi); the code also carries the computer's name, which is what the app lists the
 connection under. `p` in the `vision serve` window shows the code again, and `vision pair` shows it
 for a server with no window.
 
