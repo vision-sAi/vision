@@ -786,7 +786,10 @@ hour it asks the remote whether the branch checked out there has a commit this o
 (`vision/selfupdate.py`; nothing is downloaded, and a remote that wants a password or can't be reached,
 a detached HEAD or a working copy's branch the remote doesn't have means no answer). An installed Vision
 whose branch is gone from the remote (merged and deleted) counts as out of date, and `vision upgrade`
-moves it to the remote's main branch first. The terminal then shows one note a
+moves it to the remote's main branch first. The branch is the channel: the installer puts a new install
+on `stable`, which moves only when a release is made (a `v<version>` tag), so that is when it hears of an
+update; `vision upgrade --channel dev` moves an install onto `master`, every merged change as it lands,
+and `--channel stable` moves it back. `vision version` shows the release number and the commit. The terminal then shows one note a
 session, `Vision update available`, with what to run: `vision upgrade` for an installed Vision (it runs
 the installer, then restarts `vision serve` once every chat has finished replying; a Vision older than
 this command is updated by running its installer again and `vision restart`), or

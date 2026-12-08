@@ -1,6 +1,6 @@
 [project]
 name = "vision"
-version = "0.1.0"
+version = "0.2.0"
 description = "A terminal voice + text AI assistant driven by your Claude Code, OpenAI Codex or Grok subscription"
 readme = "README.md"
 license = "GPL-3.0-or-later"

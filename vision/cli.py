@@ -4579,11 +4579,17 @@ def service_status():
 
 
 @app.command()
-def upgrade():
+def upgrade(
+    channel: Optional[str] = typer.Option(None, "--channel", help="Move this Vision to another channel first: stable (releases) or dev "
+                                                                  "(every merged change). Without it, it stays on the one it has."),
+):
     """Update Vision from where it was installed, then restart `vision serve` on the new code."""
     from vision import selfupdate
     from vision.remote import running_server
 
+    if channel is not None and channel not in selfupdate.CHANNELS:
+        console.print(f"[err]No channel `{channel}`.[/err] The channels are: {', '.join(selfupdate.CHANNELS)}.")
+        raise typer.Exit(2)
     if not selfupdate.installed():
         console.print("[warn]This Vision is a working checkout, not the installed one.[/warn] Update it with `git pull`.")
         raise typer.Exit(1)
@@ -4599,8 +4605,12 @@ def upgrade():
                           f"and it couldn't be moved to the main one:[/err] {e}")
             raise typer.Exit(1)
         console.print(f"`{gone}`, the branch this Vision was installed from, is gone from its remote: now following `{now}`.")
+    env = dict(os.environ)
+    env.pop("VISION_BRANCH", None)  # the installer moves an install onto a branch named there: only --channel says so
+    if channel:
+        env["VISION_BRANCH"] = selfupdate.CHANNELS[channel]
     done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(selfupdate.ROOT / "install.ps1")]
-                          if WINDOWS else ["sh", str(selfupdate.ROOT / "install.sh")])
+                          if WINDOWS else ["sh", str(selfupdate.ROOT / "install.sh")], env=env)
     if done.returncode != 0:
         console.print("[err]The installer failed[/err]; the running Vision is unchanged.")
         raise typer.Exit(done.returncode)

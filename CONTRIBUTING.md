@@ -44,6 +44,26 @@ app, raises the protocol number in the same commit, in three places: `PROTOCOL` 
 whoever is behind to update. A change the other side can simply not know about leaves the number alone.
 `tests/test_selfupdate.py` fails if the three disagree.
 
+## Releasing
+
+Installs follow the `stable` branch, which only a release moves. `master` is the `dev` channel
+(`vision upgrade --channel dev`): what is merged there reaches nobody else until it is released.
+
+```bash
+python scripts/version.py 0.3.0     # pyproject.toml, vision/__init__.py and uv.lock together
+git commit -am "Vision 0.3.0"       # through a pull request, like any change
+git tag v0.3.0 <the merged commit> && git push origin v0.3.0
+```
+
+The tag runs `.github/workflows/release.yml`: it checks that the tag is the version those files give
+and that the commit is on `master`, runs the tests on it, then fast-forwards `stable` to it. Installed
+Visions say `Vision update available` within the hour and take it with `vision upgrade`. No GitHub
+Release is made: the desktop app's updater reads the repo's newest one, which has to stay a desktop
+release (desktop/README.md). The desktop and iPhone apps have their own numbers and releases.
+
+To take a release back, tag a new version that reverts it: `stable` only moves forward, and an install
+that already has the bad commit would not follow a branch that moved backward.
+
 ## Licence
 
 By contributing you agree that your work is released under the [GPL-3.0-or-later](LICENSE).

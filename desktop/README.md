@@ -64,7 +64,8 @@ AppImage and a Windows install update themselves ("Restart to update"; on Window
 the app and opens the new one); an rpm or deb install is offered the download.
 
 The updater reads `releases/latest/download/latest.json`, so the newest published release of the repo has to
-be a desktop one (it is the only kind there is today).
+be a desktop one. Vision's own releases (`v<version>` tags, CONTRIBUTING.md) move the `stable` branch and
+make no GitHub Release, for that reason.
 
 Updates are signed with the updater key, from the repository's Actions secrets (Settings › Secrets and
 variables › Actions, which needs admin on the repo). Without them the run warns and makes no `latest.json`:

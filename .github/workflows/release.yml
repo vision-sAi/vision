@@ -1,0 +1,50 @@
+name: release
+
+# A `v<version>` tag is a release of Vision itself: it moves the `stable` branch, which installs follow
+# (install.sh, install.ps1, vision/selfupdate.py), to the tagged commit. Nothing is built: an install is a
+# checkout of that branch. No GitHub Release is made either, as the desktop app's updater reads the
+# repo's newest one (desktop/README.md). The desktop app's own tags are `desktop-v*` (desktop-release.yml).
+on:
+  push:
+    tags: ["v[0-9]*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The tag matches Vision's version
+        run: |
+          version="$(python3 scripts/version.py)"
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, Vision's version $version: run scripts/version.py"; exit 1; }
+      - name: The tagged commit is on master
+        run: |
+          git merge-base --is-ancestor "$GITHUB_REF_NAME^{commit}" origin/master || { echo "$GITHUB_REF_NAME is not on master"; exit 1; }
+
+  test:
+    needs: check
+    uses: ./.github/workflows/tests.yml
+
+  stable:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Not forced: `stable` only moves forward, so a tag older than the one it is on is refused here.
+      - name: Move stable to the tag
+        run: git push origin "$(git rev-parse "$GITHUB_REF_NAME^{commit}"):refs/heads/stable"

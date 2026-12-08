@@ -1,6 +1,6 @@
 # Install Vision on Windows, or update an install made with this script:
 #
-#   irm https://raw.githubusercontent.com/vision-sAi/vision/master/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/vision-sAi/vision/stable/install.ps1 | iex
 #
 # It fetches Vision into ~\.local\share\vision\app, makes its own Python environment there (with uv, which it
 # installs first if you don't have it), and puts a `vision` command in ~\.local\bin, adding that to your user
@@ -8,12 +8,15 @@
 # the same ones Vision uses on Linux and macOS.
 #
 #   VISION_HOME     where to put it (default ~\.local\share\vision\app)
-#   VISION_BRANCH   the branch to install (default master)
+#   VISION_BRANCH   the branch to install: stable (the default, the newest release) or master (every
+#                   merged change, as it lands). Naming one moves an existing install onto it; without
+#                   it an existing install stays on the branch it has
 #   VISION_NO_MODIFY_PATH=1  don't touch your user PATH
 $ErrorActionPreference = 'Stop'
 
 $repo = if ($env:VISION_REPO) { $env:VISION_REPO } else { 'https://github.com/vision-sAi/vision' }
-$branch = if ($env:VISION_BRANCH) { $env:VISION_BRANCH } else { 'master' }
+$want = $env:VISION_BRANCH
+$branch = if ($want) { $want } else { 'stable' }
 $dest = if ($env:VISION_HOME) { $env:VISION_HOME } else { Join-Path $HOME '.local\share\vision\app' }
 $bin = Join-Path $HOME '.local\bin'
 
@@ -40,8 +43,24 @@ Ok (uv --version)
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 $empty = -not (Get-ChildItem -Force $dest | Select-Object -First 1)
 if ((Have 'git') -and (Test-Path (Join-Path $dest '.git'))) {
-    git -C $dest pull --quiet --ff-only
-    if ($LASTEXITCODE) { Die "Couldn't update $dest (local changes?). Fix it there, or remove it and run this again." }
+    $here = git -C $dest symbolic-ref --quiet --short HEAD
+    if ($want -and $here -ne $want) {
+        # another branch than the one installed was asked for. The checkout fetches one branch only (the
+        # clone below), so it is told about the new one first. Its history comes whole, once: with two
+        # branches' tips each cut off from their past, git can't tell that one leads to the other, and
+        # the next update on the new branch is refused as diverged.
+        # @( ) around the whole `if`: assigned bare, a one-item array comes out a string, and splatting
+        # a string hands git its letters one by one
+        $deep = @(if ((git -C $dest rev-parse --is-shallow-repository) -eq 'true') { '--unshallow' })
+        git -C $dest remote set-branches origin $want
+        if (-not $LASTEXITCODE) { git -C $dest fetch --quiet @deep origin $want }
+        if (-not $LASTEXITCODE) { git -C $dest checkout --quiet -B $want "origin/$want" }
+        if ($LASTEXITCODE) { Die "Couldn't move $dest to $want (no such branch, or local changes?). Fix it there, or remove it and run this again." }
+        Ok "Now following $want"
+    } else {
+        git -C $dest pull --quiet --ff-only
+        if ($LASTEXITCODE) { Die "Couldn't update $dest (local changes?). Fix it there, or remove it and run this again." }
+    }
 } elseif ((Have 'git') -and $empty) {
     git clone --quiet --depth 1 --branch $branch $repo $dest
     if ($LASTEXITCODE) { Die "Couldn't download Vision from $repo." }

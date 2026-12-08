@@ -145,7 +145,7 @@ class FollowDefaultTests(unittest.TestCase):
 
 
 class UpgradeTests(unittest.TestCase):
-    def run_upgrade(self, *, installed=True, code=0, serving=True, orphan=None, follow="master"):
+    def run_upgrade(self, *args, installed=True, code=0, serving=True, orphan=None, follow="master"):
         from typer.testing import CliRunner
 
         from vision import cli
@@ -158,7 +158,7 @@ class UpgradeTests(unittest.TestCase):
                 patch("vision.cli.subprocess.run", return_value=SimpleNamespace(returncode=code)) as run, \
                 patch("vision.remote.running_server", return_value={"url": "x"} if serving else None), \
                 patch("vision.cli.restart") as restart:
-            result = CliRunner().invoke(cli.app, ["upgrade"])
+            result = CliRunner().invoke(cli.app, ["upgrade", *args])
         return result, run, forget, restart
 
     def test_it_runs_the_installer_then_restarts_the_server(self):
@@ -171,6 +171,20 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual((argv[0], Path(argv[-1]).name), ("powershell", "install.ps1") if cli.WINDOWS else ("sh", "install.sh"))
         forget.assert_called_once()
         restart.assert_called_once()
+
+    def test_a_channel_is_handed_to_the_installer_as_its_branch_and_only_then(self):
+        with patch.dict("os.environ", {"VISION_BRANCH": "leftover"}):
+            _, run, _, _ = self.run_upgrade()
+            self.assertNotIn("VISION_BRANCH", run.call_args.kwargs["env"])  # an install stays on the branch it has
+            for channel, branch in (("stable", "stable"), ("dev", "master")):
+                result, run, _, restart = self.run_upgrade("--channel", channel)
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(run.call_args.kwargs["env"]["VISION_BRANCH"], branch)
+                restart.assert_called_once()
+        result, run, _, _ = self.run_upgrade("--channel", "nightly")
+        self.assertEqual(result.exit_code, 2)
+        self.assertIn("stable, dev", result.output)
+        run.assert_not_called()
 
     def test_with_no_server_running_it_only_updates(self):
         result, _, _, restart = self.run_upgrade(serving=False)
@@ -206,6 +220,32 @@ class UpgradeTests(unittest.TestCase):
         self.assertIn("git pull", " ".join(result.output.split()))
         run.assert_not_called()
         restart.assert_not_called()
+
+
+class VersionTests(unittest.TestCase):
+    """The release workflow moves `stable` to a v<version> tag only when every place agrees on <version>."""
+
+    def test_every_place_the_version_is_written_agrees(self):
+        import importlib.util
+
+        import vision
+
+        spec = importlib.util.spec_from_file_location("vision_version_script", REPO / "scripts" / "version.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        found = script.read()
+        self.assertEqual(set(found), {"pyproject.toml", "vision/__init__.py", "uv.lock"})
+        self.assertEqual(set(found.values()), {vision.__version__}, found)
+        self.assertRegex(vision.__version__, r"^\d+\.\d+\.\d+$")
+
+    def test_the_installers_put_a_new_install_on_stable_and_the_readme_fetches_them_from_there(self):
+        self.assertIn('branch="${want:-stable}"', (REPO / "install.sh").read_text(encoding="utf-8"))
+        self.assertIn("else { 'stable' }", (REPO / "install.ps1").read_text(encoding="utf-8"))
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        self.assertIn("/vision/stable/install.sh", readme)
+        self.assertIn("/vision/stable/install.ps1", readme)
+        self.assertNotIn("/vision/master/install", readme)
+        self.assertEqual(selfupdate.CHANNELS["stable"], "stable")
 
 
 class WatchTests(unittest.TestCase):

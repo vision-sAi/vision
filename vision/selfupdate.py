@@ -8,6 +8,11 @@ with no git, a detached HEAD, a working copy's branch the remote doesn't have, o
 wants a password. An installed Vision whose branch is gone from the remote (merged and deleted) is out
 of date: `vision upgrade` moves it to the remote's default branch.
 
+The branch is the channel. The installers put a new install on `stable`, which the release workflow
+moves to each `v<version>` tag (.github/workflows/release.yml), so an install there is offered an
+update when a release is made and not at every merge; `master` is every merged change as it lands.
+Nothing here knows the difference: `stable` is one more branch whose newest commit is asked about.
+
 The terminal says so once a session and `vision serve` tells the phone (hello "update", then an
 "update" event whenever the answer changes). The answer is cached, as the provider CLIs' checks are
 (clis.check_update), so nothing blocks on the network."""
@@ -25,6 +30,7 @@ RETRY = 30 * 60  # after a look that couldn't tell (offline at boot, say), `watc
 WATCH_EVERY = 10 * 60  # how often `vision serve` looks on its own
 NUDGE_GAP = 60  # an app coming into view makes `watch` look now, unless it looked this recently
 ROOT = Path(__file__).resolve().parent.parent
+CHANNELS = {"stable": "stable", "dev": "master"}  # `vision upgrade --channel` name -> the branch it follows
 
 
 @dataclass

@@ -4,6 +4,7 @@ on:
   push:
     branches: [master]
   pull_request:
+  workflow_call:  # the release workflow runs these on the tagged commit before `stable` moves to it
 
 permissions:
   contents: read

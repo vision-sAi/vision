@@ -33,20 +33,22 @@ normal login and puts a proper chat, a voice and a pair of ears around them.
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/vision-sAi/vision/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/vision-sAi/vision/stable/install.sh | sh
 vision
 ```
 
 On Windows, in PowerShell (voice isn't available there yet; Git for Windows is needed for Claude Code and the shell tool):
 
 ```powershell
-irm https://raw.githubusercontent.com/vision-sAi/vision/master/install.ps1 | iex
+irm https://raw.githubusercontent.com/vision-sAi/vision/stable/install.ps1 | iex
 vision
 ```
 
 That is the whole install: it puts Vision in `~/.local/share/vision/app` with its own Python (through
 [uv](https://docs.astral.sh/uv/), fetched if you don't have it), links `vision` into `~/.local/bin`, and
-needs no sudo. Run it again to update. The first `vision` is a short guided setup. It asks which
+needs no sudo. Run it again to update (or `vision upgrade`). It installs the newest release, the `stable`
+branch; `vision upgrade --channel dev` follows every merged change instead, and `--channel stable` goes
+back. The first `vision` is a short guided setup. It asks which
 providers you use and sets each one up (nothing is asked when one is already signed in and working),
 then what to call you and whether to start in auto or plan mode. It offers the voice if the machine
 can run it: an Apple Silicon Mac or an NVIDIA graphics card (8 GB+); anywhere else Vision is text

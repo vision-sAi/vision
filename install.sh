@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install Vision, or update an install made with this script:
 #
-#   curl -fsSL https://raw.githubusercontent.com/vision-sAi/vision/master/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/vision-sAi/vision/stable/install.sh | sh
 #
 # It fetches Vision into ~/.local/share/vision/app, makes its own Python environment there (with uv, which
 # it installs first if you don't have it), and links the `vision` command into ~/.local/bin, adding that to
@@ -9,13 +9,16 @@
 # text chat, a few MB; `vision` asks about your providers and the voice the first time it runs.
 #
 #   VISION_HOME     where to put it (default ~/.local/share/vision/app)
-#   VISION_BRANCH   the branch to install (default master)
+#   VISION_BRANCH   the branch to install: stable (the default, the newest release) or master (every
+#                   merged change, as it lands). Naming one moves an existing install onto it; without
+#                   it an existing install stays on the branch it has
 #   VISION_TARBALL  a .tar.gz of the source to install instead of fetching from GitHub (a URL; file:// works)
 #   VISION_NO_MODIFY_PATH=1  don't touch your shell profile
 set -eu
 
 repo="${VISION_REPO:-https://github.com/vision-sAi/vision}"
-branch="${VISION_BRANCH:-master}"
+want="${VISION_BRANCH:-}"
+branch="${want:-stable}"
 dest="${VISION_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/vision/app}"
 bin="$HOME/.local/bin"
 
@@ -48,7 +51,22 @@ ok "uv $(uv --version 2>/dev/null | awk '{print $2}')"
 # the code: a git checkout when git is here (so an update is a pull), a tarball otherwise
 mkdir -p "$dest"
 if [ -z "${VISION_TARBALL:-}" ] && have git && [ -d "$dest/.git" ]; then
-    git -C "$dest" pull --quiet --ff-only || die "Couldn't update $dest (local changes?). Fix it there, or remove it and run this again."
+    here="$(git -C "$dest" symbolic-ref --quiet --short HEAD || true)"
+    if [ -n "$want" ] && [ "$here" != "$want" ]; then
+        # another branch than the one installed was asked for. The checkout fetches one branch only (the
+        # clone below), so it is told about the new one first. Its history comes whole, once: with two
+        # branches' tips each cut off from their past, git can't tell that one leads to the other, and
+        # the next update on the new branch is refused as diverged.
+        deep=""
+        [ "$(git -C "$dest" rev-parse --is-shallow-repository 2>/dev/null)" = true ] && deep="--unshallow"
+        git -C "$dest" remote set-branches origin "$want" \
+            && git -C "$dest" fetch --quiet $deep origin "$want" \
+            && git -C "$dest" checkout --quiet -B "$want" "origin/$want" \
+            || die "Couldn't move $dest to $want (no such branch, or local changes?). Fix it there, or remove it and run this again."
+        ok "Now following $want"
+    else
+        git -C "$dest" pull --quiet --ff-only || die "Couldn't update $dest (local changes?). Fix it there, or remove it and run this again."
+    fi
 elif [ -z "${VISION_TARBALL:-}" ] && have git && [ -z "$(ls -A "$dest")" ]; then
     git clone --quiet --depth 1 --branch "$branch" "$repo" "$dest" || die "Couldn't download Vision from $repo."
 else
