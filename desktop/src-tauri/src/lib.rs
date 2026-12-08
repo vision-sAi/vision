@@ -664,6 +664,28 @@ async fn provider_status() -> Result<Value, String> {
     serde_json::from_str(line).map_err(|e| e.to_string())
 }
 
+/// The setup steps still running, by run: the process to stop when one is cancelled.
+static SETUP_PIDS: std::sync::LazyLock<Mutex<HashMap<u64, u32>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Stop a setup step that is still running (a sign-in whose browser tab was closed never ends by
+/// itself), with everything it started. Its `done` event follows as for any step. False when it had
+/// already finished.
+#[tauri::command]
+fn setup_cancel(run: u64) -> bool {
+    let Some(pid) = SETUP_PIDS.lock().unwrap().get(&run).copied() else { return false };
+    #[cfg(windows)]
+    let stopped = {
+        use std::os::windows::process::CommandExt;
+        // /T: the shell is only the parent; the CLI waiting on the browser is its child
+        std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).creation_flags(0x0800_0000).status()
+    };
+    // the step runs in a process group of its own (setup_run), so the group is the shell and what it started
+    #[cfg(not(windows))]
+    let stopped = std::process::Command::new("kill").args(["-TERM", "--", &format!("-{pid}")]).status();
+    stopped.is_ok_and(|s| s.success())
+}
+
 /// Run a setup step and stream what it prints as `setup` events ({run, line} then {run, done, code}):
 /// `install` Vision, `service` (keep `vision serve` running), `upgrade`, or a provider's `provider_install`
 /// / `provider_login` (`name` says which).
@@ -689,12 +711,19 @@ async fn setup_run(app: AppHandle, action: String, name: Option<String>) -> Resu
     };
     static RUNS: AtomicU64 = AtomicU64::new(1);
     let run = RUNS.fetch_add(1, Ordering::SeqCst);
-    let mut child = shell(&command)
+    let mut step = shell(&command);
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::process::CommandExt;
+        step.process_group(0); // its own group, so setup_cancel can stop the shell and what it started together
+    }
+    let mut child = step
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
+    SETUP_PIDS.lock().unwrap().insert(run, child.id());
     let pipe = |reader: Box<dyn std::io::Read + Send>, app: AppHandle| {
         std::thread::spawn(move || {
             use std::io::BufRead;
@@ -707,6 +736,7 @@ async fn setup_run(app: AppHandle, action: String, name: Option<String>) -> Resu
     let err = pipe(Box::new(child.stderr.take().unwrap()), app.clone());
     std::thread::spawn(move || {
         let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+        SETUP_PIDS.lock().unwrap().remove(&run);
         let _ = out.join();
         let _ = err.join();
         let _ = app.emit("setup", json!({"run": run, "done": true, "code": code}));
@@ -836,7 +866,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![saved, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, install_kind, mic::transcribe])
+        .invoke_handler(tauri::generate_handler![saved, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
