@@ -30,7 +30,8 @@ Only your build of the app, and each phone only for itself:
 
 It keeps, per phone: the App Attest public key, a hash of the secret, hashes of the push tokens and
 today's count. No names, no addresses, no notification text, and nothing it could push with on its
-own.
+own. Cloudflare's request logging is off in `wrangler.toml`, so no record of who called is kept there
+either.
 
 ## Set it up
 

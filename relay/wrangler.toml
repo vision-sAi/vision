@@ -13,5 +13,7 @@ class_name = "Relay"
 tag = "v1"
 new_sqlite_classes = ["Relay"]   # the storage the free plan includes
 
+# Off on purpose: Cloudflare's request logs would keep, on its side, the addresses of the computers that
+# push and the headers they send. The relay has no use for either.
 [observability]
-enabled = true
+enabled = false
