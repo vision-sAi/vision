@@ -3686,7 +3686,9 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.get("/models", dependencies=[Depends(bearer)])
     async def models(chat: str | None = None, model: str | None = None, effort: str | None = None) -> dict:
-        c = hub.chat(chat)
+        # A pick named with no chat is for the next chat (a draft on the phone or the desktop), not about
+        # the latest one: only a bare request from an older app falls back to that.
+        c = hub.chat(chat) if chat or not (model or effort) else None
         if c is None and chat:
             raise HTTPException(status_code=404, detail="no such chat")
         # The provider tabs probe servers and the defaults read the config: in the executor, not on the loop.
@@ -3697,11 +3699,12 @@ def create_app(hub: Hub) -> FastAPI:
         from vision.providers import model_tabs
 
         if c is None:
-            # `model`/`effort`: the phone's pick for the next chat (see `new`), with that model's levels.
-            if picked := hub.picked_cfg(model, effort):
+            # `model`/`effort`: the phone's pick for the next chat (see `new`), with that model's levels. An
+            # effort picked alone is for the default model.
+            base_model, base_effort = (saved_brain_defaults() or (hub.cfg.brain.model, hub.cfg.brain.effort)) if hub.follow_defaults else (hub.cfg.brain.model, hub.cfg.brain.effort)
+            if picked := hub.picked_cfg(model or base_model, effort):
                 return defaults_payload(picked.brain.model, picked.brain.effort)
-            model, effort = (saved_brain_defaults() or (hub.cfg.brain.model, hub.cfg.brain.effort)) if hub.follow_defaults else (hub.cfg.brain.model, hub.cfg.brain.effort)
-            return defaults_payload(model, effort)
+            return defaults_payload(base_model, base_effort)
         tabs = [
             {"tab": tab, "models": [{"id": v, "label": label, "description": desc} for v, label, desc in entries]}
             for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False)  # enabled + set up: the phone can't install
