@@ -2334,11 +2334,21 @@ extension VisionClient {
             var message = Message(role: turn.role == "user" ? .user : turn.role == "note" ? .note : .assistant, text: turn.text)
             message.durationMs = turn.durationMs
             message.isError = turn.error ?? false
+            message.tools = (turn.tools ?? []).map { saved in
+                var row = ToolRow(id: saved.id, at: saved.at)
+                row.name = saved.name
+                row.detail = saved.detail
+                row.output = saved.output
+                row.isError = saved.error
+                row.done = true
+                return row
+            }
             return message
         }
     }
 
     fileprivate func loadPhoneChats() {
+        PhoneRunner.shared.onTool = { [weak self] chat, event in self?.phoneTool(event, in: chat) }
         phoneRecords = PhoneChatStore.load()
         for record in phoneRecords {
             chats.append(Self.phoneInfo(record))
@@ -2432,13 +2442,42 @@ extension VisionClient {
         }
     }
 
+    /// A tool the phone's model called (or that came back): its row in the running reply, where the reply had got to.
+    private func phoneTool(_ event: PhoneToolEvent, in chat: String) {
+        withStreaming(chat) { reply in
+            if let i = reply.tools.firstIndex(where: { $0.id == event.id }) {
+                reply.tools[i].done = event.done
+                reply.tools[i].output = event.output
+                reply.tools[i].isError = event.isError
+            } else {
+                var row = ToolRow(id: event.id, at: reply.text.unicodeScalars.count)
+                row.name = event.name
+                row.detail = event.detail
+                reply.tools.append(row)
+            }
+            if !event.done { reply.status = "" }   // the row says what it is doing
+        }
+    }
+
     private func endPhoneReply(_ id: String, raw: String, failure: String?) {
         phoneReplies[id] = nil
         let text = ThinkStrip.visible(raw).text
         finishStreaming(id, text: text, error: failure ?? "")
+        // A call cut off by Stop is over too.
+        if var list = transcripts[id], let last = list.indices.last, list[last].tools.contains(where: { !$0.done }) {
+            for i in list[last].tools.indices where !list[last].tools[i].done {
+                list[last].tools[i].done = true
+                list[last].tools[i].isError = true
+            }
+            transcripts[id] = list
+        }
         guard let r = phoneRecords.firstIndex(where: { $0.id == id }) else { return }
         let done = transcripts[id]?.last
         var turn = PhoneChatRecord.Turn(role: "assistant", text: done?.text ?? text, durationMs: done?.durationMs)
+        let calls = (done?.tools ?? []).map {
+            PhoneChatRecord.Turn.Tool(id: $0.id, at: $0.at, name: $0.name, detail: $0.detail, output: String($0.output.prefix(4000)), error: $0.isError || !$0.done)
+        }
+        if !calls.isEmpty { turn.tools = calls }
         if failure != nil && failure != "cancelled" { turn.error = true }
         if !turn.text.isEmpty { phoneRecords[r].turns.append(turn) }
         phoneRecords[r].updated = Date().timeIntervalSince1970

@@ -437,14 +437,20 @@ final class PhoneRunner {
         if mlxStarted { MLX.Memory.clearCache() }
     }
 
-    static func instructions() -> String {
+    /// `tools`: the model has the weather and the web (Apple's); without them it answers from what it knows.
+    static func instructions(tools: Bool = false) -> String {
         let day = Date().formatted(date: .complete, time: .omitted)
+        let can = tools
+            ? "You can check the weather and search the web with your tools: use them for anything current, local or that you aren't sure of, and say where an answer came from. Don't make up facts or links."
+            : "You can't browse the web, see files or use tools, so answer from what you know and say so when you aren't sure."
         return """
-        You are Vision, a personal assistant running entirely on the user's iPhone, offline. \
-        You can't browse the web, see files or use tools, so answer from what you know and say so when you aren't sure. \
+        You are Vision, a personal assistant running on the user's iPhone. \(can) \
         Keep replies short and plain unless asked for detail. Today is \(day).
         """
     }
+
+    /// Tool calls a reply makes, to the chat they belong to: VisionClient draws them as rows in the reply.
+    var onTool: ((String, PhoneToolEvent) -> Void)?
 
     /// The reply to `prompt` in chat `chat`, piece by piece. `history` is everything said before it.
     func reply(chat: String, model: PhoneModel, history: [PhoneTurn], prompt: String) -> AsyncThrowingStream<String, Error> {
@@ -603,19 +609,19 @@ final class PhoneRunner {
             return session
         }
         if history.isEmpty {
-            let session = LanguageModelSession(instructions: Self.instructions())
+            let session = LanguageModelSession(tools: PhoneTools.apple(chat: chat), instructions: Self.instructions(tools: true))
             appleSessions[chat] = (0, session)
             return session
         }
         var entries: [Transcript.Entry] = [
-            .instructions(Transcript.Instructions(segments: [.text(Transcript.TextSegment(content: Self.instructions()))], toolDefinitions: [])),
+            .instructions(Transcript.Instructions(segments: [.text(Transcript.TextSegment(content: Self.instructions(tools: true)))], toolDefinitions: [])),
         ]
         for turn in history {
             let segment = Transcript.Segment.text(Transcript.TextSegment(content: turn.text))
             entries.append(turn.user ? .prompt(Transcript.Prompt(segments: [segment]))
                                      : .response(Transcript.Response(assetIDs: [], segments: [segment])))
         }
-        let session = LanguageModelSession(transcript: Transcript(entries: entries))
+        let session = LanguageModelSession(tools: PhoneTools.apple(chat: chat), transcript: Transcript(entries: entries))
         appleSessions[chat] = (history.count, session)
         return session
     }
@@ -674,6 +680,16 @@ struct PhoneChatRecord: Codable, Identifiable {
         var text: String
         var durationMs: Int?
         var error: Bool?
+        var tools: [Tool]?        // the calls a reply made (weather, the web), drawn where they ran
+
+        struct Tool: Codable {
+            var id: String
+            var at: Int
+            var name: String
+            var detail: String
+            var output: String
+            var error: Bool
+        }
     }
 
     let id: String

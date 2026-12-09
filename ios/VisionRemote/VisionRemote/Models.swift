@@ -320,6 +320,7 @@ struct ToolRow: Identifiable, Hashable {
         case "Grep", "Glob": "magnifyingglass"
         case "WebSearch", "Web search", "web_search": "globe"
         case "WebFetch": "safari"
+        case "Weather": "cloud.sun"
         case "Agent", "Task": "person.2"
         case "ToolSearch", "Skill": "wrench.and.screwdriver"
         default: "gearshape"
@@ -335,7 +336,8 @@ struct ToolRow: Identifiable, Hashable {
         "Read": ("Reading", "Read"), "Edit": ("Editing", "Edited"), "Write": ("Writing", "Wrote"),
         "NotebookEdit": ("Editing", "Edited"), "Bash": ("Running", "Ran"), "Grep": ("Searching for", "Searched for"),
         "Glob": ("Looking for", "Looked for"), "WebSearch": ("Searching the web for", "Searched the web for"),
-        "WebFetch": ("Reading", "Read"), "Agent": ("Handing off", "Handed off"), "Task": ("Handing off", "Handed off"),
+        "WebFetch": ("Reading", "Read"), "Weather": ("Checking the weather for", "Checked the weather for"),
+        "Agent": ("Handing off", "Handed off"), "Task": ("Handing off", "Handed off"),
         "ToolSearch": ("Loading tools", "Loaded tools"),
         "ExitPlanMode": ("Waiting for your go-ahead", "Proposed a plan"),
         "AskUserQuestion": ("Waiting for your answer", "Asked you"),
@@ -397,7 +399,7 @@ struct ToolRow: Identifiable, Hashable {
         let verbs: [String: (String, String)] = [
             "Read": ("read", "file"), "Edit": ("edited", "file"), "Write": ("edited", "file"), "NotebookEdit": ("edited", "file"),
             "Bash": ("ran", "command"), "Grep": ("searched", "pattern"), "Glob": ("searched", "pattern"),
-            "WebSearch": ("searched the web", "time"), "WebFetch": ("fetched", "page"), "Agent": ("ran", "agent"), "Task": ("ran", "agent"),
+            "WebSearch": ("searched the web", "time"), "WebFetch": ("fetched", "page"), "Weather": ("checked the weather", "time"), "Agent": ("ran", "agent"), "Task": ("ran", "agent"),
         ]
         var order: [String] = []
         var counts: [String: (verb: String, noun: String, n: Int)] = [:]
