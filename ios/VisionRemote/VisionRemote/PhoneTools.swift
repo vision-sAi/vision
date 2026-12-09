@@ -376,11 +376,11 @@ enum PhoneWeb {
 struct WeatherTool: Tool {
     let chat: String
     let name = "weather"
-    let description = "Gets the current weather and the forecast for the next three days for a place, or for where the user is."
+    let description = "Gets the current weather and the forecast for the next three days. With no place named, it uses where the user is: call it with an empty place rather than asking them."
 
     @Generable
     struct Arguments {
-        @Guide(description: "The town or city, with its state or country, like \"Austin, TX\" or \"Lisbon, Portugal\". Empty for where the user is now.")
+        @Guide(description: "The town or city the user named, with its state or country, like \"Austin, TX\" or \"Lisbon, Portugal\". Leave it empty when they named none: that means where they are now.")
         var place: String
     }
 

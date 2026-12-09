@@ -440,9 +440,15 @@ final class PhoneRunner {
     /// `tools`: the model has the weather and the web (Apple's); without them it answers from what it knows.
     static func instructions(tools: Bool = false) -> String {
         let day = Date().formatted(date: .complete, time: .omitted)
+        // Small models told to admit doubt overdo it ("I don't know who Steve Jobs was"): general knowledge
+        // is to be answered, and only what is recent or local sent to the tools.
         let can = tools
-            ? "You can check the weather and search the web with your tools: use them for anything current, local or that you aren't sure of, and say where an answer came from. Don't make up facts or links."
-            : "You can't browse the web, see files or use tools, so answer from what you know and say so when you aren't sure."
+            ? "Answer general knowledge (people, history, science, how things work) straight from what you know. "
+              + "Use your tools for what changes or is local: the weather, news, prices, opening hours, scores, anything after your training. "
+              + "For the weather, call the weather tool at once; when no place is named, call it with an empty place, which means where the user is. Never ask where they are. "
+              + "Say which site an answer from the web came from, and don't make up facts or links."
+            : "You have no internet here. Answer general knowledge (people, history, science, how things work) from what you know, plainly. "
+              + "Only for things that change, like news, prices or the weather, say you can't check them offline."
         return """
         You are Vision, a personal assistant running on the user's iPhone. \(can) \
         Keep replies short and plain unless asked for detail. Today is \(day).
