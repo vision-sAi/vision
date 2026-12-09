@@ -68,10 +68,12 @@ targets:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleURLSchemes: [vision]
         VisionAppGroup: group.$(BUNDLE_ID_PREFIX).VisionRemote   # where PushKey leaves a copy for the threads' card
+        VisionPushRelay: $(PUSH_RELAY_HOST)              # the push relay this build signs itself up with (PushRelay); empty = none
     entitlements:
       path: VisionRemote/VisionRemote.entitlements
       properties:
         aps-environment: development   # reminders and scheduled replies as notifications; signing swaps in production for distribution builds
+        com.apple.developer.devicecheck.appattest-environment: development   # App Attest, which signs the phone up with the push relay; TestFlight and the App Store use production whatever this says
         com.apple.security.application-groups:   # the key's copy, for VisionActivity
           - group.$(BUNDLE_ID_PREFIX).VisionRemote
         keychain-access-groups:        # the notification key, shared with VisionNotify; the pairing, with VisionActivity's widgets

@@ -77,11 +77,19 @@ Push Notifications service. Save the .p8 as `~/.config/vision/apns.p8` and fill 
 `topic` (your bundle id prefix + `.VisionRemote`) under `[push]` in the config; the comments there say the
 rest. Without one the app works, just without notifications.
 
+If you give your build to other people, they can't use your key and mustn't be handed it. Run the push
+relay instead ([relay/README.md](../relay/README.md)) and put its host name in `Local.xcconfig` as
+`PUSH_RELAY_HOST`: the app then signs itself up there with App Attest and tells the computer it pairs with
+how to reach it, so nobody who installs your build sets anything up. The app's identifier needs the App
+Attest capability for that (Xcode adds it when it signs; on the developer website it is a tick under
+Identifiers).
+
 ### Xcode Cloud and TestFlight
 
 To build and distribute your own copy through TestFlight, connect your fork or repository to Xcode Cloud
 from your Apple account and create a workflow for the `VisionRemote` scheme. In that workflow, set
-`VISION_TEAM_ID` and `VISION_BUNDLE_PREFIX` as secret environment variables. The post-clone script writes
+`VISION_TEAM_ID` and `VISION_BUNDLE_PREFIX` as secret environment variables, and `VISION_PUSH_RELAY_HOST`
+if you run a push relay for the people who install it. The post-clone script writes
 them to the ignored `VisionRemote/Local.xcconfig`, which supplies the team and bundle IDs to all app
 targets. Add your signing certificates and profiles through your own Apple developer account in Xcode
 Cloud. No Apple account values or credentials belong in a commit. The same setup works for anyone
