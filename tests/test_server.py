@@ -731,6 +731,29 @@ class MultiChatTests(unittest.TestCase):
                 self.assertEqual(hub.chats[opened["chat"]].brain.cfg.model, "opus")
                 save.assert_not_called()
 
+    def test_a_pick_for_the_next_chat_holds_while_other_chats_are_open(self):
+        # The phone's draft asks with no chat: a pick is for the chat it will open, not the latest one.
+        from fastapi.testclient import TestClient
+        from vision.config import Config
+
+        cfg = Config()
+        cfg.brain.model, cfg.brain.effort = "opus", "medium"
+        with patch.object(server, "load_token", return_value="tok"):
+            hub = server.Hub(cfg, _StubBrain(cfg.brain), "tok", log=lambda *_: None, follow_defaults=False)
+        auth = {"Authorization": "Bearer tok"}
+        with tempfile.TemporaryDirectory() as live, patch("vision.link.LIVE_DIR", __import__("pathlib").Path(live)), \
+             patch.object(server.Hub, "warm_up", lambda self: None), \
+             patch("vision.brain.create_brain", side_effect=lambda cfg, **kw: _StubBrain(cfg)):
+            with TestClient(server.create_app(hub)) as tc, tc.websocket_connect("/ws", headers=auth) as ws:
+                self.assertTrue(ws.receive_json()["chats"], "a chat is open")
+                picked = tc.get("/models", headers=auth, params={"model": "fable", "effort": "high"}).json()
+                self.assertEqual((picked["current"], picked["effort"]), ("fable", "high"))
+                # An effort picked alone is for the default model.
+                effort_only = tc.get("/models", headers=auth, params={"effort": "low"}).json()
+                self.assertEqual((effort_only["current"], effort_only["effort"]), ("opus", "low"))
+                # A bare request (an older app) still answers for the latest chat.
+                self.assertEqual(tc.get("/models", headers=auth).json()["current"], "opus")
+
     def test_a_model_looked_at_in_an_open_chat_shows_its_own_effort_levels(self):
         from fastapi.testclient import TestClient
         from vision.config import Config
