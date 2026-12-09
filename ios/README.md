@@ -155,7 +155,9 @@ window. More Visions are added later under Settings → the connection row.
 - **Models on this iPhone** (Settings): chats that run on the phone itself, with no computer and no
   signal. Apple Intelligence is built in (iOS 26, on phones that have it); MLX models (Llama 3.2 1B and
   3B, Qwen 3.5 2B and 4B, Gemma 4 E2B) download from Hugging Face, 0.7 to 3.6 GB each, and run on a real
-  iPhone only. A new chat's model menu lists them under **iPhone**; away from the computer a new chat
+  iPhone only. **Add a model** takes any other MLX text model on Hugging Face by its name or link; the app
+  checks it first (MLX weights, a tokenizer, an architecture MLX Swift can run, not gated) and says why
+  when it can't, e.g. a GGUF or a vision model. A new chat's model menu lists them under **iPhone**; away from the computer a new chat
   starts on the phone's default model. These chats are text only (no photos, voice, shell or tools),
   stay on the phone (they aren't on the computer or the desktop app), and show a phone icon in the
   drawer. Building needs Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).

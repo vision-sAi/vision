@@ -13,7 +13,7 @@ import FoundationModels
 // pairing and no signal, and lives in the app (PhoneChatStore). VisionClient routes those chats here.
 
 /// One model the phone can run.
-struct PhoneModel: Identifiable, Hashable {
+struct PhoneModel: Identifiable, Hashable, Codable {
     let id: String          // "apple", or the Hugging Face repo of an MLX model
     let label: String
     let blurb: String
@@ -23,7 +23,23 @@ struct PhoneModel: Identifiable, Hashable {
     static let appleID = "apple"
     var isApple: Bool { id == Self.appleID }
 
-    static let catalogue: [PhoneModel] = [
+    /// The ones Vision suggests, then the ones added by hand (Settings > Add a model), oldest first.
+    static var catalogue: [PhoneModel] { suggested + added }
+
+    var isAdded: Bool { added.contains { $0.id == id } }
+
+    /// Models added from Hugging Face by hand, kept across launches.
+    static var added: [PhoneModel] {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: "addedPhoneModels") else { return [] }
+            return (try? JSONDecoder().decode([PhoneModel].self, from: data)) ?? []
+        }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "addedPhoneModels") }
+    }
+
+    private var added: [PhoneModel] { Self.added }
+
+    static let suggested: [PhoneModel] = [
         PhoneModel(id: appleID, label: "Apple Intelligence", blurb: "Built into iOS. No download.", bytes: 0, ramGB: 0),
         PhoneModel(id: "mlx-community/Llama-3.2-1B-Instruct-4bit", label: "Llama 3.2 1B",
                    blurb: "Tiny and quick. Fine for short questions.", bytes: 712_000_000, ramGB: 4),
@@ -168,6 +184,31 @@ final class PhoneModels: ObservableObject {
         refresh()
     }
 
+    /// Add a model from Hugging Face by its repo ("mlx-community/Phi-4-mini-instruct-4bit") or its page's
+    /// link, after checking it is an MLX text model this app can run; then download it. Throws a sentence
+    /// saying what is wrong with it.
+    @discardableResult
+    func add(_ input: String) async throws -> PhoneModel {
+        let repo = try ModelCheck.repo(from: input)
+        if let known = PhoneModel.named(repo) {
+            if !isReady(known) { download(known) }
+            return known
+        }
+        let model = try await ModelCheck.inspect(repo)
+        PhoneModel.added.append(model)
+        objectWillChange.send()
+        download(model)
+        return model
+    }
+
+    /// Take an added model off the list, and its files off the phone.
+    func remove(_ model: PhoneModel) {
+        delete(model)
+        PhoneModel.added.removeAll { $0.id == model.id }
+        if preferred == model.id { preferred = PhoneModel.appleID }
+        objectWillChange.send()
+    }
+
     func cancel(_ model: PhoneModel) {
         tasks[model.id]?.cancel()
     }
@@ -200,7 +241,7 @@ enum HubFetch {
     }
 
     static func snapshot(_ repo: String, into folder: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-        let list = URL(string: "https://huggingface.co/api/models/\(repo)/tree/main")!
+        let list = URL(string: "https://huggingface.co/api/models/\(repo)/tree/main?recursive=true")!
         let (data, response) = try await URLSession.shared.data(from: list)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw PhoneError.download("Hugging Face didn't list the model") }
         let files = try JSONDecoder().decode([Entry].self, from: data)
@@ -289,6 +330,71 @@ private final class FileDownload: NSObject, URLSessionDownloadDelegate, @uncheck
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error { resume(.failure(error)) }
+    }
+}
+
+/// Whether a Hugging Face repo is a model the phone can run: MLX weights, a tokenizer, and an architecture
+/// MLX Swift knows for text.
+enum ModelCheck {
+    private struct Entry: Decodable {
+        let type: String
+        let path: String
+        let size: Int64?
+    }
+
+    /// "org/name" from what was typed or pasted: the repo itself, or a huggingface.co link to it.
+    static func repo(from input: String) throws -> String {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let scheme = text.range(of: "://") { text = String(text[scheme.upperBound...]) }
+        if let query = text.firstIndex(where: { "?#".contains($0) }) { text = String(text[..<query]) }
+        var parts = text.split(separator: "/").map(String.init)
+        if let host = parts.first?.lowercased(), ["huggingface.co", "www.huggingface.co", "hf.co"].contains(host) { parts.removeFirst() }
+        let allowed = { (part: String) in !part.isEmpty && part.allSatisfy { $0.isLetter || $0.isNumber || "-_.".contains($0) } }
+        guard parts.count >= 2, allowed(parts[0]), allowed(parts[1]) else {
+            throw PhoneError.unavailable("That isn't a Hugging Face model. Paste its name, like mlx-community/Qwen3-4B-4bit, or its link.")
+        }
+        return parts[0] + "/" + parts[1]   // a link to a file or a branch inside it still names the repo
+    }
+
+    static func inspect(_ repo: String) async throws -> PhoneModel {
+        let list = URL(string: "https://huggingface.co/api/models/\(repo)/tree/main?recursive=true")!
+        let (data, response) = try await URLSession.shared.data(from: list)
+        switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
+        case 200: break
+        // Hugging Face answers 401 for a name it doesn't have too, so as not to say which private ones exist.
+        case 401, 403, 404: throw PhoneError.unavailable("Hugging Face has no open model called \(repo). Check the name: private ones can't be downloaded.")
+        default: throw PhoneError.unavailable("Hugging Face didn't answer. Try again in a moment.")
+        }
+        let files = try JSONDecoder().decode([Entry].self, from: data).filter { $0.type == "file" }
+        let names = Set(files.map { ($0.path as NSString).lastPathComponent })
+        if names.contains(where: { $0.lowercased().hasSuffix(".gguf") }) && !names.contains(where: { $0.hasSuffix(".safetensors") }) {
+            throw PhoneError.unavailable("That's a GGUF model (for llama.cpp). Vision needs the MLX version: search for it from mlx-community.")
+        }
+        guard names.contains("config.json"), names.contains(where: { $0.hasSuffix(".safetensors") }) else {
+            throw PhoneError.unavailable("That isn't an MLX model. Look for one from mlx-community.")
+        }
+        guard names.contains("tokenizer.json") || names.contains("tokenizer_config.json") else {
+            throw PhoneError.unavailable("That model has no tokenizer, so Vision can't read or write its text.")
+        }
+        // The architecture, from its config: MLX Swift has to know it.
+        let configURL = URL(string: "https://huggingface.co/\(repo)/resolve/main/config.json")!
+        let (config, configResponse) = try await URLSession.shared.data(from: configURL)
+        if [401, 403].contains((configResponse as? HTTPURLResponse)?.statusCode ?? 0) {
+            throw PhoneError.unavailable("\(repo) is gated: its owner wants a sign-in first. Look for a copy from mlx-community instead.")
+        }
+        let json = (try? JSONSerialization.jsonObject(with: config)) as? [String: Any] ?? [:]
+        guard let type = json["model_type"] as? String else {
+            throw PhoneError.unavailable("That model's config doesn't say what kind of model it is.")
+        }
+        guard await LLMTypeRegistry.shared.contains(type) else {
+            throw PhoneError.unavailable("Vision can't run \(type) models yet. If it's a vision or speech model, look for a text one.")
+        }
+        let bytes = files.filter { !$0.path.hasSuffix(".md") && !$0.path.hasPrefix(".") }.reduce(Int64(0)) { $0 + ($1.size ?? 0) }
+        let name = repo.split(separator: "/").last.map(String.init) ?? repo
+        // Weights plus room to think in: about a third again, and a couple of gigabytes for the app and iOS.
+        let ram = (Double(bytes) * 1.3 / 1_073_741_824 + 2).rounded(.up)
+        return PhoneModel(id: repo, label: name, blurb: "Added by you, from \(repo.split(separator: "/").first ?? "").",
+                          bytes: bytes, ramGB: ram)
     }
 }
 
@@ -599,6 +705,7 @@ enum PhoneChatStore {
 struct PhoneModelsView: View {
     @ObservedObject private var store = PhoneModels.shared
     @State private var deleting: PhoneModel?
+    @State private var adding = false
 
     var body: some View {
         Form {
@@ -614,19 +721,40 @@ struct PhoneModelsView: View {
             }
 
             Section {
-                ForEach(PhoneModel.catalogue.filter { !$0.isApple }) { row($0) }
+                ForEach(PhoneModel.suggested.filter { !$0.isApple }) { row($0) }
             } header: {
                 Text("Download")
             } footer: {
                 Text(footer)
             }
+
+            Section {
+                ForEach(PhoneModel.added) { model in
+                    row(model)
+                        .swipeActions { Button("Remove", role: .destructive) { store.remove(model) } }
+                }
+                Button { adding = true } label: {
+                    Label("Add a model", systemImage: "plus")
+                }
+            } header: {
+                Text("Your models")
+            } footer: {
+                Text("Any MLX text model on Hugging Face: paste its name or link. mlx-community has most of them, already made small enough for a phone (look for 4bit).")
+            }
         }
         .navigationTitle("Models on this iPhone")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { store.refresh() }
+        .sheet(isPresented: $adding) { AddPhoneModelSheet() }
+        #if DEBUG
+        .task { if CommandLine.arguments.contains("--add-model-sheet") { try? await Task.sleep(for: .seconds(1)); adding = true } }
+        #endif
         .confirmationDialog(deleting.map { "Delete \($0.label)?" } ?? "", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
             Button("Delete", role: .destructive) { if let model = deleting { store.delete(model) } }
+            if let model = deleting, model.isAdded {
+                Button("Delete and remove from the list", role: .destructive) { store.remove(model) }
+            }
         } message: {
             Text("It frees \(deleting?.sizeText ?? "the space"). Chats that used it stay; download it again to carry on.")
         }
@@ -710,6 +838,79 @@ struct PhoneModelsView: View {
             .buttonStyle(.borderless)
             .disabled(!PhoneModels.mlxSupported)
             .accessibilityLabel("Download \(model.label)")
+        }
+    }
+}
+
+/// Add a model: a Hugging Face name or link, checked before anything downloads.
+private struct AddPhoneModelSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var store = PhoneModels.shared
+    @State private var text = ""
+    @State private var checking = false
+    @State private var problem: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("mlx-community/Qwen3-4B-4bit", text: $text)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .submitLabel(.go)
+                        .focused($focused)
+                        .onSubmit(check)
+                        .accessibilityLabel("Model name or link")
+                } footer: {
+                    if let problem {
+                        Text(problem).foregroundStyle(.red)
+                    } else {
+                        Text("The model's name on Hugging Face, or its link from Safari. Vision checks it can run it, then downloads it.")
+                    }
+                }
+                if !PhoneModels.mlxSupported {
+                    Section { Text("It downloads on a real iPhone only, not the simulator.").font(.footnote).foregroundStyle(.secondary) }
+                }
+            }
+            .navigationTitle("Add a model")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if checking {
+                        ProgressView()
+                    } else {
+                        Button("Add", action: check)
+                            .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            .onAppear {
+                focused = true
+                // A Hugging Face link on the clipboard is most likely the one to add.
+                if text.isEmpty, UIPasteboard.general.hasURLs, let url = UIPasteboard.general.url,
+                   ["huggingface.co", "hf.co"].contains(url.host() ?? "") {
+                    text = url.absoluteString
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func check() {
+        guard !checking else { return }
+        checking = true
+        problem = nil
+        Task {
+            defer { checking = false }
+            do {
+                try await store.add(text)
+                dismiss()
+            } catch {
+                problem = error.localizedDescription
+            }
         }
     }
 }
