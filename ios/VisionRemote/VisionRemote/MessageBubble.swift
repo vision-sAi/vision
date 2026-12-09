@@ -1306,6 +1306,7 @@ private struct AgentLine: View {
         case "Bash", "BashOutput": return "Running a command"
         case "WebSearch": return "Searching the web"
         case "WebFetch": return "Reading a page"
+        case "Weather": return "Checking the weather"
         case "Agent", "Task": return "Handing off"
         case "TodoWrite": return "Planning"
         case "message": return "Messaging"

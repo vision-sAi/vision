@@ -158,7 +158,9 @@ window. More Visions are added later under Settings → the connection row.
   iPhone only. **Add a model** takes any other MLX text model on Hugging Face by its name or link; the app
   checks it first (MLX weights, a tokenizer, an architecture MLX Swift can run, not gated) and says why
   when it can't, e.g. a GGUF or a vision model. A new chat's model menu lists them under **iPhone**; away from the computer a new chat
-  starts on the phone's default model. These chats are text only (no photos, voice, shell or tools),
+  starts on the phone's default model. Apple's model has tools: the weather (Open-Meteo, for a named
+  place or where the phone is) and the web (a DuckDuckGo search and reading a page), each shown as a
+  row in the reply; the MLX models have none yet. These chats are text only (no photos, voice or shell),
   stay on the phone (they aren't on the computer or the desktop app), and show a phone icon in the
   drawer. Building needs Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
 - If the app is backgrounded during a silent text reply, the machine carries on; on return the reply is

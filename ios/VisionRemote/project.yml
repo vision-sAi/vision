@@ -55,6 +55,7 @@ targets:
         UIRequiresFullScreen: true                       # portrait only; App Store validation wants this said outright
         UIBackgroundModes: [audio]                       # replies keep playing when the screen locks
         NSSupportsLiveActivities: true                   # live voice sits in the Dynamic Island
+        NSLocationWhenInUseUsageDescription: Vision uses where you are for the weather when you ask about it without naming a place.
         NSMicrophoneUsageDescription: Vision listens to you through the microphone during a voice conversation.
         NSPhotoLibraryUsageDescription: Vision shows your recent photos and videos so you can attach them to a message.
         NSCameraUsageDescription: Take a photo to send to Vision, or scan the pairing QR code shown by `vision serve`.
