@@ -82,7 +82,8 @@ enum PhoneWeather {
         let spot: (name: String, lat: Double, lon: Double)
         if trimmed.isEmpty || ["here", "my location", "current location", "where i am"].contains(trimmed.lowercased()) {
             let here = try await LocationOnce.current()
-            spot = ("where you are", here.coordinate.latitude, here.coordinate.longitude)
+            let name = (try? await PhoneLife.placeName(here)).map { "\($0) (where you are)" } ?? "where you are"
+            spot = (name, here.coordinate.latitude, here.coordinate.longitude)
         } else {
             let found = try await geocode(trimmed)
             spot = ([found.name, found.admin1, found.country].compactMap { $0 }.joined(separator: ", "), found.latitude, found.longitude)
@@ -208,7 +209,7 @@ enum PhoneWeather {
 
 /// One location fix, asking for permission the first time.
 @MainActor
-private final class LocationOnce: NSObject, CLLocationManagerDelegate {
+final class LocationOnce: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var waiting: CheckedContinuation<CLLocation, Error>?
     private static var current: LocationOnce?
@@ -433,7 +434,8 @@ struct ReadPageTool: Tool {
 @available(iOS 26.0, *)
 extension PhoneTools {
     static func apple(chat: String) -> [any Tool] {
-        [WeatherTool(chat: chat), WebSearchTool(chat: chat), ReadPageTool(chat: chat)]
+        [WeatherTool(chat: chat), WebSearchTool(chat: chat), ReadPageTool(chat: chat),
+         RemindersTool(chat: chat), CalendarTool(chat: chat), WhereTool(chat: chat)]
     }
 }
 #endif

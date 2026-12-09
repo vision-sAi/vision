@@ -32,7 +32,11 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Take a photo to send to Vision, or scan the pairing QR code shown by `vision serve`.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Vision uses where you are for the weather when you ask about it without naming a place.</string>
+	<string>Vision uses where you are for the weather and when you ask where you are.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Vision adds and reads your reminders when you ask it to, on this iPhone.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Vision adds and reads your calendar events when you ask it to, on this iPhone.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Vision listens to you through the microphone during a voice conversation.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
