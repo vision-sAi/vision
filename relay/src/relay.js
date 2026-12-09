@@ -236,7 +236,7 @@ function carried(kind, payload) {
   if (!payload || typeof payload !== "object") refuse(400, "no payload");
   if (kind === "alert") {
     const enc = payload.enc;
-    if (typeof enc !== "string" || !/^[A-Za-z0-9+/=]{16,3600}$/.test(enc)) refuse(400, "payload.enc must be the sealed notification");
+    if (typeof enc !== "string" || !/^[A-Za-z0-9+/=]{16,4096}$/.test(enc)) refuse(400, "payload.enc must be the sealed notification");
     return { aps: { alert: { title: "Vision", body: "Open Vision to read this." }, sound: "default", "mutable-content": 1 }, enc };
   }
   const aps = payload.aps;
