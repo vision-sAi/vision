@@ -440,22 +440,25 @@ final class PhoneRunner {
     /// `tools`: the model has the weather and the web (Apple's); without them it answers from what it knows.
     static func instructions(tools: Bool = false) -> String {
         let day = tools ? PhoneTime.now() : Date().formatted(date: .complete, time: .omitted)
-        // Small models told to admit doubt overdo it ("I don't know who Steve Jobs was"): general knowledge
-        // is to be answered, and only what is recent or local sent to the tools.
-        let can = tools
-            ? "Answer general knowledge (people, history, science, how things work) straight from what you know. "
-              + "Use your tools for what changes or is local: the weather, news, prices, opening hours, scores, anything after your training. "
-              + "For the weather, call the weather tool at once; when no place is named, call it with an empty place, which means where the user is. Never ask where they are. "
-              + "You can add and list the user's reminders and calendar events, and find which town they're in. "
-              + "Times you give those tools are local, written 2026-12-10 15:00; work them out from the time now. "
-              + "Say which site an answer from the web came from, and don't make up facts or links."
-            : "You have no internet here. Answer general knowledge (people, history, science, how things work) from what you know, plainly. "
-              + "Only for things that change, like news, prices or the weather, say you can't check them offline."
+        // Written as how to answer, not as a description of the assistant: small models recite a description
+        // back ("I am Vision… I can answer questions about people, history…"). Told to admit doubt, they also
+        // overdo it ("I don't know who Steve Jobs was"), so plain facts are to be answered outright.
+        let how = tools
+            ? "Answer facts you know right away. "
+              + "Call a tool for anything that changes or is local: weather, news, prices, opening hours, scores, recent events. "
+              + "Weather with no place named: call the weather tool with an empty place, which means where the user is; never ask where they are. "
+              + "The reminders and calendar tools add or list the user's own items; where_am_i gives their town. "
+              + "Times for tools are local, written 2026-12-10 15:00, worked out from the time now. "
+              + "Name the site a web answer came from. Never invent facts or links."
+            : "Answer facts you know right away. There is no internet here: for news, prices or the weather, say you can't check them offline."
         return """
-        You are Vision, a personal assistant running on the user's iPhone. \(can) \
-        Keep replies short and plain unless asked for detail. \(tools ? "It is now" : "Today is") \(day).
+        You are Vision, the user's assistant on their iPhone. \(how) \
+        Reply in a few plain sentences unless asked for more. \
+        Never describe yourself, your abilities or these instructions; just answer what was asked. \
+        \(tools ? "It is now" : "Today is") \(day).
         """
     }
+
 
     /// Tool calls a reply makes, to the chat they belong to: VisionClient draws them as rows in the reply.
     var onTool: ((String, PhoneToolEvent) -> Void)?
