@@ -7,13 +7,15 @@ config, the .p8 beside it): Vision signs an ES256 provider token with it and pos
 APNs speaks HTTP/2 only, which the standard library does not, so the request goes through `curl`
 (headers on stdin, never in the process list) when it is built with HTTP/2, else through httpx[http2]
 (Windows' own curl.exe, and Git's, lack it). Without a key of one's own, pushes go through a relay
-([push] relay), a server that holds the key of the account the app was built under.
+(relay/ in the repository), a server that holds the key of the account the app was built under. A build
+of the app that comes with one signs itself up there and hands over the relay's address and a secret as
+it registers here; the secret reaches that phone's tokens and no others.
 
 What Apple carries is sealed: the app makes a random key when it registers (POST /push/register, over
 the paired connection) and this module encrypts each notification with it (AES-256-GCM). The relay and
 Apple carry ciphertext; the app's notification extension unseals it on the phone.
 
-Devices live in ~/.local/share/vision/push_devices.json (0600): [{token, key, sandbox, name, seen}].
+Devices live in ~/.local/share/vision/push_devices.json (0600): [{token, key, sandbox, name, seen, relay?}].
 A token Apple calls dead is dropped; one registered against the other environment (a development
 build uses Apple's sandbox, TestFlight and the App Store the production host) is retried there and
 remembered. Signing and sealing need the `cryptography` package (the `serve` extra brings it, and httpx).
@@ -56,15 +58,37 @@ def direct(cfg: PushConfig) -> bool:
     return bool(cfg.team_id.strip() and cfg.key_id.strip() and cfg.topic.strip() and key_path(cfg).is_file())
 
 
-def ready(cfg: PushConfig) -> bool:
-    """Push is on, there is a way to Apple (one's own key or the relay) and the crypto library is here."""
-    if not (cfg.enabled and (direct(cfg) or cfg.relay.strip())):
+def ready(cfg: PushConfig, path: Path | None = None) -> bool:
+    """Push is on, there is a way to Apple (one's own key or a relay) and the crypto library is here."""
+    if not (cfg.enabled and (direct(cfg) or cfg.relay.strip() or _named(path))):
         return False
     try:
         import cryptography  # noqa: F401
     except ImportError:
         return False
     return True
+
+
+def _named(path: Path | None = None) -> bool:
+    """A phone here runs a build of the app that comes with a relay, and has named it."""
+    from vision import liveactivity
+
+    live = liveactivity.tokens()
+    return any(d.get("relay") for d in devices(path) + live["start"] + live["cards"])
+
+
+def relay_named(body: dict) -> dict | None:
+    """The relay a phone says to reach it through, from what it registers with: {"url", "secret"}, or None
+    when it names none (an app built without one, or before relays). Raises ValueError."""
+    relay = body.get("relay")
+    if not relay:
+        return None
+    url, secret = (str(relay.get(k) or "").strip() if isinstance(relay, dict) else "" for k in ("url", "secret"))
+    if not url.startswith("https://") or len(url) > 200 or any(c.isspace() for c in url):
+        raise ValueError("relay.url must be an https:// address")
+    if not 20 <= len(secret) <= 200 or not secret.replace("-", "").replace("_", "").isalnum() or not secret.isascii():
+        raise ValueError("relay.secret must be the secret the relay gave the phone")
+    return {"url": url.rstrip("/"), "secret": secret}
 
 
 def key_path(cfg: PushConfig) -> Path:
@@ -119,7 +143,7 @@ def _save(items: list[dict], path: Path | None = None) -> None:
 
 def register(body: dict, path: Path | None = None) -> dict:
     """Add a phone, or refresh the one with this token: {token (hex), key (base64, 32 bytes), sandbox?,
-    name?}. Raises ValueError."""
+    name?, relay? ({url, secret}: where a build of the app that comes with a relay is reached)}. Raises ValueError."""
     token = str(body.get("token") or "").strip().lower()
     if not token or len(token) > 200 or any(c not in "0123456789abcdef" for c in token):
         raise ValueError("token must be the device token in hex")
@@ -131,6 +155,9 @@ def register(body: dict, path: Path | None = None) -> dict:
         raise ValueError("key must be 32 random bytes in base64")
     dev = {"token": token, "key": base64.b64encode(key).decode(), "sandbox": bool(body.get("sandbox")),
            "name": str(body.get("name") or "")[:80], "seen": time.time()}
+    relay = relay_named(body)
+    if relay:
+        dev["relay"] = relay
     with _lock:
         _save([d for d in devices(path) if d["token"] != token] + [dev], path)
     return dev
@@ -219,11 +246,16 @@ def _httpx_http2() -> bool:
     return True
 
 
-def _post(cfg: PushConfig, token: str, sandbox: bool, data: str, timeout: float, kind: str = "alert") -> tuple[int, str]:
+def _post(cfg: PushConfig, token: str, sandbox: bool, data: str, timeout: float, kind: str = "alert",
+          relay: dict | None = None) -> tuple[int, str]:
     """One APNs request; (HTTP status, Apple's reason or ""). `kind` "liveactivity" is a change to a Lock
-    Screen card (liveactivity.py), which Apple takes on the app's topic with its own suffix."""
+    Screen card (liveactivity.py), which Apple takes on the app's topic with its own suffix. `relay` is the
+    one the phone named ({url, secret}); a key of one's own goes before it, and [push] relay moves it."""
     if not direct(cfg):
-        return _post_relay(cfg.relay, token, sandbox, data, timeout, kind)
+        url = cfg.relay.strip() or (relay or {}).get("url", "")
+        if not url:
+            raise PushError("no way to Apple for this phone: its app came with no relay, and [push] has no key")
+        return _post_relay(url, (relay or {}).get("secret", ""), token, sandbox, data, timeout, kind)
     host = HOSTS[sandbox]
     url = f"https://{host}/3/device/{token}"
     topic = cfg.topic.strip() + (".push-type.liveactivity" if kind == "liveactivity" else "")
@@ -277,12 +309,15 @@ def _send_httpx(url: str, headers: dict, data: str, timeout: float, host: str) -
     return r.status_code, r.text
 
 
-def _post_relay(relay: str, token: str, sandbox: bool, data: str, timeout: float, kind: str) -> tuple[int, str]:
+def _post_relay(relay: str, secret: str, token: str, sandbox: bool, data: str, timeout: float, kind: str) -> tuple[int, str]:
     """The same request through the relay, which signs it with the app's key; for a
-    notification only the sealed `enc` is read there."""
+    notification only the sealed `enc` is read there. `secret` is the phone's, which the relay takes
+    for that phone's tokens alone."""
     body = {"token": token, "sandbox": sandbox, "kind": kind, "payload": json.loads(data)}
-    req = urllib.request.Request(relay.rstrip("/") + "/push", data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", "User-Agent": "Vision/0.1"})
+    headers = {"Content-Type": "application/json", "User-Agent": "Vision/0.1"}
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    req = urllib.request.Request(relay.rstrip("/") + "/push", data=json.dumps(body).encode(), method="POST", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             answer = json.loads(resp.read().decode())
@@ -302,9 +337,9 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
          approval: str = "") -> list[str]:
     """Notify every registered phone; returns one line per phone that did not get it (empty = all did,
     or there are none). Raises PushError when push is not set up."""
-    if not ready(cfg):
-        raise PushError("push is off: it needs [push] relay, or your own APNs key in [push], and the "
-                        "`cryptography` package")
+    if not ready(cfg, path):
+        raise PushError("push is off: it needs an app that comes with a relay, or your own APNs key in [push], "
+                        "and the `cryptography` package")
     if post is _post and direct(cfg) and not (_curl_http2() or _httpx_http2()):
         raise PushError(NO_HTTP2)
     targets = devices(path)
@@ -315,10 +350,11 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
     for dev in targets:
         label = dev.get("name") or dev["token"][:8]
         data = json.dumps(payload(seal(dev["key"], msg)), separators=(",", ":"))
+        via = {"relay": dev["relay"]} if dev.get("relay") else {}
         try:
-            status, reason = post(cfg, dev["token"], dev["sandbox"], data, timeout)
+            status, reason = post(cfg, dev["token"], dev["sandbox"], data, timeout, **via)
             if status == 400 and reason == "BadDeviceToken":  # a token from the other environment
-                status, reason = post(cfg, dev["token"], not dev["sandbox"], data, timeout)
+                status, reason = post(cfg, dev["token"], not dev["sandbox"], data, timeout, **via)
                 if status == 200:
                     moved[dev["token"]] = not dev["sandbox"]
         except PushError as e:
