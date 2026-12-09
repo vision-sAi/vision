@@ -567,7 +567,12 @@ fn shell(command: &str) -> std::process::Command {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new("powershell");
+        // By its full path, so a PATH without System32 can't stop it starting.
+        let powershell = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| "powershell".into());
+        let mut cmd = std::process::Command::new(powershell);
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]);
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: its output comes to the app
         cmd
