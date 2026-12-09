@@ -4757,6 +4757,35 @@ def scheduled(cancel: str = typer.Option("", "--cancel", help="Remove the task o
         print(f"{t['id']}  {due}  {t['repeat']:<8} {t.get('kind') or 'task':<8} {t['title']}")
 
 
+@app.command()
+def phones(remove: str = typer.Option("", "--remove", help="Forget one: its number in the list, or the start of its token.")):
+    """The phones that get notifications, each with how it is reached and when it last connected;
+    --remove forgets one (a phone you no longer have). A phone comes back by opening the app on it."""
+    from datetime import datetime
+
+    from vision import push
+
+    listed = push.devices()
+    if remove:
+        word = remove.strip().lower()
+        found = [listed[int(word) - 1]] if word.isdigit() and 0 < int(word) <= len(listed) else \
+            [] if word.isdigit() else [d for d in listed if d["token"].startswith(word)]
+        if len(found) != 1:
+            raise SystemExit(f"no phone {remove} here" if not found else f"{remove} is the start of {len(found)} tokens; give more of it")
+        push.unregister(found[0]["token"])
+        print(f"removed {found[0].get('name') or 'phone'} {found[0]['token'][:8]}")
+        return
+    if not listed:
+        print("no phones yet: one registers when the app on it connects")
+        return
+    cfg = load_config().push
+    ways = {"relay": "through its relay", "key": "with your key", "": "no way to reach it"}
+    for n, d in enumerate(listed, 1):
+        seen = datetime.fromtimestamp(d["seen"]).strftime("%a %d %b %Y %H:%M") if d.get("seen") else "never"
+        build = "  development build" if d.get("sandbox") else ""
+        print(f"{n}  {d.get('name') or 'phone':<16} {d['token'][:8]}  {ways[push.route(cfg, d.get('relay'))]:<18} last here {seen}{build}")
+
+
 # ---------------------------------------------------------------- projects (projects.py)
 sessions_app = typer.Typer(help="Earlier conversations: list them, search their text, or save one as markdown.",
                            invoke_without_command=True)

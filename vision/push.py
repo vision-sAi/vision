@@ -9,14 +9,17 @@ APNs speaks HTTP/2 only, which the standard library does not, so the request goe
 (Windows' own curl.exe, and Git's, lack it). Without a key of one's own, pushes go through a relay
 (relay/ in the repository), a server that holds the key of the account the app was built under. A build
 of the app that comes with one signs itself up there and hands over the relay's address and a secret as
-it registers here; the secret reaches that phone's tokens and no others.
+it registers here; the secret reaches that phone's tokens and no others. The way is chosen phone by
+phone: one that names a relay is reached through it even here where there is a key, since its app is
+somebody else's build and that key is not its account's.
 
 What Apple carries is sealed: the app makes a random key when it registers (POST /push/register, over
 the paired connection) and this module encrypts each notification with it (AES-256-GCM). The relay and
 Apple carry ciphertext; the app's notification extension unseals it on the phone.
 
 Devices live in ~/.local/share/vision/push_devices.json (0600): [{token, key, sandbox, name, seen, relay?}].
-A token Apple calls dead is dropped; one registered against the other environment (a development
+A token Apple calls dead is dropped (one Apple refuses for the app it was sent under is not: that is this
+side's addressing, and the phone is still there); one registered against the other environment (a development
 build uses Apple's sandbox, TestFlight and the App Store the production host) is retried there and
 remembered. Signing and sealing need the `cryptography` package (the `serve` extra brings it, and httpx).
 """
@@ -39,7 +42,10 @@ DEVICES = DATA_DIR / "push_devices.json"
 HOSTS = {False: "api.push.apple.com", True: "api.sandbox.push.apple.com"}
 TOKEN_LIFETIME_S = 45 * 60  # Apple wants one under an hour old, and no more than one new token per 20 minutes
 LIFETIME_S = 60 * 60  # a notification Apple cannot deliver within the hour is dropped, not sprung days late
-GONE = ("BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic")
+GONE = ("BadDeviceToken", "Unregistered")  # what Apple says of a token that will never work again
+# Refusals that are not the phone's doing, and what to make of them; the phone stays registered.
+WHY = {"DeviceTokenNotForTopic": "its app is not the one [push] topic names; a build from another account "
+                                 "is reached through that account's relay, which a newer build of it names"}
 BODY_MAX = 600  # characters of a reply that travel; the phone shows about four lines of it
 
 _lock = threading.Lock()
@@ -56,6 +62,18 @@ class PushError(Exception):
 def direct(cfg: PushConfig) -> bool:
     """A key of one's own is set up (an app built under one's own account): push straight to Apple."""
     return bool(cfg.team_id.strip() and cfg.key_id.strip() and cfg.topic.strip() and key_path(cfg).is_file())
+
+
+def route(cfg: PushConfig, relay: dict | None = None) -> str:
+    """How one phone is reached: "relay" when it named one as it registered (`relay`, {url, secret}), "key"
+    with a key of one's own, "relay" again when [push] relay stands in for a key, "" when there is no way.
+    A phone that names a relay runs an app built under that relay's account, which a key from here cannot
+    push to (Apple answers DeviceTokenNotForTopic), so what it named goes before the key."""
+    if (relay or {}).get("url"):
+        return "relay"
+    if direct(cfg):
+        return "key"
+    return "relay" if cfg.relay.strip() else ""
 
 
 def ready(cfg: PushConfig, path: Path | None = None) -> bool:
@@ -164,6 +182,8 @@ def register(body: dict, path: Path | None = None) -> dict:
 
 
 def unregister(token: str, path: Path | None = None) -> bool:
+    """Forget the phone with this token. Its Lock Screen card tokens are another list (liveactivity.py),
+    which empties itself as Apple calls them dead."""
     token = token.strip().lower()
     with _lock:
         before = devices(path)
@@ -250,11 +270,12 @@ def _post(cfg: PushConfig, token: str, sandbox: bool, data: str, timeout: float,
           relay: dict | None = None) -> tuple[int, str]:
     """One APNs request; (HTTP status, Apple's reason or ""). `kind` "liveactivity" is a change to a Lock
     Screen card (liveactivity.py), which Apple takes on the app's topic with its own suffix. `relay` is the
-    one the phone named ({url, secret}); a key of one's own goes before it, and [push] relay moves it."""
-    if not direct(cfg):
+    one the phone named ({url, secret}): it goes before a key of one's own (route), and [push] relay moves it."""
+    way = route(cfg, relay)
+    if not way:
+        raise PushError("no way to Apple for this phone: its app came with no relay, and [push] has no key")
+    if way == "relay":
         url = cfg.relay.strip() or (relay or {}).get("url", "")
-        if not url:
-            raise PushError("no way to Apple for this phone: its app came with no relay, and [push] has no key")
         return _post_relay(url, (relay or {}).get("secret", ""), token, sandbox, data, timeout, kind)
     host = HOSTS[sandbox]
     url = f"https://{host}/3/device/{token}"
@@ -340,10 +361,12 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
     if not ready(cfg, path):
         raise PushError("push is off: it needs an app that comes with a relay, or your own APNs key in [push], "
                         "and the `cryptography` package")
-    if post is _post and direct(cfg) and not (_curl_http2() or _httpx_http2()):
-        raise PushError(NO_HTTP2)
     targets = devices(path)
     if not targets:
+        # Nobody to tell yet, but say now what the key here will want. With phones it is said phone by
+        # phone (_post), so one reached through its relay, which needs none of it, still gets this.
+        if post is _post and direct(cfg) and not (_curl_http2() or _httpx_http2()):
+            raise PushError(NO_HTTP2)
         return []
     msg = message(title, body, chat, project, thread, category, approval)
     failed, gone, moved = [], [], {}
@@ -364,7 +387,7 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
             continue
         if status == 410 or reason in GONE:
             gone.append(dev["token"])
-        failed.append(f"{label}: {status} {reason}".rstrip())
+        failed.append(f"{label}: {status} {reason}".rstrip() + (f" ({WHY[reason]})" if reason in WHY else ""))
     if gone or moved:
         with _lock:
             _save([{**d, "sandbox": moved.get(d["token"], d["sandbox"])} for d in devices(path) if d["token"] not in gone], path)
