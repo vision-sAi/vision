@@ -42,3 +42,13 @@ jobs:
       # for starlette's TestClient, pytest for test_int8's markers.
       - run: uv pip install numpy soundfile soxr pillow pytest httpx2 distlib
       - run: uv run --frozen --no-sync python -m tests._ci
+
+  relay:
+    # The push relay (relay/): plain JavaScript with no packages, on the Node the runner comes with.
+    name: relay
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: node --version && node --test test/relay.test.js
+        working-directory: relay
