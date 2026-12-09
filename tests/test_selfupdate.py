@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from vision import selfupdate
+from vision import procs, selfupdate
 
 NEW = "a" * 40
 REPO = Path(__file__).resolve().parent.parent
@@ -207,7 +207,10 @@ class UpgradeTests(unittest.TestCase):
 
         # install.ps1 on Windows, which has no sh; install.sh everywhere else
         argv = run.call_args.args[0]
-        self.assertEqual((argv[0], Path(argv[-1]).name), ("powershell", "install.ps1") if cli.WINDOWS else ("sh", "install.sh"))
+        # PowerShell by its full path: an app started from Git Bash can hand on a PATH without it
+        self.assertEqual((Path(argv[0]).stem.lower(), Path(argv[-1]).name), ("powershell", "install.ps1") if cli.WINDOWS else ("sh", "install.sh"))
+        if cli.WINDOWS:
+            self.assertEqual(argv[0], procs.powershell())
         forget.assert_called_once()
         restart.assert_called_once()
 
