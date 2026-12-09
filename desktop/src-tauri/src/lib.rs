@@ -581,7 +581,7 @@ fn shell(command: &str) -> std::process::Command {
     if let Some(home) = dirs::home_dir() {
         cmd.current_dir(home);
     }
-    for (key, value) in child_env(std::env::vars(), dirs::home_dir().as_deref()) {
+    for (key, value) in child_env(std::env::vars(), dirs::home_dir().as_deref(), &saved_path()) {
         match value {
             Some(v) => cmd.env(key, v),
             None => cmd.env_remove(key),
@@ -603,7 +603,12 @@ fn shell(command: &str) -> std::process::Command {
 /// and the launcher's PYTHONDONTWRITEBYTECODE goes with them. PATH also loses Vision's shims (they stop
 /// `claude` and the like inside a Vision turn, and an app started from one would inherit them) and starts
 /// with ~/.local/bin, where Vision installs itself.
-fn child_env(vars: impl Iterator<Item = (String, String)>, home: Option<&std::path::Path>) -> Vec<(String, Option<String>)> {
+///
+/// On Windows the Path Windows keeps for the computer and the user (`saved`, from saved_path) comes next,
+/// before what the app inherited: an app started from a shell keeps that shell's PATH, and one started from
+/// Git Bash in a Vision chat had no System32 or PowerShell on it, so `vision upgrade` stopped with
+/// FileNotFoundError. A terminal opened now starts with the saved one, so what the app runs does too.
+fn child_env(vars: impl Iterator<Item = (String, String)>, home: Option<&std::path::Path>, saved: &[String]) -> Vec<(String, Option<String>)> {
     let vars: Vec<(String, String)> = vars.collect();
     let get = |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     let appdir = get("APPDIR").filter(|d| !d.is_empty()).map(|d| d.trim_end_matches('/').to_string());
@@ -635,7 +640,7 @@ fn child_env(vars: impl Iterator<Item = (String, String)>, home: Option<&std::pa
     }
     .unwrap_or_default();
     let mut entries: Vec<String> = home.map(|h| h.join(".local/bin").display().to_string()).into_iter().collect();
-    for e in path.split(PATH_SEPARATOR) {
+    for e in saved.iter().map(String::as_str).chain(path.split(PATH_SEPARATOR)) {
         let shims = e.replace('\\', "/").trim_end_matches('/').ends_with("vision/shims");
         if e.is_empty() || inside(e) || shims || entries.iter().any(|x| x == e) {
             continue;
@@ -643,6 +648,43 @@ fn child_env(vars: impl Iterator<Item = (String, String)>, home: Option<&std::pa
         entries.push(e.to_string());
     }
     out.push(("PATH".into(), Some(entries.join(&PATH_SEPARATOR.to_string()))));
+    out
+}
+
+/// The Path Windows keeps in the registry, the computer's then the user's, with `%VARS%` filled in: what a
+/// terminal opened now starts with. Empty elsewhere, where the login shell sets PATH up itself.
+fn saved_path() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use winreg::RegKey;
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        let read = |root, key: &str| {
+            RegKey::predef(root).open_subkey(key).and_then(|k| k.get_value::<String, _>("Path")).unwrap_or_default()
+        };
+        let machine = read(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+        let user = read(HKEY_CURRENT_USER, "Environment");
+        format!("{machine};{user}").split(';').filter(|e| !e.is_empty()).map(expand).collect()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// `%NAME%` replaced by that variable's value (a saved Path often holds `%USERPROFILE%\...`); unknown ones stay.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn expand(entry: &str) -> String {
+    let mut out = String::new();
+    let mut rest = entry;
+    while let Some(start) = rest.find('%') {
+        let Some(len) = rest[start + 1..].find('%') else { break };
+        let name = &rest[start + 1..start + 1 + len];
+        out.push_str(&rest[..start]);
+        match std::env::var(name).ok().filter(|_| !name.is_empty()) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&rest[start..start + len + 2]),
+        }
+        rest = &rest[start + len + 2..];
+    }
+    out.push_str(rest);
     out
 }
 
@@ -888,7 +930,7 @@ mod tests {
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
-        child_env(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())), Some(std::path::Path::new("/home/me")))
+        child_env(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())), Some(std::path::Path::new("/home/me")), &[])
     }
 
     #[cfg(not(windows))] // Unix PATHs and sh quoting
@@ -949,6 +991,29 @@ mod tests {
         let got = env(&[("Path", r"C:\Windows\system32;C:\Program Files\Git\cmd")]);
         let path = got.iter().find(|(k, _)| k == "PATH").and_then(|(_, v)| v.clone()).unwrap();
         assert!(path.ends_with(r";C:\Windows\system32;C:\Program Files\Git\cmd"), "{path}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_saved_path_comes_before_what_the_app_inherited() {
+        // Started from Git Bash, the app had no System32 or PowerShell: `vision upgrade` couldn't start `powershell`.
+        let saved = [r"C:\Windows\system32".to_string(), r"C:\Windows\System32\WindowsPowerShell\v1.0\".to_string()];
+        let inherited = [("PATH".to_string(), r"C:\Program Files\Git\usr\bin;C:\Windows\system32".to_string())];
+        let got = child_env(inherited.into_iter(), Some(std::path::Path::new(r"C:\Users\me")), &saved);
+        let path = got.iter().find(|(k, _)| k == "PATH").and_then(|(_, v)| v.clone()).unwrap();
+        assert_eq!(
+            path,
+            r"C:\Users\me\.local/bin;C:\Windows\system32;C:\Windows\System32\WindowsPowerShell\v1.0\;C:\Program Files\Git\usr\bin"
+        );
+    }
+
+    #[test]
+    fn saved_path_entries_have_their_variables_filled_in() {
+        let path = std::env::var("PATH").unwrap(); // a variable set everywhere
+        assert_eq!(expand("%PATH%/bin"), format!("{path}/bin"));
+        assert_eq!(expand("%NOT_A_VISION_VARIABLE%/bin"), "%NOT_A_VISION_VARIABLE%/bin");
+        assert_eq!(expand("50%"), "50%");
+        assert_eq!(expand("%%"), "%%");
     }
 
     #[test]
