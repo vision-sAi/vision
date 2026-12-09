@@ -130,6 +130,10 @@ final class VisionClient: ObservableObject {
     private var phoneReplies: [String: Task<Void, Never>] = [:]
     /// The phone model the draft on screen will open its chat with; nil: the draft opens one on the machine.
     @Published private(set) var phoneDraftModel: String?
+    /// A voice call is on a phone chat: each sentence of its reply, to be read out (VoiceCall sets it).
+    var phoneSay: ((String) -> Void)?
+    /// The phone chat a call's first words just opened (the call began on its empty draft): the call goes with it.
+    var callMovedTo: String?
 
     // The chat on screen: none while a new one is being drafted.
     var active: ChatInfo? { draft != nil ? nil : chats.first { $0.id == activeChatID } ?? chats.last }
@@ -615,11 +619,11 @@ final class VisionClient: ObservableObject {
             return
         }
         if let chat = active, chat.source == "phone" {
-            sendPhone(text, in: chat.id)
+            sendPhone(text, in: chat.id, voice: voice)
             return
         }
         if active == nil, let model = phoneDraftModel {
-            sendPhone(text, in: openPhoneChat(model: model))
+            sendPhone(text, in: openPhoneChat(model: model), voice: voice)
             return
         }
         guard let chat = active else {
@@ -1587,7 +1591,11 @@ final class VisionClient: ObservableObject {
     private var streamed: [String: Int] = [:]  // chat id → characters of the running reply so far
     /// The chat on screen has had words of its running reply.  Before that, all it can have said is the
     /// "Hmm." filler.
-    var replyStarted: Bool { active.map { (streamed[$0.id] ?? 0) > 0 } ?? false }
+    var replyStarted: Bool {
+        guard let chat = active else { return false }
+        if chat.source == "phone" { return messages.last.map { $0.streaming && !$0.text.isEmpty } ?? false }
+        return (streamed[chat.id] ?? 0) > 0
+    }
     private var splitAt: [String: Int] = [:]   // …and where the last message sent into it split it
     /// Streamed text not drawn yet.  The model's words reach the machine in bursts (a handful of chunks at once, then
     /// a pause of a third of a second), so each burst is let out a few characters a frame and the reply flows.
@@ -2363,6 +2371,7 @@ extension VisionClient {
         phoneRecords.append(record)
         chats.append(Self.phoneInfo(record))
         transcripts[record.id] = []
+        if inCall { callMovedTo = record.id }
         draft = nil
         pendingQuestions = nil
         phoneDraftModel = nil
@@ -2394,9 +2403,18 @@ extension VisionClient {
     }
 
     /// A message to the phone's own model, and its reply streamed in as it is written.
-    fileprivate func sendPhone(_ text: String, in id: String) {
+    fileprivate func sendPhone(_ text: String, in id: String, voice: Bool = false) {
         guard let r = phoneRecords.firstIndex(where: { $0.id == id }) else { return }
-        guard phoneReplies[id] == nil else { toast = "Wait for the reply, or stop it"; return }
+        if let running = phoneReplies[id] {
+            // Said during a call while a reply is still being written: that reply stops and this one follows.
+            guard voice else { toast = "Wait for the reply, or stop it"; return }
+            running.cancel()
+            Task { [weak self] in
+                await running.value
+                self?.sendPhone(text, in: id, voice: true)
+            }
+            return
+        }
         guard let model = PhoneModel.named(phoneRecords[r].model), PhoneModels.shared.isReady(model) else {
             toast = "That model isn't on this iPhone. Download it in Settings."
             return
@@ -2423,6 +2441,7 @@ extension VisionClient {
             var raw = ""
             var shown = Date.distantPast
             var failure: String?
+            var cutter = SentenceCutter()   // during a call, the reply is read out a sentence at a time
             do {
                 for try await piece in PhoneRunner.shared.reply(chat: id, model: model, history: history, prompt: text) {
                     raw += piece
@@ -2431,7 +2450,13 @@ extension VisionClient {
                         shown = Date()
                         let seen = ThinkStrip.visible(raw)
                         self?.withStreaming(id) { $0.text = seen.text; $0.status = seen.thinking || seen.text.isEmpty ? "thinking…" : "" }
+                        if let say = self?.phoneSay, self?.activeChatID == id, !seen.thinking {
+                            cutter.take(seen.text, final: false).forEach(say)
+                        }
                     }
+                }
+                if let say = self?.phoneSay, self?.activeChatID == id {
+                    cutter.take(ThinkStrip.visible(raw).text, final: true).forEach(say)
                 }
             } catch is CancellationError {
                 failure = "cancelled"

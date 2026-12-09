@@ -344,7 +344,13 @@ final class VoiceEngine: ObservableObject {
 
     /// A sentence of the reply, as the machine streams it.
     func enqueue(_ wav: Data) {
-        guard running, engine.isRunning, let buffer = Self.buffer(from: wav) else { return }
+        guard let buffer = Self.buffer(from: wav) else { return }
+        enqueue(buffer: buffer)
+    }
+
+    /// A sentence already as audio (the phone's own voice, PhoneVoice).
+    func enqueue(buffer: AVAudioPCMBuffer) {
+        guard running, engine.isRunning else { return }
         if playbackFormat != buffer.format {
             if playbackFormat != nil { engine.disconnectNodeOutput(playback) }
             engine.connect(playback, to: engine.mainMixerNode, format: buffer.format)

@@ -64,6 +64,12 @@ final class VoiceCall: ObservableObject {
     /// The Dynamic Island / Lock Screen view of the call, so it carries on with the app in the background.
     private let liveActivity = CallLiveActivity()
     private var activityWatch: AnyCancellable?
+    /// A call with a phone chat: listened to and spoken on the phone, the computer not involved.
+    private var onPhone = false
+    private let phoneVoice = PhoneVoice()
+    /// Sentences waiting to be rendered and played, in order; bumped to drop them (Vision cut off, call ended).
+    private var phoneSpeech: Task<Void, Never>?
+    private var phoneSpeechGeneration = 0
 
     init() {
         relay = engine.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
@@ -122,11 +128,27 @@ final class VoiceCall: ObservableObject {
             phase = .failed("microphone is off — enable it in Settings")
             return
         }
+        onPhone = client.onPhone
+        if onPhone {
+            guard PhoneSpeech.canListen else {
+                phase = .failed("this iPhone can't recognise speech offline in your language")
+                return
+            }
+            guard await PhoneSpeech.requestPermission() else {
+                phase = .failed("speech recognition is off: enable it in Settings")
+                return
+            }
+        }
         guard self.client === client, self.sessionID == sessionID else { return }
         engine.onUtterance = { [weak self] url in self?.utterance(url) }
-        engine.machinePreview = { [weak client] wav in
-            guard let client else { throw CancellationError() }
-            return try await client.previewWords(wav)
+        if onPhone {
+            engine.machinePreview = nil   // no live preview: the words come once the phone has heard you out
+            client.phoneSay = { [weak self] sentence in self?.say(sentence) }
+        } else {
+            engine.machinePreview = { [weak client] wav in
+                guard let client else { throw CancellationError() }
+                return try await client.previewWords(wav)
+            }
         }
         engine.onBargeIn = { [weak self] in self?.bargedIn() }
         // Vision's voice comes through the engine from here on, so the canceller knows about it.
@@ -192,6 +214,9 @@ final class VoiceCall: ObservableObject {
         settle?.cancel()
         client?.audioSink = nil
         client?.stopCallSpeech = nil
+        client?.phoneSay = nil
+        dropPhoneSpeech()
+        onPhone = false
         client?.hush(chat: chat)
         engine.machinePreview = nil
         engine.stop()
@@ -269,13 +294,34 @@ final class VoiceCall: ObservableObject {
     private func bargedIn() {
         guard engine.speaking else { return }
         settle?.cancel()
+        dropPhoneSpeech()
         engine.stopSpeaking()
         if busy, client?.replyStarted == true { client?.cancel() }
         phase = .listening
     }
 
+    /// A sentence of a phone chat's reply: rendered in the phone's voice and played after the ones before it.
+    private func say(_ sentence: String) {
+        let generation = phoneSpeechGeneration
+        let previous = phoneSpeech
+        phoneSpeech = Task { [weak self] in
+            await previous?.value
+            guard let self, generation == self.phoneSpeechGeneration, self.client != nil else { return }
+            guard let buffer = await self.phoneVoice.render(sentence),
+                  generation == self.phoneSpeechGeneration, self.client != nil else { return }
+            self.engine.enqueue(buffer: buffer)
+        }
+    }
+
+    private func dropPhoneSpeech() {
+        phoneSpeechGeneration += 1
+        phoneSpeech?.cancel()
+        phoneSpeech = nil
+    }
+
     private func stopSpeechFromSystem() {
         settle?.cancel()
+        dropPhoneSpeech()
         engine.stopSpeaking()
         if busy { client?.cancel() }
         phase = busy ? .waiting : .listening
@@ -324,6 +370,9 @@ final class VoiceCall: ObservableObject {
     }
 
     private func words(of url: URL, from client: VisionClient) async -> Result<String, Error> {
+        if onPhone {
+            do { return .success(try await PhoneSpeech.transcribe(url)) } catch { return .failure(error) }
+        }
         do { return .success(try await client.transcribe(url)) } catch { return .failure(error) }
     }
 
