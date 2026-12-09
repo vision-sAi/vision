@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
 
@@ -252,13 +253,39 @@ class SendTests(unittest.TestCase):
             self.assertEqual(push.send(cfg, "x", path=self.path), ["iPhone: the relay said 429: too many pushes this minute"])
         self.assertEqual(len(push.devices(self.path)), 1)  # the phone is still there for the next one
 
-    def test_a_key_of_ones_own_goes_before_the_relay_a_phone_names(self):
+    def test_the_relay_a_phone_names_goes_before_a_key_of_ones_own(self):
+        """Its app is another account's build, which a key from here cannot push to: phone by phone."""
         relay = {"url": "https://relay.example", "secret": "s3cret_of-this-phone-0123456789"}
-        with patch.object(push, "_post_relay") as sent, patch.object(push, "make_token", return_value="jwt"), \
+        push.register({"token": "aa", "key": _key(), "name": "theirs", "relay": relay}, self.path)
+        push.register({"token": "bb", "key": _key(), "name": "mine"}, self.path)  # one's own build: it names none
+        self.assertEqual([push.route(self.cfg, d.get("relay")) for d in push.devices(self.path)], ["relay", "key"])
+        with patch.object(push, "_post_relay", return_value=(200, "")) as sent, patch.object(push, "make_token", return_value="jwt"), \
                 patch.object(push, "_curl_http2", return_value=True), patch("subprocess.run") as run:
             run.return_value.returncode, run.return_value.stdout, run.return_value.stderr = 0, "\n200", ""
-            self.assertEqual(push._post(self.cfg, "aa", False, "{}", 5, relay=relay), (200, ""))
-        sent.assert_not_called()
+            self.assertEqual(push.send(self.cfg, "Reminder", "tea", path=self.path), [])
+        self.assertEqual(sent.call_args.args[:3], ("https://relay.example", relay["secret"], "aa"))
+        self.assertEqual(sent.call_count, 1)
+        self.assertIn("/3/device/bb", run.call_args.kwargs["input"])
+        self.assertEqual(run.call_count, 1)
+
+    def test_a_phone_on_its_relay_needs_no_http2_here(self):
+        relay = {"url": "https://relay.example", "secret": "s3cret_of-this-phone-0123456789"}
+        push.register({"token": "aa", "key": _key(), "relay": relay}, self.path)
+        with patch.object(push, "_curl_http2", return_value=False), patch.object(push, "_httpx_http2", return_value=False), \
+                patch.object(push, "_post_relay", return_value=(200, "")):
+            self.assertEqual(push.send(self.cfg, "Reminder", path=self.path), [])
+            push.register({"token": "bb", "key": _key(), "name": "mine"}, self.path)
+            self.assertEqual(push.send(self.cfg, "Reminder", path=self.path), [f"mine: {push.NO_HTTP2}"])
+
+    def test_a_phone_apple_refuses_for_the_app_named_stays(self):
+        """DeviceTokenNotForTopic is this side's addressing (a key of one's own, an app that is not its
+        account's): the phone is there, and dropping it would only hide that until the app is next opened."""
+        push.register({"token": "aa", "key": _key(), "name": "iPhone"}, self.path)
+        post = lambda cfg, token, sandbox, data, timeout: (400, "DeviceTokenNotForTopic")  # noqa: E731
+        failed = push.send(self.cfg, "Reminder", "tea", path=self.path, post=post)
+        self.assertEqual(len(failed), 1)
+        self.assertTrue(failed[0].startswith("iPhone: 400 DeviceTokenNotForTopic (its app is not the one [push] topic names"))
+        self.assertEqual([d["token"] for d in push.devices(self.path)], ["aa"])
 
     def test_a_key_of_ones_own_goes_straight_to_apple(self):
         self.assertTrue(push.direct(self.cfg))
@@ -305,6 +332,48 @@ class SendTests(unittest.TestCase):
         with patch.object(push, "_curl_http2", return_value=False), patch.object(push, "_httpx_http2", return_value=False):
             with self.assertRaisesRegex(push.PushError, "HTTP/2"):
                 push.send(self.cfg, "Reminder", path=Path(self.dir.name) / "none.json")
+
+
+class PhonesTests(unittest.TestCase):
+    """`vision phones`: the list, and forgetting one without opening push_devices.json."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = Path(self.dir.name) / "push_devices.json"
+        for p in (patch.object(push, "DEVICES", self.path),
+                  patch("vision.cli.load_config", lambda: SimpleNamespace(push=PushConfig()))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_it(self, *args):
+        from typer.testing import CliRunner
+
+        from vision import cli
+
+        return CliRunner().invoke(cli.app, ["phones", *args])
+
+    def test_the_list_says_how_each_is_reached_and_one_is_forgotten_by_number_or_token(self):
+        self.assertIn("no phones yet", self.run_it().output)
+        relay = {"url": "https://relay.example", "secret": "s3cret_of-this-phone-0123456789"}
+        push.register({"token": "aa11", "key": _key(), "name": "iPhone"}, self.path)  # the one traded in
+        push.register({"token": "ab22", "key": _key(), "name": "iPhone", "relay": relay}, self.path)
+        lines = self.run_it().output.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], r"^1  iPhone +aa11 +no way to reach it +last here \w{3} \d\d \w{3} \d{4}")
+        self.assertRegex(lines[1], r"^2  iPhone +ab22 +through its relay")
+        self.assertNotIn(relay["secret"], "".join(lines))
+
+        for word, why in (("3", "no phone 3 here"), ("a", "the start of 2 tokens"), ("ff", "no phone ff here")):
+            refused = self.run_it("--remove", word)
+            self.assertNotEqual(refused.exit_code, 0)
+            self.assertIn(why, refused.output)
+        self.assertEqual(len(push.devices(self.path)), 2)
+
+        self.assertIn("removed iPhone aa11", self.run_it("--remove", "1").output)
+        self.assertEqual([d["token"] for d in push.devices(self.path)], ["ab22"])
+        self.assertIn("removed iPhone ab22", self.run_it("--remove", "AB").output)
+        self.assertEqual(push.devices(self.path), [])
 
 
 if __name__ == "__main__":

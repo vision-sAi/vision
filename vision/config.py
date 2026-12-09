@@ -454,9 +454,10 @@ language = "en"
 # make a key there:
 # Certificates, Identifiers & Profiles → Keys → new key with Apple Push Notifications service (APNs)
 # enabled. Download the .p8 once, keep it next to this file as apns.p8 and fill in the rest below; Vision
-# then pushes straight to Apple. The app registers itself with `vision serve` when it connects. Each
-# notification is encrypted here with a key only this machine and the phone have, so the relay and Apple
-# carry text they cannot read.
+# then pushes straight to Apple for phones on your app; one on someone else's is still reached through the
+# relay it names. The app registers itself with `vision serve` when it connects, and `vision phones` lists
+# the phones and forgets one you no longer have. Each notification is encrypted here with a key only this
+# machine and the phone have, so the relay and Apple carry text they cannot read.
 enabled = true
 relay = ""         # another address for the relay than the one the app names; normally empty
 team_id = ""       # 10-character Team ID; empty = the one under [weather]
