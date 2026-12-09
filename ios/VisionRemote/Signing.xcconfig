@@ -3,5 +3,8 @@
 DEVELOPMENT_TEAM =
 BUNDLE_ID_PREFIX = com.example
 APP_DISPLAY_NAME = Vision
+// The host of your push relay (relay/README.md), e.g. vision-push-relay.example.workers.dev: no https://,
+// which a .xcconfig would cut at the slashes. Empty = this build has none and is pushed to with your own key.
+PUSH_RELAY_HOST =
 
 #include? "Local.xcconfig"

@@ -2235,8 +2235,12 @@ final class VisionClient: ObservableObject {
         body["sandbox"] = true   // a development build's token; the machine tries the other host if this is wrong
         #endif
         UserDefaults.standard.set(hex, forKey: "pushToken")
+        let known = body
         Task {
-            if let req = try? request("push/register", method: "POST", json: body) { _ = try? await perform(req) }
+            // A build that comes with a relay (PushRelay) names it, so the machine needs no key to reach this phone.
+            var sent = known
+            if let relay = await PushRelay.shared.grant(kind: "device", token: hex) { sent["relay"] = relay }
+            if let req = try? request("push/register", method: "POST", json: sent) { _ = try? await perform(req) }
         }
     }
 
@@ -2262,8 +2266,11 @@ final class VisionClient: ObservableObject {
         #if DEBUG
         body["sandbox"] = true
         #endif
+        let known = body
         Task {
-            if let req = try? request("push/activity", method: "POST", json: body) { _ = try? await perform(req) }
+            var sent = known
+            if let relay = await PushRelay.shared.grant(kind: kind, token: token) { sent["relay"] = relay }
+            if let req = try? request("push/activity", method: "POST", json: sent) { _ = try? await perform(req) }
         }
     }
 

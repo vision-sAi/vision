@@ -64,5 +64,7 @@
 	<string>group.$(BUNDLE_ID_PREFIX).VisionRemote</string>
 	<key>VisionKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)$(BUNDLE_ID_PREFIX).VisionRemote.push</string>
+	<key>VisionPushRelay</key>
+	<string>$(PUSH_RELAY_HOST)</string>
 </dict>
 </plist>

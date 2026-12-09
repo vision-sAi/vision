@@ -2,3 +2,5 @@
 // Team ID: Xcode → Settings → Accounts → your team (a free Personal Team works).
 DEVELOPMENT_TEAM = YOURTEAMID
 BUNDLE_ID_PREFIX = com.yourname
+// Only if you run a push relay for the people you give this build to (relay/README.md): its host name.
+// PUSH_RELAY_HOST = vision-push-relay.example.workers.dev

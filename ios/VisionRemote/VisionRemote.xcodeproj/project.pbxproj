@@ -62,6 +62,7 @@
 		F1172061FE9784F330720877 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5644D4A40EB1E9C136B2D754 /* LibraryView.swift */; };
 		FC566E7E0400F026433DD904 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B31FEF7D5DD9295E2BDBC6 /* Keychain.swift */; };
 		A1F00D0000000000000000A2 /* PhoneModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F00D0000000000000000A1 /* PhoneModels.swift */; };
+		A1F00D0000000000000000B2 /* PushRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F00D0000000000000000B1 /* PushRelay.swift */; };
 		A1F00D0000000000000000D1 /* MLXLLM in Frameworks */ = {isa = PBXBuildFile; productRef = A1F00D0000000000000000C1 /* MLXLLM */; };
 		A1F00D0000000000000000D2 /* MLXLMCommon in Frameworks */ = {isa = PBXBuildFile; productRef = A1F00D0000000000000000C2 /* MLXLMCommon */; };
 		A1F00D0000000000000000D3 /* Tokenizers in Frameworks */ = {isa = PBXBuildFile; productRef = A1F00D0000000000000000C3 /* Tokenizers */; };
@@ -167,6 +168,7 @@
 		FAEE128CDA9004143B2784E7 /* EmojiPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmojiPanel.swift; sourceTree = "<group>"; };
 		5A1C0DE5161E0C0F16000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		A1F00D0000000000000000A1 /* PhoneModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneModels.swift; sourceTree = "<group>"; };
+		A1F00D0000000000000000B1 /* PushRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushRelay.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -285,6 +287,7 @@
 				283EBA87A24636A8C5ADC57A /* SessionsView.swift */,
 				70F23E3A0E04F51AEBB7783C /* SettingsView.swift */,
 				A1F00D0000000000000000A1 /* PhoneModels.swift */,
+				A1F00D0000000000000000B1 /* PushRelay.swift */,
 				B61A7DD87B99A45FFD5AF129 /* SideDrawer.swift */,
 				D390A00B3A6389F691AFC6CA /* TouchLid.swift */,
 				67DD8542C44832A1DDC6C696 /* UsageView.swift */,
@@ -501,6 +504,7 @@
 				8DFB01B3A575585784BAB264 /* SessionsView.swift in Sources */,
 				7F7F7D3240D9FABA0A10D551 /* SettingsView.swift in Sources */,
 				A1F00D0000000000000000A2 /* PhoneModels.swift in Sources */,
+				A1F00D0000000000000000B2 /* PushRelay.swift in Sources */,
 				6E7A50A0B9B6FEF5C2DBA95A /* SideDrawer.swift in Sources */,
 				297EFDB06977D761931A03F3 /* TouchLid.swift in Sources */,
 				2AA06365DB2FF392DB105B91 /* UsageView.swift in Sources */,
