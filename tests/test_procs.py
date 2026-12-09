@@ -90,6 +90,14 @@ class Shells(unittest.TestCase):
         self.assertEqual(argv[:4], [r"C:\ps\pwsh.exe", "-NoProfile", "-NonInteractive", "-Command"])
         self.assertTrue(argv[4].endswith("dir"))
 
+    def test_windows_powershell_by_its_full_path(self):
+        # An app started from Git Bash hands on a PATH without PowerShell's folder: a bare `powershell` isn't found.
+        with mock.patch.dict(os.environ, {"SystemRoot": r"C:\Windows"}), \
+                mock.patch.object(procs.Path, "exists", lambda self: True):
+            self.assertEqual(procs.powershell(), str(procs.Path(r"C:\Windows/System32/WindowsPowerShell/v1.0/powershell.exe")))
+        with mock.patch.object(procs.Path, "exists", lambda self: False):
+            self.assertEqual(procs.powershell(), "powershell")
+
     def test_wsls_launcher_does_not_count_as_bash(self):
         system32 = r"C:\Windows\System32\bash.exe"
         with mock.patch.object(procs, "WINDOWS", True), \

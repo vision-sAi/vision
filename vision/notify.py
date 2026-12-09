@@ -27,7 +27,9 @@ def desktop_notify(title: str, body: str) -> bool:
     cmd: list[str] | None = None
     env = None
     if sys.platform == "win32":
-        cmd = ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", TOAST]
+        from vision.procs import powershell
+
+        cmd = [powershell(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", TOAST]
         env = {**os.environ, "VISION_TOAST_TITLE": title, "VISION_TOAST_BODY": body}
     elif sys.platform == "darwin" and shutil.which("osascript"):
         quote = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')  # noqa: E731 - AppleScript's string escapes

@@ -26,7 +26,7 @@ from vision.buddy import Buddy
 from vision.warmup import WarmupProgress, warm_voice
 from vision import usage as usage_ui
 from vision import clis
-from vision.procs import WINDOWS, hidden, replace_process
+from vision.procs import WINDOWS, hidden, powershell, replace_process
 from vision.config import (
     CONFIG_PATH,
     LLAMA_DIR,
@@ -4601,7 +4601,7 @@ def upgrade():
                           f"and it couldn't be moved to the main one:[/err] {e}")
             raise typer.Exit(1)
         console.print(f"`{gone}`, the branch this Vision was installed from, is gone from its remote: now following `{now}`.")
-    done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(selfupdate.ROOT / "install.ps1")]
+    done = subprocess.run([powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(selfupdate.ROOT / "install.ps1")]
                           if WINDOWS else ["sh", str(selfupdate.ROOT / "install.sh")])
     if done.returncode != 0:
         console.print("[err]The installer failed[/err]; the running Vision is unchanged.")

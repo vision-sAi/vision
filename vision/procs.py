@@ -182,11 +182,18 @@ def quote(arg: str) -> str:
     return subprocess.list2cmdline([arg]) if WINDOWS else shlex.quote(arg)
 
 
+def powershell() -> str:
+    """Windows PowerShell by its full path: a PATH without its folder (an app started from Git Bash hands one
+    on) would otherwise stop a plain `powershell` with FileNotFoundError."""
+    exe = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    return str(exe) if exe.exists() else "powershell"
+
+
 def user_shell(command: str) -> list[str]:
     """The command line that runs `command` in the user's own shell."""
     if not WINDOWS:
         return [os.environ.get("SHELL") or "/bin/sh", "-c", command]
-    exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+    exe = shutil.which("pwsh") or powershell()
     # Windows PowerShell prints in the console's code page otherwise, what reads this expects UTF-8, and
     # PowerShell 7 colours its tables and errors even into a pipe.
     setup = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }; "
