@@ -321,6 +321,9 @@ struct ToolRow: Identifiable, Hashable {
         case "WebSearch", "Web search", "web_search": "globe"
         case "WebFetch": "safari"
         case "Weather": "cloud.sun"
+        case "Add reminder", "Reminders": "checklist"
+        case "Add event", "Calendar": "calendar"
+        case "Location": "location"
         case "Agent", "Task": "person.2"
         case "ToolSearch", "Skill": "wrench.and.screwdriver"
         default: "gearshape"
@@ -337,6 +340,9 @@ struct ToolRow: Identifiable, Hashable {
         "NotebookEdit": ("Editing", "Edited"), "Bash": ("Running", "Ran"), "Grep": ("Searching for", "Searched for"),
         "Glob": ("Looking for", "Looked for"), "WebSearch": ("Searching the web for", "Searched the web for"),
         "WebFetch": ("Reading", "Read"), "Weather": ("Checking the weather for", "Checked the weather for"),
+        "Add reminder": ("Adding reminder:", "Added reminder:"), "Reminders": ("Checking your reminders", "Checked your reminders"),
+        "Add event": ("Adding to your calendar:", "Added to your calendar:"), "Calendar": ("Checking your calendar for", "Checked your calendar for"),
+        "Location": ("Finding where you are", "Found where you are"),
         "Agent": ("Handing off", "Handed off"), "Task": ("Handing off", "Handed off"),
         "ToolSearch": ("Loading tools", "Loaded tools"),
         "ExitPlanMode": ("Waiting for your go-ahead", "Proposed a plan"),
@@ -400,6 +406,8 @@ struct ToolRow: Identifiable, Hashable {
             "Read": ("read", "file"), "Edit": ("edited", "file"), "Write": ("edited", "file"), "NotebookEdit": ("edited", "file"),
             "Bash": ("ran", "command"), "Grep": ("searched", "pattern"), "Glob": ("searched", "pattern"),
             "WebSearch": ("searched the web", "time"), "WebFetch": ("fetched", "page"), "Weather": ("checked the weather", "time"), "Agent": ("ran", "agent"), "Task": ("ran", "agent"),
+            "Add reminder": ("added", "reminder"), "Reminders": ("checked reminders", "time"),
+            "Add event": ("added", "event"), "Calendar": ("checked the calendar", "time"), "Location": ("found where you are", "time"),
         ]
         var order: [String] = []
         var counts: [String: (verb: String, noun: String, n: Int)] = [:]
