@@ -302,9 +302,11 @@ struct ChatView: View {
         .onChange(of: client.draft == nil) { _, left in
             if left, swapShot != nil { fadeSwapShot() }
         }
-        .onChange(of: client.activeChatID) { old, _ in
+        .onChange(of: client.activeChatID) { old, new in
             shellMode = false
-            if old != nil { endVoice(chat: old) }
+            // A call begun on a phone chat's empty draft carries on into the chat its first words opened.
+            if old != nil, client.callMovedTo == nil || client.callMovedTo != new { endVoice(chat: old) }
+            client.callMovedTo = nil
             if swapShot != nil { fadeSwapShot() }
             // On the Projects screen: a project's chat arriving (tapped there, just made, or a notification's) is
             // pushed on it; any other chat takes the screen back.
@@ -1278,7 +1280,7 @@ struct ChatView: View {
     /// A call is offered whenever the composer is otherwise idle: with something to send, the
     /// trailing slot belongs to sending it.
     private var canStartVoice: Bool {
-        client.connection == .online && !client.onPhone && !uploading
+        (client.onPhone || client.connection == .online) && !uploading
             && attachments.isEmpty && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -1286,7 +1288,7 @@ struct ChatView: View {
     private var voiceButton: some View {
         Button {
             // The voice switched off on the computer (Settings, /voice off): nothing there would hear or answer.
-            guard client.voiceOn else {
+            guard client.voiceOn || client.onPhone else {   // a phone chat talks on the phone
                 client.toast = "The voice is off on the computer. Turn it on in Settings."
                 return
             }
@@ -1297,16 +1299,16 @@ struct ChatView: View {
                 .frame(width: 38, height: 38)
                 .modifier(AccentDisc(style: theme.voiceButton))
                 .contentShape(Circle())
-                .opacity(client.voiceOn ? 1 : 0.35)
+                .opacity(client.voiceOn || client.onPhone ? 1 : 0.35)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(client.voiceOn ? "Live voice" : "Live voice, off on the computer")
+        .accessibilityLabel(client.voiceOn || client.onPhone ? "Live voice" : "Live voice, off on the computer")
     }
 
     /// The call runs in this chat, ChatGPT style: what you say and what Vision says stream into the
     /// transcript, and the keyboard still works; anything typed meanwhile is part of the call.
     private func startVoice() {
-        guard client.connection == .online, !client.inCall else { return }
+        guard client.connection == .online || client.onPhone, !client.inCall else { return }
         if attach != nil { closeAttach() }
         client.player.stop()   // the call brings its own engine, and it is about to take the speaker
         client.inCall = true

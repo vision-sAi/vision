@@ -161,7 +161,11 @@ window. More Visions are added later under Settings → the connection row.
   starts on the phone's default model. Apple's model has tools: the weather (Open-Meteo, for a named
   place or where the phone is) and the web (a DuckDuckGo search and reading a page), each shown as a
   row in the reply, plus Reminders and Calendar (add one, or list what's coming) and where the phone is,
-  each asking iOS for permission the first time; the MLX models have none yet. These chats are text only (no photos, voice or shell),
+  each asking iOS for permission the first time; the MLX models have none yet.
+  The waveform button works in a phone chat too: a voice call that stays on the iPhone, heard by iOS's
+  on-device speech recognition and answered in an iPhone voice (the best one installed for the phone's
+  language; Settings › Accessibility › Spoken Content › Voices has better ones to download), a sentence at
+  a time as the reply is written. Talking over it stops it, as in a call with the computer. These chats are text only (no photos, voice or shell),
   stay on the phone (they aren't on the computer or the desktop app), and show a phone icon in the
   drawer. Building needs Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
 - If the app is backgrounded during a silent text reply, the machine carries on; on return the reply is

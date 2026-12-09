@@ -37,6 +37,8 @@
 	<string>Vision adds and reads your reminders when you ask it to, on this iPhone.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Vision adds and reads your calendar events when you ask it to, on this iPhone.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>In a voice chat with a model on this iPhone, what you say is turned into words on the phone itself.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Vision listens to you through the microphone during a voice conversation.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

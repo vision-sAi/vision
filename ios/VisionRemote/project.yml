@@ -58,6 +58,7 @@ targets:
         NSLocationWhenInUseUsageDescription: Vision uses where you are for the weather and when you ask where you are.
         NSRemindersFullAccessUsageDescription: Vision adds and reads your reminders when you ask it to, on this iPhone.
         NSCalendarsFullAccessUsageDescription: Vision adds and reads your calendar events when you ask it to, on this iPhone.
+        NSSpeechRecognitionUsageDescription: In a voice chat with a model on this iPhone, what you say is turned into words on the phone itself.
         NSMicrophoneUsageDescription: Vision listens to you through the microphone during a voice conversation.
         NSPhotoLibraryUsageDescription: Vision shows your recent photos and videos so you can attach them to a message.
         NSCameraUsageDescription: Take a photo to send to Vision, or scan the pairing QR code shown by `vision serve`.
