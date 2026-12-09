@@ -42,6 +42,18 @@ class DeviceTests(unittest.TestCase):
         self.assertTrue(push.unregister("AB12", self.path))
         self.assertFalse(push.unregister("ab12", self.path))
 
+    def test_a_phone_names_the_relay_it_is_reached_through(self):
+        relay = {"url": "https://relay.example/", "secret": "s3cret_of-this-phone-0123456789"}
+        push.register({"token": "ab", "key": _key(), "relay": relay}, self.path)
+        self.assertEqual(push.devices(self.path)[0]["relay"], {"url": "https://relay.example", "secret": relay["secret"]})
+        push.register({"token": "cd", "key": _key()}, self.path)  # an app built without one
+        self.assertNotIn("relay", push.devices(self.path)[1])
+        for bad in ({"url": "http://relay.example", "secret": relay["secret"]}, {"url": "https://relay.example"},
+                    {"url": "https://relay.example", "secret": "short"}, {"url": "https://relay.example", "secret": "a b" * 10},
+                    {"url": "https://relay.example/ x", "secret": relay["secret"]}, "https://relay.example"):
+            with self.assertRaises(ValueError):
+                push.register({"token": "ab", "key": _key(), "relay": bad}, self.path)
+
     def test_message_trims_a_long_reply(self):
         msg = push.message("Build check", "word " * 400, chat="c1")
         self.assertLessEqual(len(msg["body"]), push.BODY_MAX)
@@ -175,6 +187,78 @@ class SendTests(unittest.TestCase):
         self.assertEqual(push.unseal(key, body["payload"]["enc"])["body"], "call the dentist")
         self.assertEqual(seen[1][1], {"token": "bb", "sandbox": True, "kind": "liveactivity",
                                       "payload": {"aps": {"event": "end"}}})
+
+    def test_a_phone_that_names_its_relay_is_reached_there_with_its_own_secret(self):
+        from dataclasses import replace
+
+        cfg = replace(self.cfg, key_id="")  # no key of one's own, and nothing under [push] relay
+        self.assertFalse(push.ready(cfg))  # until a phone names one
+        mine = {"url": "https://relay.example", "secret": "s3cret_of-this-phone-0123456789"}
+        theirs = {"url": "https://other.example", "secret": "another_phones-secret-9876543210"}
+        push.register({"token": "aa", "key": _key(), "relay": mine}, self.path)
+        push.register({"token": "bb", "key": _key(), "relay": theirs}, self.path)
+        push.register({"token": "cc", "key": _key()}, self.path)  # an older app: it named none
+        seen, answers = [], {"aa": [(400, "BadDeviceToken"), (200, "")]}
+
+        class Answer:
+            def __init__(self, status, reason):
+                self.body = json.dumps({"status": status, "reason": reason}).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return self.body
+
+        def urlopen(req, timeout):
+            body = json.loads(req.data)
+            seen.append((req.full_url, req.get_header("Authorization"), body["token"], body["sandbox"]))
+            return Answer(*(answers.get(body["token"]) or [(200, "")]).pop(0))
+
+        self.assertTrue(push.ready(cfg, self.path))
+        with patch.object(push.urllib.request, "urlopen", urlopen):
+            failed = push.send(cfg, "Reminder", "call the dentist", "c1", path=self.path)
+        self.assertEqual(seen, [
+            ("https://relay.example/push", "Bearer " + mine["secret"], "aa", False),
+            ("https://relay.example/push", "Bearer " + mine["secret"], "aa", True),  # the other environment, same way
+            ("https://other.example/push", "Bearer " + theirs["secret"], "bb", False),
+        ])
+        self.assertEqual(len(failed), 1)
+        self.assertIn("its app came with no relay", failed[0])
+        self.assertTrue(push.devices(self.path)[0]["sandbox"])
+        self.assertEqual(push.devices(self.path)[0]["relay"], mine, "what a phone named outlives a rewrite of the file")
+
+        # [push] relay moves the address; the secret is still the phone's.
+        seen.clear()
+        with patch.object(push.urllib.request, "urlopen", urlopen):
+            push._post(replace(cfg, relay="https://mine.example/"), "aa", False, '{"enc": "x"}', 5, relay=mine)
+        self.assertEqual(seen[0][:2], ("https://mine.example/push", "Bearer " + mine["secret"]))
+
+    def test_what_the_relay_refuses_is_said_in_its_words(self):
+        import io
+        from dataclasses import replace
+
+        cfg = replace(self.cfg, key_id="")
+        relay = {"url": "https://relay.example", "secret": "s3cret_of-this-phone-0123456789"}
+        push.register({"token": "aa", "key": _key(), "name": "iPhone", "relay": relay}, self.path)
+
+        def urlopen(req, timeout):
+            raise push.urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO(b'{"error": "too many pushes this minute"}'))
+
+        with patch.object(push.urllib.request, "urlopen", urlopen):
+            self.assertEqual(push.send(cfg, "x", path=self.path), ["iPhone: the relay said 429: too many pushes this minute"])
+        self.assertEqual(len(push.devices(self.path)), 1)  # the phone is still there for the next one
+
+    def test_a_key_of_ones_own_goes_before_the_relay_a_phone_names(self):
+        relay = {"url": "https://relay.example", "secret": "s3cret_of-this-phone-0123456789"}
+        with patch.object(push, "_post_relay") as sent, patch.object(push, "make_token", return_value="jwt"), \
+                patch.object(push, "_curl_http2", return_value=True), patch("subprocess.run") as run:
+            run.return_value.returncode, run.return_value.stdout, run.return_value.stderr = 0, "\n200", ""
+            self.assertEqual(push._post(self.cfg, "aa", False, "{}", 5, relay=relay), (200, ""))
+        sent.assert_not_called()
 
     def test_a_key_of_ones_own_goes_straight_to_apple(self):
         self.assertTrue(push.direct(self.cfg))

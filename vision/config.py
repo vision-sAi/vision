@@ -448,8 +448,9 @@ language = "en"
 
 [push]
 # Notifications on the iPhone app while it is shut: reminders (`vision remind`) and the replies of
-# scheduled tasks. Apple only accepts pushes signed with the key of the account the app is built under,
-# so either set `relay` to a push relay that holds that key, or, under your own Apple Developer account,
+# scheduled tasks. Apple only accepts pushes signed with the key of the account the app is built under.
+# An app that came from someone else (TestFlight, say) knows the relay that holds that key and tells
+# Vision as it pairs: nothing to set here. For an app you built under your own Apple Developer account,
 # make a key there:
 # Certificates, Identifiers & Profiles → Keys → new key with Apple Push Notifications service (APNs)
 # enabled. Download the .p8 once, keep it next to this file as apns.p8 and fill in the rest below; Vision
@@ -457,7 +458,7 @@ language = "en"
 # notification is encrypted here with a key only this machine and the phone have, so the relay and Apple
 # carry text they cannot read.
 enabled = true
-relay = ""         # the address of a push relay, used when no key of your own is set below
+relay = ""         # another address for the relay than the one the app names; normally empty
 team_id = ""       # 10-character Team ID; empty = the one under [weather]
 key_id = ""        # the Key ID shown on the APNs key
 key_file = "apns.p8"   # path to the .p8; relative paths are under ~/.config/vision

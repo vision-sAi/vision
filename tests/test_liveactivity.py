@@ -87,6 +87,16 @@ class TokenTests(unittest.TestCase):
         la.register({"kind": "card", "token": "cd34", "key": key}, self.path)
         self.assertEqual(la.tokens(self.path)["cards"][0]["key"], key)
 
+    def test_a_token_keeps_the_relay_its_phone_named(self):
+        relay = {"url": "https://relay.example", "secret": "s3cret_of-this-phone-0123456789"}
+        la.register({"kind": "start", "token": "ab12", "relay": relay}, self.path)
+        la.register({"kind": "card", "token": "cd34"}, self.path)
+        data = la.tokens(self.path)
+        self.assertEqual(data["start"][0]["relay"], relay)
+        self.assertNotIn("relay", data["cards"][0])
+        with self.assertRaises(ValueError):
+            la.register({"kind": "card", "token": "cd34", "relay": {"url": "ftp://relay.example", "secret": relay["secret"]}}, self.path)
+
     def test_bad_tokens_are_refused(self):
         for body in ({"kind": "other", "token": "ab"}, {"kind": "start", "token": "not hex"}, {"kind": "card"},
                      {"kind": "card", "token": "ab", "key": "c2hvcnQ="}):
@@ -102,9 +112,12 @@ class FeedTests(unittest.TestCase):
         self.sent: list[tuple[str, dict]] = []
         self.answer = (200, "")
 
-        def post(cfg, token, sandbox, data, timeout, kind="alert"):
+        self.via: dict[str, dict | None] = {}
+
+        def post(cfg, token, sandbox, data, timeout, kind="alert", relay=None):
             self.assertEqual(kind, "liveactivity")
             self.sent.append((token, json.loads(data)["aps"]))
+            self.via[token] = relay
             return self.answer
 
         self.feed = la.Feed(lambda: PushConfig(), path=self.path, post=post)
@@ -167,6 +180,13 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(push.unseal(mine, sent["aa"]["enc"]), [{"title": "Docs", "state": "working"}])
         self.assertEqual(push.unseal(theirs, sent["bb"]["enc"]), [{"title": "Docs", "state": "working"}])
         self.assertNotEqual(sent["aa"]["enc"], sent["bb"]["enc"])
+
+    def test_a_card_goes_through_the_relay_its_phone_named(self):
+        relay = {"url": "https://relay.example", "secret": "s3cret_of-this-phone-0123456789"}
+        la.register({"kind": "card", "token": "aa", "relay": relay}, self.path)
+        la.register({"kind": "card", "token": "bb"}, self.path)
+        self.change([thread("Docs", "working")])
+        self.assertEqual(self.via, {"aa": relay, "bb": None})
 
     def test_without_push_set_up_nothing_is_sent(self):
         self.ready.stop()

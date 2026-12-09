@@ -4569,7 +4569,7 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/push/register", dependencies=[Depends(bearer)])
     async def push_register(body: dict) -> dict:
         """The app's device token for notifications, and the key it wants them sealed with:
-        {token (hex), key (base64, 32 bytes), sandbox?, name?}."""
+        {token (hex), key (base64, 32 bytes), sandbox?, name?, relay? ({url, secret})}."""
         from vision import push
 
         try:
@@ -4581,7 +4581,7 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/push/activity", dependencies=[Depends(bearer)])
     async def push_activity(body: dict) -> dict:
         """A Live Activity token from the app, for the threads' Lock Screen card (liveactivity.py):
-        {kind: "start" | "card", token (hex), sandbox?}."""
+        {kind: "start" | "card", token (hex), sandbox?, key?, relay? ({url, secret})}."""
         from vision import liveactivity
 
         try:

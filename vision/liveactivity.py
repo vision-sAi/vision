@@ -18,7 +18,7 @@ without a key (an older app) gets the counts alone; the names never travel reada
 connection (a "threads_live" frame) the rows go as they are.
 
 Tokens live in ~/.local/share/vision/live_activity.json (0600):
-{"start": [{token, sandbox, key?, seen}], "cards": [{token, sandbox, key?, seen}]}.
+{"start": [{token, sandbox, key?, relay?, seen}], "cards": [{token, sandbox, key?, relay?, seen}]}.
 """
 from __future__ import annotations
 
@@ -76,7 +76,10 @@ def _save(data: dict, path: Path | None = None) -> None:
 
 def register(body: dict, path: Path | None = None) -> None:
     """A token from the app: {kind: "start" (it may start a card) or "card" (one card's own), token (hex),
-    sandbox?, key? (the phone's push key, base64, which the rows are sealed with)}. Raises ValueError."""
+    sandbox?, key? (the phone's push key, base64, which the rows are sealed with), relay? ({url, secret}: where
+    a build of the app that comes with a relay is reached, as push.register)}. Raises ValueError."""
+    from vision import push
+
     kind = body.get("kind")
     if kind not in ("start", "card"):
         raise ValueError('kind must be "start" or "card"')
@@ -92,6 +95,9 @@ def register(body: dict, path: Path | None = None) -> None:
         if len(raw) != 32:
             raise ValueError("key must be 32 random bytes in base64")
         entry["key"] = base64.b64encode(raw).decode()
+    relay = push.relay_named(body)
+    if relay:
+        entry["relay"] = relay
     with _lock:
         data = tokens(path)
         key = "start" if kind == "start" else "cards"
@@ -185,7 +191,8 @@ class Feed:
             body = json.dumps(payload(event, state, key=entry.get("key") or ""), separators=(",", ":"))
             try:
                 post = self._post or push._post
-                status, reason = post(cfg, entry["token"], entry["sandbox"], body, 10, kind="liveactivity")
+                via = {"relay": entry["relay"]} if entry.get("relay") else {}
+                status, reason = post(cfg, entry["token"], entry["sandbox"], body, 10, kind="liveactivity", **via)
             except push.PushError as e:
                 self._log(f"lock screen card: {e}")
                 continue
