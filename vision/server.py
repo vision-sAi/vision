@@ -49,9 +49,12 @@ a phone → machine frame without one goes to the most recently active chat.
                    audio {seq, wav} (base64 WAV per sentence) · audio_end
                    question {questions} · done {text, error, session_id, duration_ms} · note {text}
                    error {text} · toast {text} (to the asker only; a scheduled run toasts everyone) · pong
+                   voice_setup {state, step, detail, elapsed_s, fetched, error} while an app's Set up voice runs (voicesetup.py)
                    scheduled (the task list changed or a task ran: refetch GET /scheduled)
 POST /speak {text, spoken?} is `text` as a WAV in the voice; POST /speak/pieces {text} cuts a finished reply into
 the pieces the phone's read-aloud button asks /speak for one by one (or says itself when the voice is off).
+GET /voice/setup says whether the voice is set up here or could be; POST starts setting it up, POST /voice/setup/stop
+stops that. The server restarts itself when it is in.
 GET /widgets is what the phone's Home Screen widgets show: {name, at, threads {working, needsYou, ready, rows, projects},
 usage [{provider, label, windows}], usage_at, next {id, title, kind, at, repeat} | None, upcoming [next…] (three),
 chats [{chat, title, busy, last, updated}] (the three last spoken in), computer {name, cpu, memory, disk, uptime,
@@ -119,6 +122,7 @@ from vision.config import CONFIG_DIR, MODES, STATE_DIR, Config, save_brain_defau
 from vision.sessions import claude_history
 from vision.planvoice import plan_answer, plan_question, plan_summary
 from vision.procs import WINDOWS, hidden
+from vision.voicesetup import VoiceSetup
 from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX
 from vision.reply import status_label
 from vision.tts import SAMPLE_RATE, Speaker, StreamingSpeaker, log_voice_line
@@ -1858,6 +1862,7 @@ class Hub:
         self._lock = threading.Lock()
         self.chats: dict[str, Chat | LinkedChat] = {}
         self.links: dict[int, LinkedChat] = {}  # terminal chats by pid (see link.py)
+        self.voice_setup = VoiceSetup(self.post, self.log, self.voice_setup_done)
         self.restart_wanted = ""  # who asked for a graceful restart (see request_restart); "" = none
         self.restarting = False  # every chat went quiet and the new process is on its way
         self.exec_restart = None  # what replaces this process (serve sets it); None = just log
@@ -2035,6 +2040,8 @@ class Hub:
         """Restart now if one was asked for and nothing is running. From here on a new message is
         held (Chat.queue) and journalled, and the next process runs it (restore_chats)."""
         if not self.restart_wanted or self.restarting or self.busy_chats():
+            return
+        if self.voice_setup.running:  # it would be cut off; voice_setup_done asks again
             return
         if self.exec_restart is None:
             return
@@ -2431,6 +2438,27 @@ class Hub:
         if was != on:
             self.post({"type": "voice_power", "on": on})
 
+    def voice_setup_done(self) -> None:
+        """The voice setup ended (voicesetup.VoiceSetup's thread). With the voice in: switch it on and restart
+        onto its packages, once the replies finish. Otherwise only a restart that was waiting on it goes ahead."""
+        def after():
+            if self.voice_setup.state == "restarting":
+                self.request_restart("the voice was set up")
+            else:
+                self.maybe_restart()
+
+        if self.voice_setup.state == "restarting" and not self.cfg.voice.enabled:
+            from vision.config import save_voice_enabled
+
+            try:
+                save_voice_enabled(True)
+            except OSError as e:
+                self.log(f"could not switch the voice on: {e}")
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(after)
+        else:
+            after()
+
     def status(self) -> dict:
         """What the server runs for speech, as rows and problems the phone shows as they are (vision.status)."""
         from vision.status import server_status
@@ -2490,6 +2518,7 @@ class Hub:
             "looking": True,  # takes `looking` frames: an app sends one only then (an older Vision calls it unknown)
             "compact": True,  # takes `compact` frames: an app offers Compact only then
             "voice_on": self.cfg.voice.enabled,  # the voice switch; a `voice_power` frame when it changes
+            "voice_setup": True,  # GET/POST /voice/setup: an app offers Set up voice only then
             "transcribe": whisper_installed(),  # POST /transcribe has a Whisper here (and answers 503 while voice_on is off)
             "workdir": chats[0].workdir if chats else "",
             "asleep": self.sleep.recent() if getattr(self, "sleep", None) else [],  # suspends in the last day
@@ -3560,6 +3589,7 @@ class Hub:
         return project
 
     def cancel(self) -> None:
+        self.voice_setup.stop()
         for chat in list(self.chats.values()):
             if chat.source == "terminal":
                 chat.detach()
@@ -3823,6 +3853,26 @@ def create_app(hub: Hub) -> FastAPI:
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=f"could not switch the voice: {e}")
         return {"on": hub.cfg.voice.enabled}
+
+    @app.get("/voice/setup", dependencies=[Depends(bearer)])
+    async def get_voice_setup() -> dict:
+        """Whether the voice is set up here, can be, or is being (voicesetup.VoiceSetup.status)."""
+        return await asyncio.to_thread(hub.voice_setup.status, hub.cfg.voice)
+
+    @app.post("/voice/setup", dependencies=[Depends(bearer)])
+    async def start_voice_setup() -> dict:
+        """Set the voice up, as `vision voice setup` does. `voice_setup` frames say how far it is, and the server
+        restarts by itself when it's in. 409 where it can't be set up."""
+        state = await asyncio.to_thread(hub.voice_setup.start, hub.cfg.voice)
+        if state["state"] == "unavailable":
+            raise HTTPException(status_code=409, detail=state["reason"])
+        return state
+
+    @app.post("/voice/setup/stop", dependencies=[Depends(bearer)])
+    async def stop_voice_setup() -> dict:
+        """Stop the setup that is running. What it downloaded stays, so the next one goes on from there."""
+        await asyncio.to_thread(hub.voice_setup.stop)
+        return {"ok": True}
 
     @app.get("/voice/rate", dependencies=[Depends(bearer)])
     async def get_voice_rate() -> dict:

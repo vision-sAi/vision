@@ -462,6 +462,54 @@
       { wait: 150, check: "it opens again where it was left", fn: () => document.querySelector(".set-nav-item.on")?.dataset.page === "voice" },
     ] },
 
+    // Settings › Voice on a computer without it: offered, set up step by step, then heard.
+    voicesetup: { ...base, voiceOn: true, http: {
+      "GET voice/setup": () => (window.__voiceState ??= { state: "offered", hardware: "RTX 4070 · 12 GB", download: "about 6 GB of packages and 10 GB of speech models", warnings: ["Only 15 GB of disk is free; the voice needs most of that."] }),
+      "POST voice/setup": () => (window.__voiceState = { state: "installing", step: "packages", detail: "", elapsed_s: 0, fetched: 0, error: "" }),
+    }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=voice]" },
+      { wait: 200, check: "it names the card, the download and the full disk, and has no switch to flip yet", fn: () => {
+        const text = document.querySelector(".set-body").textContent;
+        return text.includes("RTX 4070") && text.includes("about 6 GB") && text.includes("15 GB of disk") && !document.querySelector(".set-body .toggle");
+      } },
+      { run: () => document.querySelector(".set-body .primary").click() },
+      { wait: 150, check: "the first step runs, with a way to stop", fn: () => document.querySelector(".voice-steps li.now")?.dataset.step === "packages"
+        && document.querySelector(".set-row .chip-btn").textContent === "Stop" },
+      { run: () => { window.__voiceState = { state: "installing", step: "models", detail: "", elapsed_s: 200, fetched: 3.2e9, error: "" }; window.__emit("frame", { type: "voice_setup", ...window.__voiceState }); } },
+      { wait: 100, check: "a frame moves it on, with how much has arrived", fn: () => document.querySelector(".voice-steps li.now").textContent.includes("3.2 GB")
+        && document.querySelectorAll(".voice-steps li.done").length === 1 && document.querySelector(".set-note").textContent.startsWith("3:2") },
+    ] },
+    voicesetupdone: { ...base, voiceOn: true, http: { "GET voice/setup": () => (window.__voiceState ??= { state: "installing", step: "ears", detail: "", elapsed_s: 700, fetched: 9e9, error: "" }) }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=voice]" },
+      { wait: 200, check: "a setup already running shows where it is", fn: () => document.querySelectorAll(".voice-steps li.done").length === 3 },
+      { frame: { type: "voice_setup", state: "restarting", step: "ears", detail: "", elapsed_s: 720, fetched: 9e9, error: "" } },
+      { wait: 100, check: "every step done, and it says Vision restarts", fn: () => document.querySelectorAll(".voice-steps li.done").length === 4
+        && document.querySelector(".set-body").textContent.includes("restarts once every reply") },
+      { run: () => { window.__voiceState = { state: "ready" }; } },
+      { frame: { type: "hello", name: "studio", read_aloud: true, voice_on: true, voice_setup: true, transcribe: true, version: "0.9.3", protocol: 1, chats: [], projects: [] } },
+      { wait: 250, check: "back from the restart, the sound check leads", fn: () => document.querySelector(".set-body h3").textContent === "Your voice is ready" && !!document.querySelector(".set-body .toggle") },
+      { run: () => document.querySelector(".sound-check button").click() },
+      { wait: 900, check: "it spoke, through the page", fn: () => window.__spoken?.[0].startsWith("Hello. This is Vision")
+        && !document.querySelector(".set-body").textContent.includes("couldn't be played") },
+    ] },
+    voicesetupfailed: { ...base, voiceOn: true, http: { "GET voice/setup": { state: "failed", error: "uv is required", hardware: "Apple Silicon", download: "about 1 GB of packages and up to 10 GB of speech models", warnings: [] } }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=voice]" },
+      { wait: 200, check: "a failure says why and can be tried again", fn: () => document.querySelector(".set-note.bad").textContent.includes("uv is required") && document.querySelector(".set-body .primary").textContent === "Try again" },
+    ] },
+    voicesetupno: { ...base, voiceOn: true, http: { "GET voice/setup": { state: "unavailable", reason: "The voice needs an Apple Silicon Mac or an NVIDIA graphics card to keep up with speech, and this computer has neither." } }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=voice]" },
+      { wait: 200, check: "a computer that can't says why, with no button", fn: () => document.querySelector(".set-body").textContent.includes("has neither") && !document.querySelector(".set-body button") },
+    ] },
+    voicesetupold: { ...base, voiceOn: true, http: { "GET voice/setup": () => { throw "HTTP 404"; } }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=voice]" },
+      { wait: 200, check: "an older Vision still gets its switch and voices", fn: () => !!document.querySelector(".set-body .toggle") && document.querySelectorAll("#settings select option").length === 2 },
+    ] },
+
     // Settings › Notifications: a muted kind and quiet hours hold notifications back; the board still moves.
     // Thread frames notify whether or not the window is focused, so they stand in for every kind.
     notifications: { ...base, http: AGENT_HTTP, steps: [

@@ -393,6 +393,15 @@ class WizardTests(WizardCase):
         welcome.voice_step(io, asked=True)  # `vision voice setup` says why
         self.assertIn("needs an Apple Silicon Mac or an NVIDIA graphics card", self.text(io))
 
+    def test_a_setup_stopped_before_its_models_were_in_is_picked_back_up(self):
+        self.voice = ["mac", ("mac", "Apple Silicon")]
+        for complete, asked in ((True, False), (False, True)):
+            io = ScriptedIO(picks=["no"])
+            with patch("vision.voicesetup.complete", return_value=complete):
+                welcome.voice_step(io, asked=True)
+            self.assertEqual(bool(io.asked), asked)
+            self.assertEqual("already set up" in self.text(io), complete)
+
     def test_a_small_card_is_warned_about_and_not_now_installs_nothing(self):
         self.voice[1] = ("nvidia", "GTX 1650 · 4 GB")
         io = ScriptedIO(picks=["no"])

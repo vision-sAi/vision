@@ -409,7 +409,7 @@ async fn speak(link: State<'_, Link>, text: String) -> Result<tauri::ipc::Respon
         .post(format!("{}/speak", pairing.url))
         .bearer_auth(&pairing.token)
         .json(&json!({"text": text, "spoken": true}))
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(180)) // the first line after a start waits for the voice to load
         .send()
         .await
         .map_err(|e| e.to_string())?;

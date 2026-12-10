@@ -82,6 +82,21 @@ VOICE_DOWNLOAD = {"mac": "about 1 GB of packages and up to 10 GB of speech model
                   "nvidia": "about 6 GB of packages and 10 GB of speech models"}
 
 
+def voice_warnings(what: str) -> list[str]:
+    """What to know before setting the voice up on `what` (voice_hardware's description): a small card, a full disk."""
+    import re
+    import shutil
+
+    out = []
+    gb = re.search(r"· (\d+) GB", what)
+    if gb and int(gb.group(1)) < VOICE_MIN_VRAM_GB:
+        out.append(f"That card has {gb.group(1)} GB of memory and the voice wants {VOICE_MIN_VRAM_GB}, so it may stutter.")
+    free = shutil.disk_usage(Path.home()).free / 1e9
+    if free < 20:
+        out.append(f"Only {free:.0f} GB of disk is free; the voice needs most of that.")
+    return out
+
+
 def voice_install_cmd(backend: str) -> list[str] | None:
     """The command that installs the voice build and its speech models with no questions asked, when
     Vision runs from a checkout (the installer's, or a clone); None for a bare pip install."""
