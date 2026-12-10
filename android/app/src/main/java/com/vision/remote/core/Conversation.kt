@@ -33,8 +33,14 @@ data class ChatsState(
     /** The computer's voice is switched on; `canSwitchVoice`: and there is a switch. */
     val voiceOn: Boolean = true,
     val canSwitchVoice: Boolean = false,
+    /** The models on the phone itself that are ready, the one new chats there start on first. */
+    val phoneModels: List<ModelCatalogue.Entry> = emptyList(),
 ) {
-    val active: ChatInfo? get() = if (drafting) null else chats.firstOrNull { it.id == activeId } ?: chats.lastOrNull()
+    // A chat on the phone is only up when it was picked: it isn't what the computer was last at.
+    val active: ChatInfo? get() = if (drafting) null else chats.firstOrNull { it.id == activeId } ?: chats.lastOrNull { !it.onPhone }
+
+    /** The chat on screen is with a model on the phone, or the one the next message opens will be. */
+    val onPhone: Boolean get() = active?.onPhone ?: phoneModels.any { it.id == nextModel }
     val messages: List<Message> get() = active?.let { transcripts[it.id] }.orEmpty()
     val form: List<Question> get() = active?.let { questions[it.id] }.orEmpty()
 
@@ -68,6 +74,9 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         fun fetchHistory(chat: String, historyId: String)
 
         fun toast(text: String)
+
+        /** The computer can't be reached now. */
+        val away: Boolean
 
         /** A message that never reached a chat: back into the composer. */
         fun giveBack(message: Outgoing)
@@ -103,8 +112,12 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     fun send(message: Outgoing): Boolean {
         val text = message.text.trim()
         if (text.isEmpty() && message.attachments.isEmpty()) return false
+        if (s.onPhone && message.attachments.isNotEmpty()) {
+            machine.toast("A model on the phone reads text only. Take the attachment off first.")
+            return false
+        }
         // Not a message: the computer restarts Vision once every reply has finished (a toast says so).
-        if (text.lowercase() == "/restart" && message.attachments.isEmpty()) return machine.send(frame("restart"))
+        if (!s.onPhone && text.lowercase() == "/restart" && message.attachments.isEmpty()) return machine.send(frame("restart"))
         s.active?.let { return sendTo(it, text, message) }
         if (wantsNewChat) return false  // one is already on its way
         if (!machine.send(frame("new", "model" to s.nextModel, "effort" to s.nextEffort, "workdir" to s.nextFolder?.path))) return false
@@ -174,8 +187,24 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         s.active?.takeIf { it.source != "terminal" }?.let { machine.send(frame("open_terminal", "chat" to it.id)) }
     }
 
+    /** Away from the computer it is one on the phone, if a model is there. */
     fun startNewChat(folder: Place? = null) {
-        s = s.copy(drafting = true, nextFolder = folder)
+        val phone = s.phoneModels.firstOrNull()?.id.takeIf { machine.away && folder == null }
+        s = s.copy(drafting = true, nextFolder = folder, nextModel = phone ?: s.nextModel.takeUnless { next -> s.phoneModels.any { it.id == next } })
+    }
+
+    /** …or wherever the computer is. */
+    fun startOnPhone() {
+        s = s.copy(drafting = true, nextModel = s.phoneModels.firstOrNull()?.id ?: return)
+    }
+
+    /** The models on the phone as they are now. */
+    fun phoneModels(ready: List<ModelCatalogue.Entry>) {
+        val wasNext = s.phoneModels.any { it.id == s.nextModel }
+        s = s.copy(phoneModels = ready)
+        if (wasNext && !s.onPhone && s.active == null) s = s.copy(nextModel = null)
+        // The first one there is, for a new chat that was waiting for it.
+        if (s.drafting && s.nextModel == null && machine.away) s = s.copy(nextModel = ready.firstOrNull()?.id)
     }
 
     /**
@@ -282,14 +311,14 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
     // -- the connection
 
-    /** Another Vision, or none: everything here was the last one's. */
+    /** Another Vision, or none: everything here was the last one's, but for the chats on the phone. */
     fun clear() {
-        s = ChatsState()
-        loadedHistory.clear()
-        leftQueue.clear()
-        streamed.clear()
-        splitAt.clear()
-        pendingDeltas.clear()
+        val own = s.chats.filter { it.onPhone }
+        s = ChatsState(
+            own, transcripts = s.transcripts.filterKeys(::isPhoneChat), activeId = s.activeId?.takeIf(::isPhoneChat), drafting = s.drafting && s.onPhone,
+            nextModel = s.nextModel.takeIf { s.drafting && s.onPhone }, phoneModels = s.phoneModels,
+        )
+        for (kept in listOf(loadedHistory, leftQueue, streamed, splitAt, pendingDeltas)) kept.keys.retainAll(::isPhoneChat)
         closed.clear()
         wantsNewChat = false
         pendingSend = null
@@ -297,7 +326,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
     fun connectionLost() {
         flushDeltas()
-        for (chat in s.chats) if (chat.busy) {
+        for (chat in s.chats) if (chat.busy && !chat.onPhone) {
             withStreaming(chat.id) { it.copy(status = "connection lost; Vision carries on, reconnecting…") }
         }
         giveUpNewChat()
@@ -470,7 +499,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
     private fun applyHello(ev: JsonObject) {
         val snapshots = ev.objects("chats")
-        val chats = snapshots.mapNotNull(ChatInfo::from)
+        val chats = s.chats.filter { it.onPhone } + snapshots.mapNotNull(ChatInfo::from)
         val ids = chats.map { it.id }.toSet()
         s = s.copy(
             chats = chats,
@@ -479,7 +508,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             transcripts = s.transcripts.filterKeys { it in ids },
             // A form answered elsewhere while we were away is gone.
             questions = s.questions.filterKeys { id -> chats.any { it.id == id && it.waiting } },
-            activeId = s.activeId.takeIf { it in ids } ?: chats.lastOrNull()?.id,
+            activeId = s.activeId.takeIf { it in ids } ?: chats.lastOrNull { !it.onPhone }?.id,
             canShell = ev.bool("shell") ?: false,
             canCompact = ev.bool("compact") ?: false,
             canReadAloud = ev.bool("read_aloud") ?: false,
@@ -502,7 +531,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         )
         // Nothing was open and a chat appeared (a terminal, a scheduled run): it is the one on screen. Not while one of
         // our own is on its way.
-        if (s.activeId == null && !wantsNewChat && !s.drafting) s = s.copy(activeId = info.id)
+        if (s.activeId == null && !wantsNewChat && !s.drafting && !info.onPhone) s = s.copy(activeId = info.id)
         if (ours) {
             wantsNewChat = false
             if (pendingSend != null) opened = info.id  // before the screen has it: whoever sees it come asks
@@ -671,7 +700,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         loadedHistory.remove(id)
         s = s.copy(chats = s.chats.filterNot { it.id == id }, transcripts = s.transcripts - id, questions = s.questions - id)
         if (s.activeId != id) return
-        val next = s.chats.firstOrNull { it.id == movedTo } ?: s.chats.lastOrNull()
+        val next = s.chats.firstOrNull { it.id == movedTo } ?: s.chats.lastOrNull { !it.onPhone }
         s = s.copy(activeId = next?.id)
         if (next != null && s.transcripts[next.id] == null) askHistory(next.id)
     }

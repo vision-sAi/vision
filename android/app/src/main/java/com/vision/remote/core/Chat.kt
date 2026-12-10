@@ -28,6 +28,9 @@ data class ChatInfo(
     val suggestion: String = "",    // what the computer guesses the user says next
     val shellRunning: Boolean = false,
 ) {
+    /** With a model on the phone itself: the computer has no part in it. */
+    val onPhone: Boolean get() = isPhoneChat(id)
+
     companion object {
         fun from(ev: JsonObject): ChatInfo? = ev.string("chat")?.let { id ->
             ChatInfo(

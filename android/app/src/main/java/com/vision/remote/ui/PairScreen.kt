@@ -69,12 +69,13 @@ import com.google.zxing.qrcode.QRCodeReader
 import com.vision.remote.core.Address
 import com.vision.remote.core.PairingCode
 import com.vision.remote.net.VisionClient
+import com.vision.remote.phone.Models
 import java.util.concurrent.Executors
 import kotlinx.coroutines.launch
 
-/** Meet a Vision: scan the code `vision serve` shows, or type its address and key. */
+/** Meet a Vision: scan the code `vision serve` shows, or type its address and key. `onAlone`: or do without one. */
 @Composable
-fun PairScreen(client: VisionClient, onDone: () -> Unit, onBack: (() -> Unit)?) {
+fun PairScreen(client: VisionClient, onDone: () -> Unit, onBack: (() -> Unit)?, onAlone: (() -> Unit)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var scanning by rememberSaveable { mutableStateOf(false) }
@@ -143,6 +144,7 @@ fun PairScreen(client: VisionClient, onDone: () -> Unit, onBack: (() -> Unit)?) 
                 typing = !typing
                 problem = null
             }
+            if (onAlone != null && !checking && Models.possible) Quiet("Use it on this phone instead", onAlone)
             if (onBack != null && !checking) Quiet("Cancel", onBack)
         }
     }

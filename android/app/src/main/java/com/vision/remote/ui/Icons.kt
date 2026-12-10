@@ -66,6 +66,7 @@ object Icons {
     )
     val Terminal = icon("M7 11l2-2-2-2M11 13h4M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z")
     /** The same on the wider screen the iPhone's has. */
+    val Phone = icon("M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM12 18h.01")
     val Computer = icon("M6.5 11.5l2.5-2.25-2.5-2.25M11.5 12h4M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", 1.8f)
     val Clock = icon("${DISC}M12 6v6l4 2")
     val Ring = icon(DISC)

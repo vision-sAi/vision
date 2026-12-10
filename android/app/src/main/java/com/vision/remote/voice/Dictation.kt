@@ -20,7 +20,7 @@ class Dictation(scope: CoroutineScope, private val client: VisionClient, private
     /** The last of it is still being made out. */
     val finishing: Boolean get() = !on && left > 0
 
-    val mic = Mic(scope, client::transcribe)
+    val mic = Mic(scope, client::writeDown)
     private val said = Channel<ByteArray>(Channel.UNLIMITED)
     private var told = false
 
@@ -37,7 +37,7 @@ class Dictation(scope: CoroutineScope, private val client: VisionClient, private
         scope.launch {
             for (wav in said) {  // one after another, so they land in the order they were said
                 try {
-                    val words = client.transcribe(wav)
+                    val words = client.writeDown(wav)
                     if (words.isNotEmpty()) composer.add(words)
                 } catch (e: IOException) {
                     if (!told) client.toast("Some of that was lost. ${explain(e)}")

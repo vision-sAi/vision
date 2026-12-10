@@ -16,6 +16,7 @@ class ConversationTest {
         val histories = mutableListOf<Pair<String, String>>()
         val toasts = mutableListOf<String>()
         val givenBack = mutableListOf<Outgoing>()
+        override val away get() = !online
 
         override fun send(frame: JsonObject): Boolean = online.also { if (it) sent += frame }
         override fun fetchHistory(chat: String, historyId: String) { histories += chat to historyId }

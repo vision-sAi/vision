@@ -53,6 +53,7 @@ private sealed class Behind(val title: String, val from: Behind? = null) {
     data object Usage : Behind("Usage")
     data object Permissions : Behind("Permissions")
     data object Voice : Behind("Voice")
+    data object Models : Behind("Models on this phone")
     data object Model : Behind("New chats' model")
     data object Folder : Behind("New chats' folder")
 
@@ -64,7 +65,7 @@ private typealias Changes = Map<String, String>
 /** The computers this phone is paired with, and the pages about the one in use, `start` first. */
 @Composable
 fun SettingsSheet(client: VisionClient, status: VisionClient.Status, aloud: Aloud, start: Page, onPair: () -> Unit, onClose: () -> Unit) {
-    var page by remember { mutableStateOf(if (start == Page.Usage) Behind.Usage else if (start == Page.ComingUp) Behind.ComingUp else null) }
+    var page by remember { mutableStateOf(if (start == Page.Usage) Behind.Usage else if (start == Page.ComingUp) Behind.ComingUp else if (start == Page.Models) Behind.Models else null) }
     val scroll = rememberScrollState()
     val online = status.link == Link.Online
     // Asked for here, so they are still there on the way back from a page.
@@ -84,6 +85,7 @@ fun SettingsSheet(client: VisionClient, status: VisionClient.Status, aloud: Alou
                 Behind.Usage -> UsagePage(client)
                 Behind.Permissions -> PermissionsPage(client)
                 Behind.Voice -> VoicePage(client, status, aloud)
+                Behind.Models -> PhoneModelsPage(client.phone)
                 Behind.Model -> ModelPage(defaults.value) { model ->
                     save(mapOf("model" to model, "effort" to defaults.value?.effort.orEmpty()))
                     page = null
@@ -128,7 +130,11 @@ private fun Main(
             for (pairing in status.paired) Computer(
                 pairing, status.link.takeIf { pairing.id == status.current?.id }, onUse = { client.switchTo(pairing.id) }, onRemove = { removing = pairing },
             )
-            PageRow(Icons.Scan, Color(0xFF6E7BFF), "Pair another computer", way = null, onClick = onPair)
+            PageRow(Icons.Scan, Color(0xFF6E7BFF), if (status.paired.isEmpty()) "Pair a computer" else "Pair another computer", way = null, onClick = onPair)
+        }
+        Group {
+            val ready = talk.phoneModels.size.let { if (it == 0) "None" else "$it" }
+            PageRow(Icons.Phone, Color(0xFF5E5CE6), "Models on this phone", ready) { onOpen(Behind.Models) }
         }
         if (status.link == Link.Online) {
             Group {

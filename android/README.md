@@ -7,7 +7,9 @@ computer. Settings has the Library, what is coming up, memory, usage, permission
 Scouts are in the drawer: what they are up to, what they need from you, and their projects with every thread.
 It needs Android 9 or newer.
 
-Not here yet: notifications and models on the phone itself.
+It can also do without the computer: a model on the phone itself answers there (below).
+
+Not here yet: notifications.
 
 ## Voice
 
@@ -21,6 +23,29 @@ phone, then has the switch, the voices and how fast they speak.
 - The microphone beside it **dictates**: each sentence lands in the message as the computer makes it out, yours to put
   right and send.
 - The speaker under a reply **reads it aloud**, in the phone's own voice while the computer's is off.
+
+## Models on this phone
+
+**Settings › Models on this phone** downloads a model that then runs on the phone, with no computer and no signal: Qwen
+3.5 (0.8B, 2B, 4B) or Gemma 4 (E2B, E4B), 0.5 to 3.7 GB each, from Hugging Face. They come over Wi-Fi only and carry on
+with the app shut. The page says when one may be too big for the phone; Android closes an app that takes too much memory.
+**Add a model** takes any other text model there in LiteRT-LM form by its name or link, looks at it first, and says why
+when it can't be used.
+
+A new chat's model menu has them under **This phone**. Away from the computer a new chat starts on the default one, and
+**Use it on this phone instead**, on the pairing screen, does without a computer for good. These chats are text only, stay
+on the phone, and show a phone icon in the drawer.
+
+- **Tools.** Models over 1 GB whose file was packed for it (Gemma 4 and Qwen 3.5 4B are) can look up the weather
+  (Open-Meteo) and the web (DuckDuckGo), read and add to the calendar, set reminders, alarms and timers, play music, open
+  apps, and find which town you are in. Android asks the first time one needs your calendar or location. A reminder is
+  a calendar event with an alert, as Android has no reminders of its own. Small models get things wrong: the row in the
+  reply shows what was really done.
+- **Voice.** The waveform button works here too, on Android 13 or newer where the phone has speech recognition of its own:
+  it hears you and answers in the phone's voice, and none of the sound leaves it.
+
+They run on the processor, not the graphics chip: those differ too much from phone to phone, and for models this size it
+gains little. It needs a 64-bit phone. Gemini Nano, which some phones have built in, isn't used.
 
 ## Widgets and cards
 
@@ -94,5 +119,7 @@ adb shell am start -n com.vision.remote.debug/com.vision.remote.MainActivity \
 - `voice/`: the microphone, playback and the call. What counts as talking is decided in `core/Ear.kt`, with tests.
 - `widget/`: the Home Screen widgets and how they are kept up to date. `cards/`: the two status cards, and the service
   that lets a call go on behind other apps.
+- `phone/`: the models on the phone: downloads, what runs them (LiteRT-LM), and their tools. `core/PhoneVision.kt` takes and
+  sends the same frames as `vision serve`, so the chat screens can't tell the difference.
 - `net/`: the socket, requests, the paired computers (keys sealed by the Android Keystore), and uploads.
 - `ui/`: the screens.

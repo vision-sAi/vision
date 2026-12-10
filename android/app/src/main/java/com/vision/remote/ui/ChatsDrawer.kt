@@ -99,7 +99,7 @@ fun ChatsDrawer(
                 Text("Vision", Modifier.padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             }
             item("search") { SearchField(search, "Search chats") }
-            if (words.isEmpty() || scouts.isNotEmpty()) item("scouts") { ScoutsRow(state.needs, onScouts) }
+            if ((words.isEmpty() && status.current != null) || scouts.isNotEmpty()) item("scouts") { ScoutsRow(state.needs, onScouts) }
             items(if (words.isEmpty()) scouts.take(FEW) else scouts, key = { "scout ${it.id}" }) { scout ->
                 ScoutRow(scout, state, Modifier.animateItem()) {
                     client.talk.openProject(scout)
@@ -142,12 +142,12 @@ fun ChatsDrawer(
             }
         }
         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            NewChat(status.link == Link.Online) {
+            NewChat(status.link == Link.Online || state.phoneModels.isNotEmpty()) {
                 client.talk.startNewChat()
                 onClose()
             }
             Spacer(Modifier.weight(1f))
-            GlassButton(Icons.Clock, "Earlier conversations", enabled = status.link == Link.Online, size = 48.dp, onClick = onSaved)
+            if (status.current != null) GlassButton(Icons.Clock, "Earlier conversations", enabled = status.link == Link.Online, size = 48.dp, onClick = onSaved)
             Spacer(Modifier.width(10.dp))
             GlassButton(Icons.Settings, "Settings", size = 48.dp, onClick = onSettings)
         }
@@ -238,6 +238,7 @@ private fun ChatRow(chat: ChatInfo, state: ChatsState, client: VisionClient, mod
             Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
                 Text(state.name(chat), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+                    if (chat.onPhone) Icon(Icons.Phone, "On this phone", Modifier.size(14.dp), tint = quiet)
                     if (chat.source == "terminal") Icon(Icons.Computer, "In a terminal", Modifier.size(14.dp), tint = quiet)
                     // The model is what gives way when the line is too long: the time and the folder stay whole.
                     val model = listOf(chat.model, if (chat.waiting) "" else chat.effort).filter(String::isNotEmpty).joinToString(" ")
