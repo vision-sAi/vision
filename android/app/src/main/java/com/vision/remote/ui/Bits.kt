@@ -35,13 +35,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +68,8 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
 /** A tap that answers by sinking a little under the finger, in place of Material's ripple. */
@@ -125,25 +130,35 @@ fun Choice(label: String, icon: ImageVector?, danger: Boolean = false, onClick: 
 
 /** Lines from the app, one at a time: a capsule that drops in from the top and goes by itself. */
 @Composable
-fun BoxScope.Toasts(lines: ReceiveChannel<String>, modifier: Modifier = Modifier) {
-    var line by remember { mutableStateOf("") }
-    var turn by remember { mutableIntStateOf(0) }
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(lines) {
-        for (next in lines) {
-            line = next
-            turn += 1
-            shown = true
-        }
-    }
-    LaunchedEffect(turn) {
-        delay(maxOf(3000L, line.length * 60L))
-        shown = false
+fun BoxScope.Toasts(modifier: Modifier = Modifier, over: Boolean = false) {
+    val toasts = LocalToasts.current
+    if (over) DisposableEffect(toasts) {
+        toasts.covers += 1
+        onDispose { toasts.covers -= 1 }
     }
     AnimatedVisibility(
-        shown, modifier.align(Alignment.TopCenter), enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut(),
-    ) { Capsule(line, Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) }
+        toasts.shown && over == toasts.covers > 0, modifier.align(Alignment.TopCenter), enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut(),
+    ) { Capsule(toasts.line, Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) }
 }
+
+/** The line showing now. A sheet is a window over the app's, so while one is up it shows the line in the app's place. */
+@Stable
+class ToastLines {
+    var line by mutableStateOf("")
+        private set
+    var shown by mutableStateOf(false)
+        private set
+    var covers by mutableIntStateOf(0)
+
+    suspend fun play(lines: ReceiveChannel<String>) = lines.receiveAsFlow().collectLatest {
+        line = it
+        shown = true
+        delay(maxOf(3000L, it.length * 60L))
+        shown = false
+    }
+}
+
+val LocalToasts = staticCompositionLocalOf { ToastLines() }
 
 @Composable
 fun Capsule(words: String, modifier: Modifier = Modifier) {

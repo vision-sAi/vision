@@ -3,9 +3,10 @@
 A native app (Kotlin, Compose) that talks to `vision serve` on the machine, as the [iPhone app](../ios/README.md)
 does: chats with streamed replies, question forms, model switching, plan mode, photos and files, commands run on the
 computer (start a message with `!`), a folder to work in, earlier conversations and search, and more than one
-computer. It needs Android 9 or newer.
+computer. Settings has the Library, what is coming up, memory, usage, permissions, and what new chats start with.
+It needs Android 9 or newer.
 
-Not here yet: voice, notifications, projects, the Library, memory, scheduled tasks, usage, and widgets.
+Not here yet: voice, notifications, projects and widgets.
 
 ## Pair
 

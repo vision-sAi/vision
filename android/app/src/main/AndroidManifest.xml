@@ -27,7 +27,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Where the camera app puts a photo taken for a message. -->
+        <!-- Where the camera app puts a photo taken for a message, and where a Library file is for the app that opens it. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

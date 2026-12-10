@@ -82,6 +82,7 @@ data class Question(val question: String, val header: String, val multiSelect: B
 data class ModelCatalogue(
     val tabs: List<Tab>, val efforts: List<Entry>, val current: String, val effort: String,
     val folder: String = "",  // where a new chat would work; only told when no chat is asked about
+    val mode: String = "",    // and in which mode: auto or plan
 ) {
     data class Entry(val id: String, val label: String, val description: String)
     data class Tab(val name: String, val models: List<Entry>)
@@ -96,6 +97,7 @@ data class ModelCatalogue(
         fun from(o: JsonObject) = ModelCatalogue(
             o.objects("tabs").map { Tab(it.string("tab").orEmpty(), entries(it.objects("models"))) },
             entries(o.objects("efforts")), o.string("current").orEmpty(), o.string("effort").orEmpty(), o.string("folder").orEmpty(),
+            o.string("mode").orEmpty(),
         )
     }
 }

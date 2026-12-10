@@ -3,16 +3,7 @@ package com.vision.remote.net
 import com.vision.remote.core.Address
 import com.vision.remote.core.parseObject
 import com.vision.remote.core.string
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
+import java.io.File
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -23,6 +14,16 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 /** The computer answered, but not with what was asked for; `detail` is its own words when it gave any. */
 class HttpError(val code: Int, val detail: String) : IOException("HTTP $code${if (detail.isEmpty()) "" else ": $detail"}")
@@ -50,6 +51,23 @@ class Http {
     suspend fun bytes(request: Request, upload: Boolean = false): ByteArray = perform(if (upload) patient else client, request)
     suspend fun text(request: Request, upload: Boolean = false): String = bytes(request, upload).decodeToString()
 
+    /** An answer put straight into a file, however large; one cut short leaves nothing behind. */
+    suspend fun save(request: Request, to: File) = withContext(Dispatchers.IO) {
+        val part = File(to.path + ".part")
+        try {
+            patient.newCall(request).await().use { response ->
+                if (!response.isSuccessful) throw refusal(response)
+                part.outputStream().use { response.body.byteStream().copyTo(it) }
+            }
+            if (!part.renameTo(to)) throw IOException("The phone couldn't keep that file.")
+        } finally {
+            part.delete()
+        }
+    }
+
+    private fun refusal(response: Response) =
+        HttpError(response.code, parseObject(response.body.string())?.string("detail").orEmpty())
+
     /** Whether a Vision answers at `base` right now: null, or what went wrong. */
     suspend fun reach(base: String, token: String): IOException? = try {
         perform(quick, request(base, token, "health").build())
@@ -60,9 +78,8 @@ class Http {
 
     private suspend fun perform(client: OkHttpClient, request: Request): ByteArray = withContext(Dispatchers.IO) {
         client.newCall(request).await().use { response ->
-            val body = response.body.bytes()
-            if (!response.isSuccessful) throw HttpError(response.code, parseObject(body.decodeToString())?.string("detail").orEmpty())
-            body
+            if (!response.isSuccessful) throw refusal(response)
+            response.body.bytes()
         }
     }
 

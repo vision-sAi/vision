@@ -1,5 +1,6 @@
 package com.vision.remote.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,10 +11,20 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -35,20 +46,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.vision.remote.net.VisionClient
 import com.vision.remote.net.explain
-import kotlinx.coroutines.launch
 import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /** A page that comes up over the chat. Its content gets a `close` that lets it slide away first. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Sheet(title: String, onClose: () -> Unit, done: String = "Done", content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+fun Sheet(title: String, onClose: () -> Unit, done: String = "Done", onBack: (() -> Unit)? = null, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val panes = LocalPanes.current
@@ -56,12 +73,19 @@ fun Sheet(title: String, onClose: () -> Unit, done: String = "Done", content: @C
     ModalBottomSheet(onClose, sheetState = sheet, containerColor = panes.sheet, shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp), dragHandle = null) {
         Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
             Text(title, Modifier.padding(horizontal = 84.dp).semantics { heading() }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+            if (onBack != null) Box(
+                Modifier.align(Alignment.CenterStart).press(onClick = onBack).size(42.dp).clip(CircleShape).background(panes.fill), Alignment.Center,
+            ) { Icon(Icons.Back, "Back", Modifier.padding(end = 2.dp).size(20.dp), tint = MaterialTheme.colorScheme.primary) }
             Box(
                 Modifier.align(Alignment.CenterEnd).press(onClick = close).height(42.dp).clip(CircleShape).background(panes.fill).padding(horizontal = 17.dp),
                 Alignment.Center,
             ) { Text(done, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyLarge) }
         }
-        Column(Modifier.fillMaxHeight(0.94f).fillMaxWidth()) { content(close) }
+        BackHandler(onBack != null) { onBack?.invoke() }
+        Box {
+            Column(Modifier.fillMaxHeight(0.94f).fillMaxWidth()) { content(close) }
+            Toasts(over = true)
+        }
     }
 }
 
@@ -131,4 +155,101 @@ fun Chip(words: String, picked: Boolean, onClick: () -> Unit) {
         Modifier.press(onClick = onClick).height(34.dp).clip(CircleShape).background(if (picked) colours.primary else LocalPanes.current.fill).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { Text(words, color = if (picked) colours.onPrimary else colours.onSurface, style = MaterialTheme.typography.labelMedium) }
+}
+
+/** A page of groups that scrolls. */
+@Composable
+fun PageBody(gap: Dp = 12.dp, content: @Composable ColumnScope.() -> Unit) = Column(
+    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 24.dp),
+    Arrangement.spacedBy(gap), content = content,
+)
+
+/** Words under a group, about it. */
+@Composable
+fun Note(words: String) = Text(
+    words, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+)
+
+/** A row that leads somewhere: its tile, its name, what it is set to, and which way it goes. */
+@Composable
+fun PageRow(
+    icon: ImageVector, colour: Color, label: String, value: String = "", enabled: Boolean = true, way: ImageVector? = Icons.Right, onClick: () -> Unit,
+) = Row(
+    Modifier.fillMaxWidth().press(enabled, sink = 0.98f, onClick = onClick).heightIn(min = 51.dp).padding(horizontal = 16.dp),
+    Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+) {
+    Tile(icon, colour)
+    Text(label, maxLines = 1, style = MaterialTheme.typography.bodyLarge)
+    Text(
+        value, Modifier.weight(1f), textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.StartEllipsis,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+    )
+    if (way != null) Icon(way, null, Modifier.size(if (way == Icons.Right) 16.dp else 14.dp), tint = LocalPanes.current.faint)
+}
+
+/** A row that does something, in words alone. */
+@Composable
+fun ActionRow(label: String, icon: ImageVector, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().press(enabled, sink = 0.98f, onClick = onClick).heightIn(min = 51.dp).padding(horizontal = 16.dp),
+    Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+) {
+    val ink = if (danger) LocalPanes.current.red else MaterialTheme.colorScheme.primary
+    Icon(icon, null, Modifier.size(20.dp), tint = ink)
+    Text(label, color = ink, style = MaterialTheme.typography.bodyLarge)
+}
+
+/** A place to type, as a row of a group. `plain`: a command or a rule, kept exactly as typed. */
+@Composable
+fun WordsField(
+    words: TextFieldState, hint: String, modifier: Modifier = Modifier, lines: IntRange = 1..1, style: TextStyle = MaterialTheme.typography.bodyLarge,
+    plain: Boolean = false,
+) = BasicTextField(
+    words, modifier.fillMaxWidth().padding(16.dp, 13.dp), textStyle = style.copy(color = MaterialTheme.colorScheme.onSurface),
+    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+    keyboardOptions = KeyboardOptions(
+        capitalization = if (plain) KeyboardCapitalization.None else KeyboardCapitalization.Sentences, autoCorrectEnabled = !plain,
+    ),
+    lineLimits = if (lines.last == 1) TextFieldLineLimits.SingleLine else TextFieldLineLimits.MultiLine(lines.first, lines.last),
+    decorator = { field ->
+        Box {
+            if (words.text.isEmpty()) Text(hint, color = LocalPanes.current.faint, style = style)
+            field()
+        }
+    },
+)
+
+/** Asks before something that can't be taken back. */
+@Composable
+fun Confirm(title: String, detail: String, action: String, danger: Boolean = true, onClose: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
+    onClose, containerColor = LocalPanes.current.group, shape = RoundedCornerShape(28.dp),
+    confirmButton = {
+        TextButton({
+            onClose()
+            onConfirm()
+        }) { Text(action, color = if (danger) LocalPanes.current.red else MaterialTheme.colorScheme.primary) }
+    },
+    dismissButton = { TextButton(onClose) { Text("Cancel") } },
+    title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+    text = { Text(detail, style = MaterialTheme.typography.bodyMedium) },
+)
+
+/** Asks the computer for one thing at a time, and says why when it fails. */
+@Stable
+class Doer(private val scope: CoroutineScope, private val client: VisionClient) {
+    var busy by mutableStateOf(false)
+        private set
+
+    fun run(what: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try { what() } catch (e: IOException) { client.toast(explain(e).replace("`", "")) } finally { busy = false }
+        }
+    }
+}
+
+@Composable
+fun rememberDoer(client: VisionClient): Doer {
+    val scope = rememberCoroutineScope()
+    return remember(client) { Doer(scope, client) }
 }
