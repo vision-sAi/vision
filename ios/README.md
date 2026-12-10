@@ -122,6 +122,9 @@ window. More Visions are added later under Settings → the connection row.
 - A reply says how long its turn has taken, as the terminal does: the time counts up under it while it
   streams and stays there once it is done. Opening the app mid-reply picks the count up from the machine's
   figure. Replies from before the machine's `vision serve` last started have no time to show.
+- **Set up voice** (Settings, while the computer has no voice and can run one) does what `vision voice setup`
+  does there: it says what the voice runs on and how much the computer downloads, shows each step with a Stop,
+  and ends with a line to hear on the phone. The computer does the work, so the app can be closed meanwhile.
 - Settings says when the app and the computer's Vision have drifted apart: the computer's Vision is
   older than the app needs, or the app is older than that Vision (either also said once in a toast,
   not every launch), or they fit and an update is out for the computer, with what to run there. An

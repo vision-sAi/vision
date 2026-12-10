@@ -322,6 +322,84 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(named.count, 1, "one row called Voice")
     }
 
+    private func voiceSetupScene(_ setup: [String: Any]) throws {
+        try call("_scene", ["chats": [["chat": "v1", "title": "Voice", "busy": false, "history_id": "h1"]],
+                            "voice_on": true, "voice_setup": setup,
+                            "status": ["rows": [["label": "Speech recognition", "value": "large-v3-turbo", "state": "off"]],
+                                       "problems": ["The voice model is not downloaded. Run: vision setup"]]])
+    }
+
+    private static let voiceOffer: [String: Any] = [
+        "state": "offered", "hardware": "RTX 4070 · 12 GB", "download": "about 6 GB of packages and 10 GB of speech models",
+        "warnings": ["Only 15 GB of disk is free; the voice needs most of that."]]
+
+    /// The computer's voice set up from the phone: what it needs, each step as it goes, the computer's restart
+    /// without losing the page, then a line to hear.
+    func testTheVoiceIsSetUpFromThePhone() throws {
+        try voiceSetupScene(Self.voiceOffer)
+        let app = launch(["--open", "settings"])
+        let row = app.buttons["voiceSetup"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(app.switches["voiceSwitch"].exists, "nothing to switch yet")
+        XCTAssertFalse(text(app, containing: "Run: vision setup").exists, "the row is the way, not a command")
+        shoot(app, "voice-setup-settings")
+        row.tap()
+        XCTAssertTrue(text(app, containing: "RTX 4070").waitForExistence(timeout: 5))
+        XCTAssertTrue(text(app, containing: "15 GB of disk").exists)
+        shoot(app, "voice-setup-offered")
+
+        app.buttons["voiceSetupStart"].tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_voice_setup_start" })
+        XCTAssertTrue(app.buttons["voiceSetupStop"].waitForExistence(timeout: 5))
+        try call("_voice_setup", ["state": "installing", "step": "models", "detail": "", "elapsed_s": 204, "fetched": 3.2e9])
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '3.2 GB'")).firstMatch.waitForExistence(timeout: 5))
+        shoot(app, "voice-setup-installing")
+
+        try call("_voice_setup", ["state": "restarting", "step": "ears", "elapsed_s": 700, "fetched": 9e9])
+        XCTAssertTrue(text(app, containing: "reconnects by itself").waitForExistence(timeout: 5))
+        shoot(app, "voice-setup-restarting")
+        try call("_voice_setup", ["state": "ready", "restart": true])
+        let play = app.buttons["soundCheck"]
+        XCTAssertTrue(play.waitForExistence(timeout: 20), "the page is still there when the computer is back")
+        shoot(app, "voice-setup-ready")
+        play.tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_speak" && ($0["text"] as? String)?.hasPrefix("Hello. This is Vision") == true })
+        XCTAssertTrue(text(app, containing: "Did you hear Vision?").waitForExistence(timeout: 15))
+        shoot(app, "voice-setup-heard")
+        app.buttons["Yes"].tap()
+        XCTAssertTrue(text(app, containing: "You're set").waitForExistence(timeout: 3))
+
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.switches["voiceSwitch"].waitForExistence(timeout: 5), "and now there is a voice to switch")
+    }
+
+    func testAVoiceSetupCanBeStoppedAndAFailedOneTriedAgain() throws {
+        try voiceSetupScene(["state": "installing", "step": "packages", "detail": "Downloading torch", "elapsed_s": 40, "fetched": 0])
+        let app = launch(["--open", "settings"])
+        XCTAssertTrue(app.buttons["voiceSetup"].waitForExistence(timeout: 10))
+        app.buttons["voiceSetup"].tap()
+        XCTAssertTrue(app.buttons["voiceSetupStop"].waitForExistence(timeout: 5), "one started elsewhere shows where it is")
+        app.buttons["voiceSetupStop"].tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_voice_setup_stop" })
+        XCTAssertTrue(app.buttons["voiceSetupStart"].waitForExistence(timeout: 5))
+
+        try call("_voice_setup", Self.voiceOffer.merging(["state": "failed", "error": "error: Failed to fetch torch"]) { $1 })
+        XCTAssertTrue(text(app, containing: "Failed to fetch torch").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Try again"].exists)
+        shoot(app, "voice-setup-failed")
+    }
+
+    func testAComputerThatCannotRunTheVoiceSaysWhy() throws {
+        try voiceSetupScene(["state": "unavailable", "reason": "The voice needs an Apple Silicon Mac or an NVIDIA graphics card to keep up with speech, and this computer has neither."])
+        let app = launch(["--open", "settings"])
+        XCTAssertTrue(app.buttons["voiceSetup"].waitForExistence(timeout: 10))
+        app.buttons["voiceSetup"].tap()
+        XCTAssertTrue(text(app, containing: "has neither").waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["voiceSetupStart"].exists)
+        shoot(app, "voice-setup-unavailable")
+    }
+
     private func shoot(_ app: XCUIApplication, _ name: String) {
         let shot = app.screenshot()
         let attachment = XCTAttachment(screenshot: shot)

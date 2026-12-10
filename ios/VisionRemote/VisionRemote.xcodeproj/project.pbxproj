@@ -44,6 +44,7 @@
 		9D88C066419A7C61B8B9C03E /* ProviderStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DFC7FECFCB981D84BF14806 /* ProviderStyle.swift */; };
 		7A1E4C0B9D2F4E6A8B3C1D0F /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1E4C0B9D2F4E6A8B3C1D0E /* Theme.swift */; };
 		A4D051485CE457F3A7FD534E /* VoiceEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D11AD9C5F757CC97E5C7122 /* VoiceEngine.swift */; };
+		9B52E4D7A16C4F38B0D7C3A9 /* VoiceSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F7A91C2D84E4B06A5C1E2F7 /* VoiceSetupView.swift */; };
 		A6CE1ED639E4447A88622115 /* Attachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BA138248F2C6BDFF40DEFCF /* Attachments.swift */; };
 		A77CF38FD8B644BB40140CDF /* NativeKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 388C19847FD6AE9D52DF79FE /* NativeKeyboard.swift */; };
 		B5D75A1D5B82A002ACC1E6D6 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2CCCD71AEC5280DACFECA1 /* ChatView.swift */; };
@@ -130,6 +131,7 @@
 		283EBA87A24636A8C5ADC57A /* SessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionsView.swift; sourceTree = "<group>"; };
 		29F9CE045F9435B35877DDF6 /* ChatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatsView.swift; sourceTree = "<group>"; };
 		2D11AD9C5F757CC97E5C7122 /* VoiceEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceEngine.swift; sourceTree = "<group>"; };
+		3F7A91C2D84E4B06A5C1E2F7 /* VoiceSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSetupView.swift; sourceTree = "<group>"; };
 		3404C11317F8F22715ED4908 /* VisionRemote.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = VisionRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		37CEBBD358817F1129D288E5 /* VisionActivity.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = VisionActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		388C19847FD6AE9D52DF79FE /* NativeKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeKeyboard.swift; sourceTree = "<group>"; };
@@ -305,6 +307,7 @@
 				0269AB923E7D6ECA818459E6 /* VisionRemoteApp.swift */,
 				9E50467BECBC4606D7796E4C /* VoiceCallView.swift */,
 				2D11AD9C5F757CC97E5C7122 /* VoiceEngine.swift */,
+				3F7A91C2D84E4B06A5C1E2F7 /* VoiceSetupView.swift */,
 			);
 			path = VisionRemote;
 			sourceTree = "<group>";
@@ -524,6 +527,7 @@
 				ECBEA47F3833CF36B4D3D6E1 /* VisionRemoteApp.swift in Sources */,
 				22971F56723D70CD68DE53E4 /* VoiceCallView.swift in Sources */,
 				A4D051485CE457F3A7FD534E /* VoiceEngine.swift in Sources */,
+				9B52E4D7A16C4F38B0D7C3A9 /* VoiceSetupView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
