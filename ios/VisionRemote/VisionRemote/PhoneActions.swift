@@ -16,13 +16,67 @@ import FoundationModels
 // MARK: - music
 
 enum PhoneMusic {
-    /// Play what `query` names: a song, an album, an artist or a playlist. Through Apple Music when this phone
-    /// can play from its catalogue; otherwise a YouTube Music search opens.
+    /// Which app plays what the model is asked for (Settings › Models on this iPhone › Music).
+    enum App: String, CaseIterable, Identifiable {
+        case auto, spotify, youtube, shortcut
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .auto: "Apple Music"
+            case .spotify: "Spotify"
+            case .youtube: "YouTube Music"
+            case .shortcut: "A shortcut"
+            }
+        }
+    }
+
+    static var app: App {
+        get { App(rawValue: UserDefaults.standard.string(forKey: "musicApp") ?? "") ?? .auto }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "musicApp") }
+    }
+
+    /// The shortcut "A shortcut" runs, given what to play as its input (made with Amperfy's search-and-play, say).
+    static var shortcut: String {
+        get { UserDefaults.standard.string(forKey: "musicShortcut").flatMap { $0.isEmpty ? nil : $0 } ?? "Vision Play" }
+        set { UserDefaults.standard.set(newValue, forKey: "musicShortcut") }
+    }
+
+    /// Play what `query` names: a song, an album, an artist or a playlist, in the music app picked in Settings.
+    /// Apple Music plays it outright (a YouTube Music search opens when this phone can't); Spotify and YouTube Music
+    /// open on a search for it; a shortcut gets it as its input and plays it itself.
     static func play(_ query: String) async throws -> String {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { throw PhoneError.unavailable("Say what to play") }
-        if let played = try? await appleMusic(query) { return played }
-        return try await youTubeMusic(query)
+        switch app {
+        case .auto:
+            if let played = try? await appleMusic(query) { return played }
+            return try await youTubeMusic(query)
+        case .spotify: return try await spotify(query)
+        case .youtube: return try await youTubeMusic(query)
+        case .shortcut: return try await runShortcut(query)
+        }
+    }
+
+    /// Spotify on its search for it (the app if installed, else its website): the user taps the one to play.
+    @MainActor
+    private static func spotify(_ query: String) async throws -> String {
+        let term = query.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: ":/"))) ?? query
+        if let app = URL(string: "spotify:search:\(term)"), await UIApplication.shared.open(app) {
+            return "Spotify is open on a search for \(query): the user taps the one to play."
+        }
+        guard let web = URL(string: "https://open.spotify.com/search/\(term)"), await UIApplication.shared.open(web) else {
+            throw PhoneError.unavailable("Couldn't open Spotify")
+        }
+        return "Spotify's website is open on a search for \(query)."
+    }
+
+    /// The user's own shortcut, given what to play as its text input.
+    @MainActor
+    private static func runShortcut(_ query: String) async throws -> String {
+        var url = URLComponents(string: "shortcuts://run-shortcut")!
+        url.queryItems = [.init(name: "name", value: shortcut), .init(name: "input", value: "text"), .init(name: "text", value: query)]
+        guard await UIApplication.shared.open(url.url!) else { throw PhoneError.unavailable("Couldn't open Shortcuts") }
+        return "Asked the shortcut \(shortcut) to play \(query)."
     }
 
     private static func appleMusic(_ query: String) async throws -> String? {
@@ -68,6 +122,9 @@ enum PhoneMusic {
 
     /// Pause, carry on, skip forward or back, in the Music app.
     static func control(_ action: String) async throws -> String {
+        guard app == .auto else {
+            throw PhoneError.unavailable("Pausing and skipping work with Apple Music only: use \(app == .shortcut ? "the music app" : app.label)'s own controls")
+        }
         let player = SystemMusicPlayer.shared
         switch action {
         case "pause": player.pause(); return "Paused."
