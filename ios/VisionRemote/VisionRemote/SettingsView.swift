@@ -58,13 +58,26 @@ struct SettingsView: View {
                     }
                 }
 
+                // Until the computer has its voice, the way to give it one. The row outlasts the computer's restart
+                // and stays for the sound check after it: going would close the page it opens.
+                if showsVoiceSetup, let setup = client.voiceSetup {
+                    Section {
+                        NavigationLink {
+                            VoiceSetupView()
+                        } label: {
+                            SettingsLabel("Set up voice", subtitle: setup.summary, systemImage: "waveform", tint: .indigo)
+                        }
+                        .accessibilityIdentifier("voiceSetup")
+                    }
+                }
+
                 // The server's speech rows with the defaults for new chats under them, in one group.
                 if client.connection == .online, showsServer || defaults != nil || client.canSwitchVoice {
                     Section {
-                        if client.canSwitchVoice {
+                        if client.canSwitchVoice, !voiceMissing {
                             VoiceSwitchRow(status: $serverStatus)
                         }
-                        if showsServer {
+                        if showsServer, !voiceMissing {
                             ServerRows(status: serverStatus, rate: $voiceRate, voices: $voices)
                         }
                         if defaults != nil {
@@ -90,6 +103,7 @@ struct SettingsView: View {
             }
             .task(id: client.connection == .online) {
                 guard client.connection == .online else { return }
+                await client.fetchVoiceSetup()
                 let health = try? await client.health()
                 serverVersion = health?.version
                 serverStatus = health?.status
@@ -104,6 +118,7 @@ struct SettingsView: View {
                     serverStatus = fresh.status
                 }
             }
+            .onDisappear { client.voiceJustSetUp = false }
             .onChange(of: client.currentConnection?.id) {
                 serverVersion = nil
                 serverStatus = nil
@@ -112,6 +127,13 @@ struct SettingsView: View {
                 voices = nil
             }
         }
+    }
+
+    /// The computer has no voice yet: its switch, speed and speech rows have nothing to say.
+    private var voiceMissing: Bool { client.voiceSetup.map { $0.state != "ready" } ?? false }
+
+    private var showsVoiceSetup: Bool {
+        client.voiceJustSetUp || client.voiceSetup?.underway == true || (client.connection == .online && voiceMissing)
     }
 
     private var showsServer: Bool {
@@ -381,7 +403,7 @@ private struct ResultRow: View {
     }
 }
 
-private struct SettingsLabel: View {
+struct SettingsLabel: View {
     let title: String
     var subtitle: String?
     let systemImage: String

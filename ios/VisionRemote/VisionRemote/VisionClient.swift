@@ -86,6 +86,12 @@ final class VisionClient: ObservableObject {
     /// and spoken replies wait. `canSwitchVoice`: the computer's Vision has the switch (hello's "voice_on").
     @Published var voiceOn = true
     @Published var canSwitchVoice = false
+    /// Setting the voice up on the computer from here (hello's "voice_setup"; nil until asked, or from a Vision
+    /// before it). `voiceJustSetUp`: it went in while this app knew of it, so Settings keeps its page for the sound check.
+    @Published private(set) var voiceSetup: VoiceSetup?
+    @Published private(set) var voiceSetupSince: Date?   // when the one running began
+    @Published var voiceJustSetUp = false
+    private var canSetUpVoice = false
     @Published var providers: [ProviderInfo] = []   // GET /providers, taken on connect; ProviderStyle draws from it
     @Published var editDraft: EditDraft?   // a queued message taken back to edit: the composer picks it up
     /// The model and effort picked with no chat open: for the next chat alone, sent with its `new`.
@@ -351,6 +357,10 @@ final class VisionClient: ObservableObject {
         nextModel = nil
         nextEffort = nil
         usage = nil
+        voiceSetup = nil
+        voiceSetupSince = nil
+        voiceJustSetUp = false
+        canSetUpVoice = false
         usageFetchedAt = nil
         usageError = nil
         providers = []
@@ -1171,6 +1181,15 @@ final class VisionClient: ObservableObject {
             // Switched in Settings here, on another phone, or with /voice on|off in a terminal.
             voiceOn = ev["on"] as? Bool ?? true
             return
+        case "voice_setup":
+            // Someone is setting the voice up, here or in another app. One that ended says too little: ask.
+            if let data = try? JSONSerialization.data(withJSONObject: ev),
+               let setup = try? JSONDecoder().decode(VoiceSetup.self, from: data), setup.underway {
+                take(setup)
+            } else {
+                Task { await fetchVoiceSetup() }
+            }
+            return
         case "update":
             // The machine's look at its git remote changed its answer while we were connected.
             applyUpdate(ev["update"] as? String)
@@ -1408,6 +1427,9 @@ final class VisionClient: ObservableObject {
         canReadAloud = ev["read_aloud"] as? Bool ?? false
         canSwitchVoice = ev["voice_on"] is Bool
         voiceOn = ev["voice_on"] as? Bool ?? true
+        canSetUpVoice = ev["voice_setup"] as? Bool ?? false
+        // A setup we were following may have ended, and the computer restarted, while we were away.
+        if voiceSetup != nil { Task { await fetchVoiceSetup() } }
         applyUpdate(ev["update"] as? String)
         if let state = Self.threadsCard(ev["threads_live"]) { ThreadsLiveActivity.shared.apply(state) }
         let snapshots = ev["chats"] as? [[String: Any]] ?? []
@@ -1766,9 +1788,9 @@ final class VisionClient: ObservableObject {
     }
 
     /// One piece in Vision's voice, as a WAV.  Throws when the voice is off on the computer (503) or can't load.
-    func speakWav(_ piece: String) async throws -> Data {
+    func speakWav(_ piece: String, wait: TimeInterval = 30) async throws -> Data {
         var req = try request("speak", method: "POST", json: ["text": piece, "spoken": true])
-        req.timeoutInterval = 30   // the first piece may wait for the voice to load; past this the phone's own takes over
+        req.timeoutInterval = wait   // the first piece may wait for the voice to load; past this the phone's own takes over
         return try await perform(req)
     }
 
@@ -2071,6 +2093,37 @@ final class VisionClient: ObservableObject {
         let saved = try await JSONDecoder().decode(VoicePower.self, from: perform(req)).on
         voiceOn = saved
         return saved
+    }
+
+    private func take(_ setup: VoiceSetup) {
+        if setup.state == "ready", voiceSetup?.underway == true { voiceJustSetUp = true }
+        if setup.underway {
+            let began = Date().addingTimeInterval(-(setup.elapsed_s ?? 0))
+            // The same one, a beat later: its clock stays put instead of twitching.
+            if voiceSetupSince.map({ abs($0.timeIntervalSince(began)) > 3 }) ?? true { voiceSetupSince = began }
+        } else {
+            voiceSetupSince = nil
+        }
+        voiceSetup = setup
+    }
+
+    /// Whether the computer has its voice, or could have it. Nothing from a Vision that can't be asked.
+    func fetchVoiceSetup() async {
+        guard canSetUpVoice, let base = activeBase,
+              let setup = try? await JSONDecoder().decode(VoiceSetup.self, from: perform(request("voice/setup"))),
+              base == activeBase else { return }
+        take(setup)
+    }
+
+    /// Set the voice up on the computer, as `vision voice setup` does there.
+    func startVoiceSetup() async throws {
+        voiceJustSetUp = false
+        take(try await JSONDecoder().decode(VoiceSetup.self, from: perform(request("voice/setup", method: "POST"))))
+    }
+
+    /// Stop it; a `voice_setup` frame follows once it has ended.
+    func stopVoiceSetup() async throws {
+        _ = try await perform(request("voice/setup/stop", method: "POST"))
     }
 
     /// The voice Vision speaks in ([voice] voice on the machine) and the ones made there to choose from.

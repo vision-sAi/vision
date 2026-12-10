@@ -9,6 +9,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "library": {project or "": [item…]}, "files": {path: text}, "thread_history": {thread: [{role, text}…]},
                 "activity": {project: [event…]} (a project may carry scout, mood, leash, rules, approvals, checkin),
                 "protocol": n or null, "update": "what to run", "shell": bool, "voice_on": bool, "read_aloud": bool,
+                "voice_setup": {state, …} (GET/POST /voice/setup; None: a Vision from before it),
                 "transcribe": bool, "heard": "the words POST /transcribe answers",
                 "compact": bool (hello's "compact": a `compact` frame plays a compaction out, as the server shows one),
                 "widgets": {threads, usage, next} (what GET /widgets answers; None: a Vision from before it, 404),
@@ -67,6 +68,7 @@ async def set_scene(request: Request) -> dict:
     scene["update"] = body.get("update")  # what to run on the computer when a newer Vision is out
     scene["shell"] = body.get("shell", False)  # hello's "shell": the computer runs shell-mode commands
     scene["voice_on"] = body.get("voice_on")  # hello's "voice_on" (None: a Vision from before the voice switch)
+    scene["voice_setup"] = body.get("voice_setup")  # what GET /voice/setup answers (None: a Vision from before it)
     scene["read_aloud"] = body.get("read_aloud", False)  # hello's "read_aloud": /speak/pieces is there
     scene["transcribe"] = body.get("transcribe")  # hello's "transcribe" (None: a Vision from before it)
     scene["heard"] = body.get("heard", "")  # the words POST /transcribe answers
@@ -147,6 +149,42 @@ async def voice_power(request: Request) -> dict:
     scene["voice_on"] = bool(body.get("on"))
     await _send_all({"type": "voice_power", "on": scene["voice_on"]})
     return {"on": scene["voice_on"]}
+
+
+@app.get("/voice/setup")
+async def voice_setup() -> JSONResponse:
+    return JSONResponse(scene["voice_setup"]) if scene.get("voice_setup") else JSONResponse({"detail": "not in the fake"}, status_code=404)
+
+
+@app.post("/voice/setup")
+async def voice_setup_start() -> dict:
+    """Begins it; the test moves it on with /_voice_setup."""
+    frames.append({"type": "_voice_setup_start"})
+    return await set_voice_setup(_Body({"state": "installing", "step": "packages", "detail": "", "elapsed_s": 0, "fetched": 0}))
+
+
+@app.post("/voice/setup/stop")
+async def voice_setup_stop() -> dict:
+    """Stopped, and offered again, as the real server answers."""
+    frames.append({"type": "_voice_setup_stop"})
+    scene["voice_setup"] = {"state": "offered", "hardware": "Apple Silicon", "download": "about 1 GB of packages", "warnings": []}
+    await _send_all({"type": "voice_setup", "state": ""})
+    return {"ok": True}
+
+
+@app.post("/_voice_setup")
+async def set_voice_setup(request: Request) -> dict:
+    """The setup's state from now on, sent to the apps as the real server does. `restart`: no frame; every app is
+    cut off instead, and finds the new state when it reconnects."""
+    body = await request.json()
+    cut = body.pop("restart", False)
+    scene["voice_setup"] = body
+    if cut:
+        for ws in list(sockets):
+            await ws.close()
+    else:
+        await _send_all({"type": "voice_setup", **body})
+    return body
 
 
 @app.post("/_push")
@@ -793,6 +831,8 @@ async def ws(websocket: WebSocket) -> None:
             hello["compact"] = True
         if scene.get("voice_on") is not None:
             hello["voice_on"] = scene["voice_on"]
+        if scene.get("voice_setup"):
+            hello["voice_setup"] = True
         if scene.get("transcribe") is not None:
             hello["transcribe"] = scene["transcribe"]
         if scene.get("protocol", PROTOCOL) is not None:
