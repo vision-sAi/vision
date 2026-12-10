@@ -7,9 +7,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
+import com.vision.remote.cards.ThreadsCard
+import com.vision.remote.cards.VoiceService
+import com.vision.remote.core.Destination
 import com.vision.remote.core.PairingCode
 import com.vision.remote.net.Composer
 import com.vision.remote.net.Pairings
@@ -17,16 +24,22 @@ import com.vision.remote.net.VisionClient
 import com.vision.remote.ui.App
 import com.vision.remote.ui.VisionTheme
 import com.vision.remote.voice.Voice
+import com.vision.remote.widget.Refresh
+import com.vision.remote.widget.offerPreviews
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** What outlives the screen being turned: the connection, and what is being written. */
-class AppModel(app: Application) : AndroidViewModel(app) {
+class AppModel(private val app: Application) : AndroidViewModel(app) {
     val client = VisionClient(viewModelScope, Pairings(app))
     val composer = Composer(viewModelScope, app.contentResolver, client)
     val voice = Voice(app, viewModelScope, client, composer)
+
+    /** Where a tapped widget or card leads, until the app has gone there. */
+    var bound by mutableStateOf<Destination?>(null)
+    private var front = false
 
     init {
         viewModelScope.launch { for (message in client.returned) composer.takeBack(message) }
@@ -44,9 +57,39 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             }
         }
         client.onMessage = voice.aloud::stop
+        VoiceService.onButton = {
+            when (it) {
+                VoiceService.Button.Mute -> voice.call.mute(!voice.call.mic.muted)
+                VoiceService.Button.HangUp -> voice.call.end()
+                VoiceService.Button.Stop -> voice.aloud.stop()
+            }
+        }
+        viewModelScope.launch { snapshotFlow { voice.card }.drop(1).collect { VoiceService.show(app, it) } }
+        // One hung up from its card leaves nothing to stay connected for.
+        viewModelScope.launch { snapshotFlow { voice.call.on }.drop(1).collect { if (!it && !front) client.pause() } }
+        viewModelScope.launch { client.threads.drop(1).collect { ThreadsCard.show(app, it) } }
+        viewModelScope.launch { client.status.map { it.current }.distinctUntilChanged().drop(1).collect { Refresh.start(app) } }
+        viewModelScope.launch { offerPreviews(app, BuildConfig.VERSION_CODE) }
     }
 
-    override fun onCleared() = voice.close()
+    fun cameForward() {
+        front = true
+        client.resume()
+    }
+
+    /** Behind another app now: a call goes on if the phone lets it, and keeps the connection. */
+    fun left() {
+        front = false
+        voice.left(hold = VoiceService.holding)
+        if (!voice.call.on) client.pause()
+        Refresh.start(app)  // what the widgets show has likely changed
+    }
+
+    override fun onCleared() {
+        VoiceService.onButton = {}
+        voice.close()
+        VoiceService.show(app, null)
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -55,25 +98,29 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { VisionTheme { App(model.client, model.composer, model.voice) } }
-        if (savedInstanceState == null) pairFrom(intent)
+        setContent { VisionTheme { App(model.client, model.composer, model.voice, model.bound) { model.bound = null } } }
+        if (savedInstanceState == null) take(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        pairFrom(intent)
+        take(intent)
     }
 
     override fun onStart() {
         super.onStart()
-        model.client.resume()
+        model.cameForward()
     }
 
     override fun onStop() {
         super.onStop()
-        if (isChangingConfigurations) return
-        model.voice.left()
-        model.client.pause()
+        if (!isChangingConfigurations) model.left()
+    }
+
+    private fun take(intent: Intent) {
+        pairFrom(intent)
+        // Opened again from the recent apps, it comes with the link it first had.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) intent.dataString?.let(Destination::parse)?.let { model.bound = it }
     }
 
     /** Development builds only: `adb shell am start … --es pair '{"url": …, "token": …}'` pairs as a scanned code would. */

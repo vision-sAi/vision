@@ -1,0 +1,16 @@
+<resources>
+    <color name="widget">#FFFFFF</color>
+    <dimen name="widget_corner">22dp</dimen>
+    <string name="widget_scouts">Scouts</string>
+    <string name="widget_scouts_about">Your scouts: what they\'re doing, and what needs you.</string>
+    <string name="widget_usage">Usage</string>
+    <string name="widget_usage_about">How much of your Claude, Codex and Grok limits you\'ve used.</string>
+    <string name="widget_next">Next up</string>
+    <string name="widget_next_about">Your next reminders and scheduled tasks.</string>
+    <string name="widget_chats">Recent chats</string>
+    <string name="widget_chats_about">Your latest chats and how each last replied.</string>
+    <string name="widget_computer">Computer</string>
+    <string name="widget_computer_about">Whether Vision\'s computer is reachable, and how busy it is.</string>
+    <string name="widget_message">Message Vision</string>
+    <string name="widget_message_about">Open Vision ready to type.</string>
+</resources>

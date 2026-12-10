@@ -111,6 +111,9 @@ fun Buddy(look: Look, mood: Mood, size: Dp, modifier: Modifier = Modifier, movin
     }
 }
 
+/** One pose, filling whatever it is drawn on: for a widget, which can't move. */
+fun DrawScope.still(look: Look, mood: Mood) = scale(size.width / 100f, Offset.Zero) { buddy(look, mood, mood.still, blinking = false, props = true) }
+
 /** Vision's own scout, `width` across its body; the frame hugs it rather than the square canvas. */
 @Composable
 fun Scout(mood: Mood, width: Dp, modifier: Modifier = Modifier) {
@@ -120,7 +123,7 @@ fun Scout(mood: Mood, width: Dp, modifier: Modifier = Modifier) {
     }
 }
 
-private val VISION = Look(hue = 248, trait = "sprout")
+val VISION = Look(hue = 248, trait = "sprout")
 
 private fun path(d: String): Path = PathParser().parsePathString(d).toPath()
 

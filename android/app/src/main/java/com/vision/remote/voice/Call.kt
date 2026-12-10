@@ -30,6 +30,8 @@ class Call(context: Context, private val scope: CoroutineScope, private val clie
         private set
     private var why by mutableStateOf("")
     val on: Boolean get() = phase != Phase.Off
+    var since = 0L  // when it began, by the phone's clock
+        private set
 
     val mic = Mic(scope, client::transcribe)
     private val route = Route(context)
@@ -62,6 +64,7 @@ class Call(context: Context, private val scope: CoroutineScope, private val clie
         val state = client.talk.state.value
         chat = state.active?.id
         busy = state.active?.busy == true
+        since = System.currentTimeMillis()
         phase = Phase.Starting
         client.talk.inCall = true
         client.onSpeech = { file -> if (!cutOff) Wav.from(file)?.let { speaker.say(Piece.Sound(it)) } }

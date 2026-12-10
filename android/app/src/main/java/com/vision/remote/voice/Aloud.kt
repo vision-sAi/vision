@@ -25,6 +25,10 @@ class Aloud(context: Context, private val scope: CoroutineScope, private val cli
     var sounding by mutableStateOf(false)
         private set
 
+    /** A reply, rather than a voice tried out. */
+    var reading by mutableStateOf(false)
+        private set
+
     private val speaking = MutableStateFlow(false)
     private val phone = PhoneVoice(context)
     private val speaker = Speaker(scope, ASIDE, phone) {
@@ -42,6 +46,7 @@ class Aloud(context: Context, private val scope: CoroutineScope, private val cli
         speaker.stop()
         if (playing == null) return
         playing = null
+        reading = false
         sounding = false
         audio.abandonAudioFocusRequest(focus)
     }
@@ -55,13 +60,16 @@ class Aloud(context: Context, private val scope: CoroutineScope, private val cli
      * Read a reply out, or stop reading it. In Vision's voice while the computer has that on; otherwise, and from wherever
      * that fails, in the phone's own.
      */
-    fun read(text: String) = toggle(text, { if (it != null) client.toast("Couldn't read that aloud") }) {
-        var own = !client.talk.state.value.voiceOn
-        for (piece in client.speakable(text)) {
-            val wav = if (own) null else try { Wav.from(client.speak(piece)) } catch (_: IOException) { null }
-            if (wav == null) own = true
-            speaker.say(if (wav == null) Piece.Words(piece) else Piece.Sound(wav))
+    fun read(text: String) {
+        toggle(text, { if (it != null) client.toast("Couldn't read that aloud") }) {
+            var own = !client.talk.state.value.voiceOn
+            for (piece in client.speakable(text)) {
+                val wav = if (own) null else try { Wav.from(client.speak(piece)) } catch (_: IOException) { null }
+                if (wav == null) own = true
+                speaker.say(if (wav == null) Piece.Words(piece) else Piece.Sound(wav))
+            }
         }
+        reading = playing == text
     }
 
     /** Play one sound the computer makes. `onEnd`: it has been heard, or why it can't be; not told when it is stopped. */

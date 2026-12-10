@@ -80,5 +80,7 @@ dependencies {
     implementation(libs.commonmark.tables)
     implementation(libs.commonmark.strikethrough)
     implementation(libs.commonmark.autolink)
+    implementation(libs.glance.appwidget)
+    implementation(libs.work.runtime)
     testImplementation(libs.junit)
 }

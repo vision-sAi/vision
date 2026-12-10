@@ -25,6 +25,7 @@ import com.vision.remote.core.SearchHit
 import com.vision.remote.core.SpeechStatus
 import com.vision.remote.core.Staleness
 import com.vision.remote.core.ThreadDiff
+import com.vision.remote.core.ThreadSummary
 import com.vision.remote.core.UsageCard
 import com.vision.remote.core.VoiceSetup
 import com.vision.remote.core.Voices
@@ -32,6 +33,7 @@ import com.vision.remote.core.bool
 import com.vision.remote.core.bool
 import com.vision.remote.core.double
 import com.vision.remote.core.int
+import com.vision.remote.core.obj
 import com.vision.remote.core.objects
 import com.vision.remote.core.parseArray
 import com.vision.remote.core.parseObject
@@ -96,6 +98,10 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     val scheduleChanges: StateFlow<Int> = _scheduleChanges.asStateFlow()
     private val _defaultChanges = MutableStateFlow(0)
     val defaultChanges: StateFlow<Int> = _defaultChanges.asStateFlow()
+
+    private val _threads = MutableStateFlow<ThreadSummary?>(null)
+    /** Where the projects' threads stand, for the card that follows them; null before the computer has said. */
+    val threads: StateFlow<ThreadSummary?> = _threads.asStateFlow()
 
     /** Sentences of a reply spoken aloud, for the call that asked for them. */
     var onSpeech: ((ByteArray) -> Unit)? = null
@@ -174,6 +180,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         canSetUpVoice = false
         _voiceSetup.value = null
         _voiceIsNew.value = false
+        _threads.value = null
         _status.value = _status.value.copy(staleness = null)
         publishPairings()
         connect()
@@ -305,9 +312,11 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
                 _status.value = _status.value.copy(staleness = Staleness.of(serverProtocol, frame.string("update")))
                 link(Link.Online)
                 canSetUpVoice = frame.bool("voice_setup") ?: false
+                _threads.value = frame.obj("threads_live")?.let(ThreadSummary::from)
                 // One being followed may have ended, and the computer restarted, while we were away.
                 if (_voiceSetup.value != null) scope.launch { refreshVoiceSetup() }
             }
+            "threads_live" -> _threads.value = frame.obj("state")?.let(ThreadSummary::from)
             "scheduled" -> _scheduleChanges.value += 1
             "audio" -> if (frame.string("chat") == talk.state.value.active?.id) onSpeech?.let { say ->
                 runCatching { Base64.decode(frame.string("wav"), Base64.DEFAULT) }.getOrNull()?.let(say)

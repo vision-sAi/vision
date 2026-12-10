@@ -10,6 +10,13 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
+    <!-- The status cards: a call, a reply being read aloud, and the projects' threads. Asked for at the first one. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- A call or a reading goes on behind other apps. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
     <!-- The phone's own voice, for a reply read aloud while the computer's is off. -->
     <queries>
         <intent>
@@ -38,6 +45,89 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".cards.VoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
+        <receiver
+            android:name=".cards.ThreadsCard$Swiped"
+            android:exported="false" />
+        <service
+            android:name=".widget.MessageTile"
+            android:exported="true"
+            android:icon="@drawable/ic_compose"
+            android:label="@string/widget_message"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <receiver
+            android:name=".widget.ScoutsReceiver"
+            android:exported="false"
+            android:label="@string/widget_scouts">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_scouts" />
+        </receiver>
+        <receiver
+            android:name=".widget.UsageReceiver"
+            android:exported="false"
+            android:label="@string/widget_usage">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_usage" />
+        </receiver>
+        <receiver
+            android:name=".widget.NextUpReceiver"
+            android:exported="false"
+            android:label="@string/widget_next">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_next" />
+        </receiver>
+        <receiver
+            android:name=".widget.ChatsReceiver"
+            android:exported="false"
+            android:label="@string/widget_chats">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_chats" />
+        </receiver>
+        <receiver
+            android:name=".widget.ComputerReceiver"
+            android:exported="false"
+            android:label="@string/widget_computer">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_computer" />
+        </receiver>
+        <receiver
+            android:name=".widget.MessageReceiver"
+            android:exported="false"
+            android:label="@string/widget_message">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_message" />
+        </receiver>
         <!-- Where the camera app puts a photo taken for a message, and where a Library file is for the app that opens it. -->
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -10,6 +10,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.TakePicture
 import androidx.compose.animation.animateColorAsState
@@ -107,6 +108,7 @@ import com.vision.remote.core.Outgoing
 import com.vision.remote.net.Attachment
 import com.vision.remote.net.Composer
 import com.vision.remote.net.VisionClient
+import com.vision.remote.cards.mayShow
 import com.vision.remote.net.VisionClient.Link
 import com.vision.remote.voice.Call
 import com.vision.remote.voice.Voice
@@ -116,11 +118,10 @@ import kotlin.math.roundToInt
 private val ROUND = RoundedCornerShape(26.dp)
 
 @Composable
-fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: ChatsState, status: VisionClient.Status, picker: Picker, menu: AttachMenu) {
+fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: ChatsState, status: VisionClient.Status, picker: Picker, menu: AttachMenu, typing: FocusRequester) {
     val colours = MaterialTheme.colorScheme
     val busy = state.active?.busy == true
     val online = status.link == Link.Online
-    val typing = remember { FocusRequester() }
     val chat = state.active
     val panes = LocalPanes.current
     val shell = composer.shell
@@ -134,8 +135,8 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
     val suggestion = chat?.suggestion?.takeIf { online && !busy && !shell && !call.on && !dictation.on && live.isEmpty() && !chat.shellRunning && composer.attachments.isEmpty() && composer.text.text.isEmpty() }.orEmpty()
     val bang by rememberUpdatedState(online && !call.on && state.canShell && chat != null && chat.source != "terminal")
     val voiceOff = { client.toast("The voice is off on the computer. Turn it on in Settings.") }
-    val startCall = rememberMicrophone(client, voice::startCall)
-    val startDictating = rememberMicrophone(client, voice::startDictating)
+    val startCall = rememberMicrophone(client, card = true, voice::startCall)
+    val startDictating = rememberMicrophone(client, card = false, voice::startDictating)
     BackHandler(shell) { composer.shell = false }
     Column(
         Modifier.fillMaxWidth().onGloballyPositioned { picker.card = Rect(it.positionInRoot(), it.size.toSize()) }
@@ -273,17 +274,21 @@ fun CallControls(call: Call) = Row(Modifier.keepScreenOn(), Arrangement.spacedBy
     Disc(Icons.HangUp, "End the call", panes.red, Color.White, 18, onClick = call::end)
 }
 
-/** `then`, once the phone lets Vision use the microphone. */
+/** `then`, once the phone lets Vision use the microphone. `card`: it also asks to show one; turned down, it goes on without. */
 @Composable
-private fun rememberMicrophone(client: VisionClient, then: () -> Unit): () -> Unit {
+private fun rememberMicrophone(client: VisionClient, card: Boolean, then: () -> Unit): () -> Unit {
     val context = LocalContext.current
     val go by rememberUpdatedState(then)
-    val allow = rememberLauncherForActivityResult(RequestPermission()) { allowed ->
-        if (allowed) go() else client.toast("Vision can't use the microphone. Allow it in the phone's settings.")
+    fun heard() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    val allow = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
+        if (heard()) go() else client.toast("Vision can't use the microphone. Allow it in the phone's settings.")
     }
     return {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) go()
-        else allow.launch(Manifest.permission.RECORD_AUDIO)
+        val missing = listOfNotNull(
+            if (heard()) null else Manifest.permission.RECORD_AUDIO,
+            if (!card || mayShow(context)) null else Manifest.permission.POST_NOTIFICATIONS,
+        )
+        if (missing.isEmpty()) go() else allow.launch(missing.toTypedArray())
     }
 }
 

@@ -7,7 +7,7 @@ computer. Settings has the Library, what is coming up, memory, usage, permission
 Scouts are in the drawer: what they are up to, what they need from you, and their projects with every thread.
 It needs Android 9 or newer.
 
-Not here yet: notifications, widgets and models on the phone itself.
+Not here yet: notifications and models on the phone itself.
 
 ## Voice
 
@@ -16,11 +16,22 @@ phone, then has the switch, the voices and how fast they speak.
 
 - The waveform button starts a **call** in the chat. Talk, and each thing you say is sent when you pause; the answer is
   spoken, and you can type meanwhile. Keep talking over Vision and it stops. On a phone with no echo canceller it can't
-  hear you over itself, so there the Stop button does that. The call ends when you hang up, open another chat or leave
-  the app.
+  hear you over itself, so there the Stop button does that. Other apps and a dark screen don't end a call: it has a card
+  among the phone's notifications, with mute and hang up. Opening another chat does, and so does swiping Vision away.
 - The microphone beside it **dictates**: each sentence lands in the message as the computer makes it out, yours to put
   right and send.
 - The speaker under a reply **reads it aloud**, in the phone's own voice while the computer's is off.
+
+## Widgets and cards
+
+Hold an empty spot on the Home Screen and pick **Widgets › Vision**: your scouts, usage, what is next up, recent chats,
+the computer itself, and a button that opens the app ready to type (which the Quick Settings have too). A tap leads to
+what it shows. They ask the computer about every quarter of an hour and whenever you leave the app; when it can't be
+reached they keep the last answer and say what time it is from.
+
+Two silent cards sit among the notifications while something goes on: a call (or a reply being read aloud), and the
+projects' threads that are working or need you. The threads' card follows along while the app is open, and with the
+widgets after that. Swiped away, it stays away until those threads are done. Android asks before it shows either.
 
 ## Pair
 
@@ -81,5 +92,7 @@ adb shell am start -n com.vision.remote.debug/com.vision.remote.MainActivity \
 - `core/`: the protocol and the state of the chats, with no Android in it, so plain unit tests cover it.
   `Conversation` is the counterpart of the iPhone app's `VisionClient`.
 - `voice/`: the microphone, playback and the call. What counts as talking is decided in `core/Ear.kt`, with tests.
+- `widget/`: the Home Screen widgets and how they are kept up to date. `cards/`: the two status cards, and the service
+  that lets a call go on behind other apps.
 - `net/`: the socket, requests, the paired computers (keys sealed by the Android Keystore), and uploads.
 - `ui/`: the screens.
