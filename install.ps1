@@ -49,13 +49,27 @@ if ((Have 'git') -and (Test-Path (Join-Path $dest '.git'))) {
     git clone --quiet --single-branch --branch $branch $repo $dest
     if ($LASTEXITCODE) { Die "Couldn't download Vision from $repo." }
 } else {
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) "vision-$PID.tar.gz"
-    try { Invoke-WebRequest "$repo/archive/refs/heads/$branch.tar.gz" -OutFile $tmp -UseBasicParsing }
-    catch { Die "Couldn't download Vision from $repo." }
-    tar -xzf $tmp -C $dest --strip-components=1
-    $code = $LASTEXITCODE
-    Remove-Item -Force $tmp
-    if ($code) { Die "Couldn't unpack Vision into $dest." }
+    if (Have 'git') {
+        # installed before git was here: make it the checkout it would have been, or it can never count its
+        # version or see an update. The history is fetched beside it and moved in last, so trouble on the
+        # way leaves no half-made .git behind, and the tarball below still updates it
+        $history = "$dest.git-$PID"
+        git clone --quiet --single-branch --branch $branch --no-checkout $repo $history
+        if (-not $LASTEXITCODE) {
+            git "--git-dir=$history\.git" "--work-tree=$dest" reset --quiet --hard
+            if (-not $LASTEXITCODE) { Move-Item -Force -LiteralPath "$history\.git" -Destination (Join-Path $dest '.git') }
+        }
+        if (Test-Path -LiteralPath $history) { Remove-Item -Recurse -Force -LiteralPath $history }
+    }
+    if (-not (Test-Path (Join-Path $dest '.git'))) {
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) "vision-$PID.tar.gz"
+        try { Invoke-WebRequest "$repo/archive/refs/heads/$branch.tar.gz" -OutFile $tmp -UseBasicParsing }
+        catch { Die "Couldn't download Vision from $repo." }
+        tar -xzf $tmp -C $dest --strip-components=1
+        $code = $LASTEXITCODE
+        Remove-Item -Force $tmp
+        if ($code) { Die "Couldn't unpack Vision into $dest." }
+    }
 }
 Ok "Vision is in $dest"
 
@@ -94,7 +108,10 @@ if (($userPath -split ';') -notcontains $bin) {
     }
 }
 
-if (-not (Have 'git')) { Write-Host '  Claude Code and Vision''s shell tool need Git for Windows: https://git-scm.com' -ForegroundColor Yellow }
+if (-not (Have 'git')) {
+    Write-Host '  Claude Code and Vision''s shell tool need Git for Windows, and without it Vision can''t tell when it is' -ForegroundColor Yellow
+    Write-Host '  out of date. Get it from https://git-scm.com, then in a new terminal run: vision upgrade' -ForegroundColor Yellow
+}
 Write-Host ''
 Write-Host 'Done. Start it with:  vision'
 if ($note) { Write-Host $note }

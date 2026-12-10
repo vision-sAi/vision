@@ -41,8 +41,9 @@ export interface SettingsHost {
   serverUpdate(): string | null;
   /** `vision upgrade` on this computer; each line it prints goes to `line`. Resolves with its exit code. */
   upgradeServer(line: (text: string) => void): Promise<number>;
-  /** Ask the computer to look for a newer Vision now. `known` is false when it couldn't reach its remote. */
-  checkServerUpdate(): Promise<{ update: string | null; known: boolean }>;
+  /** Ask the computer to look for a newer Vision now. `known` is false when it couldn't tell, and `why`
+   *  is then "git" (it has no Git), "tarball" (it was installed without) or "" (its remote can't be reached). */
+  checkServerUpdate(): Promise<{ update: string | null; known: boolean; why: string }>;
   showPairing(): void;
   disconnect(): Promise<void>;
   /** The desktop app's own update: look for one, and install the one found (then relaunch). */

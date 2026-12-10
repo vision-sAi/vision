@@ -403,12 +403,12 @@ class CheckUpdateNowTests(unittest.TestCase):
 
         with mock.patch.object(selfupdate, "how", return_value="vision upgrade"):
             with mock.patch.object(selfupdate, "check", answer(True)):
-                self.assertEqual(hub.check_update_now(), {"update": "vision upgrade", "known": True})
+                self.assertEqual(hub.check_update_now(), {"update": "vision upgrade", "known": True, "why": ""})
                 hub.check_update_now()
-            with mock.patch.object(selfupdate, "check", answer(None)):
-                self.assertEqual(hub.check_update_now(), {"update": "vision upgrade", "known": False})
+            with mock.patch.object(selfupdate, "check", answer(None)), mock.patch.object(selfupdate, "blocked", return_value="git"):
+                self.assertEqual(hub.check_update_now(), {"update": "vision upgrade", "known": False, "why": "git"})
             with mock.patch.object(selfupdate, "check", answer(False)):
-                self.assertEqual(hub.check_update_now(), {"update": None, "known": True})
+                self.assertEqual(hub.check_update_now(), {"update": None, "known": True, "why": ""})
         self.assertEqual(ages, [0, 0, 0, 0], "never the cached answer")
         self.assertEqual(sent, [{"type": "update", "update": "vision upgrade"}, {"type": "update", "update": None}])
 

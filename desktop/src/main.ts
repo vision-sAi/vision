@@ -1702,7 +1702,7 @@ settings.setHost({
     const r = await http("POST", "/update/check");
     updateHow = r.update ?? null;
     drawNotice();
-    return { update: updateHow, known: !!r.known };
+    return { update: updateHow, known: !!r.known, why: r.why ?? "" };
   },
   disconnect: async () => {
     await invoke("forget");

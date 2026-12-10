@@ -14,6 +14,7 @@ The terminal says so once a session and `vision serve` tells the phone (hello "u
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -46,6 +47,15 @@ def installed() -> bool:
     from vision.config import DATA_DIR
 
     return ROOT == DATA_DIR / "app" and (ROOT / "install.sh").exists()
+
+
+def blocked() -> str:
+    """Why no look at the remote can ever answer here, for Settings to say instead of "try again": "git"
+    when there is no git to ask with, "tarball" when git came after an install without it (the installer
+    makes that a checkout, so `vision upgrade` mends it); "" when neither is the trouble."""
+    if not shutil.which("git"):
+        return "git"
+    return "" if is_checkout() else "tarball"
 
 
 def how() -> str:

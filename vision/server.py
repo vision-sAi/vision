@@ -3238,14 +3238,16 @@ class Hub:
 
     def check_update_now(self) -> dict:
         """Settings' "Check for updates": ask the remote now, not at the watch's next turn, and tell every
-        app if the answer moved. `known` is False when the remote couldn't be asked."""
+        app if the answer moved. `known` is False when the remote couldn't be asked, and `why` then says
+        what has to change first (selfupdate.blocked), "" when trying again may do."""
         fresh = selfupdate.check(max_age=0)
         if fresh.available is not None:
             how = selfupdate.how() if fresh.available else None
             if how != self.update_how:
                 self.update_how = how
                 self.post({"type": "update", "update": how})
-        return {"update": self.update_how, "known": fresh.available is not None}
+        known = fresh.available is not None
+        return {"update": self.update_how, "known": known, "why": "" if known else selfupdate.blocked()}
 
     # -- event fan-out (events queued from any thread, sent in order from the loop)
     def post(self, ev: dict) -> None:

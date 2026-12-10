@@ -55,10 +55,23 @@ if [ -z "${VISION_TARBALL:-}" ] && have git && [ -d "$dest/.git" ]; then
 elif [ -z "${VISION_TARBALL:-}" ] && have git && [ -z "$(ls -A "$dest")" ]; then
     git clone --quiet --single-branch --branch "$branch" "$repo" "$dest" || die "Couldn't download Vision from $repo."
 else
-    tmp="$(mktemp)"
-    curl -fsSL "${VISION_TARBALL:-$repo/archive/refs/heads/$branch.tar.gz}" -o "$tmp" || { rm -f "$tmp"; die "Couldn't download Vision from $repo."; }
-    tar -xzf "$tmp" -C "$dest" --strip-components=1 || { rm -f "$tmp"; die "Couldn't unpack Vision into $dest."; }
-    rm -f "$tmp"
+    if [ -z "${VISION_TARBALL:-}" ] && have git && [ ! -e "$dest/.git" ]; then
+        # installed before git was here: make it the checkout it would have been, or it can never count its
+        # version or see an update. The history is fetched beside it and moved in last, so trouble on the
+        # way leaves no half-made .git behind, and the tarball below still updates it
+        history="$dest.git-$$"
+        if git clone --quiet --single-branch --branch "$branch" --no-checkout "$repo" "$history" &&
+            git --git-dir="$history/.git" --work-tree="$dest" reset --quiet --hard; then
+            mv "$history/.git" "$dest/.git"
+        fi
+        rm -rf "$history"
+    fi
+    if [ -n "${VISION_TARBALL:-}" ] || [ ! -d "$dest/.git" ]; then
+        tmp="$(mktemp)"
+        curl -fsSL "${VISION_TARBALL:-$repo/archive/refs/heads/$branch.tar.gz}" -o "$tmp" || { rm -f "$tmp"; die "Couldn't download Vision from $repo."; }
+        tar -xzf "$tmp" -C "$dest" --strip-components=1 || { rm -f "$tmp"; die "Couldn't unpack Vision into $dest."; }
+        rm -f "$tmp"
+    fi
 fi
 ok "Vision is in $dest"
 

@@ -43,6 +43,13 @@ class CommitTests(unittest.TestCase):
                 self.assertEqual(selfupdate.commit(), "")
 
 
+class BlockedTests(unittest.TestCase):
+    def test_tells_no_git_from_an_install_made_without_it(self):
+        for git_at, checkout, why in ((None, True, "git"), (None, False, "git"), ("git", False, "tarball"), ("git", True, "")):
+            with patch.object(selfupdate.shutil, "which", return_value=git_at), patch.object(selfupdate, "is_checkout", return_value=checkout):
+                self.assertEqual(selfupdate.blocked(), why)
+
+
 class VersionTests(unittest.TestCase):
     def setUp(self):
         selfupdate._version.clear()

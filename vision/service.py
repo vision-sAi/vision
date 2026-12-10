@@ -175,14 +175,15 @@ def full_path(saved: str) -> str:
 
 def supervise(sleep: Callable[[float], None] = time.sleep) -> None:
     """Windows: what systemd and launchd do elsewhere. Keeps `vision serve` going on the PATH saved at
-    install, with the login's own PATH added (full_path). The server gets a hidden console of its own,
+    install, with the login's own PATH added (full_path), read again for each server so that a restart
+    finds what was installed since (git, a brain's CLI). The server gets a hidden console of its own,
     which every brain it starts then shares; without one, each of them would flash a console window on
     the screen."""
     saved = json.loads(unit_path().read_text(encoding="utf-8"))["path"]
-    env = {**os.environ, "PATH": full_path(saved), ENV: "1"}
     argv = [str(Path(sys.executable).with_name("python.exe")), *command()[1:]]
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     while True:
+        env = {**os.environ, "PATH": full_path(saved), ENV: "1"}
         with open(LOG, "a", encoding="utf-8") as log:
             proc = subprocess.Popen(argv, cwd=Path.home(), env=env, stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
