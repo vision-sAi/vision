@@ -24,6 +24,9 @@ data class ChatInfo(
     val updated: Double = 0.0,
     val contextTokens: Int = 0,     // what the model read on its last call, and its window: the composer's gauge
     val contextWindow: Int = 0,     // 0 until the computer has said
+    val mode: String = "",          // "auto", or "plan": it proposes and waits for a yes
+    val suggestion: String = "",    // what the computer guesses the user says next
+    val shellRunning: Boolean = false,
 ) {
     companion object {
         fun from(ev: JsonObject): ChatInfo? = ev.string("chat")?.let { id ->
@@ -47,6 +50,9 @@ data class ChatInfo(
                 updated = ev.double("updated") ?: 0.0,
                 contextTokens = ev.obj("context")?.int("tokens") ?: 0,
                 contextWindow = ev.obj("context")?.int("window") ?: 0,
+                mode = ev.string("mode").orEmpty(),
+                suggestion = ev.string("suggestion").orEmpty(),
+                shellRunning = ev.bool("shell_running") ?: false,
             )
         }
     }

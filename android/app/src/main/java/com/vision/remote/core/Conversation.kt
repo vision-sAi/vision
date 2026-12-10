@@ -22,6 +22,10 @@ data class ChatsState(
     /** The model and effort picked with no chat open: for the chat the next message opens, alone. */
     val nextModel: String? = null,
     val nextEffort: String? = null,
+    val nextFolder: Place? = null,   // …and the folder; null is the computer's usual one
+    /** What this computer's Vision can do that an older one can't. */
+    val canShell: Boolean = false,
+    val canCompact: Boolean = false,
 ) {
     val active: ChatInfo? get() = if (drafting) null else chats.firstOrNull { it.id == activeId } ?: chats.lastOrNull()
     val messages: List<Message> get() = active?.let { transcripts[it.id] }.orEmpty()
@@ -76,7 +80,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         if (text.lowercase() == "/restart" && message.attachments.isEmpty()) return machine.send(frame("restart"))
         s.active?.let { return sendTo(it, text, message.attachments) }
         if (wantsNewChat) return false  // one is already on its way
-        if (!machine.send(frame("new", "model" to s.nextModel, "effort" to s.nextEffort))) return false
+        if (!machine.send(frame("new", "model" to s.nextModel, "effort" to s.nextEffort, "workdir" to s.nextFolder?.path))) return false
         wantsNewChat = true
         pendingSend = message
         return true
@@ -90,6 +94,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             )
         )
         if (!sent) return false
+        editChat(chat.id) { it.copy(suggestion = "") }
         edit(chat.id) { list ->
             list + Message(
                 Role.User, text, imagePaths = attachments.filter(Message::isMedia), files = attachments.filterNot(Message::isMedia),
@@ -135,8 +140,45 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         s.active?.takeIf { it.source != "terminal" }?.let { machine.send(frame("open_terminal", "chat" to it.id)) }
     }
 
-    fun startNewChat() {
-        s = s.copy(drafting = true)
+    fun startNewChat(folder: Place? = null) {
+        s = s.copy(drafting = true, nextFolder = folder)
+    }
+
+    /**
+     * A folder picked on the empty screen. A chat's folder is fixed when it opens, so a fresh one starts there, and the
+     * untouched chat it replaces is closed. Not one in a terminal: closing it would quit that terminal.
+     */
+    fun moveTo(folder: Place) {
+        val old = s.active
+        val untouched = s.messages.isEmpty()
+        startNewChat(folder)
+        if (old != null && untouched && !old.busy && old.source != "terminal") close(old.id)
+    }
+
+    /** An earlier conversation as a chat of its own, or the chat that already has it. */
+    fun resume(saved: SavedChat) {
+        if (wantsNewChat) return
+        wantsNewChat = machine.send(frame("resume", "session_id" to saved.id, "provider" to saved.provider.ifEmpty { null }))
+    }
+
+    /** "auto", or "plan". The computer's next word on the chat confirms it. */
+    fun setMode(mode: String) {
+        s.active?.let { machine.send(frame("mode", "chat" to it.id, "mode" to mode)) }
+    }
+
+    /** Run a command in the chat's folder on the computer; its row comes back as `shell` frames. */
+    fun runShell(command: String): Boolean {
+        val chat = s.active ?: return false
+        return machine.send(frame("shell", "chat" to chat.id, "text" to command.trim()))
+    }
+
+    fun stopShell() {
+        s.active?.let { machine.send(frame("shell_stop", "chat" to it.id)) }
+    }
+
+    /** The conversation carries on from a summary of itself, and its context empties. */
+    fun compact() {
+        s.active?.let { machine.send(frame("compact", "chat" to it.id)) }
     }
 
     fun select(id: String) {
@@ -261,6 +303,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             }
             "done" -> done(chat, ev)
             "note" -> ev.string("text")?.let { text -> edit(chat) { it + Message(Role.Note, text) } }
+            "suggestion" -> editChat(chat) { it.copy(suggestion = ev.string("text").orEmpty()) }
             "shell" -> shell(chat, ev)
             "shell_output" -> edit(chat) { list ->
                 list.replaceLast({ it.role == Role.Shell && it.shellRunning && it.text == ev.string("text") }) {
@@ -271,7 +314,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     }
 
     private fun start(chat: String, ev: JsonObject) {
-        editChat(chat) { it.copy(busy = true) }
+        editChat(chat) { it.copy(busy = true, suggestion = "") }
         leftQueue.remove(chat)
         streamed[chat] = 0
         splitAt[chat] = 0
@@ -321,6 +364,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
     private fun shell(chat: String, ev: JsonObject) {
         val command = ev.string("text").orEmpty()
+        editChat(chat) { it.copy(shellRunning = ev.bool("running") == true, suggestion = "") }
         val isOpen = { m: Message -> m.role == Role.Shell && m.shellRunning && m.text == command }
         edit(chat) { list ->
             val ended = Message(Role.Shell, command, shellOutput = ev.string("output").orEmpty(), shellCode = ev.int("code"))
@@ -343,6 +387,8 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             // A form answered elsewhere while we were away is gone.
             questions = s.questions.filterKeys { id -> chats.any { it.id == id && it.waiting } },
             activeId = s.activeId.takeIf { it in ids } ?: chats.lastOrNull()?.id,
+            canShell = ev.bool("shell") ?: false,
+            canCompact = ev.bool("compact") ?: false,
         )
         closed.removeAll(ids)
         snapshots.forEach(::takeSnapshot)
@@ -351,6 +397,8 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     /** A chat's snapshot: new, changed, or the reply to our own `new`. */
     private fun applyChat(ev: JsonObject) {
         val info = ChatInfo.from(ev) ?: return
+        val ours = wantsNewChat && ev.bool("opened") == true
+        if (ours) closed -= info.id  // an earlier conversation can come back as the chat it was
         if (info.id in closed) return
         s = s.copy(
             chats = if (s.chats.any { it.id == info.id }) s.chats.map { if (it.id == info.id) info else it } else s.chats + info
@@ -358,9 +406,9 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         // Nothing was open and a chat appeared (a terminal, a scheduled run): it is the one on screen. Not while one of
         // our own is on its way.
         if (s.activeId == null && !wantsNewChat && !s.drafting) s = s.copy(activeId = info.id)
-        if (wantsNewChat && ev.bool("opened") == true) {
+        if (ours) {
             wantsNewChat = false
-            s = s.copy(drafting = false, activeId = info.id, nextModel = null, nextEffort = null)
+            s = s.copy(drafting = false, activeId = info.id, nextModel = null, nextEffort = null, nextFolder = null)
             pendingSend?.let { if (!sendTo(info, it.text.trim(), it.attachments)) machine.giveBack(it) }
             pendingSend = null
         }

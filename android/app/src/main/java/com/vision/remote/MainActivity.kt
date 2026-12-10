@@ -32,6 +32,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             client.status.map { it.current?.id }.distinctUntilChanged().drop(1).collect { composer.clear() }
         }
+        // A command is for the chat it was begun in.
+        viewModelScope.launch {
+            client.talk.state.map { it.active?.id }.distinctUntilChanged().drop(1).collect { composer.shell = false }
+        }
     }
 }
 

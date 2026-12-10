@@ -13,6 +13,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "transcribe": bool, "heard": "the words POST /transcribe answers",
                 "compact": bool (hello's "compact": a `compact` frame plays a compaction out, as the server shows one),
                 "widgets": {threads, usage, next} (what GET /widgets answers; None: a Vision from before it, 404),
+                "sessions": [earlier conversation…] (GET /sessions),
                 "usage": [provider row…] (GET /usage), "scheduled": [task…] (GET /scheduled),
                 "permissions": {allow, ask, deny, builtin, scouts, claude} (GET/POST /permissions),
                 "vision_memory": {topic ("" = the core): {about, facts: [line…]}} (GET/POST /memory…)}
@@ -74,6 +75,7 @@ async def set_scene(request: Request) -> dict:
     scene["heard"] = body.get("heard", "")  # the words POST /transcribe answers
     scene["compact"] = body.get("compact", False)  # hello's "compact": the computer takes `compact` frames
     scene["widgets"] = body.get("widgets")  # what GET /widgets answers; None: a Vision from before the widgets
+    scene["sessions"] = body.get("sessions") or []  # GET /sessions's earlier conversations, newest first
     scene["usage"] = body.get("usage") or []  # GET /usage's provider rows
     scene["scheduled"] = body.get("scheduled") or []  # GET /scheduled's tasks
     new_chat.update({"model": "opus", "effort": "high", "workdir": "", "mode": "auto"})
@@ -231,6 +233,11 @@ async def search(q: str = "", limit: int = 30) -> list[dict]:
 @app.get("/providers")
 async def providers() -> dict:
     return {"providers": []}
+
+
+@app.get("/sessions")
+async def sessions() -> list[dict]:
+    return scene.get("sessions") or []
 
 
 @app.get("/folders")

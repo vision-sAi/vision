@@ -4,9 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -17,27 +15,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,28 +35,15 @@ import com.vision.remote.BuildConfig
 import com.vision.remote.net.Pairing
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
-import kotlinx.coroutines.launch
 
 /** The computers this phone is paired with, and whether the one in use and the app still fit each other. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(client: VisionClient, status: VisionClient.Status, onPair: () -> Unit, onClose: () -> Unit) {
     var removing by remember { mutableStateOf<Pairing?>(null) }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
     val panes = LocalPanes.current
-    ModalBottomSheet(onClose, sheetState = sheet, containerColor = panes.sheet, shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp), dragHandle = null) {
-        Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
-            Text("Settings", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-            Box(
-                Modifier.align(Alignment.CenterEnd).press {
-                    scope.launch { sheet.hide() }.invokeOnCompletion { onClose() }
-                }.height(42.dp).clip(CircleShape).background(panes.fill).padding(horizontal = 17.dp),
-                Alignment.Center,
-            ) { Text("Done", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyLarge) }
-        }
+    Sheet("Settings", onClose) {
         Column(
-            Modifier.fillMaxHeight(0.94f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding(),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding(),
             Arrangement.spacedBy(28.dp), Alignment.CenterHorizontally,
         ) {
             Column(Modifier.padding(top = 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
@@ -114,15 +91,6 @@ fun SettingsSheet(client: VisionClient, status: VisionClient.Status, onPair: () 
 
 private fun Modifier.line() = padding(horizontal = 16.dp, vertical = 11.dp).height(29.dp)
 
-@Composable
-private fun Group(rows: @Composable ColumnScope.() -> Unit) =
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(LocalPanes.current.group), content = rows)
-
-@Composable
-private fun Tile(icon: ImageVector, colour: Color) = Box(Modifier.size(29.dp).clip(RoundedCornerShape(7.dp)).background(colour), Alignment.Center) {
-    Icon(icon, null, Modifier.size(18.dp), tint = Color.White)
-}
-
 /** One computer: what can be done with it is a tap away. `link` is null for one not in use. */
 @Composable
 private fun Computer(pairing: Pairing, link: Link?, onUse: () -> Unit, onRemove: () -> Unit) {
@@ -157,5 +125,5 @@ private fun Computer(pairing: Pairing, link: Link?, onUse: () -> Unit, onRemove:
             }
         }
     }
-    HorizontalDivider(Modifier.padding(start = 61.dp, end = 16.dp), 0.75.dp, panes.line)
+    Between()
 }

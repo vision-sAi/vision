@@ -1,10 +1,11 @@
 # Vision Remote (Android)
 
 A native app (Kotlin, Compose) that talks to `vision serve` on the machine, as the [iPhone app](../ios/README.md)
-does: chats with streamed replies, question forms, model switching, photos and files, and more than one
+does: chats with streamed replies, question forms, model switching, plan mode, photos and files, commands run on the
+computer (start a message with `!`), a folder to work in, earlier conversations and search, and more than one
 computer. It needs Android 9 or newer.
 
-Not here yet: voice, notifications, projects, the Library, earlier sessions and search, usage, and widgets.
+Not here yet: voice, notifications, projects, the Library, memory, scheduled tasks, usage, and widgets.
 
 ## Pair
 

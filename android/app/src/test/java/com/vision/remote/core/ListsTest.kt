@@ -1,0 +1,53 @@
+package com.vision.remote.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.util.Locale
+
+class ListsTest {
+    private val now = ZonedDateTime.of(2026, 12, 10, 9, 0, 0, 0, ZoneId.of("America/New_York"))
+    private fun saved(title: String, at: ZonedDateTime?) =
+        SavedChat(title, "claude", title, "", at?.toEpochSecond()?.toDouble(), "3d ago", false)
+
+    @Test fun `earlier conversations are filed by the day they were last used`() {
+        val rows = listOf(
+            saved("last year", now.minusYears(1)), saved("today", now.minusHours(8)), saved("yesterday", now.minusHours(10)),
+            saved("this week", now.minusDays(4)), saved("this month", now.minusDays(20)), saved("october", now.minusDays(45)),
+        )
+        val groups = SavedChat.grouped(rows, now, Locale.US)
+        assertEquals(
+            listOf("Today", "Yesterday", "Previous 7 days", "Previous 30 days", "October", "December 2025"), groups.map { it.first },
+        )
+        assertEquals("Sunday", rows[3].stamp(now, Locale.US))
+        assertEquals("Nov 20", rows[4].stamp(now, Locale.US))
+        assertEquals("3d ago", saved("old computer", null).stamp(now, Locale.US))
+    }
+
+    @Test fun `a conversation begun with a file is not titled by its path`() {
+        assertEquals("what is this", saved("[Attached image: /a/b.jpg] what is this", null).title)
+        assertEquals("Photo", saved("[Attached image: /a/b.jpg]", null).title)
+        assertEquals("File", saved("[Attached file: /a/very/long", null).title)
+        assertEquals("Untitled", saved("", null).title)
+    }
+
+    @Test fun `a folder listing reads, and one without a path is none`() {
+        val listing = FolderListing.from(
+            parseObject("""{"path": "/h/src", "label": "~/src", "parent": "/h", "more": 2,
+                "folders": [{"name": "app", "path": "/h/src/app"}], "recent": [{"path": "/h", "label": "~"}]}""")!!
+        )!!
+        assertEquals(Place("/h/src/app", "app"), listing.folders.single())
+        assertEquals(Place("/h", "~"), listing.recent.single())
+        assertEquals(2, listing.more)
+        assertNull(FolderListing.from(parseObject("{}")!!))
+    }
+
+    @Test fun `a search lands on the newest message with every word`() {
+        val said = listOf("Fix the build", "the BUILD is fixed", "thanks").map { Message(Role.User, it) }
+        assertEquals(1, said.lastHolding("build the"))
+        assertEquals(-1, said.lastHolding("deploy"))
+        assertEquals(-1, said.lastHolding(" "))
+    }
+}

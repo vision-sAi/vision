@@ -1,11 +1,18 @@
 package com.vision.remote.ui
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.activity.result.contract.ActivityResultContracts.TakePicture
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -34,8 +41,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,9 +53,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
@@ -63,13 +75,21 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,12 +97,16 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.Message
+import com.vision.remote.core.Outgoing
 import com.vision.remote.net.Attachment
 import com.vision.remote.net.Composer
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
+import java.io.File
 import kotlin.math.roundToInt
 
 private val ROUND = RoundedCornerShape(26.dp)
@@ -93,11 +117,21 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
     val busy = state.active?.busy == true
     val online = status.link == Link.Online
     val typing = remember { FocusRequester() }
+    val chat = state.active
+    val panes = LocalPanes.current
+    val shell = composer.shell
+    val plan = online && chat?.mode == "plan"
+    val accent = if (shell) panes.shell else if (plan) panes.green else colours.primary
+    val edge by animateColorAsState(accent.copy(alpha = if (shell || plan) 0.9f else 0.4f), label = "edge")
+    // Offered while the composer is empty and nothing runs: the arrow sends it, a tap on the words takes them up to change.
+    val suggestion = chat?.suggestion?.takeIf { online && !busy && !shell && !chat.shellRunning && composer.attachments.isEmpty() && composer.text.text.isEmpty() }.orEmpty()
+    val bang by rememberUpdatedState(online && state.canShell && chat != null && chat.source != "terminal")
+    BackHandler(shell) { composer.shell = false }
     Column(
         Modifier.fillMaxWidth().onGloballyPositioned { picker.card = Rect(it.positionInRoot(), it.size.toSize()) }
             .dropShadow(ROUND, Shadow(18.dp, colours.primary, alpha = 0.24f))
             .dropShadow(ROUND, Shadow(20.dp, Color.Black, offset = DpOffset(0.dp, 8.dp), alpha = 0.10f))
-            .clip(ROUND).background(colours.surfaceContainerHigh).border(1.dp, colours.primary.copy(alpha = 0.4f), ROUND)
+            .clip(ROUND).background(colours.surfaceContainerHigh).border(if (shell || plan) 1.5.dp else 1.dp, edge, ROUND)
             .clickable(null, null) { typing.requestFocus() }.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 9.dp),
     ) {
         if (composer.attachments.isNotEmpty()) Row(
@@ -105,13 +139,38 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
         ) { composer.attachments.forEach { Waiting(it) { composer.remove(it) } } }
         BasicTextField(
-            composer.text, Modifier.fillMaxWidth().focusRequester(typing).padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp),
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colours.onSurface),
-            cursorBrush = SolidColor(colours.primary), lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 7),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            composer.text, Modifier.fillMaxWidth().focusRequester(typing).onPreviewKeyEvent {
+                // Backspace with nothing left to delete takes the "!" back.
+                val leaves = shell && composer.text.text.isEmpty() && it.key == Key.Backspace && it.type == KeyEventType.KeyDown
+                if (leaves) composer.shell = false
+                leaves
+            }.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp),
+            inputTransformation = {
+                if (bang && !composer.shell && originalText.isEmpty() && asCharSequence().toString() == "!") {
+                    composer.shell = true
+                    replace(0, length, "")
+                }
+            },
+            textStyle = if (shell) mono.copy(color = colours.onSurface) else MaterialTheme.typography.bodyLarge.copy(color = colours.onSurface),
+            cursorBrush = SolidColor(accent), lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 7),
+            keyboardOptions = KeyboardOptions(capitalization = if (shell) KeyboardCapitalization.None else KeyboardCapitalization.Sentences, autoCorrectEnabled = !shell),
             decorator = { field ->
-                if (composer.text.text.isEmpty()) Text("Message Vision", color = LocalPanes.current.faint)
-                field()
+                Row {
+                    if (shell) Text("!", Modifier.press(label = "Back to messages") { composer.shell = false }.padding(end = 10.dp), style = mono, color = panes.shell)
+                    Box(Modifier.weight(1f)) {
+                        if (composer.text.text.isEmpty()) {
+                            val hint = if (shell) "Run a command on the computer" else suggestion.ifEmpty { if (plan) "Plan with Vision" else "Message Vision" }
+                            Text(
+                                hint, if (suggestion.isEmpty()) Modifier else Modifier.clickable(null, null, onClickLabel = "Edit the suggestion") {
+                                    composer.text.setTextAndPlaceCursorAtEnd(suggestion)
+                                    typing.requestFocus()
+                                },
+                                color = panes.faint, style = if (shell) mono else LocalTextStyle.current, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (suggestion.isEmpty()) field() else Box(Modifier.width(2.dp)) { field() }
+                    }
+                }
             },
         )
         Row(Modifier.fillMaxWidth().height(42.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -127,18 +186,31 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
             ) { Icon(Icons.Add, "Attach", Modifier.size(29.dp), tint = if (online) colours.onSurface else colours.onSurfaceVariant) }
             Spacer(Modifier.width(4.dp))
             Pills(picker, state, enabled = online && !busy, Modifier.weight(1f))
-            val chat = state.active
-            if (online && chat != null && chat.contextWindow > 0) ContextGauge(chat.contextTokens, chat.contextWindow) {
-                client.toast("${tokens(chat.contextTokens)} of ${tokens(chat.contextWindow)} tokens in context")
+            if (online && chat != null && chat.contextWindow > 0) Box {
+                var more by remember { mutableStateOf(false) }
+                val says = "${tokens(chat.contextTokens)} of ${tokens(chat.contextWindow)} tokens in context"
+                ContextGauge(chat.contextTokens, chat.contextWindow) { more = true }
+                Choices(more, { more = false }) {
+                    Text(says, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colours.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    if (state.canCompact && !busy && chat.source != "terminal") Choice("Compact", Icons.Compact) {
+                        more = false
+                        client.talk.compact()
+                    }
+                }
             }
             Spacer(Modifier.width(8.dp))
             // Mid-reply the button stops it, until there is something to send after it.
             when {
                 composer.uploading -> Box(Modifier.size(38.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp) }
                 busy && !composer.canSend -> Disc(Icons.Stop, "Stop", colours.onSurface, colours.surface, 24) { client.talk.cancel() }
-                composer.canSend -> Disc(Icons.Up, "Send", colours.primary, Color.White) {
+                composer.canSend -> Disc(Icons.Up, if (shell) "Run command" else "Send", accent, Color.White) {
                     touch.performHapticFeedback(HapticFeedbackType.ContextClick)
                     composer.send()
+                }
+                chat?.shellRunning == true -> Disc(Icons.Stop, "Stop command", panes.shell, Color.White, 24) { client.talk.stopShell() }
+                suggestion.isNotEmpty() -> Disc(Icons.Up, "Send suggestion: $suggestion", accent.copy(alpha = 0.45f), Color.White) {
+                    touch.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    client.talk.send(Outgoing(suggestion))
                 }
                 else -> Disc(Icons.Up, "Send", LocalPanes.current.fill, colours.onSurfaceVariant, enabled = false) {}
             }
@@ -181,7 +253,8 @@ class AttachMenu {
 }
 
 @Composable
-fun BoxScope.AttachCard(menu: AttachMenu, composer: Composer) {
+fun BoxScope.AttachCard(menu: AttachMenu, composer: Composer, client: VisionClient, state: ChatsState) {
+    val shoot = rememberCamera(composer, client)
     val photos = rememberLauncherForActivityResult(PickMultipleVisualMedia(10), composer::attach)
     val files = rememberLauncherForActivityResult(OpenMultipleDocuments(), composer::attach)
     val grown by animateFloatAsState(if (menu.open) 1f else 0f, if (menu.open) spring(0.78f, 420f) else spring(1f, 700f), label = "attach")
@@ -208,6 +281,10 @@ fun BoxScope.AttachCard(menu: AttachMenu, composer: Composer) {
                 .dropShadow(shape, Shadow(26.dp, Color.Black, offset = DpOffset(0.dp, 8.dp), alpha = 0.24f))
                 .width(240.dp).clip(shape).background(panes.group).border(0.75.dp, panes.glassEdge, shape).padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
+            AttachRow(Icons.Camera, "Camera") {
+                menu.open = false
+                shoot()
+            }
             AttachRow(Icons.Photo, "Photos") {
                 menu.open = false
                 photos.launch(PickVisualMediaRequest(PickVisualMedia.ImageAndVideo))
@@ -216,17 +293,54 @@ fun BoxScope.AttachCard(menu: AttachMenu, composer: Composer) {
                 menu.open = false
                 files.launch(arrayOf("*/*"))
             }
+            // Vision reads and proposes, and waits for a yes before it changes anything. Not switched mid-reply.
+            val chat = state.active
+            if (chat != null) {
+                val plan = chat.mode == "plan"
+                AttachRow(Icons.Plan, "Plan mode", enabled = !chat.busy, on = plan) {
+                    menu.open = false
+                    client.talk.setMode(if (plan) "auto" else "plan")
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun AttachRow(icon: ImageVector, label: String, onClick: () -> Unit) = Row(
-    Modifier.fillMaxWidth().press(sink = 0.98f, onClick = onClick).padding(horizontal = 6.dp, vertical = 9.dp),
+private fun AttachRow(icon: ImageVector, label: String, enabled: Boolean = true, on: Boolean = false, onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.4f).press(enabled, sink = 0.98f, onClick = onClick).semantics { if (on) stateDescription = "On" }.padding(horizontal = 6.dp, vertical = 9.dp),
     Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
 ) {
-    Box(Modifier.size(42.dp).clip(CircleShape).background(LocalPanes.current.fill), Alignment.Center) { Icon(icon, null, Modifier.size(21.dp)) }
-    Text(label, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal))
+    val green = LocalPanes.current.green
+    Box(Modifier.size(42.dp).clip(CircleShape).background(if (on) green.copy(alpha = 0.18f) else LocalPanes.current.fill), Alignment.Center) {
+        Icon(icon, null, Modifier.size(21.dp), tint = if (on) green else MaterialTheme.colorScheme.onSurface)
+    }
+    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal))
+    if (on) Icon(Icons.Check, null, Modifier.size(18.dp), tint = green)
+}
+
+/** The phone's own camera app; what it takes is attached like a picked photo. */
+@Composable
+private fun rememberCamera(composer: Composer, client: VisionClient): () -> Unit {
+    val context = LocalContext.current
+    var shot by rememberSaveable { mutableStateOf<Uri?>(null) }  // the app may be gone by the time the camera is done
+    val camera = rememberLauncherForActivityResult(TakePicture()) { taken -> if (taken) shot?.let { composer.attach(listOf(it)) } }
+    val open = {
+        val kept = File(context.cacheDir, "camera").apply { mkdirs() }
+        // Long since on the computer, or dropped.
+        kept.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 3_600_000 }?.forEach(File::delete)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", File(kept, "photo-${System.currentTimeMillis()}.jpg"))
+        shot = uri
+        try { camera.launch(uri) } catch (_: ActivityNotFoundException) { client.toast("This phone has no camera app.") }
+    }
+    // Listed in the manifest for the pairing scanner, the permission is needed here too.
+    val allow = rememberLauncherForActivityResult(RequestPermission()) { allowed ->
+        if (allowed) open() else client.toast("Vision can't use the camera. Allow it in the phone's settings.")
+    }
+    return {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) open()
+        else allow.launch(Manifest.permission.CAMERA)
+    }
 }
 
 /** One attachment in the composer: going up, or up and ready. */

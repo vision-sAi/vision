@@ -65,52 +65,67 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.Role
+import com.vision.remote.core.lastHolding
 import com.vision.remote.net.Composer
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
 fun App(client: VisionClient, composer: Composer) {
     val status by client.status.collectAsStateWithLifecycle()
     var pairing by rememberSaveable { mutableStateOf(false) }
-    var settings by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf<Page?>(null) }
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             when {
                 status.current == null -> PairScreen(client, onDone = {}, onBack = null)
                 pairing -> PairScreen(client, onDone = { pairing = false }, onBack = { pairing = false })
-                else -> ChatPage(client, composer, status) { settings = true }
+                else -> ChatPage(client, composer, status) { page = it }
             }
             Toasts(client.toasts, Modifier.statusBarsPadding())
         }
-        if (settings && status.current != null) SettingsSheet(client, status, onPair = {
-            settings = false
-            pairing = true
-        }) { settings = false }
+        val close = { page = null }
+        if (status.current != null) when (page) {
+            Page.Settings -> SettingsSheet(client, status, onPair = {
+                page = null
+                pairing = true
+            }, close)
+            Page.Folder -> FolderSheet(client, "Start here", client.talk::moveTo, close)
+            Page.Saved, null -> Unit  // the drawer's: ChatPage closes it when one is picked
+        }
     }
 }
+
+/** What can be up over the chat. */
+enum class Page { Settings, Folder, Saved }
 
 /** The bar's height under the clock, as the iPhone's. */
 private val BAR = 52.dp
 
 @Composable
-private fun ChatPage(client: VisionClient, composer: Composer, status: VisionClient.Status, onSettings: () -> Unit) {
+private fun ChatPage(client: VisionClient, composer: Composer, status: VisionClient.Status, onPage: (Page) -> Unit) {
     val state by client.talk.state.collectAsStateWithLifecycle()
     val slide = rememberDrawerSlide()
     val focus = LocalFocusManager.current
     val picker = rememberPicker(client, state, status)
     val menu = remember { AttachMenu() }
+    var find by remember { mutableStateOf("") }
+    var saved by rememberSaveable { mutableStateOf(false) }
     SideDrawer(
         slide, pulls = picker.open == null && !menu.open,
-        drawer = { ChatsDrawer(client, state, status, onSettings) { slide.settle(false) } },
+        drawer = { ChatsDrawer(client, state, status, { onPage(Page.Settings) }, { saved = true }, { find = it }) {
+            focus.clearFocus()
+            slide.settle(false)
+        } },
     ) {
         Box(Modifier.fillMaxSize().chatBackground()) {
             var foot by remember { mutableIntStateOf(0) }
             val below = with(LocalDensity.current) { foot.toDp() }
             val sides = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            if (state.messages.none { !it.queued }) EmptyChat(state, status, picker, sides.padding(bottom = below))
-            else Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides)
+            if (state.messages.none { !it.queued }) EmptyChat(state, status, picker, sides.padding(bottom = below)) { onPage(Page.Folder) }
+            else Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" }
             StatusBarFade()
             TopBar(client, state, status, sides) {
                 focus.clearFocus()
@@ -127,10 +142,11 @@ private fun ChatPage(client: VisionClient, composer: Composer, status: VisionCli
                 val form = state.form
                 if (form.isNotEmpty()) QuestionCard(form, client.talk::answer) else ComposerBar(composer, client, state, status, picker, menu)
             }
-            AttachCard(menu, composer)
+            AttachCard(menu, composer, client, state)
             PickerOverlay(picker)
         }
     }
+    if (saved) SavedChatsSheet(client, onOpen = { slide.settle(false) }) { saved = false }
 }
 
 /** The page's own colour with a violet wash at its top. */
@@ -199,27 +215,34 @@ private fun TopBar(client: VisionClient, state: ChatsState, status: VisionClient
 }
 
 @Composable
-private fun EmptyChat(state: ChatsState, status: VisionClient.Status, picker: Picker, modifier: Modifier) {
+private fun EmptyChat(state: ChatsState, status: VisionClient.Status, picker: Picker, modifier: Modifier, onFolder: () -> Unit) {
     val focus = LocalFocusManager.current
     Column(
         modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { focus.clearFocus() } }.statusBarsPadding(),
         Arrangement.Center, Alignment.CenterHorizontally,
     ) {
         Scout(Mood.of(status.link), 99.dp)
-        val folder = state.active?.folder ?: picker.catalogue?.folder.orEmpty()
+        val chat = state.active
+        val folder = chat?.folder ?: state.nextFolder?.label ?: picker.catalogue?.folder.orEmpty()
         if (status.link == Link.Online && folder.isNotEmpty()) {
             Spacer(Modifier.height(22.dp))
-            Row(Modifier.padding(horizontal = 36.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+            // A project's folder is the project's, so there is nothing to pick.
+            val fixed = chat?.project?.isNotEmpty() == true
+            Row(
+                Modifier.padding(horizontal = 36.dp).press(!fixed, "Choose another folder", onClick = onFolder).height(40.dp),
+                Arrangement.spacedBy(7.dp), Alignment.CenterVertically,
+            ) {
                 val ink = MaterialTheme.colorScheme.onSurfaceVariant
                 Icon(Icons.Folder, null, Modifier.size(16.dp), tint = ink)
-                Text(folder, maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall, color = ink)
+                Text(folder, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall, color = ink)
+                if (!fixed) Icon(Icons.Down, null, Modifier.size(12.dp), tint = ink)
             }
         }
     }
 }
 
 @Composable
-private fun Transcript(state: ChatsState, client: VisionClient, room: PaddingValues, modifier: Modifier) {
+private fun Transcript(state: ChatsState, client: VisionClient, room: PaddingValues, modifier: Modifier, find: String, onFound: () -> Unit) {
     val chat = state.active?.id
     val messages = remember(state.messages) { state.messages.filterNot { it.queued } }
     val focus = LocalFocusManager.current
@@ -233,8 +256,23 @@ private fun Transcript(state: ChatsState, client: VisionClient, room: PaddingVal
                 if (follow && below && layout.totalItemsCount > 0) list.scrollToItem(layout.totalItemsCount - 1, FAR)
             }
     }
+    // Opened from a search: to the newest message holding the words, once it has loaded, or not at all.
+    LaunchedEffect(find, messages) {
+        val at = if (find.isEmpty()) -1 else messages.lastHolding(find)
+        if (at >= 0) {
+            follow = false
+            list.scrollToItem(at)
+            onFound()
+        }
+    }
+    LaunchedEffect(find) {
+        if (find.isNotEmpty()) {
+            delay(5000)
+            onFound()
+        }
+    }
     val sent = messages.lastOrNull { it.role == Role.User }?.id
-    LaunchedEffect(sent) { follow = true }
+    LaunchedEffect(sent) { if (find.isEmpty()) follow = true }  // not the one a search just scrolled to
     val scope = rememberCoroutineScope()
     Box(modifier.fillMaxSize()) {
         LazyColumn(

@@ -258,4 +258,72 @@ class ConversationTest {
         assertFalse(state.active!!.busy)
         hear("something_new", "chat" to "a")
     }
+
+    @Test fun `a folder picked on an untouched chat opens the next one there`() {
+        hello(chat("a"))
+        talk.moveTo(Place("/src/app", "~/src/app"))
+        assertEquals("close", machine.sent.single().string("type"))
+        assertTrue(state.drafting)
+        assertTrue(talk.send(Outgoing("go")))
+        assertEquals("/src/app", machine.sent.last().string("workdir"))
+        hear("chat", *chat("b", "opened" to true).toList().toTypedArray())
+        assertNull(state.nextFolder)
+    }
+
+    @Test fun `a folder picked over a terminal's chat leaves the terminal alone`() {
+        hello(chat("a", "source" to "terminal"))
+        talk.moveTo(Place("/src", "~/src"))
+        assertTrue(machine.sent.isEmpty())
+    }
+
+    @Test fun `an earlier conversation comes back on screen, even as a chat closed here before`() {
+        hello(chat("a"), chat("b"))
+        hear("chat_closed", "chat" to "a")
+        talk.resume(SavedChat("s1", "codex", "Old", "Codex", 1.0, "", false))
+        assertEquals(listOf("resume", "s1", "codex"), listOf("type", "session_id", "provider").map(machine.sent.single()::string))
+        hear("chat", *chat("a", "opened" to true).toList().toTypedArray())
+        assertEquals("a", state.active?.id)
+        hear("chat", *chat("c").toList().toTypedArray())
+        assertEquals("only the one asked for takes the screen", "a", state.active?.id)
+    }
+
+    @Test fun `a conversation that can't be opened again frees the next message`() {
+        hello()
+        talk.resume(SavedChat("s1", "", "Old", "", 1.0, "", false))
+        hear("error", "text" to "no such conversation")
+        assertTrue(machine.givenBack.isEmpty())
+        assertTrue(talk.send(Outgoing("hi")))
+    }
+
+    @Test fun `a command runs in its own row and can be stopped while it does`() {
+        hear("hello", "chats" to listOf(chat()), "shell" to true)
+        assertTrue(state.canShell)
+        talk.runShell(" ls ")
+        assertEquals("ls", machine.sent.last().string("text"))
+        hear("shell", "chat" to "a", "text" to "ls", "running" to true)
+        assertTrue(state.active!!.shellRunning)
+        hear("shell_output", "chat" to "a", "text" to "ls", "output" to "one")
+        assertEquals("one", state.messages.single().shellOutput)
+        hear("shell", "chat" to "a", "text" to "ls", "output" to "one two", "code" to 0)
+        assertFalse(state.active!!.shellRunning)
+        assertEquals(0, state.messages.single().shellCode)
+    }
+
+    @Test fun `a suggestion goes once something is said`() {
+        hello(chat())
+        hear("suggestion", "chat" to "a", "text" to "run the tests")
+        assertEquals("run the tests", state.active!!.suggestion)
+        talk.send(Outgoing("no"))
+        assertEquals("", state.active!!.suggestion)
+    }
+
+    @Test fun `plan mode and compacting ask the computer for the chat on screen`() {
+        hear("hello", "chats" to listOf(chat("a", "mode" to "plan")), "compact" to true)
+        assertEquals("plan", state.active!!.mode)
+        assertTrue(state.canCompact)
+        talk.setMode("auto")
+        talk.compact()
+        assertEquals(listOf("mode", "compact"), machine.sent.map { it.string("type") })
+        assertEquals(listOf("a", "a"), machine.sent.map { it.string("chat") })
+    }
 }

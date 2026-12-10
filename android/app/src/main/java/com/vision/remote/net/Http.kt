@@ -82,7 +82,8 @@ fun explain(error: Throwable, address: String? = null): String {
     val why = when (error) {
         is HttpError -> when (error.code) {
             401 -> "The access key wasn't accepted. Run `vision pair` on the computer and scan the code again."
-            404 -> "That Vision is older than this app. Update it, then restart `vision serve`."
+            // A route it has says what wasn't found; one it lacks says only this.
+            404 -> if (error.detail !in listOf("", "Not Found")) error.detail else "That Vision is older than this app. Update it, then restart `vision serve`."
             502, 503, 504 -> error.detail.ifEmpty { "The address answers, but Vision behind it doesn't. Make sure `vision serve` is running." }
             else -> error.detail.ifEmpty { "The computer answered with an error (${error.code})." }
         }

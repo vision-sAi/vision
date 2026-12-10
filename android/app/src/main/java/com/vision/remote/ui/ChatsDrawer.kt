@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -30,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,23 +55,42 @@ import androidx.compose.ui.unit.dp
 import com.vision.remote.core.ChatInfo
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.Message
+import com.vision.remote.core.SearchHit
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
+import kotlinx.coroutines.delay
 
 /** Every chat open on the computer: pinned ones first, then those at work, then the latest spoken in. */
 @Composable
-fun ChatsDrawer(client: VisionClient, state: ChatsState, status: VisionClient.Status, onSettings: () -> Unit, onClose: () -> Unit) {
+fun ChatsDrawer(
+    client: VisionClient, state: ChatsState, status: VisionClient.Status, onSettings: () -> Unit, onSaved: () -> Unit, onFind: (String) -> Unit,
+    onPicked: () -> Unit,
+) {
     val search = rememberTextFieldState()
+    val onClose = {
+        search.clearText()  // next time the drawer starts with every chat again
+        onPicked()
+    }
     val words = search.text.trim()
     val chats = state.chats.sortedWith(compareByDescending(ChatInfo::busy).thenByDescending(ChatInfo::updated))
         .filter { words.isEmpty() || state.name(it).contains(words, ignoreCase = true) || it.folder.contains(words, ignoreCase = true) }
     val (pinned, rest) = chats.partition(ChatInfo::pinned)
+    // What was said inside them is the computer's to search: asked once the typing pauses.
+    var hits by remember { mutableStateOf(emptyList<SearchHit>()) }
+    LaunchedEffect(words.toString()) {
+        if (words.length < 2) hits = emptyList()
+        else {
+            delay(250)
+            hits = client.search(words.toString())
+        }
+    }
+    val inside = hits.filter { hit -> !hit.inTitle && chats.none { it.id == hit.chat } }.mapNotNull { hit -> state.chats.firstOrNull { it.id == hit.chat }?.let { it to hit } }
     Box(Modifier.fillMaxSize().systemBarsPadding()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp, 10.dp, 12.dp, 76.dp)) {
             item("name") {
                 Text("Vision", Modifier.padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             }
-            item("search") { SearchField(search) }
+            item("search") { SearchField(search, "Search chats") }
             fun rows(of: List<ChatInfo>) = items(of, key = ChatInfo::id) { chat ->
                 ChatRow(chat, state, client, Modifier.animateItem()) {
                     client.talk.select(chat.id)
@@ -80,14 +101,24 @@ fun ChatsDrawer(client: VisionClient, state: ChatsState, status: VisionClient.St
                 title("Pinned")
                 rows(pinned)
             }
-            if (rest.isNotEmpty() || pinned.isEmpty()) title("Chats")
-            if (chats.isEmpty()) item("none") {
+            if (rest.isNotEmpty() || (pinned.isEmpty() && inside.isEmpty())) title("Chats")
+            if (chats.isEmpty() && inside.isEmpty()) item("none") {
                 Text(
                     if (words.isEmpty()) "No chats open" else "Nothing matches", Modifier.padding(12.dp, 10.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             rows(rest)
+            if (inside.isNotEmpty()) {
+                title("In the conversation")
+                items(inside, key = { (chat, _) -> "in ${chat.id}" }) { (chat, hit) ->
+                    HitRow(state.name(chat), hit.snippet) {
+                        client.talk.select(chat.id)
+                        onFind(words.toString())
+                        onClose()
+                    }
+                }
+            }
         }
         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             NewChat(status.link == Link.Online) {
@@ -95,6 +126,8 @@ fun ChatsDrawer(client: VisionClient, state: ChatsState, status: VisionClient.St
                 onClose()
             }
             Spacer(Modifier.weight(1f))
+            GlassButton(Icons.Clock, "Earlier conversations", enabled = status.link == Link.Online, size = 48.dp, onClick = onSaved)
+            Spacer(Modifier.width(10.dp))
             GlassButton(Icons.Settings, "Settings", size = 48.dp, onClick = onSettings)
         }
     }
@@ -105,7 +138,7 @@ private fun LazyListScope.title(words: String) = item("title $words") {
 }
 
 @Composable
-private fun SearchField(words: TextFieldState) {
+fun SearchField(words: TextFieldState, hint: String) {
     val ink = MaterialTheme.colorScheme.onSurface
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     BasicTextField(
@@ -119,7 +152,7 @@ private fun SearchField(words: TextFieldState) {
             ) {
                 Icon(Icons.Search, null, Modifier.size(18.dp), tint = quiet)
                 Box(Modifier.weight(1f)) {
-                    if (words.text.isEmpty()) Text("Search chats", color = quiet)
+                    if (words.text.isEmpty()) Text(hint, color = quiet)
                     field()
                 }
                 if (words.text.isNotEmpty()) Icon(
@@ -187,6 +220,14 @@ private fun ChatRow(chat: ChatInfo, state: ChatsState, client: VisionClient, mod
     }
 }
 
+@Composable
+private fun HitRow(name: String, snippet: String, onOpen: () -> Unit) = Column(
+    Modifier.fillMaxWidth().press(sink = 0.98f, onClick = onOpen).padding(horizontal = 12.dp, vertical = 7.dp), Arrangement.spacedBy(1.dp),
+) {
+    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+    Text(snippet, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+}
+
 private fun said(chat: ChatInfo): String = when {
     chat.waiting -> "needs your answer"
     chat.busy -> "working…"
@@ -198,5 +239,5 @@ private fun said(chat: ChatInfo): String = when {
 }
 
 @Composable
-private fun Dot(colour: Color, says: String) =
+fun Dot(colour: Color, says: String) =
     Box(Modifier.size(8.dp).clip(CircleShape).background(colour).semantics { contentDescription = says })
