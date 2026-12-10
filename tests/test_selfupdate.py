@@ -328,9 +328,9 @@ class HelloTests(unittest.TestCase):
 
 
 class ProtocolTests(unittest.TestCase):
-    """The number lives in three places, raised together by hand: this catches one left behind."""
+    """The number lives in four places, raised together by hand: this catches one left behind."""
 
-    def test_the_server_app_and_fake_server_agree(self):
+    def test_the_server_apps_and_fake_server_agree(self):
         from vision import server
 
         swift = REPO / "ios/VisionRemote/VisionRemote/VisionClient.swift"
@@ -340,6 +340,9 @@ class ProtocolTests(unittest.TestCase):
         fake_n = re.search(r"^PROTOCOL = (\d+)", (REPO / "ios/fake_server.py").read_text(), re.M)
         self.assertEqual(int(app.group(1)), server.PROTOCOL, "VisionClient.protocolVersion")
         self.assertEqual(int(fake_n.group(1)), server.PROTOCOL, "ios/fake_server.py PROTOCOL")
+        kotlin = (REPO / "android/app/src/main/java/com/vision/remote/core/Chat.kt").read_text(encoding="utf-8")
+        android = re.search(r"^const val PROTOCOL_VERSION = (\d+)", kotlin, re.M)
+        self.assertEqual(int(android.group(1)), server.PROTOCOL, "PROTOCOL_VERSION in android/")
 
 
 if __name__ == "__main__":

@@ -39,10 +39,10 @@ Run them with `CODEX_HOME` unset, as above, so the Codex tests don't pick up a r
 
 They are updated separately (the app on the phone, the server by its installer), so one can be ahead
 of the other. A change that makes the app need something new from the server, or the server from the
-app, raises the protocol number in the same commit, in three places: `PROTOCOL` in `vision/server.py`,
-`VisionClient.protocolVersion` in the app, and `PROTOCOL` in `ios/fake_server.py`. The app then tells
-whoever is behind to update. A change the other side can simply not know about leaves the number alone.
-`tests/test_selfupdate.py` fails if the three disagree.
+app, raises the protocol number in the same commit, in four places: `PROTOCOL` in `vision/server.py`,
+`VisionClient.protocolVersion` in the iPhone app, `PROTOCOL_VERSION` in the Android app (`core/Chat.kt`), and
+`PROTOCOL` in `ios/fake_server.py`. The app then tells whoever is behind to update. A change the other side can
+simply not know about leaves the number alone. `tests/test_selfupdate.py` fails if the four disagree.
 
 ## Licence
 

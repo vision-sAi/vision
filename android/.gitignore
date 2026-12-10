@@ -1,0 +1,11 @@
+.gradle/
+.kotlin/
+.idea/
+local.properties
+*.iml
+*.apk
+*.aab
+# The key a build to hand out is signed with, and its passwords.
+*.jks
+*.keystore
+keystore.properties

@@ -1,0 +1,625 @@
+package com.vision.remote.core
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlin.math.ceil
+
+/** A message as the composer holds it: its words, and the uploads' paths on the computer. */
+data class Outgoing(val text: String, val attachments: List<String> = emptyList())
+
+/** Everything the chat screens draw. */
+data class ChatsState(
+    val chats: List<ChatInfo> = emptyList(),                     // oldest first, each running on its own
+    val projects: Map<String, String> = emptyMap(),              // project id → title, for naming a project's chat
+    val transcripts: Map<String, List<Message>> = emptyMap(),
+    val questions: Map<String, List<Question>> = emptyMap(),     // forms waiting on an answer, by chat
+    val activeId: String? = null,
+    /** "New chat": the empty screen, with nothing opened on the computer until its first message is sent. */
+    val drafting: Boolean = false,
+    /** The model and effort picked with no chat open: for the chat the next message opens, alone. */
+    val nextModel: String? = null,
+    val nextEffort: String? = null,
+) {
+    val active: ChatInfo? get() = if (drafting) null else chats.firstOrNull { it.id == activeId } ?: chats.lastOrNull()
+    val messages: List<Message> get() = active?.let { transcripts[it.id] }.orEmpty()
+    val form: List<Question> get() = active?.let { questions[it.id] }.orEmpty()
+
+    fun name(chat: ChatInfo): String =
+        projects[chat.project]?.ifEmpty { null } ?: chat.title.ifEmpty { "New chat" }
+}
+
+/**
+ * The chats and their transcripts, kept in step with the computer's frames (the protocol is written out at the top of
+ * vision/server.py). It knows nothing of Android or the network, so the tests drive it with frames alone; the iPhone
+ * app's VisionClient.swift is its twin, and a fix to one usually belongs in the other.
+ *
+ * Everything here runs on one thread (the app's main one).
+ */
+class Conversation(private val machine: Machine, private val now: () -> Long = System::currentTimeMillis) {
+    interface Machine {
+        /** False when there is no connection to send on. */
+        fun send(frame: JsonObject): Boolean
+
+        /** Get GET /history for a chat and hand it to [applyHistory], with the `historyId` it had when asked. */
+        fun fetchHistory(chat: String, historyId: String)
+
+        fun toast(text: String)
+
+        /** A message that never reached a chat: back into the composer. */
+        fun giveBack(message: Outgoing)
+    }
+
+    private val _state = MutableStateFlow(ChatsState())
+    val state: StateFlow<ChatsState> = _state.asStateFlow()
+    private var s by _state::value
+
+    /** Chats closed while the app ran: a late frame about one can't bring it back. */
+    private val closed = mutableSetOf<String>()
+    private val loadedHistory = mutableMapOf<String, String>()     // chat → the history_id its transcript came from
+    private val leftQueue = mutableMapOf<String, List<Message>>()  // queued messages taken out here since the last turn began
+    private val streamed = mutableMapOf<String, Int>()             // characters of the running reply so far
+    private val splitAt = mutableMapOf<String, Int>()              // …and where the last message sent into it split it
+    private val pendingDeltas = linkedMapOf<String, String>()      // streamed text not drawn yet
+    private var wantsNewChat = false
+    private var pendingSend: Outgoing? = null                      // typed with no chat open: for the one on its way
+
+    // -- what the user does
+
+    /** True once it is on its way; false leaves it with the composer. */
+    fun send(message: Outgoing): Boolean {
+        val text = message.text.trim()
+        if (text.isEmpty() && message.attachments.isEmpty()) return false
+        // Not a message: the computer restarts Vision once every reply has finished (a toast says so).
+        if (text.lowercase() == "/restart" && message.attachments.isEmpty()) return machine.send(frame("restart"))
+        s.active?.let { return sendTo(it, text, message.attachments) }
+        if (wantsNewChat) return false  // one is already on its way
+        if (!machine.send(frame("new", "model" to s.nextModel, "effort" to s.nextEffort))) return false
+        wantsNewChat = true
+        pendingSend = message
+        return true
+    }
+
+    private fun sendTo(chat: ChatInfo, text: String, attachments: List<String>): Boolean {
+        val sent = machine.send(
+            frame(
+                "message", "chat" to chat.id, "text" to text, "speak" to false, "voice" to false, "talk" to false,
+                "images" to attachments.ifEmpty { null },
+            )
+        )
+        if (!sent) return false
+        edit(chat.id) { list ->
+            list + Message(
+                Role.User, text, imagePaths = attachments.filter(Message::isMedia), files = attachments.filterNot(Message::isMedia),
+                attached = attachments, queued = chat.busy,
+            )
+        }
+        return true
+    }
+
+    /** A queued message out of the queue, here and on the computer, and back into the composer. */
+    fun unqueue(message: Message) {
+        val chat = s.active ?: return
+        if (!message.queued) return
+        // `keep`: its uploads come back with it, so the computer doesn't delete them.
+        val sent = machine.send(
+            frame(
+                "unqueue", "chat" to chat.id, "text" to message.text,
+                "images" to message.attachments.ifEmpty { null }, "keep" to true,
+            )
+        )
+        if (!sent) return
+        leftQueue[chat.id] = leftQueue[chat.id].orEmpty() + message
+        edit(chat.id) { list -> list.filterNot { it.id == message.id } }
+        machine.giveBack(Outgoing(message.text, message.attachments))
+    }
+
+    /** A queued message into the running reply now. A model that can't take one leaves it queued (the computer says so). */
+    fun sendNow(message: Message) {
+        val chat = s.active ?: return
+        if (!message.queued) return
+        val sent = machine.send(
+            frame("steer", "chat" to chat.id, "text" to message.text, "images" to message.attachments.ifEmpty { null })
+        )
+        if (sent) leftQueue[chat.id] = leftQueue[chat.id].orEmpty() + message
+    }
+
+    fun cancel() {
+        s.active?.let { machine.send(frame("cancel", "chat" to it.id)) }
+    }
+
+    fun startNewChat() {
+        s = s.copy(drafting = true)
+    }
+
+    fun select(id: String) {
+        s = s.copy(drafting = false, activeId = id)
+        if (s.transcripts[id] == null) askHistory(id)
+    }
+
+    fun close(id: String) {
+        machine.send(frame("close", "chat" to id))
+    }
+
+    fun setPinned(id: String, on: Boolean) {
+        if (machine.send(frame("pin", "chat" to id, "pinned" to on))) editChat(id) { it.copy(pinned = on) }
+    }
+
+    fun switchModel(model: String, effort: String?) {
+        val chat = s.active
+        if (chat == null) s = s.copy(nextModel = model, nextEffort = effort ?: s.nextEffort)
+        else machine.send(frame("model", "chat" to chat.id, "model" to model, "effort" to effort))
+    }
+
+    /** null declines the form. */
+    fun answer(answers: Map<String, String>?) {
+        val chat = s.active ?: return
+        if (machine.send(frame("answer", "chat" to chat.id, "answers" to (answers ?: JsonNull)))) {
+            s = s.copy(questions = s.questions - chat.id)
+        }
+    }
+
+    // -- the connection
+
+    /** Another Vision, or none: everything here was the last one's. */
+    fun clear() {
+        s = ChatsState()
+        loadedHistory.clear()
+        leftQueue.clear()
+        streamed.clear()
+        splitAt.clear()
+        pendingDeltas.clear()
+        closed.clear()
+        wantsNewChat = false
+        pendingSend = null
+    }
+
+    fun connectionLost() {
+        flushDeltas()
+        for (chat in s.chats) if (chat.busy) {
+            withStreaming(chat.id) { it.copy(status = "connection lost; Vision carries on, reconnecting…") }
+        }
+        giveUpNewChat()
+    }
+
+    /** The chat that was on its way isn't coming: its first message goes back to the composer. */
+    private fun giveUpNewChat() {
+        wantsNewChat = false
+        pendingSend?.let(machine::giveBack)
+        pendingSend = null
+    }
+
+    // -- what the computer says
+
+    fun handle(ev: JsonObject) {
+        val kind = ev.string("type").orEmpty()
+        if (kind != "delta") flushDeltas()  // text still dripping lands before anything that follows it
+        when (kind) {
+            "hello" -> return applyHello(ev)
+            "chat" -> return applyChat(ev)
+            "chat_closed" -> {
+                // `moved_to`: the computer closed a duplicate of a conversation a terminal has open; follow it there.
+                ev.string("chat")?.let { remove(it, ev.string("moved_to")) }
+                return
+            }
+            "error" -> {
+                machine.toast(ev.string("text") ?: "Something went wrong")
+                if (wantsNewChat) giveUpNewChat()
+                return
+            }
+            "toast" -> {
+                ev.string("text")?.let(machine::toast)
+                return
+            }
+            "project" -> {
+                val project = ev.obj("project") ?: return
+                val id = project.string("id") ?: return
+                s = s.copy(projects = s.projects + (id to project.string("title").orEmpty()))
+                return
+            }
+        }
+        val chat = ev.string("chat") ?: return
+        if (chat in closed) return
+        when (kind) {
+            "start" -> start(chat, ev)
+            "delta" -> ev.string("text")?.let { text ->
+                streamed[chat] = (streamed[chat] ?: 0) + text.codePointLength()
+                pendingDeltas[chat] = pendingDeltas[chat].orEmpty() + text
+            }
+            "steered" -> steered(chat, ev)
+            "status" -> {
+                val tool = ev.string("tool").orEmpty()
+                val label = ev.string("label") ?: if (tool.isEmpty()) "working…" else "using $tool…"
+                withStreaming(chat) { it.copy(status = label) }
+            }
+            "agent" -> applyAgent(chat, ev)
+            "tool" -> applyTool(chat, ev)
+            "question" -> {
+                val form = Question.list(ev.array("questions"))
+                if (form.isEmpty()) return
+                s = s.copy(questions = s.questions + (chat to form))
+                editChat(chat) { it.copy(waiting = true) }
+                withStreaming(chat) { it.copy(pausedAt = it.pausedAt ?: now()) }
+            }
+            "answered" -> {
+                s = s.copy(questions = s.questions - chat)
+                editChat(chat) { it.copy(waiting = false) }
+                withStreaming(chat) { m ->
+                    val waited = m.pausedAt?.let { now() - it } ?: 0  // the wait doesn't count towards the reply
+                    m.copy(
+                        startedAt = m.startedAt?.plus(waited), pausedAt = null, status = "working…",
+                        answered = m.answered + listOfNotNull(AnsweredForm.from(ev, m.text.codePointLength())),
+                    )
+                }
+            }
+            "done" -> done(chat, ev)
+            "note" -> ev.string("text")?.let { text -> edit(chat) { it + Message(Role.Note, text) } }
+            "shell" -> shell(chat, ev)
+            "shell_output" -> edit(chat) { list ->
+                list.replaceLast({ it.role == Role.Shell && it.shellRunning && it.text == ev.string("text") }) {
+                    it.copy(shellOutput = ev.string("output").orEmpty())
+                }
+            }
+        }
+    }
+
+    private fun start(chat: String, ev: JsonObject) {
+        editChat(chat) { it.copy(busy = true) }
+        leftQueue.remove(chat)
+        streamed[chat] = 0
+        splitAt[chat] = 0
+        val turn = Message.fromServer(Role.User, ev.string("text").orEmpty())
+        val note = ev.string("note")
+        edit(chat) { list ->
+            val queued = list.firstOrNull { it.queued && it.sameTurn(turn) }
+            val last = list.lastOrNull { it.role != Role.Note }
+            val said = when {
+                note != null -> list + Message(Role.Note, note)  // a project's threads reporting back: not the user's words
+                // Its turn has come: it sits right above its reply.
+                queued != null -> list - queued + queued.copy(queued = false)
+                // Sent from here. A model switch is noted just before the turn starts; the bubble moves under that note.
+                last != null && last.sameTurn(turn) -> list - last + last
+                else -> list + turn  // started from another client
+            }
+            val (waiting, rest) = said.partition(Message::queued)  // still queued: they stay at the bottom
+            rest + liveReply(since = now()) + waiting
+        }
+    }
+
+    /** A message went into the running reply: it sits where it went in, and the rest of the reply follows it. */
+    private fun steered(chat: String, ev: JsonObject) {
+        val sent = Message.fromServer(Role.User, ev.string("text").orEmpty())
+        val list = s.transcripts[chat] ?: return
+        val live = list.lastOrNull { it.streaming } ?: return
+        val ended = live.pausedAt ?: now()
+        val above = live.copy(
+            streaming = false, status = "", pausedAt = null, durationMs = live.startedAt?.let { ended - it },
+        )
+        val user = list.firstOrNull { it.queued && it.sameTurn(sent) }
+        val (waiting, said) = list.filter { it !== user }.map { if (it === live) above else it }.partition(Message::queued)
+        edit(chat) { said + (user ?: sent).copy(queued = false) + liveReply(since = now()) + waiting }
+        splitAt[chat] = streamed[chat] ?: 0
+    }
+
+    private fun done(chat: String, ev: JsonObject) {
+        // After a split the last bubble holds only what came after the message sent in.
+        val text = ev.string("text")?.dropCodePoints(splitAt[chat] ?: 0)
+        splitAt[chat] = 0
+        finishStreaming(chat, text, ev.string("error").orEmpty(), ev.double("duration_ms")?.toLong())
+        val stillBusy = ev.bool("busy") ?: false
+        editChat(chat) { it.copy(busy = stillBusy, waiting = false, historyId = ev.string("history_id") ?: it.historyId) }
+        s = s.copy(questions = s.questions - chat)
+        if (!stillBusy) askHistory(chat)
+    }
+
+    private fun shell(chat: String, ev: JsonObject) {
+        val command = ev.string("text").orEmpty()
+        val isOpen = { m: Message -> m.role == Role.Shell && m.shellRunning && m.text == command }
+        edit(chat) { list ->
+            val ended = Message(Role.Shell, command, shellOutput = ev.string("output").orEmpty(), shellCode = ev.int("code"))
+            when {
+                ev.bool("running") == true -> list + Message(Role.Shell, command, shellRunning = true)
+                list.any(isOpen) -> list.replaceLast(isOpen) { ended.copy(id = it.id) }
+                else -> list + ended
+            }
+        }
+    }
+
+    private fun applyHello(ev: JsonObject) {
+        val snapshots = ev.objects("chats")
+        val chats = snapshots.mapNotNull(ChatInfo::from)
+        val ids = chats.map { it.id }.toSet()
+        s = s.copy(
+            chats = chats,
+            projects = ev.objects("projects").mapNotNull { p -> p.string("id")?.let { it to p.string("title").orEmpty() } }.toMap(),
+            transcripts = s.transcripts.filterKeys { it in ids },
+            // A form answered elsewhere while we were away is gone.
+            questions = s.questions.filterKeys { id -> chats.any { it.id == id && it.waiting } },
+            activeId = s.activeId.takeIf { it in ids } ?: chats.lastOrNull()?.id,
+        )
+        closed.removeAll(ids)
+        snapshots.forEach(::takeSnapshot)
+    }
+
+    /** A chat's snapshot: new, changed, or the reply to our own `new`. */
+    private fun applyChat(ev: JsonObject) {
+        val info = ChatInfo.from(ev) ?: return
+        if (info.id in closed) return
+        s = s.copy(
+            chats = if (s.chats.any { it.id == info.id }) s.chats.map { if (it.id == info.id) info else it } else s.chats + info
+        )
+        // Nothing was open and a chat appeared (a terminal, a scheduled run): it is the one on screen. Not while one of
+        // our own is on its way.
+        if (s.activeId == null && !wantsNewChat && !s.drafting) s = s.copy(activeId = info.id)
+        if (wantsNewChat && ev.bool("opened") == true) {
+            wantsNewChat = false
+            s = s.copy(drafting = false, activeId = info.id, nextModel = null, nextEffort = null)
+            pendingSend?.let { if (!sendTo(info, it.text.trim(), it.attachments)) machine.giveBack(it) }
+            pendingSend = null
+        }
+        takeSnapshot(ev)
+    }
+
+    private fun takeSnapshot(ev: JsonObject) {
+        val chat = ChatInfo.from(ev) ?: return
+        val form = Question.list(ev.array("questions"))
+        if (!chat.waiting) s = s.copy(questions = s.questions - chat.id)
+        else if (form.isNotEmpty() && s.questions[chat.id] != form) s = s.copy(questions = s.questions + (chat.id to form))
+        reconcile(chat)
+        if (chat.busy) {
+            ev.objects("agents").forEach { applyAgent(chat.id, it) }
+            ev.objects("tools").forEach { applyTool(chat.id, it) }
+            withStreaming(chat.id) { m -> m.copy(agents = m.agents.sortedBy(AgentRow::at), tools = m.tools.sortedBy(ToolRow::at)) }
+        }
+    }
+
+    /** Bring the transcript in line with the computer's view of a chat, after connecting or a change. */
+    private fun reconcile(chat: ChatInfo) {
+        val list = s.transcripts[chat.id].orEmpty()
+        if (!chat.busy) {
+            // The turn ended while we were away, so its `done` never landed: the bubble would spin for ever.
+            val stale = list.any(Message::streaming)
+            if (stale) finishStreaming(chat.id, chat.partial.ifEmpty { null }, "", null)
+            syncQueued(chat)
+            if (stale || list.isEmpty() || chat.historyId != loadedHistory[chat.id]) askHistory(chat.id)
+            return
+        }
+        val turn = Message.fromServer(Role.User, chat.userText)
+        val began = now() - chat.elapsedMs
+        val liveAt = list.indexOfLast(Message::streaming)
+        // A live bubble whose turn is not the one running: that reply ended and another began while we were away.
+        val stale = liveAt >= 0 && chat.userText.isNotEmpty() &&
+            list.take(liveAt).none { it.role == Role.User && !it.queued && it.sameTurn(turn) }
+        if (liveAt >= 0 && !stale) {
+            withStreaming(chat.id) { m ->
+                // partial is the whole reply; this bubble holds only what came after the last message sent into it.
+                val text = if (chat.partial.isEmpty()) m.text else chat.partial.dropCodePoints(splitAt[chat.id] ?: 0)
+                m.copy(
+                    text = text,
+                    status = if (text.isEmpty()) "working…" else "",
+                    // The computer's elapsed time leaves out time spent waiting on a question, and holds still during one.
+                    startedAt = if (m.startedAt == null || chat.waiting != (m.pausedAt != null)) began else m.startedAt,
+                    pausedAt = if (chat.waiting) m.pausedAt ?: now() else null,
+                )
+            }
+        } else {
+            var rest = list
+            if (stale) {
+                rest = rest.map { if (it.streaming) it.copy(streaming = false, status = "") else it }
+                streamed[chat.id] = 0
+                splitAt[chat.id] = 0
+                loadedHistory.remove(chat.id)
+            }
+            val queued = rest.firstOrNull { it.queued && it.sameTurn(turn) }
+            val lastUser = rest.lastOrNull { it.role == Role.User && !it.queued }
+            if (queued != null) rest = rest - queued + queued.copy(queued = false)
+            else if (chat.userText.isNotEmpty() && lastUser?.sameTurn(turn) != true) rest = rest + turn
+            val (waiting, said) = rest.partition(Message::queued)
+            val live = liveReply(chat.partial, began).let { if (chat.waiting) it.copy(pausedAt = now()) else it }
+            edit(chat.id) { said + live + waiting }
+        }
+        syncQueued(chat)
+        streamed[chat.id] = maxOf(streamed[chat.id] ?: 0, chat.partial.codePointLength())
+        // Opened mid-reply there is only the turn in flight: pull the earlier ones in above it.
+        if (chat.historyId != loadedHistory[chat.id]) askHistory(chat.id)
+    }
+
+    /**
+     * The computer's queue is the one that counts: a message queued elsewhere shows up, and one taken out elsewhere goes.
+     * One sent from here that the computer hasn't listed yet is still on its way, so it stays.
+     */
+    private fun syncQueued(chat: ChatInfo) {
+        val list = s.transcripts[chat.id] ?: return
+        val theirs = chat.queued.map { Message.fromServer(Role.User, it).copy(queued = true, queueSeen = true) }
+        val kept = list.mapNotNull { m ->
+            when {
+                !m.queued -> m
+                theirs.any { it.sameTurn(m) } -> if (m.queueSeen) m else m.copy(queueSeen = true)
+                m.queueSeen -> null
+                else -> m
+            }
+        }
+        val left = leftQueue[chat.id].orEmpty()
+        val added = theirs.filter { m -> kept.none { it.queued && it.sameTurn(m) } && left.none { it.sameTurn(m) } }
+        if (added.isNotEmpty() || kept != list) edit(chat.id) { kept + added }
+    }
+
+    private fun askHistory(chat: String) {
+        s.chats.firstOrNull { it.id == chat }?.let { machine.fetchHistory(chat, it.historyId) }
+    }
+
+    /** GET /history's rows for a chat, asked for while its history was `wanted`. */
+    fun applyHistory(id: String, wanted: String, rows: List<JsonObject>) {
+        val chat = s.chats.firstOrNull { it.id == id } ?: return
+        if (chat.historyId != wanted) return
+        val current = s.transcripts[id].orEmpty()
+        val inFlight = Message.fromServer(Role.User, chat.userText)
+        // What history must not touch: the turn in flight while busy, otherwise the trailing notes and queued messages.
+        val tailStart = if (chat.busy) {
+            val turn = if (chat.userText.isEmpty()) -1 else current.indexOfLast { !it.queued && it.sameTurn(inFlight) }
+            listOf(turn, current.indexOfLast(Message::streaming)).firstOrNull { it >= 0 } ?: current.size
+        } else {
+            current.indexOfLast { it.role != Role.Note && !it.queued } + 1
+        }
+        var fresh = rows.map(::historyRow)
+        if (chat.busy && chat.userText.isNotEmpty()) {
+            // The session log may already hold the turn in flight; the streaming bubble owns it until it is done.
+            val at = fresh.indexOfLast { it.sameTurn(inFlight) }
+            if (at >= 0) fresh = fresh.take(at)
+        }
+        // Bubbles already on screen keep their ids, so the view doesn't jump. Matched from the newest back, past the
+        // notes on both sides: the computer keeps some, but not the screen's own.
+        val shown = current.take(tailStart).filter { it.role != Role.Note }.asReversed()
+        val matched = mutableMapOf<Long, Message>()
+        val spoken = fresh.indices.filter { fresh[it].role != Role.Note }.asReversed()
+        val merged = fresh.toMutableList()
+        for ((at, twin) in spoken.zip(shown)) {
+            val m = fresh[at]
+            if (!m.sameTurn(twin)) break
+            merged[at] = m.copy(
+                id = twin.id, answered = twin.answered, agents = m.agents.ifEmpty { twin.agents }, tools = m.tools.ifEmpty { twin.tools },
+                durationMs = m.durationMs ?: twin.durationMs,  // the computer forgets it on a restart; the screen keeps it
+            )
+            matched[twin.id] = merged[at]
+        }
+        loadedHistory[id] = wanted
+        // The computer agrees with the screen: swapping in its trimmed copy would only shift what is above.
+        if (!chat.busy && matched.size >= 2) edit(id) { list -> list.map { matched[it.id] ?: it } }
+        else edit(id) { merged + current.drop(tailStart) }
+    }
+
+    private fun historyRow(row: JsonObject): Message {
+        val text = row.string("text").orEmpty()
+        val role = when (row.string("role")) {
+            "user" -> Role.User
+            "note", "checkin" -> Role.Note
+            "shell" -> return Message(
+                Role.Shell, text, shellOutput = row.string("output").orEmpty(), shellCode = row.int("code"),
+                shellRunning = row.bool("running") ?: false,
+            )
+            else -> Role.Assistant
+        }
+        val base = Message.fromServer(role, text)
+        val error = row.string("error").orEmpty()
+        return base.copy(
+            text = if (error.isEmpty()) base.text else withError(base.text, error),
+            isError = error.isNotEmpty(),
+            agents = row.objects("agents").mapNotNull { a -> a.string("id")?.let { AgentRow(it, a.int("at") ?: 0).apply(a) } },
+            tools = row.objects("tools").mapNotNull { t -> t.string("id")?.let { ToolRow(it, t.int("at") ?: 0).apply(t) } },
+            durationMs = row.double("duration_ms")?.toLong(),
+        )
+    }
+
+    private fun remove(id: String, movedTo: String?) {
+        closed += id
+        loadedHistory.remove(id)
+        s = s.copy(chats = s.chats.filterNot { it.id == id }, transcripts = s.transcripts - id, questions = s.questions - id)
+        if (s.activeId != id) return
+        val next = s.chats.firstOrNull { it.id == movedTo } ?: s.chats.lastOrNull()
+        s = s.copy(activeId = next?.id)
+        if (next != null && s.transcripts[next.id] == null) askHistory(next.id)
+    }
+
+    // -- streamed text
+
+    val dripping: Boolean get() = pendingDeltas.isNotEmpty()
+
+    /**
+     * Let out a share of the streamed text not drawn yet. The words arrive in bursts, so each is spread over the next
+     * frames and the reply flows. `dt` is in seconds.
+     */
+    fun drip(dt: Double) {
+        val share = minOf(1.0, dt / 0.2)  // the backlog drains with a fifth-of-a-second time constant
+        for ((chat, text) in pendingDeltas.toMap()) {
+            val out = text.takeCodePoints(maxOf(1, ceil(text.codePointLength() * share).toInt()))
+            if (out.length < text.length) pendingDeltas[chat] = text.substring(out.length) else pendingDeltas.remove(chat)
+            withStreaming(chat) { it.copy(text = it.text + out, status = "") }
+        }
+    }
+
+    private fun flushDeltas() {
+        val pending = pendingDeltas.toMap()
+        pendingDeltas.clear()
+        for ((chat, text) in pending) withStreaming(chat) { it.copy(text = it.text + text, status = "") }
+    }
+
+    private fun liveReply(text: String = "", since: Long) =
+        Message(Role.Assistant, text, status = if (text.isEmpty()) "working…" else "", streaming = true, startedAt = since)
+
+    private fun finishStreaming(chat: String, text: String?, error: String, durationMs: Long?) {
+        if (s.transcripts[chat]?.any(Message::streaming) != true) {
+            if (error.isNotEmpty()) edit(chat) { it + Message(Role.Note, error) }
+            return
+        }
+        withStreaming(chat) { m ->
+            val said = text?.ifEmpty { null } ?: m.text
+            m.copy(
+                text = when (error) {
+                    "" -> said
+                    "cancelled" -> listOf(said, "(cancelled)").filter(String::isNotEmpty).joinToString("\n\n")
+                    else -> withError(said, error)
+                },
+                isError = error.isNotEmpty() && error != "cancelled",
+                status = "", streaming = false, pausedAt = null,
+                durationMs = durationMs ?: m.startedAt?.let { now() - it },
+            )
+        }
+    }
+
+    /** A failed reply's words with why it failed under them, unless they already say it. */
+    private fun withError(text: String, error: String): String {
+        val note = "Vision could not answer: $error"
+        val body = text.trim()
+        return if (body == error || body.endsWith(note)) text else listOf(text, note).filter(String::isNotEmpty).joinToString("\n\n")
+    }
+
+    // -- rows inside a reply
+
+    private fun applyAgent(chat: String, ev: JsonObject) {
+        val id = ev.string("id") ?: return
+        // A row that began before a message was sent into the reply lives in the bubble above it.
+        val holds = { m: Message -> m.role == Role.Assistant && m.agents.any { it.id == id } }
+        if (s.transcripts[chat]?.any(holds) == true) {
+            edit(chat) { list -> list.replaceLast(holds) { m -> m.copy(agents = m.agents.map { if (it.id == id) it.apply(ev) else it }) } }
+        } else {
+            withStreaming(chat) { m -> m.copy(agents = m.agents + AgentRow(id, place(chat, m, ev.int("at"))).apply(ev)) }
+        }
+    }
+
+    private fun applyTool(chat: String, ev: JsonObject) {
+        val id = ev.string("id") ?: return
+        val holds = { m: Message -> m.role == Role.Assistant && m.tools.any { it.id == id } }
+        if (s.transcripts[chat]?.any(holds) == true) {
+            edit(chat) { list -> list.replaceLast(holds) { m -> m.copy(tools = m.tools.map { if (it.id == id) it.apply(ev) else it }) } }
+        } else {
+            withStreaming(chat) { m -> m.copy(tools = m.tools + ToolRow(id, place(chat, m, ev.int("at"))).apply(ev)) }
+        }
+    }
+
+    /** Where in this bubble a row goes: the computer counts from the start of the whole reply. */
+    private fun place(chat: String, m: Message, at: Int?): Int {
+        val end = m.text.codePointLength()
+        return if (at == null) end else (at - (splitAt[chat] ?: 0)).coerceIn(0, end)
+    }
+
+    // -- edits
+
+    private fun edit(chat: String, change: (List<Message>) -> List<Message>) {
+        s = s.copy(transcripts = s.transcripts + (chat to change(s.transcripts[chat].orEmpty())))
+    }
+
+    private fun editChat(id: String, change: (ChatInfo) -> ChatInfo) {
+        s = s.copy(chats = s.chats.map { if (it.id == id) change(it) else it })
+    }
+
+    private fun withStreaming(chat: String, change: (Message) -> Message) {
+        if (s.transcripts[chat]?.any(Message::streaming) == true) edit(chat) { it.replaceLast(Message::streaming, change) }
+    }
+}
+
+private fun List<Message>.replaceLast(match: (Message) -> Boolean, change: (Message) -> Message): List<Message> {
+    val at = indexOfLast(match)
+    return if (at < 0) this else mapIndexed { i, m -> if (i == at) change(m) else m }
+}

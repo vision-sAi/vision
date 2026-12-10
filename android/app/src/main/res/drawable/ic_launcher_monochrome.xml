@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The iPhone app's icon, redrawn for the launcher's own mask. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="1440" android:viewportHeight="1440">
+    <group android:translateX="208" android:translateY="208">
+        <path android:pathData="M502,385 L502,312 C502,299 522,299 522,312 L522,385 Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+        <path android:pathData="M385,267 C430,243 475,262 511,321 C455,327 410,307 385,267 Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+        <path android:pathData="M657,231 C600,215 552,240 512,312 C580,312 630,285 657,231 Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+        <path android:pathData="M317,700 L353,700 C370.7,700 385,714.3 385,732 L385,757 C385,774.7 370.7,789 353,789 L317,789 C299.3,789 285,774.7 285,757 L285,732 C285,714.3 299.3,700 317,700 Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+        <path android:pathData="M671,700 L707,700 C724.7,700 739,714.3 739,732 L739,757 C739,774.7 724.7,789 707,789 L671,789 C653.3,789 639,774.7 639,757 L639,732 C639,714.3 653.3,700 671,700 Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+        <path android:pathData="M331,385 L693,385 C768.1,385 829,445.9 829,521 L829,612 C829,687.1 768.1,748 693,748 L331,748 C255.9,748 195,687.1 195,612 L195,521 C195,445.9 255.9,385 331,385 Z M398,496 L399,496 C422.2,496 441,514.8 441,538 L441,577 C441,600.2 422.2,619 399,619 L398,619 C374.8,619 356,600.2 356,577 L356,538 C356,514.8 374.8,496 398,496 Z M625,496 L626,496 C649.2,496 668,514.8 668,538 L668,577 C668,600.2 649.2,619 626,619 L625,619 C601.8,619 583,600.2 583,577 L583,538 C583,514.8 601.8,496 625,496 Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+    </group>
+</vector>

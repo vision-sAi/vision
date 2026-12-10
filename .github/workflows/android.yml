@@ -1,0 +1,30 @@
+name: android
+
+# The Android app (android/): its unit tests, lint, and the minified build, on pull requests that touch it.
+# Nothing is signed or released here: a build to hand out is signed by hand (android/README.md).
+on:
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04  # comes with the Android SDK; Gradle fetches the platform it lacks
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: ./gradlew testDebugUnitTest lintDebug assembleRelease --console=plain
