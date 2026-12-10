@@ -402,6 +402,11 @@ class VoiceBackendTests(unittest.TestCase):
     def test_macos_torch_is_the_cpu_build(self):
         self.assertEqual(self.backend("2.14.0", self.CUDA_TORCH, platform="darwin"), "cpu")
 
+    def test_windows_torch_names_its_cuda_in_its_version(self):
+        self.assertEqual(self.backend("2.14.1+cu130", platform="win32"), "nvidia")
+        self.assertEqual(self.backend("2.14.0+cpu", platform="win32"), "cpu")
+        self.assertEqual(self.backend("2.14.0", platform="win32"), "cpu")  # PyPI's
+
     def test_no_torch_is_no_voice(self):
         self.assertIsNone(self.backend(None))
 
@@ -416,10 +421,14 @@ class InstallHintTests(unittest.TestCase):
     def test_the_hint_names_the_setup_script_by_full_path_and_the_build(self):
         from vision import install
 
+        if install.WINDOWS:  # a script there runs through powershell, and the builds are -Voice's values
+            run = f"powershell -ExecutionPolicy Bypass -File {install.quote(str(install.SETUP))} -Voice"
+            self.assertEqual(install.setup_hint("cpu"), f"{run} cpu")
+            self.assertEqual(install.setup_hint(), f"{run} auto")
+            self.assertEqual(install.voice_install_cmd("nvidia")[-4:], ["-File", str(install.SETUP), "-Voice", "nvidia"])
+            return
         with patch.object(install.Path, "home", return_value=install.ROOT.parent):
-            # Windows' shells don't expand ~, so there the hint carries the whole path
-            home_form = install.quote(str(install.SETUP)) if install.WINDOWS else f"~/{install.ROOT.name}/scripts/setup.sh"
-            self.assertEqual(install.setup_hint("cpu"), f"{home_form} --voice --cpu")
+            self.assertEqual(install.setup_hint("cpu"), f"~/{install.ROOT.name}/scripts/setup.sh --voice --cpu")
         with patch.object(install.Path, "home", return_value=Path("/nowhere")):
             self.assertEqual(install.setup_hint("nvidia"), f"{install.SETUP} --voice --nvidia")
             self.assertEqual(install.setup_hint("mac"), f"{install.SETUP} --voice --mac")

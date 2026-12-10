@@ -43,15 +43,18 @@ voice-common = [
   "qwen-tts>=0.1.1",
 ]
 # voice-nvidia (~6 GB): CUDA torch and the NVIDIA runtime libraries; falls back to the CPU if the GPU is busy.
-# Linux only.
+# Linux and Windows. Windows' torch carries its own CUDA 13, so there Whisper (CTranslate2, CUDA 12) needs only
+# cuBLAS from NVIDIA's wheels and shares torch's cuDNN (vision/cuda.py).
 voice-nvidia = [
   "vision[voice-common]",
+  "torch",
+  "torchaudio",
   "nvidia-cublas-cu12",
-  "nvidia-cudnn-cu12",
-  "nvidia-cuda-runtime-cu12",
-  "nvidia-cuda-nvrtc-cu12",
-  "nvidia-cufft-cu12",
-  "nvidia-curand-cu12",
+  "nvidia-cudnn-cu12; sys_platform != 'win32'",
+  "nvidia-cuda-runtime-cu12; sys_platform != 'win32'",
+  "nvidia-cuda-nvrtc-cu12; sys_platform != 'win32'",
+  "nvidia-cufft-cu12; sys_platform != 'win32'",
+  "nvidia-curand-cu12; sys_platform != 'win32'",
 ]
 # voice-cpu (~2 GB): CPU-only torch and no NVIDIA libraries. Speech runs several times slower than real
 # time, and Whisper drops to small.en.
@@ -76,7 +79,7 @@ voice-mac = [
 ]
 # The name voice-nvidia had before voice-cpu existed. This and the all* extras name voice-common themselves:
 # uv drops an extra that is two aliases deep.
-voice = ["vision[voice-common,voice-nvidia]"]
+voice = ["vision[voice-common,voice-nvidia]", "torch", "torchaudio"]
 # `vision serve`: HTTP + WebSocket API for remote clients and the pairing QR code
 serve = [
   "fastapi>=0.110",
@@ -93,8 +96,8 @@ serve = [
 ]
 # `vision weather`: ES256 signing of Apple WeatherKit tokens (needs an Apple Developer account)
 weather = ["cryptography>=42"]
-all = ["vision[voice-common,voice-nvidia,serve,weather]"]
-# Repeats torch: uv only applies a torch source to an extra that names torch itself, not one an alias pulls in.
+# These repeat torch: uv only applies a torch source to an extra that names torch itself, not one an alias pulls in.
+all = ["vision[voice-common,voice-nvidia,serve,weather]", "torch", "torchaudio"]
 all-cpu = ["vision[voice-common,voice-cpu,serve,weather]", "torch", "torchaudio"]
 
 [project.urls]
@@ -130,19 +133,31 @@ conflicts = [
 ]
 
 [tool.uv.sources]
-# voice-cpu takes PyTorch's CPU wheels; voice-nvidia keeps PyPI's torch, which carries CUDA on Linux.
+# voice-cpu takes PyTorch's CPU wheels; voice-nvidia keeps PyPI's torch, which carries CUDA on Linux. PyPI's
+# Windows torch is CPU only, so there it comes from PyTorch's CUDA index.
 torch = [
   { index = "pytorch-cpu", extra = "voice-cpu" },
   { index = "pytorch-cpu", extra = "all-cpu" },
+  { index = "pytorch-cuda", extra = "voice-nvidia", marker = "sys_platform == 'win32'" },
+  { index = "pytorch-cuda", extra = "voice", marker = "sys_platform == 'win32'" },
+  { index = "pytorch-cuda", extra = "all", marker = "sys_platform == 'win32'" },
 ]
 torchaudio = [
   { index = "pytorch-cpu", extra = "voice-cpu" },
   { index = "pytorch-cpu", extra = "all-cpu" },
+  { index = "pytorch-cuda", extra = "voice-nvidia", marker = "sys_platform == 'win32'" },
+  { index = "pytorch-cuda", extra = "voice", marker = "sys_platform == 'win32'" },
+  { index = "pytorch-cuda", extra = "all", marker = "sys_platform == 'win32'" },
 ]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [tool.setuptools]

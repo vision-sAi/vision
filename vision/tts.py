@@ -531,6 +531,37 @@ def _gpu_failure(e: Exception) -> str:
     return f"{type(e).__name__}: {e}"
 
 
+_NUL: list = []  # _quiet_windows' NUL, never closed: a library that sets up logging meanwhile keeps it
+
+
+@contextlib.contextmanager
+def _quiet_windows():
+    """_quiet for Windows, where swapping descriptor 1 closes the console handle the chat screen draws
+    through (prompt_toolkit keeps the handle itself, not the descriptor). Python's own prints go to NUL
+    here, and child processes are handed NUL as their standard output and error instead."""
+    import ctypes
+    import msvcrt
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetStdHandle.restype = ctypes.c_void_p
+    kernel32.SetStdHandle.argtypes = (ctypes.c_ulong, ctypes.c_void_p)
+    ids = [ctypes.c_ulong(-11).value, ctypes.c_ulong(-12).value]  # STD_OUTPUT_HANDLE, STD_ERROR_HANDLE
+    saved = [kernel32.GetStdHandle(i) for i in ids]
+    if not _NUL:
+        _NUL.append(open(os.devnull, "w", encoding="utf-8"))
+        os.set_inheritable(_NUL[0].fileno(), True)
+    nul = _NUL[0]
+    handle = msvcrt.get_osfhandle(nul.fileno())
+    try:
+        for i in ids:
+            kernel32.SetStdHandle(i, handle)
+        with contextlib.redirect_stdout(nul), contextlib.redirect_stderr(nul):
+            yield
+    finally:
+        for i, keep in zip(ids, saved):
+            kernel32.SetStdHandle(i, keep)
+
+
 @contextlib.contextmanager
 def _quiet():
     """Send stdout and stderr (file descriptors, so subprocesses too) to /dev/null for the block.
@@ -538,6 +569,10 @@ def _quiet():
     The library's unused 25 Hz tokenizer prints a flash-attn banner, logs "SoX could not be found" and
     lets a shell say `sox: command not found` while importing and loading; on the chat screen that
     would land in the middle of the transcript."""
+    if WINDOWS:
+        with _quiet_windows():
+            yield
+        return
     sys.stdout.flush()
     sys.stderr.flush()
     saved = [os.dup(fd) for fd in (1, 2)]
@@ -671,7 +706,8 @@ class Qwen3Engine:
         if not qwen_present():
             raise TTSError("Qwen3-TTS model missing. Run `vision setup`.")
         os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")  # less VRAM lost to fragmentation
+        if not WINDOWS:  # PyTorch has no expandable segments there, and warns
+            os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")  # less VRAM lost to fragmentation
         import torch
         import transformers
 
@@ -693,6 +729,12 @@ class Qwen3Engine:
                 raise TTSError(_held(e)) from None
         last = None
         quant = (self.cfg.quant or "none").lower()
+        if quant == "int8" and WINDOWS:
+            from importlib.util import find_spec
+
+            if find_spec("triton") is None:  # no wheels there; without its kernel int8 runs at a tenth of the speed
+                log_voice_line("int8", "needs Triton, which isn't available on Windows: using the full-size voice")
+                quant = "none"
         for dev in attempts:
             try:
                 with _quiet():

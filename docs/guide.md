@@ -995,7 +995,10 @@ config in `~/.config/vision/config.toml`, chat history and last session in `~/.l
   (CTranslate2, int8_float16) and the Silero VAD stay on the pip `nvidia-*-cu12` libraries with
   `onnxruntime-gpu` 1.22, and the two coexist. The `voice-cpu` build has none of those: CPU torch from
   PyTorch's index, Whisper on int8 with `small.en` in place of the large models. `onnxruntime-gpu` only
-  ships x86_64 Linux wheels, so on macOS and ARM Linux both builds take the plain `onnxruntime` instead.
+  ships x86_64 Linux wheels, so on macOS, Windows and ARM Linux both builds take the plain `onnxruntime` instead.
+  On Windows the `voice-nvidia` torch comes from PyTorch's CUDA 13.0 index (PyPI's is CPU only there), which
+  needs a current NVIDIA driver, and `quant = "int8"` is ignored: its kernel needs Triton, which has no official
+  Windows wheels, so the voice runs full size (about 4.5 GB of VRAM, with another 1 GB for Whisper).
   `vision setup --orpheus` adds the Orpheus GGUF (2.4 GB), the SNAC decoder and a prebuilt CUDA 13
   llama.cpp. CPU fallback is automatic but several times slower than real time, so only fit for `vision say`.
 - Hands-free mode listens only after Vision has finished speaking, so machine speakers work, but a headset

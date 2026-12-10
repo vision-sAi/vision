@@ -61,12 +61,25 @@ Ok "Vision is in $dest"
 
 # its environment: the serve extra too, as the desktop app talks to `vision serve`
 Write-Host '  Setting up its Python environment...'
-uv sync --project $dest --frozen --python 3.12 --extra serve --quiet
+$python = Join-Path $dest '.venv\Scripts\python.exe'
+# a voice build that `vision voice setup` added earlier: kept, and brought up to date below
+$voice = ''
+if (Test-Path $python) {
+    $had = @(uv pip list --python $python --format freeze --quiet)
+    if ($had -match '^nvidia-cublas-cu12==') { $voice = 'voice-nvidia' } elseif ($had -match '^torch==') { $voice = 'voice-cpu' }
+}
+uv sync --project $dest --frozen --inexact --python 3.12 --extra serve --quiet  # --inexact: never removes the voice
 if ($LASTEXITCODE) { Die "Setup failed. The lines above say why; run this again once it's fixed." }
+if ($voice) {
+    # on its own, and allowed to fail: Windows won't replace a library that a running Vision has loaded
+    uv sync --project $dest --frozen --inexact --python 3.12 --extra serve --extra $voice --quiet
+    if ($LASTEXITCODE) {
+        Write-Host '  The voice couldn''t be updated. Close Vision (and its background service), then run: vision voice setup' -ForegroundColor Yellow
+    }
+}
 
 # the `vision` command; -P, as in bin/vision: never import a `vision` folder from the current directory
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
-$python = Join-Path $dest '.venv\Scripts\python.exe'
 Set-Content -Encoding Ascii -Path (Join-Path $bin 'vision.cmd') -Value "@`"$python`" -P -m vision %*"
 Ok "vision command in $bin"
 
