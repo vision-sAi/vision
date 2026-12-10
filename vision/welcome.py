@@ -695,12 +695,12 @@ def voice_step(io, *, asked: bool = False, heading: bool = True) -> bool:
     install it on a yes. `asked`: the user ran `vision voice setup`, so say where things stand even when
     there is nothing to offer. `heading` False: the caller has drawn one (the first run's step header).
     True when the voice was installed."""
-    import shutil as sh
-
-    from vision import install
+    from vision import install, voicesetup
 
     have, hw = install.voice_backend(), install.voice_hardware()
-    if have and (have != "cpu" or hw is None):
+    # Asked for, a setup that was stopped before its speech models were in goes on from there.
+    half = asked and hw is not None and have is not None and not voicesetup.complete(load_config().voice)
+    if have and (have != "cpu" or hw is None) and not half:
         if asked:
             io.say(ok("Voice is already set up. /talk in a chat starts a voice conversation; /speak reads replies aloud. "
                       "[dim]`vision voice check` tests the speakers and the microphone.[/dim]"))
@@ -714,12 +714,8 @@ def voice_step(io, *, asked: bool = False, heading: bool = True) -> bool:
     if heading:
         io.say(theme.heading("Voice") + " [dim](optional)[/dim]")  # theme's: `heading` here is the flag
     io.say(f"  Talk to Vision out loud and hear it answer.\n  [dim]Speech runs on this machine: {what}.[/dim]")
-    gb = re.search(r"· (\d+) GB", what)
-    if gb and int(gb.group(1)) < install.VOICE_MIN_VRAM_GB:
-        io.say(warn(f"That card has {gb.group(1)} GB of memory and the voice wants {install.VOICE_MIN_VRAM_GB}, so it may stutter."))
-    free = sh.disk_usage(Path.home()).free / 1e9
-    if free < 20:
-        io.say(warn(f"Only {free:.0f} GB of disk is free; the voice needs most of that."))
+    for warning in install.voice_warnings(what):
+        io.say(warn(warning))
     rows = [("no", "Not now", "text only; `vision voice setup` adds it later"),
             ("yes", "Set up voice", f"downloads {install.VOICE_DOWNLOAD[backend]}")]
     if io.pick("Want voice?", rows) != "yes":

@@ -9,6 +9,15 @@
   const os = scene.os || params.get("os") || "linux";  // a scene may be a Mac's whatever the URL says
   // Headless Chrome under a virtual time budget can hold animation frames back for good; the page draws on them.
   window.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 16);
+  // A tenth of a second of silence, for anything that plays what `speak` answers.
+  const WAV = (() => {
+    const n = 2400, v = new DataView(new ArrayBuffer(44 + n * 2));
+    const text = (at, s) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+    text(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); text(8, "WAVEfmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 24000, true); v.setUint32(28, 48000, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); text(36, "data"); v.setUint32(40, n * 2, true);
+    return v.buffer;
+  })();
   const callbacks = new Map();
   const listeners = new Map(); // event name → [callback id]
   let nextId = 1;
@@ -77,6 +86,7 @@
       if (method === "POST") Object.assign(NEW_CHAT, body);
       return { ...MODELS, current: NEW_CHAT.model, effort: NEW_CHAT.effort, workdir: NEW_CHAT.workdir, folder: NEW_CHAT.workdir.replace("/home/me", "~"), mode: NEW_CHAT.mode };
     }
+    if (path === "voice/setup") return { state: "ready" };
     if (path === "voice") return { voice: "vision", on: true, voices: [{ id: "vision", note: "the default" }, { id: "calm", note: "designed" }] };
     if (path === "voice/rate") return { rate: 1.1 };
     if (path === "voice/power") return { on: !!body?.on };
@@ -120,7 +130,7 @@
       case "fetch_bytes": return PNG;
       case "upload_path": return { name: args.path.split("/").pop(), path: `/home/me/.local/share/vision/uploads/x-${args.path.split("/").pop()}` };
       case "paste_files": return scene.clipboard ?? [];
-      case "speak": return new ArrayBuffer(0);
+      case "speak": (window.__spoken ??= []).push(args.text); return WAV;
       case "transcribe": {
         // The recording, as POST /transcribe gets it: `heard` comes back (null: it never does), or `transcribeError`.
         const wav = new DataView(args.buffer, args.byteOffset, args.byteLength);

@@ -755,6 +755,20 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .toggle.on::after { transform: translateX(16px); }
 .set-buttons.quiet-span { align-items: center; gap: 8px; }
 .select:disabled { opacity: 0.5; }
+/* Settings › Voice: setting it up, step by step, and the line to hear at the end. */
+.set-section .primary { padding: 7px 16px; flex: none; }
+.set-note { white-space: pre-line; padding: 8px 0 0; font-size: 12.5px; color: var(--dim); overflow-wrap: anywhere; }
+.set-note.bad { color: var(--danger); }
+.voice-steps { list-style: none; margin: 6px 0 4px; padding: 0; }
+.voice-steps li { position: relative; padding: 6px 0 6px 26px; color: var(--dim); overflow-wrap: anywhere; }
+.voice-steps li::before { content: ""; position: absolute; left: 4px; top: 11px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line-strong); box-sizing: border-box; }
+.voice-steps li.now { color: var(--text); }
+.voice-steps li.now::before { border-color: var(--accent); animation: voice-step 1.4s ease-in-out infinite; }
+.voice-steps li.done { color: var(--text); }
+.voice-steps li.done::before { background: var(--ok); border-color: var(--ok); }
+@keyframes voice-step { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .voice-steps li.now::before { animation: none; } }
+.sound-check { display: flex; gap: 6px; flex: none; }
 /* Settings › Shortcuts: each key a cap, the dictation keys a button that takes down new ones. */
 .keys { display: flex; align-items: center; gap: 4px; flex: none; }
 .keys .dim { margin: 0 3px; }

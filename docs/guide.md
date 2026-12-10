@@ -708,6 +708,12 @@ With `[voice] enabled = false`, or if the computer's voice fails part way throug
 in its own voice: the best one installed for its language (the enhanced and premium ones are downloaded in
 Settings › Accessibility › Spoken Content).
 
+Settings › Voice in the desktop app sets the voice up where it isn't yet: it names the graphics card and the
+download, shows how far it is, and Vision restarts by itself once the voice is in and every reply has finished
+(`GET`/`POST /voice/setup`, `POST /voice/setup/stop`, `voice_setup` frames; `vision/voicesetup.py`). It runs what
+`vision voice setup` runs, on the computer Vision is on, so it works from another computer's window too. Stopping it
+keeps what it downloaded.
+
 The desktop app's mic button, by the paperclip, dictates through the same Whisper: hold it (or Ctrl+Shift+Space,
 ⌘⇧Space on a Mac, or the keys picked in Settings › Shortcuts) and talk, and when you let go the words land in the composer to read over before Return sends
 them. A click starts it and the next click stops it; Esc throws the recording away. The app records the

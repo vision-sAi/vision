@@ -26,6 +26,8 @@ export interface SettingsHost {
   serverVersion(): string;
   voiceOn(): boolean;
   setVoiceOn(on: boolean): void;
+  /** Say a line in Vision's voice through this computer's speakers; resolves when it has been said. */
+  speak(text: string): Promise<void>;
   hasTray(): boolean;
   applyAppearance(): void;
   /** The model picker the composer uses, anchored to `anchor`. */
@@ -107,9 +109,10 @@ export function open(id?: string) {
   Promise.resolve(page.build(body, host)).catch((err) => host.toast(String(err)));
 }
 
-/** Draw the open page again (something it shows changed, e.g. the voice was switched on elsewhere). */
-export function refresh() {
-  if (isOpen()) open();
+/** Draw the open page again (something it shows changed, e.g. the voice was switched on elsewhere). With
+ *  `id`, only if that is the page open. */
+export function refresh(id?: string) {
+  if (isOpen() && (!id || id === current)) open();
 }
 
 export function isOpen(): boolean {

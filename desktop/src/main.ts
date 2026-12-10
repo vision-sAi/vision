@@ -14,6 +14,7 @@ import * as usage from "./usage";
 import * as settings from "./settings";
 import { selfUpdates } from "./settings/about";
 import * as notifications from "./settings/notifications";
+import * as voicePage from "./settings/voice";
 import * as mic from "./mic";
 import { buddy } from "./buddy";
 import { IconName, icon, placeIcons } from "./icons";
@@ -212,6 +213,7 @@ function handle(ev: Json) {
       drawNotice();
       projects = ev.projects ?? [];
       loadRetired();
+      settings.refresh("voice");  // back after the restart that ends a voice setup: the page says it's ready
       const seen = new Set<string>();
       for (const c of ev.chats ?? []) { chats.set(c.chat, c); seen.add(c.chat); }
       for (const id of [...chats.keys()]) if (!seen.has(id)) { chats.delete(id); transcripts.delete(id); fetched.delete(id); }
@@ -291,6 +293,9 @@ function handle(ev: Json) {
     case "update":
       updateHow = ev.update ?? null;
       drawNotice();
+      return;
+    case "voice_setup":
+      voicePage.onSetup(ev);
       return;
     case "voice_power":
       voiceOn = !!ev.on;
@@ -1469,6 +1474,22 @@ function retryFrom(m: Msg) {
   if (asked) sendText(asked.text, []);
 }
 
+/** Say `text` in Vision's voice, here. Resolves when it has been said. */
+async function playLine(text: string) {
+  const wav = await invoke<ArrayBuffer>("speak", { text });
+  const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+  try {
+    const audio = new Audio(url);
+    await new Promise<void>((done, fail) => {
+      audio.onended = () => done();
+      audio.onerror = () => fail(new Error("This computer couldn't play it."));
+      audio.play().catch(fail);
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 let speaking: { stop: () => void } | null = null;
 
 async function readAloud(m: Msg) {
@@ -1661,7 +1682,7 @@ function act(action: string) {
 // ---------------------------------------------------------------- settings
 
 settings.setHost({
-  http, toast, modelMenu, modelLabel, showPairing, applyAppearance: () => applyAppearance(),
+  http, toast, modelMenu, speak: playLine, modelLabel, showPairing, applyAppearance: () => applyAppearance(),
   paired: () => paired,
   local: () => isLocal(paired?.url),
   machine: () => machine || hostOf(paired?.url),

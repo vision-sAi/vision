@@ -6,19 +6,20 @@
 // profile, so the browser you use day to day is never touched.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const here = new URL(".", import.meta.url).pathname;
+const here = fileURLToPath(new URL(".", import.meta.url));
 const root = join(here, "..");
 const out = join(here, "out");
 const browser = process.env.CHROME || ["helium", "chromium", "chromium-browser", "google-chrome"].find((b) =>
   spawnSync("sh", ["-c", `command -v ${b}`]).status === 0);
 if (!browser) throw new Error("no Chromium found: set CHROME");
 
-execFileSync("npx", ["vite", "build", "--logLevel", "error"], { cwd: root, stdio: "inherit" });
+execFileSync("npx", ["vite", "build", "--logLevel", "error"], { cwd: root, stdio: "inherit", shell: process.platform === "win32" });
 const site = mkdtempSync(join(tmpdir(), "vision-shots-"));
 cpSync(join(root, "dist"), site, { recursive: true });
 cpSync(join(here, "fake-tauri.js"), join(site, "fake-tauri.js"));
@@ -34,7 +35,7 @@ writeFileSync(join(site, "index.html"), page);
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml" };
 const server = createServer((req, res) => {
   const path = join(site, decodeURIComponent(new URL(req.url, "http://x").pathname));
-  const file = existsSync(path) && !path.endsWith("/") ? path : join(site, "index.html");
+  const file = statSync(path, { throwIfNoEntry: false })?.isFile() ? path : join(site, "index.html");
   res.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" });
   res.end(readFileSync(file));
 }).listen(0, "127.0.0.1");
@@ -63,7 +64,7 @@ for (const spec of wanted) {
   const [scene, theme = "dark", os = "linux"] = spec.split(":");
   const url = `http://127.0.0.1:${port}/?scene=${scene}&theme=${theme}&os=${os}`;
   const name = `${scene}-${theme}${os === "linux" ? "" : "-" + os}`;
-  const common = [`--headless=new`, `--user-data-dir=${profile}`, "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+  const common = [`--headless=new`, `--user-data-dir=${profile}`, "--disable-gpu", "--hide-scrollbars", "--autoplay-policy=no-user-gesture-required", "--no-first-run",
     "--window-size=1280,860", "--force-device-scale-factor=1", "--virtual-time-budget=6000"];
   await run([...common, `--screenshot=${join(out, name + ".png")}`, url]);
   const dom = await run([...common, "--dump-dom", url]);
