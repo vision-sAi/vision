@@ -1,0 +1,127 @@
+package com.vision.remote.core
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
+/** One chat as the computer reports it (the `chat` frame, or an entry of `hello.chats`). */
+data class ChatInfo(
+    val id: String,
+    val source: String = "server",  // "server": runs inside `vision serve`; "terminal": a `vision` chat open in a terminal
+    val title: String = "",
+    val model: String = "",
+    val modelId: String = "",
+    val effort: String = "",
+    val folder: String = "",        // where it works on the computer, home written as ~
+    val historyId: String = "",
+    val busy: Boolean = false,
+    val waiting: Boolean = false,   // a question form is open
+    val partial: String = "",
+    val elapsedMs: Long = 0,        // how long the running reply has taken so far
+    val userText: String = "",
+    val queued: List<String> = emptyList(),
+    val project: String = "",
+    val pinned: Boolean = false,
+    val updated: Double = 0.0,
+) {
+    companion object {
+        fun from(ev: JsonObject): ChatInfo? = ev.string("chat")?.let { id ->
+            ChatInfo(
+                id = id,
+                source = ev.string("source") ?: "server",
+                title = ev.string("title").orEmpty(),
+                model = ev.string("model").orEmpty(),
+                modelId = ev.string("model_id").orEmpty(),
+                effort = ev.string("effort").orEmpty(),
+                folder = ev.string("folder").orEmpty(),
+                historyId = ev.string("history_id").orEmpty(),
+                busy = ev.bool("busy") ?: false,
+                waiting = ev.bool("waiting") ?: false,
+                partial = ev.string("partial").orEmpty(),
+                elapsedMs = ev.double("elapsed_ms")?.toLong() ?: 0,
+                userText = ev.string("user_text").orEmpty(),
+                queued = ev.strings("queued"),
+                project = ev.string("project").orEmpty(),
+                pinned = ev.bool("pinned") ?: false,
+                updated = ev.double("updated") ?: 0.0,
+            )
+        }
+    }
+}
+
+/** One question of an AskUserQuestion form (the shape Claude Code sends). */
+data class Question(val question: String, val header: String, val multiSelect: Boolean, val options: List<Option>) {
+    data class Option(val label: String, val description: String)
+
+    /** A question can carry a body after a blank line (a plan to approve): the first part is the title. */
+    val title: String get() = question.substringBefore("\n\n")
+    val detail: String get() = question.substringAfter("\n\n", "").trim()
+
+    companion object {
+        fun list(raw: JsonArray?): List<Question> = raw?.filterIsInstance<JsonObject>()?.mapNotNull { q ->
+            q.string("question")?.let { text ->
+                Question(
+                    text, q.string("header").orEmpty(), q.bool("multiSelect") ?: false,
+                    q.objects("options").mapNotNull { o -> o.string("label")?.let { Option(it, o.string("description").orEmpty()) } },
+                )
+            }
+        }.orEmpty()
+    }
+}
+
+/** The models there are to pick from, with the current one's effort levels (GET /models). */
+data class ModelCatalogue(val tabs: List<Tab>, val efforts: List<Entry>, val current: String, val effort: String) {
+    data class Entry(val id: String, val label: String, val description: String)
+    data class Tab(val name: String, val models: List<Entry>)
+
+    fun label(id: String): String? = tabs.firstNotNullOfOrNull { tab -> tab.models.firstOrNull { it.id == id }?.label }
+
+    companion object {
+        private fun entries(from: List<JsonObject>) = from.mapNotNull { e ->
+            e.string("id")?.let { Entry(it, e.string("label") ?: it, e.string("description").orEmpty()) }
+        }
+
+        fun from(o: JsonObject) = ModelCatalogue(
+            o.objects("tabs").map { Tab(it.string("tab").orEmpty(), entries(it.objects("models"))) },
+            entries(o.objects("efforts")), o.string("current").orEmpty(), o.string("effort").orEmpty(),
+        )
+    }
+}
+
+/**
+ * What this app needs from the server and the server from it, as one number: the server's PROTOCOL
+ * (vision/server.py). CONTRIBUTING.md says when to raise it, and where else.
+ */
+const val PROTOCOL_VERSION = 1
+
+/** The app and the Vision it is connected to have drifted apart, or an update waits on the computer. */
+sealed interface Staleness {
+    data class Server(val how: String?) : Staleness   // the computer's Vision is older than this app needs
+    data object App : Staleness
+    data class Update(val how: String) : Staleness    // they fit, and a newer Vision is out for the computer
+
+    val title: String
+        get() = when (this) {
+            is Server -> "Vision on your computer is out of date"
+            App -> "This app is out of date"
+            is Update -> "An update is ready for your computer"
+        }
+
+    val detail: String
+        get() = when (this) {
+            is Server -> "This app is newer than it, so some things here won't work. " +
+                if (how != null) "On the computer, run `$how`."
+                else "On the computer, run Vision's installer again (or `git pull` where it lives), then `vision restart`."
+            App -> "The Vision on your computer is newer than this app. Update the app."
+            is Update -> "On the computer, run `$how`."
+        }
+
+    companion object {
+        /** A Vision from before the number says nothing: it is protocol 1. */
+        fun of(theirs: Int?, how: String?, ours: Int = PROTOCOL_VERSION): Staleness? = when {
+            (theirs ?: 1) < ours -> Server(how)
+            (theirs ?: 1) > ours -> App
+            how != null -> Update(how)
+            else -> null
+        }
+    }
+}

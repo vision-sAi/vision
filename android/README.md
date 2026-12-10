@@ -1,0 +1,68 @@
+# Vision Remote (Android)
+
+A native app (Kotlin, Compose) that talks to `vision serve` on the machine, as the [iPhone app](../ios/README.md)
+does: chats with streamed replies, question forms, model switching, photos and files, and more than one
+computer. It needs Android 9 or newer.
+
+Not here yet: voice, notifications, projects, the Library, earlier sessions and search, usage, and widgets.
+
+## Pair
+
+Run `vision serve` (or `vision pair`, if it is already running) on the computer and scan the code it shows.
+On the same Wi-Fi that is all. To use the phone from anywhere, put the machine behind Tailscale or a tunnel first:
+[section 1 of the iPhone app's README](../ios/README.md) has the steps, and they are the same here. The app
+refuses a plain `http://` address that isn't on your own network.
+
+## Build
+
+Android Studio opens `android/` as it is. Without it, you need JDK 21 and the Android SDK command-line tools, with
+`ANDROID_HOME` pointing at the SDK and its licences accepted (`sdkmanager --licenses`). Then, in `android/`:
+
+```bash
+./gradlew installDebug                      # onto a phone with USB debugging on, or an emulator
+./gradlew testDebugUnitTest lintDebug       # what CI runs, with assembleRelease
+```
+
+The debug app installs beside a release one, under its own id.
+
+## Give it to someone
+
+Android installs an APK from anywhere, so no store is needed, but it only takes an update signed with the
+**same key** as the app already there. Make the key once and back it up; without it, the only way to update is to
+uninstall and pair again.
+
+```bash
+keytool -genkeypair -keystore release.jks -alias vision -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Put it in `android/` with a `keystore.properties` beside it. Git ignores both:
+
+```properties
+storeFile=release.jks
+storePassword=...
+keyAlias=vision
+keyPassword=...
+```
+
+`./gradlew assembleRelease` then writes `app/build/outputs/apk/release/app-release.apk`. Raise `versionCode` in
+`app/build.gradle.kts` for every build you send: Android won't go back to a lower one. Whoever gets it allows
+installs from the app they opened it with, when Android asks.
+
+## Work on it without a model
+
+`ios/fake_server.py` plays scenes to either app:
+
+```bash
+.venv/bin/python ios/fake_server.py --port 8799
+adb shell am start -n com.vision.remote.debug/com.vision.remote.MainActivity \
+  --es pair "'{\"url\":\"http://10.0.2.2:8799\",\"token\":\"t\",\"name\":\"desk\"}'"
+```
+
+`10.0.2.2` is the computer, seen from the emulator. The `pair` extra works in debug builds only.
+
+## Where things are
+
+- `core/`: the protocol and the state of the chats, with no Android in it, so plain unit tests cover it.
+  `Conversation` is the counterpart of the iPhone app's `VisionClient`.
+- `net/`: the socket, requests, the paired computers (keys sealed by the Android Keystore), and uploads.
+- `ui/`: the screens.

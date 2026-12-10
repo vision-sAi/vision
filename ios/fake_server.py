@@ -391,6 +391,19 @@ async def upload(name: str) -> Response:
     return Response(_jpeg(), media_type="image/jpeg")
 
 
+@app.post("/upload")
+async def upload_new(request: Request) -> dict:
+    """Keeps nothing: records the name and size, and answers a path the way the real server names one."""
+    file = (await request.form())["file"]
+    frames.append({"type": "_upload", "name": file.filename, "bytes": len(await file.read())})
+    return {"path": f"/uploads/20261210-101010-abc{len(frames):03d}-{file.filename}"}
+
+
+@app.get("/image")
+async def reply_image(path: str) -> Response:
+    return Response(_jpeg(), media_type="image/jpeg")
+
+
 @app.get("/usage")
 async def usage(provider: str = "all", chat: str = "") -> dict:
     """The scene's `usage` rows (vision/usage.py usage_data's shape), recorded as `_usage`."""
