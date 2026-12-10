@@ -37,7 +37,8 @@ curl -fsSL https://raw.githubusercontent.com/vision-sAi/vision/master/install.sh
 vision
 ```
 
-On Windows, in PowerShell (Git for Windows is needed for Claude Code and the shell tool):
+On Windows, in PowerShell (Git for Windows is needed for updates, Claude Code and the shell tool; the installer offers to
+get it if it's missing):
 
 ```powershell
 irm https://raw.githubusercontent.com/vision-sAi/vision/master/install.ps1 | iex

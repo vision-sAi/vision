@@ -935,6 +935,9 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .setup-mark { width: 64px; height: 64px; border-radius: 16px; box-shadow: var(--shadow); }
 .setup-card h1 { margin: 6px 0 0; font-size: 26px; letter-spacing: -0.01em; }
 .setup-card > p { margin: 0; font-size: 14px; line-height: 1.55; }
+.setup-git { display: flex; align-items: flex-start; gap: 10px; text-align: left; font-size: 14px; margin-top: 6px; cursor: pointer; }
+.setup-git input { margin: 3px 0 0; accent-color: var(--accent); }
+.setup-git > span { display: flex; flex-direction: column; gap: 2px; }
 .setup-card .primary.big { padding: 10px 22px; font-size: 15px; margin-top: 10px; }
 .setup-steps { list-style: none; padding: 0; margin: 10px 0 0; width: 100%; display: flex; flex-direction: column; gap: 2px; text-align: left; }
 .setup-steps li { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 9px; color: var(--dim); }

@@ -107,9 +107,10 @@
         setTimeout(() => { connectNow(); runSteps(); }, 30);
         return true;
       case "local_vision": return serving ? { url: "http://127.0.0.1:8765", token: "t" } : null;
-      case "vision_here": return { installed, serving, os };
+      case "vision_here": return { installed, serving, os, offer_git: !!scene.offerGit };
       case "provider_status": return scene.providers ?? [];
       case "setup_run": {
+        (window.__setupRuns ??= []).push([args.action, args.name]);
         const run = runId++;
         const lines = { install: ["◆ Installing Vision", "  ✓ uv 0.12.23", "  ✓ Vision is in ~/.local/share/vision/app", "  Setting up its Python environment…", "  ✓ vision command in ~/.local/bin"],
           service: ["Installed vision.service (systemd user unit)", "Started."], upgrade: ["◆ Installing Vision", "restarting once 1 chat finishes replying"] }[args.action] ?? ["Opening your browser to sign in…"];

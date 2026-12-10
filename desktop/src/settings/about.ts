@@ -86,6 +86,13 @@ function appSection(version: string, kind: string, host: SettingsHost): HTMLElem
   return section("This app", row);
 }
 
+/** Why the computer couldn't say whether its Vision is up to date, and what to do about it. */
+function cantTell(why: string): string {
+  if (why === "git") return "Vision needs Git to check for updates. Install it from git-scm.com, then run `vision upgrade` in a new terminal.";
+  if (why === "tarball") return "Vision was installed without Git, so it can't check for updates. Run `vision upgrade` in a terminal to fix that.";
+  return "Couldn't reach where Vision updates from. Try again in a bit.";
+}
+
 /** Vision on the computer this window talks to: its version, and how to update it when a newer one is out. */
 function serverSection(host: SettingsHost): HTMLElement {
   const where = host.local() ? "this computer" : host.machine() || "the computer";
@@ -106,7 +113,7 @@ function serverSection(host: SettingsHost): HTMLElement {
       try {
         const found = await host.checkServerUpdate();
         if (found.update) { box.replaceWith(serverSection(host)); return; }  // drawn again with its way to update
-        hint.textContent = found.known ? "Up to date." : "Couldn't reach where Vision updates from. Try again in a bit.";
+        hint.textContent = found.known ? "Up to date." : cantTell(found.why);
       } catch (err) {
         hint.textContent = `Couldn't look for updates: ${err}`;
       }

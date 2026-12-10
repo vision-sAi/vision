@@ -68,29 +68,41 @@ function brand(title: string, text: string): HTMLElement[] {
 /** What to show when there's no Vision to connect to: install it here, or connect to one elsewhere. */
 export async function firstRun() {
   const here = await invoke<Json>("vision_here");
-  if (here.installed) { install(true); return; }
+  if (here.installed) { install(true, false); return; }
   const card = el("div", "setup-card");
   card.append(...brand("Welcome to Vision",
     "An assistant that works on your computer: it chats, writes and runs code, and keeps agents going in the background. It runs here, on this computer, using an AI subscription you already have."));
   const go = el("button", "primary big", "Set up Vision on this computer");
-  go.onclick = () => install(false);
+  const git = el("input") as HTMLInputElement;
+  git.type = "checkbox";
+  git.checked = !!here.offer_git;
+  go.onclick = () => install(false, git.checked);
   const other = el("button", "link", "Vision already runs on another computer? Connect to it");
   other.onclick = () => host.pairElsewhere();
   const fine = el("p", "dim small", here.os === "macos" ? "Needs about 200 MB. Nothing is installed outside your home folder." : "Needs about 200 MB and no admin password: it all goes in your home folder.");
+  if (here.offer_git) {
+    const offer = el("label", "setup-git");
+    const text = el("span", "");
+    text.append(el("span", "", "Install Git too (recommended)"),
+      el("span", "dim small", "Vision updates itself with it, and Claude Code needs it to run commands. Windows may ask for permission."));
+    offer.append(git, text);
+    fine.textContent = "Vision needs about 200 MB and no admin password: it all goes in your home folder.";
+    card.append(offer);
+  }
   card.append(go, fine, other);
   show(card);
 }
 
 interface Step { label: string; state: "todo" | "run" | "ok" | "fail"; node?: HTMLElement }
 
-/** Install Vision (unless `installed`), start it in the background, connect, then the subscriptions. */
-async function install(installed: boolean) {
+/** Install Vision (unless `installed`; `git`: Git for Windows with it), start it in the background, connect, then the subscriptions. */
+async function install(installed: boolean, git: boolean) {
   const card = el("div", "setup-card");
   card.append(...brand(installed ? "Starting Vision" : "Setting up Vision", installed
     ? "Vision is installed here but isn't running. Starting it, and keeping it running in the background from now on."
     : "This takes a minute or two."));
   const steps: Step[] = [
-    ...(installed ? [] : [{ label: "Download and install Vision", state: "todo" } as Step]),
+    ...(installed ? [] : [{ label: git ? "Download and install Git and Vision" : "Download and install Vision", state: "todo" } as Step]),
     { label: "Keep it running in the background", state: "todo" },
     { label: "Connect", state: "todo" },
   ];
@@ -122,7 +134,7 @@ async function install(installed: boolean) {
     error.replaceChildren(icon("CircleAlert", 15), el("span", "", why));
     log.open = true;
     const again = el("button", "primary", "Try again");
-    again.onclick = () => install(installed);
+    again.onclick = () => install(installed, git);
     card.append(again);
   };
   paint();
@@ -131,7 +143,7 @@ async function install(installed: boolean) {
   if (!installed) {
     const s = steps[i++];
     s.state = "run"; paint();
-    if (await step("install", line).catch((e) => { line(String(e)); return -1; }) !== 0) {
+    if (await step("install", line, git ? "git" : undefined).catch((e) => { line(String(e)); return -1; }) !== 0) {
       fail(s, "The installer stopped. What it said is below; fix that and try again.");
       return;
     }

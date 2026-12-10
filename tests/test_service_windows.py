@@ -47,6 +47,12 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(popen.call_count, 3)
         self.assertEqual(sleeps, [5])
 
+    def test_a_restart_finds_what_was_installed_since(self):
+        paths = iter([[r"C:\tools"], [r"C:\tools", r"C:\Program Files\Git\cmd"]])
+        with mock.patch.object(service, "_registry_path", lambda: next(paths)):
+            popen, _ = self.run_with([service.RESTART, 0])
+        self.assertEqual([c.kwargs["env"]["PATH"] for c in popen.call_args_list], [r"C:\tools", r"C:\tools;C:\Program Files\Git\cmd"])
+
     def test_the_server_gets_the_saved_path_a_hidden_console_and_the_service_flag(self):
         popen, _ = self.run_with([0])
         kwargs = popen.call_args.kwargs
