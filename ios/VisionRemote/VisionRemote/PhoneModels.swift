@@ -448,6 +448,7 @@ final class PhoneRunner {
               + "Call a tool for anything that changes or is local: weather, news, prices, opening hours, scores, recent events. "
               + "Weather with no place named: call the weather tool with an empty place, which means where the user is; never ask where they are. "
               + "The reminders and calendar tools add or list the user's own items; where_am_i gives their town. "
+              + "Play music, set timers and alarms, and open apps or the user's Shortcuts with your tools when asked. "
               + "Times for tools are local, written 2026-12-10 15:00, worked out from the time now. "
               + "Name the site a web answer came from. Never invent facts or links."
             : "Answer facts you know right away. There is no internet here: for news, prices or the weather, say you can't check them offline."

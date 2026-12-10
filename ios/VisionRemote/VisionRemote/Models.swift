@@ -324,6 +324,10 @@ struct ToolRow: Identifiable, Hashable {
         case "Add reminder", "Reminders": "checklist"
         case "Add event", "Calendar": "calendar"
         case "Location": "location"
+        case "Music": "music.note"
+        case "Timer", "Alarm": "alarm"
+        case "Shortcut": "square.2.layers.3d"
+        case "Open": "arrow.up.forward.app"
         case "Agent", "Task": "person.2"
         case "ToolSearch", "Skill": "wrench.and.screwdriver"
         default: "gearshape"
@@ -343,6 +347,8 @@ struct ToolRow: Identifiable, Hashable {
         "Add reminder": ("Adding reminder:", "Added reminder:"), "Reminders": ("Checking your reminders", "Checked your reminders"),
         "Add event": ("Adding to your calendar:", "Added to your calendar:"), "Calendar": ("Checking your calendar for", "Checked your calendar for"),
         "Location": ("Finding where you are", "Found where you are"),
+        "Music": ("Playing", "Played"), "Timer": ("Setting a timer for", "Set a timer for"), "Alarm": ("Setting an alarm for", "Set an alarm for"),
+        "Shortcut": ("Running the shortcut", "Ran the shortcut"), "Open": ("Opening", "Opened"),
         "Agent": ("Handing off", "Handed off"), "Task": ("Handing off", "Handed off"),
         "ToolSearch": ("Loading tools", "Loaded tools"),
         "ExitPlanMode": ("Waiting for your go-ahead", "Proposed a plan"),
@@ -408,6 +414,7 @@ struct ToolRow: Identifiable, Hashable {
             "WebSearch": ("searched the web", "time"), "WebFetch": ("fetched", "page"), "Weather": ("checked the weather", "time"), "Agent": ("ran", "agent"), "Task": ("ran", "agent"),
             "Add reminder": ("added", "reminder"), "Reminders": ("checked reminders", "time"),
             "Add event": ("added", "event"), "Calendar": ("checked the calendar", "time"), "Location": ("found where you are", "time"),
+            "Music": ("played", "thing"), "Timer": ("set", "timer"), "Alarm": ("set", "alarm"), "Shortcut": ("ran", "shortcut"), "Open": ("opened", "app"),
         ]
         var order: [String] = []
         var counts: [String: (verb: String, noun: String, n: Int)] = [:]

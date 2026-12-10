@@ -435,7 +435,8 @@ struct ReadPageTool: Tool {
 extension PhoneTools {
     static func apple(chat: String) -> [any Tool] {
         [WeatherTool(chat: chat), WebSearchTool(chat: chat), ReadPageTool(chat: chat),
-         RemindersTool(chat: chat), CalendarTool(chat: chat), WhereTool(chat: chat)]
+         RemindersTool(chat: chat), CalendarTool(chat: chat), WhereTool(chat: chat),
+         MusicTool(chat: chat), AlarmTool(chat: chat), OpenTool(chat: chat)]
     }
 }
 #endif
