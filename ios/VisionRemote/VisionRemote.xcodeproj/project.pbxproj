@@ -71,6 +71,7 @@
 		A1F00D0000000000000000A4 /* PhoneTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F00D0000000000000000A3 /* PhoneTools.swift */; };
 		A1F00D0000000000000000A6 /* PhoneLife.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F00D0000000000000000A5 /* PhoneLife.swift */; };
 		A1F00D0000000000000000A8 /* PhoneSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F00D0000000000000000A7 /* PhoneSpeech.swift */; };
+		A1F00D0000000000000000AA /* PhoneActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F00D0000000000000000A9 /* PhoneActions.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -177,6 +178,7 @@
 		A1F00D0000000000000000A3 /* PhoneTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTools.swift; sourceTree = "<group>"; };
 		A1F00D0000000000000000A5 /* PhoneLife.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLife.swift; sourceTree = "<group>"; };
 		A1F00D0000000000000000A7 /* PhoneSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSpeech.swift; sourceTree = "<group>"; };
+		A1F00D0000000000000000A9 /* PhoneActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneActions.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -298,6 +300,7 @@
 				A1F00D0000000000000000A3 /* PhoneTools.swift */,
 				A1F00D0000000000000000A5 /* PhoneLife.swift */,
 				A1F00D0000000000000000A7 /* PhoneSpeech.swift */,
+				A1F00D0000000000000000A9 /* PhoneActions.swift */,
 				D3D91A3F99ADD74FC7D179D4 /* PushRelay.swift */,
 				B61A7DD87B99A45FFD5AF129 /* SideDrawer.swift */,
 				D390A00B3A6389F691AFC6CA /* TouchLid.swift */,
@@ -519,6 +522,7 @@
 				A1F00D0000000000000000A4 /* PhoneTools.swift in Sources */,
 				A1F00D0000000000000000A6 /* PhoneLife.swift in Sources */,
 				A1F00D0000000000000000A8 /* PhoneSpeech.swift in Sources */,
+				A1F00D0000000000000000AA /* PhoneActions.swift in Sources */,
 				369FAFA743BC9837FC3792E2 /* PushRelay.swift in Sources */,
 				6E7A50A0B9B6FEF5C2DBA95A /* SideDrawer.swift in Sources */,
 				297EFDB06977D761931A03F3 /* TouchLid.swift in Sources */,

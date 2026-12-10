@@ -167,7 +167,12 @@ window. More Visions are added later under Settings → the connection row.
   starts on the phone's default model. Apple's model has tools: the weather (Open-Meteo, for a named
   place or where the phone is) and the web (a DuckDuckGo search and reading a page), each shown as a
   row in the reply, plus Reminders and Calendar (add one, or list what's coming) and where the phone is,
-  each asking iOS for permission the first time; the MLX models have none yet.
+  each asking iOS for permission the first time. It also plays music in the app picked under Settings ›
+  Models on this iPhone › Music: Apple Music plays it and pauses and skips it (with a subscription and the
+  MusicKit service on the app's identifier; otherwise a YouTube Music search opens), Spotify and YouTube Music
+  open on a search for it, and "A shortcut" runs the user's shortcut with it as input (made with Amperfy's
+  search-and-play, say). It sets timers and alarms that ring like the Clock app's (AlarmKit, iOS 26), and runs a Shortcut by name or
+  opens an app or a website. The MLX models have no tools yet.
   The waveform button works in a phone chat too: a voice call that stays on the iPhone, heard by iOS's
   on-device speech recognition and answered in an iPhone voice (the best one installed for the phone's
   language; Settings › Accessibility › Spoken Content › Voices has better ones to download), a sentence at

@@ -39,6 +39,10 @@
 	<string>Vision adds and reads your calendar events when you ask it to, on this iPhone.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>In a voice chat with a model on this iPhone, what you say is turned into words on the phone itself.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Vision plays songs, albums and playlists from Apple Music when you ask it to.</string>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>Vision sets timers and alarms when you ask it to.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Vision listens to you through the microphone during a voice conversation.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

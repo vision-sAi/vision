@@ -448,6 +448,7 @@ final class PhoneRunner {
               + "Call a tool for anything that changes or is local: weather, news, prices, opening hours, scores, recent events. "
               + "Weather with no place named: call the weather tool with an empty place, which means where the user is; never ask where they are. "
               + "The reminders and calendar tools add or list the user's own items; where_am_i gives their town. "
+              + "Play music, set timers and alarms, and open apps or the user's Shortcuts with your tools when asked. "
               + "Times for tools are local, written 2026-12-10 15:00, worked out from the time now. "
               + "Name the site a web answer came from. Never invent facts or links."
             : "Answer facts you know right away. There is no internet here: for news, prices or the weather, say you can't check them offline."
@@ -768,6 +769,8 @@ struct PhoneModelsView: View {
             } footer: {
                 Text("Any MLX text model on Hugging Face: paste its name or link. mlx-community has most of them, already made small enough for a phone (look for 4bit).")
             }
+
+            PhoneMusicSection()
         }
         .navigationTitle("Models on this iPhone")
         .navigationBarTitleDisplayMode(.inline)
@@ -938,6 +941,40 @@ private struct AddPhoneModelSheet: View {
             } catch {
                 problem = error.localizedDescription
             }
+        }
+    }
+}
+
+/// Which app plays music when Apple's model is asked to (its music tool).
+private struct PhoneMusicSection: View {
+    @State private var app = PhoneMusic.app
+    @State private var shortcut = PhoneMusic.shortcut
+
+    var body: some View {
+        Section {
+            Picker("Music app", selection: $app) {
+                ForEach(PhoneMusic.App.allCases) { Text($0.label).tag($0) }
+            }
+            .onChange(of: app) { _, value in PhoneMusic.app = value }
+            if app == .shortcut {
+                TextField("Shortcut name", text: $shortcut)
+                    .textInputAutocapitalization(.words)
+                    .autocorrectionDisabled()
+                    .onChange(of: shortcut) { _, value in PhoneMusic.shortcut = value.trimmingCharacters(in: .whitespaces) }
+            }
+        } header: {
+            Text("Music")
+        } footer: {
+            Text(note)
+        }
+    }
+
+    private var note: String {
+        switch app {
+        case .auto: "\"Play…\" plays it in Apple Music, and pause and skip work too. Without an Apple Music subscription, YouTube Music opens on a search instead."
+        case .spotify: "\"Play…\" opens Spotify on a search for it; tap the one to play. Spotify doesn't let other apps start or skip its music."
+        case .youtube: "\"Play…\" opens YouTube Music on a search for it; tap the one to play. It doesn't let other apps start or skip its music."
+        case .shortcut: "\"Play…\" runs this shortcut with what to play as its input, so it plays without a tap. For Amperfy: a new shortcut with Amperfy's search-and-play action, given the Shortcut Input. Pause and skip stay in the music app."
         }
     }
 }
