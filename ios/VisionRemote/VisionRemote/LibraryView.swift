@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import UIKit
 
@@ -20,6 +21,17 @@ struct LibraryView: View {
     @State private var deleteError: String?
     @State private var selecting = false
     @State private var selected: Set<String> = []
+    /// A file fetched from the computer: open in the iPhone's preview (with Share and Save to Files), or straight
+    /// to the share sheet.
+    @State private var previewing: URL?
+    @State private var sharing: ShareFile?
+    @State private var fetching: String?
+    @State private var fetchError: String?
+
+    struct ShareFile: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
 
     init(project: String? = nil) {
         self.project = project
@@ -98,6 +110,14 @@ struct LibraryView: View {
         .task { await load() }
         .fullScreenCover(item: $viewing) { item in
             LibraryViewer(items: shown, start: item) { try await delete($0) }
+        }
+        .quickLookPreview($previewing)
+        .sheet(item: $sharing) { file in ShareSheet(items: [file.url]).presentationDetents([.medium, .large]) }
+        .alert("Couldn't get that file", isPresented: Binding(
+            get: { fetchError != nil }, set: { if !$0 { fetchError = nil } }
+        )) {
+        } message: {
+            Text(fetchError ?? "")
         }
         .alert("Couldn't delete it", isPresented: Binding(
             get: { deleteError != nil }, set: { if !$0 { deleteError = nil } }
@@ -213,16 +233,31 @@ struct LibraryView: View {
                             .themeFont(.footnote).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
+                    if fetching == item.path { ProgressView() }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .contentShape(Rectangle())
-                .onTapGesture { if selecting { toggle(item) } }
+                .onTapGesture { if selecting { toggle(item) } else { fetch(item) { previewing = $0 } } }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Opens it, to read, share or save to Files")
                 .contextMenu {
+                    Button { fetch(item) { sharing = ShareFile(url: $0) } } label: { Label("Share…", systemImage: "square.and.arrow.up") }
                     copyPath(item)
                     deleteButton(item)
                 }
             }
+        }
+    }
+
+    /// Fetch a file from the computer, then hand it on (to the preview or the share sheet). One at a time.
+    private func fetch(_ item: LibraryItem, then open: @escaping (URL) -> Void) {
+        guard fetching == nil else { return }
+        fetching = item.path
+        Task {
+            defer { fetching = nil }
+            do { open(try await client.libraryFile(item, project: project)) }
+            catch { fetchError = error.localizedDescription }
         }
     }
 
@@ -430,4 +465,15 @@ private extension View {
             background(.regularMaterial, in: shape)
         }
     }
+}
+
+/// iOS's share sheet for files: Save to Files, AirDrop, Messages and the rest.
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

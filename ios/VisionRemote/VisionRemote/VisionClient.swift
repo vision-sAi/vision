@@ -2159,6 +2159,18 @@ final class VisionClient: ObservableObject {
         thumbCache.removeAllObjects()
     }
 
+    /// A Library file fetched to this phone, under its own name, to open or save (GET /library/file).
+    func libraryFile(_ item: LibraryItem, project: String? = nil) async throws -> URL {
+        var query = ["path": item.path]
+        if let project { query["project"] = project }
+        let data = try await perform(request("library/file", query: query))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("library-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(item.name.isEmpty ? (item.path as NSString).lastPathComponent : item.name)
+        try data.write(to: url)
+        return url
+    }
+
     /// Delete several Library items in one go; the paths the machine actually deleted.
     func deleteLibraryItems(paths: [String]) async throws -> [String] {
         struct Deleted: Decodable { let deleted: [String] }

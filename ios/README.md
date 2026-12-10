@@ -152,6 +152,9 @@ window. More Visions are added later under Settings → the connection row.
   card. It follows the phone's light and dark; there is no other theme to pick.
 - The drawer lists the scouts under their row, each with its buddy and what it's up to in that state's colour
   (amber when it needs you); a tap opens its page.
+- In the Library's Files, a tap fetches the file from the computer and opens it in the iPhone's preview, whose
+  share button saves it to Files or sends it on; a long press has Share… too. Only what the Library lists can be
+  fetched (GET /library/file).
 - **Models on this iPhone** (Settings): chats that run on the phone itself, with no computer and no
   signal. Apple Intelligence is built in (iOS 26, on phones that have it); MLX models (Llama 3.2 1B and
   3B, Qwen 3.5 2B and 4B, Gemma 4 E2B) download from Hugging Face, 0.7 to 3.6 GB each, and run on a real

@@ -4017,6 +4017,22 @@ def create_app(hub: Hub) -> FastAPI:
             return await asyncio.to_thread(project_library, hub.projects.root / p["id"], image_path_allowed, project_sessions(p))
         return await asyncio.to_thread(library, UPLOAD_DIR, image_path_allowed)
 
+    @app.get("/library/file", dependencies=[Depends(bearer)])
+    async def library_file(path: str, project: str = "") -> FileResponse:
+        """One Library item's file, to open or save on the phone: only something the Library (or that project's)
+        lists, so this reaches no other file on the machine."""
+        from vision.library import library, project_library
+
+        if project:
+            p = project_or_404(project)
+            listed = await asyncio.to_thread(project_library, hub.projects.root / p["id"], image_path_allowed, project_sessions(p))
+        else:
+            listed = await asyncio.to_thread(library, UPLOAD_DIR, image_path_allowed)
+        item = next((i for i in listed if i["path"] == path), None)
+        if item is None or not os.path.isfile(path):
+            raise HTTPException(status_code=404, detail="no such file in the Library")
+        return FileResponse(path, filename=item.get("name") or os.path.basename(path))
+
     @app.delete("/library", dependencies=[Depends(bearer)])
     async def library_delete(path: str, project: str = "") -> dict:
         """Delete one Library item (a reply's picture or something sent from the phone) from the machine.

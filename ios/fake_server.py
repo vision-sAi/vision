@@ -6,7 +6,7 @@ the app sends back, with no model behind it.
 The UI tests drive it over plain HTTP (the test runner can make requests; the app under test can't see them):
   POST /_scene {"chats": [snapshot…], "history": {chat: [item…]}, "status": {rows, problems}, "voices": {voice, voices},
                 "projects": [project…], "threads": {project: [thread…]}, "memory": {project: [line…]},
-                "library": {project: [item…]}, "thread_history": {thread: [{role, text}…]},
+                "library": {project or "": [item…]}, "files": {path: text}, "thread_history": {thread: [{role, text}…]},
                 "activity": {project: [event…]} (a project may carry scout, mood, leash, rules, approvals, checkin),
                 "protocol": n or null, "update": "what to run", "shell": bool, "voice_on": bool, "read_aloud": bool,
                 "transcribe": bool, "heard": "the words POST /transcribe answers",
@@ -60,6 +60,7 @@ async def set_scene(request: Request) -> dict:
     scene["memory"] = body.get("memory") or {}  # project id → its memory lines ("- 2026-10-11: fact")
     scene["vision_memory"] = body.get("vision_memory") or {}  # Vision's own memory: topic ("" = core) → {about, facts}
     scene["library"] = body.get("library") or {}  # project id → its Library items
+    scene["files"] = body.get("files") or {}  # a Library item's path → what is in it (GET /library/file)
     scene["activity"] = body.get("activity") or {}  # project id → its activity events, newest first
     scene["thread_history"] = body.get("thread_history") or {}  # thread id → its conversation [{role, text}]
     scene["protocol"] = body.get("protocol", PROTOCOL)  # None: a Vision from before the number
@@ -725,8 +726,20 @@ async def projects_pause(pid: str, action: str) -> JSONResponse:
 
 @app.get("/library")
 async def library(project: str = "") -> list[dict]:
-    """A project's Library as the scene names it (the phone's own Library isn't in the fake)."""
-    return (scene.get("library") or {}).get(project, []) if project else []
+    """The Library as the scene names it: a project's under its id, the phone's own under "" ."""
+    return (scene.get("library") or {}).get(project, [])
+
+
+@app.get("/library/file")
+async def library_file(path: str, project: str = "") -> Response:
+    """A listed Library item's file: the scene's `files` {path: text} hold what is in it."""
+    listed = (scene.get("library") or {}).get(project, [])
+    item = next((i for i in listed if i.get("path") == path), None)
+    if item is None or path not in (scene.get("files") or {}):
+        return JSONResponse({"detail": "no such file in the Library"}, status_code=404)
+    name = item.get("name") or path.rsplit("/", 1)[-1]
+    return Response(scene["files"][path].encode(), media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.api_route("/{path:path}", methods=["GET", "POST", "DELETE"])
