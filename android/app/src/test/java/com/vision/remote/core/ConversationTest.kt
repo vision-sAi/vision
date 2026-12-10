@@ -39,6 +39,40 @@ class ConversationTest {
     private fun row(role: String, text: String, vararg fields: Pair<String, Any?>) =
         JsonObject((mapOf("role" to role, "text" to text) + fields).toJson() as JsonObject)
 
+    @Test fun `what is sent in a call is answered aloud`() {
+        hear("hello", "chats" to listOf(chat("a")), "voice_on" to true, "transcribe" to true, "read_aloud" to true)
+        assertTrue(state.voiceOn && state.canSwitchVoice && state.canTranscribe && state.canReadAloud)
+        val flags = { machine.sent.last().let { listOf(it.bool("speak"), it.bool("voice"), it.bool("talk")) } }
+        talk.send(Outgoing("typed"))
+        assertEquals(listOf(false, false, false), flags())
+        talk.inCall = true
+        talk.send(Outgoing("typed in a call"))
+        assertEquals(listOf(true, false, true), flags())
+        talk.send(Outgoing("said", spoken = true))
+        assertEquals(listOf(true, true, true), flags())
+        hear("start", "chat" to "a", "text" to "said")
+        assertFalse(talk.replyStarted)
+        talk.send(Outgoing("typed behind it"))
+        assertEquals(listOf(false, false, true), flags())
+        hear("delta", "chat" to "a", "text" to "Yes")
+        assertTrue(talk.replyStarted)
+        hear("voice_power", "on" to false)
+        assertFalse(state.voiceOn)
+        hear("hello", "chats" to listOf(chat("a")))  // a Vision from before the switch
+        assertTrue(state.voiceOn && !state.canSwitchVoice && !state.canTranscribe && !state.canReadAloud)
+    }
+
+    @Test fun `the first words of a call open its chat`() {
+        hear("hello", "chats" to listOf(chat("a")))
+        talk.startNewChat()
+        talk.inCall = true
+        talk.send(Outgoing("hi", spoken = true))
+        assertNull(talk.opened)
+        hear("chat", *chat("b").toList().toTypedArray(), "opened" to true)
+        assertEquals("b", talk.opened)
+        assertEquals(true, machine.sent.last().bool("voice"))
+    }
+
     @Test fun `projects and their threads follow the frames`() {
         fun project(vararg more: Pair<String, Any?>) = mapOf("id" to "p", "title" to "Shop", "threads" to mapOf("working" to 2)) + more
         hear("hello", "chats" to listOf(chat("a", "project" to "p")), "projects" to listOf(project("scout" to mapOf("name" to "Pip"))))

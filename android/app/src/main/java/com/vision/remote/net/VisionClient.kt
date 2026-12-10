@@ -2,6 +2,7 @@ package com.vision.remote.net
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Base64
 import android.util.LruCache
 import com.vision.remote.core.Conversation
 import com.vision.remote.core.FolderListing
@@ -21,10 +22,15 @@ import com.vision.remote.core.SavedChat
 import com.vision.remote.core.ScheduledTask
 import com.vision.remote.core.ScoutDraft
 import com.vision.remote.core.SearchHit
+import com.vision.remote.core.SpeechStatus
 import com.vision.remote.core.Staleness
 import com.vision.remote.core.ThreadDiff
 import com.vision.remote.core.UsageCard
+import com.vision.remote.core.VoiceSetup
+import com.vision.remote.core.Voices
 import com.vision.remote.core.bool
+import com.vision.remote.core.bool
+import com.vision.remote.core.double
 import com.vision.remote.core.int
 import com.vision.remote.core.objects
 import com.vision.remote.core.parseArray
@@ -91,6 +97,20 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     private val _defaultChanges = MutableStateFlow(0)
     val defaultChanges: StateFlow<Int> = _defaultChanges.asStateFlow()
 
+    /** Sentences of a reply spoken aloud, for the call that asked for them. */
+    var onSpeech: ((ByteArray) -> Unit)? = null
+
+    /** A message is on its way. */
+    var onMessage: () -> Unit = {}
+
+    private val _voiceSetup = MutableStateFlow<VoiceSetup?>(null)
+    /** Whether the computer has its voice or could have it; null until asked, or from a Vision that can't say. */
+    val voiceSetup: StateFlow<VoiceSetup?> = _voiceSetup.asStateFlow()
+    private val _voiceIsNew = MutableStateFlow(false)
+    /** It went in while this app was watching, and hasn't been tried out yet. */
+    val voiceIsNew: StateFlow<Boolean> = _voiceIsNew.asStateFlow()
+    private var canSetUpVoice = false
+
     private val http = Http()
     private val sockets = http.client.newBuilder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -151,6 +171,9 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         route = address?.takeIf { it != pairings.current?.addresses?.firstOrNull() }
         pictures.evictAll()
         serverProtocol = null
+        canSetUpVoice = false
+        _voiceSetup.value = null
+        _voiceIsNew.value = false
         _status.value = _status.value.copy(staleness = null)
         publishPairings()
         connect()
@@ -281,8 +304,18 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
                 serverProtocol = frame.int("protocol")
                 _status.value = _status.value.copy(staleness = Staleness.of(serverProtocol, frame.string("update")))
                 link(Link.Online)
+                canSetUpVoice = frame.bool("voice_setup") ?: false
+                // One being followed may have ended, and the computer restarted, while we were away.
+                if (_voiceSetup.value != null) scope.launch { refreshVoiceSetup() }
             }
             "scheduled" -> _scheduleChanges.value += 1
+            "audio" -> if (frame.string("chat") == talk.state.value.active?.id) onSpeech?.let { say ->
+                runCatching { Base64.decode(frame.string("wav"), Base64.DEFAULT) }.getOrNull()?.let(say)
+            }
+            "voice_setup" -> {  // being set up, from here or elsewhere; one that ended says too little
+                val setup = VoiceSetup.from(frame)
+                if (setup?.underway == true) keep(setup) else scope.launch { refreshVoiceSetup() }
+            }
             "update" -> _status.value = _status.value.copy(staleness = Staleness.of(serverProtocol, frame.string("update")))
         }
         talk.handle(frame)
@@ -301,7 +334,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
 
     override fun send(frame: JsonObject): Boolean {
         val sent = _status.value.link == Link.Online && socket?.send(frame.toString()) == true
-        if (!sent) toast("Not connected to Vision")
+        if (!sent) toast("Not connected to Vision") else if (frame.string("type") == "message") onMessage()
         return sent
     }
 
@@ -429,6 +462,55 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
 
     suspend fun permissions(): Permissions = Permissions.from(answer(get("permissions")))
     suspend fun savePermissions(change: JsonObject): Permissions = Permissions.from(answer(post("permissions", change)))
+
+    // -- the voice
+
+    private fun keep(setup: VoiceSetup) {
+        if (setup.state == "ready" && _voiceSetup.value?.underway == true) _voiceIsNew.value = true
+        _voiceSetup.value = setup
+    }
+
+    /** Nothing from a Vision that can't be asked; asked again when the connection is back. */
+    suspend fun refreshVoiceSetup() {
+        val from = pairings.current?.id
+        if (!canSetUpVoice) return
+        val setup = try { VoiceSetup.from(answer(get("voice/setup"))) } catch (_: IOException) { null }
+        if (setup != null && pairings.current?.id == from) keep(setup)
+    }
+
+    /** What `vision voice setup` does there. */
+    suspend fun startVoiceSetup() {
+        _voiceIsNew.value = false
+        VoiceSetup.from(answer(post("voice/setup", json())))?.let(::keep)
+    }
+
+    /** Word of it comes once it has stopped. */
+    suspend fun stopVoiceSetup() { http.text(post("voice/setup/stop", json())) }
+    fun voiceSeen() { _voiceIsNew.value = false }
+
+    /** Off unloads the voice and speech recognition from the computer's GPU; on loads them again. */
+    suspend fun setVoicePower(on: Boolean) = talk.voicePower(answer(post("voice/power", json("on" to on))).bool("on") ?: on)
+
+    suspend fun speechStatus(): SpeechStatus = SpeechStatus.from(answer(get("health")))
+    suspend fun voices(): Voices = Voices.from(answer(get("voice")))
+    suspend fun saveVoice(id: String): Voices = Voices.from(answer(post("voice", json("voice" to id))))
+    suspend fun voiceSample(id: String): ByteArray = http.bytes(get("voice/sample", mapOf("voice" to id)))
+    suspend fun voiceRate(): Double = answer(get("voice/rate")).double("rate") ?: 1.0
+    suspend fun saveVoiceRate(rate: Double): Double = answer(post("voice/rate", json("rate" to rate))).double("rate") ?: rate
+
+    /** A reply as the sentences to read it aloud in, without its code and markdown. */
+    suspend fun speakable(text: String): List<String> = answer(post("speak/pieces", json("text" to text))).strings("pieces")
+
+    /** One of them in Vision's voice, as a WAV. The first may have to wait for the voice to load. */
+    suspend fun speak(piece: String, seconds: Long = 30): ByteArray = http.bytes(post("speak", json("text" to piece, "spoken" to true)), seconds)
+
+    /** The words in a recording. `preview`: while it is still being spoken, which the computer can refuse. */
+    suspend fun transcribe(wav: ByteArray, preview: Boolean = false): String {
+        val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("file", "speech.wav", wav.toRequestBody("audio/wav".toMediaType())).build()
+        val request = authorized("transcribe", mapOf("preview" to if (preview) "1" else null)).post(form).build()
+        return parseObject(http.bytes(request, if (preview) 8L else 60L).decodeToString())?.string("text").orEmpty().trim()
+    }
 
     // -- projects: every one is a scout, with threads working for it
 

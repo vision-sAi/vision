@@ -208,9 +208,9 @@ fun rememberShare(): (String) -> Unit {
 
 /** A small quiet button under a reply or on a code block. */
 @Composable
-fun QuietButton(icon: ImageVector, label: String, onClick: () -> Unit) = Box(
+fun QuietButton(icon: ImageVector, label: String, glyph: Dp = 16.dp, onClick: () -> Unit) = Box(
     Modifier.press(onClick = onClick).size(36.dp, 32.dp), Alignment.Center,
-) { Icon(icon, label, Modifier.size(16.dp), tint = LocalPanes.current.faint) }
+) { Icon(icon, label, Modifier.size(glyph), tint = LocalPanes.current.faint) }
 
 @Composable
 fun CopyButton(text: String, label: String) {

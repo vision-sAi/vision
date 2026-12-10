@@ -225,7 +225,7 @@ private fun FileRow(item: LibraryItem, picked: Boolean, fetching: Boolean, onHol
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
         )
     }
-    if (fetching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else QuietButton(Icons.Share, "Share ${item.name}", onShare)
+    if (fetching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else QuietButton(Icons.Share, "Share ${item.name}", onClick = onShare)
 }
 
 @Composable

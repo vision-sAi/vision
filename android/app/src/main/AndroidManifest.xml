@@ -5,6 +5,17 @@
     <!-- Scanning the pairing code; asked for when the scanner opens. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <!-- Calls and dictation; asked for when the first one starts. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- The phone's own voice, for a reply read aloud while the computer's is off. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <!-- usesCleartextTraffic: `vision serve` on the same Wi-Fi is plain http, and the network security config can't
          name a range of addresses. Address.problem refuses http to anything off the user's own network instead.

@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vision.remote.BuildConfig
 import com.vision.remote.core.MemoryFile
 import com.vision.remote.core.ModelCatalogue
@@ -39,6 +41,7 @@ import com.vision.remote.core.ScheduledTask
 import com.vision.remote.net.Pairing
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
+import com.vision.remote.voice.Aloud
 
 /** A page behind Settings, and the one it was opened from: null is Settings itself. */
 private sealed class Behind(val title: String, val from: Behind? = null) {
@@ -49,6 +52,7 @@ private sealed class Behind(val title: String, val from: Behind? = null) {
     class Task(val task: ScheduledTask) : Behind(if (task.isReminder) "Edit reminder" else "Edit task", ComingUp)
     data object Usage : Behind("Usage")
     data object Permissions : Behind("Permissions")
+    data object Voice : Behind("Voice")
     data object Model : Behind("New chats' model")
     data object Folder : Behind("New chats' folder")
 
@@ -59,7 +63,7 @@ private typealias Changes = Map<String, String>
 
 /** The computers this phone is paired with, and the pages about the one in use. */
 @Composable
-fun SettingsSheet(client: VisionClient, status: VisionClient.Status, onPair: () -> Unit, onClose: () -> Unit) {
+fun SettingsSheet(client: VisionClient, status: VisionClient.Status, aloud: Aloud, onPair: () -> Unit, onClose: () -> Unit) {
     var page by remember { mutableStateOf<Behind?>(null) }
     val scroll = rememberScrollState()
     val online = status.link == Link.Online
@@ -79,6 +83,7 @@ fun SettingsSheet(client: VisionClient, status: VisionClient.Status, onPair: () 
                 is Behind.Task -> TaskPage(client, at.task) { page = Behind.ComingUp }
                 Behind.Usage -> UsagePage(client)
                 Behind.Permissions -> PermissionsPage(client)
+                Behind.Voice -> VoicePage(client, status, aloud)
                 Behind.Model -> ModelPage(defaults.value) { model ->
                     save(mapOf("model" to model, "effort" to defaults.value?.effort.orEmpty()))
                     page = null
@@ -100,6 +105,9 @@ private fun Main(
     onPair: () -> Unit, onSave: (Changes) -> Unit, onOpen: (Behind) -> Unit,
 ) {
     var removing by remember { mutableStateOf<Pairing?>(null) }
+    val talk by client.talk.state.collectAsStateWithLifecycle()
+    val setup by client.voiceSetup.collectAsStateWithLifecycle()
+    LaunchedEffect(status.link) { if (status.link == Link.Online) client.refreshVoiceSetup() }
     Column(
         Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp).navigationBarsPadding(),
         Arrangement.spacedBy(28.dp), Alignment.CenterHorizontally,
@@ -124,6 +132,11 @@ private fun Main(
         }
         if (status.link == Link.Online) {
             Group {
+                val missing = setup?.takeIf { it.state != "ready" }
+                if (missing != null || talk.canSwitchVoice) {
+                    PageRow(Icons.Waveform, Color(0xFF5856D6), "Voice", missing?.summary ?: if (talk.voiceOn) "On" else "Off") { onOpen(Behind.Voice) }
+                    Between()
+                }
                 PageRow(Icons.Photo, Color(0xFFFF9230), "Library") { onOpen(Behind.Library) }
                 Between()
                 PageRow(Icons.Clock, Color(0xFF34B8C9), "Coming up") { onOpen(Behind.ComingUp) }
