@@ -10,7 +10,6 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,19 +22,18 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicSecureTextField
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedSecureTextField
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -46,13 +44,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -64,12 +66,11 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
-import com.vision.remote.R
 import com.vision.remote.core.Address
 import com.vision.remote.core.PairingCode
 import com.vision.remote.net.VisionClient
-import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
+import kotlinx.coroutines.launch
 
 /** Meet a Vision: scan the code `vision serve` shows, or type its address and key. */
 @Composable
@@ -107,32 +108,59 @@ fun PairScreen(client: VisionClient, onDone: () -> Unit, onBack: (() -> Unit)?) 
         }
         return
     }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
-        Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
+        Arrangement.spacedBy(18.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {
-        Image(painterResource(R.drawable.vision_face), null, Modifier.size(132.dp, 120.dp))
-        Text("Pair with your computer", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Scout(if (checking) Mood.Thinking else if (problem != null) Mood.Worried else Mood.Idle, 121.dp)
+        Text("Vision", style = MaterialTheme.typography.displaySmall)
         Text(
-            "Run vision serve there, then scan the code it shows.", textAlign = TextAlign.Center,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            "Vision runs on your computer. This is how you chat with it from your phone.", Modifier.widthIn(max = 340.dp),
+            textAlign = TextAlign.Center, color = quiet,
         )
-        problem?.let {
-            Text(it.replace("`", ""), Modifier.widthIn(max = 360.dp), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(vertical = 10.dp), Arrangement.spacedBy(14.dp)) {
+            Step(1) {
+                Text(buildAnnotatedString {
+                    append("On the computer, run ")
+                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append("vision serve") }
+                })
+            }
+            Step(2) { Text("Scan the code it shows") }
         }
-        // Still there while it checks: a wrong key is corrected, not typed again with the address.
-        if (typing) ByHand(checking, ::pair)
-        else if (checking) CircularProgressIndicator()
-        else {
-            Button({
+        problem?.let {
+            Text(it.replace("`", ""), Modifier.widthIn(max = 360.dp), color = LocalPanes.current.red, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
+        }
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+            // Still there while it checks: a wrong key is corrected, not typed again with the address.
+            if (typing) ByHand(checking, ::pair)
+            else BigButton(if (checking) "Connecting…" else "Scan pairing code", Icons.Scan, enabled = !checking) {
                 problem = null
                 val allowed = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                 if (allowed) scanning = true else camera.launch(Manifest.permission.CAMERA)
-            }) { Text("Scan pairing code") }
-            TextButton({ typing = true; problem = null }) { Text("Enter address manually") }
+            }
+            if (!checking) Quiet(if (typing) "Scan a code instead" else "Enter address manually") {
+                typing = !typing
+                problem = null
+            }
+            if (onBack != null && !checking) Quiet("Cancel", onBack)
         }
-        if (onBack != null && !checking) TextButton(onBack) { Text("Cancel") }
     }
+}
+
+@Composable
+private fun Quiet(label: String, onClick: () -> Unit) = Text(
+    label, Modifier.press(onClick = onClick).padding(horizontal = 16.dp, vertical = 11.dp), color = MaterialTheme.colorScheme.primary,
+    style = MaterialTheme.typography.bodyLarge,
+)
+
+@Composable
+private fun Step(number: Int, words: @Composable () -> Unit) = Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+    val accent = MaterialTheme.colorScheme.primary
+    Box(Modifier.size(28.dp).clip(CircleShape).background(accent.copy(alpha = 0.16f)), Alignment.Center) {
+        Text("$number", color = accent, style = MaterialTheme.typography.labelMedium)
+    }
+    words()
 }
 
 @Composable
@@ -141,19 +169,28 @@ private fun ByHand(checking: Boolean, onPair: (PairingCode) -> Unit) {
     val key = remember { TextFieldState() }  // a secret: not kept in the saved state
     val ready = !checking && address.isNotBlank() && key.text.isNotBlank()
     val go = { if (ready) onPair(PairingCode(address.trim(), key.text.trim().toString(), null, null)) }
-    Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
-        OutlinedTextField(
-            address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Address") },
-            placeholder = { Text("http://192.168.1.20:8765") }, singleLine = true, shape = RoundedCornerShape(16.dp),
+    val ink = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface)
+    val cursor = SolidColor(MaterialTheme.colorScheme.primary)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LocalPanes.current.fill)) {
+        BasicTextField(
+            address, { address = it }, Modifier.fillMaxWidth(), textStyle = ink, cursorBrush = cursor, singleLine = true,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+            decorationBox = { Field("http://192.168.1.20:8765", address.isEmpty(), it) },
         )
-        OutlinedSecureTextField(
-            key, Modifier.fillMaxWidth(), label = { Text("Access key") }, shape = RoundedCornerShape(16.dp),
+        HorizontalDivider(Modifier.padding(start = 18.dp), color = LocalPanes.current.line)
+        BasicSecureTextField(
+            key, Modifier.fillMaxWidth(), textStyle = ink, cursorBrush = cursor,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            onKeyboardAction = { go() },
+            onKeyboardAction = { go() }, decorator = { Field("Access key", key.text.isEmpty(), it) },
         )
-        Button(go, enabled = ready) { Text(if (checking) "Connecting…" else "Connect") }
     }
+    Box(Modifier.padding(top = 10.dp)) { BigButton(if (checking) "Connecting…" else "Connect", enabled = ready) { go() } }
+}
+
+@Composable
+private fun Field(hint: String, empty: Boolean, field: @Composable () -> Unit) = Box(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+    if (empty) Text(hint, color = LocalPanes.current.faint, style = MaterialTheme.typography.bodyLarge)
+    field()
 }
 
 /** The camera, until it sees a QR code. */

@@ -1,7 +1,5 @@
 package com.vision.remote.ui
 
-import android.content.ClipData
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,32 +7,22 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,23 +30,21 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.toClipEntry
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -67,12 +53,10 @@ import com.vision.remote.core.AnsweredForm
 import com.vision.remote.core.Message
 import com.vision.remote.core.ReplyPart
 import com.vision.remote.core.Role
-import com.vision.remote.core.ToolRow
 import com.vision.remote.core.replyParts
 import com.vision.remote.core.took
 import com.vision.remote.net.VisionClient
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 fun MessageRow(message: Message, client: VisionClient) {
@@ -87,57 +71,90 @@ fun MessageRow(message: Message, client: VisionClient) {
     }
 }
 
+/** The user's own words in their bubble. `onHold` opens the menu that goes with it. */
+@Composable
+private fun Bubble(text: String, faded: Boolean = false, onTap: () -> Unit = {}, onHold: () -> Unit) = Text(
+    text.trim(),
+    Modifier.clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.background)
+        .background(Brush.linearGradient(LocalPanes.current.bubble), alpha = if (faded) 0.6f else 1f)
+        .combinedClickable(null, null, onLongClickLabel = "More", onLongClick = onHold, onClick = onTap)
+        .padding(horizontal = 16.dp, vertical = 10.dp),
+    color = Color.White.copy(alpha = if (faded) 0.75f else 1f), style = MaterialTheme.typography.bodyLarge, maxLines = if (faded) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+)
+
 @Composable
 private fun UserTurn(message: Message, client: VisionClient) {
     val copy = rememberCopy()
-    Column(
-        Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (message.imagePaths.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (path in message.imagePaths) {
-                    Picture(path, "", sent = true, client, Modifier.size(if (message.imagePaths.size == 1) 200.dp else 120.dp), ContentScale.Crop)
-                }
+    val share = rememberShare()
+    val touch = LocalHapticFeedback.current
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(start = 48.dp), Arrangement.spacedBy(6.dp), Alignment.End) {
+        if (message.imagePaths.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+            for (path in message.imagePaths) {
+                Picture(path, "", sent = true, client, Modifier.size(if (message.imagePaths.size == 1) 200.dp else 120.dp), ContentScale.Crop)
             }
         }
         for (file in message.files) FileChip(Message.fileName(file))
-        if (message.text.isNotBlank()) {
-            Text(
-                message.text.trim(),
-                Modifier.alpha(if (message.queued) 0.6f else 1f)
-                    .clip(RoundedCornerShape(20.dp)).background(LocalPanes.current.bubble)
-                    .combinedClickable(onClickLabel = null, onLongClickLabel = "Copy", onLongClick = { copy(message.text) }) {}
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                color = Color.White, style = MaterialTheme.typography.bodyLarge,
-            )
-        }
-        if (message.queued) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Waiting its turn", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton({ client.talk.unqueue(message) }) { Text("Edit") }
-            TextButton({ client.talk.sendNow(message) }) { Text("Send now") }
+        if (message.text.isNotBlank()) Box {
+            Bubble(message.text) {
+                touch.performHapticFeedback(HapticFeedbackType.LongPress)
+                menu = true
+            }
+            Choices(menu, { menu = false }) {
+                Choice("Copy", Icons.Copy) {
+                    menu = false
+                    copy(message.text)
+                }
+                Choice("Share", Icons.Share) {
+                    menu = false
+                    share(message.text)
+                }
+            }
         }
     }
 }
 
+/** What was sent while a reply runs, waiting over the composer for its turn. */
 @Composable
-fun FileChip(name: String, modifier: Modifier = Modifier) {
-    Row(
-        modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+fun Queued(messages: List<Message>, client: VisionClient) {
+    if (messages.isEmpty()) return
+    Column(
+        Modifier.fillMaxWidth().padding(start = 48.dp, end = 6.dp).heightIn(max = 170.dp).verticalScroll(rememberScrollState(), reverseScrolling = true),
+        Arrangement.spacedBy(6.dp), Alignment.End,
     ) {
-        Icon(Icons.File, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-        Text(name, Modifier.widthIn(max = 200.dp), maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.bodyMedium)
+        for (message in messages) Box {
+            var menu by remember(message.id) { mutableStateOf(false) }
+            val words = message.text.ifBlank { message.attachments.joinToString { Message.fileName(it) } }
+            Bubble(words, faded = true, onTap = { menu = true }) { menu = true }
+            Choices(menu, { menu = false }) {
+                Choice("Send now", Icons.Up) {
+                    menu = false
+                    client.talk.sendNow(message)
+                }
+                Choice("Edit", Icons.Edit) {
+                    menu = false
+                    client.talk.unqueue(message)
+                }
+                Choice("Remove", Icons.Close, danger = true) {
+                    menu = false
+                    client.talk.unqueue(message, edit = false)
+                }
+            }
+        }
+        Text(
+            if (messages.size == 1) "Queued" else "${messages.size} queued", Modifier.padding(end = 6.dp),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
 @Composable
 private fun Reply(message: Message, client: VisionClient) {
     val parts = remember(message) { message.replyParts() }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(end = 8.dp), Arrangement.spacedBy(12.dp)) {
         for (part in parts) when (part) {
             is ReplyPart.Prose ->
-                if (message.isError && part === parts.last()) Text(part.text, color = MaterialTheme.colorScheme.error)
+                if (message.isError && part === parts.last()) Text(part.text, color = LocalPanes.current.red)
                 else Markdown(part.text)
             is ReplyPart.Picture -> Picture(
                 part.path, part.caption, sent = false, client, Modifier.fillMaxWidth().heightIn(max = 420.dp), ContentScale.Fit,
@@ -160,157 +177,89 @@ private fun Working(message: Message) {
             delay(1000)
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (message.pausedAt == null) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-        val seconds = message.startedAt?.let { ((message.pausedAt ?: now) - it).coerceAtLeast(0) / 1000 }
-        val doing = if (message.pausedAt != null) "waiting for your answer" else message.status
+    Row(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        // A call under way says so on its own line: here it is only the clock.
+        val calling = message.tools.any { !it.done && !it.waitsOnUser } || message.agents.any { !it.done }
+        val doing = when {
+            message.pausedAt != null -> "Waiting for your answer"
+            calling -> null
+            else -> message.status.ifEmpty { "Thinking…" }.replaceFirstChar(Char::uppercase)
+        }
+        if (doing != null) ScanText(doing, message.pausedAt == null, MaterialTheme.typography.bodyMedium, MaterialTheme.colorScheme.onSurfaceVariant)
+        val seconds = message.startedAt?.let { ((message.pausedAt ?: now) - it).coerceAtLeast(0) / 1000 } ?: return@Row
         Text(
-            listOfNotNull(doing.ifEmpty { null }, seconds?.let { if (it < 60) "${it}s" else "${it / 60}m ${it % 60}s" }).joinToString(" · "),
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (seconds < 60) "${seconds}s" else "${seconds / 60}m ${seconds % 60}s",
+            style = MaterialTheme.typography.bodySmall, color = LocalPanes.current.faint,
         )
     }
 }
 
 @Composable
 private fun Footer(message: Message) {
+    if (message.durationMs == null && message.text.isBlank()) return
+    val share = rememberShare()
     Row(verticalAlignment = Alignment.CenterVertically) {
         message.durationMs?.let {
-            Text(took(it), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(took(it), Modifier.padding(end = 10.dp), style = MaterialTheme.typography.bodySmall, color = LocalPanes.current.faint)
         }
-        if (message.text.isNotBlank()) CopyButton(message.text, "Copy reply")
+        if (message.text.isNotBlank()) {
+            CopyButton(message.text, "Copy reply")
+            QuietButton(Icons.Share, "Share reply") { share(message.text) }
+        }
     }
 }
 
 @Composable
-private fun Answered(form: AnsweredForm) = Card {
-    for (row in form.rows) Column(Modifier.padding(vertical = 4.dp)) {
-        Text(row.question.substringBefore("\n\n"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(if (form.declined) "Skipped" else row.answer, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-    }
+private fun Answered(form: AnsweredForm) = Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val many = if (form.rows.size == 1) "question" else "questions"
+    Text(if (form.declined) "You skipped Vision's $many:" else "You answered Vision's $many:", style = MaterialTheme.typography.labelLarge)
+    for (row in form.rows) Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = quiet)) { append("${row.question.substringBefore("\n\n")} → ") }
+            if (form.declined) withStyle(SpanStyle(color = quiet)) { append("skipped") } else append(row.answer)
+        },
+        style = MaterialTheme.typography.bodyMedium,
+    )
 }
 
 @Composable
-private fun Agents(rows: List<AgentRow>) = Card {
-    for (row in rows) Row(Modifier.padding(vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Mark(done = row.done, failed = row.failed, Modifier.padding(top = 3.dp))
+private fun Agents(rows: List<AgentRow>) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    for (row in rows) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(
+            if (row.failed) Icons.Failed else if (row.done) Icons.Done else Icons.Sparkles, if (row.failed) "Failed" else if (row.done) "Done" else "Working",
+            Modifier.padding(top = 1.dp).size(18.dp), tint = if (row.failed) LocalPanes.current.red else if (row.done) LocalPanes.current.green else quiet,
+        )
         Column {
-            Text(row.label.ifEmpty { row.kind }, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            ScanText(row.label.ifEmpty { row.kind }, !row.done, MaterialTheme.typography.bodyMedium, MaterialTheme.colorScheme.onSurface)
             val under = if (row.done) row.status else row.step
-            if (under.isNotEmpty()) Text(
-                under, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (under.isNotEmpty()) Text(under, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = quiet)
         }
     }
 }
 
-/** A run of the reply's own calls: one line until it is tapped, then each call, which opens on what came back. */
 @Composable
-private fun Tools(rows: List<ToolRow>) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    var shown by remember { mutableStateOf<String?>(null) }
-    val running = rows.lastOrNull { !it.done }
-    Column(Modifier.fillMaxWidth().animateContentSize()) {
-        Row(
-            Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = if (open) "Fold" else "Show each") { open = !open }
-                .padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                running?.line ?: rows.singleOrNull()?.line ?: ToolRow.summary(rows), Modifier.weight(1f, fill = false),
-                style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Icon(Icons.Right, null, Modifier.size(16.dp).rotate(if (open) 90f else 0f), tint = MaterialTheme.colorScheme.outline)
-        }
-        if (open) for (row in rows) Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { shown = row.id }.padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Mark(row.done, row.isError)
-            Text(row.line, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-    rows.firstOrNull { it.id == shown }?.let { ToolSheet(it) { shown = null } }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ToolSheet(row: ToolRow, onClose: () -> Unit) = ModalBottomSheet(onClose) {
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp).navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text(row.name, style = MaterialTheme.typography.titleLarge)
-        val fields = row.input.filterNot { row.diff.isNotEmpty() && it.key in setOf("old_string", "new_string", "content") }
-        if (fields.isEmpty() && row.detail.isNotEmpty()) CodeBlock(row.detail)
-        for (field in fields) Labelled(field.label) { CodeBlock(field.value) }
-        if (row.diff.isNotEmpty()) Labelled("Changes") { Diff(row) }
-        if (row.output.isNotBlank()) Labelled(if (row.isError) "Failed with" else "Output") { CodeBlock(row.output.trimEnd()) }
-        else if (!row.done) Text("Still running…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun Labelled(label: String, content: @Composable () -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    content()
-}
-
-@Composable
-private fun Diff(row: ToolRow) = BoxWithConstraints(
-    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+private fun ShellRow(message: Message) = Column(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalPanes.current.fill).padding(horizontal = 14.dp, vertical = 11.dp),
+    Arrangement.spacedBy(6.dp),
 ) {
-    // Every line as wide as the widest, or the card: the colours run right across.
-    val card = maxWidth
-    Column(
-        Modifier.horizontalScroll(rememberScrollState()).width(IntrinsicSize.Max).widthIn(min = card).padding(vertical = 10.dp)
-    ) {
-        row.diff.forEachIndexed { i, hunk ->
-            if (i > 0) Text("⋯", Modifier.padding(horizontal = 14.dp), style = mono)
-            for (line in hunk.lines) Text(
-                line.ifEmpty { " " }.replace("\t", "    "), softWrap = false, style = mono,
-                modifier = Modifier.fillMaxWidth().background(
-                    when (line.firstOrNull()) {
-                        '+' -> LocalPanes.current.added
-                        '-' -> LocalPanes.current.removed
-                        else -> Color.Transparent
-                    }
-                ).padding(horizontal = 14.dp),
-            )
-        }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("!", style = mono, color = LocalPanes.current.shell)
+        Text(message.text, style = mono)
     }
-}
-
-@Composable
-private fun ShellRow(message: Message) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text("! ${message.text}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+    if (message.shellOutput.isNotBlank()) Text(
+        message.shellOutput.trimEnd(), Modifier.horizontalScroll(rememberScrollState()), softWrap = false, style = mono,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     val end = when {
         message.shellRunning -> "running…"
         message.shellCode == null -> "stopped"
         message.shellCode != 0 -> "exit ${message.shellCode}"
-        else -> ""
+        else -> return@Column
     }
-    if (message.shellOutput.isNotBlank()) CodeBlock(message.shellOutput.trimEnd(), end)
-    else if (end.isNotEmpty()) Text(end, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(end, style = MaterialTheme.typography.labelSmall, color = if (message.shellRunning) MaterialTheme.colorScheme.onSurfaceVariant else LocalPanes.current.red)
 }
-
-/** Running, done or failed, at the head of a row. */
-@Composable
-private fun Mark(done: Boolean, failed: Boolean, modifier: Modifier = Modifier) = Box(modifier.size(16.dp), Alignment.Center) {
-    when {
-        !done -> CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
-        failed -> Icon(Icons.Close, "Failed", tint = MaterialTheme.colorScheme.error)
-        else -> Icon(Icons.Check, "Done", tint = LocalPanes.current.ready)
-    }
-}
-
-@Composable
-private fun Card(content: @Composable ColumnScope.() -> Unit) = Column(
-    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)
-        .padding(horizontal = 14.dp, vertical = 8.dp),
-    content = content,
-)
 
 /** A picture that lives on the computer: its place held while it comes, full screen on a tap. */
 @Composable
@@ -324,7 +273,7 @@ private fun Picture(path: String, caption: String, sent: Boolean, client: Vision
     val bitmap = picture
     if (bitmap == null) {
         val place = if (sent) modifier else Modifier.fillMaxWidth().aspectRatio(1.6f)
-        Box(place.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh), Alignment.Center) {
+        Box(place.clip(shape).background(LocalPanes.current.fill), Alignment.Center) {
             if (failed) Text(caption.ifEmpty { Message.fileName(path) }, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
             else CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         }
@@ -345,30 +294,5 @@ private fun Picture(path: String, caption: String, sent: Boolean, client: Vision
         Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClickLabel = "Close") { full = false }, Alignment.Center) {
             Image(image, name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         }
-    }
-}
-
-@Composable
-private fun rememberCopy(): (String) -> Unit {
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    return { text -> scope.launch { clipboard.setClipEntry(ClipData.newPlainText("Vision", text).toClipEntry()) } }
-}
-
-@Composable
-fun CopyButton(text: String, label: String) {
-    val copy = rememberCopy()
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1500)
-            copied = false
-        }
-    }
-    IconButton({ copy(text); copied = true }) {
-        Icon(
-            if (copied) Icons.Check else Icons.Copy, if (copied) "Copied" else label, Modifier.size(16.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }

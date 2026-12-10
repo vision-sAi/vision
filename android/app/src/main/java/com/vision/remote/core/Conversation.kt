@@ -99,21 +99,21 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         return true
     }
 
-    /** A queued message out of the queue, here and on the computer, and back into the composer. */
-    fun unqueue(message: Message) {
+    /** A queued message out of the queue, here and on the computer; `edit` puts it back into the composer. */
+    fun unqueue(message: Message, edit: Boolean = true) {
         val chat = s.active ?: return
         if (!message.queued) return
         // `keep`: its uploads come back with it, so the computer doesn't delete them.
         val sent = machine.send(
             frame(
                 "unqueue", "chat" to chat.id, "text" to message.text,
-                "images" to message.attachments.ifEmpty { null }, "keep" to true,
+                "images" to message.attachments.ifEmpty { null }, "keep" to if (edit) true else null,
             )
         )
         if (!sent) return
         leftQueue[chat.id] = leftQueue[chat.id].orEmpty() + message
         edit(chat.id) { list -> list.filterNot { it.id == message.id } }
-        machine.giveBack(Outgoing(message.text, message.attachments))
+        if (edit) machine.giveBack(Outgoing(message.text, message.attachments))
     }
 
     /** A queued message into the running reply now. A model that can't take one leaves it queued (the computer says so). */
@@ -128,6 +128,11 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
     fun cancel() {
         s.active?.let { machine.send(frame("cancel", "chat" to it.id)) }
+    }
+
+    /** The chat on screen in a terminal window on the computer. */
+    fun openOnComputer() {
+        s.active?.takeIf { it.source != "terminal" }?.let { machine.send(frame("open_terminal", "chat" to it.id)) }
     }
 
     fun startNewChat() {

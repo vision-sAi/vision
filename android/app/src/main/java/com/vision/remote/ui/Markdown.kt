@@ -1,7 +1,6 @@
 package com.vision.remote.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,10 +22,14 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.heading
@@ -100,8 +103,8 @@ private fun Block(node: Node) {
         is Paragraph -> Inline(node, body)
         is Heading -> Inline(
             node,
-            body.copy(fontSize = when (node.level) { 1 -> 22.sp; 2 -> 20.sp; 3 -> 18.sp; else -> 16.sp }, fontWeight = FontWeight.SemiBold),
-            Modifier.padding(top = 4.dp).semantics { heading() },
+            if (node.level == 1) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
+            Modifier.padding(top = 6.dp).semantics { heading() },
         )
         is FencedCodeBlock -> CodeBlock(node.literal.trimEnd('\n'), node.info.orEmpty().substringBefore(' '))
         is IndentedCodeBlock -> CodeBlock(node.literal.trimEnd('\n'), "")
@@ -111,10 +114,12 @@ private fun Block(node: Node) {
             Items(node) { "${first + it}." }
         }
         is BlockQuote -> Row(Modifier.height(IntrinsicSize.Min)) {
-            Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.outlineVariant))
-            Box(Modifier.padding(start = 12.dp)) { Blocks(node.children()) }
+            Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(LocalPanes.current.faint))
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                Box(Modifier.padding(start = 12.dp)) { Blocks(node.children()) }
+            }
         }
-        is ThematicBreak -> HorizontalDivider()
+        is ThematicBreak -> HorizontalDivider(color = LocalPanes.current.line)
         is TableBlock -> Table(node)
         is HtmlBlock -> Text(node.literal, style = body)
         else -> Blocks(node.children())
@@ -175,21 +180,20 @@ fun CodeBlock(code: String, label: String = "") {
         Text(code, around.horizontalScroll(rememberScrollState()), softWrap = false, style = mono)
     }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(start = 14.dp)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LocalPanes.current.fill)
+            .padding(start = 12.dp, end = 4.dp, top = if (label.isEmpty()) 0.dp else 3.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = if (label.isEmpty()) Alignment.Top else Alignment.CenterVertically) {
             // With nothing to say above it, the code itself sits beside the button.
-            if (label.isEmpty()) words(Modifier.weight(1f).padding(vertical = 14.dp))
+            if (label.isEmpty()) words(Modifier.weight(1f).padding(vertical = 11.dp))
             else DisableSelection {
                 Text(
-                    label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    label, Modifier.weight(1f), style = mono.copy(fontSize = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             DisableSelection { CopyButton(code, "Copy code") }
         }
-        if (label.isNotEmpty()) words(Modifier.padding(end = 14.dp, bottom = 14.dp))
+        if (label.isNotEmpty()) words(Modifier.padding(end = 8.dp, bottom = 11.dp))
     }
 }
 
@@ -202,17 +206,17 @@ private fun Table(table: TableBlock) {
         table.children().flatMap(Node::children).filterIsInstance<TableRow>().map { it.children().filterIsInstance<TableCell>() }
     }
     val columns = rows.maxOfOrNull { it.size } ?: return
-    val line = MaterialTheme.colorScheme.outlineVariant
-    val shape = RoundedCornerShape(12.dp)
+    val line = LocalPanes.current.line
     Box(Modifier.horizontalScroll(rememberScrollState())) {
         Layout(
-            modifier = Modifier.clip(shape).border(1.dp, line, shape),
             content = {
                 for (row in rows) for (i in 0 until columns) {
                     val cell = row.getOrNull(i)
                     Box(
-                        (if (cell?.isHeader == true) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier)
-                            .border(0.5.dp, line).padding(horizontal = 12.dp, vertical = 8.dp)
+                        // A rule under the header, and none between the rows.
+                        Modifier.drawBehind {
+                            if (row === rows.first()) drawRect(line, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
+                        }.padding(end = 18.dp, top = 6.dp, bottom = 6.dp)
                     ) {
                         val style = MaterialTheme.typography.bodyMedium
                         if (cell != null) Inline(cell, if (cell.isHeader) style.copy(fontWeight = FontWeight.SemiBold) else style)
