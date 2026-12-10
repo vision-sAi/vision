@@ -4,9 +4,10 @@ A native app (Kotlin, Compose) that talks to `vision serve` on the machine, as t
 does: chats with streamed replies, question forms, model switching, plan mode, photos and files, commands run on the
 computer (start a message with `!`), a folder to work in, earlier conversations and search, and more than one
 computer. Settings has the Library, what is coming up, memory, usage, permissions, and what new chats start with.
+Scouts are in the drawer: what they are up to, what they need from you, and their projects with every thread.
 It needs Android 9 or newer.
 
-Not here yet: voice, notifications, projects and widgets.
+Not here yet: voice, notifications, widgets and models on the phone itself.
 
 ## Pair
 

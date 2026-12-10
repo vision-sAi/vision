@@ -91,14 +91,14 @@ fun FactsPage(client: VisionClient, file: MemoryFile) {
             }
         }
     }
-    if (adding) WordsDialog("Remember", "Filed under ${file.title}.", "", { adding = false }) { words ->
+    if (adding) WordsDialog("Remember", "Filed under ${file.title}.", "", "A fact to keep", "Save", onClose = { adding = false }) { words ->
         doer.run {
             client.remember(words, file.name)
             load.run()
         }
     }
     editing?.let { fact ->
-        WordsDialog("Reword", "It keeps its date.", fact.text, { editing = null }) { words ->
+        WordsDialog("Reword", "It keeps its date.", fact.text, "A fact to keep", "Save", onClose = { editing = null }) { words ->
             doer.run {
                 client.reword(fact, words, file.name)
                 load.run()
@@ -108,12 +108,12 @@ fun FactsPage(client: VisionClient, file: MemoryFile) {
 }
 
 @Composable
-private fun FactRow(fact: MemoryFact, onEdit: () -> Unit, onForget: () -> Unit) {
+fun FactRow(fact: MemoryFact, onEdit: (() -> Unit)?, onForget: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val copy = rememberCopy()
     Box {
         Text(
-            fact.text, Modifier.fillMaxWidth().press(label = "Copy, reword or forget", sink = 0.99f) { menu = true }.padding(16.dp, 12.dp),
+            fact.text, Modifier.fillMaxWidth().press(label = if (onEdit == null) "Copy or forget" else "Copy, reword or forget", sink = 0.99f) { menu = true }.padding(16.dp, 12.dp),
             style = MaterialTheme.typography.bodyMedium,
         )
         Choices(menu, { menu = false }) {
@@ -121,7 +121,7 @@ private fun FactRow(fact: MemoryFact, onEdit: () -> Unit, onForget: () -> Unit) 
                 menu = false
                 copy(fact.text)
             }
-            Choice("Reword", Icons.Edit) {
+            if (onEdit != null) Choice("Reword", Icons.Edit) {
                 menu = false
                 onEdit()
             }
@@ -131,29 +131,4 @@ private fun FactRow(fact: MemoryFact, onEdit: () -> Unit, onForget: () -> Unit) 
             }
         }
     }
-}
-
-/** Asks for a fact's words. */
-@Composable
-private fun WordsDialog(title: String, note: String, start: String, onClose: () -> Unit, onSave: (String) -> Unit) {
-    val words = rememberTextFieldState(start)
-    val typing = remember { FocusRequester() }
-    LaunchedEffect(Unit) { typing.requestFocus() }
-    AlertDialog(
-        onClose, containerColor = LocalPanes.current.group, shape = RoundedCornerShape(28.dp),
-        confirmButton = {
-            TextButton({
-                onClose()
-                onSave(words.text.trim().toString())
-            }, enabled = words.text.isNotBlank() && words.text.toString() != start) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClose) { Text("Cancel") } },
-        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(note, style = MaterialTheme.typography.bodyMedium)
-                WordsField(words, "A fact to keep", Modifier.clip(RoundedCornerShape(16.dp)).background(LocalPanes.current.fill).focusRequester(typing), 2..8)
-            }
-        },
-    )
 }

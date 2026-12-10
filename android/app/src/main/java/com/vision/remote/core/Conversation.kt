@@ -13,7 +13,9 @@ data class Outgoing(val text: String, val attachments: List<String> = emptyList(
 /** Everything the chat screens draw. */
 data class ChatsState(
     val chats: List<ChatInfo> = emptyList(),                     // oldest first, each running on its own
-    val projects: Map<String, String> = emptyMap(),              // project id → title, for naming a project's chat
+    val projects: List<Project> = emptyList(),                   // latest activity first
+    val threads: Map<String, List<ProjectThread>> = emptyMap(),  // a project's threads, by its id, oldest first
+    val listed: Set<String> = emptySet(),                        // …and the projects whose whole list that is
     val transcripts: Map<String, List<Message>> = emptyMap(),
     val questions: Map<String, List<Question>> = emptyMap(),     // forms waiting on an answer, by chat
     val activeId: String? = null,
@@ -31,8 +33,18 @@ data class ChatsState(
     val messages: List<Message> get() = active?.let { transcripts[it.id] }.orEmpty()
     val form: List<Question> get() = active?.let { questions[it.id] }.orEmpty()
 
+    /** The project whose chat is on screen. */
+    val project: Project? get() = active?.project?.let { id -> projects.firstOrNull { it.id == id } }
+
+    /** A project's threads by state: counted here once they are all here, which frames keep up to date. */
+    fun counts(project: Project): Map<String, Int> =
+        if (project.id in listed) threads[project.id].orEmpty().groupingBy(ProjectThread::state).eachCount() else project.counts
+
+    /** Everything that waits on you, across the projects. */
+    val needs: Int get() = projects.sumOf { it.needs(counts(it)) }
+
     fun name(chat: ChatInfo): String =
-        projects[chat.project]?.ifEmpty { null } ?: chat.title.ifEmpty { "New chat" }
+        projects.firstOrNull { it.id == chat.project }?.name ?: chat.title.ifEmpty { "New chat" }
 }
 
 /**
@@ -155,6 +167,40 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         if (old != null && untouched && !old.busy && old.source != "terminal") close(old.id)
     }
 
+    /** A project's chat: the one open already, or the computer opens it in the project's folder. */
+    fun openProject(project: Project) {
+        if (s.chats.any { it.id == project.chat }) return select(project.chat)
+        if (wantsNewChat) return
+        wantsNewChat = machine.send(frame("new", "project" to project.id))
+    }
+
+    /** A project as the computer has it now. */
+    fun keep(project: Project) {
+        val known = s.projects.any { it.id == project.id }
+        s = s.copy(projects = if (known) s.projects.map { if (it.id == project.id) project else it } else listOf(project) + s.projects)
+    }
+
+    /** Retired: it leaves the list, and its chat carries on as an ordinary one. */
+    fun drop(project: String) {
+        s = s.copy(projects = s.projects.filterNot { it.id == project })
+    }
+
+    fun keep(thread: ProjectThread) {
+        val list = s.threads[thread.project].orEmpty()
+        val old = list.firstOrNull { it.id == thread.id }
+        val fresh = if (thread.runs == null) thread.copy(runs = old?.runs) else thread  // a frame carries none
+        s = s.copy(threads = s.threads + (thread.project to if (old == null) list + fresh else list.map { if (it.id == fresh.id) fresh else it }))
+    }
+
+    /** All of a project's threads. */
+    fun keepAll(project: String, threads: List<ProjectThread>) {
+        s = s.copy(threads = s.threads + (project to threads), listed = s.listed + project)
+    }
+
+    private fun editProject(id: String?, change: (Project) -> Project) {
+        s = s.copy(projects = s.projects.map { if (it.id == id) change(it) else it })
+    }
+
     /** An earlier conversation as a chat of its own, or the chat that already has it. */
     fun resume(saved: SavedChat) {
         if (wantsNewChat) return
@@ -261,9 +307,25 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
                 return
             }
             "project" -> {
-                val project = ev.obj("project") ?: return
-                val id = project.string("id") ?: return
-                s = s.copy(projects = s.projects + (id to project.string("title").orEmpty()))
+                ev.obj("project")?.let(Project::from)?.let(::keep)
+                return
+            }
+            "project_removed" -> {
+                ev.string("project")?.let(::drop)
+                return
+            }
+            "approval" -> {  // asked for, or decided here or anywhere else
+                val asked = ev.obj("approval") ?: return
+                val rest = { p: Project -> p.approvals.filterNot { it.id == asked.string("id") } }
+                editProject(ev.string("project")) { it.copy(approvals = rest(it) + listOfNotNull(Approval.from(asked))) }
+                return
+            }
+            "checkin" -> {  // a status report began or ended; the report comes with the chat's history
+                editProject(ev.string("project")) { it.copy(reporting = ev.string("state") == "started") }
+                return
+            }
+            "thread" -> {
+                ev.obj("thread")?.let { ProjectThread.from(it, ev.string("project").orEmpty()) }?.let(::keep)
                 return
             }
         }
@@ -382,7 +444,8 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         val ids = chats.map { it.id }.toSet()
         s = s.copy(
             chats = chats,
-            projects = ev.objects("projects").mapNotNull { p -> p.string("id")?.let { it to p.string("title").orEmpty() } }.toMap(),
+            projects = ev.objects("projects").mapNotNull(Project::from),
+            listed = emptySet(),  // they may have moved on while the connection was down
             transcripts = s.transcripts.filterKeys { it in ids },
             // A form answered elsewhere while we were away is gone.
             questions = s.questions.filterKeys { id -> chats.any { it.id == id && it.waiting } },
@@ -554,6 +617,9 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             )
             else -> Role.Assistant
         }
+        if (row.string("role") == "checkin") return Message(
+            role, text, report = ReportCard(row.string("label") ?: "Status report", row.double("started"), row.double("ended"), row.int("needs_you") ?: 0),
+        )
         val base = Message.fromServer(role, text)
         val error = row.string("error").orEmpty()
         return base.copy(

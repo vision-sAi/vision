@@ -1,11 +1,5 @@
 package com.vision.remote.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -75,14 +69,7 @@ fun SettingsSheet(client: VisionClient, status: VisionClient.Status, onPair: () 
     val doer = rememberDoer(client)
     val save: (Changes) -> Unit = { changes -> doer.run { defaults.value = client.saveDefaults(changes) } }
     Sheet(page?.title ?: "Settings", onClose, onBack = page?.let { { page = it.from } }) {
-        AnimatedContent(
-            page, Modifier.weight(1f),
-            transitionSpec = {
-                val way = if ((targetState?.depth ?: 0) >= (initialState?.depth ?: 0)) 1 else -1
-                (slideInHorizontally { way * it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { -way * it / 4 } + fadeOut())
-            },
-            label = "page",
-        ) { at ->
+        Slides(page, { it?.depth ?: 0 }, { it?.title.orEmpty() }) { at ->
             when (at) {
                 null -> Main(client, status, defaults.value, version.value.orEmpty(), scroll, doer.busy, onPair, save) { page = it }
                 Behind.Library -> LibraryPage(client)
@@ -205,28 +192,31 @@ private fun MenuRow(
     }
 }
 
+/** Every model there is. `own`: what picking none of them means, where that can be picked. */
 @Composable
-private fun ModelPage(list: ModelCatalogue?, onPick: (String) -> Unit) = PageBody(0.dp) {
+fun ModelPage(list: ModelCatalogue?, own: String = "", now: String? = list?.current, onPick: (String) -> Unit) = PageBody(0.dp) {
+    if (own.isNotEmpty()) Group(Modifier.padding(top = 8.dp)) { ModelRow(own, "", now == "") { onPick("") } }
     for (provider in list?.tabs.orEmpty().filter { it.models.isNotEmpty() }) {
         Heading(provider.name)
         Group {
             provider.models.forEachIndexed { i, model ->
                 if (i > 0) Between(inset = false)
-                Row(
-                    Modifier.fillMaxWidth().press(sink = 0.98f) { onPick(model.id) }.heightIn(min = 51.dp).padding(16.dp, 8.dp),
-                    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(model.label, style = MaterialTheme.typography.bodyLarge)
-                        if (model.description.isNotEmpty()) Text(
-                            model.description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (model.id == list?.current) Icon(Icons.Check, "Picked", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                }
+                ModelRow(model.label, model.description, model.id == now) { onPick(model.id) }
             }
         }
     }
+}
+
+@Composable
+private fun ModelRow(name: String, about: String, picked: Boolean, onPick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().press(sink = 0.98f, onClick = onPick).heightIn(min = 51.dp).padding(16.dp, 8.dp),
+    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+) {
+    Column(Modifier.weight(1f)) {
+        Text(name, style = MaterialTheme.typography.bodyLarge)
+        if (about.isNotEmpty()) Text(about, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+    if (picked) Icon(Icons.Check, "Picked", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
 }
 
 /** One computer: what can be done with it is a tap away. `link` is null for one not in use. */

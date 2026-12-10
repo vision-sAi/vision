@@ -23,7 +23,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.vision.remote.core.Permissions
 import com.vision.remote.core.Permissions.Kind
+import com.vision.remote.core.toJson
 import com.vision.remote.net.VisionClient
+import kotlinx.serialization.json.JsonObject
 
 private class Said(val title: String, val verb: String, val icon: ImageVector, val about: String)
 
@@ -61,6 +63,18 @@ fun PermissionsPage(client: VisionClient) {
                 }
                 Note(said.about)
             }
+            if (held.scouts.isNotEmpty()) {
+                Heading("What scouts may do alone")
+                Group {
+                    held.scouts.forEachIndexed { i, rule ->
+                        if (i > 0) Between(inset = false)
+                        DropRow(
+                            rule.label, listOf("" to "As each is set") + RULES, rule.rule, if (rule.rule.isEmpty()) usual(rule) else "", !doer.busy,
+                        ) { to -> doer.run { load.value = client.savePermissions(mapOf("scouts" to mapOf(rule.action to to.ifEmpty { "default" })).toJson() as JsonObject) } }
+                    }
+                }
+                Note("A scout given a rule of its own keeps that one.")
+            }
             Heading("Add a rule")
             val rule = Permissions.rule(typed.text.toString())
             Group {
@@ -93,6 +107,12 @@ fun PermissionsPage(client: VisionClient) {
             }
         }
     }
+}
+
+/** What comes of each scout being left to decide: one that asks before big changes, and one that doesn't. */
+private fun usual(rule: Permissions.ScoutDefault): String {
+    fun said(id: String) = RULES.firstOrNull { it.first == id }?.second.orEmpty().lowercase()
+    return if (rule.asking == rule.alone) "Usually ${said(rule.asking)}" else "Usually ${said(rule.asking)}; ${said(rule.alone)} when it needn't ask"
 }
 
 /** A tap offers to move the rule to another list, or take it out. */

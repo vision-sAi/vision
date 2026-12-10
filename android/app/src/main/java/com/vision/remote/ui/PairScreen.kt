@@ -113,7 +113,7 @@ fun PairScreen(client: VisionClient, onDone: () -> Unit, onBack: (() -> Unit)?) 
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
         Arrangement.spacedBy(18.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {
-        Scout(if (checking) Mood.Thinking else if (problem != null) Mood.Worried else Mood.Idle, 121.dp)
+        Scout(if (checking) Mood.Focused else if (problem != null) Mood.Worried else Mood.Curious, 121.dp)
         Text("Vision", style = MaterialTheme.typography.displaySmall)
         Text(
             "Vision runs on your computer. This is how you chat with it from your phone.", Modifier.widthIn(max = 340.dp),

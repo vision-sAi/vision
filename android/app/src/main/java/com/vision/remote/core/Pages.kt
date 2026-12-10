@@ -21,12 +21,14 @@ data class LibraryItem(
     val source: String,  // vision | you | thread
     val path: String, val name: String, val caption: String,
     val time: Double, val size: Long,
+    val thread: String,  // the project thread that made it
 ) {
     companion object {
         fun from(o: JsonObject): LibraryItem? = o.string("path")?.let { path ->
             LibraryItem(
                 o.string("kind") ?: "file", o.string("source").orEmpty(), path, o.string("name") ?: Message.baseName(path),
                 o.string("caption").orEmpty(), o.double("time") ?: 0.0, o.double("size")?.toLong() ?: 0,
+                o.string("thread").orEmpty(),
             )
         }
     }
@@ -185,8 +187,12 @@ data class Permissions(
     val builtin: Set<String>,               // Vision's own defaults among the rules
     val claude: Map<Kind, List<String>>,    // Claude Code's own, which only its settings file changes
     val claudePath: String,
+    val scouts: List<ScoutDefault> = emptyList(),
 ) {
     enum class Kind(val key: String) { Ask("ask"), Allow("allow"), Deny("deny") }
+
+    /** Whether every scout does, asks before or never does something: "" leaves it to each one's leash. */
+    data class ScoutDefault(val action: String, val label: String, val rule: String, val asking: String, val alone: String)
 
     /** What POST /permissions is sent to put a rule in one list, or with null in none: each list it changes, whole. */
     fun moving(rule: String, to: Kind?): JsonObject = Kind.entries.mapNotNull { kind ->
@@ -199,7 +205,15 @@ data class Permissions(
         private fun lists(o: JsonObject?) = Kind.entries.associateWith { o?.strings(it.key).orEmpty() }
 
         fun from(o: JsonObject) =
-            Permissions(lists(o), o.strings("builtin").toSet(), lists(o.obj("claude")), o.obj("claude")?.string("path").orEmpty())
+            Permissions(
+                lists(o), o.strings("builtin").toSet(), lists(o.obj("claude")), o.obj("claude")?.string("path").orEmpty(),
+                o.objects("scouts").mapNotNull { row ->
+                    val usual = row.obj("leash")
+                    row.string("action")?.let {
+                        ScoutDefault(it, row.string("label") ?: it, row.string("rule").orEmpty(), usual?.string("checkins").orEmpty(), usual?.string("autonomous").orEmpty())
+                    }
+                },
+            )
 
         private val RULE = Regex("""([A-Z*?][A-Za-z0-9_*?]*|mcp__[A-Za-z0-9_*?]+)(\(.*\))?""")
         private val ATTEMPT = Regex("""^[A-Z][A-Za-z0-9_]*\(""")

@@ -186,7 +186,7 @@ private fun numbered(hunks: List<DiffHunk>): List<DiffLine?> = buildList {
 private const val FEW = 12
 
 @Composable
-private fun Diff(hunks: List<DiffHunk>, short: Boolean) {
+fun Diff(hunks: List<DiffHunk>, short: Boolean) {
     val lines = remember(hunks) { numbered(hunks) }
     var all by rememberSaveable { mutableStateOf(false) }
     val shown = if (short && !all && lines.size > FEW + 2) lines.take(FEW) else lines

@@ -10,13 +10,19 @@ import com.vision.remote.core.MemoryFact
 import com.vision.remote.core.MemoryPage
 import com.vision.remote.core.Message
 import com.vision.remote.core.ModelCatalogue
+import com.vision.remote.core.Need
 import com.vision.remote.core.Outgoing
 import com.vision.remote.core.PairingCode
 import com.vision.remote.core.Permissions
+import com.vision.remote.core.Project
+import com.vision.remote.core.ProjectThread
+import com.vision.remote.core.Reports
 import com.vision.remote.core.SavedChat
 import com.vision.remote.core.ScheduledTask
+import com.vision.remote.core.ScoutDraft
 import com.vision.remote.core.SearchHit
 import com.vision.remote.core.Staleness
+import com.vision.remote.core.ThreadDiff
 import com.vision.remote.core.UsageCard
 import com.vision.remote.core.bool
 import com.vision.remote.core.int
@@ -349,6 +355,9 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         return ModelCatalogue.from(parseObject(http.text(get("models", query))) ?: throw IOException("no list of models"))
     }
 
+    /** Every model there is, with the effort levels of one of them ("" is the computer's usual one). */
+    suspend fun catalogue(model: String): ModelCatalogue = ModelCatalogue.from(answer(get("models", mapOf("model" to model.ifEmpty { null }))))
+
     /** A folder and its subfolders; null is where the picker starts. */
     suspend fun folders(path: String?): FolderListing =
         parseObject(http.text(get("folders", mapOf("path" to path))))?.let(FolderListing::from) ?: throw IOException("no such folder")
@@ -380,14 +389,20 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     suspend fun saveDefaults(changes: Map<String, String>): ModelCatalogue =
         ModelCatalogue.from(answer(post("defaults", changes.toJson() as JsonObject))).also { _defaultChanges.value += 1 }
 
-    suspend fun library(): List<LibraryItem> = rows(get("library")).mapNotNull(LibraryItem::from)
+    suspend fun library(project: String? = null): List<LibraryItem> = rows(get("library", mapOf("project" to project))).mapNotNull(LibraryItem::from)
 
-    /** Delete these from the computer; the ones that went. */
-    suspend fun deleteFromLibrary(paths: List<String>): Set<String> =
-        answer(post("library/delete", mapOf("paths" to paths).toJson() as JsonObject)).strings("deleted").toSet()
+    /**
+     * Delete these from the computer; the ones that went. Out of a project's Library, which takes them one by one, a
+     * thread's file only leaves the list: it belongs to the project's folder.
+     */
+    suspend fun deleteFromLibrary(paths: List<String>, project: String? = null): Set<String> {
+        if (project == null) return answer(post("library/delete", mapOf("paths" to paths).toJson() as JsonObject)).strings("deleted").toSet()
+        for (path in paths) http.text(authorized("library", mapOf("path" to path, "project" to project)).delete().build())
+        return paths.toSet()
+    }
 
     /** A Library item's file, put at `to`. */
-    suspend fun download(path: String, to: File) = http.save(get("library/file", mapOf("path" to path)), to)
+    suspend fun download(path: String, to: File, project: String? = null) = http.save(get("library/file", mapOf("path" to path, "project" to project)), to)
 
     suspend fun memory(file: String): MemoryPage = MemoryPage.from(answer(get("memory", mapOf("topic" to file))))
     suspend fun remember(fact: String, file: String) { answer(post("memory", mapOf("fact" to fact, "topic" to file).toJson() as JsonObject)) }
@@ -414,6 +429,63 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
 
     suspend fun permissions(): Permissions = Permissions.from(answer(get("permissions")))
     suspend fun savePermissions(change: JsonObject): Permissions = Permissions.from(answer(post("permissions", change)))
+
+    // -- projects: every one is a scout, with threads working for it
+
+    private suspend fun kept(request: Request): Project =
+        (Project.from(answer(request)) ?: throw IOException("The computer's answer made no sense.")).also(talk::keep)
+
+    private suspend fun keptThread(request: Request, project: String): ProjectThread =
+        (ProjectThread.from(answer(request), project) ?: throw IOException("The computer's answer made no sense.")).also(talk::keep)
+
+    private fun json(vararg fields: Pair<String, Any?>) = fields.toMap().toJson() as JsonObject
+
+    /** What one sentence would make. Nothing is saved. */
+    suspend fun draftScout(text: String): ScoutDraft = ScoutDraft.from(answer(post("scouts/draft", json("text" to text))))
+
+    /** A new scout from one sentence, and its chat. */
+    suspend fun createScout(text: String, folder: String?) = talk.openProject(kept(post("scouts", json("text" to text, "workdir" to folder))))
+
+    suspend fun needs(): List<Need> = rows(get("needs")).mapNotNull(Need::from)
+
+    /** Change some of a project: `title`, `goal`, `instructions`, `scout` or `settings`. */
+    suspend fun saveProject(id: String, vararg changes: Pair<String, Any?>): Project = kept(post("projects", json("id" to id, *changes)))
+    suspend fun pauseProject(id: String, paused: Boolean) { kept(post("projects/$id/${if (paused) "pause" else "resume"}", json())) }
+    suspend fun setReports(id: String, reports: Reports?) { kept(post("projects/$id/checkins", reports?.body() ?: json("repeat" to "off"))) }
+    suspend fun reportNow(id: String) { http.text(post("projects/$id/checkin", json())) }
+
+    suspend fun retire(id: String) {
+        http.text(authorized("projects/$id").delete().build())
+        talk.drop(id)
+    }
+
+    /** `command`: what to run in place of what was asked for. */
+    suspend fun decide(project: String, approval: String, approve: Boolean, command: String? = null) {
+        http.text(post("projects/$project/approvals/$approval", json("decision" to if (approve) "approve" else "deny", "command" to command)))
+    }
+
+    suspend fun projectMemory(id: String): List<String> = answer(get("projects/$id/memory")).strings("facts")
+    suspend fun rememberIn(id: String, fact: String): List<String> = answer(post("projects/$id/memory", json("fact" to fact))).strings("facts")
+    suspend fun forgetIn(id: String, at: Int): List<String> = answer(authorized("projects/$id/memory/${at + 1}").delete().build()).strings("facts")
+
+    suspend fun threads(project: String) = talk.keepAll(project, rows(get("projects/$project/threads")).mapNotNull { ProjectThread.from(it, project) })
+    suspend fun thread(project: String, id: String) = keptThread(get("projects/$project/threads/$id"), project)
+    suspend fun startThread(project: String, objective: String, title: String, edits: Boolean): ProjectThread =
+        keptThread(post("projects/$project/threads", json("objective" to objective, "title" to title.ifEmpty { null }, "edits" to edits)), project)
+
+    /** Steer it, answer it or give it more to do. A closed one stays closed: what comes back is a new thread carrying it on. */
+    suspend fun tell(thread: ProjectThread, text: String): ProjectThread = act(thread.project, thread.id, "message", "text" to text)
+
+    /** `what`: stop, resolve (close it) or land (merge its branch into the project's folder, and close it). */
+    suspend fun act(project: String, thread: String, what: String, vararg fields: Pair<String, Any?>): ProjectThread =
+        keptThread(post("projects/$project/threads/$thread/$what", json(*fields)), project)
+
+    suspend fun threadDiff(thread: ProjectThread, path: String? = null): ThreadDiff =
+        ThreadDiff.from(answer(get("projects/${thread.project}/threads/${thread.id}/diff", mapOf("path" to path))))
+
+    /** What was said in it: who said it ("user" is Vision) and the words. */
+    suspend fun threadTalk(thread: ProjectThread): List<Pair<String, String>> =
+        answer(get("projects/${thread.project}/threads/${thread.id}/history")).objects("messages").map { it.string("role").orEmpty() to it.string("text").orEmpty() }
 
     /** Put a file on the computer; its path there is what a message names it by. */
     suspend fun upload(name: String, body: RequestBody): String {

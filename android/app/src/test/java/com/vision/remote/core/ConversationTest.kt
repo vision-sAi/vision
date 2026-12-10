@@ -39,6 +39,48 @@ class ConversationTest {
     private fun row(role: String, text: String, vararg fields: Pair<String, Any?>) =
         JsonObject((mapOf("role" to role, "text" to text) + fields).toJson() as JsonObject)
 
+    @Test fun `projects and their threads follow the frames`() {
+        fun project(vararg more: Pair<String, Any?>) = mapOf("id" to "p", "title" to "Shop", "threads" to mapOf("working" to 2)) + more
+        hear("hello", "chats" to listOf(chat("a", "project" to "p")), "projects" to listOf(project("scout" to mapOf("name" to "Pip"))))
+        val pip = { state.projects.single() }
+        assertEquals("Pip", state.name(state.chats.single()))
+        assertEquals("Pip", state.project?.name)
+        assertEquals(mapOf("working" to 2), state.counts(pip()))
+        // One thread's frame is not the list: the computer's own count stands until that is here.
+        hear("thread", "project" to "p", "thread" to mapOf("id" to "t", "state" to "waiting_on_you"))
+        assertEquals(mapOf("working" to 2), state.counts(pip()))
+        talk.keepAll("p", listOf(ProjectThread.from(parseObject("""{"id":"t","state":"working","runs":[{"at":1.0}]}""")!!, "p")!!))
+        hear("thread", "project" to "p", "thread" to mapOf("id" to "t", "state" to "waiting_on_you"))
+        assertEquals(1, state.threads["p"]?.single()?.runs?.size)  // kept: a frame carries none
+        hear("approval", "project" to "p", "approval" to mapOf("id" to "x", "command" to "git push", "state" to "pending"))
+        assertEquals(2, state.needs)
+        hear("approval", "project" to "p", "approval" to mapOf("id" to "x", "state" to "approved"))
+        assertEquals(1, state.needs)
+        hear("checkin", "project" to "p", "state" to "started", "started" to 5.0)
+        assertTrue(pip().reporting)
+        hear("checkin", "project" to "p", "state" to "done")
+        assertFalse(pip().reporting)
+        hear("project_removed", "project" to "p")
+        assertTrue(state.projects.isEmpty())
+    }
+
+    @Test fun `opening a project goes to its chat, or has the computer open one`() {
+        hear("hello", "chats" to listOf(chat("a"), chat("b")), "projects" to listOf(mapOf("id" to "p", "chat" to "a"), mapOf("id" to "q", "chat" to "gone")))
+        talk.openProject(state.projects[0])
+        assertEquals("a", state.active?.id)
+        talk.openProject(state.projects[1])
+        assertEquals("q", machine.sent.single { it.string("type") == "new" }.string("project"))
+        hear("chat", "chat" to "c", "project" to "q", "opened" to true)
+        assertEquals("c", state.active?.id)
+    }
+
+    @Test fun `a status report is a card in the history`() {
+        hello(chat())
+        talk.applyHistory("a", "ha", listOf(row("checkin", "All quiet", "label" to "Morning report", "started" to 5.0, "needs_you" to 2)))
+        assertEquals(ReportCard("Morning report", 5.0, null, 2), state.messages.single().report)
+        assertEquals("All quiet", state.messages.single().text)
+    }
+
     @Test fun `a message streams its reply in and finishes on the computer's text`() {
         hello(chat())
         assertTrue(talk.send(Outgoing("hi")))
