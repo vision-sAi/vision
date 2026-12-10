@@ -265,6 +265,13 @@ class EndpointTest(unittest.TestCase):
                 import io
                 self.assertEqual(max(Image.open(io.BytesIO(r.content)).size), 100)
                 self.assertEqual(client.get("/thumb", params={"path": "/etc/hostname"}, headers=auth).status_code, 404)
+                # A listed file comes back whole, under its own name, to open or save on the phone; nothing else does.
+                notes_path = next(i for i in items if i["kind"] == "file")["path"]
+                got = client.get("/library/file", params={"path": notes_path}, headers=auth)
+                self.assertEqual((got.status_code, got.content), (200, b"hi"))
+                self.assertIn('filename="notes.txt"', got.headers["content-disposition"])
+                self.assertEqual(client.get("/library/file", params={"path": "/etc/hostname"}, headers=auth).status_code, 404)
+                self.assertEqual(client.get("/library/file", params={"path": notes_path}).status_code, 401)
 
             # One set from a chat (one on its own becomes a scout: test_scouts).
             r = client.post("/scheduled", json={"prompt": "news", "repeat": "daily", "time": "07:15", "chat": "c1"},
