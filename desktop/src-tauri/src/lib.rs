@@ -545,6 +545,8 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/vision-sAi/vision/master/install.sh | sh";
 #[cfg(windows)]
 const INSTALL: &str = "irm https://raw.githubusercontent.com/vision-sAi/vision/master/install.ps1 | iex";
+/// Before INSTALL when Git was ticked too: the installer can't ask here, so this answers it (install.ps1).
+const WITH_GIT: &str = "$env:VISION_INSTALL_GIT = '1'; ";
 
 /// What goes before a quoted program: PowerShell takes a quoted string for a value unless `&` calls it.
 const CALL: &str = if cfg!(windows) { "& " } else { "" };
@@ -695,10 +697,25 @@ fn quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
 }
 
-/// Whether Vision is installed here and whether its server is up.
+/// Whether one of `dirs` holds `program`. Not `exists`: winget is an app alias, a link that can't be followed.
+fn holds(dirs: &[String], program: &str) -> bool {
+    dirs.iter().any(|d| std::path::Path::new(d).join(program).symlink_metadata().is_ok())
+}
+
+/// Whether the first run can offer Git: Windows without it, and with the winget that installs it.
+fn git_offered() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let path = child_env(std::env::vars(), dirs::home_dir().as_deref(), &saved_path()).into_iter().find(|(n, _)| n == "PATH");
+    let dirs: Vec<String> = path.and_then(|(_, v)| v).unwrap_or_default().split(PATH_SEPARATOR).map(String::from).collect();
+    !holds(&dirs, "git.exe") && holds(&dirs, "winget.exe")
+}
+
+/// Whether Vision is installed here, whether its server is up, and whether to offer Git with it.
 #[tauri::command]
 fn vision_here() -> Value {
-    json!({"installed": vision_bin().is_some(), "serving": local_vision().is_some(), "os": std::env::consts::OS})
+    json!({"installed": vision_bin().is_some(), "serving": local_vision().is_some(), "os": std::env::consts::OS, "offer_git": git_offered()})
 }
 
 /// `vision provider status --json`: the subscription CLIs, installed and signed in or not.
@@ -741,12 +758,14 @@ fn setup_cancel(run: u64) -> bool {
 }
 
 /// Run a setup step and stream what it prints as `setup` events ({run, line} then {run, done, code}):
-/// `install` Vision, `service` (keep `vision serve` running), `upgrade`, or a provider's `provider_install`
+/// `install` Vision (`name` "git": Git for Windows with it), `service` (keep `vision serve` running), `upgrade`, or a provider's `provider_install`
 /// / `provider_login` (`name` says which).
 #[tauri::command]
 async fn setup_run(app: AppHandle, action: String, name: Option<String>) -> Result<u64, String> {
     let bin = || vision_bin().map(|b| format!("{CALL}{}", quote(&b.display().to_string()))).ok_or("Vision isn't installed here.".to_string());
     let command = match action.as_str() {
+        #[cfg(windows)]
+        "install" if name.as_deref() == Some("git") => format!("{WITH_GIT}{INSTALL}"),
         "install" => INSTALL.to_string(),
         "service" => format!("{} service install", bin()?),
         "upgrade" => format!("{} upgrade", bin()?),
@@ -928,6 +947,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_is_found_only_in_a_folder_that_holds_it() {
+        let dir = std::env::temp_dir().join(format!("vision-holds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("git.exe"), "").unwrap();
+        let dirs = [std::env::temp_dir().join("vision-nowhere").display().to_string(), dir.display().to_string()];
+        assert!(holds(&dirs, "git.exe"));
+        assert!(!holds(&dirs, "winget.exe"));
+        assert!(!holds(&dirs[..1], "git.exe"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
         child_env(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())), Some(std::path::Path::new("/home/me")), &[])

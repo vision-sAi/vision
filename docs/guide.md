@@ -797,7 +797,8 @@ a detached HEAD or a working copy's branch the remote doesn't have means no answ
 whose branch is gone from the remote (merged and deleted) counts as out of date, and `vision upgrade`
 moves it to the remote's main branch first. A Vision installed on a computer without git has no history to
 compare, so it says 0.2.0 and can't see updates (the desktop app's About says why): install git, then run
-`vision upgrade` in a new terminal, and the installer turns it into a checkout. The terminal then shows one note a
+`vision upgrade` in a new terminal, and the installer turns it into a checkout. On Windows the installer and
+the desktop app's first run offer to install Git for Windows themselves. The terminal then shows one note a
 session, `Vision update available`, with what to run: `vision upgrade` for an installed Vision (it runs
 the installer, then restarts `vision serve` once every chat has finished replying; a Vision older than
 this command is updated by running its installer again and `vision restart`), or

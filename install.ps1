@@ -4,12 +4,13 @@
 #
 # It fetches Vision into ~\.local\share\vision\app, makes its own Python environment there (with uv, which it
 # installs first if you don't have it), and puts a `vision` command in ~\.local\bin, adding that to your user
-# PATH if it isn't there. Nothing is installed system-wide and nothing needs an administrator. The folders are
+# PATH if it isn't there. Nothing else is installed system-wide and nothing else needs an administrator. The folders are
 # the same ones Vision uses on Linux and macOS.
 #
 #   VISION_HOME     where to put it (default ~\.local\share\vision\app)
 #   VISION_BRANCH   the branch to install (default master)
 #   VISION_NO_MODIFY_PATH=1  don't touch your user PATH
+#   VISION_INSTALL_GIT  1 installs Git for Windows when it is missing, 0 doesn't; unset, it asks
 $ErrorActionPreference = 'Stop'
 
 $repo = if ($env:VISION_REPO) { $env:VISION_REPO } else { 'https://github.com/vision-sAi/vision' }
@@ -21,6 +22,11 @@ function Step($text) { Write-Host "* $text" -ForegroundColor Cyan }
 function Ok($text) { Write-Host "  ok  $text" -ForegroundColor Green }
 # throw, not exit: under `irm | iex` an exit closes the user's PowerShell window, and the reason with it
 function Die($text) { throw "Vision's install stopped: $text" }
+# what was installed since this terminal opened (Git, say) is on the saved PATH, not on this one's
+function AddSavedPath {
+    $saved = 'Machine', 'User' | ForEach-Object { [Environment]::GetEnvironmentVariable('PATH', $_) }
+    $env:PATH = (@($env:PATH) + $saved | Where-Object { $_ }) -join ';'
+}
 function Have($name) { [bool](Get-Command $name -ErrorAction SilentlyContinue) }
 
 Step 'Installing Vision'
@@ -35,6 +41,23 @@ if (-not (Have 'uv')) {
     if (-not (Have 'uv')) { Die "uv installed, but it isn't in $bin. Open a new terminal and run this again." }
 }
 Ok (uv --version)
+
+# Git, when it is missing and wanted: updates come through it, and Claude Code needs it too. Asked first, as
+# it is the one thing here that isn't only Vision's; with nobody to ask (the desktop app, a script) it is left
+if (-not (Have 'git')) { AddSavedPath }
+if (-not (Have 'git') -and (Have 'winget')) {
+    $want = $env:VISION_INSTALL_GIT
+    if (-not $want -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+        Write-Host '  Git for Windows is missing. Vision updates itself with it, and Claude Code needs it to run commands.'
+        $want = if ((Read-Host '  Install Git now? Windows may ask for permission [Y/n]') -match '^\s*n') { '0' } else { '1' }
+    }
+    if ($want -eq '1') {
+        Write-Host '  Installing Git for Windows...'
+        winget install --id Git.Git --exact --source winget --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
+        AddSavedPath
+        if (Have 'git') { Ok (git --version) } else { Write-Host '  Git couldn''t be installed; going on without it.' -ForegroundColor Yellow }
+    }
+}
 
 # the code: a git checkout when git is here (so an update is a pull), a tarball otherwise
 New-Item -ItemType Directory -Force -Path $dest | Out-Null

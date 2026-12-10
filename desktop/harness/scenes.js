@@ -733,6 +733,13 @@
       { wait: 150, check: "a changed file opens as a patch", fn: () => !!document.querySelector(".patch .diff-row.add") },
     ] },
 
+    firstrungit: { ...base, unpaired: true, offerGit: true, steps: [
+      { wait: 200, check: "Git is offered, ticked", fn: () => document.querySelector(".setup-git input")?.checked === true },
+    ] },
+    firstrungitgo: { ...base, unpaired: true, offerGit: true, failAt: "install", steps: [
+      { wait: 200, run: () => document.querySelector(".setup-card .primary").click() },
+      { wait: 500, check: "Git is installed with Vision", fn: () => window.__setupRuns?.[0]?.join() === "install,git" },
+    ] },
     firstrun: { ...base, unpaired: true, steps: [
       { wait: 300, check: "a computer without Vision gets the welcome page", fn: () => document.querySelector("#setup h1")?.textContent === "Welcome to Vision" },
     ] },

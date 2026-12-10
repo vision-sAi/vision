@@ -172,6 +172,31 @@ class ScriptTests(unittest.TestCase):
         (self.bin / "git.cmd").write_text("@exit /b 0\n")
         return self.run_script(REPO / "install.ps1", installed=installed, VISION_HOME=str(self.root), VISION_NO_MODIFY_PATH="1")
 
+    def update_without_git(self, **env: str) -> tuple[list[str], bool]:
+        """install.ps1 with no git, over an install that has a history: what winget was asked for, and whether
+        the git it brought was used. The saved PATH is this computer's, which may well have git: left out."""
+        text = (REPO / "install.ps1").read_text()
+        saved = "[Environment]::GetEnvironmentVariable('PATH', $_)"
+        self.assertEqual(text.count(saved), 1)
+        script = self.root / "install.ps1"
+        script.write_text(text.replace(saved, "''"))
+        (self.root / ".git").mkdir()
+        asked, used = self.bin / "winget.log", self.bin / "git.log"
+        (self.bin / "later.txt").write_text('@echo %*>>"%~dp0git.log"\n')
+        (self.bin / "winget.cmd").write_text('@echo %*>>"%~dp0winget.log"\n@copy "%~dp0later.txt" "%~dp0git.cmd" >nul\n')
+        self.run_script(script, VISION_HOME=str(self.root), VISION_NO_MODIFY_PATH="1", **env)
+        return asked.read_text().splitlines() if asked.exists() else [], used.exists() and "pull" in used.read_text()
+
+    def test_git_is_installed_when_asked_for_and_then_used(self):
+        asked, used = self.update_without_git(VISION_INSTALL_GIT="1")
+        self.assertEqual(len(asked), 1, asked)
+        self.assertIn("install --id Git.Git --exact", asked[0])
+        self.assertTrue(used)
+
+    def test_git_is_left_alone_when_there_is_nobody_to_ask(self):
+        # nothing at this address: it stops at the tarball, after the question would have come
+        self.assertEqual(self.update_without_git(VISION_REPO="http://127.0.0.1:9", VISION_INSTALL_GIT=""), ([], False))
+
     def test_setup_installs_the_build_asked_for(self):
         self.assertEqual(self.voice_setup("-Voice", "nvidia"), ["voice-nvidia"])
 
