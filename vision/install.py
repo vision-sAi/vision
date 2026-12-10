@@ -6,10 +6,10 @@ import shlex
 import sys
 from pathlib import Path
 
-from vision.procs import WINDOWS, quote
+from vision.procs import WINDOWS, powershell, quote
 
 ROOT = Path(__file__).resolve().parents[1]  # the checkout, when Vision runs from one
-SETUP = ROOT / "scripts" / "setup.sh"
+SETUP = ROOT / "scripts" / ("setup.ps1" if WINDOWS else "setup.sh")
 
 
 def _path(p: Path) -> str:
@@ -30,7 +30,8 @@ def voice_backend() -> str | None:
 
     Read from package metadata, so it never imports torch and packages an earlier build left behind
     don't count: mlx-audio means the Mac build (a switch from voice-cpu leaves torch behind); otherwise
-    PyPI's Linux torch requires the CUDA libraries, the CPU index's torch (and macOS's) doesn't.
+    PyPI's Linux torch requires the CUDA libraries, the CPU index's torch (and macOS's) doesn't. Windows'
+    CUDA torch carries them inside and says so in its version (2.14.1+cu130).
     """
     from importlib.metadata import PackageNotFoundError, requires, version
 
@@ -44,6 +45,8 @@ def voice_backend() -> str | None:
         v = version("torch")
     except PackageNotFoundError:
         return None
+    if sys.platform == "win32":
+        return "nvidia" if "+cu" in v else "cpu"
     if "+cpu" in v or not sys.platform.startswith("linux"):
         return "cpu"
     deps = requires("torch") or []
@@ -52,7 +55,7 @@ def voice_backend() -> str | None:
 
 def voice_hardware() -> tuple[str, str] | None:
     """What this machine can run the voice on in real time: ("mac", chip) on Apple Silicon, ("nvidia",
-    "RTX 4070 · 12 GB") with an NVIDIA card on Linux, or None (the voice would run on the CPU, several
+    "RTX 4070 · 12 GB") with an NVIDIA card on Linux or Windows, or None (the voice would run on the CPU, several
     times slower than real time)."""
     import platform
     import shutil
@@ -60,7 +63,7 @@ def voice_hardware() -> tuple[str, str] | None:
 
     if sys.platform == "darwin":
         return ("mac", "Apple Silicon") if platform.machine() == "arm64" else None
-    if not sys.platform.startswith("linux") or not shutil.which("nvidia-smi"):
+    if not sys.platform.startswith(("linux", "win32")) or not shutil.which("nvidia-smi"):
         return None
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
@@ -82,12 +85,18 @@ VOICE_DOWNLOAD = {"mac": "about 1 GB of packages and up to 10 GB of speech model
 def voice_install_cmd(backend: str) -> list[str] | None:
     """The command that installs the voice build and its speech models with no questions asked, when
     Vision runs from a checkout (the installer's, or a clone); None for a bare pip install."""
-    return [str(SETUP), "--voice", f"--{backend}", "--yes", "--no-doctor"] if SETUP.exists() else None
+    if not SETUP.exists():
+        return None
+    if WINDOWS:
+        return [powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SETUP), "-Voice", backend]
+    return [str(SETUP), "--voice", f"--{backend}", "--yes", "--no-doctor"]
 
 
 def setup_hint(backend: str = "") -> str:
     """The command that installs the voice, optionally for a given backend, runnable from any directory."""
     flag = {"cpu": " --cpu", "nvidia": " --nvidia", "mac": " --mac"}.get(backend, "")
+    if SETUP.exists() and WINDOWS:  # through powershell: .ps1 files don't run by name under the default policy
+        return f"powershell -ExecutionPolicy Bypass -File {_path(SETUP)} -Voice {backend or 'auto'}"
     if SETUP.exists():
         return f"{_path(SETUP)} --voice{flag}"
     # Installed without a checkout: uv, not pip, because only uv reads the torch sources in pyproject.toml.

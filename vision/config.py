@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import sys
 import threading
 import tomllib
 from dataclasses import dataclass, field
@@ -340,7 +341,7 @@ filler_phrases = ["Hmm."]
 
 [listen]
 # Input device index or name substring (a PipeWire source name such as "Snowball" works too).
-# Empty = system default (follows your PipeWire default source).
+# Empty = system default (on Linux, your PipeWire default source).
 input_device = ""
 # Whisper model: "large-v3-turbo" (GPU, best), "distil-large-v3", "small.en", "base.en" ...
 whisper_model = "large-v3-turbo"
@@ -1287,8 +1288,21 @@ def output_device_choices() -> list[tuple[str, str, str]]:
     return _device_choices("output")
 
 
+def device_listed(device: dict) -> bool:
+    """Whether a PortAudio device belongs in a list for people. Not its JACK twins of PipeWire's nodes; and
+    Windows has every device once per sound system (four times over), so there only the default system's,
+    without the Sound Mapper, which is the system default by another name."""
+    import sounddevice as sd
+
+    if sys.platform == "win32":
+        return device["hostapi"] == sd.default.hostapi and not device["name"].startswith("Microsoft Sound Mapper")
+    return "JACK" not in sd.query_hostapis(device["hostapi"])["name"]
+
+
 def _device_choices(kind: str) -> list[tuple[str, str, str]]:
-    rows = [("", "system default", f"follows your PipeWire default {'source' if kind == 'input' else 'sink'}")]
+    windows = sys.platform == "win32"
+    rows = [("", "system default", f"follows your {'Windows' if windows else 'PipeWire'} default "
+                                   f"{('microphone' if kind == 'input' else 'speakers') if windows else ('source' if kind == 'input' else 'sink')}")]
     nodes = pipewire_nodes(kind)
     if nodes:
         return rows + [(name, desc, name) for name, desc in nodes]
@@ -1296,6 +1310,7 @@ def _device_choices(kind: str) -> list[tuple[str, str, str]]:
 
     key, word = ("max_input_channels", "in") if kind == "input" else ("max_output_channels", "out")
     for i, d in enumerate(sd.query_devices()):
-        if d[key] > 0 and "JACK" not in sd.query_hostapis(d["hostapi"])["name"]:
-            rows.append((str(i), d["name"], f"#{i} · {d[key]} {word}"))
+        if d[key] > 0 and device_listed(d):
+            # By name on Windows: the numbers move whenever something is plugged in or out.
+            rows.append((d["name"] if windows else str(i), d["name"], f"#{i} · {d[key]} {word}"))
     return rows

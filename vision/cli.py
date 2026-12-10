@@ -5652,14 +5652,14 @@ def doctor(
                 console.print(f"{bad} default {label} none  → connect one" + (" (listen and talk need a microphone)" if key == "max_input_channels" else ""))
     except Exception as e:
         console.print(f"{bad} audio device query failed: {e}")
+    from vision.config import device_listed, pipewire_nodes
+
     t = Table(title="Audio devices", header_style="table.header", border_style=LINE, title_style="heading", title_justify="left")
     t.add_column("#"), t.add_column("name"), t.add_column("in"), t.add_column("out")
     for i, d in enumerate(devs):
-        if (d["max_input_channels"] or d["max_output_channels"]) and "JACK" not in sd.query_hostapis(d["hostapi"])["name"]:
+        if (d["max_input_channels"] or d["max_output_channels"]) and device_listed(d):
             t.add_row(str(i), d["name"], str(d["max_input_channels"]), str(d["max_output_channels"]))
     console.print(t)
-    from vision.config import pipewire_nodes
-
     nodes = [(kind, desc) for kind in ("input", "output") for _, desc in pipewire_nodes(kind)]
     if nodes:
         t = Table(title="PipeWire devices (use any part of the name as input_device / output_device)", header_style="table.header", border_style=LINE, title_style="heading", title_justify="left")

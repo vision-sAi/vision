@@ -23,6 +23,7 @@ LIVE_STOP_TIMEOUT_S = 5.0
 
 
 from vision.cuda import preload as _preload_cuda_libs
+from vision.procs import WINDOWS
 
 
 def thread_only_tqdm() -> None:
@@ -103,6 +104,8 @@ class Transcriber:
             repo = mlx_whisper_repo(self.cfg)
             if repo and self._load_mlx(repo):
                 return
+            if WINDOWS:  # before the import: what it loads would otherwise stop the voice loading
+                _preload_cuda_libs()
             from faster_whisper import WhisperModel
 
             want = self.cfg.device
@@ -124,8 +127,11 @@ class Transcriber:
                     if dev == "cuda":
                         _preload_cuda_libs()
                     self._model = WhisperModel(name, device=dev, compute_type=ct)
-                    # Touch the encoder once so missing CUDA libs fail here, not mid-conversation.
-                    self._model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), beam_size=1, language="en")
+                    # Touch the encoder once so missing CUDA libs fail here, not mid-conversation, and the
+                    # first real words don't wait for the kernels. list(): the segments are a generator, and
+                    # nothing runs until it is read.
+                    segments, _ = self._model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), beam_size=1, language="en")
+                    list(segments)
                     self.device = f"{dev}/{name}"
                     return
                 except Exception as e:  # noqa: BLE001

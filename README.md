@@ -25,7 +25,7 @@ normal login and puts a proper chat, a voice and a pair of ears around them.
 
 | For | You need |
 | --- | --- |
-| Text chat | Python 3.11+ on Linux or macOS, and at least one brain: [Claude Code](https://code.claude.com), the [Codex CLI](https://github.com/openai/codex), the Grok CLI, any OpenAI-compatible server (Ollama, LM Studio, `llama-server`, a hosted API), or an agent that speaks ACP |
+| Text chat | Python 3.11+ on Linux, macOS or Windows, and at least one brain: [Claude Code](https://code.claude.com), the [Codex CLI](https://github.com/openai/codex), the Grok CLI, any OpenAI-compatible server (Ollama, LM Studio, `llama-server`, a hosted API), or an agent that speaks ACP |
 | Voice | A microphone (and PipeWire on Linux). Runs in real time on an NVIDIA GPU with 8 GB+ of VRAM or an Apple Silicon Mac (through MLX); anywhere else it runs on the CPU, several times slower than real time. Up to about 10 GB of downloads for the speech models |
 | The voice conversation model | A Claude Code or Codex login, or a local model (see [the guide](docs/guide.md#the-voice)) |
 | Weather | Optional: an Apple Developer account for WeatherKit. Without it Vision searches the web |
@@ -37,7 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/vision-sAi/vision/master/install.sh
 vision
 ```
 
-On Windows, in PowerShell (voice isn't available there yet; Git for Windows is needed for Claude Code and the shell tool):
+On Windows, in PowerShell (Git for Windows is needed for Claude Code and the shell tool):
 
 ```powershell
 irm https://raw.githubusercontent.com/vision-sAi/vision/master/install.ps1 | iex
@@ -62,12 +62,15 @@ git clone https://github.com/vision-sAi/vision.git && cd vision
 scripts/setup.sh --all --link     # or --voice, --serve; nothing for text chat only
 ```
 
-For voice, the script picks a build for the machine: `--nvidia` (CUDA, about 6 GB, Linux only; on Linux it
-looks for an NVIDIA GPU and asks), `--mac` (MLX on the Mac's GPU, about 1 GB; Apple Silicon gets this one)
-or `--cpu` (about 2 GB; everything else, Intel Macs included). Pass one to skip the question. It then
-fetches the speech models (`vision setup`) and runs `vision doctor`, which checks the CLIs, logins, GPU
-and audio devices. On a Mac, `vision setup` also times the voice models and keeps the best one that
-runs comfortably faster than real time on that chip (`vision setup --retime` to time them again).
+For voice, the script picks a build for the machine: `--nvidia` (CUDA, about 6 GB; on Linux it looks for an
+NVIDIA GPU and asks), `--mac` (MLX on the Mac's GPU, about 1 GB; Apple Silicon gets this one) or `--cpu`
+(about 2 GB; everything else, Intel Macs included). Pass one to skip the question. It then fetches the
+speech models (`vision setup`) and runs `vision doctor`, which checks the CLIs, logins, GPU and audio
+devices. On a Mac, `vision setup` also times the voice models and keeps the best one that runs
+comfortably faster than real time on that chip (`vision setup --retime` to time them again).
+
+On Windows the script for the voice is `scripts\setup.ps1`, run with `powershell -ExecutionPolicy Bypass -File`;
+`-Voice nvidia` or `-Voice cpu` picks the build.
 
 The same by hand:
 

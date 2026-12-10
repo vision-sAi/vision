@@ -1,7 +1,8 @@
 """Make pip-installed NVIDIA runtime libraries visible to CTranslate2 and ONNX Runtime.
 
-The nvidia-*-cu12 wheels drop their .so files under site-packages/nvidia/*/lib, which is not
-on the dynamic loader path. Loading them globally once, before the consumers import, is enough.
+The nvidia-*-cu12 wheels drop their .so files under site-packages/nvidia/*/lib (.dll under */bin on
+Windows), which is not on the dynamic loader path. Loading them globally once, before the consumers
+import, is enough.
 """
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ import ctypes
 import os
 import site
 from pathlib import Path
-from vision.procs import try_lock
+from vision.procs import WINDOWS, try_lock, windows_image
 
 _LIBS = [
     "cuda_runtime/lib/libcudart.so.12",
@@ -20,6 +21,9 @@ _LIBS = [
     "cufft/lib/libcufft.so.11",
     "curand/lib/libcurand.so.10",
 ]
+# What CTranslate2 opens by bare name on Windows. os.add_dll_directory doesn't help, as its LoadLibrary
+# ignores it, but a DLL already loaded answers to its name.
+_DLLS = ["cublas/bin/cublasLt64_12.dll", "cublas/bin/cublas64_12.dll"]
 _done = False
 
 
@@ -94,6 +98,9 @@ class GpuClaim:
 
 
 def cmdline(pid: int) -> list[str]:
+    if WINDOWS:  # another process's arguments aren't readable there without more rights; its program is
+        image = windows_image(pid) if pid else ""
+        return [image] if image else []
     try:
         argv = [a.decode(errors="replace") for a in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0") if a]
     except OSError:
@@ -119,19 +126,46 @@ def holder_name(argv: list[str]) -> str:
     return name
 
 
+def _preload_torch_cudnn() -> None:
+    """Windows: load PyTorch's cuDNN before anything else can load another.
+
+    torch and CTranslate2 each ship a cudnn64_9.dll, of different versions, and a process has one DLL per
+    name: whichever came first answers for both. Either works with torch's; torch fails to import ("The
+    specified procedure could not be found") after CTranslate2's. torch itself isn't imported: these are
+    the files it will ask for, by the same paths."""
+    from importlib.util import find_spec
+
+    spec = find_spec("torch")
+    lib = Path(spec.submodule_search_locations[0]) / "lib" if spec and spec.submodule_search_locations else None
+    if lib is None or not (lib / "cudnn64_9.dll").exists():  # no torch, or its CPU build
+        return
+    for p in (lib / "cudnn64_9.dll", *sorted(lib.glob("cudnn_*64_9.dll"))):
+        _load(str(p))
+
+
+def _load(path: str) -> None:
+    try:
+        if WINDOWS:  # LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | _DEFAULT_DIRS: a DLL's neighbours are found beside it
+            ctypes.CDLL(path, winmode=0x1100)
+        else:
+            ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+    except OSError:
+        pass
+
+
 def preload() -> None:
+    """Call it before importing faster_whisper (or ctranslate2), on the CPU too: see _preload_torch_cudnn."""
     global _done
     if _done:
         return
+    if WINDOWS:
+        _preload_torch_cudnn()
     roots = list(site.getsitepackages())
     if site.getusersitepackages():
         roots.append(site.getusersitepackages())
     for root in roots:
-        for n in _LIBS:
+        for n in _DLLS if WINDOWS else _LIBS:
             p = os.path.join(root, "nvidia", n)
             if os.path.exists(p):
-                try:
-                    ctypes.CDLL(p, mode=ctypes.RTLD_GLOBAL)
-                except OSError:
-                    pass
+                _load(p)
     _done = True

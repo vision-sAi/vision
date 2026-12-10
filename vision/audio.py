@@ -39,6 +39,11 @@ class SileroVad:
     context_len = 64
 
     def __init__(self, threshold: float):
+        from vision.cuda import preload
+        from vision.procs import WINDOWS
+
+        if WINDOWS:  # before faster_whisper: what it loads would otherwise stop the voice loading
+            preload()
         import faster_whisper
         import onnxruntime
 
