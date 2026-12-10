@@ -98,13 +98,12 @@ class GpuClaim:
 
 
 def cmdline(pid: int) -> list[str]:
-    if WINDOWS:  # another process's arguments aren't readable there without more rights; its program is
-        image = windows_image(pid) if pid else ""
-        return [image] if image else []
     try:
         argv = [a.decode(errors="replace") for a in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0") if a]
     except OSError:
-        return []
+        # Windows has no /proc, and another process's arguments take more rights to read; its program doesn't
+        image = windows_image(pid) if WINDOWS and pid else ""
+        return [image] if image else []
     if not argv:  # a Vision that blanked its command line for the terminal tab (see proctitle.py)
         from vision.proctitle import process_name
 
