@@ -280,6 +280,10 @@ class EndpointTest(unittest.TestCase):
             tid = r.json()["id"]
             self.assertEqual(len(notes), 1)  # the chat it was set from says so
             self.assertTrue(notes[0]["text"].startswith("Scheduled for ") and notes[0]["text"].endswith(", daily: news"), notes)
+            # One that repeats by the minute has no clock time to name.
+            r = client.post("/scheduled", json={"prompt": "stretch", "kind": "reminder", "repeat": "every", "every_minutes": 90}, headers=auth)
+            self.assertEqual((r.status_code, r.json()["every_minutes"]), (200, 90))
+            client.delete(f"/scheduled/{r.json()['id']}", headers=auth)
             self.assertEqual(client.post("/scheduled", json={"prompt": "x", "repeat": "daily", "time": "7", "chat": "c1"},
                                          headers=auth).status_code, 400)
             self.assertEqual([t["id"] for t in client.get("/scheduled", headers=auth).json()], [tid])

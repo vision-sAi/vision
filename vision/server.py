@@ -4175,7 +4175,7 @@ def create_app(hub: Hub) -> FastAPI:
             task = hub.schedule.upsert(body)
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e))
-        hub.log(f"scheduled {task['kind']} saved: {task['title']!r} ({task['repeat']} {task['time']})")
+        hub.log(f"scheduled {task['kind']} saved: {task['title']!r} ({task['repeat']} {task.get('time') or task.get('every_minutes')})")
         hub.post({"type": "scheduled"})
         if not body.get("id") and task.get("next_run") and (home := hub.task_chat(task)) is not None:
             # Set from a chat: that chat says so, as it has no list of its own to show it in.
