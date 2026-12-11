@@ -448,7 +448,10 @@ final class PhoneRunner {
               + "Call a tool for anything that changes or is local: weather, news, prices, opening hours, scores, recent events. "
               + "Weather with no place named: call the weather tool with an empty place, which means where the user is; never ask where they are. "
               + "The reminders and calendar tools add or list the user's own items; where_am_i gives their town. "
-              + "Play music, set timers and alarms, and open apps or the user's Shortcuts with your tools when asked. "
+              + "Asked to play something, use the music tool, never a web search; a bare pause or skip means the music. "
+              + "A question about a song or an artist is a question: look it up, don't play it. "
+              + "Set timers and alarms, and open apps or run the user's Shortcuts, with your tools when asked. "
+              + "After a tool, say only what it said happened; if it says to tap something, tell them to, and don't say it is playing. "
               + "Times for tools are local, written 2026-12-10 15:00, worked out from the time now. "
               + "Name the site a web answer came from. Never invent facts or links."
             : "Answer facts you know right away. There is no internet here: for news, prices or the weather, say you can't check them offline."
@@ -464,8 +467,19 @@ final class PhoneRunner {
     /// Tool calls a reply makes, to the chat they belong to: VisionClient draws them as rows in the reply.
     var onTool: ((String, PhoneToolEvent) -> Void)?
 
+    /// What the user last typed in each chat, for the tools: their own words settle what Apple's model garbles
+    /// (which music app, whether they said "shortcut").
+    private(set) var asked: [String: String] = [:]
+
+    /// A tool's own words as the whole reply in `chat`, for a request it settled by itself: Apple's model says
+    /// "now playing" about music that is waiting for a tap.
+    func answer(_ text: String, in chat: String) { answers[chat] = text }
+    private var answers: [String: String] = [:]
+
     /// The reply to `prompt` in chat `chat`, piece by piece. `history` is everything said before it.
     func reply(chat: String, model: PhoneModel, history: [PhoneTurn], prompt: String) -> AsyncThrowingStream<String, Error> {
+        asked[chat] = prompt
+        answers[chat] = nil
         if model.isApple { return appleReply(chat: chat, history: history, prompt: prompt) }
         return AsyncThrowingStream { continuation in
             let task = Task { @MainActor in
@@ -490,6 +504,8 @@ final class PhoneRunner {
     func forget(chat: String) {
         mlxSessions[chat] = nil
         appleSessions[chat] = nil
+        asked[chat] = nil
+        answers[chat] = nil
     }
 
     func unload(_ id: String) {
@@ -598,11 +614,17 @@ final class PhoneRunner {
             var sent = ""
             do {
                 for try await snapshot in session.streamResponse(to: prompt) {
+                    if sent.isEmpty, answers[chat] != nil { break }
                     let full = snapshot.content
                     if full.hasPrefix(sent) {
                         continuation.yield(String(full.dropFirst(sent.count)))
                     }
                     sent = full
+                }
+                if sent.isEmpty, let answer = answers.removeValue(forKey: chat) {
+                    continuation.yield(answer)
+                    appleSessions[chat] = nil   // cut off mid-reply: the next turn starts from what was said
+                    return
                 }
                 appleSessions[chat] = (history.count + 2, session)
                 return
@@ -971,9 +993,9 @@ private struct PhoneMusicSection: View {
 
     private var note: String {
         switch app {
-        case .auto: "\"Play…\" plays it in Apple Music, and pause and skip work too. Without an Apple Music subscription, YouTube Music opens on a search instead."
+        case .auto: "\"Play…\" plays it in Apple Music, and pause and skip work too. Apple's live radio is free; without a subscription, songs outside your library play in YouTube Music."
         case .spotify: "\"Play…\" opens Spotify on a search for it; tap the one to play. Spotify doesn't let other apps start or skip its music."
-        case .youtube: "\"Play…\" opens YouTube Music on a search for it; tap the one to play. It doesn't let other apps start or skip its music."
+        case .youtube: "\"Play…\" finds it and starts it in YouTube Music; pause and skip stay in its app. Say \"on Apple Music\" to use that instead, or for its live radio."
         case .shortcut: "\"Play…\" runs this shortcut with what to play as its input, so it plays without a tap. For Amperfy: a new shortcut with Amperfy's search-and-play action, given the Shortcut Input. Pause and skip stay in the music app."
         }
     }
