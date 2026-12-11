@@ -2,45 +2,110 @@ package com.vision.remote.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
-/** The few Material icons the app uses, by their paths: the whole icon library is thousands more. */
+/** Lucide's icons (licenses/Lucide-ISC.txt), as the desktop app has them: only the ones drawn here, by their paths. */
 object Icons {
-    val Menu = icon("M3,18h18v-2H3v2zM3,13h18v-2H3v2zM3,6v2h18V6H3z")
-    val Add = icon("M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")
-    val Close = icon("M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z")
-    val Send = icon("M4,12l1.41,1.41L11,7.83V20h2V7.83l5.58,5.59L20,12l-8,-8 -8,8z")
-    val Stop = icon("M6,6h12v12H6z")
-    val Down = icon("M7.41,8.59L12,13.17l4.59,-4.58L18,10l-6,6 -6,-6 1.41,-1.41z")
-    val Right = icon("M8.59,16.59L13.17,12 8.59,7.41 10,6l6,6 -6,6 -1.41,-1.41z")
-    val Back = icon("M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z")
-    val Check = icon("M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z")
+    private const val DISC = "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"
+    private const val PAGE = "M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2zM14 2v5a1 1 0 0 0 1 1h5"
+
+    val Chats = icon("M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13")
+    val Add = icon("M5 12h14M12 5v14", 1.7f)
+    val Close = icon("M18 6L6 18M6 6l12 12", 2.4f)
+    val Up = icon("M5 12l7-7 7 7M12 19V5", 2.6f)
+    val ArrowDown = icon("M12 5v14M19 12l-7 7-7-7", 2.3f)
+    val Down = icon("M6 9l6 6 6-6", 2.8f)
+    val ChevronUp = icon("M18 15l-6-6-6 6", 2.8f)
+    val Right = icon("M9 18l6-6-6-6", 2.6f)
+    val Back = icon("M15 18l-6-6 6-6", 2.4f)
+    val Check = icon("M20 6L9 17l-5-5", 2.8f)
     val Copy = icon(
-        "M16,1H4c-1.1,0 -2,0.9 -2,2v14h2V3h12V1zM19,5H8c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 2,-2V7" +
-            "c0,-1.1 -0.9,-2 -2,-2zM19,21H8V7h11v14z"
+        "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2zM4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
     )
-    val File = icon("M14,2H6c-1.1,0 -1.99,0.9 -1.99,2L4,20c0,1.1 0.89,2 1.99,2H18c1.1,0 2,-0.9 2,-2V8l-6,-6zM13,9V3.5L18.5,9H13z")
+    val Share = icon("M12 2v13M16 6l-4-4-4 4M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8")
+    val File = icon("${PAGE}M10 9H8M16 13H8M16 17H8")
+    val NewFile = icon("${PAGE}M9 15h6M12 18v-6")
+    val CodeFile = icon("${PAGE}M10 12.5L8 15l2 2.5M14 12.5l2 2.5-2 2.5")
     val Photo = icon(
-        "M21,19V5c0,-1.1 -0.9,-2 -2,-2H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2zM8.5,13.5l2.5,3.01" +
-            "L14.5,12l4.5,6H5l3.5,-4.5z"
+        "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 9a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" +
+            "M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21"
     )
-    val Play = icon("M8,5v14l11,-7z")
+    val Camera = icon(
+        "M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3zM9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"
+    )
+    val Plan = icon("${DISC}M10 15V9M14 15V9")
+    val Compact = icon("M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7")
+    val Paperclip = icon(
+        "M16 6l-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"
+    )
     val Edit = icon(
-        "M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34" +
-            "c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z"
+        "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32" +
+            "a2 2 0 0 0 .83-.497zM15 5l4 4"
+    )
+    val Compose = icon(
+        "M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505" +
+            "l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"
     )
     val Pin = icon(
-        "M16,9V4h1c0.55,0 1,-0.45 1,-1s-0.45,-1 -1,-1H7C6.45,2 6,2.45 6,3s0.45,1 1,1h1v5c0,1.66 -1.34,3 -3,3v2h5.97v7l1,1" +
-            "l1,-1v-7H19v-2C17.34,12 16,10.66 16,9z"
+        "M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79" +
+            "l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
     )
-    val Computer = icon(
-        "M20,18c1.1,0 1.99,-0.9 1.99,-2L22,6c0,-1.1 -0.9,-2 -2,-2H4c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2H0v2h24v-2h-4z" +
-            "M4,6h16v10H4V6z"
+    val Folder = icon(
+        "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
     )
+    val Search = icon("M21 21l-4.34-4.34M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0")
+    val Settings = icon(
+        "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831" +
+            " 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915" +
+            " 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" +
+            "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"
+    )
+    val Terminal = icon("M7 11l2-2-2-2M11 13h4M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z")
+    /** The same on the wider screen the iPhone's has. */
+    val Computer = icon("M6.5 11.5l2.5-2.25-2.5-2.25M11.5 12h4M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", 1.8f)
+    val Clock = icon("${DISC}M12 6v6l4 2")
+    val Done = icon("${DISC}M16 9l-5.5 5.5L8 12")
+    val Failed = icon("${DISC}M15 9l-6 6M9 9l6 6")
+    val Alert = icon("${DISC}M12 8v4M12 16h.01")
+    val Warning = icon("M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01")
+    val Globe = icon("${DISC}M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20")
+    val Compass = icon("${DISC}M16.24 7.76l-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z")
+    val People = icon(
+        "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M16 3.128a4 4 0 0 1 0 7.744M22 21v-2a4 4 0 0 0-3-3.87M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"
+    )
+    val Wrench = icon(
+        "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91" +
+            "a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"
+    )
+    val Sparkles = icon(
+        "M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051" +
+            "a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051" +
+            "a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594zM20 2v4M22 4h-4M2 20a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"
+    )
+    val Scan = icon(
+        "M17 12v4a1 1 0 0 1-1 1h-4M17 3h2a2 2 0 0 1 2 2v2M17 8V7M21 17v2a2 2 0 0 1-2 2h-2M3 7V5a2 2 0 0 1 2-2h2M7 17h.01" +
+            "M7 21H5a2 2 0 0 1-2-2v-2M8 7h3a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"
+    )
+    val Keyboard = icon(
+        "M10 8h.01M12 12h.01M14 8h.01M16 12h.01M18 8h.01M6 8h.01M7 16h10M8 12h.01M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4" +
+            "a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"
+    )
+    val Download = icon("${DISC}M12 8v8M8 12l4 4 4-4")
+    val Retry = icon("M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5")
 
-    private fun icon(path: String): ImageVector = ImageVector.Builder(
-        defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f,
-    ).addPath(addPathNodes(path), fill = SolidColor(Color.Black)).build()
+    val Play = solid("M8,5v14l11,-7z")
+    val Stop = solid("M8.5,7h7a1.5,1.5 0 0 1 1.5,1.5v7a1.5,1.5 0 0 1 -1.5,1.5h-7a1.5,1.5 0 0 1 -1.5,-1.5v-7a1.5,1.5 0 0 1 1.5,-1.5z")
+
+    private fun blank() = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+
+    private fun icon(path: String, width: Float = 2f): ImageVector = blank().addPath(
+        addPathNodes(path), stroke = SolidColor(Color.Black), strokeLineWidth = width,
+        strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+    ).build()
+
+    private fun solid(path: String): ImageVector = blank().addPath(addPathNodes(path), fill = SolidColor(Color.Black)).build()
 }

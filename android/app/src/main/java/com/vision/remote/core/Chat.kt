@@ -22,6 +22,11 @@ data class ChatInfo(
     val project: String = "",
     val pinned: Boolean = false,
     val updated: Double = 0.0,
+    val contextTokens: Int = 0,     // what the model read on its last call, and its window: the composer's gauge
+    val contextWindow: Int = 0,     // 0 until the computer has said
+    val mode: String = "",          // "auto", or "plan": it proposes and waits for a yes
+    val suggestion: String = "",    // what the computer guesses the user says next
+    val shellRunning: Boolean = false,
 ) {
     companion object {
         fun from(ev: JsonObject): ChatInfo? = ev.string("chat")?.let { id ->
@@ -43,6 +48,11 @@ data class ChatInfo(
                 project = ev.string("project").orEmpty(),
                 pinned = ev.bool("pinned") ?: false,
                 updated = ev.double("updated") ?: 0.0,
+                contextTokens = ev.obj("context")?.int("tokens") ?: 0,
+                contextWindow = ev.obj("context")?.int("window") ?: 0,
+                mode = ev.string("mode").orEmpty(),
+                suggestion = ev.string("suggestion").orEmpty(),
+                shellRunning = ev.bool("shell_running") ?: false,
             )
         }
     }
@@ -69,7 +79,10 @@ data class Question(val question: String, val header: String, val multiSelect: B
 }
 
 /** The models there are to pick from, with the current one's effort levels (GET /models). */
-data class ModelCatalogue(val tabs: List<Tab>, val efforts: List<Entry>, val current: String, val effort: String) {
+data class ModelCatalogue(
+    val tabs: List<Tab>, val efforts: List<Entry>, val current: String, val effort: String,
+    val folder: String = "",  // where a new chat would work; only told when no chat is asked about
+) {
     data class Entry(val id: String, val label: String, val description: String)
     data class Tab(val name: String, val models: List<Entry>)
 
@@ -82,7 +95,7 @@ data class ModelCatalogue(val tabs: List<Tab>, val efforts: List<Entry>, val cur
 
         fun from(o: JsonObject) = ModelCatalogue(
             o.objects("tabs").map { Tab(it.string("tab").orEmpty(), entries(it.objects("models"))) },
-            entries(o.objects("efforts")), o.string("current").orEmpty(), o.string("effort").orEmpty(),
+            entries(o.objects("efforts")), o.string("current").orEmpty(), o.string("effort").orEmpty(), o.string("folder").orEmpty(),
         )
     }
 }

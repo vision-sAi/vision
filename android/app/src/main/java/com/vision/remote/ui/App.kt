@@ -1,47 +1,47 @@
 package com.vision.remote.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.SmallFloatingActionButton
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,157 +49,203 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.vision.remote.R
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.Role
+import com.vision.remote.core.lastHolding
 import com.vision.remote.net.Composer
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.IOException
-
-private enum class Page { Chat, Settings, Pair }
 
 @Composable
 fun App(client: VisionClient, composer: Composer) {
     val status by client.status.collectAsStateWithLifecycle()
-    var page by rememberSaveable { mutableStateOf(Page.Chat) }
-    val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(client) {
-        for (line in client.toasts) {
-            snackbar.currentSnackbarData?.dismiss()  // the newest says what matters now
-            launch { snackbar.showSnackbar(line) }
-        }
-    }
-    Surface(color = MaterialTheme.colorScheme.background) {
-        Box(Modifier.fillMaxSize()) {
+    var pairing by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf<Page?>(null) }
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             when {
-                status.current == null -> PairScreen(client, onDone = { page = Page.Chat }, onBack = null)
-                page == Page.Pair -> PairScreen(client, onDone = { page = Page.Chat }, onBack = { page = Page.Settings })
-                page == Page.Settings -> SettingsScreen(client, status, onPair = { page = Page.Pair }, onBack = { page = Page.Chat })
-                else -> ChatPage(client, composer, status) { page = Page.Settings }
+                status.current == null -> PairScreen(client, onDone = {}, onBack = null)
+                pairing -> PairScreen(client, onDone = { pairing = false }, onBack = { pairing = false })
+                else -> ChatPage(client, composer, status) { page = it }
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp))
+            Toasts(client.toasts, Modifier.statusBarsPadding())
+        }
+        val close = { page = null }
+        if (status.current != null) when (page) {
+            Page.Settings -> SettingsSheet(client, status, onPair = {
+                page = null
+                pairing = true
+            }, close)
+            Page.Folder -> FolderSheet(client, "Start here", client.talk::moveTo, close)
+            Page.Saved, null -> Unit  // the drawer's: ChatPage closes it when one is picked
         }
     }
 }
 
+/** What can be up over the chat. */
+enum class Page { Settings, Folder, Saved }
+
+/** The bar's height under the clock, as the iPhone's. */
+private val BAR = 52.dp
+
 @Composable
-private fun ChatPage(client: VisionClient, composer: Composer, status: VisionClient.Status, onSettings: () -> Unit) {
+private fun ChatPage(client: VisionClient, composer: Composer, status: VisionClient.Status, onPage: (Page) -> Unit) {
     val state by client.talk.state.collectAsStateWithLifecycle()
-    val drawer = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
+    val slide = rememberDrawerSlide()
     val focus = LocalFocusManager.current
-    var picking by rememberSaveable { mutableStateOf(false) }
-    BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
-    ModalNavigationDrawer(
-        drawerState = drawer,
-        drawerContent = { ChatsDrawer(client, state, status, onSettings) { scope.launch { drawer.close() } } },
+    val picker = rememberPicker(client, state, status)
+    val menu = remember { AttachMenu() }
+    var find by remember { mutableStateOf("") }
+    var saved by rememberSaveable { mutableStateOf(false) }
+    SideDrawer(
+        slide, pulls = picker.open == null && !menu.open,
+        drawer = { ChatsDrawer(client, state, status, { onPage(Page.Settings) }, { saved = true }, { find = it }) {
+            focus.clearFocus()
+            slide.settle(false)
+        } },
     ) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            TopBar(
-                client, state, status,
-                onMenu = {
-                    focus.clearFocus()
-                    scope.launch { drawer.open() }
-                },
-                onModel = { picking = true },
-            )
-            Trouble(status)
-            BoxWithConstraints(Modifier.weight(1f)) {
-                val room = maxHeight
-                Column(Modifier.fillMaxSize()) {
-                    if (state.messages.isEmpty()) EmptyChat(state, Modifier.weight(1f)) else Transcript(state, client, Modifier.weight(1f))
-                    Box(Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
-                        val form = state.form
-                        if (form.isNotEmpty()) QuestionCard(form, room * 0.5f, client.talk::answer) else ComposerBar(composer, client, state)
-                    }
+        Box(Modifier.fillMaxSize().chatBackground()) {
+            var foot by remember { mutableIntStateOf(0) }
+            val below = with(LocalDensity.current) { foot.toDp() }
+            val sides = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            if (state.messages.none { !it.queued }) EmptyChat(state, status, picker, sides.padding(bottom = below)) { onPage(Page.Folder) }
+            else Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" }
+            StatusBarFade()
+            TopBar(client, state, status, sides) {
+                focus.clearFocus()
+                slide.settle(true)
+            }
+            val blur by animateDpAsState(if (picker.open == null) 0.dp else 10.dp, label = "under the slider")
+            Column(
+                Modifier.align(Alignment.BottomCenter).widthIn(max = 720.dp).fillMaxWidth().onSizeChanged { foot = it.height }
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 6.dp).then(if (blur > 0.dp) Modifier.blur(blur, BlurredEdgeTreatment.Unbounded) else Modifier),
+                Arrangement.spacedBy(8.dp),
+            ) {
+                Queued(state.messages.filter { it.queued }, client)
+                val form = state.form
+                if (form.isNotEmpty()) QuestionCard(form, client.talk::answer) else ComposerBar(composer, client, state, status, picker, menu)
+            }
+            AttachCard(menu, composer, client, state)
+            PickerOverlay(picker)
+        }
+    }
+    if (saved) SavedChatsSheet(client, onOpen = { slide.settle(false) }) { saved = false }
+}
+
+/** The page's own colour with a violet wash at its top. */
+@Composable
+private fun Modifier.chatBackground(): Modifier {
+    val page = MaterialTheme.colorScheme.background
+    val wash = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
+    return drawBehind {
+        drawRect(page)
+        val reach = 260.dp.toPx()
+        drawRect(Brush.verticalGradient(listOf(wash, wash.copy(alpha = 0f)), 0f, reach), size = Size(size.width, reach))
+    }
+}
+
+/** Messages go under the clock and the battery without running into them. */
+@Composable
+private fun BoxScope.StatusBarFade() {
+    val colour = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f).compositeOver(MaterialTheme.colorScheme.background)
+    val height = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(
+        Modifier.align(Alignment.TopCenter).fillMaxWidth().height(height + 6.dp)
+            .background(Brush.verticalGradient(0f to colour, 0.6f to colour.copy(alpha = 0.92f), 1f to colour.copy(alpha = 0f)))
+    )
+}
+
+/** …and fade out behind the composer. */
+@Composable
+private fun BoxScope.FootFade(height: Dp) {
+    val page = MaterialTheme.colorScheme.background
+    Box(
+        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(height)
+            .background(Brush.verticalGradient(0f to page.copy(alpha = 0f), 0.5f to page.copy(alpha = 0.85f), 1f to page))
+    )
+}
+
+@Composable
+private fun TopBar(client: VisionClient, state: ChatsState, status: VisionClient.Status, modifier: Modifier, onMenu: () -> Unit) {
+    val panes = LocalPanes.current
+    val others = state.chats.filter { it.id != state.active?.id }
+    val badge = if (others.any { it.waiting }) panes.waiting else if (others.any { it.busy }) panes.working else null
+    Column(modifier.statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.fillMaxWidth().height(BAR).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassButton(Icons.Chats, "Chats", badge = badge, onClick = onMenu)
+            Box(Modifier.weight(1f), Alignment.Center) {
+                val words = when (status.link) {
+                    Link.Online -> null
+                    Link.Connecting -> "Connecting…"
+                    Link.Offline -> "Not connected"
+                    Link.Rejected -> "Pair again"
                 }
+                // With nothing said yet the scout's face tells it.
+                if (words != null && state.messages.isNotEmpty()) Capsule(words)
+            }
+            val chat = state.active
+            GlassButton(
+                Icons.Computer, "Open on computer", enabled = status.link == Link.Online && chat != null && chat.source != "terminal", glyph = 23.dp,
+            ) { client.talk.openOnComputer() }
+        }
+        val trouble = if (status.link == Link.Rejected) {
+            "The access key was rejected. Run `vision pair` on the computer and scan the code again, in Settings."
+        } else status.trouble
+        AnimatedVisibility(trouble != null) {
+            Capsule(trouble.orEmpty().replace("`", ""), Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+        }
+    }
+}
+
+@Composable
+private fun EmptyChat(state: ChatsState, status: VisionClient.Status, picker: Picker, modifier: Modifier, onFolder: () -> Unit) {
+    val focus = LocalFocusManager.current
+    Column(
+        modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { focus.clearFocus() } }.statusBarsPadding(),
+        Arrangement.Center, Alignment.CenterHorizontally,
+    ) {
+        Scout(Mood.of(status.link), 99.dp)
+        val chat = state.active
+        val folder = chat?.folder ?: state.nextFolder?.label ?: picker.catalogue?.folder.orEmpty()
+        if (status.link == Link.Online && folder.isNotEmpty()) {
+            Spacer(Modifier.height(22.dp))
+            // A project's folder is the project's, so there is nothing to pick.
+            val fixed = chat?.project?.isNotEmpty() == true
+            Row(
+                Modifier.padding(horizontal = 36.dp).press(!fixed, "Choose another folder", onClick = onFolder).height(40.dp),
+                Arrangement.spacedBy(7.dp), Alignment.CenterVertically,
+            ) {
+                val ink = MaterialTheme.colorScheme.onSurfaceVariant
+                Icon(Icons.Folder, null, Modifier.size(16.dp), tint = ink)
+                Text(folder, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall, color = ink)
+                if (!fixed) Icon(Icons.Down, null, Modifier.size(12.dp), tint = ink)
             }
         }
     }
-    if (picking) ModelSheet(client, state) { picking = false }
 }
 
 @Composable
-private fun TopBar(client: VisionClient, state: ChatsState, status: VisionClient.Status, onMenu: () -> Unit, onModel: () -> Unit) {
-    val chat = state.active
-    // With no chat open the computer is asked what the next one would run on.
-    val nextModel by produceState("", chat == null, state.nextModel, state.nextEffort, status.link) {
-        if (chat == null && status.link == Link.Online) value = try {
-            client.models().let { it.label(it.current) ?: it.current }
-        } catch (_: IOException) {
-            ""
-        }
-    }
-    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onMenu) { Icon(Icons.Menu, "Chats") }
-        Column(
-            Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = status.link == Link.Online, onClickLabel = "Change the model", onClick = onModel)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-        ) {
-            Text(
-                chat?.let(state::name) ?: "New chat", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-            )
-            val model = if (chat != null) listOf(chat.model, chat.effort).filter(String::isNotEmpty).joinToString(" · ") else nextModel
-            val under = when (status.link) {
-                Link.Online -> model
-                Link.Connecting -> "Connecting…"
-                Link.Offline -> "Not connected"
-                Link.Rejected -> "Pair again"
-            }
-            if (under.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(under, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (status.link == Link.Online) Icon(Icons.Down, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        IconButton(client.talk::startNewChat, enabled = chat != null) { Icon(Icons.Add, "New chat") }
-    }
-}
-
-/** Why there is no connection, when it takes more than a moment. */
-@Composable
-private fun Trouble(status: VisionClient.Status) {
-    val words = if (status.link == Link.Rejected) {
-        "The access key was rejected. Run `vision pair` on the computer and scan the code again, in Settings."
-    } else status.trouble
-    AnimatedVisibility(words != null) {
-        Text(
-            words.orEmpty().replace("`", ""), style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(12.dp),
-        )
-    }
-}
-
-@Composable
-private fun EmptyChat(state: ChatsState, modifier: Modifier) {
-    Column(modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterHorizontally) {
-        Image(painterResource(R.drawable.vision_face), null, Modifier.size(102.dp, 92.dp))
-        val folder = state.active?.folder.orEmpty()
-        if (folder.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            Text(
-                folder, Modifier.widthIn(max = 300.dp), maxLines = 1, overflow = TextOverflow.StartEllipsis,
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun Transcript(state: ChatsState, client: VisionClient, modifier: Modifier) {
+private fun Transcript(state: ChatsState, client: VisionClient, room: PaddingValues, modifier: Modifier, find: String, onFound: () -> Unit) {
     val chat = state.active?.id
-    val messages = state.messages
+    val messages = remember(state.messages) { state.messages.filterNot { it.queued } }
+    val focus = LocalFocusManager.current
     val list = remember(chat) { LazyListState() }
     // At the bottom the list follows the reply as it grows; scrolled up to read, it stays where it is.
     var follow by remember(chat) { mutableStateOf(true) }
@@ -210,24 +256,43 @@ private fun Transcript(state: ChatsState, client: VisionClient, modifier: Modifi
                 if (follow && below && layout.totalItemsCount > 0) list.scrollToItem(layout.totalItemsCount - 1, FAR)
             }
     }
-    val sent = messages.lastOrNull { it.role == Role.User }?.id
-    LaunchedEffect(sent) { follow = true }
-    val scope = rememberCoroutineScope()
-    Box(modifier) {
-        LazyColumn(
-            Modifier.fillMaxSize(), list, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            items(messages, key = { it.id }, contentType = { it.role }) { MessageRow(it, client) }
+    // Opened from a search: to the newest message holding the words, once it has loaded, or not at all.
+    LaunchedEffect(find, messages) {
+        val at = if (find.isEmpty()) -1 else messages.lastHolding(find)
+        if (at >= 0) {
+            follow = false
+            list.scrollToItem(at)
+            onFound()
         }
-        if (!follow && list.canScrollForward) SmallFloatingActionButton(
-            {
+    }
+    LaunchedEffect(find) {
+        if (find.isNotEmpty()) {
+            delay(5000)
+            onFound()
+        }
+    }
+    val sent = messages.lastOrNull { it.role == Role.User }?.id
+    LaunchedEffect(sent) { if (find.isEmpty()) follow = true }  // not the one a search just scrolled to
+    val scope = rememberCoroutineScope()
+    Box(modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { focus.clearFocus() } }, list, contentPadding = room,
+            verticalArrangement = Arrangement.spacedBy(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            items(messages, key = { it.id }, contentType = { it.role }) {
+                Box(Modifier.widthIn(max = 720.dp).fillMaxWidth()) { MessageRow(it, client) }
+            }
+        }
+        FootFade(room.calculateBottomPadding())
+        AnimatedVisibility(
+            !follow && list.canScrollForward, Modifier.align(Alignment.BottomCenter).padding(bottom = room.calculateBottomPadding()),
+            enter = scaleIn(initialScale = 0.85f) + fadeIn(), exit = scaleOut(targetScale = 0.85f) + fadeOut(),
+        ) {
+            GlassButton(Icons.ArrowDown, "Jump to latest", size = 38.dp, glyph = 18.dp) {
                 follow = true
                 scope.launch { list.scrollToItem(messages.lastIndex, FAR) }
-            },
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) { Icon(Icons.Down, "To the latest") }
+            }
+        }
     }
 }
 

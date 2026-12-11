@@ -220,7 +220,19 @@ data class ToolRow(
             return listOf(if (done) did else doing, subject).filter(String::isNotEmpty).joinToString(" ")
         }
 
+    /** The same without what it works on, for a line that gives that its own: `Running`, then `Ran`. */
+    val verb: String
+        get() = (VERBS[name]?.let { if (done) it.second else it.first } ?: name.ifEmpty { if (done) "Tool" else "Working" }).removeSuffix(":")
+
+    /** Only waiting on the user (a plan to approve, a question): nothing is running. */
+    val waitsOnUser: Boolean get() = !done && (name == "ExitPlanMode" || name == "AskUserQuestion")
+
     companion object {
+        /** Every edit by itself, with the calls between edits together: how the reply draws them. */
+        fun groups(rows: List<ToolRow>): List<List<ToolRow>> = buildList<MutableList<ToolRow>> {
+            for (row in rows) if (row.isEdit || isEmpty() || last().last().isEdit) add(mutableListOf(row)) else last() += row
+        }
+
         private val EDITS = setOf("Edit", "MultiEdit", "Write", "NotebookEdit")
         private val VERBS = mapOf(
             "Read" to ("Reading" to "Read"), "Edit" to ("Editing" to "Edited"), "MultiEdit" to ("Editing" to "Edited"),

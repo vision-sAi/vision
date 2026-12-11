@@ -4,10 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import com.vision.remote.core.Conversation
+import com.vision.remote.core.FolderListing
 import com.vision.remote.core.Message
 import com.vision.remote.core.ModelCatalogue
 import com.vision.remote.core.Outgoing
 import com.vision.remote.core.PairingCode
+import com.vision.remote.core.SavedChat
+import com.vision.remote.core.SearchHit
 import com.vision.remote.core.Staleness
 import com.vision.remote.core.int
 import com.vision.remote.core.parseArray
@@ -323,6 +326,20 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         val query = if (chat != null) mapOf("chat" to chat.id, "model" to looking)
         else mapOf("model" to (looking ?: s.nextModel), "effort" to s.nextEffort)
         return ModelCatalogue.from(parseObject(http.text(get("models", query))) ?: throw IOException("no list of models"))
+    }
+
+    /** A folder and its subfolders; null is where the picker starts. */
+    suspend fun folders(path: String?): FolderListing =
+        parseObject(http.text(get("folders", mapOf("path" to path))))?.let(FolderListing::from) ?: throw IOException("no such folder")
+
+    suspend fun savedChats(): List<SavedChat> =
+        parseArray(http.text(get("sessions"))).orEmpty().filterIsInstance<JsonObject>().mapNotNull(SavedChat::from)
+
+    /** What was said in the open chats; nothing from a Vision too old to be asked. */
+    suspend fun search(words: String): List<SearchHit> = try {
+        parseArray(http.text(get("search", mapOf("q" to words)))).orEmpty().filterIsInstance<JsonObject>().mapNotNull(SearchHit::from)
+    } catch (_: IOException) {
+        emptyList()
     }
 
     /** Put a file on the computer; its path there is what a message names it by. */

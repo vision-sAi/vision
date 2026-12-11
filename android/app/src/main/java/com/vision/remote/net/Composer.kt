@@ -9,7 +9,10 @@ import android.provider.OpenableColumns
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.vision.remote.core.Message
 import com.vision.remote.core.Outgoing
 import kotlinx.coroutines.CoroutineScope
@@ -41,14 +44,23 @@ data class Attachment(
 class Composer(private val scope: CoroutineScope, private val files: ContentResolver, private val client: VisionClient) {
     val text = TextFieldState()
     val attachments = mutableStateListOf<Attachment>()
+
+    /** Shell mode: what is typed runs on the computer as a command. A "!" typed first turns it on. */
+    var shell by mutableStateOf(false)
     private val uploads = mutableMapOf<Long, Job>()
     private val ids = AtomicLong()
 
     val uploading: Boolean get() = attachments.any { it.path == null }
-    val canSend: Boolean get() = !uploading && (text.text.isNotBlank() || attachments.isNotEmpty())
+    val canSend: Boolean get() = !uploading && (text.text.isNotBlank() || (attachments.isNotEmpty() && !shell))
 
     fun send() {
         if (!canSend) return
+        if (shell) {
+            if (!client.talk.runShell(text.text.toString())) return
+            text.clearText()  // what is attached waits for a message
+            shell = false
+            return
+        }
         if (client.talk.send(Outgoing(text.text.toString(), attachments.mapNotNull(Attachment::path)))) clear()
     }
 
@@ -57,10 +69,12 @@ class Composer(private val scope: CoroutineScope, private val files: ContentReso
         uploads.clear()
         attachments.clear()
         text.clearText()
+        shell = false
     }
 
     /** A message that comes back (taken out of the queue, or never sent) goes above whatever has been typed since. */
     fun takeBack(message: Outgoing) {
+        shell = false
         val typed = text.text.toString()
         text.setTextAndPlaceCursorAtEnd(listOf(message.text, typed).filter(String::isNotBlank).joinToString("\n"))
         attachments.addAll(0, message.attachments.map {

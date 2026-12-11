@@ -2,141 +2,242 @@ package com.vision.remote.ui
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.vision.remote.core.ChatInfo
 import com.vision.remote.core.ChatsState
+import com.vision.remote.core.Message
+import com.vision.remote.core.SearchHit
 import com.vision.remote.net.VisionClient
+import com.vision.remote.net.VisionClient.Link
+import kotlinx.coroutines.delay
 
-/** Every chat open on the computer, pinned ones first, then the latest spoken in. */
+/** Every chat open on the computer: pinned ones first, then those at work, then the latest spoken in. */
 @Composable
-fun ChatsDrawer(client: VisionClient, state: ChatsState, status: VisionClient.Status, onSettings: () -> Unit, onClose: () -> Unit) {
-    val panes = LocalPanes.current
-    val chats = state.chats.sortedWith(compareByDescending(ChatInfo::pinned).thenByDescending(ChatInfo::updated))
-    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-        Column(
-            Modifier.fillMaxHeight().widthIn(max = 340.dp).fillMaxWidth(0.86f).drawBehind {
-                drawRect(panes.backdrop)
-                val reach = maxOf(size.width, size.height)
-                val top = Offset(-0.1f * size.width, -0.05f * size.height)
-                val bottom = Offset(1.1f * size.width, 1.05f * size.height)
-                drawRect(Brush.radialGradient(listOf(panes.glowTop, panes.glowTop.copy(alpha = 0f)), top, reach * 0.75f))
-                drawRect(Brush.radialGradient(listOf(panes.glowBottom, panes.glowBottom.copy(alpha = 0f)), bottom, reach * 0.7f))
-            }.systemBarsPadding().padding(horizontal = 12.dp),
-        ) {
-            Text(
-                "Chats", Modifier.padding(start = 12.dp, top = 18.dp, bottom = 10.dp),
-                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
-            )
-            LazyColumn(Modifier.weight(1f)) {
-                items(chats, key = ChatInfo::id) { chat ->
-                    ChatRow(chat, state, client) {
+fun ChatsDrawer(
+    client: VisionClient, state: ChatsState, status: VisionClient.Status, onSettings: () -> Unit, onSaved: () -> Unit, onFind: (String) -> Unit,
+    onPicked: () -> Unit,
+) {
+    val search = rememberTextFieldState()
+    val onClose = {
+        search.clearText()  // next time the drawer starts with every chat again
+        onPicked()
+    }
+    val words = search.text.trim()
+    val chats = state.chats.sortedWith(compareByDescending(ChatInfo::busy).thenByDescending(ChatInfo::updated))
+        .filter { words.isEmpty() || state.name(it).contains(words, ignoreCase = true) || it.folder.contains(words, ignoreCase = true) }
+    val (pinned, rest) = chats.partition(ChatInfo::pinned)
+    // What was said inside them is the computer's to search: asked once the typing pauses.
+    var hits by remember { mutableStateOf(emptyList<SearchHit>()) }
+    LaunchedEffect(words.toString()) {
+        if (words.length < 2) hits = emptyList()
+        else {
+            delay(250)
+            hits = client.search(words.toString())
+        }
+    }
+    val inside = hits.filter { hit -> !hit.inTitle && chats.none { it.id == hit.chat } }.mapNotNull { hit -> state.chats.firstOrNull { it.id == hit.chat }?.let { it to hit } }
+    Box(Modifier.fillMaxSize().systemBarsPadding()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp, 10.dp, 12.dp, 76.dp)) {
+            item("name") {
+                Text("Vision", Modifier.padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+            }
+            item("search") { SearchField(search, "Search chats") }
+            fun rows(of: List<ChatInfo>) = items(of, key = ChatInfo::id) { chat ->
+                ChatRow(chat, state, client, Modifier.animateItem()) {
+                    client.talk.select(chat.id)
+                    onClose()
+                }
+            }
+            if (pinned.isNotEmpty()) {
+                title("Pinned")
+                rows(pinned)
+            }
+            if (rest.isNotEmpty() || (pinned.isEmpty() && inside.isEmpty())) title("Chats")
+            if (chats.isEmpty() && inside.isEmpty()) item("none") {
+                Text(
+                    if (words.isEmpty()) "No chats open" else "Nothing matches", Modifier.padding(12.dp, 10.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            rows(rest)
+            if (inside.isNotEmpty()) {
+                title("In the conversation")
+                items(inside, key = { (chat, _) -> "in ${chat.id}" }) { (chat, hit) ->
+                    HitRow(state.name(chat), hit.snippet) {
                         client.talk.select(chat.id)
+                        onFind(words.toString())
                         onClose()
                     }
                 }
             }
-            DrawerButton("New chat", Icons.Add) {
+        }
+        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            NewChat(status.link == Link.Online) {
                 client.talk.startNewChat()
                 onClose()
             }
-            DrawerButton(status.current?.name ?: "Settings", Icons.Computer) {
-                onClose()
-                onSettings()
-            }
+            Spacer(Modifier.weight(1f))
+            GlassButton(Icons.Clock, "Earlier conversations", enabled = status.link == Link.Online, size = 48.dp, onClick = onSaved)
+            Spacer(Modifier.width(10.dp))
+            GlassButton(Icons.Settings, "Settings", size = 48.dp, onClick = onSettings)
         }
     }
 }
 
-@Composable
-private fun DrawerButton(label: String, icon: ImageVector, onClick: () -> Unit) = Row(
-    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(12.dp),
-    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
-) {
-    Icon(icon, null, Modifier.size(20.dp))
-    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+private fun LazyListScope.title(words: String) = item("title $words") {
+    Text(words, Modifier.padding(12.dp, 22.dp, 12.dp, 6.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
 }
 
 @Composable
-private fun ChatRow(chat: ChatInfo, state: ChatsState, client: VisionClient, onOpen: () -> Unit) {
-    var menu by remember { mutableStateOf(false) }
-    val here = state.active?.id == chat.id
-    Box {
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                .background(if (here) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
-                .combinedClickable(onLongClickLabel = "Pin or close", onLongClick = { menu = true }, onClick = onOpen)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(state.name(chat), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                val under = listOf(
-                    if (chat.source == "terminal") "in a terminal" else "",
-                    chat.model,
-                    if (chat.updated > 0) DateUtils.getRelativeTimeSpanString((chat.updated * 1000).toLong()).toString() else "",
-                ).filter(String::isNotEmpty).joinToString(" · ")
-                Text(
-                    under, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+fun SearchField(words: TextFieldState, hint: String) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    BasicTextField(
+        words, Modifier.padding(horizontal = 4.dp).padding(top = 12.dp).fillMaxWidth(),
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = ink), cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        lineLimits = TextFieldLineLimits.SingleLine,
+        decorator = { field ->
+            Row(
+                Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(ink.copy(alpha = 0.07f)).padding(horizontal = 12.dp),
+                Arrangement.spacedBy(9.dp), Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Search, null, Modifier.size(18.dp), tint = quiet)
+                Box(Modifier.weight(1f)) {
+                    if (words.text.isEmpty()) Text(hint, color = quiet)
+                    field()
+                }
+                if (words.text.isNotEmpty()) Icon(
+                    Icons.Close, "Clear search", Modifier.press { words.clearText() }.size(24.dp).padding(5.dp), tint = quiet,
                 )
             }
-            if (chat.pinned) Icon(Icons.Pin, "Pinned", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (chat.waiting) Dot(LocalPanes.current.waiting, "Needs you")
-            else if (chat.busy) Dot(MaterialTheme.colorScheme.primary, "Working")
+        },
+    )
+}
+
+@Composable
+private fun NewChat(enabled: Boolean, onClick: () -> Unit) {
+    val colours = LocalPanes.current.pill
+    Row(
+        Modifier.alpha(if (enabled) 1f else 0.5f).press(enabled, "New chat", onClick = onClick)
+            .dropShadow(CircleShape, Shadow(14.dp, colours[0], offset = DpOffset(0.dp, 4.dp), alpha = 0.38f))
+            .height(48.dp).clip(CircleShape).background(Brush.linearGradient(colours)).padding(horizontal = 20.dp),
+        Arrangement.spacedBy(9.dp), Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Compose, null, Modifier.size(19.dp), tint = Color.White)
+        Text("Chat", color = Color.White, style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+@Composable
+private fun ChatRow(chat: ChatInfo, state: ChatsState, client: VisionClient, modifier: Modifier, onOpen: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val here = state.active?.id == chat.id
+    val accent = MaterialTheme.colorScheme.primary
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val shape = RoundedCornerShape(14.dp)
+    Box(modifier.padding(vertical = 1.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clip(shape)
+                .then(if (here) Modifier.background(accent.copy(alpha = 0.16f)).border(1.dp, accent.copy(alpha = 0.35f), shape) else Modifier)
+                .combinedClickable(onLongClickLabel = "Pin or close", onLongClick = { menu = true }, onClick = onOpen)
+                .semantics { selected = here }.padding(horizontal = 12.dp).height(54.dp),
+            Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+        ) {
+            if (chat.waiting) Dot(LocalPanes.current.waiting, "Needs you") else if (chat.busy) Dot(LocalPanes.current.working, "Working")
+            Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
+                Text(state.name(chat), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+                    if (chat.source == "terminal") Icon(Icons.Computer, "In a terminal", Modifier.size(14.dp), tint = quiet)
+                    // The model is what gives way when the line is too long: the time and the folder stay whole.
+                    val model = listOf(chat.model, if (chat.waiting) "" else chat.effort).filter(String::isNotEmpty).joinToString(" ")
+                    val rest = listOf(said(chat), Message.baseName(chat.folder)).filter(String::isNotEmpty).joinToString(" · ")
+                    if (model.isNotEmpty()) Text(
+                        model, Modifier.weight(1f, fill = false), quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(if (model.isEmpty()) rest else "· $rest", color = quiet, maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
-        DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem({ Text(if (chat.pinned) "Unpin" else "Pin") }, {
+        Choices(menu, { menu = false }) {
+            Choice(if (chat.pinned) "Unpin" else "Pin", Icons.Pin) {
                 menu = false
                 client.talk.setPinned(chat.id, !chat.pinned)
-            })
-            DropdownMenuItem({ Text("Close") }, {
+            }
+            Choice(if (chat.source == "terminal") "Quit" else "Close", Icons.Close, danger = true) {
                 menu = false
                 client.talk.close(chat.id)
-            })
+            }
         }
     }
 }
 
 @Composable
-private fun Dot(colour: Color, says: String) =
+private fun HitRow(name: String, snippet: String, onOpen: () -> Unit) = Column(
+    Modifier.fillMaxWidth().press(sink = 0.98f, onClick = onOpen).padding(horizontal = 12.dp, vertical = 7.dp), Arrangement.spacedBy(1.dp),
+) {
+    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+    Text(snippet, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+}
+
+private fun said(chat: ChatInfo): String = when {
+    chat.waiting -> "needs your answer"
+    chat.busy -> "working…"
+    chat.updated <= 0 -> "idle"
+    System.currentTimeMillis() - chat.updated * 1000 < DateUtils.MINUTE_IN_MILLIS -> "just now"
+    else -> DateUtils.getRelativeTimeSpanString(
+        (chat.updated * 1000).toLong(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE,
+    ).toString()
+}
+
+@Composable
+fun Dot(colour: Color, says: String) =
     Box(Modifier.size(8.dp).clip(CircleShape).background(colour).semantics { contentDescription = says })
