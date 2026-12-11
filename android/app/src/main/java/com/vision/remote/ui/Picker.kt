@@ -62,14 +62,15 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.ModelCatalogue
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
 import com.vision.remote.net.explain
-import kotlinx.coroutines.launch
 import java.io.IOException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /**
  * The model and effort for the chat on screen, or for the one the next message opens: two words in the composer, each
@@ -142,7 +143,8 @@ fun rememberPicker(client: VisionClient, state: ChatsState, status: VisionClient
     val picker = remember(client) { Picker(client) }
     val chat = state.active
     val online = status.link == Link.Online
-    LaunchedEffect(picker, chat?.id, chat?.modelId, chat?.effort, state.nextModel, state.nextEffort, online, status.current?.id) {
+    val defaults by client.defaultChanges.collectAsStateWithLifecycle()
+    LaunchedEffect(picker, defaults, chat?.id, chat?.modelId, chat?.effort, state.nextModel, state.nextEffort, online, status.current?.id) {
         if (online) picker.load()
     }
     LaunchedEffect(chat?.id, chat?.busy, online) { if (chat?.busy == true || !online) picker.open = null }

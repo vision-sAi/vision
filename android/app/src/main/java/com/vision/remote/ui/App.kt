@@ -77,14 +77,16 @@ fun App(client: VisionClient, composer: Composer) {
     val status by client.status.collectAsStateWithLifecycle()
     var pairing by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableStateOf<Page?>(null) }
-    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+    val toasts = remember { ToastLines() }
+    LaunchedEffect(client) { toasts.play(client.toasts) }
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground, LocalToasts provides toasts) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             when {
                 status.current == null -> PairScreen(client, onDone = {}, onBack = null)
                 pairing -> PairScreen(client, onDone = { pairing = false }, onBack = { pairing = false })
                 else -> ChatPage(client, composer, status) { page = it }
             }
-            Toasts(client.toasts, Modifier.statusBarsPadding())
+            Toasts(Modifier.statusBarsPadding())
         }
         val close = { page = null }
         if (status.current != null) when (page) {

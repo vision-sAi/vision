@@ -5,17 +5,30 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import com.vision.remote.core.Conversation
 import com.vision.remote.core.FolderListing
+import com.vision.remote.core.LibraryItem
+import com.vision.remote.core.MemoryFact
+import com.vision.remote.core.MemoryPage
 import com.vision.remote.core.Message
 import com.vision.remote.core.ModelCatalogue
 import com.vision.remote.core.Outgoing
 import com.vision.remote.core.PairingCode
+import com.vision.remote.core.Permissions
 import com.vision.remote.core.SavedChat
+import com.vision.remote.core.ScheduledTask
 import com.vision.remote.core.SearchHit
 import com.vision.remote.core.Staleness
+import com.vision.remote.core.UsageCard
+import com.vision.remote.core.bool
 import com.vision.remote.core.int
+import com.vision.remote.core.objects
 import com.vision.remote.core.parseArray
 import com.vision.remote.core.parseObject
 import com.vision.remote.core.string
+import com.vision.remote.core.strings
+import com.vision.remote.core.toJson
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,13 +41,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
+import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 /**
  * The phone's end of `vision serve`: one WebSocket for the conversation, plain requests for pictures, lists and uploads.
@@ -64,6 +78,12 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     /** Lines to show over the chat for a moment, and messages that go back to the composer. */
     val toasts = Channel<String>(Channel.BUFFERED)
     val returned = Channel<Outgoing>(Channel.BUFFERED)
+
+    /** Counts up when what is scheduled, or what a new chat starts on, has changed: whoever shows it asks again. */
+    private val _scheduleChanges = MutableStateFlow(0)
+    val scheduleChanges: StateFlow<Int> = _scheduleChanges.asStateFlow()
+    private val _defaultChanges = MutableStateFlow(0)
+    val defaultChanges: StateFlow<Int> = _defaultChanges.asStateFlow()
 
     private val http = Http()
     private val sockets = http.client.newBuilder()
@@ -256,6 +276,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
                 _status.value = _status.value.copy(staleness = Staleness.of(serverProtocol, frame.string("update")))
                 link(Link.Online)
             }
+            "scheduled" -> _scheduleChanges.value += 1
             "update" -> _status.value = _status.value.copy(staleness = Staleness.of(serverProtocol, frame.string("update")))
         }
         talk.handle(frame)
@@ -342,6 +363,58 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         emptyList()
     }
 
+    private fun post(path: String, body: JsonObject, query: Map<String, String?> = emptyMap()) =
+        authorized(path, query).post(body.toString().toRequestBody(JSON)).build()
+
+    private suspend fun answer(request: Request): JsonObject = parseObject(http.text(request)) ?: throw IOException("The computer's answer made no sense.")
+    private suspend fun rows(request: Request): List<JsonObject> = parseArray(http.text(request)).orEmpty().filterIsInstance<JsonObject>()
+
+    // -- the pages behind Settings
+
+    /** The computer's Vision version. */
+    suspend fun version(): String = answer(get("health")).string("version").orEmpty()
+
+    /** What a new chat starts on: model, effort, folder and mode. */
+    suspend fun defaults(): ModelCatalogue = ModelCatalogue.from(answer(get("defaults")))
+
+    suspend fun saveDefaults(changes: Map<String, String>): ModelCatalogue =
+        ModelCatalogue.from(answer(post("defaults", changes.toJson() as JsonObject))).also { _defaultChanges.value += 1 }
+
+    suspend fun library(): List<LibraryItem> = rows(get("library")).mapNotNull(LibraryItem::from)
+
+    /** Delete these from the computer; the ones that went. */
+    suspend fun deleteFromLibrary(paths: List<String>): Set<String> =
+        answer(post("library/delete", mapOf("paths" to paths).toJson() as JsonObject)).strings("deleted").toSet()
+
+    /** A Library item's file, put at `to`. */
+    suspend fun download(path: String, to: File) = http.save(get("library/file", mapOf("path" to path)), to)
+
+    suspend fun memory(file: String): MemoryPage = MemoryPage.from(answer(get("memory", mapOf("topic" to file))))
+    suspend fun remember(fact: String, file: String) { answer(post("memory", mapOf("fact" to fact, "topic" to file).toJson() as JsonObject)) }
+    suspend fun reword(fact: MemoryFact, text: String, file: String) {
+        answer(post("memory/edit", mapOf("line" to fact.line, "text" to text, "topic" to file).toJson() as JsonObject))
+    }
+    suspend fun forget(fact: MemoryFact, file: String) { answer(post("memory/forget", mapOf("line" to fact.line, "topic" to file).toJson() as JsonObject)) }
+
+    suspend fun scheduled(): List<ScheduledTask> = rows(get("scheduled")).mapNotNull(ScheduledTask::from)
+    suspend fun saveScheduled(task: ScheduledTask) { answer(post("scheduled", task.body())) }
+
+    /** Paused, or running again; the rest of it stays as the computer has it. */
+    suspend fun setScheduled(id: String, on: Boolean) { answer(post("scheduled", mapOf("id" to id, "enabled" to on).toJson() as JsonObject)) }
+    suspend fun deleteScheduled(id: String) { http.text(authorized("scheduled/$id").delete().build()) }
+    suspend fun runScheduled(id: String) { http.text(post("scheduled/$id/run", JsonObject(emptyMap()))) }
+
+    suspend fun usage(): List<UsageCard> = answer(get("usage", mapOf("chat" to talk.state.value.active?.id))).objects("providers").mapNotNull(UsageCard::from)
+
+    /** Spend a saved reset, for good; whether it worked, and the computer's words for it. */
+    suspend fun useReset(provider: String, id: String?): Pair<Boolean, String> {
+        val body = mapOf("provider" to provider, "id" to id, "chat" to talk.state.value.active?.id).toJson() as JsonObject
+        return answer(post("usage/reset", body)).let { (it.bool("ok") ?: false) to it.string("message").orEmpty() }
+    }
+
+    suspend fun permissions(): Permissions = Permissions.from(answer(get("permissions")))
+    suspend fun savePermissions(change: JsonObject): Permissions = Permissions.from(answer(post("permissions", change)))
+
     /** Put a file on the computer; its path there is what a message names it by. */
     suspend fun upload(name: String, body: RequestBody): String {
         val form = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("file", name, body).build()
@@ -368,6 +441,18 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         }
     }
 
+    /** A small one for the Library's grid; a video's is its first frame. */
+    suspend fun thumbnail(path: String, size: Int = 360): Bitmap? {
+        val key = "$size $path"
+        pictures[key]?.let { return it }
+        return try {
+            val bytes = http.bytes(get("thumb", mapOf("path" to path, "size" to "$size")))
+            withContext(Dispatchers.Default) { decode(bytes) }?.also { pictures.put(key, it) }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     /** Decoded at about screen size: a reply may show a picture far larger than a phone can hold. */
     private fun decode(bytes: ByteArray): Bitmap? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -377,3 +462,5 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 }
+
+private val JSON = "application/json".toMediaType()

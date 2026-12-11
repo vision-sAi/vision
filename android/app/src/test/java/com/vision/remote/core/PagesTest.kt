@@ -1,0 +1,104 @@
+package com.vision.remote.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.time.ZonedDateTime
+import java.util.Locale
+
+class PagesTest {
+    private val now = ZonedDateTime.parse("2026-12-10T12:00:00Z")
+    private fun at(text: String) = ZonedDateTime.parse(text).toEpochSecond().toDouble()
+    private fun plain(text: String) = text.replace('\u202f', ' ')  // newer Javas put a narrow space before AM
+
+    @Test
+    fun memoryFilesAreNamedByTheirHeading() {
+        assertEquals("Profile", MemoryFile("", "", null).title)
+        assertEquals("Acme", MemoryFile("acme-inc", "Acme: the user's client", null).title)
+        assertEquals("Home lab", MemoryFile("home-lab", "what runs at home", null).title)
+    }
+
+    @Test
+    fun scheduledTasksSayWhen() {
+        fun task(json: String) = ScheduledTask.from(parseObject(json)!!)
+        fun said(json: String) = plain(task(json)!!.summary(Locale.US))
+        assertEquals("Weekdays at 7:05 AM", said("""{"id":"a","repeat":"weekdays","time":"07:05"}"""))
+        assertEquals("Sundays at 6:00 PM", said("""{"id":"a","repeat":"weekly","time":"18:00","weekday":6}"""))
+        assertEquals("Once, Dec 24 at 9:00 AM", said("""{"id":"a","repeat":"once","time":"09:00","date":"2026-12-24"}"""))
+        assertEquals("Every 2 hours", said("""{"id":"a","repeat":"every","every_minutes":120}"""))
+        assertEquals("Every 45 minutes", said("""{"id":"a","repeat":"every","every_minutes":45}"""))
+        assertNull("a scout's report is the scout's", task("""{"id":"a","kind":"checkin"}"""))
+    }
+
+    @Test
+    fun aSavedTaskKeepsOnlyWhatItsRepeatUses() {
+        val task = ScheduledTask.from(parseObject("""{"id":"a","prompt":"p","repeat":"once","date":"2026-12-24","weekday":3}""")!!)!!
+        assertEquals("2026-12-24", task.body().string("date"))
+        assertNull(task.body().int("weekday"))
+        val weekly = task.copy(repeat = "weekly").body()
+        assertNull(weekly.string("date"))
+        assertEquals(3, weekly.int("weekday"))
+    }
+
+    @Test
+    fun usageSaysWhenALimitResets() {
+        fun reset(time: String) = plain(UsageCard.Window("Current week", 10.0, at(time), "").reset(now, Locale.US))
+        assertEquals("Already reset", reset("2026-12-10T11:00:00Z"))
+        assertEquals("Resets in 45m", reset("2026-12-10T12:45:00Z"))
+        assertEquals("Resets in 4h 12m", reset("2026-12-10T16:12:00Z"))
+        assertEquals("Resets in 2h", reset("2026-12-10T14:00:00Z"))
+        assertEquals("Resets Sun 11:00 PM", reset("2026-12-13T23:00:00Z"))
+        assertEquals("Not reported", UsageCard.Window("Week", null, null, "").reset(now))
+    }
+
+    @Test
+    fun savedResetsAreListedOneByOneWhateverTheComputerSends() {
+        fun banked(json: String) = UsageCard.from(parseObject("""{"provider":"claude","banked":$json}""")!!)!!.banked
+        assertEquals(listOf("r1", "r2"), banked("""{"count":2,"items":[{"id":"r1","kind":"Full Reset"},{"id":"r2"}]}""").map { it.id })
+        assertEquals(3, banked("""{"count":3,"resets":[{"count":2,"kind":"Session Reset"},{"count":1}]}""").size)
+        assertEquals(2, banked("""{"count":2,"expires_at":1796900000}""").size)
+        assertEquals(0, banked("""{"count":0}""").size)
+        val soon = UsageCard.Reset("r", "Weekly Reset", at("2026-12-12T12:00:00Z"))
+        assertEquals("Expires Dec 12 · 2 days left", soon.expiry(now, Locale.US))
+        assertEquals("your Claude weekly limit", soon.clears("Claude"))
+    }
+
+    @Test
+    fun whatIsTypedBecomesARule() {
+        assertEquals("Bash(git push:*)", Permissions.rule(" git push "))
+        assertEquals("Bash(git push:*)", Permissions.rule("git push *"))
+        assertEquals("Edit(.env)", Permissions.rule("Edit(.env)"))
+        assertEquals("Edit(.env", Permissions.rule("Edit(.env"))  // a slip, for the computer to explain
+        assertEquals("mcp__mail__send", Permissions.rule("mcp__mail__send"))
+        assertEquals("", Permissions.rule("  "))
+    }
+
+    @Test
+    fun rulesReadAsWords() {
+        assertEquals("Run commands starting with git push", Permissions.describe("Bash(git push:*)"))
+        assertEquals("Run exactly make clean", Permissions.describe("Bash(make clean)"))
+        assertEquals("Run any shell command", Permissions.describe("Bash(*)"))
+        assertEquals("Edit files matching .env", Permissions.describe("Edit(.env)"))
+        assertEquals("Fetch pages from example.com", Permissions.describe("WebFetch(domain:example.com)"))
+        assertEquals("Use send from mail", Permissions.describe("mcp__mail__send"))
+    }
+
+    @Test
+    fun movingARuleSendsOnlyTheListsItTouches() {
+        val held = Permissions.from(parseObject("""{"ask":["A","B"],"allow":["C"],"deny":[]}""")!!)
+        val moved = held.moving("A", Permissions.Kind.Deny)
+        assertEquals(listOf("B"), moved.strings("ask"))
+        assertEquals(listOf("A"), moved.strings("deny"))
+        assertNull(moved["allow"])
+        assertEquals(setOf("allow"), held.moving("C", null).keys)
+    }
+
+    @Test
+    fun momentsAreSaidFromHere() {
+        assertEquals("just now", relative(at("2026-12-10T12:00:20Z"), now))
+        assertEquals("in 1 hour", relative(at("2026-12-10T13:10:00Z"), now))
+        assertEquals("yesterday", relative(at("2026-12-09T08:00:00Z"), now))
+        assertEquals("in 3 days", relative(at("2026-12-13T12:00:00Z"), now))
+        assertEquals("Oct 31", relative(at("2026-10-31T12:00:00Z"), now, Locale.US))
+    }
+}

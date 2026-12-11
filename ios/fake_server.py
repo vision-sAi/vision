@@ -78,6 +78,7 @@ async def set_scene(request: Request) -> dict:
     scene["sessions"] = body.get("sessions") or []  # GET /sessions's earlier conversations, newest first
     scene["usage"] = body.get("usage") or []  # GET /usage's provider rows
     scene["scheduled"] = body.get("scheduled") or []  # GET /scheduled's tasks
+    scene["permissions"] = body.get("permissions")  # GET /permissions' rules; None: a Vision from before them
     new_chat.update({"model": "opus", "effort": "high", "workdir": "", "mode": "auto"})
     frames.clear()
     return {"ok": True}
@@ -786,6 +787,22 @@ async def projects_pause(pid: str, action: str) -> JSONResponse:
 async def library(project: str = "") -> list[dict]:
     """The Library as the scene names it: a project's under its id, the phone's own under "" ."""
     return (scene.get("library") or {}).get(project, [])
+
+
+@app.get("/thumb")
+async def library_thumb(path: str, size: int = 360) -> Response:
+    return Response(_jpeg(), media_type="image/jpeg")
+
+
+@app.post("/library/delete")
+async def library_delete(request: Request) -> dict:
+    """Takes the paths out of the phone's own Library, recorded as `_library_delete`."""
+    paths = (await request.json()).get("paths") or []
+    items = (scene.get("library") or {}).get("", [])
+    frames.append({"type": "_library_delete", "paths": paths})
+    gone = [i["path"] for i in items if i["path"] in paths]
+    items[:] = [i for i in items if i["path"] not in gone]
+    return {"deleted": gone}
 
 
 @app.get("/library/file")
