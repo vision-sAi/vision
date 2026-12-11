@@ -181,6 +181,10 @@ window. More Visions are added later under Settings → the connection row.
   a time as the reply is written. Talking over it stops it, as in a call with the computer. These chats are text only (no photos, voice or shell),
   stay on the phone (they aren't on the computer or the desktop app), and show a phone icon in the
   drawer. Building needs Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+- **The computer's models can do things on the iPhone too**: ask Claude (or any model in a chat with the computer) to
+  play something, set a timer or an alarm, open an app or a website, or run a Shortcut, and it runs `vision phone …`,
+  which the app carries out with the same code Apple's model uses. Vision has to be on screen: iOS won't let it open
+  another app from the background. Reminders, the calendar and where you are stay with the models on the phone.
 - If the app is backgrounded during a silent text reply, the machine carries on; on return the reply is
   picked up, and the combined typed/voice transcript comes back from the server. Voice history lasts while the server runs;
   resuming an older native session restores its typed history.
@@ -196,6 +200,7 @@ All HTTP requests: `Authorization: Bearer <token>`. WebSocket: the same header. 
 | `GET /models` · `GET /sessions` | pickers |
 | `POST /transcribe` (multipart `file`, WAV/FLAC/OGG) | `{text}` |
 | `POST /speak` `{text}` | `audio/wav` |
+| `POST /phone/action` `{action, args, chat?}` | `{text}` once the iPhone has done it (`vision phone`); 409 with why when it couldn't |
 | `WS /ws` | see the docstring at the top of `vision/server.py` |
 
 In a `message` frame, `voice: true` identifies transcribed speech and selects the conversation model;

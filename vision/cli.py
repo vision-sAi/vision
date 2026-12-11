@@ -4518,6 +4518,96 @@ def pair():
         raise typer.Exit(1)
 
 
+phone_app = typer.Typer(help="Do something on the iPhone with the Vision app open: music, timers, alarms, apps and Shortcuts.",
+                        no_args_is_help=True)
+app.add_typer(phone_app, name="phone")
+
+
+def _phone(action: str, **args) -> None:
+    body = {"action": action, "args": args, "chat": os.environ.get("VISION_CHAT", "")}
+    print(_serve_call("/phone/action", body, why="the iPhone is reached through it")["text"])
+
+
+def _one_of(value: str, allowed: tuple[str, ...], what: str) -> str:
+    if value and value not in allowed:
+        raise SystemExit(f"{what} is one of {', '.join(allowed)}")
+    return value
+
+
+@phone_app.command("play")
+def phone_play(query: list[str] = typer.Argument(..., help="What to play, with the artist: \"Bohemian Rhapsody Queen\"."),
+               kind: str = typer.Option("song", "--kind", help="song, artist, album, playlist or radio."),
+               in_app: str = typer.Option("", "--app", help="youtube, spotify or apple. Omit for the one picked on the phone.")):
+    """Play music in the phone's music app."""
+    _phone("play", query=" ".join(query), kind=_one_of(kind, ("song", "artist", "album", "playlist", "radio"), "--kind"),
+           app=_one_of(in_app, ("youtube", "spotify", "apple"), "--app"))
+
+
+@phone_app.command("music")
+def phone_music(control: str = typer.Argument(..., help="pause, resume, next or previous.")):
+    """Pause, resume or skip (Apple Music only: iOS lets no app control another's player)."""
+    _phone("music", control=_one_of(control, ("pause", "resume", "next", "previous"), "the control"))
+
+
+def _minutes(text: str) -> float:
+    """"10", "10m", "1h30m" or "90s" in minutes."""
+    import re
+
+    text = text.strip().lower().replace(" ", "")
+    if re.fullmatch(r"\d+(\.\d+)?", text):
+        total = float(text)
+    elif (m := re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", text)) and text:
+        hours, minutes, seconds = (int(g or 0) for g in m.groups())
+        total = hours * 60 + minutes + seconds / 60
+    else:
+        raise SystemExit("a timer is a length: 10m, 1h30m or 90s")
+    if total <= 0:
+        raise SystemExit("a timer needs some time on it")
+    return total
+
+
+@phone_app.command("timer")
+def phone_timer(length: str = typer.Argument(..., help="10m, 1h30m or 90s; a bare number is minutes."),
+                label: str = typer.Option("", "--label", help="What it's for: \"Pasta\".")):
+    """Start a timer that rings like the Clock app's."""
+    _phone("timer", minutes=_minutes(length), label=label)
+
+
+@phone_app.command("alarm")
+def phone_alarm(time: str = typer.Argument(..., help="07:30 for the next one, or \"2026-12-11 07:30\"; the phone's local time."),
+                label: str = typer.Option("", "--label", help="What it's for.")):
+    """Set an alarm that rings like the Clock app's."""
+    import re
+
+    if not re.fullmatch(r"(\d{4}-\d\d-\d\d )?\d{1,2}:\d\d", time.strip()):
+        raise SystemExit("an alarm is a time: 07:30 or \"2026-12-11 07:30\"")
+    _phone("alarm", time=time.strip(), label=label)
+
+
+@phone_app.command("open")
+def phone_open(name: list[str] = typer.Argument(..., help="An app's name or a web address.")):
+    """Open an app or a website."""
+    _phone("open", name=" ".join(name))
+
+
+@phone_app.command("shortcut")
+def phone_shortcut(name: list[str] = typer.Argument(..., help="The shortcut's name, as the Shortcuts app has it."),
+                   text: str = typer.Option("", "--input", help="Text handed to the shortcut as its input.")):
+    """Run one of the user's Shortcuts."""
+    if text:
+        _run_shortcut(" ".join(name), text)
+    else:
+        _phone("shortcut", name=" ".join(name))
+
+
+def _run_shortcut(name: str, text: str) -> None:
+    """A shortcut with input, through its link. `x-source` is who is asking, and gives the link the dot the app
+    wants in anything it opens as an address."""
+    from urllib.parse import quote
+
+    _phone("open", name=f"shortcuts://run-shortcut?name={quote(name, safe='')}&input=text&text={quote(text, safe='')}&x-source=vision.app")
+
+
 service_app = typer.Typer(help="`vision serve` as a background service, so the phone finds Vision whenever the computer is on.", no_args_is_help=True)
 app.add_typer(service_app, name="service")
 
