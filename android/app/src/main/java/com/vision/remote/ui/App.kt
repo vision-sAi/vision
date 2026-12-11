@@ -1,5 +1,9 @@
 package com.vision.remote.ui
 
+import android.Manifest
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
@@ -40,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,23 +53,31 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vision.remote.cards.ThreadsCard
+import com.vision.remote.cards.mayShow
 import com.vision.remote.core.ChatsState
+import com.vision.remote.core.Destination
 import com.vision.remote.core.Project
 import com.vision.remote.core.Role
 import com.vision.remote.core.lastHolding
@@ -75,10 +88,12 @@ import com.vision.remote.net.VisionClient.Link
 import com.vision.remote.voice.Aloud
 import com.vision.remote.voice.Voice
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
-fun App(client: VisionClient, composer: Composer, voice: Voice) {
+fun App(client: VisionClient, composer: Composer, voice: Voice, bound: Destination?, onArrived: () -> Unit) {
     val status by client.status.collectAsStateWithLifecycle()
     var pairing by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableStateOf<Page?>(null) }
@@ -89,16 +104,20 @@ fun App(client: VisionClient, composer: Composer, voice: Voice) {
             when {
                 status.current == null -> PairScreen(client, onDone = {}, onBack = null)
                 pairing -> PairScreen(client, onDone = { pairing = false }, onBack = { pairing = false })
-                else -> ChatPage(client, composer, voice, status) { page = it }
+                else -> ChatPage(client, composer, voice, status, bound, onArrived) { page = it }
             }
             Toasts(Modifier.statusBarsPadding())
         }
+        AskForCards(client)
+        LaunchedEffect(bound) { if (bound != null) pairing = false }
         val close = { page = null }
-        if (status.current != null) when (page) {
-            Page.Settings -> SettingsSheet(client, status, voice.aloud, onPair = {
-                page = null
-                pairing = true
-            }, close)
+        if (status.current != null) when (val at = page) {
+            Page.Settings, Page.Usage, Page.ComingUp -> key(at) {
+                SettingsSheet(client, status, voice.aloud, at, onPair = {
+                    page = null
+                    pairing = true
+                }, close)
+            }
             Page.Folder -> FolderSheet(client, "Start here", client.talk::moveTo, close)
             Page.Saved, null -> Unit  // the drawer's: ChatPage closes it when one is picked
         }
@@ -108,14 +127,29 @@ fun App(client: VisionClient, composer: Composer, voice: Voice) {
 /** What reads a reply out, where the computer can cut one into sentences. */
 val LocalAloud = staticCompositionLocalOf<Aloud?> { null }
 
-/** What can be up over the chat. */
-enum class Page { Settings, Folder, Saved }
+/** The first time there are threads to follow, the phone asks whether Vision may show the card that does; once. */
+@Composable
+private fun AskForCards(client: VisionClient) {
+    val context = LocalContext.current
+    val threads by client.threads.collectAsStateWithLifecycle()
+    val allow = rememberLauncherForActivityResult(RequestPermission()) { if (it) ThreadsCard.show(context, client.threads.value) }
+    val wanted = threads?.active == true && !mayShow(context)
+    LaunchedEffect(wanted) {
+        val asked = context.getSharedPreferences("asked", Context.MODE_PRIVATE)
+        if (!wanted || asked.getBoolean("cards", false)) return@LaunchedEffect
+        asked.edit { putBoolean("cards", true) }
+        allow.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+}
+
+/** What can be up over the chat. Usage and ComingUp are pages of Settings a widget leads straight to. */
+enum class Page { Settings, Usage, ComingUp, Folder, Saved }
 
 /** The bar's height under the clock, as the iPhone's. */
 private val BAR = 52.dp
 
 @Composable
-private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, status: VisionClient.Status, onPage: (Page) -> Unit) {
+private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, status: VisionClient.Status, bound: Destination?, onArrived: () -> Unit, onPage: (Page?) -> Unit) {
     val state by client.talk.state.collectAsStateWithLifecycle()
     val slide = rememberDrawerSlide()
     val focus = LocalFocusManager.current
@@ -125,6 +159,37 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
     var saved by rememberSaveable { mutableStateOf(false) }
     var scouts by rememberSaveable { mutableStateOf(false) }
     var looking by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }  // a project's page, and the thread in it
+    val typing = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(bound) {
+        val to = bound ?: return@LaunchedEffect
+        // Whatever is open over the chat makes way.
+        focus.clearFocus()
+        onPage(null)
+        saved = false
+        scouts = false
+        looking = null
+        picker.open = null
+        menu.open = false
+        // Started by the tap, the app hasn't heard yet what there is.
+        fun known() = client.talk.state.value.let { s -> if (to is Destination.Chat) s.chats.any { it.id == to.id } else to !is Destination.Project || s.projects.any { it.id == to.id } }
+        if (!known()) withTimeoutOrNull(15_000) { client.status.first { it.link == Link.Online || known() } }
+        slide.settle(to == Destination.Chats || to is Destination.Chat && !known())
+        when (to) {
+            Destination.Usage -> onPage(Page.Usage)
+            Destination.Scheduled -> onPage(Page.ComingUp)
+            Destination.Chats -> Unit
+            is Destination.Chat -> if (known()) client.talk.select(to.id)
+            Destination.Projects -> scouts = true
+            is Destination.Project -> client.talk.state.value.projects.firstOrNull { it.id == to.id }?.let(client.talk::openProject) ?: run { scouts = true }
+            Destination.Compose -> if (client.talk.state.value.form.isEmpty()) {  // a form has the composer's place
+                withFrameNanos {}
+                typing.requestFocus()
+                keyboard?.show()
+            }
+        }
+        onArrived()
+    }
     SideDrawer(
         slide, pulls = picker.open == null && !menu.open,
         drawer = { ChatsDrawer(client, state, status, { onPage(Page.Settings) }, { saved = true }, { scouts = true }, { find = it }) {
@@ -156,7 +221,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
                 if (form.isNotEmpty()) {
                     if (voice.call.on) Row(Modifier.align(Alignment.End)) { CallControls(voice.call) }
                     QuestionCard(form, client.talk::answer)
-                } else ComposerBar(composer, client, voice, state, status, picker, menu)
+                } else ComposerBar(composer, client, voice, state, status, picker, menu, typing)
             }
             AttachCard(menu, composer, client, state)
             PickerOverlay(picker)

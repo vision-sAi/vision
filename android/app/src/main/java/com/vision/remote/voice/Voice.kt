@@ -1,6 +1,7 @@
 package com.vision.remote.voice
 
 import android.content.Context
+import com.vision.remote.cards.VoiceCard
 import com.vision.remote.net.Composer
 import com.vision.remote.net.VisionClient
 import kotlinx.coroutines.CoroutineScope
@@ -23,14 +24,19 @@ class Voice(context: Context, scope: CoroutineScope, client: VisionClient, compo
         dictation.start()
     }
 
-    /** The app has gone behind another, where the phone gives it silence for a microphone. */
-    fun left() {
-        call.end()
+    /** What is going on, for the card that keeps it going behind other apps. */
+    val card: VoiceCard?
+        get() = if (call.on) VoiceCard(if (call.phase != Call.Phase.Listening) call.hint else if (call.mic.muted) "Muted" else "Listening", call.mic.muted, call.since)
+        else if (aloud.reading) VoiceCard("Reading aloud") else null
+
+    /** The app has gone behind another. `hold`: its card is up, so the phone leaves a call its microphone. */
+    fun left(hold: Boolean) {
+        if (!hold) call.end()
         dictation.finish()
     }
 
     fun close() {
-        left()
+        left(hold = false)
         aloud.close()
     }
 }

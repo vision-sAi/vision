@@ -61,10 +61,10 @@ private sealed class Behind(val title: String, val from: Behind? = null) {
 
 private typealias Changes = Map<String, String>
 
-/** The computers this phone is paired with, and the pages about the one in use. */
+/** The computers this phone is paired with, and the pages about the one in use, `start` first. */
 @Composable
-fun SettingsSheet(client: VisionClient, status: VisionClient.Status, aloud: Aloud, onPair: () -> Unit, onClose: () -> Unit) {
-    var page by remember { mutableStateOf<Behind?>(null) }
+fun SettingsSheet(client: VisionClient, status: VisionClient.Status, aloud: Aloud, start: Page, onPair: () -> Unit, onClose: () -> Unit) {
+    var page by remember { mutableStateOf(if (start == Page.Usage) Behind.Usage else if (start == Page.ComingUp) Behind.ComingUp else null) }
     val scroll = rememberScrollState()
     val online = status.link == Link.Online
     // Asked for here, so they are still there on the way back from a page.

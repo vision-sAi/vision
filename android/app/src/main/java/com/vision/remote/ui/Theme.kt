@@ -47,14 +47,14 @@ data class Panes(
 
 val LocalPanes = staticCompositionLocalOf { lightPanes }
 
-private val lightPanes = Panes(
+val lightPanes = Panes(
     bubble = listOf(Color(0xFF7C5CFF), Color(0xFF5B8CFF)), pill = listOf(Color(0xFF7C5CFF), Color(0xFF5B8CFF)),
     backdrop = Color(0xFFEEECF6), glowTop = Color(0xFFD9CFFF), glowBottom = Color(0xFFCFE0FF),
     glass = Color(0xF2F8F7FC), glassEdge = Color(0x1F000000), fill = Color(0x1F787880), faint = Color(0x573C3C43),
     sheet = Color(0xFFF2F2F7), group = Color.White, line = Color(0x2E3C3C43),
     waiting = Color(0xFFCB30E0), working = Color(0xFFFF8D28), green = Color(0xFF34C759), red = Color(0xFFFF383C),
 )
-private val darkPanes = Panes(
+val darkPanes = Panes(
     bubble = listOf(Color(0xFF3B3070), Color(0xFF2A3A6C)), pill = listOf(Color(0xFF8B6CFF), Color(0xFF6E9BFF)),
     backdrop = Color(0xFF0E0C15), glowTop = Color(0xFF3B2A75), glowBottom = Color(0xFF1B3A73),
     glass = Color(0xF232303D), glassEdge = Color(0x24FFFFFF), fill = Color(0x52787880), faint = Color(0x57EBEBF5),
