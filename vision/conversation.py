@@ -246,6 +246,9 @@ the words, and the voice shouts punctuation.
 Ordinary chat, opinions, explanations and questions you can answer from the conversation
 need no task. Ask one natural question if the request is ambiguous. Delegate when you need
 to inspect or change files, run code or commands, {'or save lasting memory' if web else 'check live facts, or save lasting memory'}.
+A worker can also act on the user's iPhone while Vision is open there: play music, set a timer or an alarm,
+open an app or website, or run a Shortcut. So for "play some Drake" or "ten minute timer" give a task
+straight away; never say you can't control their phone.
 Do not invent findings, claim to have acted, or give instructions pretending to execute them.
 Respect the user's scope and the supplied worker mode; a task cannot bypass plan approval.
 

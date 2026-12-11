@@ -614,6 +614,57 @@ enum PhoneOpen {
     }
 }
 
+// MARK: - for the computer
+
+/// What the computer's model can have done here (`vision phone …`, vision/phoneactions.py): the same code Apple's model uses.
+enum PhoneRemote {
+    /// The actions, as the computer names them. Not reminders, the calendar or where the phone is: those would leave it.
+    static var can: [String] {
+        var can = ["play", "music", "open", "shortcut"]
+        #if canImport(AlarmKit)
+        if #available(iOS 26.0, *) { can += ["timer", "alarm"] }
+        #endif
+        return can
+    }
+
+    static func run(_ action: String, _ args: [String: Any]) async throws -> String {
+        func text(_ key: String) -> String { args[key] as? String ?? "" }
+        do {
+            switch action {
+            case "play": return try await play(text("query"), kind: PhoneMusic.Kind(rawValue: text("kind")) ?? .song, app: text("app"))
+            case "music": return try await PhoneMusic.control(text("control"))
+            case "open": return try await PhoneOpen.open(text("name"), shortcut: false)
+            case "shortcut": return try await PhoneOpen.open(text("name"), shortcut: true)
+            case "timer":
+                let minutes = (args["minutes"] as? NSNumber)?.doubleValue ?? 0
+                guard minutes > 0 else { throw PhoneError.unavailable("A timer needs some time on it") }
+                return try await ring(minutes: minutes, at: "", label: text("label"))
+            case "alarm": return try await ring(minutes: 0, at: text("time"), label: text("label"))
+            default: throw PhoneError.unavailable("This iPhone's Vision can't do that: the app needs updating")
+            }
+        } catch {
+            // iOS opens nothing for an app that isn't in front, and says only that it didn't.
+            guard await UIApplication.shared.applicationState == .background else { throw error }
+            throw PhoneError.unavailable("\(error.localizedDescription). The iPhone is locked or in another app, and iOS only opens apps from Vision while it's on screen.")
+        }
+    }
+
+    /// PhoneMusic reads what kind of thing and which app out of the user's words; here they come already worked out.
+    private static func play(_ query: String, kind: PhoneMusic.Kind, app: String) async throws -> String {
+        var asked = query
+        if kind == .album || kind == .radio { asked += " \(kind.rawValue)" }
+        if let name = ["youtube": "youtube music", "spotify": "spotify", "apple": "apple music"][app] { asked += " on \(name)" }
+        return try await PhoneMusic.play(query, kind: kind, asked: asked)
+    }
+
+    private static func ring(minutes: Double, at time: String, label: String) async throws -> String {
+        #if canImport(AlarmKit)
+        if #available(iOS 26.0, *) { return try await PhoneAlarms.set(minutes: minutes, at: time, label: label) }
+        #endif
+        throw PhoneError.unavailable("Timers and alarms need iOS 26")
+    }
+}
+
 // MARK: - as Foundation Models tools
 
 #if canImport(FoundationModels)

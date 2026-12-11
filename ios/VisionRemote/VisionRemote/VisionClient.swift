@@ -1138,6 +1138,26 @@ final class VisionClient: ObservableObject {
         sendFrame(["type": "answer", "answers": answers ?? NSNull()], chat: chat)
     }
 
+    /// Something the computer's model wants done on this iPhone (`vision phone …`). The answer goes over HTTP, with time
+    /// asked of iOS to send it: opening another app puts this one in the background, which closes the socket.
+    private func doPhoneAction(_ ev: [String: Any]) {
+        guard let id = ev["id"] as? String, let action = ev["action"] as? String else { return }
+        let args = ev["args"] as? [String: Any] ?? [:]
+        let time = UIApplication.shared.beginBackgroundTask(withName: "Phone action")
+        Task {
+            var answer: [String: Any] = ["id": id]
+            do {
+                answer["text"] = try await PhoneRemote.run(action, args)
+                answer["ok"] = true
+            } catch {
+                answer["text"] = error.localizedDescription
+                answer["ok"] = false
+            }
+            if let req = try? request("phone/result", method: "POST", json: answer) { _ = try? await perform(req) }
+            UIApplication.shared.endBackgroundTask(time)
+        }
+    }
+
     // MARK: - incoming frames
 
     private func handle(_ ev: [String: Any]) {
@@ -1176,6 +1196,9 @@ final class VisionClient: ObservableObject {
             return
         case "toast":
             toast = ev["text"] as? String
+            return
+        case "phone_action":
+            doPhoneAction(ev)
             return
         case "voice_power":
             // Switched in Settings here, on another phone, or with /voice on|off in a terminal.
@@ -1431,6 +1454,7 @@ final class VisionClient: ObservableObject {
         // A setup we were following may have ended, and the computer restarted, while we were away.
         if voiceSetup != nil { Task { await fetchVoiceSetup() } }
         applyUpdate(ev["update"] as? String)
+        if ev["phone_actions"] as? Bool ?? false { sendFrame(["type": "phone_can", "can": PhoneRemote.can]) }
         if let state = Self.threadsCard(ev["threads_live"]) { ThreadsLiveActivity.shared.apply(state) }
         let snapshots = ev["chats"] as? [[String: Any]] ?? []
         let list = snapshots.compactMap(ChatInfo.init) + chats.filter { $0.source == "phone" }

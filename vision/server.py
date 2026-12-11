@@ -15,6 +15,8 @@ a phone → machine frame without one goes to the most recently active chat.
                    new {model?, effort?, workdir?, project?} (workdir: the folder the chat works in, as GET /folders lists them;
                      project: open that project's chat, or switch to it when it is already open) · close {chat} · resume {session_id, provider?} · model {chat, model, effort} · ping
                    looking (the app came to the front: look for a newer Vision now, as connecting does)
+                   phone_can {can: [action…]} (what the computer may ask this phone to do: phoneactions.py; sent only when
+                     hello has `phone_actions`)
                    mode {chat, mode} ("auto" or "plan", as /mode in the terminal; refused while the chat is replying)
                    compact {chat} (summarise the conversation and carry on from the summary in a fresh session of the same
                      brain, so its context empties; refused, as a toast, while the chat is replying. It runs like a turn:
@@ -51,6 +53,7 @@ a phone → machine frame without one goes to the most recently active chat.
                    error {text} · toast {text} (to the asker only; a scheduled run toasts everyone) · pong
                    voice_setup {state, step, detail, elapsed_s, fetched, error} while an app's Set up voice runs (voicesetup.py)
                    scheduled (the task list changed or a task ran: refetch GET /scheduled)
+                   phone_action {id, action, args} (to one phone: do this, then POST /phone/result {id, ok, text})
 POST /speak {text, spoken?} is `text` as a WAV in the voice; POST /speak/pieces {text} cuts a finished reply into
 the pieces the phone's read-aloud button asks /speak for one by one (or says itself when the voice is off).
 GET /voice/setup says whether the voice is set up here or could be; POST starts setting it up, POST /voice/setup/stop
@@ -1873,6 +1876,9 @@ class Hub:
         self.mirrors: dict[str, dict] = {}
         self._opening: dict[str, float] = {}
         self._dedupe_lock = threading.Lock()
+        from vision.phoneactions import PhoneActions
+
+        self.phone_actions = PhoneActions()  # `vision phone …`: what a chat does on the phone
         from vision.scheduled import Schedule
 
         self.schedule = Schedule()
@@ -2515,6 +2521,7 @@ class Hub:
             "shell": True,  # runs the phone's shell-mode commands (`shell` frames): the app offers `!` only then
             "read_aloud": True,  # POST /speak/pieces: the app puts a read-aloud button under a reply only then
             "widgets": True,  # GET /widgets: the Home Screen widgets have something to ask
+            "phone_actions": True,  # takes `phone_can` frames: an app says what it can be asked to do only then
             "looking": True,  # takes `looking` frames: an app sends one only then (an older Vision calls it unknown)
             "compact": True,  # takes `compact` frames: an app offers Compact only then
             "voice_on": self.cfg.voice.enabled,  # the voice switch; a `voice_power` frame when it changes
@@ -3287,6 +3294,10 @@ class Hub:
         if kind == "looking":
             selfupdate.nudge()
             return
+        if kind == "phone_can":
+            if ws in self.phones:
+                self.phone_actions.ready(ws, msg.get("can"))
+            return
         if kind == "new" and msg.get("project"):
             # A project's chat: the open one, or a new one in the project's folder.
             project = self.projects.get(str(msg["project"]))  # a retired one's too: its chat is still its own
@@ -3341,6 +3352,8 @@ class Hub:
         if chat is None:
             await ws.send_json({"type": "error", "text": "that chat is gone"})
             return
+        if kind in ("message", "steer"):
+            self.phone_actions.talked(ws, chat.id)
         plan = plan_question(chat._questions) if kind == "message" and (msg.get("text") or "").strip() and not msg.get("images") else None
         if plan:
             # A plan waiting for approval: what the user says next (by voice, usually) is the answer.
@@ -4143,6 +4156,26 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=422, detail=f"could not read that picture: {e}")
         return Response(content=data, media_type="image/jpeg")
 
+    @app.post("/phone/action", dependencies=[Depends(bearer)])
+    async def phone_action(body: dict) -> dict:
+        """`vision phone …`: {action, args, chat?}, done on the iPhone that chat is held on; answers once it has."""
+        from vision.phoneactions import ACTIONS, PhoneUnavailable
+
+        action, args = str(body.get("action") or ""), body.get("args")
+        if action not in ACTIONS or not isinstance(args, dict):
+            raise HTTPException(status_code=400, detail=f"action is one of {', '.join(ACTIONS)}, with args")
+        try:
+            text = await hub.phone_actions.ask(action, args, str(body.get("chat") or ""))
+        except PhoneUnavailable as e:
+            hub.log(f"phone {action}: {e}")
+            raise HTTPException(status_code=409, detail=str(e))
+        hub.log(f"phone {action}: done")
+        return {"text": text}
+
+    @app.post("/phone/result", dependencies=[Depends(bearer)])
+    async def phone_result(body: dict) -> dict:
+        return {"ok": hub.phone_actions.answered(str(body.get("id") or ""), bool(body.get("ok")), str(body.get("text") or ""))}
+
     @app.get("/scheduled", dependencies=[Depends(bearer)])
     async def scheduled_list() -> list[dict]:
         return hub.schedule.list()
@@ -4849,6 +4882,8 @@ def create_app(hub: Hub) -> FastAPI:
         finally:
             hub.clients.discard(websocket)
             hub.phones.discard(websocket)
+            if who == "phone" and (actions := getattr(hub, "phone_actions", None)):
+                actions.left(websocket)
             if mirror:
                 hub.mirror_left(mirror, websocket)
             hub.log(f"{who} disconnected")

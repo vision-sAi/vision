@@ -13,6 +13,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "voice_setup": {state, …} (GET/POST /voice/setup; None: a Vision from before it),
                 "transcribe": bool, "heard": "the words POST /transcribe answers",
                 "compact": bool (hello's "compact": a `compact` frame plays a compaction out, as the server shows one),
+                "phone_actions": bool (hello's "phone_actions": the app says what it can do, and answers `phone_action` frames),
                 "widgets": {threads, usage, next} (what GET /widgets answers; None: a Vision from before it, 404),
                 "sessions": [earlier conversation…] (GET /sessions),
                 "usage": [provider row…] (GET /usage), "scheduled": [task…] (GET /scheduled),
@@ -76,6 +77,7 @@ async def set_scene(request: Request) -> dict:
     scene["transcribe"] = body.get("transcribe")  # hello's "transcribe" (None: a Vision from before it)
     scene["heard"] = body.get("heard", "")  # the words POST /transcribe answers
     scene["compact"] = body.get("compact", False)  # hello's "compact": the computer takes `compact` frames
+    scene["phone_actions"] = body.get("phone_actions", False)
     scene["widgets"] = body.get("widgets")  # what GET /widgets answers; None: a Vision from before the widgets
     scene["sessions"] = body.get("sessions") or []  # GET /sessions's earlier conversations, newest first
     scene["usage"] = body.get("usage") or []  # GET /usage's provider rows
@@ -196,6 +198,12 @@ async def set_voice_setup(request: Request) -> dict:
 async def push(request: Request) -> dict:
     await _send_all(await request.json())
     return {"sent": len(sockets)}
+
+
+@app.post("/phone/result")
+async def phone_result(request: Request) -> dict:
+    frames.append({"type": "_phone_result", **await request.json()})
+    return {"ok": True}
 
 
 @app.get("/_frames")
@@ -891,6 +899,8 @@ async def ws(websocket: WebSocket) -> None:
             hello["read_aloud"] = True
         if scene.get("compact"):
             hello["compact"] = True
+        if scene.get("phone_actions"):
+            hello["phone_actions"] = True
         if scene.get("voice_on") is not None:
             hello["voice_on"] = scene["voice_on"]
         if scene.get("voice_setup"):

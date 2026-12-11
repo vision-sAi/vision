@@ -547,6 +547,26 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Nothing scheduled").exists)
     }
 
+    /// `vision phone …` on the computer: the app does it and says how it went, even when that puts another app in front
+    /// (which closes its socket).
+    func testTheComputerOpensSomethingOnThePhone() throws {
+        try call("_scene", ["chats": [["chat": "v1", "title": "First", "busy": false, "history_id": "h1"]], "phone_actions": true])
+        let app = launch(["--no-push", "-activeChatID", "v1"])
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        let can = try frame(timeout: 10) { $0["type"] as? String == "phone_can" }
+        XCTAssertTrue((can?["can"] as? [String] ?? []).contains("play"))
+
+        try call("_push", ["type": "phone_action", "id": "a1", "action": "open", "args": ["name": "Nonesuch"]])
+        let missed = try frame(timeout: 10) { $0["id"] as? String == "a1" }
+        XCTAssertEqual(missed?["ok"] as? Bool, false)
+
+        try call("_push", ["type": "phone_action", "id": "a2", "action": "open", "args": ["name": "example.com"]])
+        let opened = try frame(timeout: 15) { $0["id"] as? String == "a2" }
+        XCTAssertEqual(opened?["ok"] as? Bool, true)
+        XCTAssertEqual(opened?["text"] as? String, "Opened example.com.")
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+    }
+
     /// A widget's tap opens its screen: Next Up the scheduled list, Message Vision the keyboard.
     func testWidgetTapsOpenTheirScreens() throws {
         try widgetScene(["threads": ["projects": 0]])
