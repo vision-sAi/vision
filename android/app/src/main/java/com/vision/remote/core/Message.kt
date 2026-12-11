@@ -32,6 +32,7 @@ data class Message(
     val shellOutput: String = "",
     val shellCode: Int? = null,
     val shellRunning: Boolean = false,
+    val report: ReportCard? = null,             // a scout's status report: `text` is what it says
 ) {
     /** Same turn as another, ignoring the attachment lines and the whitespace around it. */
     fun sameTurn(other: Message): Boolean =

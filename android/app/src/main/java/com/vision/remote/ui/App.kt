@@ -64,8 +64,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vision.remote.core.ChatsState
+import com.vision.remote.core.Project
 import com.vision.remote.core.Role
 import com.vision.remote.core.lastHolding
+import com.vision.remote.core.needs
 import com.vision.remote.net.Composer
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
@@ -115,9 +117,11 @@ private fun ChatPage(client: VisionClient, composer: Composer, status: VisionCli
     val menu = remember { AttachMenu() }
     var find by remember { mutableStateOf("") }
     var saved by rememberSaveable { mutableStateOf(false) }
+    var scouts by rememberSaveable { mutableStateOf(false) }
+    var looking by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }  // a project's page, and the thread in it
     SideDrawer(
         slide, pulls = picker.open == null && !menu.open,
-        drawer = { ChatsDrawer(client, state, status, { onPage(Page.Settings) }, { saved = true }, { find = it }) {
+        drawer = { ChatsDrawer(client, state, status, { onPage(Page.Settings) }, { saved = true }, { scouts = true }, { find = it }) {
             focus.clearFocus()
             slide.settle(false)
         } },
@@ -129,7 +133,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, status: VisionCli
             if (state.messages.none { !it.queued }) EmptyChat(state, status, picker, sides.padding(bottom = below)) { onPage(Page.Folder) }
             else Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" }
             StatusBarFade()
-            TopBar(client, state, status, sides) {
+            TopBar(client, state, status, sides, { looking = it.id to null }) {
                 focus.clearFocus()
                 slide.settle(true)
             }
@@ -140,6 +144,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, status: VisionCli
                     .padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 6.dp).then(if (blur > 0.dp) Modifier.blur(blur, BlurredEdgeTreatment.Unbounded) else Modifier),
                 Arrangement.spacedBy(8.dp),
             ) {
+                state.project?.let { scout -> scout.approvals.firstOrNull()?.let { ApprovalCard(client, scout, it) } }
                 Queued(state.messages.filter { it.queued }, client)
                 val form = state.form
                 if (form.isNotEmpty()) QuestionCard(form, client.talk::answer) else ComposerBar(composer, client, state, status, picker, menu)
@@ -149,6 +154,12 @@ private fun ChatPage(client: VisionClient, composer: Composer, status: VisionCli
         }
     }
     if (saved) SavedChatsSheet(client, onOpen = { slide.settle(false) }) { saved = false }
+    if (scouts) ScoutsSheet(client, state, onOpen = { slide.settle(false) }, onThread = { project, thread -> looking = project to thread }) { scouts = false }
+    looking?.let { (id, thread) ->
+        val project = state.projects.firstOrNull { it.id == id }
+        if (project == null) LaunchedEffect(Unit) { looking = null }
+        else ProjectSheet(client, state, status, project, thread) { looking = null }
+    }
 }
 
 /** The page's own colour with a violet wash at its top. */
@@ -185,10 +196,10 @@ private fun BoxScope.FootFade(height: Dp) {
 }
 
 @Composable
-private fun TopBar(client: VisionClient, state: ChatsState, status: VisionClient.Status, modifier: Modifier, onMenu: () -> Unit) {
+private fun TopBar(client: VisionClient, state: ChatsState, status: VisionClient.Status, modifier: Modifier, onProject: (Project) -> Unit, onMenu: () -> Unit) {
     val panes = LocalPanes.current
     val others = state.chats.filter { it.id != state.active?.id }
-    val badge = if (others.any { it.waiting }) panes.waiting else if (others.any { it.busy }) panes.working else null
+    val badge = if (others.any { it.waiting } || state.needs > (state.project?.let { it.needs(state.counts(it)) } ?: 0)) panes.waiting else if (others.any { it.busy }) panes.working else null
     Column(modifier.statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().height(BAR).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             GlassButton(Icons.Chats, "Chats", badge = badge, onClick = onMenu)
@@ -200,7 +211,8 @@ private fun TopBar(client: VisionClient, state: ChatsState, status: VisionClient
                     Link.Rejected -> "Pair again"
                 }
                 // With nothing said yet the scout's face tells it.
-                if (words != null && state.messages.isNotEmpty()) Capsule(words)
+                val scout = state.project
+                if (words != null && state.messages.isNotEmpty()) Capsule(words) else if (scout != null) ScoutPill(scout, state) { onProject(scout) }
             }
             val chat = state.active
             GlassButton(
@@ -223,7 +235,9 @@ private fun EmptyChat(state: ChatsState, status: VisionClient.Status, picker: Pi
         modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { focus.clearFocus() } }.statusBarsPadding(),
         Arrangement.Center, Alignment.CenterHorizontally,
     ) {
-        Scout(Mood.of(status.link), 99.dp)
+        val scout = state.project
+        if (scout == null) Scout(Mood.of(status.link), 99.dp)
+        else Buddy(scout.look, if (status.link == Link.Online) Mood.of(scout.mood) else Mood.of(status.link), 141.dp)
         val chat = state.active
         val folder = chat?.folder ?: state.nextFolder?.label ?: picker.catalogue?.folder.orEmpty()
         if (status.link == Link.Online && folder.isNotEmpty()) {

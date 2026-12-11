@@ -159,7 +159,7 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
                     if (shell) Text("!", Modifier.press(label = "Back to messages") { composer.shell = false }.padding(end = 10.dp), style = mono, color = panes.shell)
                     Box(Modifier.weight(1f)) {
                         if (composer.text.text.isEmpty()) {
-                            val hint = if (shell) "Run a command on the computer" else suggestion.ifEmpty { if (plan) "Plan with Vision" else "Message Vision" }
+                            val hint = if (shell) "Run a command on the computer" else suggestion.ifEmpty { "${if (plan) "Plan with" else "Message"} ${state.project?.name ?: "Vision"}" }
                             Text(
                                 hint, if (suggestion.isEmpty()) Modifier else Modifier.clickable(null, null, onClickLabel = "Edit the suggestion") {
                                     composer.text.setTextAndPlaceCursorAtEnd(suggestion)

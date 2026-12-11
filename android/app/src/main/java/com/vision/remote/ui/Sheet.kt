@@ -1,6 +1,13 @@
 package com.vision.remote.ui
 
+import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,13 +23,16 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,9 +41,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -41,13 +54,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -59,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.explain
 import java.io.IOException
+import java.time.LocalTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -149,10 +169,10 @@ fun Nothing(title: String, detail: String = "") =
 
 /** One of a few to pick from, in a row of them. */
 @Composable
-fun Chip(words: String, picked: Boolean, onClick: () -> Unit) {
+fun Chip(words: String, picked: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val colours = MaterialTheme.colorScheme
     Row(
-        Modifier.press(onClick = onClick).height(34.dp).clip(CircleShape).background(if (picked) colours.primary else LocalPanes.current.fill).padding(horizontal = 14.dp),
+        Modifier.alpha(if (enabled) 1f else 0.5f).press(enabled, onClick = onClick).height(34.dp).clip(CircleShape).background(if (picked) colours.primary else LocalPanes.current.fill).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { Text(words, color = if (picked) colours.onPrimary else colours.onSurface, style = MaterialTheme.typography.labelMedium) }
 }
@@ -252,4 +272,117 @@ class Doer(private val scope: CoroutineScope, private val client: VisionClient) 
 fun rememberDoer(client: VisionClient): Doer {
     val scope = rememberCoroutineScope()
     return remember(client) { Doer(scope, client) }
+}
+
+/**
+ * A page and the ones behind it: the next slides in from the right, the last one back from the left. The ones behind keep
+ * where they were scrolled to and what was typed in them; `key` tells the pages apart.
+ */
+@Composable
+fun <T> ColumnScope.Slides(page: T, depth: (T) -> Int, key: (T) -> String, content: @Composable (T) -> Unit) {
+    val kept = rememberSaveableStateHolder()
+    var last by remember { mutableStateOf(page) }
+    LaunchedEffect(page) {
+        if (depth(page) <= depth(last) && key(page) != key(last)) kept.removeState(key(last))  // done with: it opens afresh
+        last = page
+    }
+    AnimatedContent(
+        page, Modifier.weight(1f),
+        transitionSpec = {
+            val way = if (depth(targetState) >= depth(initialState)) 1 else -1
+            (slideInHorizontally { way * it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { -way * it / 4 } + fadeOut())
+        },
+        contentKey = key, label = "page",
+    ) { at -> kept.SaveableStateProvider(key(at)) { content(at) } }
+}
+
+/** A row with no tile: what it is, a word about it, and its value, which a tap changes. */
+@Composable
+fun PickRow(label: String, value: String, note: String = "", enabled: Boolean = true, way: ImageVector? = null, onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().press(enabled, sink = 0.98f, onClick = onClick).heightIn(min = 51.dp).padding(16.dp, 10.dp),
+    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+) {
+    Column(Modifier.weight(1f)) {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        if (note.isNotEmpty()) Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+    if (value.isNotEmpty()) Text(
+        value, Modifier.widthIn(max = 190.dp), color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    if (way != null) Icon(way, null, Modifier.size(if (way == Icons.Right) 16.dp else 14.dp), tint = LocalPanes.current.faint)
+}
+
+/** …whose few values drop down from it. */
+@Composable
+fun DropRow(label: String, values: List<Pair<String, String>>, now: String, note: String = "", enabled: Boolean = true, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        PickRow(label, values.firstOrNull { it.first == now }?.second ?: now, note, enabled, Icons.Down) { open = true }
+        Box(Modifier.align(Alignment.BottomEnd)) {
+            Choices(open, { open = false }) {
+                for ((id, name) in values) Choice(name, if (id == now) Icons.Check else null) {
+                    open = false
+                    if (id != now) onPick(id)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SwitchRow(label: String, note: String, on: Boolean, enabled: Boolean = true, onSwitch: (Boolean) -> Unit) = Row(
+    Modifier.fillMaxWidth().toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = onSwitch).heightIn(min = 51.dp).padding(16.dp, 8.dp),
+    Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+) {
+    Column(Modifier.weight(1f)) {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        if (note.isNotEmpty()) Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+    Switch(on, null, enabled = enabled)
+}
+
+/** Asks for some words: a fact, or a command put right. `note` says what becomes of them. */
+@Composable
+fun WordsDialog(title: String, note: String, start: String, hint: String, action: String, plain: Boolean = false, onClose: () -> Unit, onSave: (String) -> Unit) {
+    val words = rememberTextFieldState(start)
+    val typing = remember { FocusRequester() }
+    LaunchedEffect(Unit) { typing.requestFocus() }
+    AlertDialog(
+        onClose, containerColor = LocalPanes.current.group, shape = RoundedCornerShape(28.dp),
+        confirmButton = {
+            TextButton({
+                onClose()
+                onSave(words.text.trim().toString())
+            }, enabled = words.text.isNotBlank() && (plain || words.text.toString() != start)) { Text(action) }
+        },
+        dismissButton = { TextButton(onClose) { Text("Cancel") } },
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(note, style = MaterialTheme.typography.bodyMedium)
+                WordsField(
+                    words, hint, Modifier.clip(RoundedCornerShape(16.dp)).background(LocalPanes.current.fill).focusRequester(typing), 2..8,
+                    if (plain) mono else MaterialTheme.typography.bodyLarge, plain,
+                )
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TimeDialog(now: LocalTime, onClose: () -> Unit, onSet: (LocalTime) -> Unit) {
+    val state = rememberTimePickerState(now.hour, now.minute, DateFormat.is24HourFormat(LocalContext.current))
+    AlertDialog(
+        onClose, containerColor = LocalPanes.current.group, shape = RoundedCornerShape(28.dp),
+        confirmButton = {
+            TextButton({
+                onClose()
+                onSet(LocalTime.of(state.hour, state.minute))
+            }) { Text("Set") }
+        },
+        dismissButton = { TextButton(onClose) { Text("Cancel") } },
+        text = { TimePicker(state) },
+    )
 }

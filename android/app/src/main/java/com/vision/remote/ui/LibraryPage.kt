@@ -81,29 +81,32 @@ import java.time.ZonedDateTime
 private enum class Shelf(val title: String, val empty: String) {
     Vision("From Vision", "Pictures Vision shows you land here."),
     You("From you", "Photos and videos you send land here."),
-    Files("Files", "Files you send Vision land here.");
+    Files("Files", "Files you send Vision land here."),
+    Threads("From threads", "What its threads make for you to look at lands here.");
 
     fun holds(item: LibraryItem) = when (this) {
         Vision -> item.source == "vision" && item.kind != "file"
         You -> item.source == "you" && item.kind != "file"
-        Files -> item.kind == "file"
+        Files -> item.kind == "file" && item.source != "thread"
+        Threads -> item.source == "thread"
     }
 }
 
-/** Every picture Vision has shown and everything sent from a phone, kept on the computer. Hold one to pick several. */
+/** Every picture Vision has shown and everything sent from a phone, kept on the computer. Hold one to pick several.
+ *  `project`: only what one project has, and what its threads made. */
 @Composable
-fun LibraryPage(client: VisionClient) {
-    val load = rememberLoad(client) { client.library() }
+fun LibraryPage(client: VisionClient, project: String? = null) {
+    val load = rememberLoad(client, project) { client.library(project) }
     val doer = rememberDoer(client)
     val context = LocalContext.current
-    var shelf by remember { mutableStateOf(Shelf.Vision) }
+    var shelf by remember { mutableStateOf(if (project == null) Shelf.Vision else Shelf.Threads) }
     var picked by remember { mutableStateOf(emptySet<String>()) }
     var viewing by remember { mutableStateOf<LibraryItem?>(null) }
     var deleting by remember { mutableStateOf(emptySet<String>()) }
     var fetching by remember { mutableStateOf("") }
     fun fetch(item: LibraryItem, share: Boolean) = doer.run {
         fetching = item.path
-        try { hand(context, client.fetched(context, item), share, client) } finally { fetching = "" }
+        try { hand(context, client.fetched(context, item, project), share, client) } finally { fetching = "" }
     }
     fun toggle(item: LibraryItem) { picked = if (item.path in picked) picked - item.path else picked + item.path }
     BackHandler(picked.isNotEmpty()) { picked = emptySet() }
@@ -117,18 +120,21 @@ fun LibraryPage(client: VisionClient) {
             ) {
                 item("shelves", { GridItemSpan(maxLineSpan) }) {
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 12.dp), Arrangement.spacedBy(8.dp)) {
-                        for (s in Shelf.entries) Chip(s.title, shelf == s) {
+                        val shelves = if (project == null) Shelf.entries - Shelf.Threads else listOf(Shelf.Threads) + (Shelf.entries - Shelf.Threads)
+                        for (s in shelves) Chip(s.title, shelf == s) {
                             shelf = s
                             picked = emptySet()
                         }
                     }
                 }
                 if (shown.isEmpty()) item("none", { GridItemSpan(maxLineSpan) }) { Nothing("Nothing here yet", shelf.empty) }
-                if (shelf == Shelf.Files) items(shown, { it.path }, { GridItemSpan(maxLineSpan) }) { item ->
+                val (files, pictures) = shown.partition { it.kind == "file" }
+                items(files, { it.path }, { GridItemSpan(maxLineSpan) }) { item ->
                     FileRow(item, item.path in picked, fetching == item.path, { toggle(item) }, { fetch(item, share = true) }) {
                         if (picked.isNotEmpty()) toggle(item) else fetch(item, share = false)
                     }
-                } else items(shown, { it.path }) { item ->
+                }
+                items(pictures, { it.path }) { item ->
                     Thumb(client, item, item.path in picked, fetching == item.path, { toggle(item) }) {
                         if (picked.isNotEmpty()) toggle(item) else if (item.kind == "video") fetch(item, share = false) else viewing = item
                     }
@@ -142,12 +148,15 @@ fun LibraryPage(client: VisionClient) {
         if (deleting.isNotEmpty()) {
             val doomed = deleting
             val one = doomed.size == 1
+            // A thread's files belong to the project's folder.
+            val made = all.filter { it.path in doomed }.all { it.source == "thread" }
             Confirm(
-                if (one) "Delete this?" else "Delete ${doomed.size} items?", if (one) "It's deleted from the computer too." else "They're deleted from the computer too.",
-                "Delete", onClose = { deleting = emptySet() },
+                if (made) "Take ${if (one) "this" else "${doomed.size} items"} off the list?" else if (one) "Delete this?" else "Delete ${doomed.size} items?",
+                if (made) "The files stay in the project's folder." else if (one) "It's deleted from the computer too." else "They're deleted from the computer too.",
+                if (made) "Remove" else "Delete", onClose = { deleting = emptySet() },
             ) {
                 doer.run {
-                    val gone = client.deleteFromLibrary(doomed.toList())
+                    val gone = client.deleteFromLibrary(doomed.toList(), project)
                     load.value = all.filterNot { it.path in gone }
                     picked = picked - gone
                     if (shown.none { it.kind == "image" && it.path !in gone }) viewing = null
@@ -159,12 +168,12 @@ fun LibraryPage(client: VisionClient) {
 }
 
 /** Fetched into the phone's cache, where what is a day old is cleared out. */
-private suspend fun VisionClient.fetched(context: Context, item: LibraryItem): File {
+private suspend fun VisionClient.fetched(context: Context, item: LibraryItem, project: String?): File {
     val kept = File(context.cacheDir, "library")
     kept.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }?.forEach(File::deleteRecursively)
     val name = item.name.replace(Regex("""[/\\:*?"<>|]"""), "_").takeIf { it.trim('.').isNotBlank() } ?: "file"
     val to = File(File(kept, Integer.toHexString(item.path.hashCode())).apply { mkdirs() }, name)
-    download(item.path, to)
+    download(item.path, to, project)
     return to
 }
 

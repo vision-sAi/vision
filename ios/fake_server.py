@@ -7,6 +7,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
   POST /_scene {"chats": [snapshot…], "history": {chat: [item…]}, "status": {rows, problems}, "voices": {voice, voices},
                 "projects": [project…], "threads": {project: [thread…]}, "memory": {project: [line…]},
                 "library": {project or "": [item…]}, "files": {path: text}, "thread_history": {thread: [{role, text}…]},
+                "diffs": {thread: {commits, files: [{path, added, removed}…], patches: {path: text}}},
                 "activity": {project: [event…]} (a project may carry scout, mood, leash, rules, approvals, checkin),
                 "protocol": n or null, "update": "what to run", "shell": bool, "voice_on": bool, "read_aloud": bool,
                 "voice_setup": {state, …} (GET/POST /voice/setup; None: a Vision from before it),
@@ -64,6 +65,7 @@ async def set_scene(request: Request) -> dict:
     scene["library"] = body.get("library") or {}  # project id → its Library items
     scene["files"] = body.get("files") or {}  # a Library item's path → what is in it (GET /library/file)
     scene["activity"] = body.get("activity") or {}  # project id → its activity events, newest first
+    scene["diffs"] = body.get("diffs") or {}  # thread id → {commits, files, patches: {path: text}}
     scene["thread_history"] = body.get("thread_history") or {}  # thread id → its conversation [{role, text}]
     scene["protocol"] = body.get("protocol", PROTOCOL)  # None: a Vision from before the number
     scene["update"] = body.get("update")  # what to run on the computer when a newer Vision is out
@@ -659,6 +661,18 @@ async def threads_history(pid: str, tid: str) -> dict:
     return {"messages": (scene.get("thread_history") or {}).get(tid, [])}
 
 
+@app.get("/projects/{pid}/threads/{tid}/diff")
+async def threads_diff(pid: str, tid: str, path: str = "") -> JSONResponse:
+    """What landing a thread would bring in: the scene's `diffs` {thread: {commits, files, patches: {path: text}}}."""
+    diff = (scene.get("diffs") or {}).get(tid)
+    if diff is None:
+        return JSONResponse({"detail": "it has no branch of its own"}, status_code=409)
+    out = {"base": "main", "commits": diff.get("commits", 1), "files": diff.get("files", []), "more": 0}
+    if path:
+        out["patch"], out["cut"] = (diff.get("patches") or {}).get(path, ""), False
+    return JSONResponse(out)
+
+
 @app.post("/projects/{pid}/threads/{tid}/{action}")
 async def threads_act(pid: str, tid: str, action: str, request: Request) -> JSONResponse:
     """tell (and message, the phone's own), stop, resolve and land, as the real server answers them: the thread
@@ -792,6 +806,17 @@ async def library(project: str = "") -> list[dict]:
 @app.get("/thumb")
 async def library_thumb(path: str, size: int = 360) -> Response:
     return Response(_jpeg(), media_type="image/jpeg")
+
+
+@app.delete("/library")
+async def library_remove(path: str, project: str = "") -> JSONResponse:
+    """One item out of a project's Library, recorded as `_library_remove`."""
+    items = (scene.get("library") or {}).get(project, [])
+    if not any(i["path"] == path for i in items):
+        return JSONResponse({"detail": "not in the project's library"}, status_code=404)
+    frames.append({"type": "_library_remove", "project": project, "path": path})
+    items[:] = [i for i in items if i["path"] != path]
+    return JSONResponse({"ok": True})
 
 
 @app.post("/library/delete")

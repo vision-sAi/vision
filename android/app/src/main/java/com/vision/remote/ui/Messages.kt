@@ -52,24 +52,52 @@ import com.vision.remote.core.AgentRow
 import com.vision.remote.core.AnsweredForm
 import com.vision.remote.core.Message
 import com.vision.remote.core.ReplyPart
+import com.vision.remote.core.ReportCard
 import com.vision.remote.core.Role
+import com.vision.remote.core.needYou
+import com.vision.remote.core.relative
 import com.vision.remote.core.replyParts
+import com.vision.remote.core.reportLines
 import com.vision.remote.core.took
 import com.vision.remote.net.VisionClient
+import java.time.ZonedDateTime
 import kotlinx.coroutines.delay
 
 @Composable
 fun MessageRow(message: Message, client: VisionClient) {
+    val threads = remember(message) { if (message.role == Role.Note) reportLines(message.text) else null }
     when (message.role) {
         Role.User -> UserTurn(message, client)
         Role.Assistant -> Reply(message, client)
-        Role.Note -> Text(
+        Role.Note -> if (message.report != null) Report(message.report, message.text) else if (threads != null) Stopped(threads) else Text(
             message.text, Modifier.fillMaxWidth().padding(horizontal = 24.dp), textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Role.Shell -> ShellRow(message)
     }
 }
+
+/** A scout's status report. */
+@Composable
+private fun Report(card: ReportCard, words: String) = Column(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LocalPanes.current.fill).padding(16.dp, 13.dp), Arrangement.spacedBy(8.dp),
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Clock, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(card.label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+        card.started?.let { Text(relative(it, ZonedDateTime.now()), color = LocalPanes.current.faint, maxLines = 1, style = MaterialTheme.typography.bodySmall) }
+    }
+    if (card.needs > 0) Text(needYou(card.needs), color = LocalPanes.current.waiting, style = MaterialTheme.typography.labelMedium)
+    if (words.isNotBlank()) Markdown(words) else if (card.ended == null) ScanText(
+        "Reporting…", true, MaterialTheme.typography.bodyMedium, MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** Threads that stopped, and what each came back with. */
+@Composable
+private fun Stopped(lines: List<String>) = Column(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LocalPanes.current.fill).padding(16.dp, 12.dp), Arrangement.spacedBy(6.dp),
+) { for (line in lines) Text(line, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
 
 /** The user's own words in their bubble. `onHold` opens the menu that goes with it. */
 @Composable
@@ -263,7 +291,7 @@ private fun ShellRow(message: Message) = Column(
 
 /** A picture that lives on the computer: its place held while it comes, full screen on a tap. */
 @Composable
-private fun Picture(path: String, caption: String, sent: Boolean, client: VisionClient, modifier: Modifier, scale: ContentScale) {
+fun Picture(path: String, caption: String, sent: Boolean, client: VisionClient, modifier: Modifier, scale: ContentScale) {
     var full by remember { mutableStateOf(false) }
     var failed by remember(path) { mutableStateOf(false) }
     val picture by produceState(client.cachedPicture(path), path) {

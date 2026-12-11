@@ -55,7 +55,10 @@ import androidx.compose.ui.unit.dp
 import com.vision.remote.core.ChatInfo
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.Message
+import com.vision.remote.core.Project
 import com.vision.remote.core.SearchHit
+import com.vision.remote.core.needYou
+import com.vision.remote.core.needs
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
 import kotlinx.coroutines.delay
@@ -63,7 +66,8 @@ import kotlinx.coroutines.delay
 /** Every chat open on the computer: pinned ones first, then those at work, then the latest spoken in. */
 @Composable
 fun ChatsDrawer(
-    client: VisionClient, state: ChatsState, status: VisionClient.Status, onSettings: () -> Unit, onSaved: () -> Unit, onFind: (String) -> Unit,
+    client: VisionClient, state: ChatsState, status: VisionClient.Status, onSettings: () -> Unit, onSaved: () -> Unit, onScouts: () -> Unit,
+    onFind: (String) -> Unit,
     onPicked: () -> Unit,
 ) {
     val search = rememberTextFieldState()
@@ -72,8 +76,12 @@ fun ChatsDrawer(
         onPicked()
     }
     val words = search.text.trim()
-    val chats = state.chats.sortedWith(compareByDescending(ChatInfo::busy).thenByDescending(ChatInfo::updated))
+    // A project's chat is found under its scout.
+    val theirs = state.projects.mapTo(HashSet(), Project::id)
+    val chats = state.chats.filter { it.project !in theirs }.sortedWith(compareByDescending(ChatInfo::busy).thenByDescending(ChatInfo::updated))
         .filter { words.isEmpty() || state.name(it).contains(words, ignoreCase = true) || it.folder.contains(words, ignoreCase = true) }
+    val scouts = state.projects.sortedWith(compareByDescending<Project> { it.needs(state.counts(it)) }.thenBy(String.CASE_INSENSITIVE_ORDER, Project::name))
+        .filter { words.isEmpty() || it.name.contains(words, ignoreCase = true) || it.title.contains(words, ignoreCase = true) || it.goal.contains(words, ignoreCase = true) }
     val (pinned, rest) = chats.partition(ChatInfo::pinned)
     // What was said inside them is the computer's to search: asked once the typing pauses.
     var hits by remember { mutableStateOf(emptyList<SearchHit>()) }
@@ -91,6 +99,19 @@ fun ChatsDrawer(
                 Text("Vision", Modifier.padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             }
             item("search") { SearchField(search, "Search chats") }
+            if (words.isEmpty() || scouts.isNotEmpty()) item("scouts") { ScoutsRow(state.needs, onScouts) }
+            items(if (words.isEmpty()) scouts.take(FEW) else scouts, key = { "scout ${it.id}" }) { scout ->
+                ScoutRow(scout, state, Modifier.animateItem()) {
+                    client.talk.openProject(scout)
+                    onClose()
+                }
+            }
+            if (words.isEmpty() && scouts.size > FEW) item("more scouts") {
+                Text(
+                    "and ${scouts.size - FEW} more", Modifier.fillMaxWidth().press(onClick = onScouts).padding(62.dp, 8.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                )
+            }
             fun rows(of: List<ChatInfo>) = items(of, key = ChatInfo::id) { chat ->
                 ChatRow(chat, state, client, Modifier.animateItem()) {
                     client.talk.select(chat.id)
@@ -132,6 +153,27 @@ fun ChatsDrawer(
         }
     }
 }
+
+/** How many scouts the drawer shows before leaving the rest to their own page. */
+private const val FEW = 6
+
+@Composable
+private fun ScoutsRow(needs: Int, onClick: () -> Unit) = Row(
+    Modifier.padding(top = 14.dp).fillMaxWidth().press(label = "All scouts", sink = 0.98f, onClick = onClick).padding(horizontal = 12.dp).height(44.dp),
+    Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+) {
+    Text("Scouts", style = MaterialTheme.typography.titleSmall)
+    if (needs > 0) Badge(needs)
+    Spacer(Modifier.weight(1f))
+    Icon(Icons.Right, null, Modifier.size(16.dp), tint = LocalPanes.current.faint)
+}
+
+/** How many things wait for an answer. */
+@Composable
+fun Badge(count: Int) = Text(
+    "$count", Modifier.clip(CircleShape).background(LocalPanes.current.waiting).padding(horizontal = 8.dp, vertical = 1.dp).semantics { contentDescription = needYou(count) },
+    Color.White, style = MaterialTheme.typography.labelSmall,
+)
 
 private fun LazyListScope.title(words: String) = item("title $words") {
     Text(words, Modifier.padding(12.dp, 22.dp, 12.dp, 6.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
