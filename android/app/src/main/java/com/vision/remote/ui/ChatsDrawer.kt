@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -45,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -66,7 +66,7 @@ import kotlinx.coroutines.delay
 /** Every chat open on the computer: pinned ones first, then those at work, then the latest spoken in. */
 @Composable
 fun ChatsDrawer(
-    client: VisionClient, state: ChatsState, status: VisionClient.Status, onSettings: () -> Unit, onSaved: () -> Unit, onScouts: () -> Unit,
+    client: VisionClient, state: ChatsState, status: VisionClient.Status, onPage: (Page) -> Unit, onSaved: () -> Unit, onScouts: () -> Unit,
     onFind: (String) -> Unit,
     onPicked: () -> Unit,
 ) {
@@ -112,6 +112,11 @@ fun ChatsDrawer(
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                 )
             }
+            if (words.isEmpty() && status.current != null) {
+                val online = status.link == Link.Online
+                item("library") { PlaceRow(Icons.Photo, "Library", online) { onPage(Page.Library) } }
+                item("usage") { PlaceRow(Icons.Dial, "Usage", online) { onPage(Page.Usage) } }
+            }
             fun rows(of: List<ChatInfo>) = items(of, key = ChatInfo::id) { chat ->
                 ChatRow(chat, state, client, Modifier.animateItem()) {
                     client.talk.select(chat.id)
@@ -122,7 +127,8 @@ fun ChatsDrawer(
                 title("Pinned")
                 rows(pinned)
             }
-            if (rest.isNotEmpty() || (pinned.isEmpty() && inside.isEmpty())) title("Chats")
+            if (words.isEmpty() && status.current != null) item("title Chats") { ChatsTitle(status.link == Link.Online, onSaved) }
+            else if (rest.isNotEmpty() || (pinned.isEmpty() && inside.isEmpty())) title("Chats")
             if (chats.isEmpty() && inside.isEmpty()) item("none") {
                 Text(
                     if (words.isEmpty()) "No chats open" else "Nothing matches", Modifier.padding(12.dp, 10.dp),
@@ -147,9 +153,7 @@ fun ChatsDrawer(
                 onClose()
             }
             Spacer(Modifier.weight(1f))
-            if (status.current != null) GlassButton(Icons.Clock, "Earlier conversations", enabled = status.link == Link.Online, size = 48.dp, onClick = onSaved)
-            Spacer(Modifier.width(10.dp))
-            GlassButton(Icons.Settings, "Settings", size = 48.dp, onClick = onSettings)
+            GlassButton(Icons.Settings, "Settings", size = 48.dp) { onPage(Page.Settings) }
         }
     }
 }
@@ -158,14 +162,26 @@ fun ChatsDrawer(
 private const val FEW = 6
 
 @Composable
-private fun ScoutsRow(needs: Int, onClick: () -> Unit) = Row(
-    Modifier.padding(top = 14.dp).fillMaxWidth().press(label = "All scouts", sink = 0.98f, onClick = onClick).padding(horizontal = 12.dp).height(44.dp),
-    Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+private fun ScoutsRow(needs: Int, onClick: () -> Unit) = Box(Modifier.padding(top = 14.dp)) { PlaceRow(Icons.Stars, "Scouts", badge = needs, onClick = onClick) }
+
+/** A way to one of the computer's pages. */
+@Composable
+private fun PlaceRow(icon: ImageVector, name: String, enabled: Boolean = true, badge: Int = 0, onClick: () -> Unit) = Row(
+    Modifier.alpha(if (enabled) 1f else 0.5f).fillMaxWidth().press(enabled, sink = 0.98f, onClick = onClick).padding(horizontal = 12.dp).height(46.dp),
+    Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
 ) {
-    Text("Scouts", style = MaterialTheme.typography.titleSmall)
-    if (needs > 0) Badge(needs)
-    Spacer(Modifier.weight(1f))
-    Icon(Icons.Right, null, Modifier.size(16.dp), tint = LocalPanes.current.faint)
+    Icon(icon, null, Modifier.size(22.dp))
+    Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+    if (badge > 0) Badge(badge)
+}
+
+/** The chats' heading, with the earlier conversations at its end. */
+@Composable
+private fun ChatsTitle(online: Boolean, onSaved: () -> Unit) = Row(Modifier.padding(top = 10.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Text("Chats", Modifier.weight(1f).padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+    Box(Modifier.alpha(if (online) 1f else 0.5f).press(online, onClick = onSaved).size(44.dp), Alignment.Center) {
+        Icon(Icons.History, "Earlier conversations", Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 /** How many things wait for an answer. */

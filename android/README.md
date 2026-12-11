@@ -3,8 +3,10 @@
 A native app (Kotlin, Compose) that talks to `vision serve` on the machine, as the [iPhone app](../ios/README.md)
 does: chats with streamed replies, question forms, model switching, plan mode, photos and files, commands run on the
 computer (start a message with `!`), a folder to work in, earlier conversations and search, and more than one
-computer. Settings has the Library, what is coming up, memory, usage, permissions, and what new chats start with.
-Scouts are in the drawer: what they are up to, what they need from you, and their projects with every thread.
+computer. Settings is the iPhone's, row for row, with permissions besides: its computers, the models on the phone, memory, the voice,
+and what new chats start on.
+Scouts are in the drawer: what they are up to, what they need from you, and their projects with every thread. So are
+the Library and usage, and earlier conversations are the clock beside its Chats title.
 It needs Android 9 or newer.
 
 It can also do without the computer: a model on the phone itself answers there (below).
@@ -13,7 +15,7 @@ Not here yet: notifications.
 
 ## Voice
 
-The computer does the listening and the speaking, so it needs its voice: **Settings › Voice** sets that up from the
+The computer does the listening and the speaking, so it needs its voice: **Settings › Set up voice** does that from the
 phone, then has the switch, the voices and how fast they speak.
 
 - The waveform button starts a **call** in the chat. Talk, and each thing you say is sent when you pause; the answer is

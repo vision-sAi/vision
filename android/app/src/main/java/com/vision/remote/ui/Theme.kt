@@ -47,6 +47,14 @@ data class Panes(
 
 val LocalPanes = staticCompositionLocalOf { lightPanes }
 
+/** The iPhone's own colours, for the tile that starts a row. */
+enum class Tint(private val light: Long, private val dark: Long) {
+    Blue(0xFF0088FF, 0xFF0091FF), Indigo(0xFF6155F5, 0xFF6D7CFF), Pink(0xFFFF2D55, 0xFFFF375F), Purple(0xFFCB30E0, 0xFFDB34F2),
+    Teal(0xFF00C3D0, 0xFF00D2E0), Orange(0xFFFF8D28, 0xFFFF9230), Gray(0xFF8E8E93, 0xFF8E8E93);
+
+    val colour: Color @Composable get() = Color(if (isSystemInDarkTheme()) dark else light)
+}
+
 val lightPanes = Panes(
     bubble = listOf(Color(0xFF7C5CFF), Color(0xFF5B8CFF)), pill = listOf(Color(0xFF7C5CFF), Color(0xFF5B8CFF)),
     backdrop = Color(0xFFEEECF6), glowTop = Color(0xFFD9CFFF), glowBottom = Color(0xFFCFE0FF),

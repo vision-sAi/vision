@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
+import com.vision.remote.core.Address
 import com.vision.remote.core.Conversation
 import com.vision.remote.core.FolderListing
 import com.vision.remote.core.LibraryItem
@@ -163,6 +164,21 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
             failure = failure ?: error
         }
         return explain(failure ?: IOException(), addresses.firstOrNull())
+    }
+
+    /** An address and key typed by hand join the others; only the first one, or the one in use, is connected to. Null once kept, else why not. */
+    suspend fun keep(code: PairingCode): String? {
+        Address.problem(code.url)?.let { return it }
+        val now = pairings.current
+        if (now == null || Address.same(now.url, code.url)) return pair(code)
+        pairings.add(code, kept = true)
+        publishPairings()
+        return null
+    }
+
+    fun rename(id: String, name: String) {
+        pairings.rename(id, name)
+        publishPairings()
     }
 
     fun switchTo(id: String) {

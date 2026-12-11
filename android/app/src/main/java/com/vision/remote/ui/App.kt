@@ -96,7 +96,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 fun App(client: VisionClient, composer: Composer, voice: Voice, bound: Destination?, onArrived: () -> Unit) {
     val status by client.status.collectAsStateWithLifecycle()
-    var pairing by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableStateOf<Page?>(null) }
     val toasts = remember { ToastLines() }
     val models = client.phone.models
@@ -105,27 +104,22 @@ fun App(client: VisionClient, composer: Composer, voice: Voice, bound: Destinati
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground, LocalToasts provides toasts) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             when {
-                status.current == null && !alone -> PairScreen(client, onDone = {}, onBack = null) {
+                status.current == null && !alone -> PairScreen(client, onDone = { page = null }) {
                     alone = true
                     models.alone = true
                     client.talk.startNewChat()
                     if (models.ready.isEmpty()) page = Page.Models
                 }
-                pairing -> PairScreen(client, onDone = { pairing = false }, onBack = { pairing = false })
                 else -> ChatPage(client, composer, voice, status, bound, onArrived) { page = it }
             }
             Toasts(Modifier.statusBarsPadding())
         }
         AskForCards(client)
         AskFor(client.phone.asking)
-        LaunchedEffect(bound) { if (bound != null) pairing = false }
         val close = { page = null }
         if (status.current != null || alone) when (val at = page) {
-            Page.Settings, Page.Usage, Page.ComingUp, Page.Models -> key(at) {
-                SettingsSheet(client, status, voice.aloud, at, onPair = {
-                    page = null
-                    pairing = true
-                }, close)
+            Page.Settings, Page.Library, Page.Usage, Page.ComingUp, Page.Models -> key(at) {
+                SettingsSheet(client, status, voice.aloud, at, close)
             }
             Page.Folder -> FolderSheet(client, "Start here", client.talk::moveTo, close)
             Page.Saved, null -> Unit  // the drawer's: ChatPage closes it when one is picked
@@ -151,8 +145,8 @@ private fun AskForCards(client: VisionClient) {
     }
 }
 
-/** What can be up over the chat. Usage, ComingUp and Models are pages of Settings with a way straight to them. */
-enum class Page { Settings, Usage, ComingUp, Models, Folder, Saved }
+/** What can be up over the chat. Library, Usage, ComingUp and Models are pages in Settings' sheet, on their own. */
+enum class Page { Settings, Library, Usage, ComingUp, Models, Folder, Saved }
 
 /** The bar's height under the clock, as the iPhone's. */
 private val BAR = 52.dp
@@ -201,7 +195,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
     }
     SideDrawer(
         slide, pulls = picker.open == null && !menu.open,
-        drawer = { ChatsDrawer(client, state, status, { onPage(Page.Settings) }, { saved = true }, { scouts = true }, { find = it }) {
+        drawer = { ChatsDrawer(client, state, status, onPage, { saved = true }, { scouts = true }, { find = it }) {
             focus.clearFocus()
             slide.settle(false)
         } },
