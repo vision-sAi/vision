@@ -7,7 +7,20 @@ computer. Settings has the Library, what is coming up, memory, usage, permission
 Scouts are in the drawer: what they are up to, what they need from you, and their projects with every thread.
 It needs Android 9 or newer.
 
-Not here yet: voice, notifications, widgets and models on the phone itself.
+Not here yet: notifications, widgets and models on the phone itself.
+
+## Voice
+
+The computer does the listening and the speaking, so it needs its voice: **Settings › Voice** sets that up from the
+phone, then has the switch, the voices and how fast they speak.
+
+- The waveform button starts a **call** in the chat. Talk, and each thing you say is sent when you pause; the answer is
+  spoken, and you can type meanwhile. Keep talking over Vision and it stops. On a phone with no echo canceller it can't
+  hear you over itself, so there the Stop button does that. The call ends when you hang up, open another chat or leave
+  the app.
+- The microphone beside it **dictates**: each sentence lands in the message as the computer makes it out, yours to put
+  right and send.
+- The speaker under a reply **reads it aloud**, in the phone's own voice while the computer's is off.
 
 ## Pair
 
@@ -67,5 +80,6 @@ adb shell am start -n com.vision.remote.debug/com.vision.remote.MainActivity \
 
 - `core/`: the protocol and the state of the chats, with no Android in it, so plain unit tests cover it.
   `Conversation` is the counterpart of the iPhone app's `VisionClient`.
+- `voice/`: the microphone, playback and the call. What counts as talking is decided in `core/Ear.kt`, with tests.
 - `net/`: the socket, requests, the paired computers (keys sealed by the Android Keystore), and uploads.
 - `ui/`: the screens.

@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -80,6 +81,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -106,13 +108,15 @@ import com.vision.remote.net.Attachment
 import com.vision.remote.net.Composer
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
+import com.vision.remote.voice.Call
+import com.vision.remote.voice.Voice
 import java.io.File
 import kotlin.math.roundToInt
 
 private val ROUND = RoundedCornerShape(26.dp)
 
 @Composable
-fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, status: VisionClient.Status, picker: Picker, menu: AttachMenu) {
+fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: ChatsState, status: VisionClient.Status, picker: Picker, menu: AttachMenu) {
     val colours = MaterialTheme.colorScheme
     val busy = state.active?.busy == true
     val online = status.link == Link.Online
@@ -121,11 +125,17 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
     val panes = LocalPanes.current
     val shell = composer.shell
     val plan = online && chat?.mode == "plan"
+    val call = voice.call
+    val dictation = voice.dictation
+    val live = if (call.on) call.mic.words else dictation.mic.words  // what you are saying, as far as it is made out
     val accent = if (shell) panes.shell else if (plan) panes.green else colours.primary
     val edge by animateColorAsState(accent.copy(alpha = if (shell || plan) 0.9f else 0.4f), label = "edge")
     // Offered while the composer is empty and nothing runs: the arrow sends it, a tap on the words takes them up to change.
-    val suggestion = chat?.suggestion?.takeIf { online && !busy && !shell && !chat.shellRunning && composer.attachments.isEmpty() && composer.text.text.isEmpty() }.orEmpty()
-    val bang by rememberUpdatedState(online && state.canShell && chat != null && chat.source != "terminal")
+    val suggestion = chat?.suggestion?.takeIf { online && !busy && !shell && !call.on && !dictation.on && live.isEmpty() && !chat.shellRunning && composer.attachments.isEmpty() && composer.text.text.isEmpty() }.orEmpty()
+    val bang by rememberUpdatedState(online && !call.on && state.canShell && chat != null && chat.source != "terminal")
+    val voiceOff = { client.toast("The voice is off on the computer. Turn it on in Settings.") }
+    val startCall = rememberMicrophone(client, voice::startCall)
+    val startDictating = rememberMicrophone(client, voice::startDictating)
     BackHandler(shell) { composer.shell = false }
     Column(
         Modifier.fillMaxWidth().onGloballyPositioned { picker.card = Rect(it.positionInRoot(), it.size.toSize()) }
@@ -138,6 +148,10 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
             Modifier.horizontalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
         ) { composer.attachments.forEach { Waiting(it) { composer.remove(it) } } }
+        if (live.isNotEmpty() && composer.text.text.isNotEmpty()) Text(
+            live, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = colours.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.StartEllipsis,
+            style = MaterialTheme.typography.bodyLarge,
+        )
         BasicTextField(
             composer.text, Modifier.fillMaxWidth().focusRequester(typing).onPreviewKeyEvent {
                 // Backspace with nothing left to delete takes the "!" back.
@@ -159,13 +173,13 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
                     if (shell) Text("!", Modifier.press(label = "Back to messages") { composer.shell = false }.padding(end = 10.dp), style = mono, color = panes.shell)
                     Box(Modifier.weight(1f)) {
                         if (composer.text.text.isEmpty()) {
-                            val hint = if (shell) "Run a command on the computer" else suggestion.ifEmpty { "${if (plan) "Plan with" else "Message"} ${state.project?.name ?: "Vision"}" }
+                            val hint = if (live.isNotEmpty()) live else if (call.on) call.hint else if (dictation.on) "Listening…" else if (shell) "Run a command on the computer" else suggestion.ifEmpty { "${if (plan) "Plan with" else "Message"} ${state.project?.name ?: "Vision"}" }
                             Text(
                                 hint, if (suggestion.isEmpty()) Modifier else Modifier.clickable(null, null, onClickLabel = "Edit the suggestion") {
                                     composer.text.setTextAndPlaceCursorAtEnd(suggestion)
                                     typing.requestFocus()
                                 },
-                                color = panes.faint, style = if (shell) mono else LocalTextStyle.current, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                color = if (live.isEmpty()) panes.faint else colours.onSurface, style = if (shell) mono else LocalTextStyle.current, maxLines = if (live.isEmpty()) 2 else 7, overflow = if (live.isEmpty()) TextOverflow.Ellipsis else TextOverflow.StartEllipsis,
                             )
                         }
                         if (suggestion.isEmpty()) field() else Box(Modifier.width(2.dp)) { field() }
@@ -186,7 +200,7 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
             ) { Icon(Icons.Add, "Attach", Modifier.size(29.dp), tint = if (online) colours.onSurface else colours.onSurfaceVariant) }
             Spacer(Modifier.width(4.dp))
             Pills(picker, state, enabled = online && !busy, Modifier.weight(1f))
-            if (online && chat != null && chat.contextWindow > 0) Box {
+            if (online && chat != null && chat.contextWindow > 0 && !call.on && !dictation.on) Box {  // a call needs the room
                 var more by remember { mutableStateOf(false) }
                 val says = "${tokens(chat.contextTokens)} of ${tokens(chat.contextWindow)} tokens in context"
                 ContextGauge(chat.contextTokens, chat.contextWindow) { more = true }
@@ -198,11 +212,21 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
                     }
                 }
             }
+            if (call.on) CallControls(call)
+            else if (online && state.canTranscribe && !shell && !dictation.finishing) {
+                if (dictation.on) Hearing(dictation.mic.level) { Disc(Icons.Check, "Done talking", colours.primary, colours.onPrimary, onClick = dictation::finish) }
+                else Box(
+                    Modifier.alpha(if (state.voiceOn) 1f else 0.35f).press { if (state.voiceOn) startDictating() else voiceOff() }.size(38.dp, 40.dp), Alignment.Center,
+                ) { Icon(Icons.Mic, "Dictate", Modifier.size(20.dp), tint = colours.onSurfaceVariant) }
+            }
             Spacer(Modifier.width(8.dp))
             // Mid-reply the button stops it, until there is something to send after it.
             when {
-                composer.uploading -> Box(Modifier.size(38.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp) }
-                busy && !composer.canSend -> Disc(Icons.Stop, "Stop", colours.onSurface, colours.surface, 24) { client.talk.cancel() }
+                dictation.on -> Unit  // its tick comes first
+                composer.uploading || dictation.finishing -> Box(Modifier.size(38.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp) }
+                (busy || call.phase == Call.Phase.Speaking) && !composer.canSend -> Disc(Icons.Stop, "Stop", colours.onSurface, colours.surface, 24) {
+                    if (call.on) call.silence() else client.talk.cancel()
+                }
                 composer.canSend -> Disc(Icons.Up, if (shell) "Run command" else "Send", accent, Color.White) {
                     touch.performHapticFeedback(HapticFeedbackType.ContextClick)
                     composer.send()
@@ -211,6 +235,13 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
                 suggestion.isNotEmpty() -> Disc(Icons.Up, "Send suggestion: $suggestion", accent.copy(alpha = 0.45f), Color.White) {
                     touch.performHapticFeedback(HapticFeedbackType.ContextClick)
                     client.talk.send(Outgoing(suggestion))
+                }
+                call.on -> Unit
+                online && state.canTranscribe && composer.attachments.isEmpty() && !shell -> Box(Modifier.alpha(if (state.voiceOn) 1f else 0.35f)) {
+                    Disc(Icons.Waveform, if (state.voiceOn) "Talk with Vision" else "Talk with Vision, off on the computer", colours.primary, colours.onPrimary) {
+                        touch.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        if (state.voiceOn) startCall() else voiceOff()
+                    }
                 }
                 else -> Disc(Icons.Up, "Send", LocalPanes.current.fill, colours.onSurfaceVariant, enabled = false) {}
             }
@@ -222,6 +253,39 @@ fun ComposerBar(composer: Composer, client: VisionClient, state: ChatsState, sta
 private fun Disc(icon: ImageVector, label: String, fill: Color, ink: Color, glyph: Int = 21, enabled: Boolean = true, onClick: () -> Unit) = Box(
     Modifier.press(enabled, onClick = onClick).size(38.dp).clip(CircleShape).background(fill), Alignment.Center,
 ) { Icon(icon, label, Modifier.size(glyph.dp), tint = ink) }
+
+/** A ring around a button that grows with your voice. */
+@Composable
+private fun Hearing(level: Double, button: @Composable () -> Unit) {
+    val ring = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+    val reach by animateFloatAsState(level.toFloat(), spring(stiffness = 900f), label = "voice")
+    Box(Modifier.drawBehind { drawCircle(ring, size.minDimension / 2 + 9.dp.toPx() * reach) }) { button() }
+}
+
+/** Mute, and hang up. The screen stays on as long as they are there. */
+@Composable
+fun CallControls(call: Call) = Row(Modifier.keepScreenOn(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+    val panes = LocalPanes.current
+    val muted = call.mic.muted
+    Hearing(if (call.mic.hearing) call.mic.level else 0.0) {
+        Disc(if (muted) Icons.MicOff else Icons.Mic, if (muted) "Unmute" else "Mute", MaterialTheme.colorScheme.surfaceContainerHighest, if (muted) panes.red else MaterialTheme.colorScheme.onSurface, 19) { call.mute(!muted) }
+    }
+    Disc(Icons.HangUp, "End the call", panes.red, Color.White, 18, onClick = call::end)
+}
+
+/** `then`, once the phone lets Vision use the microphone. */
+@Composable
+private fun rememberMicrophone(client: VisionClient, then: () -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val go by rememberUpdatedState(then)
+    val allow = rememberLauncherForActivityResult(RequestPermission()) { allowed ->
+        if (allowed) go() else client.toast("Vision can't use the microphone. Allow it in the phone's settings.")
+    }
+    return {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) go()
+        else allow.launch(Manifest.permission.RECORD_AUDIO)
+    }
+}
 
 private fun tokens(n: Int): String = if (n >= 1_000_000) "${(n / 100_000) / 10.0}M" else if (n >= 1000) "${(n / 1000.0).roundToInt()}k" else "$n"
 

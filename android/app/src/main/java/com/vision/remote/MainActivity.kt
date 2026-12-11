@@ -16,6 +16,7 @@ import com.vision.remote.net.Pairings
 import com.vision.remote.net.VisionClient
 import com.vision.remote.ui.App
 import com.vision.remote.ui.VisionTheme
+import com.vision.remote.voice.Voice
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
 class AppModel(app: Application) : AndroidViewModel(app) {
     val client = VisionClient(viewModelScope, Pairings(app))
     val composer = Composer(viewModelScope, app.contentResolver, client)
+    val voice = Voice(app, viewModelScope, client, composer)
 
     init {
         viewModelScope.launch { for (message in client.returned) composer.takeBack(message) }
@@ -32,11 +34,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             client.status.map { it.current?.id }.distinctUntilChanged().drop(1).collect { composer.clear() }
         }
-        // A command is for the chat it was begun in.
+        // A command is for the chat it was begun in, and so is a call.
         viewModelScope.launch {
-            client.talk.state.map { it.active?.id }.distinctUntilChanged().drop(1).collect { composer.shell = false }
+            client.talk.state.map { it.active?.id }.distinctUntilChanged().drop(1).collect {
+                composer.shell = false
+                voice.aloud.stop()
+                voice.dictation.finish()
+                voice.call.chatChanged(it)
+            }
         }
+        client.onMessage = voice.aloud::stop
     }
+
+    override fun onCleared() = voice.close()
 }
 
 class MainActivity : ComponentActivity() {
@@ -45,7 +55,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { VisionTheme { App(model.client, model.composer) } }
+        setContent { VisionTheme { App(model.client, model.composer, model.voice) } }
         if (savedInstanceState == null) pairFrom(intent)
     }
 
@@ -61,6 +71,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (isChangingConfigurations) return
+        model.voice.left()
         model.client.pause()
     }
 

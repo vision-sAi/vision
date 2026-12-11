@@ -233,6 +233,10 @@ private fun Footer(message: Message) {
         if (message.text.isNotBlank()) {
             CopyButton(message.text, "Copy reply")
             QuietButton(Icons.Share, "Share reply") { share(message.text) }
+            LocalAloud.current?.let { aloud ->
+                val on = aloud.playing == message.text
+                QuietButton(if (on) Icons.Stop else Icons.Speaker, if (on) "Stop reading aloud" else "Read aloud", if (on) 26.dp else 16.dp) { aloud.read(message.text) }
+            }
         }
     }
 }

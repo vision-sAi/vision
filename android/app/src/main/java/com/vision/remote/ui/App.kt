@@ -47,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -71,11 +72,13 @@ import com.vision.remote.core.needs
 import com.vision.remote.net.Composer
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
+import com.vision.remote.voice.Aloud
+import com.vision.remote.voice.Voice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun App(client: VisionClient, composer: Composer) {
+fun App(client: VisionClient, composer: Composer, voice: Voice) {
     val status by client.status.collectAsStateWithLifecycle()
     var pairing by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableStateOf<Page?>(null) }
@@ -86,13 +89,13 @@ fun App(client: VisionClient, composer: Composer) {
             when {
                 status.current == null -> PairScreen(client, onDone = {}, onBack = null)
                 pairing -> PairScreen(client, onDone = { pairing = false }, onBack = { pairing = false })
-                else -> ChatPage(client, composer, status) { page = it }
+                else -> ChatPage(client, composer, voice, status) { page = it }
             }
             Toasts(Modifier.statusBarsPadding())
         }
         val close = { page = null }
         if (status.current != null) when (page) {
-            Page.Settings -> SettingsSheet(client, status, onPair = {
+            Page.Settings -> SettingsSheet(client, status, voice.aloud, onPair = {
                 page = null
                 pairing = true
             }, close)
@@ -102,6 +105,9 @@ fun App(client: VisionClient, composer: Composer) {
     }
 }
 
+/** What reads a reply out, where the computer can cut one into sentences. */
+val LocalAloud = staticCompositionLocalOf<Aloud?> { null }
+
 /** What can be up over the chat. */
 enum class Page { Settings, Folder, Saved }
 
@@ -109,7 +115,7 @@ enum class Page { Settings, Folder, Saved }
 private val BAR = 52.dp
 
 @Composable
-private fun ChatPage(client: VisionClient, composer: Composer, status: VisionClient.Status, onPage: (Page) -> Unit) {
+private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, status: VisionClient.Status, onPage: (Page) -> Unit) {
     val state by client.talk.state.collectAsStateWithLifecycle()
     val slide = rememberDrawerSlide()
     val focus = LocalFocusManager.current
@@ -131,7 +137,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, status: VisionCli
             val below = with(LocalDensity.current) { foot.toDp() }
             val sides = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             if (state.messages.none { !it.queued }) EmptyChat(state, status, picker, sides.padding(bottom = below)) { onPage(Page.Folder) }
-            else Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" }
+            else CompositionLocalProvider(LocalAloud provides voice.aloud.takeIf { state.canReadAloud && !voice.call.on }) { Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" } }
             StatusBarFade()
             TopBar(client, state, status, sides, { looking = it.id to null }) {
                 focus.clearFocus()
@@ -147,7 +153,10 @@ private fun ChatPage(client: VisionClient, composer: Composer, status: VisionCli
                 state.project?.let { scout -> scout.approvals.firstOrNull()?.let { ApprovalCard(client, scout, it) } }
                 Queued(state.messages.filter { it.queued }, client)
                 val form = state.form
-                if (form.isNotEmpty()) QuestionCard(form, client.talk::answer) else ComposerBar(composer, client, state, status, picker, menu)
+                if (form.isNotEmpty()) {
+                    if (voice.call.on) Row(Modifier.align(Alignment.End)) { CallControls(voice.call) }
+                    QuestionCard(form, client.talk::answer)
+                } else ComposerBar(composer, client, voice, state, status, picker, menu)
             }
             AttachCard(menu, composer, client, state)
             PickerOverlay(picker)

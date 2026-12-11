@@ -7,8 +7,8 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlin.math.ceil
 
-/** A message as the composer holds it: its words, and the uploads' paths on the computer. */
-data class Outgoing(val text: String, val attachments: List<String> = emptyList())
+/** A message as the composer holds it: its words, and the uploads' paths on the computer. `spoken`: said in a call. */
+data class Outgoing(val text: String, val attachments: List<String> = emptyList(), val spoken: Boolean = false)
 
 /** Everything the chat screens draw. */
 data class ChatsState(
@@ -28,6 +28,11 @@ data class ChatsState(
     /** What this computer's Vision can do that an older one can't. */
     val canShell: Boolean = false,
     val canCompact: Boolean = false,
+    val canReadAloud: Boolean = false,
+    val canTranscribe: Boolean = false,
+    /** The computer's voice is switched on; `canSwitchVoice`: and there is a switch. */
+    val voiceOn: Boolean = true,
+    val canSwitchVoice: Boolean = false,
 ) {
     val active: ChatInfo? get() = if (drafting) null else chats.firstOrNull { it.id == activeId } ?: chats.lastOrNull()
     val messages: List<Message> get() = active?.let { transcripts[it.id] }.orEmpty()
@@ -82,6 +87,16 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     private var wantsNewChat = false
     private var pendingSend: Outgoing? = null                      // typed with no chat open: for the one on its way
 
+    /** A call is running: what is sent is answered aloud. */
+    var inCall = false
+
+    /** The chat opened here for the last message sent with none open. */
+    var opened: String? = null
+        private set
+
+    /** The chat on screen has had words of its running reply. Before that, all it can have said aloud is "Hmm." */
+    val replyStarted: Boolean get() = s.active?.let { (streamed[it.id] ?: 0) > 0 } ?: false
+
     // -- what the user does
 
     /** True once it is on its way; false leaves it with the composer. */
@@ -90,7 +105,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         if (text.isEmpty() && message.attachments.isEmpty()) return false
         // Not a message: the computer restarts Vision once every reply has finished (a toast says so).
         if (text.lowercase() == "/restart" && message.attachments.isEmpty()) return machine.send(frame("restart"))
-        s.active?.let { return sendTo(it, text, message.attachments) }
+        s.active?.let { return sendTo(it, text, message) }
         if (wantsNewChat) return false  // one is already on its way
         if (!machine.send(frame("new", "model" to s.nextModel, "effort" to s.nextEffort, "workdir" to s.nextFolder?.path))) return false
         wantsNewChat = true
@@ -98,10 +113,12 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         return true
     }
 
-    private fun sendTo(chat: ChatInfo, text: String, attachments: List<String>): Boolean {
+    private fun sendTo(chat: ChatInfo, text: String, message: Outgoing): Boolean {
+        val attachments = message.attachments
         val sent = machine.send(
             frame(
-                "message", "chat" to chat.id, "text" to text, "speak" to false, "voice" to false, "talk" to false,
+                "message", "chat" to chat.id, "text" to text, 
+                "speak" to (message.spoken || (inCall && !chat.busy)), "voice" to message.spoken, "talk" to inCall,
                 "images" to attachments.ifEmpty { null },
             )
         )
@@ -145,6 +162,11 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
     fun cancel() {
         s.active?.let { machine.send(frame("cancel", "chat" to it.id)) }
+    }
+
+    /** A call in this chat is over: its reply carries on in words alone. */
+    fun hush(chat: String) {
+        machine.send(frame("hush", "chat" to chat))
     }
 
     /** The chat on screen in a terminal window on the computer. */
@@ -227,6 +249,10 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         s.active?.let { machine.send(frame("compact", "chat" to it.id)) }
     }
 
+    fun voicePower(on: Boolean) {
+        s = s.copy(voiceOn = on)
+    }
+
     fun select(id: String) {
         s = s.copy(drafting = false, activeId = id)
         if (s.transcripts[id] == null) askHistory(id)
@@ -300,6 +326,10 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             "error" -> {
                 machine.toast(ev.string("text") ?: "Something went wrong")
                 if (wantsNewChat) giveUpNewChat()
+                return
+            }
+            "voice_power" -> {  // switched here, on another phone or in a terminal
+                voicePower(ev.bool("on") ?: true)
                 return
             }
             "toast" -> {
@@ -452,6 +482,10 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             activeId = s.activeId.takeIf { it in ids } ?: chats.lastOrNull()?.id,
             canShell = ev.bool("shell") ?: false,
             canCompact = ev.bool("compact") ?: false,
+            canReadAloud = ev.bool("read_aloud") ?: false,
+            canTranscribe = ev.bool("transcribe") ?: false,
+            voiceOn = ev.bool("voice_on") ?: true,
+            canSwitchVoice = ev.bool("voice_on") != null,
         )
         closed.removeAll(ids)
         snapshots.forEach(::takeSnapshot)
@@ -471,8 +505,9 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         if (s.activeId == null && !wantsNewChat && !s.drafting) s = s.copy(activeId = info.id)
         if (ours) {
             wantsNewChat = false
+            if (pendingSend != null) opened = info.id  // before the screen has it: whoever sees it come asks
             s = s.copy(drafting = false, activeId = info.id, nextModel = null, nextEffort = null, nextFolder = null)
-            pendingSend?.let { if (!sendTo(info, it.text.trim(), it.attachments)) machine.giveBack(it) }
+            pendingSend?.let { if (!sendTo(info, it.text.trim(), it)) machine.giveBack(it) }
             pendingSend = null
         }
         takeSnapshot(ev)

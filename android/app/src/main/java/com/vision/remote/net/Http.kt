@@ -49,6 +49,10 @@ class Http {
     }
 
     suspend fun bytes(request: Request, upload: Boolean = false): ByteArray = perform(if (upload) patient else client, request)
+
+    /** …or not at all, once `seconds` have gone by. */
+    suspend fun bytes(request: Request, seconds: Long): ByteArray =
+        perform(patient.newBuilder().callTimeout(seconds, TimeUnit.SECONDS).build(), request)
     suspend fun text(request: Request, upload: Boolean = false): String = bytes(request, upload).decodeToString()
 
     /** An answer put straight into a file, however large; one cut short leaves nothing behind. */

@@ -72,6 +72,12 @@ class Composer(private val scope: CoroutineScope, private val files: ContentReso
         shell = false
     }
 
+    /** Dictated: after what is there already. */
+    fun add(words: String) {
+        val typed = text.text.toString()
+        text.setTextAndPlaceCursorAtEnd(if (typed.isEmpty() || typed.last().isWhitespace()) typed + words else "$typed $words")
+    }
+
     /** A message that comes back (taken out of the queue, or never sent) goes above whatever has been typed since. */
     fun takeBack(message: Outgoing) {
         shell = false
