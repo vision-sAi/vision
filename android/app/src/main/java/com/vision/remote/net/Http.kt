@@ -86,14 +86,14 @@ class Http {
             response.body.bytes()
         }
     }
+}
 
-    private suspend fun Call.await(): Response = suspendCancellableCoroutine { waiting ->
-        waiting.invokeOnCancellation { cancel() }
-        enqueue(object : Callback {
-            override fun onResponse(call: Call, response: Response) = waiting.resume(response) { _, unused, _ -> unused.close() }
-            override fun onFailure(call: Call, e: IOException) = waiting.resumeWithException(e)
-        })
-    }
+suspend fun Call.await(): Response = suspendCancellableCoroutine { waiting ->
+    waiting.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onResponse(call: Call, response: Response) = waiting.resume(response) { _, unused, _ -> unused.close() }
+        override fun onFailure(call: Call, e: IOException) = waiting.resumeWithException(e)
+    })
 }
 
 /** Turns a failed request into what to actually do about it. */

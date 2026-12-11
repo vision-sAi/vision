@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
+import com.vision.remote.core.Address
 import com.vision.remote.core.Conversation
 import com.vision.remote.core.FolderListing
 import com.vision.remote.core.LibraryItem
@@ -30,8 +31,8 @@ import com.vision.remote.core.UsageCard
 import com.vision.remote.core.VoiceSetup
 import com.vision.remote.core.Voices
 import com.vision.remote.core.bool
-import com.vision.remote.core.bool
 import com.vision.remote.core.double
+import com.vision.remote.core.isPhoneChat
 import com.vision.remote.core.int
 import com.vision.remote.core.obj
 import com.vision.remote.core.objects
@@ -40,6 +41,7 @@ import com.vision.remote.core.parseObject
 import com.vision.remote.core.string
 import com.vision.remote.core.strings
 import com.vision.remote.core.toJson
+import com.vision.remote.phone.Phone
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -51,6 +53,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,9 +69,10 @@ import okhttp3.WebSocketListener
 
 /**
  * The phone's end of `vision serve`: one WebSocket for the conversation, plain requests for pictures, lists and uploads.
- * `scope` runs on the main thread, and so does everything here but the requests themselves.
+ * `scope` runs on the main thread, and so does everything here but the requests themselves. What is for a chat with a model
+ * on the phone itself goes to `phone` instead.
  */
-class VisionClient(private val scope: CoroutineScope, private val pairings: Pairings) : Conversation.Machine {
+class VisionClient(private val scope: CoroutineScope, private val pairings: Pairings, val phone: Phone) : Conversation.Machine {
     sealed interface Link {
         data object Offline : Link
         data object Connecting : Link
@@ -135,6 +139,13 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     private var route: String? = null
     private val base: String? get() = route ?: pairings.current?.addresses?.firstOrNull()
 
+    init {
+        phone.onFrame = ::draw
+        talk.phoneModels(phone.models.ready)
+        phone.chats.open()
+        scope.launch { combine(phone.models.all, phone.models.usual) { _, _ -> phone.models.ready }.collect(talk::phoneModels) }
+    }
+
     // -- pairing
 
     /** Try a code's address and key before keeping them: null once paired, else why not. */
@@ -153,6 +164,21 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
             failure = failure ?: error
         }
         return explain(failure ?: IOException(), addresses.firstOrNull())
+    }
+
+    /** An address and key typed by hand join the others; only the first one, or the one in use, is connected to. Null once kept, else why not. */
+    suspend fun keep(code: PairingCode): String? {
+        Address.problem(code.url)?.let { return it }
+        val now = pairings.current
+        if (now == null || Address.same(now.url, code.url)) return pair(code)
+        pairings.add(code, kept = true)
+        publishPairings()
+        return null
+    }
+
+    fun rename(id: String, name: String) {
+        pairings.rename(id, name)
+        publishPairings()
     }
 
     fun switchTo(id: String) {
@@ -327,6 +353,10 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
             }
             "update" -> _status.value = _status.value.copy(staleness = Staleness.of(serverProtocol, frame.string("update")))
         }
+        draw(frame)
+    }
+
+    private fun draw(frame: JsonObject) {
         talk.handle(frame)
         if (talk.dripping && dripping?.isActive != true) dripping = scope.launch {
             var last = System.nanoTime()
@@ -341,7 +371,16 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
 
     // -- what the conversation asks for
 
+    override val away: Boolean get() = _status.value.link != Link.Online
+
     override fun send(frame: JsonObject): Boolean {
+        val kind = frame.string("type")
+        if (isPhoneChat(frame.string("chat")) || (kind == "new" && talk.state.value.onPhone)) {
+            // Answered a moment later, as the computer does: what was sent is on the screen by then.
+            scope.launch(Dispatchers.Main) { phone.chats.take(frame) }
+            if (kind == "message") onMessage()
+            return true
+        }
         val sent = _status.value.link == Link.Online && socket?.send(frame.toString()) == true
         if (!sent) toast("Not connected to Vision") else if (frame.string("type") == "message") onMessage()
         return sent
@@ -360,6 +399,10 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
 
     /** One request at a time per chat; asked again meanwhile, it runs once more after, since the first may be out of date. */
     override fun fetchHistory(chat: String, historyId: String) {
+        if (isPhoneChat(chat)) {
+            scope.launch(Dispatchers.Main) { talk.applyHistory(chat, historyId, phone.chats.history(chat)) }
+            return
+        }
         if (!fetching.add(chat)) {
             fetchAgain += chat
             return
@@ -392,9 +435,15 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     suspend fun models(looking: String? = null): ModelCatalogue {
         val s = talk.state.value
         val chat = s.active
+        val own = ModelCatalogue.Tab("This phone", s.phoneModels)
+        val there = chat?.onPhone == true || (chat == null && away)
+        if (there) return ModelCatalogue(listOf(own), emptyList(), chat?.modelId ?: s.nextModel.orEmpty(), "")
+        // A chat is the computer's or the phone's for good, so only a new one has both to pick from.
+        if (chat == null && s.onPhone) return ModelCatalogue.from(answer(get("models"))).let { it.copy(tabs = it.tabs + own, efforts = emptyList(), current = s.nextModel.orEmpty(), effort = "") }
         val query = if (chat != null) mapOf("chat" to chat.id, "model" to looking)
         else mapOf("model" to (looking ?: s.nextModel), "effort" to s.nextEffort)
-        return ModelCatalogue.from(parseObject(http.text(get("models", query))) ?: throw IOException("no list of models"))
+        val list = ModelCatalogue.from(parseObject(http.text(get("models", query))) ?: throw IOException("no list of models"))
+        return if (chat == null) list.copy(tabs = list.tabs + own) else list
     }
 
     /** Every model there is, with the effort levels of one of them ("" is the computer's usual one). */
@@ -519,6 +568,13 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
             .addFormDataPart("file", "speech.wav", wav.toRequestBody("audio/wav".toMediaType())).build()
         val request = authorized("transcribe", mapOf("preview" to if (preview) "1" else null)).post(form).build()
         return parseObject(http.bytes(request, if (preview) 8L else 60L).decodeToString())?.string("text").orEmpty().trim()
+    }
+
+    /** …or the phone makes it out by itself, where the chat is with a model on the phone. It has no previews. */
+    suspend fun writeDown(wav: ByteArray, preview: Boolean = false): String {
+        if (!talk.state.value.onPhone) return transcribe(wav, preview)
+        if (preview) throw IOException("not while it is being said")
+        return phone.listening.words(wav)
     }
 
     // -- projects: every one is a scout, with threads working for it

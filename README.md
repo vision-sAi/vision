@@ -115,13 +115,13 @@ Everything else, including the voice pipeline, the router, provider details and 
 
 ## Apps
 
-All are clients of `vision serve` on your machine; the conversations run there.
+All are clients of `vision serve` on your machine; the conversations run there. (The phones can also run small models of their own.)
 
 - **iPhone.** Vision Remote, in `ios/`: chat, dictation, live voice calls and notifications. It isn't on the
   App Store; build it onto your phone under your own Apple team, as [ios/README.md](ios/README.md) explains.
 - **Android.** In `android/`, newer and smaller so far: chat, question forms, model switching, photos and files,
   scouts and their projects, dictation, live voice calls, Home Screen widgets, shell commands, earlier
-  conversations, the Library, memory, usage and permissions. Build it yourself, as
+  conversations, the Library, memory, usage, permissions, and models that run on the phone itself. Build it yourself, as
   [android/README.md](android/README.md) explains.
 - **Desktop.** For macOS, Linux and Windows, from the [Releases](https://github.com/vision-sAi/vision/releases) page
   (or build it from `desktop/`, see [desktop/README.md](desktop/README.md)). The Mac app isn't signed with

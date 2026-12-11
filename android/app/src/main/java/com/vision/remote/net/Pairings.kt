@@ -42,8 +42,8 @@ class Pairings(context: Context) {
     var current: Pairing? = all.firstOrNull { it.id == prefs.getString("current", null) } ?: all.firstOrNull()
         private set
 
-    /** Pair with what a code (or the form) gave: a known address takes the new key. It becomes the one in use. */
-    fun add(code: PairingCode) {
+    /** Pair with what a code (or the form) gave: a known address takes the new key. It becomes the one in use, unless it is only `kept`. */
+    fun add(code: PairingCode, kept: Boolean = false) {
         val known = all.firstOrNull { Address.same(it.url, code.url) }
         val pairing = Pairing(
             id = known?.id ?: UUID.randomUUID().toString(),
@@ -53,12 +53,19 @@ class Pairings(context: Context) {
             token = code.token,
         )
         all = if (known == null) all + pairing else all.map { if (it.id == known.id) pairing else it }
-        current = pairing
+        if (!kept) current = pairing
         save()
     }
 
     fun use(id: String) {
         current = all.firstOrNull { it.id == id } ?: return
+        save()
+    }
+
+    /** With no name left it goes by its address. */
+    fun rename(id: String, name: String) {
+        all = all.map { if (it.id == id) it.copy(name = name.trim().ifEmpty { Address.host(it.url) ?: it.url }) else it }
+        current = all.firstOrNull { it.id == current?.id }
         save()
     }
 

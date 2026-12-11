@@ -121,7 +121,10 @@ private val ROUND = RoundedCornerShape(26.dp)
 fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: ChatsState, status: VisionClient.Status, picker: Picker, menu: AttachMenu, typing: FocusRequester) {
     val colours = MaterialTheme.colorScheme
     val busy = state.active?.busy == true
-    val online = status.link == Link.Online
+    val phone = state.onPhone  // with a model on the phone itself: words alone, and no computer needed
+    val online = status.link == Link.Online || phone
+    val canTalk = if (phone) client.phone.listening.possible else state.canTranscribe
+    val voiceOn = state.voiceOn || phone
     val chat = state.active
     val panes = LocalPanes.current
     val shell = composer.shell
@@ -133,7 +136,7 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
     val edge by animateColorAsState(accent.copy(alpha = if (shell || plan) 0.9f else 0.4f), label = "edge")
     // Offered while the composer is empty and nothing runs: the arrow sends it, a tap on the words takes them up to change.
     val suggestion = chat?.suggestion?.takeIf { online && !busy && !shell && !call.on && !dictation.on && live.isEmpty() && !chat.shellRunning && composer.attachments.isEmpty() && composer.text.text.isEmpty() }.orEmpty()
-    val bang by rememberUpdatedState(online && !call.on && state.canShell && chat != null && chat.source != "terminal")
+    val bang by rememberUpdatedState(online && !phone && !call.on && state.canShell && chat != null && chat.source != "terminal")
     val voiceOff = { client.toast("The voice is off on the computer. Turn it on in Settings.") }
     val startCall = rememberMicrophone(client, card = true, voice::startCall)
     val startDictating = rememberMicrophone(client, card = false, voice::startDictating)
@@ -193,12 +196,12 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
             val shown by animateFloatAsState(if (menu.open) 0f else 1f, label = "plus")
             Box(
                 Modifier.onGloballyPositioned { menu.plus = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f) }
-                    .press(online) {
+                    .press(online && !phone) {
                         touch.performHapticFeedback(HapticFeedbackType.ContextClick)
                         menu.open = true
                     }.size(40.dp).graphicsLayer { alpha = shown },
                 Alignment.Center,
-            ) { Icon(Icons.Add, "Attach", Modifier.size(29.dp), tint = if (online) colours.onSurface else colours.onSurfaceVariant) }
+            ) { Icon(Icons.Add, "Attach", Modifier.size(29.dp), tint = if (online && !phone) colours.onSurface else colours.onSurfaceVariant.copy(alpha = if (phone) 0.35f else 1f)) }
             Spacer(Modifier.width(4.dp))
             Pills(picker, state, enabled = online && !busy, Modifier.weight(1f))
             if (online && chat != null && chat.contextWindow > 0 && !call.on && !dictation.on) Box {  // a call needs the room
@@ -214,10 +217,10 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
                 }
             }
             if (call.on) CallControls(call)
-            else if (online && state.canTranscribe && !shell && !dictation.finishing) {
+            else if (online && canTalk && !shell && !dictation.finishing) {
                 if (dictation.on) Hearing(dictation.mic.level) { Disc(Icons.Check, "Done talking", colours.primary, colours.onPrimary, onClick = dictation::finish) }
                 else Box(
-                    Modifier.alpha(if (state.voiceOn) 1f else 0.35f).press { if (state.voiceOn) startDictating() else voiceOff() }.size(38.dp, 40.dp), Alignment.Center,
+                    Modifier.alpha(if (voiceOn) 1f else 0.35f).press { if (voiceOn) startDictating() else voiceOff() }.size(38.dp, 40.dp), Alignment.Center,
                 ) { Icon(Icons.Mic, "Dictate", Modifier.size(20.dp), tint = colours.onSurfaceVariant) }
             }
             Spacer(Modifier.width(8.dp))
@@ -238,10 +241,10 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
                     client.talk.send(Outgoing(suggestion))
                 }
                 call.on -> Unit
-                online && state.canTranscribe && composer.attachments.isEmpty() && !shell -> Box(Modifier.alpha(if (state.voiceOn) 1f else 0.35f)) {
-                    Disc(Icons.Waveform, if (state.voiceOn) "Talk with Vision" else "Talk with Vision, off on the computer", colours.primary, colours.onPrimary) {
+                online && canTalk && composer.attachments.isEmpty() && !shell -> Box(Modifier.alpha(if (voiceOn) 1f else 0.35f)) {
+                    Disc(Icons.Waveform, if (voiceOn) "Talk with Vision" else "Talk with Vision, off on the computer", colours.primary, colours.onPrimary) {
                         touch.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        if (state.voiceOn) startCall() else voiceOff()
+                        if (voiceOn) startCall() else voiceOff()
                     }
                 }
                 else -> Disc(Icons.Up, "Send", LocalPanes.current.fill, colours.onSurfaceVariant, enabled = false) {}

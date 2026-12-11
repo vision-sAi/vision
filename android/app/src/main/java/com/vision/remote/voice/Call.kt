@@ -12,6 +12,7 @@ import com.vision.remote.net.explain
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -33,7 +34,7 @@ class Call(context: Context, private val scope: CoroutineScope, private val clie
     var since = 0L  // when it began, by the phone's clock
         private set
 
-    val mic = Mic(scope, client::transcribe)
+    val mic = Mic(scope, client::writeDown)
     private val route = Route(context)
     private val speaker = Speaker(scope, Route.CALL, onSpeaking = ::speakingChanged)
 
@@ -44,6 +45,9 @@ class Call(context: Context, private val scope: CoroutineScope, private val clie
     private var settle: Job? = null   // Vision's sentences come one at a time: a gap between two isn't the end
     private var passing: Job? = null  // a word about something that went wrong, for a moment
     private var recovery: Job? = null
+    private val own = PhoneVoice(context)  // what a model on the phone answers in
+    private var making: Job? = null
+    private var unsaid = 0                  // its sentences still being made into sound
 
     /** Where the call is, in the composer's empty field. */
     val hint: String
@@ -68,6 +72,20 @@ class Call(context: Context, private val scope: CoroutineScope, private val clie
         phase = Phase.Starting
         client.talk.inCall = true
         client.onSpeech = { file -> if (!cutOff) Wav.from(file)?.let { speaker.say(Piece.Sound(it)) } }
+        val sentences = Channel<String>(Channel.UNLIMITED)
+        client.phone.chats.onSentence = { from, words ->
+            if (!cutOff && from == client.talk.state.value.active?.id) {
+                unsaid += 1
+                sentences.trySend(words)
+            }
+        }
+        making = scope.launch {
+            for (words in sentences) {
+                val sound = if (cutOff) null else own.make(words)
+                unsaid -= 1
+                if (sound != null && !cutOff) speaker.say(Piece.Sound(sound)) else if (phase == Phase.Waiting) phase = resting()
+            }
+        }
         mic.onUtterance = ::heard
         mic.onHold = {
             speaker.held = true  // even between two sentences, so the next one waits as well
@@ -101,13 +119,20 @@ class Call(context: Context, private val scope: CoroutineScope, private val clie
         chat?.let(client.talk::hush)
         client.talk.inCall = false
         client.onSpeech = null
-        for (job in listOf(watch, settle, passing, recovery)) job?.cancel()
+        client.phone.chats.onSentence = null
+        unsaid = 0
+        for (job in listOf(watch, settle, passing, recovery, making)) job?.cancel()
         phase = Phase.Off  // first: the speaker falling quiet is not the end of a reply
         speaker.stop()
         mic.stop()
         route.give()
         chat = null
         cutOff = false
+    }
+
+    fun close() {
+        end()
+        own.close()
     }
 
     fun mute(on: Boolean) {
@@ -118,7 +143,7 @@ class Call(context: Context, private val scope: CoroutineScope, private val clie
     /** The Stop button: the voice and the reply both, also where the phone can't hear you over them. */
     fun silence() {
         settle?.cancel()
-        cutOff = busy
+        cutOff = busy || unsaid > 0
         if (busy) client.talk.cancel()
         speaker.stop()
         if (phase == Phase.Speaking) phase = resting()
@@ -145,7 +170,7 @@ class Call(context: Context, private val scope: CoroutineScope, private val clie
         }
     }
 
-    private fun resting() = if (speaker.speaking) Phase.Speaking else if (busy) Phase.Waiting else Phase.Listening
+    private fun resting() = if (speaker.speaking) Phase.Speaking else if (busy || unsaid > 0) Phase.Waiting else Phase.Listening
 
     private fun heard(wav: ByteArray) {
         if (phase == Phase.Transcribing) return
@@ -156,7 +181,7 @@ class Call(context: Context, private val scope: CoroutineScope, private val clie
         scope.launch {
             var failure: IOException? = null
             // The last words it made out on the way are better than none.
-            val words = try { client.transcribe(wav) } catch (e: IOException) { shown.also { if (it.isEmpty()) failure = e } }
+            val words = try { client.writeDown(wav) } catch (e: IOException) { shown.also { if (it.isEmpty()) failure = e } }
             if (phase != Phase.Transcribing) return@launch
             mic.clearWords()
             mic.pause(false)  // listening again before anything else

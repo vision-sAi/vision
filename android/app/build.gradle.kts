@@ -39,7 +39,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release")
         }
     }
@@ -47,6 +47,12 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    packaging {
+        // The models run on the processor, so what runs them on a graphics chip stays out; and there is none of it for
+        // 32-bit phones.
+        jniLibs.excludes += setOf("**/libLiteRtClGlAccelerator.so", "**/liblitert_jni.so", "lib/armeabi-v7a/libLiteRt.so")
     }
 
     compileOptions {
@@ -59,6 +65,11 @@ android {
         disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi")
         warningsAsErrors = false
     }
+}
+
+// Intel is the emulator's alone, and the models' library for it is a third of the app.
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) {
+    it.packaging.jniLibs.excludes.addAll("lib/x86_64/**", "lib/x86/**")
 }
 
 dependencies {
@@ -82,5 +93,6 @@ dependencies {
     implementation(libs.commonmark.autolink)
     implementation(libs.glance.appwidget)
     implementation(libs.work.runtime)
+    implementation(libs.litertlm)
     testImplementation(libs.junit)
 }

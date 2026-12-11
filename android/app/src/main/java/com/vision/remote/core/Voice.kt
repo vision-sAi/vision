@@ -23,12 +23,12 @@ data class VoiceSetup(
     /** A few words for the row in Settings. */
     val summary: String
         get() = when (state) {
-            "installing" -> "Setting up"
-            "restarting" -> "Restarting"
+            "installing" -> STEPS.firstOrNull { it.first == step }?.second ?: "Setting up"
+            "restarting" -> "Vision is restarting"
             "failed" -> "Didn't finish"
             "unavailable" -> "Not on this computer"
             "ready" -> "Ready"
-            else -> "Set up"
+            else -> "Talk to Vision and hear it answer"
         }
 
     val doing: String

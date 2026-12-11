@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -120,11 +121,12 @@ fun Choices(open: Boolean, onClose: () -> Unit, rows: @Composable ColumnScope.()
     content = rows,
 )
 
+/** One of them. `room`: others have an icon, so without one its name still lines up with theirs. */
 @Composable
-fun Choice(label: String, icon: ImageVector?, danger: Boolean = false, onClick: () -> Unit) {
+fun Choice(label: String, icon: ImageVector?, danger: Boolean = false, room: Boolean = false, onClick: () -> Unit) {
     val ink = if (danger) LocalPanes.current.red else MaterialTheme.colorScheme.onSurface
     DropdownMenuItem(
-        { Text(label, color = ink) }, onClick, leadingIcon = icon?.let { { Icon(it, null, Modifier.size(19.dp), tint = ink) } },
+        { Text(label, color = ink) }, onClick, leadingIcon = if (icon == null && !room) null else { { if (icon != null) Icon(icon, null, Modifier.size(19.dp), tint = ink) else Spacer(Modifier.size(19.dp)) } },
     )
 }
 

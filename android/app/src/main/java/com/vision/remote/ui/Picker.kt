@@ -142,9 +142,9 @@ class Picker(private val client: VisionClient) {
 fun rememberPicker(client: VisionClient, state: ChatsState, status: VisionClient.Status): Picker {
     val picker = remember(client) { Picker(client) }
     val chat = state.active
-    val online = status.link == Link.Online
+    val online = status.link == Link.Online || state.onPhone  // the phone's own models are always to hand
     val defaults by client.defaultChanges.collectAsStateWithLifecycle()
-    LaunchedEffect(picker, defaults, chat?.id, chat?.modelId, chat?.effort, state.nextModel, state.nextEffort, online, status.current?.id) {
+    LaunchedEffect(picker, defaults, chat?.id, chat?.modelId, chat?.effort, state.nextModel, state.nextEffort, state.phoneModels, online, status.link, status.current?.id) {
         if (online) picker.load()
     }
     LaunchedEffect(chat?.id, chat?.busy, online) { if (chat?.busy == true || !online) picker.open = null }

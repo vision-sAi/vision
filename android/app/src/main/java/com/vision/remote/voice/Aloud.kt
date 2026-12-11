@@ -7,6 +7,7 @@ import android.media.AudioManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.vision.remote.core.SentenceCutter
 import com.vision.remote.core.Wav
 import com.vision.remote.net.VisionClient
 import java.io.IOException
@@ -62,8 +63,9 @@ class Aloud(context: Context, private val scope: CoroutineScope, private val cli
      */
     fun read(text: String) {
         toggle(text, { if (it != null) client.toast("Couldn't read that aloud") }) {
-            var own = !client.talk.state.value.voiceOn
-            for (piece in client.speakable(text)) {
+            val here = client.talk.state.value.onPhone  // the computer may not even be there
+            var own = here || !client.talk.state.value.voiceOn
+            for (piece in if (here) SentenceCutter.plain(text).lines().filter(String::isNotBlank) else client.speakable(text)) {
                 val wav = if (own) null else try { Wav.from(client.speak(piece)) } catch (_: IOException) { null }
                 if (wav == null) own = true
                 speaker.say(if (wav == null) Piece.Words(piece) else Piece.Sound(wav))

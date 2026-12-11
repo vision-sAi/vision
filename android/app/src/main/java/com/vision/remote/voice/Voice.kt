@@ -37,6 +37,7 @@ class Voice(context: Context, scope: CoroutineScope, client: VisionClient, compo
 
     fun close() {
         left(hold = false)
+        call.close()
         aloud.close()
     }
 }

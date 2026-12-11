@@ -21,6 +21,7 @@ import com.vision.remote.core.PairingCode
 import com.vision.remote.net.Composer
 import com.vision.remote.net.Pairings
 import com.vision.remote.net.VisionClient
+import com.vision.remote.phone.Phone
 import com.vision.remote.ui.App
 import com.vision.remote.ui.VisionTheme
 import com.vision.remote.voice.Voice
@@ -33,7 +34,7 @@ import kotlinx.coroutines.launch
 
 /** What outlives the screen being turned: the connection, and what is being written. */
 class AppModel(private val app: Application) : AndroidViewModel(app) {
-    val client = VisionClient(viewModelScope, Pairings(app))
+    val client = VisionClient(viewModelScope, Pairings(app), Phone(app, viewModelScope))
     val composer = Composer(viewModelScope, app.contentResolver, client)
     val voice = Voice(app, viewModelScope, client, composer)
 
@@ -42,6 +43,8 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     private var front = false
 
     init {
+        // Used without a computer, it opens on a chat with the phone's own model.
+        if (client.status.value.current == null) client.talk.startNewChat()
         viewModelScope.launch { for (message in client.returned) composer.takeBack(message) }
         // Uploads live on the computer they went to: another one knows nothing of them.
         viewModelScope.launch {
@@ -74,12 +77,15 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
 
     fun cameForward() {
         front = true
+        client.phone.inFront = true
+        client.phone.models.refresh()  // one may have come down meanwhile
         client.resume()
     }
 
     /** Behind another app now: a call goes on if the phone lets it, and keeps the connection. */
     fun left() {
         front = false
+        client.phone.inFront = false
         voice.left(hold = VoiceService.holding)
         if (!voice.call.on) client.pause()
         Refresh.start(app)  // what the widgets show has likely changed
