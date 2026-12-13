@@ -68,6 +68,11 @@ GET /folders?path= lists a folder's subfolders for the phone's new-chat picker (
 folder, with the recent ones); a chat's summary says where it works (`workdir`, and `folder` with ~).
 GET /history rows are {role, text, error?, agents?, tools?, duration_ms?}: a reply finished while this
 process has been up keeps how long its turn took (the phone's footer, like the terminal's).
+POST /chats/{chat}/answer {asked, decision: allow|turn|deny} answers a chat's Run this? form from a notification's
+buttons (`asked` is the push's `approval`: that asking only; 409 once it has gone). A form left waiting push.ask_after
+seconds is pushed, with those buttons on a Run this?.
+GET /watches, POST /watches {title, cmd | url, every, when, pattern?, then?, keep?}, DELETE /watches/{id}: checks run
+on a timer with no model (watchers.py); a `watches` frame says the list changed.
 POST /chats/continue {title, rows: [{role, text}], from, from_folder?, workdir?, model?, effort?} carries a chat on
 from another computer (the phone's Continue on…): a new chat showing those rows, whose brain starts with them handed
 over (Hub.continue_chat); it answers with the chat's summary. POST /chats/{id}/note {text} adds a note line to a chat
@@ -1898,6 +1903,10 @@ class Hub:
 
         self.schedule = Schedule()
         self._push_done: dict[str, tuple[str, int]] = {}  # chat id → (task title, replies due before the task's own)
+        self._asks_pushed: dict[str, float] = {}  # chat id → when the form pushed for it was asked (_watch_asks)
+        from vision.watchers import Watches
+
+        self.watches = Watches()
         from vision.projects import ProjectStore
 
         self.projects = ProjectStore()
@@ -2316,6 +2325,134 @@ class Hub:
                 self.log(f"push failed: {line}")
 
         threading.Thread(target=go, daemon=True).start()
+
+    # -- a chat waiting on the user, told to the phones (push.ask_after): its Yes / No answered from the lock screen
+    ASK_POLL = 5.0
+
+    @staticmethod
+    def ask_token(chat) -> str:
+        """Which asking a chat's open form is: a button answers that one only, never a later form."""
+        asked = float(getattr(chat, "_asked", 0.0) or 0.0)
+        return f"{asked:.3f}" if asked and getattr(chat, "_questions", None) else ""
+
+    def asks_to_push(self, now: float | None = None) -> list[tuple[object, list[dict]]]:
+        """Chats whose form has waited ask_after seconds and hasn't been pushed yet (each asking is pushed once)."""
+        after = int(getattr(self.cfg.push, "ask_after", 60))
+        if after < 0:
+            return []
+        now = time.time() if now is None else now
+        out = []
+        for cid, chat in list(self.chats.items()):
+            questions = list(getattr(chat, "_questions", None) or [])
+            asked = float(getattr(chat, "_asked", 0.0) or 0.0)
+            if not questions or not asked:
+                self._asks_pushed.pop(cid, None)
+                continue
+            if now - asked >= after and self._asks_pushed.get(cid) != asked:
+                self._asks_pushed[cid] = asked
+                out.append((chat, questions))
+        return out
+
+    def push_ask(self, chat, questions: list[dict]) -> None:
+        """One waiting form to the phones: a Yes / No to run something gets Allow / Deny buttons."""
+        from vision.toolrules import ask_call, is_ask_question
+
+        name = chat.title or "Vision"
+        if len(questions) == 1 and is_ask_question(questions[0]):
+            self.push(f"{name} asks to run", ask_call(questions[0])[:180] or "Run this?", chat.id,
+                      category="permission", approval=self.ask_token(chat))
+        else:
+            first = str(questions[0].get("question") or "") if isinstance(questions[0], dict) else ""
+            more = f" (+{len(questions) - 1} more)" if len(questions) > 1 else ""
+            self.push(f"{name} has a question", (first[:170] or "It's waiting on you.") + more, chat.id)
+        self.log(f"chat {chat.id[:4]}: waiting on the user, pushed")
+
+    async def _watch_asks(self) -> None:
+        from vision import push
+
+        while True:
+            await asyncio.sleep(self.ASK_POLL)
+            try:
+                if push.ready(self.cfg.push):
+                    for chat, questions in self.asks_to_push():
+                        self.push_ask(chat, questions)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"waiting chats not pushed: {e}")
+
+    def answer_ask(self, cid: str, token: str, decision: str) -> str:
+        """A button's answer to a chat's Yes / No form: `decision` allow | turn | deny. Returns the answer given.
+        KeyError: no such chat; ValueError: that form isn't open any more (answered, or another asked since)."""
+        from vision.toolrules import ASK_DECISIONS, is_ask_question
+
+        chat = self.chats.get(cid)
+        if chat is None:
+            raise KeyError(cid)
+        if decision not in ASK_DECISIONS:
+            raise ValueError(f"decision must be one of {', '.join(ASK_DECISIONS)}")
+        questions = list(getattr(chat, "_questions", None) or [])
+        if not token or token != self.ask_token(chat) or len(questions) != 1 or not is_ask_question(questions[0]):
+            raise ValueError("that was answered already")
+        choice = ASK_DECISIONS[decision]
+        chat.answer({questions[0]["question"]: choice})
+        self.log(f"chat {cid[:4]}: {choice!r} from a notification")
+        return choice
+
+    # -- watchers (watchers.py): checks on a timer with no model, told to the user when they turn
+    WATCH_POLL = 5.0
+
+    async def _watch_watches(self) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            try:
+                for watch in self.watches.due():
+                    asyncio.ensure_future(self._check_watch(loop, watch))
+            except Exception as e:  # noqa: BLE001
+                self.log(f"watches failed: {e}")
+            await asyncio.sleep(self.WATCH_POLL)
+
+    async def _check_watch(self, loop, watch: dict) -> None:
+        from vision.watchers import check
+
+        try:
+            ok, text, error = await loop.run_in_executor(None, check, watch)
+        except Exception as e:  # noqa: BLE001
+            ok, text, error = False, "", f"the check broke: {e}"
+        done = self.watches.record(watch["id"], ok, text, error)
+        if done is None:
+            return
+        watch, told = done
+        if told is not None:
+            try:
+                await self.watch_fired(watch, told)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"watch {watch['id']}: couldn't tell: {e}")
+        self.post({"type": "watches"})
+
+    async def watch_fired(self, watch: dict, told: dict) -> None:
+        """A watch turned (or keeps failing): the phones, the chat it was set from, and its `then` as a turn."""
+        title, home = watch["title"], self.task_chat(watch)
+        detail = str(told.get("detail") or "").strip()
+        if told["kind"] == "failing":
+            line = f"Watch “{title}” {told['text']}"
+            self.push(f"Watch failing: {title}", told["text"], home.id if home is not None else "")
+            if home is not None:
+                home.remind(line)
+            self.post({"type": "toast", "text": line})
+            self.log(f"watch {watch['id']}: failing: {told['detail'][:80]}")
+            return
+        self.log(f"watch {watch['id']} {told['text']}: {title!r}")
+        line = f"Watch: {title} {told['text']}" + ("" if watch.get("keep") else " (it's off now)")
+        if not watch.get("then"):
+            self.post({"type": "toast", "text": line})
+            if home is not None:
+                home.remind(line + (f"\n\n```\n{detail[:1500]}\n```" if detail else ""))
+            self.push(f"Watch: {title}", detail[:180] or told["text"], home.id if home is not None else "")
+            return
+        what = watch.get("cmd") or watch.get("url")
+        prompt = (f"{watch['then']}\n\n(The watch “{title}” on `{what}` {told['text']}"
+                  + (f"; what it saw:)\n```\n{detail[:3000]}\n```" if detail else ".)"))
+        await self.run_task_off_loop({"id": watch["id"], "kind": "task", "title": f"Watch: {title}", "prompt": prompt,
+                                      "chat": watch.get("chat") or ""})
 
     async def run_task_off_loop(self, task: dict, why: str = "scheduled"):
         """run_task with its brain made in the executor: a scheduled start never stalls the phones. A
@@ -3694,6 +3831,8 @@ def create_app(hub: Hub) -> FastAPI:
         asyncio.create_task(hub._watch_schedule())
         asyncio.create_task(hub._watch_sleep())
         asyncio.create_task(hub._watch_moods())
+        asyncio.create_task(hub._watch_asks())
+        asyncio.create_task(hub._watch_watches())
         for chat, texts in hub._resume:
             chat.resume_queued(texts)
         hub._resume.clear()
@@ -3771,6 +3910,17 @@ def create_app(hub: Hub) -> FastAPI:
     @app.get("/chats", dependencies=[Depends(bearer)])
     async def chats() -> list[dict]:
         return hub.hello()["chats"]
+
+    @app.post("/chats/{cid}/answer", dependencies=[Depends(bearer)])
+    async def chat_answer(cid: str, body: dict) -> dict:
+        """A notification's button on a chat's Run this? form: {asked (the push's `approval`), decision:
+        allow | turn | deny}. 409 once that form has gone (answered here or anywhere else, or another asked since)."""
+        try:
+            return {"answer": hub.answer_ask(cid, str(body.get("asked") or ""), str(body.get("decision") or ""))}
+        except KeyError:
+            raise HTTPException(status_code=404, detail="that chat has closed")
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e))
 
     @app.get("/search", dependencies=[Depends(bearer)])
     async def search(q: str = "", limit: int = Hub.SEARCH_LIMIT) -> list[dict]:
@@ -4308,6 +4458,32 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=404, detail="no such task")
         chat = await hub.run_task_off_loop(task, why="now")
         return {"chat": chat.id} if chat is not None else {}
+
+    # -- watchers (watchers.py)
+    @app.get("/watches", dependencies=[Depends(bearer)])
+    async def watches_list() -> list[dict]:
+        return hub.watches.list()
+
+    @app.post("/watches", dependencies=[Depends(bearer)])
+    async def watches_add(body: dict) -> dict:
+        """A new watch: {title, cmd | url, every, when?, pattern?, then?, keep?, chat? | pids?} (watchers.clean)."""
+        pids = body.pop("pids", None)
+        if not body.get("chat") and isinstance(pids, list):
+            body["chat"] = next((hub.links[p].id for p in pids if p in hub.links), "")
+        try:
+            watch = hub.watches.add(body)
+        except (TypeError, ValueError) as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        hub.log(f"watch {watch['id']} set: {watch['title']!r} every {watch['every']}s ({watch['when']})")
+        hub.post({"type": "watches"})
+        return watch
+
+    @app.delete("/watches/{wid}", dependencies=[Depends(bearer)])
+    async def watches_delete(wid: str) -> dict:
+        if not hub.watches.delete(wid):
+            raise HTTPException(status_code=404, detail="no such watch")
+        hub.post({"type": "watches"})
+        return {"ok": True}
 
     # -- projects (projects.py)
     def project_or_404(ref: str) -> dict:

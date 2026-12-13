@@ -4847,6 +4847,56 @@ def scheduled(cancel: str = typer.Option("", "--cancel", help="Remove the task o
         print(f"{t['id']}  {due}  {t['repeat']:<8} {t.get('kind') or 'task':<8} {t['title']}")
 
 
+# ---------------------------------------------------------------- watchers
+@app.command()
+def watch(title: list[str] = typer.Argument(..., help="What it is watching for, in a few words."),
+          cmd: str = typer.Option("", "--cmd", help="A command to run each time (in your shell: PowerShell on Windows)."),
+          url: str = typer.Option("", "--url", help="A page to fetch each time instead."),
+          every: str = typer.Option("5m", "--every", help="How often to check: 30s at least, e.g. 2m, 1h."),
+          match: str = typer.Option("", "--match", help="Fire when this regular expression shows up (case-insensitive)."),
+          ok: bool = typer.Option(False, "--ok", help="Fire when the command succeeds (exits 0)."),
+          then: str = typer.Option("", "--then", help="A prompt to run as a turn when it fires, with what it saw."),
+          keep: bool = typer.Option(False, "--keep", help="Carry on watching after it fires (else it switches off).")):
+    """A watch: Vision checks a command's output or a page on a timer, with no model, and tells you (the phone
+    and this chat) when it changes, or when --match is found or --ok succeeds. --then runs a prompt then."""
+    if match and ok:
+        raise SystemExit("give one of --match or --ok (neither: it fires on any change)")
+    body = {"title": " ".join(title), "cmd": cmd, "url": url, "every": every, "then": then, "keep": keep,
+            "when": "match" if match else "ok" if ok else "change", "pattern": match,
+            "chat": os.environ.get("VISION_CHAT", ""), "pids": _ancestors()}
+    w = _serve_call("/watches", body, why="watches run in it")
+    what = {"change": "when it changes", "match": f"when /{w['pattern']}/ shows up", "ok": "when it succeeds"}[w["when"]]
+    then_word = ", then runs the prompt" if w.get("then") else ""
+    print(f"{w['id']}: watching {w['title']!r} every {_span(w['every'])}, tells you {what}{then_word}"
+          + (" (and keeps watching)" if w.get("keep") else ""))
+
+
+def _span(seconds: int) -> str:
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size and seconds % size == 0:
+            return f"{seconds // size}{unit}"
+    return f"{seconds}s"
+
+
+@app.command()
+def watches(cancel: str = typer.Option("", "--cancel", help="Remove the watch with this id.")):
+    """Every watch with its id, how often it checks and what it last saw; --cancel removes one."""
+    from datetime import datetime
+
+    if cancel:
+        _serve_call(f"/watches/{cancel}", method="DELETE", why="watches run in it")
+        print(f"removed {cancel}")
+        return
+    listed = _serve_call("/watches", why="watches run in it")
+    if not listed:
+        print("no watches")
+    for w in listed:
+        state = "on" if w.get("enabled") else "off"
+        last = datetime.fromtimestamp(w["last_check"]).strftime("%H:%M") if w.get("last_check") else "not yet"
+        note = f"  ! {w['last_error'][:60]}" if w.get("last_error") else (f"  fired {w['fired']}x" if w.get("fired") else "")
+        print(f"{w['id']}  {state:<3} every {_span(w['every']):<4} {w['when']:<6} checked {last:<7} {w['title']}{note}")
+
+
 @app.command()
 def phones(remove: str = typer.Option("", "--remove", help="Forget one: its number in the list, or the start of its token.")):
     """The phones that get notifications, each with how it is reached and when it last connected;

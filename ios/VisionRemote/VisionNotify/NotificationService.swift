@@ -28,10 +28,10 @@ final class NotificationService: UNNotificationServiceExtension {
             if let project = message.project, !project.isEmpty {
                 content.userInfo["project"] = project     // …and a project thread's, that thread
                 if let thread = message.thread, !thread.isEmpty { content.userInfo["thread"] = thread }
-                if let category = message.category, !category.isEmpty {
-                    content.categoryIdentifier = category        // its buttons (ScoutActions, registered by the app)
-                    if let approval = message.approval { content.userInfo["approval"] = approval }
-                }
+            }
+            if let category = message.category, !category.isEmpty {
+                content.categoryIdentifier = category        // its buttons (ScoutActions, registered by the app)
+                if let approval = message.approval { content.userInfo["approval"] = approval }
             }
         }
         contentHandler(content)

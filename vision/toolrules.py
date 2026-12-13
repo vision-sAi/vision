@@ -131,6 +131,22 @@ def ask_question(tool: str, tool_input: dict | None, rule: str | None) -> dict:
     return {**ASK_QUESTION, "question": f"Run this? ({why})\n\n{summary(tool, tool_input)}"}
 
 
+def is_ask_question(question) -> bool:
+    """Whether a form is ask_question's Yes / No about running one call (so it can be answered by a button)."""
+    if not isinstance(question, dict) or question.get("header") != ASK_QUESTION["header"]:
+        return False
+    labels = [o.get("label") for o in question.get("options") or [] if isinstance(o, dict)]
+    return labels == [o["label"] for o in ASK_QUESTION["options"]]
+
+
+ASK_DECISIONS = {"allow": "Yes", "turn": YES_FOR_TURN, "deny": "No"}  # a button's word → the form's answer
+
+
+def ask_call(question: dict) -> str:
+    """The call an ask_question form is about, as it shows it (the text after its first line)."""
+    return str(question.get("question") or "").partition("\n\n")[2].strip()
+
+
 def declined_message(tool: str, tool_input: dict | None) -> str:
     return (f"The user declined to run this: {summary(tool, tool_input)}. Do not retry it or work around it; "
             "carry on without it, or ask what they would prefer.")

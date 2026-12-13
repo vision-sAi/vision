@@ -51,6 +51,15 @@ def _tool_notes(
             "lists them with ids and `vision scheduled --cancel <id>` removes one. Confirm with the time it is set for."
         )
         lines.append(
+            "When the user wants telling once something happens (a PR merged, a build broken, a page changed, a site "
+            "back up), set a watch from your shell instead of checking by hand: `vision watch \"PR 12 merged\" --cmd "
+            "\"gh pr view 12 --json state -q .state\" --match MERGED --every 2m` checks with no model and notifies "
+            "the phone and this chat when it fires (`--url <page>` instead of `--cmd`; no --match: any change; "
+            "`--ok`: the command succeeds; `--then \"say what broke\"` runs that prompt here when it fires; `--keep` "
+            "keeps watching). Commands run in the machine's own shell. `vision watches` lists them, `--cancel <id>` "
+            "removes one."
+        )
+        lines.append(
             "You can do things on the user's iPhone while Vision is open there, from your shell: `vision phone play "
             "\"Bohemian Rhapsody Queen\"` (`--kind song|artist|album|playlist|radio`, `--app youtube|spotify|apple` only "
             "when they name one), `vision phone music pause|resume|next|previous`, `vision phone timer 10m --label Pasta`, "

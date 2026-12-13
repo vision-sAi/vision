@@ -77,7 +77,8 @@ enum PushKey {
         /// A project thread's news: a tap opens that thread (absent from everything else, and from an older Vision).
         var project: String?
         var thread: String?
-        /// Buttons on it: "approval" (Approve / Deny `approval`) or "land" (Land `thread`).
+        /// Buttons on it: "approval" (Approve / Deny `approval`), "land" (Land `thread`) or "permission" (Allow /
+        /// Allow for this turn / Deny on `chat`'s Run this?, `approval` saying which asking).
         var category: String?
         var approval: String?
     }

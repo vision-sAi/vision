@@ -199,14 +199,25 @@ enum ScoutActions {
     static let approve = "approve"
     static let deny = "deny"
     static let landIt = "land_it"
+    /// A chat's "Run this?" waiting on you: answered with the computer's word for each button.
+    static let permission = "permission"
+    static let allow = "allow"
+    static let allowTurn = "allow_turn"
+    static let refuse = "refuse"
+    static let all: Set<String> = [approve, deny, landIt, allow, allowTurn, refuse]
 
-    /// The categories the app registers: Approve / Deny on a request, Land on work ready for review.
+    /// The categories the app registers: Approve / Deny on a request, Land on work ready for review, and
+    /// Allow / Allow for this turn / Deny on a chat asking to run something.
     static var categories: Set<UNNotificationCategory> {
         let approve = UNNotificationAction(identifier: Self.approve, title: "Approve", options: [.authenticationRequired])
         let deny = UNNotificationAction(identifier: Self.deny, title: "Deny", options: [.destructive, .authenticationRequired])
         let land = UNNotificationAction(identifier: Self.landIt, title: "Land", options: [.authenticationRequired])
+        let allow = UNNotificationAction(identifier: Self.allow, title: "Allow", options: [.authenticationRequired])
+        let allowTurn = UNNotificationAction(identifier: Self.allowTurn, title: "Allow for this turn", options: [.authenticationRequired])
+        let refuse = UNNotificationAction(identifier: Self.refuse, title: "Deny", options: [.destructive, .authenticationRequired])
         return [UNNotificationCategory(identifier: Self.approval, actions: [approve, deny], intentIdentifiers: []),
-                UNNotificationCategory(identifier: Self.land, actions: [land], intentIdentifiers: [])]
+                UNNotificationCategory(identifier: Self.land, actions: [land], intentIdentifiers: []),
+                UNNotificationCategory(identifier: Self.permission, actions: [allow, allowTurn, refuse], intentIdentifiers: [])]
     }
 
     /// Carry out a button's action, on the computer that sent the notification; nil when done, else what went
@@ -223,6 +234,12 @@ enum ScoutActions {
         case Self.landIt:
             guard let thread = info["thread"] as? String, !project.isEmpty else { return "nothing to land" }
             path = "projects/\(project)/threads/\(thread)/land"
+        case Self.allow, Self.allowTurn, Self.refuse:
+            guard let chat = info["chat"] as? String, let asked = info["approval"] as? String, !chat.isEmpty
+            else { return "nothing to answer" }
+            path = "chats/\(chat)/answer"
+            body["asked"] = asked
+            body["decision"] = action == Self.allow ? "allow" : action == Self.allowTurn ? "turn" : "deny"
         default:
             return nil
         }
