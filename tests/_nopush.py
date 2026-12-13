@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from vision import liveactivity, push
+from vision import config, liveactivity, push
 
 REAL_SEND = push.send
 _DIR = tempfile.TemporaryDirectory(prefix="vision-nopush-")
@@ -14,3 +14,4 @@ _DIR = tempfile.TemporaryDirectory(prefix="vision-nopush-")
 patch.object(push, "DEVICES", Path(_DIR.name) / "push_devices.json").start()
 patch.object(push, "send", lambda *a, **kw: []).start()
 patch.object(liveactivity, "TOKENS", Path(_DIR.name) / "live_activity.json").start()
+patch.object(config, "MACHINE_ID_FILE", Path(_DIR.name) / "machine_id").start()  # hello and push name one

@@ -698,7 +698,9 @@ publish it to the whole internet instead, so prefer Serve. Every request needs t
 the app scans to pair (`vision pair` shows it again, and so does the desktop app: Settings › Computer ›
 Pair a phone, where **Use Tailscale for anywhere** runs that `tailscale serve` for you when the code
 would only work on this Wi-Fi); the code also carries the computer's name, which is what the app lists the
-connection under. `p` in the `vision serve` window shows the code again, and `vision pair` shows it
+connection under. A phone can be paired with several computers: each sends it notifications, their chats
+share the drawer (labelled with the computer), and a chat can be handed from one to another with
+**Continue on** in its long-press menu (see `ios/README.md`, "Several computers"). `p` in the `vision serve` window shows the code again, and `vision pair` shows it
 for a server with no window.
 
 The speaker under a finished reply in the app reads that reply aloud; tap it again to stop. The server cuts

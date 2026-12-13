@@ -22,6 +22,9 @@ final class NotificationService: UNNotificationServiceExtension {
                 content.threadIdentifier = message.chat
                 content.userInfo["chat"] = message.chat   // a tap opens it (AppDelegate)
             }
+            if let machine = message.machine, !machine.isEmpty {
+                content.userInfo["machine"] = machine     // …on the computer that sent it, and its buttons go there
+            }
             if let project = message.project, !project.isEmpty {
                 content.userInfo["project"] = project     // …and a project thread's, that thread
                 if let thread = message.thread, !thread.isEmpty { content.userInfo["thread"] = thread }

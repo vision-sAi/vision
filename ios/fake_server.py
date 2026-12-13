@@ -18,8 +18,12 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "sessions": [earlier conversation…] (GET /sessions),
                 "usage": [provider row…] (GET /usage), "scheduled": [task…] (GET /scheduled),
                 "permissions": {allow, ask, deny, builtin, scouts, claude} (GET/POST /permissions),
-                "vision_memory": {topic ("" = the core): {about, facts: [line…]}} (GET/POST /memory…)}
+                "vision_memory": {topic ("" = the core): {about, facts: [line…]}} (GET/POST /memory…),
+                "name": "what the computer calls itself", "machine": "its machine id",
+                "continue": bool (hello's "continue": POST /chats/continue and /chats/{id}/note answer)}
                                                                      reset: what the next hello and /health carry
+Two of these on two ports stand for two paired computers (the app's light links, Continue on…). HTTP calls the
+app makes that a test checks (push/register, chats/continue, chats/{id}/note) land in /_frames as "_http" frames.
   POST /_push  {frame}                                               send a frame to every connected app
   GET  /_frames                                                      every frame the app sent, oldest first
 Everything else answers the way the app expects enough of for the screen to draw (history, uploads).
@@ -70,6 +74,9 @@ async def set_scene(request: Request) -> dict:
     scene["thread_history"] = body.get("thread_history") or {}  # thread id → its conversation [{role, text}]
     scene["protocol"] = body.get("protocol", PROTOCOL)  # None: a Vision from before the number
     scene["update"] = body.get("update")  # what to run on the computer when a newer Vision is out
+    scene["name"] = body.get("name", "")  # hello's "name": what the app lists this computer under
+    scene["machine"] = body.get("machine", "")  # hello's "machine": its id, which notifications name
+    scene["continue"] = body.get("continue", False)  # hello's "continue": takes a chat from another computer
     scene["shell"] = body.get("shell", False)  # hello's "shell": the computer runs shell-mode commands
     scene["voice_on"] = body.get("voice_on")  # hello's "voice_on" (None: a Vision from before the voice switch)
     scene["voice_setup"] = body.get("voice_setup")  # what GET /voice/setup answers (None: a Vision from before it)
@@ -216,7 +223,46 @@ async def health() -> dict:
     h = {"version": "fake", "workdir": "/tmp", "chats": []}
     if scene["status"] is not None:
         h["status"] = scene["status"]
+    if scene.get("machine"):
+        h["machine"] = scene["machine"]
     return h
+
+
+@app.get("/chats")
+async def chats() -> list[dict]:
+    return scene["chats"]
+
+
+@app.post("/push/register")
+async def push_register(request: Request) -> dict:
+    body = await request.json()
+    frames.append({"type": "_http", "path": "push/register", "token": body.get("token", "")})
+    return {"ok": True}
+
+
+@app.post("/chats/continue")
+async def continue_chat(request: Request) -> JSONResponse:
+    """vision/server.py Hub.continue_chat over the scene: a new chat showing the rows sent."""
+    if not scene.get("continue"):
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    body = await request.json()
+    frames.append({"type": "_http", "path": "chats/continue", **body})
+    new = {"type": "chat", "chat": f"c{len(scene['chats']) + 1:03d}", "title": body.get("title", ""),
+           "model": "Opus 5.5", "effort": "high", "busy": False, "folder": body.get("workdir", ""),
+           "created": 1_800_000_000, "updated": 1_800_000_100}
+    scene["chats"].append(new)
+    scene["history"][new["chat"]] = [{"role": r["role"], "text": r["text"]} for r in body.get("rows", [])]
+    await _send_all(new)
+    return JSONResponse(new)
+
+
+@app.post("/chats/{cid}/note")
+async def chat_note(cid: str, request: Request) -> dict:
+    text = (await request.json()).get("text", "")
+    frames.append({"type": "_http", "path": f"chats/{cid}/note", "text": text})
+    scene["history"].setdefault(cid, []).append({"role": "note", "text": text})
+    await _send_all({"type": "note", "chat": cid, "text": text})
+    return {"ok": True}
 
 
 @app.get("/history")
@@ -909,6 +955,9 @@ async def ws(websocket: WebSocket) -> None:
             hello["transcribe"] = scene["transcribe"]
         if scene.get("protocol", PROTOCOL) is not None:
             hello["protocol"] = scene.get("protocol", PROTOCOL)
+        for key in ("name", "machine", "continue"):
+            if scene.get(key):
+                hello[key] = scene[key]
         await websocket.send_json(hello)
         while True:
             msg = await websocket.receive_json()

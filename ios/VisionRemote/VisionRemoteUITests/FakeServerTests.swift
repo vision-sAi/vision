@@ -3,7 +3,7 @@ import XCTest
 /// The app against `ios/fake_server.py` on the machine, which plays out a scene on cue and records what the app
 /// sends back. Run with the fake's address for the test runner:
 ///     TEST_RUNNER_VISION_FAKE_URL=http://<machine>:8799 xcodebuild test … -only-testing:VisionRemoteUITests/FakeServerTests
-/// Skipped when it isn't set.
+/// Skipped when it isn't set. The tests of two paired computers also want TEST_RUNNER_VISION_FAKE_URL_2, a second fake.
 final class FakeServerTests: XCTestCase {
     private var base: URL!
 
@@ -30,6 +30,23 @@ final class FakeServerTests: XCTestCase {
         URLSession.shared.dataTask(with: request) { d, _, _ in data = d; done.fulfill() }.resume()
         wait(for: [done], timeout: 10)
         return try data.flatMap { try JSONSerialization.jsonObject(with: $0) }
+    }
+
+    /// The second fake, standing for another paired computer (VISION_FAKE_URL_2); the test is skipped without it.
+    private func secondComputer() throws -> URL {
+        guard let url = ProcessInfo.processInfo.environment["VISION_FAKE_URL_2"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("VISION_FAKE_URL_2 isn't set: start a second ios/fake_server.py on another port")
+        }
+        return url
+    }
+
+    /// `call` on another fake.
+    @discardableResult
+    private func call(_ path: String, _ body: Any? = nil, on other: URL) throws -> Any? {
+        let mine = base
+        base = other
+        defer { base = mine }
+        return try call(path, body)
     }
 
     /// The first frame the app sent that matches, waiting for it to arrive.
@@ -622,6 +639,80 @@ final class FakeServerTests: XCTestCase {
         let sent = try frame { $0["type"] as? String == "pin" }
         XCTAssertEqual(sent?["chat"] as? String, "c2")
         XCTAssertEqual(sent?["pinned"] as? Bool, true)
+    }
+
+    /// Two paired computers: the other one's chats are listed in the drawer beside this one's, each with its
+    /// computer's name, both computers are told where notifications go, and a tap on the other's row switches to
+    /// that computer with the chat open.
+    func testAnotherComputersChatsAreListedAndOpenThere() throws {
+        let mac = try secondComputer()
+        try call("_scene", ["chats": [["chat": "c1", "title": "Groceries", "busy": false, "history_id": "h1", "updated": 1]],
+                            "history": ["c1": []], "name": "PC", "machine": "aaaa1111", "continue": true])
+        try call("_scene", ["chats": [["chat": "c1", "title": "Xcode build", "busy": false, "history_id": "m1", "updated": 2]],
+                            "history": ["c1": [["role": "user", "text": "Build it"], ["role": "assistant", "text": "Built on the Mac."]]],
+                            "name": "Mac mini", "machine": "bbbb2222", "continue": true], on: mac)
+        let app = launch(["--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        let there = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Xcode build")).firstMatch
+        XCTAssertTrue(there.waitForExistence(timeout: 15), "the Mac's chat is listed")
+        XCTAssertTrue(there.label.contains("Mac mini"), "labelled with its computer: \(there.label)")
+        let here = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Groceries")).firstMatch
+        XCTAssertTrue(here.label.contains("PC"), "this one's rows too: \(here.label)")
+        XCTAssertNotNil(try frame(timeout: 15) { $0["path"] as? String == "push/register" }, "the PC knows where pushes go")
+        let macPush = Date().addingTimeInterval(15)
+        var told = false
+        repeat {
+            told = (try call("_frames", on: mac) as? [[String: Any]] ?? []).contains { $0["path"] as? String == "push/register" }
+            if !told { Thread.sleep(forTimeInterval: 0.3) }
+        } while !told && Date() < macPush
+        // A simulator gets a push token only with a signed-in account: when it has none, neither computer hears.
+        if (try sent("_http")).isEmpty { XCTAssertFalse(told) } else { XCTAssertTrue(told, "so does the Mac") }
+        there.tap()
+        XCTAssertTrue(text(app, containing: "Built on the Mac.").waitForExistence(timeout: 10), "switched to the Mac, chat open")
+    }
+
+    /// Continue on…: a chat's long-press menu carries it to the other computer, into a folder picked there. The
+    /// other computer gets its rows, this one's chat gets a note, and the new chat opens on the other computer.
+    func testAChatIsContinuedOnAnotherComputer() throws {
+        let mac = try secondComputer()
+        try call("_scene", ["chats": [["chat": "c1", "title": "Upload race", "busy": false, "history_id": "h1", "updated": 1,
+                                       "folder": "~/src/app"]],
+                            "history": ["c1": [["role": "user", "text": "Why does it race?"],
+                                               ["role": "assistant", "text": "Two writers, one lock."]]],
+                            "name": "PC", "machine": "aaaa1111", "continue": true])
+        try call("_scene", ["chats": [], "history": [:], "name": "Mac mini", "machine": "bbbb2222", "continue": true,
+                            "folders": ["": ["path": "/Users/dom", "label": "~", "parent": "",
+                                             "folders": [["name": "src", "path": "/Users/dom/src"]]]]], on: mac)
+        let app = launch(["--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Upload race")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 2)   // the Mac looked at once, so it is reachable
+        row.press(forDuration: 1.0)
+        let menu = app.buttons["Continue on"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let mini = app.buttons["Mac mini"]
+        XCTAssertTrue(mini.waitForExistence(timeout: 5))
+        mini.tap()
+        XCTAssertTrue(app.staticTexts["Continue on Mac mini"].waitForExistence(timeout: 5), "the Mac's folder picker")
+        let here = app.buttons["Continue here"]
+        XCTAssertTrue(here.waitForExistence(timeout: 5))
+        here.tap()
+        let carried = Date().addingTimeInterval(10)
+        var got: [String: Any]?
+        repeat {
+            got = (try call("_frames", on: mac) as? [[String: Any]] ?? []).first { $0["path"] as? String == "chats/continue" }
+            if got == nil { Thread.sleep(forTimeInterval: 0.3) }
+        } while got == nil && Date() < carried
+        XCTAssertEqual(got?["workdir"] as? String, "/Users/dom")
+        XCTAssertEqual(got?["from"] as? String, "PC")
+        XCTAssertEqual((got?["rows"] as? [[String: Any]])?.count, 2)
+        let note = try frame { $0["path"] as? String == "chats/c1/note" }
+        XCTAssertEqual(note?["text"] as? String, "Continued on Mac mini")
+        XCTAssertTrue(text(app, containing: "Two writers, one lock.").waitForExistence(timeout: 10), "open on the Mac")
     }
 
     /// A chat tapped on Recent Chats opens that chat.

@@ -21,6 +21,13 @@ struct ChatsView: View, Equatable {
     @State private var query = ""
     @State private var hits: [SearchHit] = []
     @FocusState private var searchFocused: Bool
+    /// A chat being carried on on another computer: that computer's folder picker is up.
+    @State private var continuing: Continuing?
+    struct Continuing: Identifiable {
+        let chat: ChatInfo
+        let target: SavedConnection
+        var id: String { chat.id + target.id.uuidString }
+    }
     /// The main screen is the Projects screen rather than a chat: its row is lit.
     var projectsShown = false
     /// Put the Projects screen in the chat's place (true), or the chat back (false: a chat or a new one picked here).
@@ -49,7 +56,8 @@ struct ChatsView: View, Equatable {
     private var listed: [ChatInfo] {
         // A project's chat lives on the Projects page; an archived project's chat (no longer listed) comes back here.
         let projectChats = Set(client.projects.map(\.chat))
-        return client.chats.filter { !closed.contains($0.id) && !projectChats.contains($0.id) }
+        // The other paired computers' chats join in (light links), each labelled with its computer.
+        return (client.chats.filter { !closed.contains($0.id) && !projectChats.contains($0.id) } + client.otherChats)
             .sorted { ($0.busy ? 1 : 0, $0.updated) > ($1.busy ? 1 : 0, $1.updated) }
     }
 
@@ -67,7 +75,32 @@ struct ChatsView: View, Equatable {
         return searching ? hits.filter { hit in hit.role != "title" && !shown.contains(hit.chat) && client.chats.contains { $0.id == hit.chat } } : []
     }
 
-    private func chatRow(_ chat: ChatInfo) -> some View {
+    @ViewBuilder private func chatRow(_ chat: ChatInfo) -> some View {
+        if chat.isElsewhere { elsewhereRow(chat) } else { hereRow(chat) }
+    }
+
+    /// Another computer's chat: a tap switches to that computer and opens it. No preview or actions: they'd
+    /// ask the computer in use.
+    private func elsewhereRow(_ chat: ChatInfo) -> some View {
+        let away = chat.machine.map { client.unreachableMachines.contains($0) } ?? false
+        return Button {
+            flash("chat:" + chat.id) {
+                showProjects(false)
+                client.open(elsewhere: chat)
+                DispatchQueue.main.async { close() }
+            }
+        } label: {
+            row(chat)
+        }
+        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "chat:" + chat.id))
+        .opacity(away ? 0.5 : 1)
+        .accessibilityHint(away ? "\(chat.machineName) isn't answering" : "Switches to \(chat.machineName)")
+        .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    private func hereRow(_ chat: ChatInfo) -> some View {
         Button {
             flash("chat:" + chat.id) { open(chat) }
         } label: {
@@ -78,7 +111,8 @@ struct ChatsView: View, Equatable {
         // preview opens the chat. Laid over the row, it takes the row's plain taps too.
         .overlay(ChatRowMenu(client: client, chat: chat) {
             flash("chat:" + chat.id) { open(chat) }
-        } open: { open(chat) } closing: { fading = chat.id } close: { closeChat(chat.id) })
+        } open: { open(chat) } closing: { fading = chat.id } close: { closeChat(chat.id) }
+          continueOn: { target in continuing = Continuing(chat: chat, target: target) })
         .opacity(fading == chat.id ? 0 : 1)
         .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
         .listRowBackground(Color.clear)
@@ -183,6 +217,21 @@ struct ChatsView: View, Equatable {
             // Settings sits at full height and doesn't resize.
             .presentationDetents(which == .settings ? [.large] : [.fraction(0.88), .large])
             .presentationDragIndicator(which == .settings ? .hidden : .visible)
+        }
+        .sheet(item: $continuing) { job in
+            // The folder it works in over there: the paths here mean nothing on the other computer.
+            FolderPickerView(title: "Continue on \(job.target.name)", pickLabel: "Continue here",
+                             fetch: { path in try await client.fetchFolders(path: path, on: job.target) }) { folder in
+                continuing = nil
+                Task { @MainActor in
+                    if let problem = await client.continueChat(job.chat, on: job.target, folder: folder) {
+                        client.toast = problem
+                    } else {
+                        showProjects(false)
+                        close()
+                    }
+                }
+            }
         }
     }
 
@@ -486,6 +535,13 @@ struct ChatsView: View, Equatable {
                         Image(systemName: "iphone").imageScale(.small)
                             .accessibilityLabel("On this iPhone")
                     }
+                    // With more than one computer paired, which one each chat is on.
+                    if chat.source != "phone", client.hasOtherMachines,
+                       let name = chat.isElsewhere ? chat.machineName : client.currentConnection?.name {
+                        if !chat.isTerminal { Image(systemName: "desktopcomputer").imageScale(.small) }
+                        Text(name)
+                        Text("·")
+                    }
                     // The model is what gives way when the line is too long: the time and the folder stay whole.
                     if !chat.model.isEmpty {
                         Text(chat.model + (chat.effort.isEmpty ? "" : " \(chat.effort)"))
@@ -539,6 +595,8 @@ private struct ChatRowMenu: UIViewRepresentable {
     let open: () -> Void
     let closing: () -> Void
     let close: () -> Void
+    /// Continue on another paired computer (the drawer shows that computer's folder picker).
+    var continueOn: (SavedConnection) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -560,6 +618,8 @@ private struct ChatRowMenu: UIViewRepresentable {
         weak var interaction: UIContextMenuInteraction?
         /// Set by Close: the card fades out in place while the row folds away.
         private var closing = false
+        /// What to do once the menu has gone (Continue on…'s folder picker: a sheet can't come up under it).
+        private var after: (() -> Void)?
 
         @objc func tapped() { row?.tap() }
 
@@ -573,6 +633,11 @@ private struct ChatRowMenu: UIViewRepresentable {
         func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                     willEndFor configuration: UIContextMenuConfiguration,
                                     animator: UIContextMenuInteractionAnimating?) {
+            if let after {
+                self.after = nil
+                if let animator { animator.addCompletion(after) } else { DispatchQueue.main.async(execute: after) }
+                return
+            }
             guard closing else { return }
             // The row folds while the card fades, not after it: waiting left a gap that then snapped shut.
             // A tick's wait lets UIKit take the (nil) dismissal target before the row starts to go.
@@ -593,7 +658,17 @@ private struct ChatRowMenu: UIViewRepresentable {
             } actionProvider: { _ in
                 let quit = row.chat.isTerminal
                 let pinned = row.chat.pinned
-                return UIMenu(children: [
+                // Carry it on on another computer: offered when this one can send it and there is somewhere to go.
+                let targets = row.chat.source == "phone" || !row.client.canContinue ? [] : row.client.otherMachines
+                let elsewhere: [UIMenuElement] = targets.isEmpty ? [] : [
+                    UIMenu(title: "Continue on", image: UIImage(systemName: "arrow.right.to.line"), children: targets.map { target in
+                        UIAction(title: target.name, image: UIImage(systemName: "desktopcomputer"),
+                                 attributes: row.client.unreachableMachines.contains(target.id) ? [.disabled] : []) { [weak self] _ in
+                            self?.after = { row.continueOn(target) }
+                        }
+                    }),
+                ]
+                return UIMenu(children: elsewhere + [
                     UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in
                         row.client.setPinned(row.chat.id, !pinned)
                     },
@@ -767,6 +842,8 @@ struct FolderPickerView: View {
     @Environment(\.dismiss) private var dismiss
     var title = "New chat in a folder"
     var pickLabel = "Start chat here"
+    /// Where the folders come from: the computer in use unless given (another paired one, for Continue on…).
+    var fetch: ((String) async throws -> FolderListing)? = nil
     let onPick: (String) -> Void
     @State private var listing: FolderListing?
     @State private var recent: [FolderListing.Place] = []
@@ -850,7 +927,7 @@ struct FolderPickerView: View {
     private func open(_ path: String) {
         Task {
             do {
-                let next = try await client.fetchFolders(path: path)
+                let next = try await (fetch ?? { try await client.fetchFolders(path: $0) })(path)
                 if let places = next.recent { recent = places }
                 listing = next
                 error = nil

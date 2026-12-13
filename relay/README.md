@@ -18,8 +18,8 @@ Only your build of the app, and each phone only for itself:
   genuine copy of the app signed by your team with your bundle id. A copy built by anyone else fails,
   and so does anything that is not an iPhone running the app. There are no accounts and nothing to
   hand out.
-- **A phone can only be pushed to by its own computer.** Signing up gives the phone a secret, which
-  it passes to the computer it is paired with. The phone tells the relay which push tokens are its
+- **A phone can only be pushed to by its own computers.** Signing up gives the phone a secret, which
+  it passes to the computers it is paired with (each of them, when it is paired with several). The phone tells the relay which push tokens are its
   own (signed with its App Attest key), and the secret reaches those tokens and no others.
 - **It reads nothing.** Each notification is sealed on the sender's computer with a key only it and
   the phone hold. The relay puts fixed words around the sealed text ("Open Vision to read this.",

@@ -313,7 +313,7 @@ class PairingTests(unittest.TestCase):
 
         cfg = SimpleNamespace(remote=SimpleNamespace(host="0.0.0.0", port=8765, public_url=""))
         with patch.object(server, "load_token", return_value="abc"), patch.object(server, "lan_ip", return_value="10.0.1.5"), \
-                patch.object(server, "machine_name", return_value=""):
+                patch.object(server, "machine_name", return_value=""), patch.object(server, "machine_id", return_value=""):
             with patch.object(server, "tailscale_url", return_value="https://machine.tail.ts.net"):
                 info = server.pairing_info(cfg, None, None, None)
             self.assertEqual(json.loads(info["payload"]),
@@ -326,13 +326,14 @@ class PairingTests(unittest.TestCase):
         payload = server.pairing_payload("https://machine.tail.ts.net", "abc", name="machine")
         self.assertEqual(json.loads(payload), {"url": "https://machine.tail.ts.net", "token": "abc", "name": "machine"})
         with patch("socket.gethostname", return_value="machine.lan"), patch.object(server, "load_token", return_value="abc"), \
-                patch.object(server, "tailscale_url", return_value="https://machine.tail.ts.net"), patch.object(server, "lan_ip", return_value="192.0.2.7"):
+                patch.object(server, "tailscale_url", return_value="https://machine.tail.ts.net"), patch.object(server, "lan_ip", return_value="192.0.2.7"),                 patch.object(server, "machine_id", return_value="0a1b2c3d4e5f6a7b"):
             from vision.config import Config
 
             info = server.pairing_info(Config(), None, None, None)
         self.assertEqual(info["name"], "machine")
         self.assertEqual(json.loads(info["payload"]),  # the name and the Wi-Fi address travel together
-                         {"url": "https://machine.tail.ts.net", "token": "abc", "local": "http://192.0.2.7:8765", "name": "machine"})
+                         {"url": "https://machine.tail.ts.net", "token": "abc", "local": "http://192.0.2.7:8765", "name": "machine",
+                          "machine": "0a1b2c3d4e5f6a7b"})
 
     def test_qr_is_square_ish_and_uses_half_blocks(self):
         lines = server.qr_lines(server.pairing_payload("https://example.ts.net", "x" * 32))

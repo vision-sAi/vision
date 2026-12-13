@@ -32,7 +32,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 let note = UNMutableNotificationContent()
                 note.title = response.actionIdentifier == ScoutActions.landIt ? "Couldn't land it" : "Couldn't pass that on"
                 note.body = problem
-                note.userInfo = info.filter { ["project", "thread", "chat"].contains($0.key as? String ?? "") }
+                note.userInfo = info.filter { ["project", "thread", "chat", "machine"].contains($0.key as? String ?? "") }
                 try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: note, trigger: nil))
             }
             return
@@ -40,14 +40,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let project = info["project"] as? String ?? ""
         let thread = info["thread"] as? String ?? ""
         let chat = info["chat"] as? String ?? ""
+        let machine = info["machine"] as? String   // which paired computer sent it (a newer Vision)
         if !project.isEmpty {
             // A project thread's news: its chat, with that thread open on top.
             let sheet = info["approval"] != nil   // a scout's request: its sheet, where the request waits
-            await MainActor.run { VisionClient.shared?.open(notifiedProject: project, thread: thread, chat: chat, sheet: sheet) }
+            await MainActor.run {
+                VisionClient.shared?.open(notifiedProject: project, thread: thread, chat: chat, sheet: sheet, machine: machine)
+            }
             return
         }
         guard !chat.isEmpty else { return }
-        await MainActor.run { VisionClient.shared?.open(notifiedChat: chat) }
+        await MainActor.run { VisionClient.shared?.open(notifiedChat: chat, machine: machine) }
     }
 }
 

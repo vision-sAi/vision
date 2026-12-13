@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import secrets
 import sys
 import threading
 import tomllib
@@ -20,6 +21,30 @@ from vision.providers import PROVIDER_NAMES, REGISTRY, load_plugins, register_en
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "vision"
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "vision"
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "vision"
+MACHINE_ID_FILE = STATE_DIR / "machine_id"
+_machine_id = ""
+
+
+def machine_id() -> str:
+    """This install's own id: random, made once and kept. A phone paired with several computers tells
+    them apart by it (a notification's `machine`, hello's), as names and addresses can change or clash."""
+    global _machine_id
+    if _machine_id:
+        return _machine_id
+    try:
+        _machine_id = MACHINE_ID_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    if not _machine_id:
+        _machine_id = secrets.token_hex(8)
+        try:
+            MACHINE_ID_FILE.parent.mkdir(parents=True, exist_ok=True)
+            MACHINE_ID_FILE.write_text(_machine_id, encoding="utf-8")
+        except OSError:
+            pass  # unwritable state: this run still answers with one id throughout
+    return _machine_id
+
+
 CONFIG_PATH = CONFIG_DIR / "config.toml"
 # Vision's voice and example exchanges; replaces the built-in personality when it has any text.
 PERSONALITY_PATH = CONFIG_DIR / "personality.md"

@@ -105,6 +105,21 @@ checks the connection there and says "Connected to <your computer>" before the c
 could not reach it. `vision pair` shows the code again; `p` does the same in the `vision serve`
 window. More Visions are added later under Settings → the connection row.
 
+### Several computers
+
+Pair the phone with each computer you run `vision serve` on (a PC and a Mac, say). One is in use at a
+time, with everything (projects, usage, voice, settings) coming from it, but every paired one:
+
+- sends its notifications here. A tap opens the chat on the computer it came from, switching to it,
+  and a scout's Approve, Deny and Land buttons answer that computer.
+- lists its open chats in the drawer, beside the one in use. Each row says which computer it is on; a
+  computer that isn't answering keeps its rows, dimmed. Tapping another computer's row switches to it.
+- can take a chat over: long-press a chat, then **Continue on ▸** another computer, and pick the folder
+  it should work in there. The conversation goes across as text (the other computer's model starts a
+  fresh session knowing what was said and that the files stayed behind), the new chat opens on that
+  computer, and the old one keeps a "Continued on …" note. Both computers need a Vision new enough to
+  offer it.
+
 ## Using it
 
 - Type and send; replies stream in. Messages sent during a reply wait their turn in order. Tap ■ to interrupt.
@@ -201,9 +216,14 @@ All HTTP requests: `Authorization: Bearer <token>`. WebSocket: the same header. 
 | `POST /transcribe` (multipart `file`, WAV/FLAC/OGG) | `{text}` |
 | `POST /speak` `{text}` | `audio/wav` |
 | `POST /phone/action` `{action, args, chat?}` | `{text}` once the iPhone has done it (`vision phone`); 409 with why when it couldn't |
+| `GET /chats` | the open chats, as `hello` lists them (the app's look at another paired computer) |
+| `POST /chats/continue` `{title, rows, from, from_folder?, workdir?, model?, effort?}` | a chat carried on from another computer: its summary |
+| `POST /chats/{id}/note` `{text}` | a note line in a chat ("Continued on …") |
 | `WS /ws` | see the docstring at the top of `vision/server.py` |
 
 In a `message` frame, `voice: true` identifies transcribed speech and selects the conversation model;
 `voice: false` (the default) sends text straight to the agent. `speak` controls audio playback independently.
-`hello` and `done` include `history_id`, an opaque id for the combined transcript; `session_id` remains
+`hello`, `/health` and the pairing code carry `machine`, the computer's own id (kept in
+`~/.local/state/vision/machine_id`); every notification names it too, so a phone paired with several knows
+whose it is. `hello` and `done` include `history_id`, an opaque id for the combined transcript; `session_id` remains
 the typed agent's native session id and can be absent in a voice-only conversation.
