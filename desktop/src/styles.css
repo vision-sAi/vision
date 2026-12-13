@@ -211,7 +211,8 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .model-btn svg.icon { width: 14px; height: 14px; }
 
 /* ---------------------------------------------------------------- transcript */
-.transcript { flex: 1; overflow-y: auto; padding: 12px 0 8px; }
+/* A stable gutter on both sides keeps the transcript centred on the same line as the dock below it. */
+.transcript { flex: 1; min-height: 96px; overflow-y: auto; scrollbar-gutter: stable both-edges; padding: 12px 0 8px; }
 .transcript > * { max-width: 780px; margin-left: auto; margin-right: auto; padding: 0 28px; }
 .empty { text-align: center; margin-top: calc(22 * var(--vh)); color: var(--dim); font-size: 15px; }
 .msg { margin-bottom: 20px; font-size: 14.5px; line-height: 1.65; }
@@ -365,9 +366,11 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .home-chat-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------------------------------------------------------------- dock and composer */
-.dock { flex: none; display: flex; flex-direction: column; align-items: center; padding: 0 28px 18px; }
+/* The dock may shrink (its question form gives up height first) so the composer never drops off the bottom. */
+.dock { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 0 28px 18px; }
 .dock > * { width: 100%; max-width: 724px; }
-.dock .question { width: 100%; margin: 0 0 10px; }
+.dock .question { width: 100%; margin: 0 0 10px; flex: 0 1 auto; min-height: 0; }
+.dock .composer { flex: none; }
 /* A suggested reply shows as the empty composer's placeholder; Tab types it in. */
 .composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer {
