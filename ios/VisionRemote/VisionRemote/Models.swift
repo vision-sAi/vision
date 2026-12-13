@@ -571,7 +571,7 @@ struct QuestionForm: Identifiable {
 
 /// One chat as the machine reports it (the `chat` frame / an entry of `hello.chats`).
 struct ChatInfo: Identifiable, Equatable {
-    let id: String
+    private(set) var id: String
     var source: String         // "server": runs inside `vision serve`; "terminal": a `vision` chat open in a terminal
     var title: String
     var provider: String
@@ -596,8 +596,24 @@ struct ChatInfo: Identifiable, Equatable {
     var pinned = false         // pinned to the top of the list, the same on every app (the machine keeps it)
     var created: Double
     var updated: Double
+    /// Listed from another paired computer than the one in use (VisionClient's light links): which one, its name,
+    /// and the chat's id there. Its `id` is made unique across computers; nil for the computer in use and this phone.
+    var machine: UUID?
+    var machineName = ""
+    var machineChat = ""
 
     var isTerminal: Bool { source == "terminal" }
+    var isElsewhere: Bool { machine != nil }
+
+    /// This chat as a row from another computer: an id no other computer's chat can share.
+    func elsewhere(on saved: SavedConnection) -> ChatInfo {
+        var row = self
+        row.machine = saved.id
+        row.machineName = saved.name
+        row.machineChat = id
+        row.id = "\(saved.id.uuidString)/\(id)"
+        return row
+    }
 
     init?(_ ev: [String: Any]) {
         guard let id = ev["chat"] as? String else { return nil }

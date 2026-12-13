@@ -24,7 +24,9 @@ a phone → machine frame without one goes to the most recently active chat.
                    hush {chat?} (a call hung up: no more speech for that chat's reply, every reply with no chat; the text carries on)
                    open_terminal {chat} (a terminal window here running `vision --join <chat>`; one per chat:
                      a chat that already has one gets it brought forward, on Hyprland, and a toast)
-  machine → phone   hello {version, workdir, chats: [chat…], projects: [project…]}
+  machine → phone   hello {version, name, machine, workdir, chats: [chat…], projects: [project…]}
+                     (`machine`: this install's id (config.machine_id), also in the pairing code and every push, so a
+                     phone paired with several computers tells them apart)
                    chat {chat, title, model, effort, mode, session_id, busy, waiting, questions, partial, user_text, elapsed_ms, project, …}
                      (sent whenever a chat's state changes; `opened: true` on the reply to new/resume;
                      `elapsed_ms`: how long the running reply has taken, so a phone opening mid-reply times it from there;
@@ -66,6 +68,10 @@ GET /folders?path= lists a folder's subfolders for the phone's new-chat picker (
 folder, with the recent ones); a chat's summary says where it works (`workdir`, and `folder` with ~).
 GET /history rows are {role, text, error?, agents?, tools?, duration_ms?}: a reply finished while this
 process has been up keeps how long its turn took (the phone's footer, like the terminal's).
+POST /chats/continue {title, rows: [{role, text}], from, from_folder?, workdir?, model?, effort?} carries a chat on
+from another computer (the phone's Continue on…): a new chat showing those rows, whose brain starts with them handed
+over (Hub.continue_chat); it answers with the chat's summary. POST /chats/{id}/note {text} adds a note line to a chat
+("Continued on Mac mini"). Both only when hello has `continue`.
 GET /search?q=&limit= finds what was said in the open chats: [{chat, title, project, role, snippet}], one per
 chat whose message (or title) holds every word of q, newest chat first, the snippet around the first hit.
 Projects (projects.py, runs.py): /projects (list, make or edit), /projects/adopt (POST {chat} or {session_id,
@@ -121,7 +127,7 @@ from vision import agentlog
 from vision import selfupdate
 from vision import service
 from vision.brain import agent_frame, context_figure, tool_frame, warm_soon
-from vision.config import CONFIG_DIR, MODES, STATE_DIR, Config, save_brain_defaults, save_config_value, saved_brain_defaults
+from vision.config import CONFIG_DIR, MODES, STATE_DIR, Config, machine_id, save_brain_defaults, save_config_value, saved_brain_defaults
 from vision.sessions import claude_history
 from vision.planvoice import plan_answer, plan_question, plan_summary
 from vision.procs import WINDOWS, hidden
@@ -838,6 +844,15 @@ class Chat:
         self.history()
         with self._lock:
             self._transcript.append({"role": "assistant", "text": text})
+        self.updated = time.time()
+        self.post({"type": "note", "text": text})
+
+    def mark(self, text: str) -> None:
+        """A note in this chat, as a {role: "note"} row of /history and a `note` frame (Continued on …).
+        No model runs and the conversation the brain holds is unchanged."""
+        self.history()
+        with self._lock:
+            self._transcript.append({"role": "note", "text": text})
         self.updated = time.time()
         self.post({"type": "note", "text": text})
 
@@ -2518,6 +2533,8 @@ class Hub:
             "update": self.update_how,
             "threads_live": self.live and self.live.last,  # the Lock Screen card as it stands; None before any thread changed
             "name": machine_name(),
+            "machine": machine_id(),  # this install's id: a phone paired with several computers tells them apart by it
+            "continue": True,  # POST /chats/continue and /chats/{id}/note: an app offers Continue on… only then
             "shell": True,  # runs the phone's shell-mode commands (`shell` frames): the app offers `!` only then
             "read_aloud": True,  # POST /speak/pieces: the app puts a read-aloud button under a reply only then
             "widgets": True,  # GET /widgets: the Home Screen widgets have something to ask
@@ -3575,6 +3592,42 @@ class Hub:
         branch.log(f"branched from chat {chat.id[:4]} at row {i}")
         return branch
 
+    CONTINUE_ROWS = 200        # the most rows of another computer's chat a continued one takes
+    CONTINUE_CHARS = 200_000   # and the most text handed to its brain (the newest kept)
+
+    async def continue_chat(self, body: dict) -> Chat:
+        """A chat carried on from another computer's (the phone's Continue on…): it shows that chat's rows
+        and its brain starts a fresh session with them handed over as text, as branch_chat does, told where
+        it began. `body`: {title, rows: [{role, text}], from, from_folder?, workdir?, model?, effort?}; the
+        model is this computer's default when it has no such model. Raises ValueError on a malformed body."""
+        from vision.sessions import format_transcript
+
+        rows = body.get("rows")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise ValueError("rows must be a list of {role, text}")
+        kept = [{"role": str(r.get("role") or ""), "text": str(r.get("text") or "")}
+                for r in rows[-self.CONTINUE_ROWS:]
+                if r.get("role") in ("user", "assistant", "note") and str(r.get("text") or "").strip()]
+        title = " ".join(str(body.get("title") or "").split())[:TITLE_CHARS]
+        source = " ".join(str(body.get("from") or "").split())[:80] or "another computer"
+        folder = " ".join(str(body.get("from_folder") or "").split())[:300]
+        cfg = self.picked_cfg(body.get("model"), body.get("effort"))
+        loop = asyncio.get_running_loop()
+        workdir = str(body.get("workdir") or "")
+        brain, cfg, note = await loop.run_in_executor(None, lambda: self._prepare_chat(cfg, workdir))
+        chat = self.open_chat(brain, cfg, title=title, note=note)
+        chat._transcript = copy.deepcopy(kept)
+        talk = format_transcript([r for r in kept if r["role"] in ("user", "assistant")], self.CONTINUE_CHARS)
+        where = f" in {folder}" if folder else ""
+        brain.handoff = (f"This conversation began on {source}{where}; you are carrying it on from a different "
+                         f"computer, so the files it worked on there are not here.\n\n{talk}") if talk else None
+        if chat.journal:
+            # A restart before its first reply still brings the rows back, and hands them over again.
+            chat.journal.append("base", history=kept)
+            chat._journal_has_base = True
+        chat.log(f"continued from {source}")
+        return chat
+
     def adopt_chat(self, chat: Chat, body: dict) -> dict:
         """Make an open chat a project's, as it is: it keeps its conversation and folder and is the
         project's coordinator from its next turn. The goal is `body`'s, else what the user first asked
@@ -3728,6 +3781,27 @@ def create_app(hub: Hub) -> FastAPI:
     async def history(limit: int = 60, chat: str | None = None) -> list[dict]:
         c = chat_or_404(chat)
         return await asyncio.get_running_loop().run_in_executor(None, c.history, limit)
+
+    @app.post("/chats/continue", dependencies=[Depends(bearer)])
+    async def continue_chat(body: dict) -> dict:
+        """Carry on a chat from another computer here (Hub.continue_chat): the phone sends its rows."""
+        try:
+            chat = await hub.continue_chat(body)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        summary = chat.summary()
+        hub.post(summary)  # every app lists it
+        return summary
+
+    @app.post("/chats/{chat_id}/note", dependencies=[Depends(bearer)])
+    async def chat_note(chat_id: str, body: dict) -> dict:
+        """A note line in an open chat (Continued on …): Chat.mark."""
+        c = chat_or_404(chat_id)
+        text = " ".join(str(body.get("text") or "").split())[:300]
+        if not text or not hasattr(c, "mark"):
+            raise HTTPException(status_code=400, detail="nothing to note")
+        c.mark(text)
+        return {"ok": True}
 
     @app.get("/models", dependencies=[Depends(bearer)])
     async def models(chat: str | None = None, model: str | None = None, effort: str | None = None) -> dict:
@@ -4998,15 +5072,18 @@ def machine_name() -> str:
         return ""
 
 
-def pairing_payload(url: str, token: str, local: str | None = None, name: str = "") -> str:
+def pairing_payload(url: str, token: str, local: str | None = None, name: str = "", machine: str = "") -> str:
     """What the QR carries. `local`: the address on this Wi-Fi, when `url` is another one (Tailscale, a
     tunnel), so the phone can fall back to it at home with that switched off. `name`: what the computer
-    calls itself, which is what the phone lists the connection under. An older app ignores both."""
+    calls itself, which is what the phone lists the connection under. `machine`: machine_id(). An older
+    app ignores all three."""
     body = {"url": url, "token": token}
     if local and local != url:
         body["local"] = local
     if name:
         body["name"] = name
+    if machine:
+        body["machine"] = machine
     return json.dumps(body)
 
 
@@ -5048,7 +5125,7 @@ def pairing_info(cfg: Config, host: str | None, port: int | None, public_url: st
     url = public_url or cfg.remote.public_url or tailscale_url(port) or local
     name = machine_name()
     return {"host": host, "port": port, "local": local, "url": url, "token": token, "name": name,
-            "payload": pairing_payload(url, token, local, name)}
+            "payload": pairing_payload(url, token, local, name, machine_id())}
 
 
 def snippet(text: str, word: str, width: int = 140) -> str:

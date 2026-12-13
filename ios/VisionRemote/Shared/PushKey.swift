@@ -72,6 +72,8 @@ enum PushKey {
         var title: String
         var body: String
         var chat: String
+        /// The computer that sent it (its machine id), so a phone paired with several opens it there; nil from an older Vision.
+        var machine: String?
         /// A project thread's news: a tap opens that thread (absent from everything else, and from an older Vision).
         var project: String?
         var thread: String?
