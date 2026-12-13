@@ -290,6 +290,29 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(directory).iterdir() if p.name != "source.mp4"),
                              sorted([Path(path).name, Path(path).with_suffix(".json").name, Path(path).stem + "-frames"]))
 
+    def test_video_still_goes_without_ears(self):
+        # No voice extra (soundfile missing) or the voice switched off: the frames go, the soundtrack is skipped.
+        from pathlib import Path
+        from types import SimpleNamespace
+        from fastapi.testclient import TestClient
+
+        for failure in (ModuleNotFoundError("No module named 'soundfile'"), server.VoiceOff()):
+            def deaf(_wav, failure=failure):
+                raise failure
+
+            hub = SimpleNamespace(authorized=lambda token: token == "upload-test", log=lambda _: None, transcribe_bytes=deaf)
+            client = TestClient(server.create_app(hub))
+            with tempfile.TemporaryDirectory() as directory, patch.object(server, "UPLOAD_DIR", Path(directory)):
+                clip = Path(directory) / "source.mp4"
+                subprocess.run([server.ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=360x640:d=2:r=10",
+                                "-f", "lavfi", "-i", "sine=d=2", "-c:a", "aac", "-shortest", str(clip)], check=True)
+                response = client.post("/upload", files={"file": ("video.mp4", clip.read_bytes(), "video/mp4")},
+                                       headers={"Authorization": "Bearer upload-test"})
+                self.assertEqual(response.status_code, 200, response.text)
+                note = server.with_attachments("", [response.json()["path"]])
+                self.assertIn("[Frame 0:00", note)
+                self.assertNotIn("transcribed", note)
+
 class TokenTests(unittest.TestCase):
     def test_token_is_created_once_and_private(self):
         with tempfile.TemporaryDirectory() as d:

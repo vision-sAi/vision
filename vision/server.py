@@ -446,7 +446,11 @@ def digest_video(path: Path, transcribe=None) -> dict:
         wav = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i", str(path), "-vn", "-ac", "1",
                               "-ar", "16000", "-f", "wav", "pipe:1"], capture_output=True).stdout
         if wav:
-            transcript = (transcribe(wav) or "").strip()
+            # No ears here (the voice extra isn't installed, or the voice is off): the frames still go, unheard.
+            try:
+                transcript = (transcribe(wav) or "").strip()
+            except (ImportError, VoiceOff):
+                transcript = ""
     digest = {"duration": round(duration, 2), "frames": named, "transcript": transcript}
     path.with_suffix(".json").write_text(json.dumps(digest), encoding="utf-8")
     return digest
