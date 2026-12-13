@@ -196,14 +196,17 @@ def unregister(token: str, path: Path | None = None) -> bool:
 # -- sealing
 def message(title: str, body: str, chat: str = "", project: str = "", thread: str = "", category: str = "",
             approval: str = "") -> dict:
-    """What the phone shows, before it is sealed: {title, body, chat, project?, thread?, category?, approval?}
-    (the app opens `chat` on a tap; with `project` and `thread`, that project thread's view). `category` puts
+    """What the phone shows, before it is sealed: {title, body, chat, machine, project?, thread?, category?, approval?}
+    (the app opens `chat` on a tap; with `project` and `thread`, that project thread's view; `machine`: this
+    computer's machine_id, so a phone paired with several opens it on the right one). `category` puts
     buttons on it, answered without opening the app: "approval" (Approve / Deny `approval`, a scout's request)
     or "land" (Land `thread`, finished and ready for review)."""
     body = " ".join(body.split())
     if len(body) > BODY_MAX:
         body = body[:BODY_MAX - 1].rstrip() + "…"
-    msg = {"title": title, "body": body, "chat": chat}
+    from vision.config import machine_id
+
+    msg = {"title": title, "body": body, "chat": chat, "machine": machine_id()}
     if project:
         msg["project"] = project
         if thread:

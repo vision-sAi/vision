@@ -119,33 +119,52 @@ enum SharedPairing {
     private static let service = "vision.pairing"
     private static var group: String? { Bundle.main.object(forInfoDictionaryKey: "VisionKeychainGroup") as? String }
 
-    private static var query: [String: Any] {
+    private static func query(_ account: String = "current") -> [String: Any] {
         var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: service,
-                                kSecAttrAccount as String: "current"]
+                                kSecAttrAccount as String: account]
         if let group, !group.isEmpty { q[kSecAttrAccessGroup as String] = group }
         return q
     }
 
-    static func load() -> Pairing? {
-        var q = query
+    private static func read(_ account: String) -> Data? {
+        var q = query(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return try? JSONDecoder().decode(Pairing.self, from: data)
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess else { return nil }
+        return item as? Data
+    }
+
+    private static func write(_ data: Data?, _ account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+        guard let data else { return }
+        var q = query(account)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        q[kSecValueData as String] = data
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func load() -> Pairing? {
+        read("current").flatMap { try? JSONDecoder().decode(Pairing.self, from: $0) }
     }
 
     /// Kept in step with the app's pairing; nil (unpaired) takes it away.
     static func save(_ pairing: Pairing?) {
         guard pairing != load() else { return }
-        SecItemDelete(query as CFDictionary)
-        guard let pairing, !pairing.token.isEmpty, !pairing.addresses.isEmpty,
-              let data = try? JSONEncoder().encode(pairing) else { return }
-        var q = query
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        q[kSecValueData as String] = data
-        SecItemAdd(q as CFDictionary, nil)
+        guard let pairing, !pairing.token.isEmpty, !pairing.addresses.isEmpty else { write(nil, "current"); return }
+        write(try? JSONEncoder().encode(pairing), "current")
+    }
+
+    /// Every paired computer that has said its machine id, by that id: a notification's buttons answer the
+    /// computer that sent it (ScoutActions), whichever is in use.
+    static func loadMachines() -> [String: Pairing] {
+        read("machines").flatMap { try? JSONDecoder().decode([String: Pairing].self, from: $0) } ?? [:]
+    }
+
+    static func saveMachines(_ machines: [String: Pairing]) {
+        guard machines != loadMachines() else { return }
+        write(machines.isEmpty ? nil : try? JSONEncoder().encode(machines), "machines")
     }
 }
 
@@ -190,7 +209,8 @@ enum ScoutActions {
                 UNNotificationCategory(identifier: Self.land, actions: [land], intentIdentifiers: [])]
     }
 
-    /// Carry out a button's action; nil when done, else what went wrong in a few words.
+    /// Carry out a button's action, on the computer that sent the notification; nil when done, else what went
+    /// wrong in a few words.
     static func perform(_ action: String, info: [AnyHashable: Any]) async -> String? {
         let project = info["project"] as? String ?? ""
         let path: String
@@ -206,12 +226,14 @@ enum ScoutActions {
         default:
             return nil
         }
-        return await post(path, json: body)
+        return await post(path, json: body, machine: info["machine"] as? String)
     }
 
-    /// POST to the computer, its main address first; nil on success, else why not.
-    static func post(_ path: String, json: [String: Any]) async -> String? {
-        guard let pairing = SharedPairing.load(), !pairing.token.isEmpty else { return "this phone isn't paired" }
+    /// POST to the computer (the one with that machine id, else the one in use), its main address first; nil on
+    /// success, else why not.
+    static func post(_ path: String, json: [String: Any], machine: String? = nil) async -> String? {
+        let sender = machine.flatMap { SharedPairing.loadMachines()[$0] }
+        guard let pairing = sender ?? SharedPairing.load(), !pairing.token.isEmpty else { return "this phone isn't paired" }
         var why = "the computer can't be reached"
         for address in pairing.addresses {
             guard let base = URL(string: address) else { continue }

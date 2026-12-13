@@ -8,7 +8,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 import _nopush
-from vision import push
+from vision import config, push
 from vision.config import PushConfig
 
 try:
@@ -101,7 +101,8 @@ class SendTests(unittest.TestCase):
         token, sandbox, body = seen[0]
         self.assertEqual((token, sandbox, sorted(body)), ("aa", False, ["aps", "enc"]))
         self.assertNotIn("dentist", json.dumps(body))
-        self.assertEqual(push.unseal(key, body["enc"]), {"title": "Reminder", "body": "call the dentist", "chat": "c1"})
+        self.assertEqual(push.unseal(key, body["enc"]), {"title": "Reminder", "body": "call the dentist", "chat": "c1",
+                                                         "machine": config.machine_id()})
         raw = base64.b64decode(body["enc"])
         self.assertGreater(len(raw), 12 + 16)  # nonce, ciphertext, tag: CryptoKit's combined layout
         with self.assertRaises(Exception):
