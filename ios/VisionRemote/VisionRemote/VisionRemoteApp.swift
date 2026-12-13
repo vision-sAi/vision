@@ -25,9 +25,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
-        if [ScoutActions.approve, ScoutActions.deny, ScoutActions.landIt].contains(response.actionIdentifier) {
-            // A button on a scout's notification: done from here, the app stays where it is. If it couldn't be
-            // done, a notification says so (a tap on it opens the scout).
+        if ScoutActions.all.contains(response.actionIdentifier) {
+            // A button on a scout's notification, or on a chat's Run this?: done from here, the app stays where
+            // it is. If it couldn't be done, a notification says so (a tap on it opens the scout or the chat).
             if let problem = await ScoutActions.perform(response.actionIdentifier, info: info) {
                 let note = UNMutableNotificationContent()
                 note.title = response.actionIdentifier == ScoutActions.landIt ? "Couldn't land it" : "Couldn't pass that on"

@@ -465,6 +465,7 @@ team_id = ""       # 10-character Team ID; empty = the one under [weather]
 key_id = ""        # the Key ID shown on the APNs key
 key_file = "apns.p8"   # path to the .p8; relative paths are under ~/.config/vision
 topic = ""         # the app's bundle id, e.g. com.example.VisionRemote
+ask_after = 60     # seconds a chat waits on you (Run this? Yes / No, a question) before the phone is told; -1 = never
 '''
 
 VOICE_ENGINES = ("qwen3", "orpheus")
@@ -713,6 +714,9 @@ class PushConfig:
     key_id: str = ""
     key_file: str = "apns.p8"
     topic: str = ""
+    # A chat waiting on the user (a Yes / No to run something, or a question) this many seconds is pushed to
+    # the phones, with Allow / Deny buttons on a Yes / No; negative never pushes them.
+    ask_after: int = 60
 
 
 @dataclass

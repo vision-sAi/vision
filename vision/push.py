@@ -199,7 +199,8 @@ def message(title: str, body: str, chat: str = "", project: str = "", thread: st
     """What the phone shows, before it is sealed: {title, body, chat, project?, thread?, category?, approval?}
     (the app opens `chat` on a tap; with `project` and `thread`, that project thread's view). `category` puts
     buttons on it, answered without opening the app: "approval" (Approve / Deny `approval`, a scout's request)
-    or "land" (Land `thread`, finished and ready for review)."""
+    or "land" (Land `thread`, finished and ready for review), or "permission" (Allow / Allow for this turn / Deny
+    on a chat's Yes / No form, `approval` saying which asking it is: POST /chats/{chat}/answer)."""
     body = " ".join(body.split())
     if len(body) > BODY_MAX:
         body = body[:BODY_MAX - 1].rstrip() + "…"
@@ -208,10 +209,10 @@ def message(title: str, body: str, chat: str = "", project: str = "", thread: st
         msg["project"] = project
         if thread:
             msg["thread"] = thread
-        if category:
-            msg["category"] = category
-            if approval:
-                msg["approval"] = approval
+    if category and (project or category == "permission"):
+        msg["category"] = category
+        if approval:
+            msg["approval"] = approval
     return msg
 
 
