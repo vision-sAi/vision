@@ -248,7 +248,7 @@ class UploadTests(unittest.TestCase):
 
         heard = []
         hub = SimpleNamespace(authorized=lambda token: token == "upload-test", log=lambda _: None,
-                              transcribe_bytes=lambda wav: heard.append(wav) or "hello from the clip")
+                              transcribe_clip=lambda wav: heard.append(wav) or "hello from the clip")
         client = TestClient(server.create_app(hub))
         with tempfile.TemporaryDirectory() as directory, patch.object(server, "UPLOAD_DIR", Path(directory)):
             clip = Path(directory) / "source.mp4"
@@ -291,16 +291,16 @@ class UploadTests(unittest.TestCase):
                              sorted([Path(path).name, Path(path).with_suffix(".json").name, Path(path).stem + "-frames"]))
 
     def test_video_still_goes_without_ears(self):
-        # No voice extra (soundfile missing) or the voice switched off: the frames go, the soundtrack is skipped.
+        # An install without Whisper (from before serve brought it): the frames go, the soundtrack is skipped.
         from pathlib import Path
         from types import SimpleNamespace
         from fastapi.testclient import TestClient
 
-        for failure in (ModuleNotFoundError("No module named 'soundfile'"), server.VoiceOff()):
+        for failure in (ModuleNotFoundError("No module named 'soundfile'"), ModuleNotFoundError("No module named 'faster_whisper'")):
             def deaf(_wav, failure=failure):
                 raise failure
 
-            hub = SimpleNamespace(authorized=lambda token: token == "upload-test", log=lambda _: None, transcribe_bytes=deaf)
+            hub = SimpleNamespace(authorized=lambda token: token == "upload-test", log=lambda _: None, transcribe_clip=deaf)
             client = TestClient(server.create_app(hub))
             with tempfile.TemporaryDirectory() as directory, patch.object(server, "UPLOAD_DIR", Path(directory)):
                 clip = Path(directory) / "source.mp4"
