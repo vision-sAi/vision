@@ -446,7 +446,11 @@ def digest_video(path: Path, transcribe=None) -> dict:
         wav = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i", str(path), "-vn", "-ac", "1",
                               "-ar", "16000", "-f", "wav", "pipe:1"], capture_output=True).stdout
         if wav:
-            transcript = (transcribe(wav) or "").strip()
+            # No Whisper here (an install from before serve brought it): the frames still go, unheard.
+            try:
+                transcript = (transcribe(wav) or "").strip()
+            except ImportError:
+                transcript = ""
     digest = {"duration": round(duration, 2), "frames": named, "transcript": transcript}
     path.with_suffix(".json").write_text(json.dumps(digest), encoding="utf-8")
     return digest
@@ -1881,6 +1885,7 @@ class Hub:
         self.events: asyncio.Queue | None = None
         self._speaker: Speaker | None = None
         self._stt = None
+        self._clip_lock = threading.Lock()
         self._stt_error = ""  # why speech recognition failed to load, for /health
         self._lock = threading.Lock()
         self.chats: dict[str, Chat | LinkedChat] = {}
@@ -3804,6 +3809,34 @@ class Hub:
             pt.suspend()
 
     # -- speech helpers (thread pool)
+    def transcribe_clip(self, data: bytes) -> str:
+        """A video's soundtrack (WAV bytes) as words. With the voice on, the voice's own Whisper hears it. With it off,
+        a small Whisper on the CPU loads for this clip and goes again straight after: the switch keeps the GPU and
+        the memory free, and a clip someone sent still deserves its words."""
+        if self.cfg.voice.enabled:
+            try:
+                return self.transcribe_bytes(data)
+            except VoiceOff:  # switched off since the check
+                pass
+        import dataclasses
+
+        import numpy as np
+        import soundfile as sf
+
+        from vision.stt import Transcriber
+
+        audio, sr = sf.read(io.BytesIO(data), dtype="float32")
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+        model = self.cfg.listen.whisper_model
+        ears = Transcriber(dataclasses.replace(self.cfg.listen, device="cpu",
+                                               whisper_model="small.en" if "large" in model else model))
+        with self._clip_lock:  # two clips at once would load two models
+            try:
+                return ears.transcribe(np.ascontiguousarray(audio), sr)
+            finally:
+                ears.close()
+
     def transcribe_bytes(self, data: bytes) -> str:
         import numpy as np
         import soundfile as sf
@@ -5025,7 +5058,7 @@ def create_app(hub: Hub) -> FastAPI:
         started = time.monotonic()
         try:
             digest = await asyncio.get_running_loop().run_in_executor(
-                None, digest_video, path, getattr(hub, "transcribe_bytes", None))
+                None, digest_video, path, getattr(hub, "transcribe_clip", None))
         except Exception as e:  # noqa: BLE001
             path.unlink(missing_ok=True)
             shutil.rmtree(path.with_name(path.stem + "-frames"), ignore_errors=True)
