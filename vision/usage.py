@@ -168,7 +168,8 @@ def usage_group(*parts) -> Group:
 
 
 # ---------------------------------------------------------------- structured data (the phone's /usage page)
-USAGE_LINE = re.compile(r"^(?P<label>[^:]+):\s+(?P<pct>\d+)% used(?:\s+·\s+resets\s+(?P<reset>.+))?$")
+# Extra segments between the percent and the reset ("· 56m of 5h", "· day 3 of 7") are skipped.
+USAGE_LINE = re.compile(r"^(?P<label>[^:]+):\s+(?P<pct>\d+)% used(?:\s+·\s+(?!resets\b)[^·]*?)*(?:\s+·\s+resets\s+(?P<reset>.+))?$")
 # Providers with a subscription /usage can read, in registry order; a throwaway brain for one runs its
 # default model (models.provider_default).
 PROVIDERS = _provider_names(has_usage=True)
