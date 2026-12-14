@@ -236,8 +236,15 @@ async def chats() -> list[dict]:
 @app.post("/push/register")
 async def push_register(request: Request) -> dict:
     body = await request.json()
-    frames.append({"type": "_http", "path": "push/register", "token": body.get("token", "")})
+    frames.append({"type": "_http", "path": "push/register", "token": body.get("token", ""), "prefs": body.get("prefs")})
     return {"ok": True}
+
+
+@app.post("/push/test")
+async def push_test() -> dict:
+    """As vision/server.py: one phone, reached."""
+    frames.append({"type": "_http", "path": "push/test"})
+    return {"devices": 1, "failed": []}
 
 
 @app.post("/chats/continue")

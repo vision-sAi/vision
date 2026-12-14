@@ -29,6 +29,16 @@ final class NotificationService: UNNotificationServiceExtension {
                 content.userInfo["project"] = project     // …and a project thread's, that thread
                 if let thread = message.thread, !thread.isEmpty { content.userInfo["thread"] = thread }
             }
+            // How loud, as the phone's notification settings asked (quiet hours, approvals that break through a Focus).
+            switch message.level {
+            case "passive":
+                content.interruptionLevel = .passive
+                content.sound = nil
+            case "timeSensitive":
+                content.interruptionLevel = .timeSensitive
+            default:
+                break
+            }
             if let category = message.category, !category.isEmpty {
                 content.categoryIdentifier = category        // its buttons (ScoutActions, registered by the app)
                 if let approval = message.approval { content.userInfo["approval"] = approval }

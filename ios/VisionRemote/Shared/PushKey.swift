@@ -81,6 +81,8 @@ enum PushKey {
         /// Allow for this turn / Deny on `chat`'s Run this?, `approval` saying which asking).
         var category: String?
         var approval: String?
+        /// "passive" (quiet hours: no sound, the screen stays dark) or "timeSensitive" (through a Focus); nil: as usual.
+        var level: String?
     }
 
     /// A sealed notification opened.

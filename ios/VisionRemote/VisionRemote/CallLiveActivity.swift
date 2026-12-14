@@ -57,6 +57,13 @@ final class ThreadsLiveActivity {
     /// After the last thread stops, the "all done" card stays this long (the machine's LINGER_S).
     static let linger: TimeInterval = 15 * 60
 
+    /// Take the threads' card off the Lock Screen now (Settings › Notifications turned it off).
+    func endAll() {
+        for activity in Activity<VisionThreadsAttributes>.activities {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
     /// `register(kind, token)`: "start" for the token that lets the machine start a card, "card" for each
     /// card's own, which changes and ends it.
     func watch(register: @escaping (String, String) -> Void) {
@@ -98,6 +105,7 @@ final class ThreadsLiveActivity {
 
     /// What the machine says the card shows (hello, or a "threads_live" frame).
     func apply(_ state: VisionThreadsAttributes.ContentState) {
+        guard NotificationPrefs.current.liveCard else { endAll(); return }   // turned off in Settings › Notifications
         let current = Activity<VisionThreadsAttributes>.activities.first { $0.activityState == .active }
         let content = ActivityContent(state: state, staleDate: nil)
         if state.active {

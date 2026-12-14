@@ -716,7 +716,7 @@ class ServerTest(ThreadsTestBase):
             self.hub.thread_stopped(p["id"], {"id": "t2", "title": "B", "state": "waiting_on_you", "question": "Which?"})
             push.assert_called_once()
             self.assertIn("“B” needs you: Which?", push.call_args[0][1])
-            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2"})  # a tap opens the thread
+            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2", "kind": "scout"})  # a tap opens the thread
             failing = {"id": "t3", "title": "C", "state": "idle", "error": "tests failed"}
             self.hub.thread_stopped(p["id"], failing)
             self.assertEqual(push.call_count, 2)
