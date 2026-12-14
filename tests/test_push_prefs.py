@@ -86,8 +86,9 @@ class SendTests(unittest.TestCase):
         self.cfg = PushConfig()
         self.keys = {}
         self.sent = []
-        push._held.clear()
-        self.addCleanup(push._held.clear)
+        held = patch.object(push, "HELD", Path(self.dir.name) / "push_held.json")
+        held.start()
+        self.addCleanup(held.stop)
 
     def phone(self, token, **prefs):
         self.keys[token] = _key()
@@ -143,6 +144,25 @@ class SendTests(unittest.TestCase):
         self.assertEqual(titles[:4], ["Reminder", "Watch 0", "Watch 1", "Watch 2"])
         self.assertEqual(titles[4], "Vision")
         self.assertIn("2 more", self.sent[4][1]["body"])
+        self.assertEqual(push.held(), [])
+
+    def test_held_ones_survive_a_restart_and_stale_ones_are_dropped(self):
+        self.phone("aa", quiet={"on": True, "start": "22:00", "end": "07:00", "mode": "hold"})
+        self.send("Reminder", "call the dentist", kind="reminder", now=_at("23:00"))
+        on_disk = json.loads(push.HELD.read_text())
+        self.assertEqual([(h["token"], h["kind"], h["what"]["body"]) for h in on_disk], [("aa", "reminder", "call the dentist")])
+        if os.name != "nt":
+            self.assertEqual(push.HELD.stat().st_mode & 0o777, 0o600)   # it holds the words
+        # Nothing is kept in memory: a Vision restarted in the night finds it there and sends it in the morning.
+        self.sent.clear()
+        push.flush_held(self.cfg, self.path, post=self.post, now=_at("07:30"))
+        self.assertEqual([m["body"] for _, m in self.sent], ["call the dentist"])
+        self.assertFalse(push.HELD.exists())
+        # Held over a day (Vision off since): dropped rather than sprung late.
+        self.send("Reminder", "old news", kind="reminder", now=_at("23:00") - 2 * 86400)
+        self.sent.clear()
+        push.flush_held(self.cfg, self.path, post=self.post, now=_at("07:30"))
+        self.assertEqual(self.sent, [])
         self.assertEqual(push.held(), [])
 
     def test_a_held_notification_for_a_phone_that_left_is_dropped(self):

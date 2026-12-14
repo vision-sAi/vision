@@ -736,7 +736,8 @@ and sends a test. It has a switch for each kind a computer sends (reminders, sch
 you, watchers, scouts, and long replies: one that took 20 seconds or more, off unless turned on), how long a
 waiting chat waits before the phone is told (else `[push] ask_after`), whether those break through a Focus (Time
 Sensitive), whether the words show on the Lock Screen (hidden, the buttons go too), quiet hours (delivered silently,
-or held and sent when they end, waiting chats let through or not), the threads' Lock Screen card, and, with
+or held and sent when they end, waiting chats let through or not; held ones are kept in `push_held.json`
+beside the phones, so a restart in the night loses none, and any held over a day are dropped), the threads' Lock Screen card, and, with
 several computers paired, which of them may notify. The choices travel with the phone's push registration to
 every computer it is paired with (`prefs` in `POST /push/register`, kept in `push_devices.json`), which sends
 accordingly; a computer on an older Vision ignores them. How loud a notification is travels sealed and the

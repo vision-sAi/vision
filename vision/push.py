@@ -447,9 +447,11 @@ def _post_relay(relay: str, secret: str, token: str, sandbox: bool, data: str, t
     return int(answer.get("status") or 0), str(answer.get("reason") or "")
 
 
-# Notifications held for a phone in quiet hours set to hold them: [(token, kind, kwargs, held at)], sent when they end.
-_held: list[tuple[str, str, dict, float]] = []
+# Notifications held for a phone in quiet hours set to hold them, sent when they end. On disk beside the phones
+# (0600: they hold the words), so a restart in the night loses none: [{token, kind, what (send's arguments), at}].
+HELD = DATA_DIR / "push_held.json"
 HELD_MAX = 50  # per phone; older ones give way
+HELD_MAX_AGE = 24 * 3600  # held longer (Vision off for days): dropped, not sprung late
 HELD_SHOWN = 4  # sent one by one when quiet hours end; any more come as one summing them up
 
 
@@ -510,42 +512,67 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
     return failed
 
 
-def hold(token: str, kind: str, what: dict, now: float | None = None) -> None:
+def _read_held(path: Path | None = None) -> list[dict]:
+    try:
+        data = json.loads((path or HELD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [h for h in data if isinstance(h, dict) and h.get("token") and isinstance(h.get("what"), dict)] \
+        if isinstance(data, list) else []
+
+
+def _write_held(items: list[dict], path: Path | None = None) -> None:
+    path = path or HELD
+    if not items:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+    tmp.chmod(0o600)  # what was said, in the clear
+    os.replace(tmp, path)
+
+
+def hold(token: str, kind: str, what: dict, now: float | None = None, path: Path | None = None) -> None:
     """Keep a notification for a phone in quiet hours until they end; the oldest give way past HELD_MAX."""
     with _lock:
-        _held.append((token, kind, what, time.time() if now is None else now))
-        mine = [h for h in _held if h[0] == token]
-        for old in mine[:-HELD_MAX]:
-            _held.remove(old)
+        items = _read_held(path) + [{"token": token, "kind": kind, "what": what, "at": time.time() if now is None else now}]
+        mine = [h for h in items if h["token"] == token]
+        drop = {id(h) for h in mine[:-HELD_MAX]}
+        _write_held([h for h in items if id(h) not in drop], path)
 
 
-def held(token: str | None = None) -> list[tuple[str, str, dict, float]]:
+def held(token: str | None = None, path: Path | None = None) -> list[dict]:
     with _lock:
-        return [h for h in _held if token is None or h[0] == token]
+        return [h for h in _read_held(path) if token is None or h["token"] == token]
 
 
-def flush_held(cfg: PushConfig, path: Path | None = None, post=_post, now: float | None = None) -> list[str]:
+def flush_held(cfg: PushConfig, path: Path | None = None, post=_post, now: float | None = None,
+               held_path: Path | None = None) -> list[str]:
     """Send what was held for each phone whose quiet hours are over: a few one by one, the rest summed up in one.
-    A phone that has gone (unregistered) loses its held ones."""
+    A phone that has gone (unregistered) loses its held ones, and so does anything held longer than a day."""
+    now = time.time() if now is None else now
     with _lock:
-        if not _held:
+        waiting = _read_held(held_path)
+        if not waiting:
             return []
-        waiting = list(_held)
+        fresh = [h for h in waiting if now - float(h.get("at") or 0) <= HELD_MAX_AGE]
+        if len(fresh) != len(waiting):
+            _write_held(fresh, held_path)
+            waiting = fresh
     by_token = {d["token"]: d for d in devices(path)}
     failed: list[str] = []
-    for token in dict.fromkeys(h[0] for h in waiting):
-        mine = [h for h in waiting if h[0] == token]
+    for token in dict.fromkeys(h["token"] for h in waiting):
+        mine = [h for h in waiting if h["token"] == token]
         dev = by_token.get(token)
         if dev is not None and quiet_now(prefs(dev.get("prefs")), now):
             continue
-        with _lock:
-            for h in mine:
-                if h in _held:
-                    _held.remove(h)
+        with _lock:   # taken off before sending: a send that fails isn't held again (Apple keeps it an hour)
+            _write_held([h for h in _read_held(held_path) if h["token"] != token], held_path)
         if dev is None:
             continue
-        for _, kind, what, _ in mine[:HELD_SHOWN]:
-            failed += send(cfg, path=path, post=post, kind=kind, only={token}, now=now, force=True, **what)
+        for h in mine[:HELD_SHOWN]:
+            failed += send(cfg, path=path, post=post, kind=str(h.get("kind") or ""), only={token}, now=now, force=True, **h["what"])
         rest = mine[HELD_SHOWN:]
         if rest:
             failed += send(cfg, "Vision", f"{len(rest)} more came in during quiet hours. Open Vision to see them.",
