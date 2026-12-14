@@ -358,3 +358,19 @@ class UsageQuestionTests(unittest.TestCase):
         with patch.object(usage_ui, "usage_data") as data:
             self.assertIsNone(usage_ui.prefetch("cfg", brain, "tell me a joke"))
         data.assert_not_called()
+
+
+class ClaudeUsageReportTests(unittest.TestCase):
+    def test_extra_segments_before_the_reset_keep_every_window(self):
+        class Brain:
+            def usage_report(self):
+                return (
+                    "Current session: 7% used · 56m of 5h · resets Dec 14, 9:50am (America/New_York)\n"
+                    "Current week (all models): 10% used · day 3 of 7 · resets Dec 18, 10pm (America/New_York)\n"
+                    "Current week (Fable): 9% used · resets Dec 18, 10pm (America/New_York)\n"
+                    "Last 24h · 666 requests · 20 sessions\n"
+                )
+
+        wins = usage_ui._claude_windows(Brain())["windows"]
+        self.assertEqual([(w["label"], w["used_percent"]) for w in wins], [("Current session", 7.0), ("Current week", 10.0), ("Fable", 9.0)])
+        self.assertEqual(wins[0]["resets"], "Dec 14, 9:50am")
