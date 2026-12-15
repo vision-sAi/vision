@@ -672,6 +672,45 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Built on the Mac.").waitForExistence(timeout: 10), "switched to the Mac, chat open")
     }
 
+    /// Another computer's row long-pressed: the preview shows its last turns, read from that computer, and Pin and
+    /// Close go to that computer, not the one in use.
+    func testAnotherComputersChatPreviewsAndIsPinnedAndClosedThere() throws {
+        let mac = try secondComputer()
+        try call("_scene", ["chats": [["chat": "c1", "title": "Groceries", "busy": false, "history_id": "h1", "updated": 1]],
+                            "history": ["c1": []], "name": "PC", "machine": "aaaa1111", "continue": true])
+        try call("_scene", ["chats": [["chat": "m1", "title": "Xcode build", "busy": false, "history_id": "m1", "updated": 2]],
+                            "history": ["m1": [["role": "user", "text": "Build it"], ["role": "assistant", "text": "Built on the Mac."]]],
+                            "name": "Mac mini", "machine": "bbbb2222", "continue": true], on: mac)
+        let app = launch(["--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        let there = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Xcode build")).firstMatch
+        XCTAssertTrue(there.waitForExistence(timeout: 15))
+        func macSent(_ path: String) throws -> [String: Any]? {
+            let until = Date().addingTimeInterval(10)
+            repeat {
+                if let f = (try call("_frames", on: mac) as? [[String: Any]] ?? []).first(where: { $0["path"] as? String == path }) { return f }
+                Thread.sleep(forTimeInterval: 0.3)
+            } while Date() < until
+            return nil
+        }
+        there.press(forDuration: 1.0)
+        XCTAssertTrue(text(app, containing: "Built on the Mac.").waitForExistence(timeout: 8), "the preview, from the Mac")
+        XCTAssertFalse(app.buttons["Continue on"].exists, "it is already on another computer")
+        app.buttons["Pin"].tap()
+        XCTAssertEqual(try macSent("chats/m1/pin")?["pinned"] as? Bool, true, "pinned on the Mac")
+        XCTAssertNil(try frame(timeout: 1) { $0["type"] as? String == "pin" }, "not on the PC")
+        XCTAssertTrue(there.waitForExistence(timeout: 5))
+        there.press(forDuration: 1.0)
+        let close = app.buttons["Close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertNotNil(try macSent("chats/m1/close"), "closed on the Mac")
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: there)
+        waitForExpectations(timeout: 5)
+    }
+
     /// Continue on…: a chat's long-press menu carries it to the other computer, into a folder picked there. The
     /// other computer gets its rows, this one's chat gets a note, and the new chat opens on the other computer.
     func testAChatIsContinuedOnAnotherComputer() throws {

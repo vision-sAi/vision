@@ -265,6 +265,26 @@ async def chat_note(cid: str, request: Request) -> dict:
     return {"ok": True}
 
 
+@app.post("/chats/{cid}/pin")
+async def chat_pin(cid: str, request: Request) -> dict:
+    """Pin from a phone using another computer (vision/server.py's POST /chats/{id}/pin)."""
+    on = bool((await request.json()).get("pinned", True))
+    frames.append({"type": "_http", "path": f"chats/{cid}/pin", "pinned": on})
+    for c in scene["chats"]:
+        if c.get("chat") == cid:
+            c["pinned"] = on
+    return {"ok": True}
+
+
+@app.post("/chats/{cid}/close")
+async def chat_close(cid: str) -> dict:
+    """Close from a phone using another computer: the chat leaves the list."""
+    frames.append({"type": "_http", "path": f"chats/{cid}/close"})
+    scene["chats"] = [c for c in scene["chats"] if c.get("chat") != cid]
+    await _send_all({"type": "chat_closed", "chat": cid})
+    return {"ok": True}
+
+
 @app.get("/history")
 async def history(chat: str = "", limit: int = 60) -> list[dict]:
     return scene["history"].get(chat, [])
