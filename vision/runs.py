@@ -379,9 +379,12 @@ class ThreadStore:
             self._save()
             return dict(t)
 
-    def log_run(self, tid: str, entry: dict) -> dict:
+    def log_run(self, tid: str, entry: dict, **changes) -> dict:
+        """Add a go to the run log, with any `changes` in the same write: a go's end state and its log
+        entry land together, so nobody reads a finished thread whose run isn't logged yet."""
         with self._lock:
-            t = self._threads[tid]
+            t = self._threads.setdefault(tid, {"id": tid})
+            t.update(changes)
             t["runs"] = (t.get("runs") or [])[-(RUN_LOG - 1):] + [entry]
             t["updated"] = time.time()
             self._save()
@@ -774,9 +777,9 @@ class ProjectThreads:
                 return
             with self._lock:
                 self._live.discard(tid)
-            t = self.store.update(tid, state="idle", queued=False, pending=None, activity="", error=str(e), reported=False)
             t = self.store.log_run(tid, {"at": time.time(), "kind": kind, "status": "failed", "summary": _cut(str(e), SUMMARY_CHARS),
-                                         "findings": [], "changes": [], "duration_s": round(time.monotonic() - began, 1), "tokens_out": 0})
+                                         "findings": [], "changes": [], "duration_s": round(time.monotonic() - began, 1), "tokens_out": 0},
+                                   state="idle", queued=False, pending=None, activity="", error=str(e), reported=False)
             self._changed(t)
             self._stopped(t)
             self._pump()
@@ -837,15 +840,14 @@ class ProjectThreads:
         # The memory and Library first: whoever sees the new state can already read what the go left.
         self._keep({**prev, "id": tid}, r)
         context = getattr(getattr(run, "worker", None), "context", None)
-        t = self.store.update(
-            tid, state=state, queued=False, pending=None, run_id=run.id, session_id=run.session_id or prev.get("session_id") or "",
-            activity="", last_result=r or None, question=run.question or "", error=error,
-            context_tokens=int(context[0]) if isinstance(context, tuple) and context else int(prev.get("context_tokens") or 0),
-            tokens_out=int(prev.get("tokens_out") or 0) + run.output_tokens, reported=state == "resolved" or on_purpose, told="")
         t = self.store.log_run(tid, {
             "at": time.time(), "kind": kind, "status": status, "summary": _cut(r.get("summary") or run.error, SUMMARY_CHARS),
             "findings": [_cut(f, FINDING_CHARS) for f in (r.get("findings") or [])[:5]], "changes": list(r.get("changes") or [])[:20],
-            "duration_s": round(time.monotonic() - began, 1), "tokens_out": run.output_tokens})
+            "duration_s": round(time.monotonic() - began, 1), "tokens_out": run.output_tokens},
+            state=state, queued=False, pending=None, run_id=run.id, session_id=run.session_id or prev.get("session_id") or "",
+            activity="", last_result=r or None, question=run.question or "", error=error,
+            context_tokens=int(context[0]) if isinstance(context, tuple) and context else int(prev.get("context_tokens") or 0),
+            tokens_out=int(prev.get("tokens_out") or 0) + run.output_tokens, reported=state == "resolved" or on_purpose, told="")
         self._changed(t)
         if not on_purpose:
             self._stopped(t)
