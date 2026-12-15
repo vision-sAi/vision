@@ -67,10 +67,12 @@ def size_of(folder: Path) -> int:
 
 class VoiceSetup:
     """One installer at a time. `post` sends a frame to the apps, `log` writes to the server's log, and
-    `done` is called from the setup's thread once the voice is in."""
+    `done` is called from the setup's thread once the voice is in. `before`, when given, runs just before the
+    installer starts: the server lets go of its own voice there, since the installer loads one on the GPU."""
 
-    def __init__(self, post: Callable[[dict], None], log: Callable[[str], None], done: Callable[[], None]):
-        self._post, self._log, self._done = post, log, done
+    def __init__(self, post: Callable[[dict], None], log: Callable[[str], None], done: Callable[[], None],
+                 before: Callable[[], None] | None = None):
+        self._post, self._log, self._done, self._before = post, log, done, before
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._stopped = False
@@ -129,6 +131,11 @@ class VoiceSetup:
             self._step, self._detail, self._error = "packages", "", ""
             self._started, self._fetched = time.time(), 0
         self._log("voice setup started from an app")
+        if self._before is not None:
+            try:
+                self._before()
+            except Exception as e:  # noqa: BLE001 - the installer says so itself if the GPU is still taken
+                self._log(f"could not free the voice for the setup: {e}")
         begun = self.progress()
         self._tell()  # before the thread: an installer that can't even start would tell of its failure first
         threading.Thread(target=self._run, args=(cmd,), daemon=True, name="voice-setup").start()

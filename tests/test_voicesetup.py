@@ -113,6 +113,22 @@ class RunTests(SetupCase):
             self.assertLess(time.monotonic() - began, 20)
             self.assertEqual(self.setup_.status(VoiceConfig())["state"], "offered")
 
+    def test_the_server_is_told_before_the_installer_starts(self):
+        order = []
+        self.setup_ = voicesetup.VoiceSetup(self.frames.append, self.logged.append, self.ended.set,
+                                            lambda: order.append(("before", self.setup_.state, len(self.frames))))
+        self.run_with(installer("fine"))
+        self.assertEqual(order, [("before", "installing", 0)], "once, before the first frame and the installer")
+
+    def test_a_server_that_cannot_let_go_does_not_stop_the_setup(self):
+        def before():
+            raise RuntimeError("busy")
+
+        self.setup_ = voicesetup.VoiceSetup(self.frames.append, self.logged.append, self.ended.set, before)
+        self.run_with(installer("fine"))
+        self.assertEqual(self.setup_.state, "restarting")
+        self.assertIn("could not free the voice for the setup: busy", self.logged)
+
     def test_a_second_press_changes_nothing(self):
         with patch("vision.install.voice_install_cmd", return_value=installer(then="time.sleep(0.5)")) as cmd:
             self.setup_.start(VoiceConfig())
@@ -179,6 +195,43 @@ class ServerTests(unittest.TestCase):
         hub.voice_setup.state = "failed"
         hub.voice_setup_done()
         self.assertEqual(restarts, [])
+
+    def test_a_setup_takes_the_voice_off_the_gpu_and_a_failed_one_puts_it_back(self):
+        hub, closed, warmed = self.hub(), [], []
+        hub.warm_up = lambda titles=True: warmed.append(titles)
+
+        class Loaded:
+            def close(self):
+                closed.append(1)
+
+        hub._speaker = Loaded()
+        with patch("vision.config.save_voice_enabled") as save:
+            hub.voice_setup_begins()
+            self.assertEqual((closed, hub.cfg.voice.enabled), ([1], False))
+            hub.voice_setup.state = "failed"
+            hub.voice_setup_done()
+        self.assertTrue(hub.cfg.voice.enabled)
+        self.assertEqual(warmed, [False])
+        save.assert_not_called()  # off for the setup only: config.toml never said so
+
+    def test_a_voice_that_was_off_stays_off_after_a_failed_setup(self):
+        hub = self.hub()
+        hub.cfg.voice.enabled = False
+        hub.voice_setup_begins()
+        hub.voice_setup.state = "failed"
+        hub.voice_setup_done()
+        self.assertFalse(hub.cfg.voice.enabled)
+
+    def test_the_voice_a_setup_took_off_is_saved_on_when_it_succeeds(self):
+        hub, restarts = self.hub(), []
+        hub.exec_restart = lambda: restarts.append(1)
+        with patch("vision.server.write_restart_marker"), patch("vision.config.save_voice_enabled") as save:
+            hub.voice_setup_begins()
+            hub.voice_setup.state = "restarting"
+            hub.voice_setup_done()
+        self.assertEqual(restarts, [1])
+        save.assert_called_once_with(True)
+        self.assertFalse(hub._voice_before_setup)
 
 
 if __name__ == "__main__":

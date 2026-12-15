@@ -1891,7 +1891,8 @@ class Hub:
         self._lock = threading.Lock()
         self.chats: dict[str, Chat | LinkedChat] = {}
         self.links: dict[int, LinkedChat] = {}  # terminal chats by pid (see link.py)
-        self.voice_setup = VoiceSetup(self.post, self.log, self.voice_setup_done)
+        self.voice_setup = VoiceSetup(self.post, self.log, self.voice_setup_done, self.voice_setup_begins)
+        self._voice_before_setup = False  # the voice was on when a setup took it off; put back if that fails
         self.restart_wanted = ""  # who asked for a graceful restart (see request_restart); "" = none
         self.restarting = False  # every chat went quiet and the new process is on its way
         self.exec_restart = None  # what replaces this process (serve sets it); None = just log
@@ -2613,6 +2614,13 @@ class Hub:
         if was != on:
             self.post({"type": "voice_power", "on": on})
 
+    def voice_setup_begins(self) -> None:
+        """An app's voice setup is about to run. Its installer makes the default voice on the GPU, and only one
+        Vision may hold the voice there (tts.GpuClaim): unload ours for the duration, without saving it off."""
+        self._voice_before_setup = self.cfg.voice.enabled
+        if self._voice_before_setup:
+            self.voice_power(False)
+
     def voice_setup_done(self) -> None:
         """The voice setup ended (voicesetup.VoiceSetup's thread). With the voice in: switch it on and restart
         onto its packages, once the replies finish. Otherwise only a restart that was waiting on it goes ahead."""
@@ -2620,7 +2628,10 @@ class Hub:
             if self.voice_setup.state == "restarting":
                 self.request_restart("the voice was set up")
             else:
+                if self._voice_before_setup and not self.cfg.voice.enabled:
+                    self.voice_power(True)  # failed or stopped: the voice it had before comes back
                 self.maybe_restart()
+            self._voice_before_setup = False
 
         if self.voice_setup.state == "restarting" and not self.cfg.voice.enabled:
             from vision.config import save_voice_enabled
