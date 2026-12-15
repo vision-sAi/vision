@@ -160,10 +160,18 @@ A chat can be pinned to the top of the list: a long press and **Pin** on the pho
 row in the desktop app's sidebar (`pin {chat, pinned}`). The server keeps the pins in
 `~/.local/state/vision/pinned.json` and says `pinned` in each chat's summary, so every app shows the
 same; closing a chat drops its pin.
+A chat names itself after what it is about. Until it has a subject its first message stands in; after a reply a
+small quick model (Haiku, or the smallest of whichever provider is on, the chat's own asked first) writes a few
+words with the telling one first, since a phone's list shows about twenty characters: "Betroom stats bug". A
+chat that has only said hello is not named "Hello": it is asked about again after its next turns. A few turns
+after the title is written the chat is looked at once more, in case it turned out to be about something else,
+and then the title stays. An answer that is no title (too long, a question, a greeting) is thrown away. Chat
+history shows the same title. A chat opened with a name (a scheduled task's, a project's, an edit's) keeps it,
+and `[remote] titles = false` turns the naming off.
 To rename a chat in the desktop app, double-click its row in the sidebar or its title above the chat; Return
 keeps the name, Esc puts the old one back (`rename {chat, title}`, up to 120 characters). Every app shows the
 new name, it is kept with the chat's journal over a restart, and a title worked out from the first message
-never replaces it. A chat open in a terminal keeps the name until the terminal starts another conversation.
+or written by the model never replaces it. A chat open in a terminal keeps the name until the terminal starts another conversation.
 To edit a message you sent, hover it in the desktop app and click the pencil: the text opens in place, and
 Return sends it as a **new chat** branched from that point, titled like the old one with "(edit)"; the chat it
 came from stays as it was. The new chat shows the earlier turns, and its model starts a fresh session with them
