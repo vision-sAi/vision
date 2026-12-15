@@ -444,6 +444,10 @@ public_url = ""
 new_chat_folder = ""
 # The mode such a chat starts in: "auto" or "plan". Empty = [brain] mode.
 new_chat_mode = ""
+# A chat is named after what it is about: once it has a subject a small quick model (Haiku, or the
+# smallest of whichever provider is on) writes a few words, and looks once more a few turns later.
+# false = a chat keeps its first message as its title. A title you give a chat yourself always stays.
+titles = true
 
 [weather]
 # Live weather. When a spoken request is about the weather, Vision fetches the report while the voice
@@ -726,6 +730,7 @@ class RemoteConfig:
     # Where a chat opened from the phone or desktop starts, and in which mode; "" = [brain] workdir / mode.
     new_chat_folder: str = ""
     new_chat_mode: str = ""
+    titles: bool = True  # a model names each chat after its subject (vision/titles.py); False = its first message
 
 
 @dataclass
