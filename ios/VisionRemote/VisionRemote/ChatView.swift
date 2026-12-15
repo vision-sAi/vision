@@ -263,6 +263,8 @@ struct ChatView: View {
     /// drag still under way counts: an earlier scroll's start kept for a moment glided a swipe straight after it back
     /// to where that scroll began.
     @State private var dragFrom: CGFloat?
+    /// Where the transcript sits, and where it sat as the drawer's trip began (see DrawerHold).
+    @State private var drawerHold = DrawerHold()
     @State private var transcriptScroll = ScrollPosition()
 
     /// The plan approval waiting on the user. It is answered from a bar above the composer, never the
@@ -867,15 +869,65 @@ struct ChatView: View {
             })
             // A drag lets go of a followed reply, and of any glide still under way.
             .scrollPosition($transcriptScroll)
-            .onDrawerChange($drawerAway) { away in
-                // A pull that began as a drag on the transcript, claimed by the drawer while the finger is still down.
-                guard away, let from = dragFrom else { return }
-                dragFrom = nil
-                withAnimation(SideDrawerMotion.animation) { transcriptScroll.scrollTo(y: from) }
+            // The drawer never moves the transcript: wherever it sat as the chat left for the drawer, it sits when the
+            // chat is home again. Scrolling is off for the whole trip, so any move meanwhile isn't the reader's: the
+            // scroll view re-settling under the shrink, a point or so each trip and far more on some screens.
+            // (From the top of the content, the insets taken off, which is what `scrollTo(y:)` counts in.)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in
+                drawerHold.y = y
+                if !showChats && !drawerAway { drawerHold.rest = y }
+                PROBELOG("offset \(y) held \(String(describing: drawerHold.held)) gliding \(drawerHold.gliding) open \(showChats) away \(drawerAway)")
+                // On the move it wavers by a fraction of a point a frame, which nobody sees: only a real step is undone.
+                guard let held = drawerHold.held, !drawerHold.gliding, !drawerHold.putting, abs(y - held) > 1 else { return }
+                putBack(held)
             }
+            .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentSize.height, $0.containerSize.height, $0.contentInsets.top, $0.contentInsets.bottom] } action: { _, g in
+                PROBELOG("geometry content \(g[0]) container \(g[1]) insets \(g[2]) \(g[3]) open \(showChats) away \(drawerAway)")
+            }
+            .onDrawerChange($drawerAway) { away in
+                PROBELOG("away \(away) open \(showChats) y \(drawerHold.y) held \(String(describing: drawerHold.held)) dragFrom \(String(describing: dragFrom))")
+                guard away else {
+                    // At rest: out, the hold stays for the way back; home, it lasts out the tail of the snap (the
+                    // spring is still easing in by hundredths of a point, and the transcript crept with it).
+                    guard let held = drawerHold.held else { return }
+                    drawerHold.gliding = false
+                    if abs(drawerHold.y - held) > 0.1 { putBack(held) }
+                    guard !showChats else { return }
+                    drawerHold.trips += 1
+                    let trip = drawerHold.trips
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        guard drawerHold.trips == trip, !showChats, !drawerAway, let held = drawerHold.held else { return }
+                        if abs(drawerHold.y - held) > 0.1 { putBack(held) }
+                        drawerHold.held = nil
+                    }
+                    return
+                }
+                // A pull that began as a drag on the transcript, claimed by the drawer while the finger is still down:
+                // back to where the finger landed, gliding.
+                drawerHold.trips += 1
+                if let from = dragFrom {
+                    dragFrom = nil
+                    drawerHold.held = from
+                    drawerHold.gliding = true
+                    drawerHold.glides += 1
+                    let glide = drawerHold.glides
+                    withAnimation(SideDrawerMotion.animation) { transcriptScroll.scrollTo(y: from) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + SideDrawerMotion.duration + 0.02) {
+                        guard drawerHold.glides == glide, drawerHold.gliding else { return }
+                        drawerHold.gliding = false
+                        if let held = drawerHold.held, abs(drawerHold.y - held) > 0.1 { putBack(held) }
+                    }
+                } else if drawerHold.held == nil {
+                    drawerHold.held = drawerHold.rest
+                }
+            }
+            // A reply riding down, a new turn or another chat moves the transcript for its own reasons.
+            .onChange(of: shown.count) { _, _ in drawerHold.held = nil }
+            .onChange(of: following) { _, _ in drawerHold.held = nil }
             .onScrollPhaseChange { _, phase, context in
                 guard phase == .interacting else { dragFrom = nil; return }
-                dragFrom = context.geometry.contentOffset.y
+                drawerHold.held = nil   // the reader's own scroll
+                dragFrom = context.geometry.contentOffset.y + context.geometry.contentInsets.top   // as `scrollTo(y:)` counts
                 glideGeneration += 1
                 gliding = false
                 following = false
@@ -942,13 +994,23 @@ struct ChatView: View {
         incomingOffset = 14
         DispatchQueue.main.async {
             withAnimation(.easeIn(duration: Self.swapOut)) { swapShotOpacity = 0 }
-            withAnimation(.easeOut(duration: Self.swapIn).delay(Self.swapOut * 0.6)) {
+            withAnimation(.easeOut(duration: Self.swapIn).delay(Self.swapOut)) {
                 incomingOpacity = 1
                 incomingOffset = 0
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.swapOut + 0.1) { if swapShotOpacity == 0 { swapShot = nil } }
         }
     }
+    /// The transcript back where the drawer found it, in one step.
+    private func putBack(_ y: CGFloat) {
+        PROBELOG("putBack \(y) from \(drawerHold.y)")
+        drawerHold.putting = true
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { transcriptScroll.scrollTo(y: y) }
+        DispatchQueue.main.async { drawerHold.putting = false }
+    }
+
     static let swapOut: TimeInterval = 0.16
     static let swapIn: TimeInterval = 0.32
 
@@ -956,6 +1018,7 @@ struct ChatView: View {
     /// out, keep snapping there while its history is still arriving from the machine, and hold the bottom still
     /// while its pictures arrive.
     private func openAtBottom(_ proxy: ScrollViewProxy) {
+        drawerHold.held = nil
         stagedChat = client.activeChatID
         stagedEmpty = shown.isEmpty
         pinnedTurn = nil
@@ -2219,6 +2282,44 @@ private struct StatusBarFade: View {
             .allowsHitTesting(false)
     }
 }
+
+/// The transcript's scroll offset as it changes, and the one it had as the chat left for the drawer (nil at home).
+/// A plain box: written on every scroll frame, it redraws nothing.
+final class DrawerHold {
+    var y: CGFloat = 0
+    /// The last place it sat with the chat home and still.
+    var rest: CGFloat = 0
+    var held: CGFloat?
+    /// The glide back from a pull's wobble is under way: the offset is on its way to `held`.
+    var gliding = false
+    var glides = 0
+    /// Bumped as the chat leaves and as it comes home, so a hold's release left over from an earlier trip does nothing.
+    var trips = 0
+    /// Our own put-back is being applied.
+    var putting = false
+}
+
+// PROBE-TEMP: what the transcript did, to Documents/probe.log.
+func PROBELOG(_ line: @autoclosure () -> String) {
+    #if DEBUG
+    ProbeLog.shared.add(line())
+    #endif
+}
+#if DEBUG
+final class ProbeLog {
+    static let shared = ProbeLog()
+    private let handle: FileHandle?
+    private let began = CACurrentMediaTime()
+    init() {
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("probe.log")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        handle = try? FileHandle(forWritingTo: url)
+    }
+    func add(_ line: String) {
+        handle?.write(Data(String(format: "%.3f %@\n", CACurrentMediaTime() - began, line).utf8))
+    }
+}
+#endif
 
 /// Where the transcript's latest line ends on screen.  A plain box, so writing it on every scroll frame redraws nothing.
 final class EndMark {
