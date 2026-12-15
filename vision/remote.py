@@ -197,7 +197,7 @@ class RemoteBrain:
     def __init__(self, server: dict, chat: dict, cfg, *, on_summary: Callable[[dict], None] | None = None,
                  on_foreign_turn: Callable[[str], None] | None = None, on_note: Callable[[str, str], None] | None = None,
                  on_answered: Callable[[], None] | None = None, on_closed: Callable[[str], None] | None = None,
-                 on_steered: Callable[[str], None] | None = None, on_suggestion: Callable[[str], None] | None = None):
+                 on_steered: Callable[[str], None] | None = None):
         self.server = server
         self.chat_id = chat["chat"]
         self.state: dict = dict(chat)
@@ -208,7 +208,6 @@ class RemoteBrain:
         self.on_answered = on_answered or (lambda: None)
         self.on_closed = on_closed or (lambda reason: None)
         self.on_steered = on_steered or (lambda text: None)  # a message went into the running turn: split the reply there
-        self.on_suggestion = on_suggestion or (lambda text: None)  # the server's guess at the next message (vision/suggest.py), "" for none
         self.output_tokens = 0
         self.last_usage = None
         self.handoff = None
@@ -388,14 +387,9 @@ class RemoteBrain:
             return
         if kind == "note" and ev.get("switch"):
             return
-        if kind == "suggestion":
-            self.on_suggestion(ev.get("text") or "")
-            return
         if kind == "chat":
             self._apply_summary(ev)
             self.on_summary(ev)
-            if "suggestion" in ev:
-                self.on_suggestion("" if ev.get("busy") else ev.get("suggestion") or "")
             if not ev.get("waiting"):
                 self._snapshot_question_cancelled = True
             if self._question_open and not ev.get("waiting"):

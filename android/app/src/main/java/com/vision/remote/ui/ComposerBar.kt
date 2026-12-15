@@ -104,7 +104,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.Message
-import com.vision.remote.core.Outgoing
 import com.vision.remote.net.Attachment
 import com.vision.remote.net.Composer
 import com.vision.remote.net.VisionClient
@@ -134,8 +133,6 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
     val live = if (call.on) call.mic.words else dictation.mic.words  // what you are saying, as far as it is made out
     val accent = if (shell) panes.shell else if (plan) panes.green else colours.primary
     val edge by animateColorAsState(accent.copy(alpha = if (shell || plan) 0.9f else 0.4f), label = "edge")
-    // Offered while the composer is empty and nothing runs: the arrow sends it, a tap on the words takes them up to change.
-    val suggestion = chat?.suggestion?.takeIf { online && !busy && !shell && !call.on && !dictation.on && live.isEmpty() && !chat.shellRunning && composer.attachments.isEmpty() && composer.text.text.isEmpty() }.orEmpty()
     val bang by rememberUpdatedState(online && !phone && !call.on && state.canShell && chat != null && chat.source != "terminal")
     val voiceOff = { client.toast("The voice is off on the computer. Turn it on in Settings.") }
     val startCall = rememberMicrophone(client, card = true, voice::startCall)
@@ -177,16 +174,13 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
                     if (shell) Text("!", Modifier.press(label = "Back to messages") { composer.shell = false }.padding(end = 10.dp), style = mono, color = panes.shell)
                     Box(Modifier.weight(1f)) {
                         if (composer.text.text.isEmpty()) {
-                            val hint = if (live.isNotEmpty()) live else if (call.on) call.hint else if (dictation.on) "Listening…" else if (shell) "Run a command on the computer" else suggestion.ifEmpty { "${if (plan) "Plan with" else "Message"} ${state.project?.name ?: "Vision"}" }
+                            val hint = if (live.isNotEmpty()) live else if (call.on) call.hint else if (dictation.on) "Listening…" else if (shell) "Run a command on the computer" else "${if (plan) "Plan with" else "Message"} ${state.project?.name ?: "Vision"}"
                             Text(
-                                hint, if (suggestion.isEmpty()) Modifier else Modifier.clickable(null, null, onClickLabel = "Edit the suggestion") {
-                                    composer.text.setTextAndPlaceCursorAtEnd(suggestion)
-                                    typing.requestFocus()
-                                },
+                                hint,
                                 color = if (live.isEmpty()) panes.faint else colours.onSurface, style = if (shell) mono else LocalTextStyle.current, maxLines = if (live.isEmpty()) 2 else 7, overflow = if (live.isEmpty()) TextOverflow.Ellipsis else TextOverflow.StartEllipsis,
                             )
                         }
-                        if (suggestion.isEmpty()) field() else Box(Modifier.width(2.dp)) { field() }
+                        field()
                     }
                 }
             },
@@ -236,10 +230,6 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
                     composer.send()
                 }
                 chat?.shellRunning == true -> Disc(Icons.Stop, "Stop command", panes.shell, Color.White, 24) { client.talk.stopShell() }
-                suggestion.isNotEmpty() -> Disc(Icons.Up, "Send suggestion: $suggestion", accent.copy(alpha = 0.45f), Color.White) {
-                    touch.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    client.talk.send(Outgoing(suggestion))
-                }
                 call.on -> Unit
                 online && canTalk && composer.attachments.isEmpty() && !shell -> Box(Modifier.alpha(if (voiceOn) 1f else 0.35f)) {
                     Disc(Icons.Waveform, if (voiceOn) "Talk with Vision" else "Talk with Vision, off on the computer", colours.primary, colours.onPrimary) {

@@ -117,6 +117,7 @@ data class UsageCard(
             get() = when (label) {
                 "Current session" -> "Session"
                 "Current week" -> "Week"
+                "Current month" -> "Month"
                 "Current window" -> "Window"
                 else -> label
             }

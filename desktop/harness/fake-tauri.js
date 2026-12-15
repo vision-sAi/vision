@@ -28,26 +28,40 @@
   window.__sent = [];
   window.__notified = [];
   // Every scene shares one browser profile: Settings choices one scene makes mustn't reach the next.
-  for (const key of ["notifications", "dictation-keys"]) localStorage.removeItem(key);
+  for (const key of ["notifications", "dictation-keys", "mic-device", "speaker-device"]) localStorage.removeItem(key);
   window.Notification = function (title, options) { window.__notified.push({ title, body: options?.body, sound: options?.sound }); };
   window.Notification.permission = scene.notifyPermission ?? "granted";  // "default": not asked yet
   window.Notification.requestPermission = async () => (window.Notification.permission = "granted");
 
   // A microphone for the mic button's scenes (`mic: {denied?}`): headless Chrome has none, and its audio
-  // never runs without a real click. Plays a 48 kHz tone through the page's ScriptProcessor in real time.
+  // never runs without a real click. Plays a 48 kHz tone through the page's ScriptProcessor in real time
+  // (`window.__micGain = 0` is a quiet room), and counts what voice mode plays and stops (`__played`, `__stopped`).
+  window.__played = [];
+  window.__stopped = 0;
   window.__transcribed = [];
   if (scene.mic) {
     const RATE = 48000;
-    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => {
+    // `mic.devices`: what enumerateDevices lists; `__opened` is the device each getUserMedia asked for ("" the
+    // default), `__sinks` where each AudioContext and Audio was sent.
+    window.__opened = [];
+    window.__sinks = [];
+    HTMLMediaElement.prototype.setSinkId = async function (id) { window.__sinks.push(id); };
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { enumerateDevices: async () => scene.mic.devices ?? [], getUserMedia: async (c) => {
       if (scene.mic.denied) throw new DOMException("Permission denied", "NotAllowedError");
-      return { getTracks: () => [{ stop() {} }] };
+      window.__opened.push(c?.audio?.deviceId?.exact ?? "");
+      const track = { stop() {}, getSettings: () => ({ echoCancellation: scene.mic.echoCancelled !== false }) };
+      return { getTracks: () => [track], getAudioTracks: () => [track] };
     } } });
     let t = 0;
     window.AudioContext = class {
       sampleRate = RATE;
       destination = {};
+      get currentTime() { return performance.now() / 1000; }
+      setSinkId(id) { window.__sinks.push(id); return Promise.resolve(); }
       resume() { return Promise.resolve(); }
       close() { return Promise.resolve(); }
+      decodeAudioData() { return Promise.resolve({ duration: scene.mic.sentenceSeconds ?? 4 }); }
+      createBufferSource() { return { connect() {}, start(at) { window.__played.push(at); }, stop() { window.__stopped++; } }; }
       createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
       createScriptProcessor(size) {
         const node = {
@@ -55,7 +69,7 @@
           connect() {
             this.timer = setInterval(() => {
               const d = new Float32Array(size);
-              for (let i = 0; i < size; i++, t++) d[i] = 0.3 * Math.sin(t / 8) * (0.5 + 0.5 * Math.sin(t / 9000));
+              for (let i = 0; i < size; i++, t++) d[i] = (window.__micGain ?? 1) * 0.3 * Math.sin(t / 8) * (0.5 + 0.5 * Math.sin(t / 9000));
               node.onaudioprocess?.({ inputBuffer: { getChannelData: () => d } });
             }, (size / RATE) * 1000);
           },

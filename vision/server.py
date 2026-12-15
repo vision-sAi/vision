@@ -708,10 +708,8 @@ class Chat:
         self._turn_task: asyncio.Task | None = None
         self.partial = ""
         self.user_text = ""
-        self.suggestion = ""  # the message the user would likely send next (suggest.py), "" for none
         self.shell_notes: list[str] = []  # shell-mode commands (brain.shell_note) from the phone or a joined terminal, for the brain's next typed turn
         self._shell = None  # the phone's shell-mode command while it runs (a Popen; True before it has started)
-        self._spoken = False  # the last turn came from a call: no suggestion after it
         self._started = 0.0  # when the running reply part began (summary's elapsed_ms), moved on by time spent waiting on a question
         self._asked = 0.0  # when the open question was asked: elapsed_ms holds still from here until it is answered
         self._parts: list[int] = []  # ms each earlier part of this turn's reply took (a steered message starts the next)
@@ -927,7 +925,6 @@ class Chat:
             "queued": self._sent + [item[0] for item in self._pending],  # a phone opened cold gets its queued bubbles back
             "sent": list(self._sent),  # of those, already in Claude's hands: it takes them at its next step and they can't be taken back
             "shell_running": self._shell is not None,  # a shell-mode command is running: the phone's stop button stops it
-            "suggestion": "" if self.busy else self.suggestion,
             "agents": list(self.agents.values()) if self.busy else [],
             "tools": list(self.tools.values()) if self.busy else [],
             "project": self.project,
@@ -947,7 +944,6 @@ class Chat:
     def reset_history(self) -> None:
         self._transcript = None
         self.history_id = secrets.token_hex(12)
-        self.suggestion = ""  # a guess for the conversation that was
 
     def history(self, limit: int = 60) -> list[dict]:
         from vision.sessions import session_history
@@ -1205,7 +1201,7 @@ class Chat:
 
         loop = asyncio.get_running_loop()
         before = context_figure(self.brain)
-        self.busy, self.partial, self.user_text, self.suggestion = True, "", "", ""
+        self.busy, self.partial, self.user_text = True, "", ""
         self.agents, self.tools, self._steers, self._parts = {}, {}, [], []
         self._compact_stopped = False
         self._started = time.time()
@@ -1293,32 +1289,12 @@ class Chat:
                 asyncio.ensure_future(self.switch_model(model, effort))
             elif self.project and not self.closed:
                 self.hub.report_soon(self.project, delay=0.5)  # threads that stopped while it was replying
-            if not self.closed and not self.hub.restarting and not self._spoken and self.hub.cfg.remote.suggestions:
-                asyncio.ensure_future(self._suggest())
-
-    async def _suggest(self) -> None:
-        """Guess the user's next message and offer it to the phone, unless something was said meanwhile."""
-        from vision.suggest import suggest
-
-        updated, conversation, rows = self.updated, self.history_id, self.history(8)
-        if not rows or rows[-1].get("role") != "assistant" or rows[-1].get("error"):
-            return
-        text = await asyncio.get_running_loop().run_in_executor(None, suggest, rows, self.hub.cfg.providers.enabled)
-        if text and not self.busy and not self.closed and self.updated == updated and self.history_id == conversation:
-            self.suggestion = text
-            self.post({"type": "suggestion", "text": text})
 
     async def _run_one_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
         from vision.projects import checkin_note, report_note
 
-        if self.hub.cfg.remote.suggestions:
-            from vision.suggest import warm  # its guess finds Claude Code started, not starting
-
-            asyncio.get_running_loop().run_in_executor(None, warm, self.hub.cfg.providers.enabled)
-
         loop = asyncio.get_running_loop()
         self.busy, self.partial, self.user_text = True, "", text
-        self.suggestion, self._spoken = "", bool(voice or talk)
         self.agents, self.tools, self._steers = {}, {}, []
         idle = time.time() - self.updated
         self.updated = time.time()

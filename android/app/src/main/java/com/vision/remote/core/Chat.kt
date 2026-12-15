@@ -25,7 +25,6 @@ data class ChatInfo(
     val contextTokens: Int = 0,     // what the model read on its last call, and its window: the composer's gauge
     val contextWindow: Int = 0,     // 0 until the computer has said
     val mode: String = "",          // "auto", or "plan": it proposes and waits for a yes
-    val suggestion: String = "",    // what the computer guesses the user says next
     val shellRunning: Boolean = false,
 ) {
     /** With a model on the phone itself: the computer has no part in it. */
@@ -54,7 +53,6 @@ data class ChatInfo(
                 contextTokens = ev.obj("context")?.int("tokens") ?: 0,
                 contextWindow = ev.obj("context")?.int("window") ?: 0,
                 mode = ev.string("mode").orEmpty(),
-                suggestion = ev.string("suggestion").orEmpty(),
                 shellRunning = ev.bool("shell_running") ?: false,
             )
         }

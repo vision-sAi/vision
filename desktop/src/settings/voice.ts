@@ -1,5 +1,6 @@
 // Voice: setting it up where it isn't yet, then Vision speaking its replies, which voice, how fast.
 
+import * as devices from "../devices";
 import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
 import { refresh } from "./index";
@@ -110,6 +111,7 @@ function ready(body: HTMLElement, host: SettingsHost) {
   if (justSetUp) body.append(section("Your voice is ready", soundCheck(host)));
   else voice.append(soundCheck(host));
   body.append(voice);
+  pickDevices(body);
   host.http("GET", "voice").then((data: Json) => {
     const select = el("select", "select") as HTMLSelectElement;
     for (const v of data.voices ?? []) {
@@ -131,6 +133,32 @@ function ready(body: HTMLElement, host: SettingsHost) {
     wrap.append(range, shown);
     voice.append(setRow("Speed", "", wrap));
   }).catch(() => {});
+}
+
+/** Which microphone and speakers this window uses (devices.ts): for dictation, voice mode and reading aloud. */
+async function pickDevices(body: HTMLElement) {
+  const found = await devices.list().catch(() => ({ mics: [], speakers: [] }));
+  if (!body.isConnected || (!found.mics.length && !found.speakers.length)) return;
+  const picker = (id: string, all: devices.Device[], current: string, pick: (id: string) => void) => {
+    const select = el("select", "select") as HTMLSelectElement;
+    select.id = id;
+    const add = (value: string, label: string) => {
+      const o = el("option", "", label) as HTMLOptionElement;
+      o.value = value;
+      o.selected = value === current;
+      select.append(o);
+    };
+    add("", "System default");
+    for (const d of all) add(d.id, d.label);
+    // The one picked is unplugged: it stays picked, and says so, for when it is back.
+    if (current && !all.some((d) => d.id === current)) add(current, "Not connected");
+    select.onchange = () => pick(select.value);
+    return select;
+  };
+  const box = section("On this computer");
+  if (found.mics.length) box.append(setRow("Microphone", "What dictation and voice mode listen through.", picker("pick-mic", found.mics, devices.micId(), devices.setMic)));
+  if (found.speakers.length && devices.canPickSpeaker()) box.append(setRow("Speakers", "Where Vision's voice plays.", picker("pick-speaker", found.speakers, devices.speakerId(), devices.setSpeaker)));
+  if (box.children.length > 1) body.append(box);
 }
 
 /** Vision says a line, then asks whether it was heard. */
