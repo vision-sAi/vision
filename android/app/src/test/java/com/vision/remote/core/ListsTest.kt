@@ -50,4 +50,21 @@ class ListsTest {
         assertEquals(-1, said.lastHolding("deploy"))
         assertEquals(-1, said.lastHolding(" "))
     }
+
+    @Test
+    fun attachmentTagsLeaveTheTitleWhereverTheySit() {
+        fun title(raw: String) = SavedChat("s", "claude", raw, "", null, "", false).title
+        assertEquals("what is this", title("[Attached image: /tmp/a.jpg] what is this"))
+        assertEquals("why is it red", title("why is it [Attached image: C:/x/a.jpg] red"))
+        assertEquals("look", title("look [Attached image: /very/long/path/cut"))
+        assertEquals("File", title("[Attached file: /tmp/a.pdf]"))
+        assertEquals("Photo", title("[Attached image: /tmp/a.jpg]"))
+        assertEquals("Untitled", title(""))
+    }
+
+    @Test
+    fun pairingCodesCarryTheComputersOwnId() {
+        assertEquals("abc123", PairingCode.parse("""{"url":"https://pc.ts.net","token":"t","machine":"abc123"}""")?.machine)
+        assertNull(PairingCode.parse("""{"url":"https://pc.ts.net","token":"t"}""")?.machine)
+    }
 }

@@ -35,6 +35,8 @@ data class ChatsState(
     val canSwitchVoice: Boolean = false,
     /** The models on the phone itself that are ready, the one new chats there start on first. */
     val phoneModels: List<ModelCatalogue.Entry> = emptyList(),
+    /** The chat opened from another computer's row, until its transcript is here: the screen says it is opening. */
+    val landing: String? = null,
 ) {
     // A chat on the phone is only up when it was picked: it isn't what the computer was last at.
     val active: ChatInfo? get() = if (drafting) null else chats.firstOrNull { it.id == activeId } ?: chats.lastOrNull { !it.onPhone }
@@ -57,6 +59,11 @@ data class ChatsState(
     fun name(chat: ChatInfo): String =
         projects.firstOrNull { it.id == chat.project }?.name ?: chat.title.ifEmpty { "New chat" }
 }
+
+/** A computer's conversations as they were when another came into use, and what a new chat there was set to. */
+data class Shelf(
+    val transcripts: Map<String, List<Message>>, val nextModel: String?, val nextEffort: String?, val nextFolder: Place?,
+)
 
 /**
  * The chats and their transcripts, kept in step with the computer's frames (the protocol is written out at the top of
@@ -186,10 +193,10 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         s.active?.takeIf { it.source != "terminal" }?.let { machine.send(frame("open_terminal", "chat" to it.id)) }
     }
 
-    /** Away from the computer it is one on the phone, if a model is there. */
-    fun startNewChat(folder: Place? = null) {
-        val phone = s.phoneModels.firstOrNull()?.id.takeIf { machine.away && folder == null }
-        s = s.copy(drafting = true, nextFolder = folder, nextModel = phone ?: s.nextModel.takeUnless { next -> s.phoneModels.any { it.id == next } })
+    /** Away from the computer it is one on the phone, if a model is there; `computer`: never, as for one just switched to. */
+    fun startNewChat(folder: Place? = null, computer: Boolean = false) {
+        val phone = s.phoneModels.firstOrNull()?.id.takeIf { machine.away && folder == null && !computer }
+        s = s.copy(drafting = true, landing = null, nextFolder = folder, nextModel = phone ?: s.nextModel.takeUnless { next -> s.phoneModels.any { it.id == next } })
     }
 
     /** …or wherever the computer is. */
@@ -282,7 +289,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     }
 
     fun select(id: String) {
-        s = s.copy(drafting = false, activeId = id)
+        s = s.copy(drafting = false, activeId = id, landing = null)
         if (s.transcripts[id] == null) askHistory(id)
     }
 
@@ -309,6 +316,38 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     }
 
     // -- the connection
+
+    /** What to keep of this computer's while another is in use: its finished turns, and the new chat's picks. */
+    fun shelf() = Shelf(
+        s.transcripts.filterKeys { !isPhoneChat(it) }.filterValues { it.isNotEmpty() }
+            .mapValues { (_, list) -> list.takeLast(80).filter { !it.streaming && !it.queued } },
+        s.nextModel.takeUnless { next -> s.phoneModels.any { it.id == next } }, s.nextEffort, s.nextFolder,
+    )
+
+    /**
+     * Just switched to a computer: what was kept of it, and its chats as last seen, stand in at once until it says hello,
+     * so the drawer keeps its rows and a chat opened from one is on screen straight away.
+     */
+    fun restore(shelf: Shelf?, standIns: List<ChatInfo>) {
+        val known = s.chats.map { it.id }.toSet()
+        s = s.copy(
+            chats = s.chats + standIns.filter { it.id !in known },
+            transcripts = (shelf?.transcripts.orEmpty() + s.transcripts),
+            nextModel = if (shelf != null && !s.onPhone) shelf.nextModel else s.nextModel,
+            nextEffort = shelf?.nextEffort ?: s.nextEffort,
+            nextFolder = shelf?.nextFolder ?: s.nextFolder,
+        )
+    }
+
+    /** Its history was asked for, whatever came back: the chat opening has had its look. */
+    fun landed(id: String) {
+        if (s.landing == id && !machine.away) s = s.copy(landing = null)
+    }
+
+    /** Another computer's chat, opened from its row: it is the one on screen, opening, until its history is here. */
+    fun expect(id: String) {
+        s = s.copy(drafting = false, activeId = id, landing = id)
+    }
 
     /** Another Vision, or none: everything here was the last one's, but for the chats on the phone. */
     fun clear() {
@@ -507,6 +546,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             // A form answered elsewhere while we were away is gone.
             questions = s.questions.filterKeys { id -> chats.any { it.id == id && it.waiting } },
             activeId = s.activeId.takeIf { it in ids } ?: chats.lastOrNull { !it.onPhone }?.id,
+            landing = s.landing.takeIf { it in ids },  // closed over there since it was listed
             canShell = ev.bool("shell") ?: false,
             canCompact = ev.bool("compact") ?: false,
             canReadAloud = ev.bool("read_aloud") ?: false,
@@ -663,6 +703,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             matched[twin.id] = merged[at]
         }
         loadedHistory[id] = wanted
+        if (s.landing == id) s = s.copy(landing = null)
         // The computer agrees with the screen: swapping in its trimmed copy would only shift what is above.
         if (!chat.busy && matched.size >= 2) edit(id) { list -> list.map { matched[it.id] ?: it } }
         else edit(id) { merged + current.drop(tailStart) }

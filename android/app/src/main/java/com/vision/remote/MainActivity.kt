@@ -1,5 +1,6 @@
 package com.vision.remote
 
+import android.content.Context
 import android.app.Application
 import android.content.Intent
 import android.os.Bundle
@@ -35,7 +36,7 @@ import kotlinx.coroutines.launch
 /** What outlives the screen being turned: the connection, and what is being written. */
 class AppModel(private val app: Application) : AndroidViewModel(app) {
     val client = VisionClient(viewModelScope, Pairings(app), Phone(app, viewModelScope))
-    val composer = Composer(viewModelScope, app.contentResolver, client)
+    val composer = Composer(viewModelScope, app.contentResolver, client, app.getSharedPreferences("drafts", Context.MODE_PRIVATE))
     val voice = Voice(app, viewModelScope, client, composer)
 
     /** Where a tapped widget or card leads, until the app has gone there. */
@@ -129,9 +130,13 @@ class MainActivity : ComponentActivity() {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) intent.dataString?.let(Destination::parse)?.let { model.bound = it }
     }
 
-    /** Development builds only: `adb shell am start … --es pair '{"url": …, "token": …}'` pairs as a scanned code would. */
+    /**
+     * Development builds only: `adb shell am start … --es pair '{"url": …, "token": …}'` pairs as a scanned code would;
+     * `--es also '{…}'` saves another computer beside it without switching to it.
+     */
     private fun pairFrom(intent: Intent) {
         if (!BuildConfig.DEBUG) return
+        intent.getStringExtra("also")?.let(PairingCode::parse)?.let { lifecycleScope.launch { model.client.keep(it)?.let(model.client::toast) } }
         val code = intent.getStringExtra("pair")?.let(PairingCode::parse) ?: return
         lifecycleScope.launch { model.client.pair(code)?.let(model.client::toast) }
     }

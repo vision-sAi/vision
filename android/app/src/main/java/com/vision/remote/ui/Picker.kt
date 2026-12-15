@@ -23,6 +23,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -73,8 +80,8 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
- * The model and effort for the chat on screen, or for the one the next message opens: two words in the composer, each
- * of which grows into a slider over it. What a finger is on shows at once; lifting it makes the switch.
+ * The model and effort for the chat on screen, or for the one the next message opens: one button in the composer that
+ * opens the model sheet. A row there makes the switch; the effort's slider makes it once a finger lifts.
  */
 @Stable
 class Picker(private val client: VisionClient) {
@@ -89,11 +96,6 @@ class Picker(private val client: VisionClient) {
         private set
     var model by mutableStateOf<String?>(null)
     var effort by mutableStateOf<String?>(null)
-    private val remembered = mutableMapOf<String, String>()  // each provider's model last used here
-
-    /** The composer's card and the words tapped, on the screen: the slider grows out of one and lies over the other. */
-    var card by mutableStateOf(Rect.Zero)
-    val words = mutableMapOf<Kind, Offset>()
 
     val providers get() = catalogue?.tabs.orEmpty().filter { it.models.isNotEmpty() }
     val efforts get() = catalogue?.efforts.orEmpty().filter { it.id.isNotEmpty() }
@@ -105,20 +107,20 @@ class Picker(private val client: VisionClient) {
         tab = list.tabs.firstOrNull { tab -> tab.models.any { it.id == list.current } } ?: list.tabs.firstOrNull()
         model = list.current
         effort = list.effort
-        tab?.let { remembered[it.name] = list.current }
     } catch (e: IOException) {
         failed = explain(e)
     }
 
-    fun choose(provider: ModelCatalogue.Tab) {
+    /** A model of `provider`, picked in the sheet. */
+    fun pick(provider: ModelCatalogue.Tab, id: String) {
+        if (id == model && provider.name == tab?.name) return
         tab = provider
-        model = provider.models.firstOrNull { it.id == remembered[provider.name] }?.id ?: provider.models.first().id
+        model = id
         commitModel()
     }
 
     fun commitModel() {
         val picked = model ?: return
-        tab?.let { remembered[it.name] = picked }
         // Its own level comes with it: the computer fits the old one to the new model.
         if (picked != catalogue?.current) client.talk.switchModel(picked, null)
     }
@@ -151,110 +153,136 @@ fun rememberPicker(client: VisionClient, state: ChatsState, status: VisionClient
     return picker
 }
 
-/** The two words in the composer. */
+/** The model and its effort in the composer, as one button ("Opus 5.5 High"): it opens the model sheet. */
 @Composable
-fun Pills(picker: Picker, state: ChatsState, enabled: Boolean, modifier: Modifier) = Row(
-    modifier, Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
-) {
+fun ModelButton(picker: Picker, state: ChatsState, enabled: Boolean, modifier: Modifier) {
     val chat = state.active
     val model = picker.model?.let { picker.catalogue?.label(it) } ?: chat?.model.orEmpty()
     val effort = picker.effort ?: chat?.effort.orEmpty()
-    if (model.isNotEmpty()) Pill(picker, Picker.Kind.Model, model, "Choose the model", enabled, Modifier.weight(1f, fill = false))
-    if (effort.isNotEmpty()) Pill(picker, Picker.Kind.Effort, Picker.title(effort), "Choose the effort", enabled, Modifier)
-}
-
-@Composable
-private fun Pill(picker: Picker, kind: Picker.Kind, words: String, label: String, enabled: Boolean, modifier: Modifier) {
+    if (model.isEmpty()) return
     val touch = LocalHapticFeedback.current
     Row(
-        modifier.onGloballyPositioned { picker.words[kind] = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f) }
-            .press(enabled, label) {
-                touch.performHapticFeedback(HapticFeedbackType.ContextClick)
-                picker.open = kind
-            }.height(40.dp),
-        Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
+        modifier.press(enabled, "Choose the model") {
+            touch.performHapticFeedback(HapticFeedbackType.ContextClick)
+            picker.open = Picker.Kind.Model
+        }.height(32.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)).padding(horizontal = 12.dp),
+        Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
     ) {
-        Text(words, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-        Icon(Icons.ChevronUp, null, Modifier.size(13.dp))
+        Text(model, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+        if (effort.isNotEmpty()) Text(Picker.title(effort), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, style = MaterialTheme.typography.labelLarge)
     }
 }
 
-private val TRACK = 68.dp
+/** What the collapsed composer says in its field: where the next message goes ("Opus 5.5 · High"). */
+fun Picker.placeholder(state: ChatsState): String? {
+    val model = model?.let { catalogue?.label(it) } ?: state.active?.model?.ifEmpty { null } ?: return null
+    val level = effort ?: state.active?.effort.orEmpty()
+    return if (level.isEmpty()) model else "$model · ${Picker.title(level)}"
+}
 
+/**
+ * The model sheet, as in the Claude app: a tab for each provider, the shown one's models as rows with a tick on the one
+ * in use, and the effort slider under them. Picking a provider's tab only shows its models; a row makes the switch.
+ */
 @Composable
-fun BoxScope.PickerOverlay(picker: Picker) {
-    val shown by animateFloatAsState(if (picker.open == null) 0f else 1f, spring(1f, 380f, 0.001f), label = "slider")
-    var kind by remember { mutableStateOf(Picker.Kind.Model) }
-    picker.open?.let { kind = it }
-    BackHandler(picker.open != null) { picker.open = null }
-    if (shown == 0f) return
-    val scope = rememberCoroutineScope()
-    var origin by remember { mutableStateOf(Offset.Zero) }
-    var size by remember { mutableStateOf(Size(1f, 1f)) }
-    Box(
-        Modifier.matchParentSize().onGloballyPositioned {
-            origin = it.positionInRoot()
-            size = Size(it.size.width.toFloat(), it.size.height.toFloat())
-        }.graphicsLayer { alpha = shown }.background(Color.Black.copy(alpha = 0.6f))
-            .clickable(null, null, onClickLabel = "Close the slider") { picker.open = null },
-    )
-    var height by remember { mutableIntStateOf(0) }
-    Column(
-        Modifier.align(Alignment.TopCenter).widthIn(max = 560.dp).fillMaxWidth().offset {
-            // The track's middle on the composer's.
-            val middle = if (picker.card.isEmpty) size.height - 90.dp.toPx() else picker.card.center.y - origin.y
-            IntOffset(0, (middle + TRACK.toPx() / 2 - height).roundToInt())
-        }.onGloballyPositioned { height = it.size.height }.graphicsLayer {
-            val from = (picker.words[kind] ?: picker.card.center) - origin
-            val top = picker.card.center.y - origin.y + TRACK.toPx() / 2 - this.size.height
-            transformOrigin = TransformOrigin(from.x / this.size.width, (from.y - top) / this.size.height)
-            scaleX = 0.28f + 0.72f * shown
-            scaleY = scaleX
-            alpha = shown
-        }.padding(horizontal = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+fun ModelSheet(picker: Picker, state: ChatsState) {
+    if (picker.open == null) return
+    Sheet("Model", { picker.open = null }) {
+        val scope = rememberCoroutineScope()
         val catalogue = picker.catalogue
+        var viewing by remember { mutableStateOf(picker.tab?.name) }
+        val providers = picker.providers
+        val shown = providers.firstOrNull { it.name == viewing } ?: picker.tab ?: providers.firstOrNull()
         if (catalogue == null) {
-            if (picker.failed == null) Box(Modifier.height(TRACK), Alignment.Center) { CircularProgressIndicator(color = Color.White) }
-            else Column(Modifier.height(TRACK).press { scope.launch { picker.load() } }, Arrangement.Center, Alignment.CenterHorizontally) {
-                Text("Retry loading models", color = Color.White, style = MaterialTheme.typography.titleSmall)
+            Box(Modifier.fillMaxWidth().height(120.dp), Alignment.Center) {
+                if (picker.failed == null) CircularProgressIndicator()
+                else Text("Retry loading models", Modifier.press { scope.launch { picker.load() } }.padding(16.dp), color = MaterialTheme.colorScheme.primary)
             }
-            return@Column
+            return@Sheet
         }
-        if (kind == Picker.Kind.Model) {
-            Providers(picker)
-            // The computer lists the strongest first; the slider runs up to it.
-            val models = picker.tab?.models.orEmpty().reversed()
-            ChoiceSlider("Model", models.map { it.label }, models.indexOfFirst { it.id == picker.model }, { picker.model = models[it].id }, picker::commitModel)
-        } else {
-            val levels = picker.efforts
-            ChoiceSlider("Effort", levels.map { Picker.title(it.label) }, levels.indexOfFirst { it.id == picker.effort }, { picker.effort = levels[it].id }, picker::commitEffort)
+        if (providers.size > 1) Tabs(providers.map { it.name }, shown?.name) { viewing = it }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Group {
+                shown?.models.orEmpty().forEachIndexed { i, entry ->
+                    if (i > 0) Between(inset = false)
+                    val on = entry.id == picker.model && shown?.name == picker.tab?.name
+                    ModelRow(entry, on) { picker.pick(shown!!, entry.id) }
+                }
+            }
+        }
+        // The phone's own models never take an effort, and some of the computer's don't either.
+        val levels = picker.efforts.takeUnless { state.phoneModels.any { it.id == picker.model } }.orEmpty()
+        Column(Modifier.padding(horizontal = 20.dp).padding(top = 6.dp, bottom = 22.dp).navigationBarsPadding(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+            if (levels.isEmpty()) Text("This model has no effort levels", Modifier.padding(vertical = 14.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            else ChoiceSlider(
+                "Effort", levels.map { Picker.title(it.label) }, levels.indexOfFirst { it.id == picker.effort }, { picker.effort = levels[it].id }, picker::commitEffort,
+                SliderLook.sheet(),
+            )
         }
     }
+    LaunchedEffect(state.active?.id, state.active?.busy) { if (state.active?.busy == true) picker.open = null }
 }
 
+/** One tab per provider in a track, the lit one sliding between them. */
 @Composable
-private fun Providers(picker: Picker) = Box {
-    var menu by remember { mutableStateOf(false) }
-    val ink = Color.White.copy(alpha = 0.75f)
+private fun Tabs(names: List<String>, lit: String?, onPick: (String) -> Unit) {
+    val touch = LocalHapticFeedback.current
     Row(
-        Modifier.press(label = "Choose the provider") { menu = true }.height(34.dp).padding(horizontal = 12.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
+        Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(44.dp).clip(CircleShape).background(LocalPanes.current.group).padding(4.dp),
+        Arrangement.spacedBy(2.dp),
     ) {
-        Text(picker.tab?.name ?: "Provider", color = ink, style = MaterialTheme.typography.labelLarge)
-        Icon(Icons.Down, null, Modifier.size(13.dp), tint = ink)
-    }
-    Choices(menu, { menu = false }) {
-        for (provider in picker.providers) Choice(provider.name, if (provider.name == picker.tab?.name) Icons.Check else null) {
-            menu = false
-            picker.choose(provider)
+        for (name in names) {
+            val on = name == lit
+            val fill by animateFloatAsState(if (on) 1f else 0f, tween(220), label = "tab")
+            Box(
+                Modifier.weight(1f).fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f * fill))
+                    .press(sink = 0.97f) {
+                        if (!on) touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        onPick(name)
+                    }.semantics { selected = on },
+                Alignment.Center,
+            ) {
+                Text(
+                    name, color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium),
+                )
+            }
         }
     }
 }
 
-/** The choice in big type over a track: white up to a dark thumb, a dot for every stop. */
 @Composable
-private fun ChoiceSlider(name: String, options: List<String>, picked: Int, onPick: (Int) -> Unit, onDone: () -> Unit) {
+private fun ModelRow(entry: ModelCatalogue.Entry, on: Boolean, onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().press(sink = 0.99f, onClick = onClick).semantics { selected = on }.heightIn(min = 56.dp).padding(horizontal = 18.dp, vertical = 10.dp),
+    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+) {
+    Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+        Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+        if (entry.description.isNotEmpty()) Text(
+            entry.description, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    val tick by animateFloatAsState(if (on) 1f else 0f, spring(0.6f, 600f), label = "tick")
+    Icon(Icons.Check, null, Modifier.size(20.dp).graphicsLayer { alpha = tick; scaleX = 0.4f + 0.6f * tick; scaleY = scaleX }, tint = MaterialTheme.colorScheme.primary)
+}
+
+/** A slider's colours: white on the dark veil it used to sit on, or the sheet's own. */
+data class SliderLook(val words: Color, val track: Color, val edge: Color, val fill: Color, val thumb: Color, val ring: Color, val dotOn: Color, val dotOff: Color) {
+    companion object {
+        @Composable
+        fun sheet(): SliderLook {
+            val ink = MaterialTheme.colorScheme.onSurface
+            val accent = MaterialTheme.colorScheme.primary
+            return SliderLook(ink, ink.copy(alpha = 0.08f), ink.copy(alpha = 0.06f), accent, MaterialTheme.colorScheme.surface, accent, Color.White.copy(alpha = 0.35f), ink.copy(alpha = 0.2f))
+        }
+    }
+}
+
+private val TRACK = 56.dp
+
+/** The choice in big type over a track: filled up to the thumb, a dot for every stop. */
+@Composable
+private fun ChoiceSlider(name: String, options: List<String>, picked: Int, onPick: (Int) -> Unit, onDone: () -> Unit, look: SliderLook) {
     val touch = LocalHapticFeedback.current
     val index = picked.coerceIn(0, maxOf(0, options.lastIndex))
     val last = options.lastIndex
@@ -264,11 +292,11 @@ private fun ChoiceSlider(name: String, options: List<String>, picked: Int, onPic
     val now by rememberUpdatedState(Triple(index, last, onPick))
     val done by rememberUpdatedState(onDone)
     Text(
-        options.getOrNull(index) ?: "Nothing to choose from", color = Color.White, style = MaterialTheme.typography.titleLarge, maxLines = 1,
+        options.getOrNull(index) ?: "Nothing to choose from", color = look.words, style = MaterialTheme.typography.titleMedium, maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
     Box(
-        Modifier.fillMaxWidth().height(TRACK).clip(CircleShape).background(Color(0x80504E5C)).border(0.75.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+        Modifier.fillMaxWidth().height(TRACK).clip(CircleShape).background(look.track).border(0.75.dp, look.edge, CircleShape)
             .clearAndSetSemantics {
                 contentDescription = name
                 stateDescription = options.getOrNull(index).orEmpty()
@@ -313,14 +341,14 @@ private fun ChoiceSlider(name: String, options: List<String>, picked: Int, onPic
             val inset = 11.dp.toPx()
             val thumb = size.height - 2 * inset
             val travel = size.width - 2 * inset - thumb
-            drawRoundRect(Color.White, Offset(inset, inset), Size(thumb + travel * at, thumb), CornerRadius(thumb / 2))
+            drawRoundRect(look.fill, Offset(inset, inset), Size(thumb + travel * at, thumb), CornerRadius(thumb / 2))
             for (stop in 0..last) {
                 val x = inset + thumb / 2 + if (last > 0) travel * stop / last else travel
-                drawCircle(if (stop <= index) Color.Black.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.3f), 4.dp.toPx(), Offset(x, size.height / 2))
+                drawCircle(if (stop <= index) look.dotOn else look.dotOff, 4.dp.toPx(), Offset(x, size.height / 2))
             }
             val middle = Offset(inset + thumb / 2 + travel * at, size.height / 2)
-            drawCircle(Color(0xFF090909), thumb / 2 * swell, middle)
-            drawCircle(Color.White, thumb / 2 * swell - 1.5.dp.toPx(), middle, style = Stroke(3.dp.toPx()))
+            drawCircle(look.thumb, thumb / 2 * swell, middle)
+            drawCircle(look.ring, thumb / 2 * swell - 1.5.dp.toPx(), middle, style = Stroke(3.dp.toPx()))
         }
     }
 }

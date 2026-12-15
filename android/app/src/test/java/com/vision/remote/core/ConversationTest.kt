@@ -395,4 +395,39 @@ class ConversationTest {
         assertEquals(listOf("mode", "compact"), machine.sent.map { it.string("type") })
         assertEquals(listOf("a", "a"), machine.sent.map { it.string("chat") })
     }
+
+    @Test fun `another computer's chat opens as soon as that computer has said hello`() {
+        hello(chat("a"))
+        val row = ChatInfo.from(frame("chat", *chat("b").toList().toTypedArray()))!!.elsewhere("mac", "Mac mini")
+        assertEquals("mac/b", row.id)
+        assertTrue(row.isElsewhere)
+        // Switched to it: what was put by of it and its row as last seen stand in, the chat on screen and opening.
+        talk.clear()
+        talk.restore(Shelf(mapOf("b" to listOf(Message(Role.User, "kept"))), "opus", "high", null), listOf(row.landed()))
+        talk.expect("b")
+        assertEquals("b", state.active?.id)
+        assertEquals("b", state.landing)
+        assertEquals(listOf(Role.User to "kept"), said)
+        assertEquals("opus", state.nextModel)
+        hello(chat("b"))
+        assertEquals("b", state.landing)  // until its history is here
+        talk.applyHistory("b", "hb", listOf(row("user", "kept"), row("assistant", "yes")))
+        assertNull(state.landing)
+        assertEquals(listOf(Role.User to "kept", Role.Assistant to "yes"), said)
+    }
+
+    @Test fun `a chat closed over there before hello is no longer opening`() {
+        talk.expect("gone")
+        hello(chat("a"))
+        assertNull(state.landing)
+        assertEquals("a", state.active?.id)
+    }
+
+    @Test fun `the shelf keeps finished turns and not the phone's chats`() {
+        hello(chat("a"))
+        talk.applyHistory("a", "ha", listOf(row("user", "hi"), row("assistant", "hello")))
+        hear("start", "chat" to "a", "text" to "more")
+        val shelf = talk.shelf()
+        assertEquals(listOf("hi", "hello", "more"), shelf.transcripts["a"]?.map { it.text })  // not the reply in flight
+    }
 }

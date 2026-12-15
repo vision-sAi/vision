@@ -13,6 +13,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.core.content.edit
+import android.content.SharedPreferences
 import com.vision.remote.core.Message
 import com.vision.remote.core.Outgoing
 import kotlinx.coroutines.CoroutineScope
@@ -41,12 +44,35 @@ data class Attachment(
 )
 
 /** What is being written: the words and what goes with them. It outlives the screen being turned. */
-class Composer(private val scope: CoroutineScope, private val files: ContentResolver, private val client: VisionClient) {
+class Composer(
+    private val scope: CoroutineScope, private val files: ContentResolver, private val client: VisionClient, private val drafts: SharedPreferences? = null,
+) {
     val text = TextFieldState()
     val attachments = mutableStateListOf<Attachment>()
 
     /** Shell mode: what is typed runs on the computer as a command. A "!" typed first turns it on. */
     var shell by mutableStateOf(false)
+
+    /** Whose words these are: the chat on screen's id, or "new" for one not opened yet. Each keeps what was typed and not sent. */
+    private var owner = "new"
+
+    init {
+        text.setTextAndPlaceCursorAtEnd(drafts?.getString(owner, null).orEmpty())
+        // Written as it changes, so a send (which empties it) or the app being closed leaves the store right.
+        scope.launch { snapshotFlow { text.text.toString() to shell }.collect { (words, inShell) -> keep(owner, if (inShell) "" else words) } }
+    }
+
+    private fun keep(chat: String, words: String) = drafts?.edit { if (words.isBlank()) remove(chat) else putString(chat, words) }
+
+    /** Another chat on screen: what was typed here is put by for it, and what was put by for that one comes back. */
+    fun follow(chat: String) {
+        if (chat == owner) return
+        keep(owner, if (shell) "" else text.text.toString())
+        owner = chat
+        shell = false
+        text.setTextAndPlaceCursorAtEnd(drafts?.getString(chat, null).orEmpty())
+    }
+
     private val uploads = mutableMapOf<Long, Job>()
     private val ids = AtomicLong()
 
