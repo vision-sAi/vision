@@ -731,6 +731,18 @@ count. It also says whether the system lets Vision notify (with a button to ask)
 are notified by the computer Vision runs on (and a paired phone), not the app. Settings › Shortcuts lists
 every key the app answers to; the menu's are fixed, the dictation keys can be changed there.
 
+The iPhone app's Settings › Notifications does the same for the phone. It says whether iOS lets Vision notify
+and sends a test. It has a switch for each kind a computer sends (reminders, scheduled tasks, chats waiting on
+you, watchers, scouts, and long replies: one that took 20 seconds or more, off unless turned on), how long a
+waiting chat waits before the phone is told (else `[push] ask_after`), whether those break through a Focus (Time
+Sensitive), whether the words show on the Lock Screen (hidden, the buttons go too), quiet hours (delivered silently,
+or held and sent when they end, waiting chats let through or not; held ones are kept in `push_held.json`
+beside the phones, so a restart in the night loses none, and any held over a day are dropped), the threads' Lock Screen card, and, with
+several computers paired, which of them may notify. The choices travel with the phone's push registration to
+every computer it is paired with (`prefs` in `POST /push/register`, kept in `push_devices.json`), which sends
+accordingly; a computer on an older Vision ignores them. How loud a notification is travels sealed and the
+phone's notification extension applies it, since the relay rebuilds what Apple carries.
+
 The app has Home Screen and Lock Screen widgets. **Projects** shows how many project threads are working, need
 you or are ready, and (medium size) the first few by name, each a tap away from its project; on the Lock Screen
 it is a strip or the line over the clock ("1 needs you · 2 working"). **Usage** shows each subscription's session

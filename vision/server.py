@@ -1910,7 +1910,8 @@ class Hub:
 
         self.schedule = Schedule()
         self._push_done: dict[str, tuple[str, int]] = {}  # chat id → (task title, replies due before the task's own)
-        self._asks_pushed: dict[str, float] = {}  # chat id → when the form pushed for it was asked (_watch_asks)
+        # (chat id, phone token) → when the form pushed to that phone was asked (_watch_asks); "" for every phone
+        self._asks_pushed: dict[tuple[str, str], float] = {}
         from vision.watchers import Watches
 
         self.watches = Watches()
@@ -2316,7 +2317,7 @@ class Hub:
         self.schedule.ran(task["id"], chat.id if chat is not None else "")
         self.post({"type": "toast", "text": text})
         self.post({"type": "scheduled"})
-        self.push("Reminder", task["prompt"], chat.id if chat is not None else "")
+        self.push("Reminder", task["prompt"], chat.id if chat is not None else "", kind="reminder")
         if shutil.which("notify-send"):  # and on this machine's desktop
             subprocess.Popen(["notify-send", "--app-name=Vision", "Reminder", task["prompt"]],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2324,10 +2325,11 @@ class Hub:
         return chat
 
     def push(self, title: str, body: str, chat: str = "", project: str = "", thread: str = "", category: str = "",
-             approval: str = "") -> None:
+             approval: str = "", kind: str = "", only: set[str] | None = None) -> None:
         """Notify the phones (push.py), off the loop; quietly nothing when push is not set up. With
         `project` and `thread`, a tap opens that project thread; `category` (with `approval`) gives it
-        buttons (push.message)."""
+        buttons (push.message). `kind` (push.KINDS) is what each phone's notification settings decide on;
+        `only`: just these phones (by token)."""
         from vision import push
 
         if not push.ready(self.cfg.push):
@@ -2336,7 +2338,7 @@ class Hub:
         def go() -> None:
             try:
                 failed = push.send(self.cfg.push, title, body, chat, project=project, thread=thread, category=category,
-                                   approval=approval)
+                                   approval=approval, kind=kind, only=only)
             except Exception as e:  # noqa: BLE001
                 failed = [str(e)]
             for line in failed:
@@ -2353,36 +2355,43 @@ class Hub:
         asked = float(getattr(chat, "_asked", 0.0) or 0.0)
         return f"{asked:.3f}" if asked and getattr(chat, "_questions", None) else ""
 
-    def asks_to_push(self, now: float | None = None) -> list[tuple[object, list[dict]]]:
-        """Chats whose form has waited ask_after seconds and hasn't been pushed yet (each asking is pushed once)."""
-        after = int(getattr(self.cfg.push, "ask_after", 60))
-        if after < 0:
-            return []
+    def asks_to_push(self, now: float | None = None) -> list[tuple[object, list[dict], set[str] | None]]:
+        """Chats whose form has waited long enough for some phone, and the phones it is due on: each phone waits its
+        own ask_after (Settings › Notifications on it), else [push] ask_after, and hears of each asking once.
+        `None` for the phones: every one (none has said otherwise)."""
+        from vision import push
+
+        default = int(getattr(self.cfg.push, "ask_after", 60))
+        delays = {d["token"]: push.ask_after(d, default) for d in push.devices()} or {"": default}
         now = time.time() if now is None else now
         out = []
         for cid, chat in list(self.chats.items()):
             questions = list(getattr(chat, "_questions", None) or [])
             asked = float(getattr(chat, "_asked", 0.0) or 0.0)
             if not questions or not asked:
-                self._asks_pushed.pop(cid, None)
+                for key in [k for k in self._asks_pushed if k[0] == cid]:
+                    del self._asks_pushed[key]
                 continue
-            if now - asked >= after and self._asks_pushed.get(cid) != asked:
-                self._asks_pushed[cid] = asked
-                out.append((chat, questions))
+            due = {t for t, after in delays.items()
+                   if after >= 0 and now - asked >= after and self._asks_pushed.get((cid, t)) != asked}
+            if due:
+                for t in due:
+                    self._asks_pushed[(cid, t)] = asked
+                out.append((chat, questions, None if due == {""} else due))
         return out
 
-    def push_ask(self, chat, questions: list[dict]) -> None:
-        """One waiting form to the phones: a Yes / No to run something gets Allow / Deny buttons."""
+    def push_ask(self, chat, questions: list[dict], only: set[str] | None = None) -> None:
+        """One waiting form to the phones (`only`: these): a Yes / No to run something gets Allow / Deny buttons."""
         from vision.toolrules import ask_call, is_ask_question
 
         name = chat.title or "Vision"
         if len(questions) == 1 and is_ask_question(questions[0]):
             self.push(f"{name} asks to run", ask_call(questions[0])[:180] or "Run this?", chat.id,
-                      category="permission", approval=self.ask_token(chat))
+                      category="permission", approval=self.ask_token(chat), kind="ask", only=only)
         else:
             first = str(questions[0].get("question") or "") if isinstance(questions[0], dict) else ""
             more = f" (+{len(questions) - 1} more)" if len(questions) > 1 else ""
-            self.push(f"{name} has a question", (first[:170] or "It's waiting on you.") + more, chat.id)
+            self.push(f"{name} has a question", (first[:170] or "It's waiting on you.") + more, chat.id, kind="ask", only=only)
         self.log(f"chat {chat.id[:4]}: waiting on the user, pushed")
 
     async def _watch_asks(self) -> None:
@@ -2392,8 +2401,12 @@ class Hub:
             await asyncio.sleep(self.ASK_POLL)
             try:
                 if push.ready(self.cfg.push):
-                    for chat, questions in self.asks_to_push():
-                        self.push_ask(chat, questions)
+                    for chat, questions, only in self.asks_to_push():
+                        self.push_ask(chat, questions, only)
+                    if push.held():   # quiet hours over for a phone holding them: let its notifications out
+                        failed = await asyncio.to_thread(push.flush_held, self.cfg.push)
+                        for line in failed:
+                            self.log(f"push failed: {line}")
             except Exception as e:  # noqa: BLE001
                 self.log(f"waiting chats not pushed: {e}")
 
@@ -2452,7 +2465,7 @@ class Hub:
         detail = str(told.get("detail") or "").strip()
         if told["kind"] == "failing":
             line = f"Watch “{title}” {told['text']}"
-            self.push(f"Watch failing: {title}", told["text"], home.id if home is not None else "")
+            self.push(f"Watch failing: {title}", told["text"], home.id if home is not None else "", kind="watch")
             if home is not None:
                 home.remind(line)
             self.post({"type": "toast", "text": line})
@@ -2464,7 +2477,7 @@ class Hub:
             self.post({"type": "toast", "text": line})
             if home is not None:
                 home.remind(line + (f"\n\n```\n{detail[:1500]}\n```" if detail else ""))
-            self.push(f"Watch: {title}", detail[:180] or told["text"], home.id if home is not None else "")
+            self.push(f"Watch: {title}", detail[:180] or told["text"], home.id if home is not None else "", kind="watch")
             return
         what = watch.get("cmd") or watch.get("url")
         prompt = (f"{watch['then']}\n\n(The watch “{title}” on `{what}` {told['text']}"
@@ -2964,7 +2977,7 @@ class Hub:
         self.post_project(project)
         if ((project.get("settings") or {}).get("notify") or "needs_you") != "none":
             self.push(f"{name} asks to run", approval["command"][:180], project.get("chat") or "", project=pid,
-                      thread=target if thread else "", category="approval", approval=approval["id"])
+                      thread=target if thread else "", category="approval", approval=approval["id"], kind="scout")
         return approval["id"]
 
     def decide(self, pid: str, aid: str, approve: bool, command: str = "") -> dict:
@@ -3145,7 +3158,8 @@ class Hub:
         notify = (project.get("settings") or {}).get("notify") or "needs_you"
         if notify == "all" or (notify == "needs_you" and (needs or error)):
             first = next((ln.strip() for ln in (reply or "").splitlines() if ln.strip()), "")
-            self.push(f"{name} sent a status report" + (f" · {words}" if needs else ""), error or first[:180] or words, chat.id, project=pid)
+            self.push(f"{name} sent a status report" + (f" · {words}" if needs else ""), error or first[:180] or words, chat.id, project=pid,
+                      kind="scout")
 
     def moods_changed(self) -> None:
         """Projects whose scout's mood is no longer the one the apps were shown (a thread changed, or time
@@ -3200,7 +3214,7 @@ class Hub:
         if should_push((project.get("settings") or {}).get("notify", "needs_you"), kind, thread.get("last_stop") or ""):
             ready = thread["state"] == "ready_for_review" and bool(thread.get("branch"))
             self.push(project["title"], stop_line(thread)[0], project.get("chat") or "", project=pid, thread=thread["id"],
-                      **({"category": "land"} if ready else {}))  # finished with a branch: Land on the notification
+                      kind="scout", **({"category": "land"} if ready else {}))  # finished with a branch: Land on the notification
         if pt is not None and pt.store.get(thread["id"]) is not None:
             pt.store.update(thread["id"], last_stop=kind)
         # A question or a failure reaches the coordinator straight away; plain finishes wait a little, so
@@ -3438,6 +3452,13 @@ class Hub:
         known = fresh.available is not None
         return {"update": self.update_how, "known": known, "why": "" if known else selfupdate.blocked()}
 
+    REPLY_PUSH_MS = 20_000  # a reply that took this long is one worth telling a phone about
+
+    def reply_worth_telling(self, ev: dict) -> bool:
+        """A finished reply a phone might want told: it took a while, and wasn't stopped or a failure."""
+        err = str(ev.get("error") or "")
+        return bool(ev.get("chat")) and int(ev.get("duration_ms") or 0) >= self.REPLY_PUSH_MS and not err
+
     # -- event fan-out (events queued from any thread, sent in order from the loop)
     def post(self, ev: dict) -> None:
         if ev.get("type") == "done" and ev.get("chat") in self._push_done:
@@ -3447,7 +3468,12 @@ class Hub:
                 self._push_done[ev["chat"]] = (title, before - 1)
             else:
                 del self._push_done[ev["chat"]]
-                self.push(title, ev.get("error") or ev.get("text") or "Done.", ev["chat"])
+                self.push(title, ev.get("error") or ev.get("text") or "Done.", ev["chat"], kind="scheduled")
+        elif ev.get("type") == "done" and self.reply_worth_telling(ev):
+            # Any other reply long enough to have walked away from: for the phones that asked (the "reply" kind is
+            # off unless turned on); the app hides it while it is open on the phone.
+            chat = self.chats.get(ev.get("chat") or "")
+            self.push(getattr(chat, "title", "") or "Vision", ev.get("text") or "Done.", ev["chat"], kind="reply")
         if self.loop and self.events:
             self.loop.call_soon_threadsafe(self.events.put_nowait, ev)
 
