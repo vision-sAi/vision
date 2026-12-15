@@ -42,14 +42,23 @@ data class SavedChat(
     val updated: Double?,   // seconds; absent from an older computer, which tells only its `age`
     val age: String, val open: Boolean,
 ) {
-    val hasAttachment: Boolean get() = rawTitle.startsWith("[Attached")
+    val hasAttachment: Boolean get() = "[Attached" in rawTitle
 
-    /** One begun with a photo is titled "[Attached image: /long/path…]" on the computer: what it was, and the words with it. */
+    /**
+     * One begun with a photo is titled "[Attached image: /long/path…]" on the computer: the words with it, wherever the tag
+     * sits ("why [Attached image: C:\…]" too, and one cut off by the title's length without its closing bracket), else what it was.
+     */
     val title: String
         get() {
             if (!hasAttachment) return rawTitle.ifEmpty { "Untitled" }
-            val kind = if (rawTitle.startsWith("[Attached file")) "File" else "Photo"
-            return rawTitle.substringAfter(']', "").trim().ifEmpty { kind }
+            var rest = rawTitle
+            while (true) {
+                val start = rest.indexOf("[Attached").takeIf { it >= 0 } ?: break
+                val end = rest.indexOf(']', start).let { if (it < 0) rest.length else it + 1 }
+                rest = rest.replaceRange(start, end, " ")
+            }
+            val words = rest.split(Regex("\\s+")).filter(String::isNotEmpty).joinToString(" ")
+            return words.ifEmpty { if (rawTitle.startsWith("[Attached file")) "File" else "Photo" }
         }
 
     /** The time for today and yesterday, the weekday within the week, the date beyond. */

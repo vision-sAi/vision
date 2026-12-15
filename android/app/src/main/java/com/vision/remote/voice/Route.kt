@@ -16,6 +16,13 @@ class Route(context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private var focus: AudioFocusRequest? = null
 
+    /** Held to the ear rather than out loud, when nothing is plugged in or paired. */
+    var earpiece = false
+        set(value) {
+            field = value
+            choose()
+        }
+
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = choose()
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = choose()
@@ -48,13 +55,14 @@ class Route(context: Context) {
         if (focus == null) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val preferred = WIRED + listOf(
-                AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_HEARING_AID, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+                AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_HEARING_AID,
+                if (earpiece) AudioDeviceInfo.TYPE_BUILTIN_EARPIECE else AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
             )
             val best = audio.availableCommunicationDevices.filter { it.type in preferred }.minByOrNull { preferred.indexOf(it.type) } ?: return
             if (audio.communicationDevice?.id != best.id) audio.setCommunicationDevice(best)
         } else {
             val wired = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in WIRED }
-            loud(!wired)
+            loud(!wired && !earpiece)
         }
     }
 

@@ -49,6 +49,15 @@ class Call(context: Context, private val scope: CoroutineScope, private val clie
     private var making: Job? = null
     private var unsaid = 0                  // its sentences still being made into sound
 
+    /** Out loud, or (false) at the ear: the dock's speaker button. */
+    var loud by mutableStateOf(true)
+        private set
+
+    fun loud(on: Boolean) {
+        loud = on
+        route.earpiece = !on
+    }
+
     /** Where the call is, in the composer's empty field. */
     val hint: String
         get() = when (phase) {

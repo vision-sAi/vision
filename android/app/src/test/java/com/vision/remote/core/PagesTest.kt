@@ -101,4 +101,29 @@ class PagesTest {
         assertEquals("in 3 days", relative(at("2026-12-13T12:00:00Z"), now))
         assertEquals("Oct 31", relative(at("2026-10-31T12:00:00Z"), now, Locale.US))
     }
+
+    @Test
+    fun theLibraryIsGroupedByWhenItCame() {
+        fun item(at: String) = LibraryItem("image", "vision", at, at, "", at(at), 0, "")
+        val groups = byDate(
+            listOf(
+                item("2026-12-10T09:00:00Z"), item("2026-12-09T09:00:00Z"), item("2026-12-06T09:00:00Z"),
+                item("2026-11-20T09:00:00Z"), item("2026-11-02T09:00:00Z"), item("2025-03-02T09:00:00Z"),
+            ),
+            now, Locale.US,
+        )
+        assertEquals(listOf("Today", "Yesterday", "This week", "November", "March 2025"), groups.map { it.first })
+        assertEquals(2, groups[3].second.size)
+    }
+
+    @Test
+    fun theRingShowsTheChatsOwnBrainsSession() {
+        fun card(provider: String, vararg windows: Pair<String, Double?>) =
+            UsageCard(provider, provider, "", windows.map { (label, used) -> UsageCard.Window(label, used, null, "") }, emptyList(), null, emptyList(), null)
+        val cards = listOf(card("claude", "Current week" to 30.0, "Current session" to 12.0), card("codex", "Current month" to 70.0))
+        assertEquals(12.0, ringPercent(cards, "claude")!!, 0.0)
+        assertEquals(70.0, ringPercent(cards, "codex")!!, 0.0)
+        assertEquals(12.0, ringPercent(cards, "")!!, 0.0)
+        assertNull(ringPercent(emptyList(), "claude"))
+    }
 }

@@ -11,6 +11,13 @@ It needs Android 9 or newer.
 
 It can also do without the computer: a model on the phone itself answers there (below).
 
+With more than one computer paired, the drawer lists every computer's chats, each row saying where it runs, the
+model and its effort; a tap on another computer's chat switches to it. A chat's menu offers **Continue on** each other
+computer, which carries the conversation over into a folder there, and a new chat can start on any of them. The
+model button opens a sheet of every model, with the effort under it. The ring at the top shows how much of the
+chat's plan is used. During a call the composer turns into the call's controls: mute, the earpiece or the speaker,
+and hang up. What you type and don't send stays with its chat. The robot on an empty chat likes being stroked.
+
 Not here yet: notifications.
 
 ## Voice
@@ -112,7 +119,8 @@ adb shell am start -n com.vision.remote.debug/com.vision.remote.MainActivity \
   --es pair "'{\"url\":\"http://10.0.2.2:8799\",\"token\":\"t\",\"name\":\"desk\"}'"
 ```
 
-`10.0.2.2` is the computer, seen from the emulator. The `pair` extra works in debug builds only.
+`10.0.2.2` is the computer, seen from the emulator. The `pair` extra works in debug builds only; `also`, with the same
+kind of code, pairs a second computer without switching to it (two fake servers on two ports make two computers).
 
 ## Where things are
 

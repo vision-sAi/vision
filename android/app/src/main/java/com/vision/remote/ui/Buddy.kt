@@ -1,6 +1,18 @@
 package com.vision.remote.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
@@ -53,10 +65,13 @@ enum class Mood(
     StillWaiting(4f, 2f, Eyes.Sad, sad = true, extra = Extra.Dots),
     Proud(1f, 0.3f, Eyes.Happy, listOf(Step(0f, 0f, 0f), Step(0.5f, 0f, -4f))),
     Worried(0.5f, 0.1f, Eyes.Small, listOf(Step(0f, -1.6f, 0f), Step(0.5f, 1.6f, 0f)), sad = true),
-    OutCold(4f, 1f, Eyes.Cross, dim = true, extra = Extra.Zz);
+    OutCold(4f, 1f, Eyes.Cross, dim = true, extra = Extra.Zz),
+
+    /** Being stroked on an empty chat: a contented bob, cheeks pink, hearts rising. Only ever the phone's own. */
+    Petted(1.6f, 0.4f, Eyes.Happy, listOf(Step(0f, 0f, 0f), Step(0.5f, 0f, -0.3f)), extra = Extra.Hearts);
 
     /** Whether it is always on the move; the others only blink now and then. */
-    val moves: Boolean get() = hop.isNotEmpty() || extra == Extra.Zz || extra == Extra.Dots
+    val moves: Boolean get() = hop.isNotEmpty() || extra == Extra.Zz || extra == Extra.Dots || extra == Extra.Hearts
 
     /** Worth moving for in a list of them: something happened, or someone is waited for. */
     val stirring: Boolean get() = this in setOf(NeedsYou, StillWaiting, Worried, FoundIt, Waking)
@@ -114,12 +129,67 @@ fun Buddy(look: Look, mood: Mood, size: Dp, modifier: Modifier = Modifier, movin
 /** One pose, filling whatever it is drawn on: for a widget, which can't move. */
 fun DrawScope.still(look: Look, mood: Mood) = scale(size.width / 100f, Offset.Zero) { buddy(look, mood, mood.still, blinking = false, props = true) }
 
-/** Vision's own scout, `width` across its body; the frame hugs it rather than the square canvas. */
+/**
+ * Vision's own scout, `width` across its body; the frame hugs it rather than the square canvas. `pettable`: stroking it up
+ * and down squishes it and leans it into the finger, happy, with hearts and a light tick a stroke, settling back to its mood
+ * a moment after the hand goes. A sideways swipe stays the drawer's.
+ */
 @Composable
-fun Scout(mood: Mood, width: Dp, modifier: Modifier = Modifier) {
+fun Scout(mood: Mood, width: Dp, modifier: Modifier = Modifier, pettable: Boolean = false) {
     val canvas = width / 0.7f
-    Box(modifier.size(width, canvas * 0.66f).clearAndSetSemantics {}, Alignment.Center) {
-        Buddy(VISION, mood, canvas, Modifier.requiredSize(canvas), props = mood == Mood.Asleep)
+    var petted by remember { mutableStateOf(false) }
+    var squish by remember { mutableFloatStateOf(0f) }  // + pressed down, − stretched up after the hand
+    var lean by remember { mutableFloatStateOf(0f) }
+    var letGo by remember { mutableStateOf(0) }
+    val springy = spring<Float>(0.45f, 500f)
+    val squished by animateFloatAsState(squish, springy, label = "squish")
+    val leaning by animateFloatAsState(lean, springy, label = "lean")
+    val touch = LocalHapticFeedback.current
+    LaunchedEffect(letGo) {
+        if (letGo == 0) return@LaunchedEffect
+        delay(1400)
+        petted = false
+    }
+    val stroking = if (!pettable) Modifier else Modifier.semantics {
+        customActions = listOf(CustomAccessibilityAction("Pet") {
+            petted = true
+            letGo += 1
+            true
+        })
+    }.pointerInput(Unit) {
+        var travel = 0f
+        var direction = 0f
+        detectVerticalDragGestures(
+            onDragStart = { travel = 0f; direction = 0f },
+            onDragEnd = { squish = 0f; lean = 0f; letGo += 1 },
+            onDragCancel = { squish = 0f; lean = 0f; letGo += 1 },
+        ) { change, dy ->
+            change.consume()
+            if (kotlin.math.abs(dy) < 0.5f) return@detectVerticalDragGestures
+            travel += kotlin.math.abs(dy)
+            val way = if (dy > 0) 1f else -1f
+            if (!petted && travel > 24.dp.toPx()) {
+                petted = true
+                touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            } else if (petted && direction != 0f && way != direction) touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            direction = way
+            squish = way * minOf(1f, kotlin.math.abs(dy) / 5.dp.toPx())
+            // Nuzzles toward the side the finger is on.
+            lean = ((change.position.x - size.width / 2f) / (size.width / 2f)).coerceIn(-1f, 1f) * 6f
+        }
+    }
+    Box(modifier.size(width, canvas * 0.66f).then(stroking).clearAndSetSemantics { if (pettable) contentDescription = "Vision" }, Alignment.Center) {
+        Buddy(
+            VISION, if (petted) Mood.Petted else mood, canvas,
+            Modifier.requiredSize(canvas).graphicsLayer {
+                // The feet sit about 82% down the canvas: it squishes and leans from there.
+                transformOrigin = TransformOrigin(0.5f, 0.82f)
+                scaleX = 1 + squished * 0.05f
+                scaleY = 1 - squished * 0.08f
+                rotationZ = leaning
+            },
+            props = mood == Mood.Asleep || petted,
+        )
     }
 }
 
@@ -149,7 +219,7 @@ internal enum class Eyes(d: String, val line: Boolean = false, val shine: List<O
 }
 
 /** The marks around a buddy. */
-internal enum class Extra { Zz, Question, Bang, Dots, Sparks }
+internal enum class Extra { Zz, Question, Bang, Dots, Sparks, Hearts }
 
 private object Shapes {
     val body = path("M30 38H70C78.28 38 85 44.72 85 53V63C85 71.28 78.28 78 70 78H30C21.72 78 15 71.28 15 63V53C15 44.72 21.72 38 30 38Z")
@@ -168,7 +238,10 @@ private object Shapes {
     val question = path("M82 19.5C82 15 89 15 89 19.5C89 21.5 87.5 22.3 86.5 22.8C85.5 23.3 85.5 24 85.5 25")
     val bang = path("M87 17v8")
     val spark = sparkle(4f)
+    val heart = path("M0 3C-3.4 0.4 -4.4 -1.2 -4.4 -2.6C-4.4 -4.6 -1.8 -5.4 0 -3.2C1.8 -5.4 4.4 -4.6 4.4 -2.6C4.4 -1.2 3.4 0.4 0 3Z")
 }
+
+private val Blush = Color(0xFFFF85AD)
 
 private val Amber = Color(0xFFF5A624)
 private fun line(width: Float) = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -194,6 +267,9 @@ private fun DrawScope.buddy(look: Look, mood: Mood, time: Float, blinking: Boole
         drawPath(Shapes.body, Brush.verticalGradient(listOf(top, bottom), 38f, 78f))
         drawPath(Shapes.rim, Color.White.copy(alpha = if (dim) 0.14f else 0.32f), style = line(1.6f))
         drawPath(Shapes.underside, low.copy(alpha = 0.55f), style = line(1.6f))
+        if (mood == Mood.Petted) for (side in listOf(-1f, 1f)) {
+            drawOval(Blush.copy(alpha = 0.5f), Offset(50 + side * 21 - 4.2f, 63 - 2.3f), androidx.compose.ui.geometry.Size(8.4f, 4.6f))
+        }
         val eyes = if (blinking) Eyes.Closed else mood.eyes
         for (side in listOf(-1f, 1f)) withTransform({
             translate(50 + side * 12.5f, 57f + if (mood == Mood.Focused) 2f else 0f)
@@ -258,6 +334,14 @@ private fun DrawScope.extra(extra: Extra, time: Float, hue: Float) {
         }
         Extra.Dots -> for (i in 0..2) {
             drawCircle(Color.hsl(hue, 0.20f, 0.72f), 1.7f, Offset(79f + i * 6, 28f), if (part(time, 2.4f, 4) == i) 1f else 0.3f)
+        }
+        Extra.Hearts -> for ((x, begin) in listOf(80f to 0f, 22f to 0.7f, 68f to 1.25f)) {
+            val u = ((time - begin) / 1.8f % 1f + 1f) % 1f
+            val alpha = if (u < 0.15f) u / 0.15f else if (u < 0.6f) 1f else (1 - u) / 0.4f
+            withTransform({
+                translate(x + kotlin.math.sin(u * Math.PI.toFloat() * 2) * 2, 38 - 20 * u)
+                scale(0.7f + 0.4f * u, 0.7f + 0.4f * u, Offset.Zero)
+            }) { drawPath(Shapes.heart, Blush, alpha) }
         }
         Extra.Sparks -> for ((x, y, begin) in listOf(Triple(84f, 22f, 0f), Triple(13f, 30f, 0.35f), Triple(89f, 44f, 0.7f))) {
             if (part(time, 1.05f, 3, begin) == 1) translate(x, y) { drawPath(Shapes.spark, Color(0xFFFFD66B)) }

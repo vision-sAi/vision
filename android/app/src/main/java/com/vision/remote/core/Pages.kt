@@ -15,6 +15,26 @@ import kotlin.math.ceil
 
 // What the pages behind Settings show: the Library, memory, what is coming up, usage and permissions.
 
+/**
+ * The Library's pictures under Today, Yesterday, This week and then month headers ("March", "March 2025" from another
+ * year), newest first as they come: a header each time the bucket changes.
+ */
+fun byDate(items: List<LibraryItem>, now: ZonedDateTime, locale: Locale = Locale.getDefault()): List<Pair<String, List<LibraryItem>>> {
+    val out = mutableListOf<Pair<String, MutableList<LibraryItem>>>()
+    for (item in items) {
+        val day = Instant.ofEpochMilli((item.time * 1000).toLong()).atZone(now.zone).toLocalDate()
+        val days = ChronoUnit.DAYS.between(day, now.toLocalDate())
+        val title = when {
+            days <= 0 -> "Today"
+            days == 1L -> "Yesterday"
+            days < 7 -> "This week"
+            else -> day.month.getDisplayName(TextStyle.FULL_STANDALONE, locale) + if (day.year == now.year) "" else " ${day.year}"
+        }
+        if (out.lastOrNull()?.first == title) out.last().second += item else out += title to mutableListOf(item)
+    }
+    return out
+}
+
 /** A picture, video or file the computer has kept (GET /library). */
 data class LibraryItem(
     val kind: String,    // image | video | file
@@ -107,6 +127,16 @@ data class ScheduledTask(
 }
 
 /** A provider's subscription usage (GET /usage). */
+/**
+ * How much of a brain's tightest window is spent, for the top bar's ring: the chat's own brain's session, else the first
+ * provider's; a plan with no session limit (only a week or a month) shows that one. Null before there is anything to say.
+ */
+fun ringPercent(cards: List<UsageCard>, provider: String): Double? {
+    val mine = cards.firstOrNull { it.provider == provider } ?: cards.firstOrNull { it.windows.isNotEmpty() }
+    val windows = mine?.windows.orEmpty().filter { it.used != null }
+    return (windows.firstOrNull { it.label == "Current session" } ?: windows.firstOrNull())?.used
+}
+
 data class UsageCard(
     val provider: String, val label: String, val plan: String, val windows: List<Window>, val notes: List<String>,
     val error: String?, val banked: List<Reset>,

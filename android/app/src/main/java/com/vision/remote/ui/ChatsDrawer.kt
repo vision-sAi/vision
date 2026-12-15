@@ -48,17 +48,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vision.remote.core.ChatInfo
 import com.vision.remote.core.ChatsState
-import com.vision.remote.core.Message
 import com.vision.remote.core.Project
 import com.vision.remote.core.SearchHit
 import com.vision.remote.core.needYou
 import com.vision.remote.core.needs
+import com.vision.remote.net.Pairing
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
 import kotlinx.coroutines.delay
@@ -68,8 +70,10 @@ import kotlinx.coroutines.delay
 fun ChatsDrawer(
     client: VisionClient, state: ChatsState, status: VisionClient.Status, onPage: (Page) -> Unit, onSaved: () -> Unit, onScouts: () -> Unit,
     onFind: (String) -> Unit,
+    onContinue: (ChatInfo, Pairing) -> Unit,
     onPicked: () -> Unit,
 ) {
+    val links by client.links.collectAsStateWithLifecycle()
     val search = rememberTextFieldState()
     val onClose = {
         search.clearText()  // next time the drawer starts with every chat again
@@ -78,7 +82,8 @@ fun ChatsDrawer(
     val words = search.text.trim()
     // A project's chat is found under its scout.
     val theirs = state.projects.mapTo(HashSet(), Project::id)
-    val chats = state.chats.filter { it.project !in theirs }.sortedWith(compareByDescending(ChatInfo::busy).thenByDescending(ChatInfo::updated))
+    // The other paired computers' chats join in, each labelled with its computer.
+    val chats = (state.chats.filter { it.project !in theirs } + links.chats).sortedWith(compareByDescending(ChatInfo::busy).thenByDescending(ChatInfo::updated))
         .filter { words.isEmpty() || state.name(it).contains(words, ignoreCase = true) || it.folder.contains(words, ignoreCase = true) }
     val scouts = state.projects.sortedWith(compareByDescending<Project> { it.needs(state.counts(it)) }.thenBy(String.CASE_INSENSITIVE_ORDER, Project::name))
         .filter { words.isEmpty() || it.name.contains(words, ignoreCase = true) || it.title.contains(words, ignoreCase = true) || it.goal.contains(words, ignoreCase = true) }
@@ -118,8 +123,10 @@ fun ChatsDrawer(
                 item("usage") { PlaceRow(Icons.Dial, "Usage", online) { onPage(Page.Usage) } }
             }
             fun rows(of: List<ChatInfo>) = items(of, key = ChatInfo::id) { chat ->
-                ChatRow(chat, state, client, Modifier.animateItem()) {
-                    client.talk.select(chat.id)
+                val away = chat.machine != null && chat.machine in links.away
+                ChatRow(chat, state, client, status, links.away, { onContinue(chat, it) }, Modifier.animateItem().alpha(if (away) 0.5f else 1f)) {
+                    // Another computer's: it comes into use, with this chat open once it has said hello.
+                    if (chat.isElsewhere) client.openElsewhere(chat) else client.talk.select(chat.id)
                     onClose()
                 }
             }
@@ -236,44 +243,74 @@ private fun NewChat(enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ChatRow(chat: ChatInfo, state: ChatsState, client: VisionClient, modifier: Modifier, onOpen: () -> Unit) {
+private fun ChatRow(
+    chat: ChatInfo, state: ChatsState, client: VisionClient, status: VisionClient.Status, away: Set<String>, onContinue: (Pairing) -> Unit,
+    modifier: Modifier, onOpen: () -> Unit,
+) {
     var menu by remember { mutableStateOf(false) }
     val here = state.active?.id == chat.id
     val accent = MaterialTheme.colorScheme.primary
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val shape = RoundedCornerShape(14.dp)
+    val several = status.others.isNotEmpty()
     Box(modifier.padding(vertical = 1.dp)) {
         Row(
             Modifier.fillMaxWidth().clip(shape)
                 .then(if (here) Modifier.background(accent.copy(alpha = 0.16f)).border(1.dp, accent.copy(alpha = 0.35f), shape) else Modifier)
                 .combinedClickable(onLongClickLabel = "Pin or close", onLongClick = { menu = true }, onClick = onOpen)
-                .semantics { selected = here }.padding(horizontal = 12.dp).height(54.dp),
+                .semantics {
+                    selected = here
+                    if (chat.isElsewhere) stateDescription = if (chat.machine in away) "${chat.machineName} isn't answering" else "on ${chat.machineName}"
+                }
+                .padding(horizontal = 12.dp).height(54.dp),
             Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
         ) {
             if (chat.waiting) Dot(LocalPanes.current.waiting, "Needs you") else if (chat.busy) Dot(LocalPanes.current.working, "Working")
             Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
-                Text(state.name(chat), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                // The time sits up beside the title, as in Messages: the line under it has room for the computer and the model.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(state.name(chat), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        said(chat), Modifier.padding(start = 8.dp), if (chat.waiting) LocalPanes.current.waiting else quiet.copy(alpha = 0.75f),
+                        maxLines = 1, style = MaterialTheme.typography.labelSmall,
+                    )
+                }
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
                     if (chat.onPhone) Icon(Icons.Phone, "On this phone", Modifier.size(14.dp), tint = quiet)
-                    if (chat.source == "terminal") Icon(Icons.Computer, "In a terminal", Modifier.size(14.dp), tint = quiet)
-                    // The model is what gives way when the line is too long: the time and the folder stay whole.
-                    val model = listOf(chat.model, if (chat.waiting) "" else chat.effort).filter(String::isNotEmpty).joinToString(" ")
-                    val rest = listOf(said(chat), Message.baseName(chat.folder)).filter(String::isNotEmpty).joinToString(" · ")
+                    else if (chat.source == "terminal") Icon(Icons.Terminal, "In a terminal", Modifier.size(14.dp), tint = quiet)
+                    else if (several) Icon(Icons.Computer, null, Modifier.size(14.dp), tint = quiet)
+                    // With more than one computer paired, every row says which one it is on first; the model follows and
+                    // gives way first when the line runs short.
+                    val computer = when {
+                        !several -> ""
+                        chat.onPhone -> "Phone"
+                        chat.isElsewhere -> chat.machineName
+                        else -> status.current?.name.orEmpty()
+                    }
+                    val model = listOf(chat.model, if (chat.waiting || chat.effort.isEmpty()) "" else Picker.title(chat.effort)).filter(String::isNotEmpty).joinToString(" ")
+                    if (computer.isNotEmpty()) Text(computer, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                     if (model.isNotEmpty()) Text(
-                        model, Modifier.weight(1f, fill = false), quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                        if (computer.isEmpty()) model else "· $model", Modifier.weight(1f, fill = false), quiet, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
                     )
-                    Text(if (model.isEmpty()) rest else "· $rest", color = quiet, maxLines = 1, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
         Choices(menu, { menu = false }) {
+            // Carried on on another computer: offered when this one can send it and there is somewhere to go.
+            if (!chat.isElsewhere && !chat.onPhone && status.canContinue) for (target in status.others.filter { it.id !in away }) {
+                Choice("Continue on ${target.name}", Icons.Computer) {
+                    menu = false
+                    onContinue(target)
+                }
+            }
             Choice(if (chat.pinned) "Unpin" else "Pin", Icons.Pin) {
                 menu = false
-                client.talk.setPinned(chat.id, !chat.pinned)
+                if (chat.isElsewhere) client.pinElsewhere(chat, !chat.pinned) else client.talk.setPinned(chat.id, !chat.pinned)
             }
             Choice(if (chat.source == "terminal") "Quit" else "Close", Icons.Close, danger = true) {
                 menu = false
-                client.talk.close(chat.id)
+                if (chat.isElsewhere) client.closeElsewhere(chat) else client.talk.close(chat.id)
             }
         }
     }
@@ -288,9 +325,9 @@ private fun HitRow(name: String, snippet: String, onOpen: () -> Unit) = Column(
 }
 
 private fun said(chat: ChatInfo): String = when {
-    chat.waiting -> "needs your answer"
+    chat.waiting -> "needs you"
     chat.busy -> "working…"
-    chat.updated <= 0 -> "idle"
+    chat.updated <= 0 -> ""
     System.currentTimeMillis() - chat.updated * 1000 < DateUtils.MINUTE_IN_MILLIS -> "just now"
     else -> DateUtils.getRelativeTimeSpanString(
         (chat.updated * 1000).toLong(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE,

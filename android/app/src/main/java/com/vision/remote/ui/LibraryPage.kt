@@ -1,5 +1,7 @@
 package com.vision.remote.ui
 
+import androidx.compose.ui.semantics.heading
+import com.vision.remote.core.byDate
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -114,12 +116,12 @@ fun LibraryPage(client: VisionClient, project: String? = null) {
         val shown = all.filter(shelf::holds)
         Box(Modifier.fillMaxSize()) {
             LazyVerticalGrid(
-                GridCells.Adaptive(112.dp), Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 84.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
-                verticalArrangement = Arrangement.spacedBy(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
+                GridCells.Adaptive(108.dp), Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 84.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
+                verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 item("shelves", { GridItemSpan(maxLineSpan) }) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 12.dp), Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp, 4.dp, 4.dp, 4.dp), Arrangement.spacedBy(8.dp)) {
                         val shelves = if (project == null) Shelf.entries - Shelf.Threads else listOf(Shelf.Threads) + (Shelf.entries - Shelf.Threads)
                         for (s in shelves) Chip(s.title, shelf == s) {
                             shelf = s
@@ -134,9 +136,17 @@ fun LibraryPage(client: VisionClient, project: String? = null) {
                         if (picked.isNotEmpty()) toggle(item) else fetch(item, share = false)
                     }
                 }
-                items(pictures, { it.path }) { item ->
-                    Thumb(client, item, item.path in picked, fetching == item.path, { toggle(item) }) {
-                        if (picked.isNotEmpty()) toggle(item) else if (item.kind == "video") fetch(item, share = false) else viewing = item
+                for ((title, group) in byDate(pictures, ZonedDateTime.now())) {
+                    item("day $title", { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            title, Modifier.padding(start = 4.dp, top = 14.dp, bottom = 4.dp).semantics { heading() }, MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    items(group, { it.path }) { item ->
+                        Thumb(client, item, item.path in picked, fetching == item.path, { toggle(item) }) {
+                            if (picked.isNotEmpty()) toggle(item) else if (item.kind == "video") fetch(item, share = false) else viewing = item
+                        }
                     }
                 }
             }
@@ -192,7 +202,7 @@ private fun Thumb(client: VisionClient, item: LibraryItem, picked: Boolean, fetc
     val picture by produceState<Bitmap?>(null, item.path) { value = client.thumbnail(item.path) }
     val says = item.caption.ifEmpty { if (item.kind == "video") "Video" else "Picture" }
     Box(
-        Modifier.aspectRatio(1f).background(LocalPanes.current.fill)
+        Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(LocalPanes.current.fill)
             .combinedClickable(onLongClickLabel = "Pick", onLongClick = onHold, onClickLabel = "Open", onClick = onTap).semantics { selected = picked },
         Alignment.Center,
     ) {

@@ -23,6 +23,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -31,6 +36,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,6 +71,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -95,6 +102,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
@@ -116,6 +124,7 @@ import kotlin.math.roundToInt
 
 private val ROUND = RoundedCornerShape(26.dp)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: ChatsState, status: VisionClient.Status, picker: Picker, menu: AttachMenu, typing: FocusRequester) {
     val colours = MaterialTheme.colorScheme
@@ -138,12 +147,37 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
     val startCall = rememberMicrophone(client, card = true, voice::startCall)
     val startDictating = rememberMicrophone(client, card = false, voice::startDictating)
     BackHandler(shell) { composer.shell = false }
+    val touch = LocalHapticFeedback.current
+    val plus = @Composable {
+        val shown by animateFloatAsState(if (menu.open) 0f else 1f, label = "plus")
+        Box(
+            Modifier.onGloballyPositioned { menu.plus = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f) }
+                .press(online && !phone) {
+                    touch.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    menu.open = true
+                }.size(40.dp).graphicsLayer { alpha = shown },
+            Alignment.Center,
+        ) { Icon(Icons.Add, "Attach", Modifier.size(29.dp), tint = if (online && !phone) colours.onSurface else colours.onSurfaceVariant.copy(alpha = if (phone) 0.35f else 1f)) }
+    }
+    if (call.on) return VoiceDock(call, plus) { ModelButton(picker, state, enabled = online && !busy, Modifier) }
+    var focused by remember { mutableStateOf(false) }
+    // The keyboard put away (back, or a swipe) leaves the field focused; let it go, so the bar folds up again.
+    val keyboard = WindowInsets.isImeVisible
+    val focus = LocalFocusManager.current
+    var keyboardSeen by remember { mutableStateOf(false) }
+    LaunchedEffect(keyboard) {
+        if (keyboard) keyboardSeen = true else if (keyboardSeen && focused) { keyboardSeen = false; focus.clearFocus() }
+    }
+    // Nobody typing in it: one row, "+", where the next message goes and the buttons, as in the Claude app. A tap opens it
+    // up, with the model under the field.
+    val compact = !focused && composer.text.text.isEmpty() && composer.attachments.isEmpty() && !shell && !dictation.on && !dictation.finishing && live.isEmpty()
+    val roomy by animateFloatAsState(if (compact) 0f else 1f, spring(1f, 700f), label = "composer")
     Column(
-        Modifier.fillMaxWidth().onGloballyPositioned { picker.card = Rect(it.positionInRoot(), it.size.toSize()) }
+        Modifier.fillMaxWidth()
             .dropShadow(ROUND, Shadow(18.dp, colours.primary, alpha = 0.24f))
             .dropShadow(ROUND, Shadow(20.dp, Color.Black, offset = DpOffset(0.dp, 8.dp), alpha = 0.10f))
             .clip(ROUND).background(colours.surfaceContainerHigh).border(if (shell || plan) 1.5.dp else 1.dp, edge, ROUND)
-            .clickable(null, null) { typing.requestFocus() }.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 9.dp),
+            .clickable(null, null) { typing.requestFocus() }.padding(start = 12.dp, end = 12.dp, top = if (compact) 8.dp else 12.dp, bottom = if (compact) 8.dp else 9.dp),
     ) {
         if (composer.attachments.isNotEmpty()) Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
@@ -153,95 +187,134 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
             live, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = colours.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.StartEllipsis,
             style = MaterialTheme.typography.bodyLarge,
         )
-        BasicTextField(
-            composer.text, Modifier.fillMaxWidth().focusRequester(typing).onPreviewKeyEvent {
-                // Backspace with nothing left to delete takes the "!" back.
-                val leaves = shell && composer.text.text.isEmpty() && it.key == Key.Backspace && it.type == KeyEventType.KeyDown
-                if (leaves) composer.shell = false
-                leaves
-            }.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp),
-            inputTransformation = {
-                if (bang && !composer.shell && originalText.isEmpty() && asCharSequence().toString() == "!") {
-                    composer.shell = true
-                    replace(0, length, "")
-                }
-            },
-            textStyle = if (shell) mono.copy(color = colours.onSurface) else MaterialTheme.typography.bodyLarge.copy(color = colours.onSurface),
-            cursorBrush = SolidColor(accent), lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 7),
-            keyboardOptions = KeyboardOptions(capitalization = if (shell) KeyboardCapitalization.None else KeyboardCapitalization.Sentences, autoCorrectEnabled = !shell),
-            decorator = { field ->
-                Row {
-                    if (shell) Text("!", Modifier.press(label = "Back to messages") { composer.shell = false }.padding(end = 10.dp), style = mono, color = panes.shell)
-                    Box(Modifier.weight(1f)) {
-                        if (composer.text.text.isEmpty()) {
-                            val hint = if (live.isNotEmpty()) live else if (call.on) call.hint else if (dictation.on) "Listening…" else if (shell) "Run a command on the computer" else "${if (plan) "Plan with" else "Message"} ${state.project?.name ?: "Vision"}"
-                            Text(
-                                hint,
-                                color = if (live.isEmpty()) panes.faint else colours.onSurface, style = if (shell) mono else LocalTextStyle.current, maxLines = if (live.isEmpty()) 2 else 7, overflow = if (live.isEmpty()) TextOverflow.Ellipsis else TextOverflow.StartEllipsis,
-                            )
+        // The field stays where it is either way, so it keeps the focus: collapsed, the row lies alongside it.
+        Box {
+            BasicTextField(
+                composer.text, Modifier.fillMaxWidth().focusRequester(typing).onFocusChanged { focused = it.isFocused }.onPreviewKeyEvent {
+                    // Backspace with nothing left to delete takes the "!" back.
+                    val leaves = shell && composer.text.text.isEmpty() && it.key == Key.Backspace && it.type == KeyEventType.KeyDown
+                    if (leaves) composer.shell = false
+                    leaves
+                }.padding(start = if (compact) 48.dp else 0.dp, end = if (compact) 92.dp else 0.dp)
+                    .heightIn(min = if (compact) 42.dp else 0.dp)
+                    .padding(start = 8.dp, end = 8.dp, top = if (compact) 0.dp else 6.dp, bottom = if (compact) 0.dp else 52.dp),
+                inputTransformation = {
+                    if (bang && !composer.shell && originalText.isEmpty() && asCharSequence().toString() == "!") {
+                        composer.shell = true
+                        replace(0, length, "")
+                    }
+                },
+                textStyle = if (shell) mono.copy(color = colours.onSurface) else MaterialTheme.typography.bodyLarge.copy(color = colours.onSurface),
+                cursorBrush = SolidColor(accent), lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 7),
+                keyboardOptions = KeyboardOptions(capitalization = if (shell) KeyboardCapitalization.None else KeyboardCapitalization.Sentences, autoCorrectEnabled = !shell),
+                decorator = { field ->
+                    Row(Modifier.then(if (compact) Modifier.heightIn(min = 42.dp) else Modifier), verticalAlignment = Alignment.CenterVertically) {
+                        if (shell) Text("!", Modifier.press(label = "Back to messages") { composer.shell = false }.padding(end = 10.dp), style = mono, color = panes.shell)
+                        Box(Modifier.weight(1f)) {
+                            if (composer.text.text.isEmpty()) {
+                                val hint = when {
+                                    live.isNotEmpty() -> live
+                                    dictation.on -> "Listening…"
+                                    shell -> "Run a command on the computer"
+                                    // The model button is folded away: the field says where the message goes instead.
+                                    compact && state.project == null && !plan -> picker.placeholder(state) ?: "Message Vision"
+                                    else -> "${if (plan) "Plan with" else "Message"} ${state.project?.name ?: "Vision"}"
+                                }
+                                Text(
+                                    hint,
+                                    color = if (live.isEmpty()) panes.faint else colours.onSurface, style = if (shell) mono else LocalTextStyle.current, maxLines = if (live.isEmpty()) if (compact) 1 else 2 else 7, overflow = if (live.isEmpty()) TextOverflow.Ellipsis else TextOverflow.StartEllipsis,
+                                )
+                            }
+                            field()
                         }
-                        field()
+                    }
+                },
+            )
+            Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(42.dp), verticalAlignment = Alignment.CenterVertically) {
+                plus()
+                Spacer(Modifier.width(4.dp))
+                Box(Modifier.weight(1f).graphicsLayer { alpha = roomy }) {
+                    if (!compact) ModelButton(picker, state, enabled = online && !busy, Modifier)
+                }
+                if (!compact && online && chat != null && chat.contextWindow > 0 && !dictation.on) Box {
+                    var more by remember { mutableStateOf(false) }
+                    val says = "${tokens(chat.contextTokens)} of ${tokens(chat.contextWindow)} tokens in context"
+                    ContextGauge(chat.contextTokens, chat.contextWindow) { more = true }
+                    Choices(more, { more = false }) {
+                        Text(says, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colours.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        if (state.canCompact && !busy && chat.source != "terminal") Choice("Compact", Icons.Compact) {
+                            more = false
+                            client.talk.compact()
+                        }
                     }
                 }
-            },
-        )
-        Row(Modifier.fillMaxWidth().height(42.dp), verticalAlignment = Alignment.CenterVertically) {
-            val touch = LocalHapticFeedback.current
-            val shown by animateFloatAsState(if (menu.open) 0f else 1f, label = "plus")
-            Box(
-                Modifier.onGloballyPositioned { menu.plus = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f) }
-                    .press(online && !phone) {
+                if (online && canTalk && !shell && !dictation.finishing) {
+                    if (dictation.on) Hearing(dictation.mic.level) { Disc(Icons.Check, "Done talking", colours.primary, colours.onPrimary, onClick = dictation::finish) }
+                    else Box(
+                        Modifier.alpha(if (voiceOn) 1f else 0.35f).press { if (voiceOn) startDictating() else voiceOff() }.size(38.dp).clip(CircleShape)
+                            .background(colours.onSurface.copy(alpha = 0.07f)),
+                        Alignment.Center,
+                    ) { Icon(Icons.Mic, "Dictate", Modifier.size(20.dp), tint = colours.onSurface) }
+                }
+                Spacer(Modifier.width(8.dp))
+                // Mid-reply the button stops it, until there is something to send after it.
+                when {
+                    dictation.on -> Unit  // its tick comes first
+                    composer.uploading || dictation.finishing -> Box(Modifier.size(38.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp) }
+                    busy && !composer.canSend -> Disc(Icons.Stop, "Stop", colours.onSurface, colours.surface, 24) { client.talk.cancel() }
+                    composer.canSend -> Disc(Icons.Up, if (shell) "Run command" else "Send", accent, Color.White) {
                         touch.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        menu.open = true
-                    }.size(40.dp).graphicsLayer { alpha = shown },
-                Alignment.Center,
-            ) { Icon(Icons.Add, "Attach", Modifier.size(29.dp), tint = if (online && !phone) colours.onSurface else colours.onSurfaceVariant.copy(alpha = if (phone) 0.35f else 1f)) }
-            Spacer(Modifier.width(4.dp))
-            Pills(picker, state, enabled = online && !busy, Modifier.weight(1f))
-            if (online && chat != null && chat.contextWindow > 0 && !call.on && !dictation.on) Box {  // a call needs the room
-                var more by remember { mutableStateOf(false) }
-                val says = "${tokens(chat.contextTokens)} of ${tokens(chat.contextWindow)} tokens in context"
-                ContextGauge(chat.contextTokens, chat.contextWindow) { more = true }
-                Choices(more, { more = false }) {
-                    Text(says, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colours.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    if (state.canCompact && !busy && chat.source != "terminal") Choice("Compact", Icons.Compact) {
-                        more = false
-                        client.talk.compact()
+                        composer.send()
                     }
-                }
-            }
-            if (call.on) CallControls(call)
-            else if (online && canTalk && !shell && !dictation.finishing) {
-                if (dictation.on) Hearing(dictation.mic.level) { Disc(Icons.Check, "Done talking", colours.primary, colours.onPrimary, onClick = dictation::finish) }
-                else Box(
-                    Modifier.alpha(if (voiceOn) 1f else 0.35f).press { if (voiceOn) startDictating() else voiceOff() }.size(38.dp, 40.dp), Alignment.Center,
-                ) { Icon(Icons.Mic, "Dictate", Modifier.size(20.dp), tint = colours.onSurfaceVariant) }
-            }
-            Spacer(Modifier.width(8.dp))
-            // Mid-reply the button stops it, until there is something to send after it.
-            when {
-                dictation.on -> Unit  // its tick comes first
-                composer.uploading || dictation.finishing -> Box(Modifier.size(38.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp) }
-                (busy || call.phase == Call.Phase.Speaking) && !composer.canSend -> Disc(Icons.Stop, "Stop", colours.onSurface, colours.surface, 24) {
-                    if (call.on) call.silence() else client.talk.cancel()
-                }
-                composer.canSend -> Disc(Icons.Up, if (shell) "Run command" else "Send", accent, Color.White) {
-                    touch.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    composer.send()
-                }
-                chat?.shellRunning == true -> Disc(Icons.Stop, "Stop command", panes.shell, Color.White, 24) { client.talk.stopShell() }
-                call.on -> Unit
-                online && canTalk && composer.attachments.isEmpty() && !shell -> Box(Modifier.alpha(if (voiceOn) 1f else 0.35f)) {
-                    Disc(Icons.Waveform, if (voiceOn) "Talk with Vision" else "Talk with Vision, off on the computer", colours.primary, colours.onPrimary) {
-                        touch.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        if (voiceOn) startCall() else voiceOff()
+                    chat?.shellRunning == true -> Disc(Icons.Stop, "Stop command", panes.shell, Color.White, 24) { client.talk.stopShell() }
+                    online && canTalk && composer.attachments.isEmpty() && !shell -> Box(Modifier.alpha(if (voiceOn) 1f else 0.35f)) {
+                        Disc(Icons.Waveform, if (voiceOn) "Talk with Vision" else "Talk with Vision, off on the computer", colours.primary, colours.onPrimary) {
+                            touch.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            if (voiceOn) startCall() else voiceOff()
+                        }
                     }
+                    else -> Disc(Icons.Up, "Send", LocalPanes.current.fill, colours.onSurfaceVariant, enabled = false) {}
                 }
-                else -> Disc(Icons.Up, "Send", LocalPanes.current.fill, colours.onSurfaceVariant, enabled = false) {}
             }
         }
     }
 }
+
+/**
+ * A call's dock, in the composer's place, as in the Claude app: what it is doing or the words it is hearing, a big
+ * microphone breathing with your voice (a tap mutes), and under it "+", the model, the speaker and hang up.
+ */
+@Composable
+private fun VoiceDock(call: Call, plus: @Composable () -> Unit, model: @Composable () -> Unit) {
+    val colours = MaterialTheme.colorScheme
+    val panes = LocalPanes.current
+    val muted = call.mic.muted
+    val heard = call.mic.words
+    Column(Modifier.fillMaxWidth().keepScreenOn().padding(bottom = 4.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
+        Text(
+            heard.ifEmpty { call.hint }, Modifier.padding(horizontal = 24.dp).heightIn(min = 18.dp), if (heard.isEmpty()) colours.onSurfaceVariant else colours.onSurface,
+            textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall,
+        )
+        val reach by animateFloatAsState(if (call.mic.hearing && !muted) call.mic.level.toFloat() else 0f, spring(stiffness = 900f), label = "voice")
+        val ring = colours.primary.copy(alpha = 0.22f)
+        Box(
+            Modifier.drawBehind { drawCircle(ring, size.minDimension / 2 + 14.dp.toPx() * reach) }.press(label = if (muted) "Unmute" else "Mute") { call.mute(!muted) }
+                .size(76.dp).clip(CircleShape).background(if (muted) panes.red.copy(alpha = 0.16f) else colours.primary),
+            Alignment.Center,
+        ) { Icon(if (muted) Icons.MicOff else Icons.Mic, null, Modifier.size(32.dp), tint = if (muted) panes.red else colours.onPrimary) }
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).clip(CircleShape).background(colours.surfaceContainerHigh), Alignment.Center) { plus() }
+            Box(Modifier.weight(1f).height(48.dp).clip(CircleShape).background(colours.surfaceContainerHigh).padding(horizontal = 8.dp), Alignment.CenterStart) { model() }
+            Disc48(Icons.Speaker, if (call.loud) "Use the earpiece" else "Use the speaker", if (call.loud) colours.onSurface else colours.surfaceContainerHigh, if (call.loud) colours.surface else colours.onSurface) { call.loud(!call.loud) }
+            Disc48(Icons.Close, "End the call", panes.red, Color.White, onClick = call::end)
+        }
+    }
+}
+
+@Composable
+private fun Disc48(icon: ImageVector, label: String, fill: Color, ink: Color, onClick: () -> Unit) = Box(
+    Modifier.press(label = label, onClick = onClick).size(48.dp).clip(CircleShape).background(fill), Alignment.Center,
+) { Icon(icon, null, Modifier.size(21.dp), tint = ink) }
 
 @Composable
 private fun Disc(icon: ImageVector, label: String, fill: Color, ink: Color, glyph: Int = 21, enabled: Boolean = true, onClick: () -> Unit) = Box(

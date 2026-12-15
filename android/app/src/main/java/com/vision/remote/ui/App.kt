@@ -11,6 +11,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +58,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import kotlin.math.roundToInt
+import com.vision.remote.core.ringPercent
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
@@ -70,6 +80,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -77,13 +88,16 @@ import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vision.remote.cards.ThreadsCard
 import com.vision.remote.cards.mayShow
+import com.vision.remote.core.ChatInfo
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.Destination
+import com.vision.remote.core.Message
 import com.vision.remote.core.Project
 import com.vision.remote.core.Role
 import com.vision.remote.core.lastHolding
 import com.vision.remote.core.needs
 import com.vision.remote.net.Composer
+import com.vision.remote.net.Pairing
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
 import com.vision.remote.voice.Aloud
@@ -121,7 +135,10 @@ fun App(client: VisionClient, composer: Composer, voice: Voice, bound: Destinati
             Page.Settings, Page.Library, Page.Usage, Page.ComingUp, Page.Models -> key(at) {
                 SettingsSheet(client, status, voice.aloud, at, close)
             }
-            Page.Folder -> FolderSheet(client, "Start here", client.talk::moveTo, close)
+            Page.Folder -> FolderSheet(
+                client, status, if (status.others.isEmpty()) "Choose a folder" else "New chat", "Start here", client.talk::moveTo, close,
+                onPickOn = { on, folder -> client.startNewChat(on.id, folder) },
+            )
             Page.Saved, null -> Unit  // the drawer's: ChatPage closes it when one is picked
         }
     }
@@ -161,8 +178,13 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
     var find by remember { mutableStateOf("") }
     var saved by rememberSaveable { mutableStateOf(false) }
     var scouts by rememberSaveable { mutableStateOf(false) }
+    var continuing by remember { mutableStateOf<Pair<ChatInfo, Pairing>?>(null) }  // a chat, and the computer it goes on on
+    val scope = rememberCoroutineScope()  // outlives the sheet that starts the carrying over
     var looking by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }  // a project's page, and the thread in it
     val typing = remember { FocusRequester() }
+    // Each chat keeps what was typed in it and not sent: switching away puts it by, switching back brings it back.
+    val owner = if (state.drafting) "new" else state.active?.id ?: "new"
+    LaunchedEffect(owner) { composer.follow(owner) }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(bound) {
         val to = bound ?: return@LaunchedEffect
@@ -185,7 +207,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
             is Destination.Chat -> if (known()) client.talk.select(to.id)
             Destination.Projects -> scouts = true
             is Destination.Project -> client.talk.state.value.projects.firstOrNull { it.id == to.id }?.let(client.talk::openProject) ?: run { scouts = true }
-            Destination.Compose -> if (client.talk.state.value.form.isEmpty()) {  // a form has the composer's place
+            Destination.Compose -> if (client.talk.state.value.form.isEmpty() && !voice.call.on) {  // a form has the composer's place
                 withFrameNanos {}
                 typing.requestFocus()
                 keyboard?.show()
@@ -195,7 +217,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
     }
     SideDrawer(
         slide, pulls = picker.open == null && !menu.open,
-        drawer = { ChatsDrawer(client, state, status, onPage, { saved = true }, { scouts = true }, { find = it }) {
+        drawer = { ChatsDrawer(client, state, status, onPage, { saved = true }, { scouts = true }, { find = it }, { chat, to -> continuing = chat to to }) {
             focus.clearFocus()
             slide.settle(false)
         } },
@@ -207,15 +229,14 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
             if (state.messages.none { !it.queued }) EmptyChat(client, state, status, picker, sides.padding(bottom = below), onPage)
             else CompositionLocalProvider(LocalAloud provides voice.aloud.takeIf { (state.canReadAloud || state.onPhone) && !voice.call.on }) { Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" } }
             StatusBarFade()
-            TopBar(client, state, status, sides, { looking = it.id to null }) {
+            TopBar(client, state, status, voice.call.on, sides, { looking = it.id to null }, { onPage(it) }) {
                 focus.clearFocus()
                 slide.settle(true)
             }
-            val blur by animateDpAsState(if (picker.open == null) 0.dp else 10.dp, label = "under the slider")
             Column(
                 Modifier.align(Alignment.BottomCenter).widthIn(max = 720.dp).fillMaxWidth().onSizeChanged { foot = it.height }
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 6.dp).then(if (blur > 0.dp) Modifier.blur(blur, BlurredEdgeTreatment.Unbounded) else Modifier),
+                    .padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 6.dp),
                 Arrangement.spacedBy(8.dp),
             ) {
                 state.project?.let { scout -> scout.approvals.firstOrNull()?.let { ApprovalCard(client, scout, it) } }
@@ -227,9 +248,18 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
                 } else ComposerBar(composer, client, voice, state, status, picker, menu, typing)
             }
             AttachCard(menu, composer, client, state)
-            PickerOverlay(picker)
         }
     }
+    continuing?.let { (chat, target) ->
+        // The folder it works in over there: the paths here mean nothing on the other computer.
+        FolderSheet(client, status, "Continue on ${target.name}", "Continue here", { folder ->
+            scope.launch {
+                val problem = client.continueChat(chat, target, folder.path)
+                if (problem != null) client.toast(problem) else slide.settle(false)
+            }
+        }, { continuing = null }, on = target)
+    }
+    ModelSheet(picker, state)
     if (saved) SavedChatsSheet(client, onOpen = { slide.settle(false) }) { saved = false }
     if (scouts) ScoutsSheet(client, state, onOpen = { slide.settle(false) }, onThread = { project, thread -> looking = project to thread }) { scouts = false }
     looking?.let { (id, thread) ->
@@ -273,7 +303,10 @@ private fun BoxScope.FootFade(height: Dp) {
 }
 
 @Composable
-private fun TopBar(client: VisionClient, state: ChatsState, status: VisionClient.Status, modifier: Modifier, onProject: (Project) -> Unit, onMenu: () -> Unit) {
+private fun TopBar(
+    client: VisionClient, state: ChatsState, status: VisionClient.Status, inCall: Boolean, modifier: Modifier, onProject: (Project) -> Unit, onPage: (Page) -> Unit,
+    onMenu: () -> Unit,
+) {
     val panes = LocalPanes.current
     val others = state.chats.filter { it.id != state.active?.id }
     val badge = if (others.any { it.waiting } || state.needs > (state.project?.let { it.needs(state.counts(it)) } ?: 0)) panes.waiting else if (others.any { it.busy }) panes.working else null
@@ -291,16 +324,58 @@ private fun TopBar(client: VisionClient, state: ChatsState, status: VisionClient
                 val scout = state.project
                 if (words != null && state.messages.isNotEmpty()) Capsule(words) else if (scout != null) ScoutPill(scout, state) { onProject(scout) }
             }
-            val chat = state.active
-            if (status.current != null) GlassButton(
-                Icons.Computer, "Open on computer", enabled = status.link == Link.Online && chat != null && !chat.onPhone && chat.source != "terminal", glyph = 23.dp,
-            ) { client.talk.openOnComputer() }
+            // How much of the brain's limits is spent, a tap away from Usage; mid-call the corner is the voice's settings.
+            if (status.current != null) {
+                if (inCall) GlassButton(Icons.Settings, "Settings") { onPage(Page.Settings) }
+                else UsageRing(client, state, status) { onPage(Page.Usage) }
+            }
         }
         val trouble = if (state.onPhone) null else if (status.link == Link.Rejected) {
             "The access key was rejected. Run `vision pair` on the computer and scan the code again, in Settings."
         } else status.trouble
         AnimatedVisibility(trouble != null) {
             Capsule(trouble.orEmpty().replace("`", ""), Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+        }
+    }
+}
+
+/** The line under the scout on a fresh chat: one pick per launch, so it holds still between chats. */
+private val greeting = listOf("What are we on?", "What's next?", "Where were we?", "What can I do?").random()
+
+/**
+ * The top bar's usage ring: the percent used inside a ring that fills to it, green under 60, yellow under 85 and red past
+ * that, as the widgets have it. A dash until the computer's usage has been read; read again as the chat comes online and
+ * after each reply, at most once a minute.
+ */
+@Composable
+private fun UsageRing(client: VisionClient, state: ChatsState, status: VisionClient.Status, onClick: () -> Unit) {
+    val cards by client.usageSeen.collectAsStateWithLifecycle()
+    val online = status.link == Link.Online
+    val busy = state.active?.busy == true
+    LaunchedEffect(online, busy, status.current?.id) { if (online && !busy) client.refreshUsage() }
+    val percent = cards?.let { ringPercent(it, state.active?.provider.orEmpty()) }
+    val fraction by animateFloatAsState(((percent ?: 0.0) / 100).toFloat().coerceIn(0f, 1f), label = "usage")
+    val panes = LocalPanes.current
+    val tint = when {
+        (percent ?: 0.0) >= 85 -> panes.red
+        (percent ?: 0.0) >= 60 -> Color(0xFFFFCC00)
+        else -> panes.green
+    }
+    val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+    Glass(percent?.let { "Usage, ${it.roundToInt()} percent used" } ?: "Usage", onClick = onClick) {
+        Box(
+            Modifier.size(30.dp).drawBehind {
+                val line = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+                val inset = 1.dp.toPx()
+                drawCircle(track, size.minDimension / 2 - inset, style = line)
+                drawArc(tint, -90f, 360 * fraction, false, Offset(inset, inset), Size(size.width - 2 * inset, size.height - 2 * inset), style = line)
+            },
+            Alignment.Center,
+        ) {
+            Text(
+                percent?.let { "${it.roundToInt()}" } ?: "–", color = MaterialTheme.colorScheme.onSurface, maxLines = 1,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+            )
         }
     }
 }
@@ -313,34 +388,67 @@ private fun EmptyChat(client: VisionClient, state: ChatsState, status: VisionCli
         Arrangement.Center, Alignment.CenterHorizontally,
     ) {
         val scout = state.project
-        if (scout == null) Scout(if (state.onPhone) Mood.of(Link.Online) else Mood.of(status.link), 99.dp)
-        else Buddy(scout.look, if (status.link == Link.Online) Mood.of(scout.mood) else Mood.of(status.link), 141.dp)
         val chat = state.active
-        val folder = chat?.folder ?: state.nextFolder?.label ?: picker.catalogue?.folder.orEmpty()
+        // Opened from another computer's row: its title holds the screen while that computer says hello.
+        val opening = chat?.takeIf { it.id == state.landing && status.link != Link.Offline }
+        if (scout == null) Scout(if (opening != null) Mood.Focused else if (state.onPhone) Mood.of(Link.Online) else Mood.of(status.link), 99.dp, pettable = true)
+        else Buddy(scout.look, if (status.link == Link.Online) Mood.of(scout.mood) else Mood.of(status.link), 141.dp)
         val ink = MaterialTheme.colorScheme.onSurfaceVariant
-        if (state.onPhone) {
+        val fresh = scout == null && opening == null && (status.current != null || state.onPhone)
+        if (fresh && (state.onPhone || status.link == Link.Online || status.link == Link.Connecting)) Text(
+            greeting, Modifier.padding(top = 16.dp).padding(horizontal = 36.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleLarge,
+        )
+        if (opening != null) Column(Modifier.padding(top = 18.dp).padding(horizontal = 36.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+            Text(state.name(opening), textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            Text("Opening on ${status.current?.name ?: "the other computer"}…", color = ink, style = MaterialTheme.typography.bodySmall)
+        } else if (state.onPhone && status.others.isEmpty()) {
             val model = chat?.model ?: state.phoneModels.firstOrNull { it.id == state.nextModel }?.label.orEmpty()
-            Row(Modifier.padding(top = 22.dp).height(40.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+            Row(Modifier.padding(top = 14.dp).height(40.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
                 Icon(Icons.Phone, null, Modifier.size(16.dp), tint = ink)
                 Text("$model on this phone", style = MaterialTheme.typography.bodySmall, color = ink)
             }
-        } else if (status.link != Link.Online && chat == null && (state.phoneModels.isNotEmpty() || status.current == null)) {
-            Spacer(Modifier.height(22.dp))
+        } else if (!state.onPhone && status.link != Link.Online && chat == null && (state.phoneModels.isNotEmpty() || status.current == null)) {
+            Spacer(Modifier.height(14.dp))
             if (state.phoneModels.isEmpty()) TextButton({ onPage(Page.Models) }) { Text("Get a model for this phone") }
             else TextButton({ client.talk.startOnPhone() }) { Text("Chat on this phone instead") }
-        } else if (status.link == Link.Online && folder.isNotEmpty()) {
-            Spacer(Modifier.height(22.dp))
-            // A project's folder is the project's, so there is nothing to pick.
-            val fixed = chat?.project?.isNotEmpty() == true
-            Row(
-                Modifier.padding(horizontal = 36.dp).press(!fixed, "Choose another folder") { onPage(Page.Folder) }.height(40.dp),
-                Arrangement.spacedBy(7.dp), Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Folder, null, Modifier.size(16.dp), tint = ink)
-                Text(folder, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall, color = ink)
-                if (!fixed) Icon(Icons.Down, null, Modifier.size(12.dp), tint = ink)
-            }
+        } else if (scout == null) PlaceLine(state, status, picker) { onPage(Page.Folder) }
+    }
+}
+
+/**
+ * Where a fresh chat runs and works, one plain line under the greeting: "● Laptop · src ›". The computer is named when
+ * several are paired, with its state as a dot; a tap picks another folder, or computer. Gone once something is said.
+ */
+@Composable
+private fun PlaceLine(state: ChatsState, status: VisionClient.Status, picker: Picker, onTap: () -> Unit) {
+    val chat = state.active
+    val several = status.others.isNotEmpty() && (state.drafting || chat == null)
+    val folder = (chat?.folder ?: state.nextFolder?.label ?: picker.catalogue?.folder).orEmpty().takeIf { status.link == Link.Online && !state.onPhone && it.isNotEmpty() }
+    if (!several && folder == null) return
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    val panes = LocalPanes.current
+    val dot = when (status.link) {
+        Link.Online -> panes.green
+        Link.Connecting -> panes.working
+        else -> ink.copy(alpha = 0.5f)
+    }
+    Row(
+        Modifier.padding(top = 10.dp).padding(horizontal = 36.dp).press(sink = 0.96f, label = "Choose another computer or folder", onClick = onTap).height(40.dp).padding(horizontal = 12.dp),
+        Arrangement.spacedBy(7.dp), Alignment.CenterVertically,
+    ) {
+        if (state.onPhone) {
+            Icon(Icons.Computer, null, Modifier.size(15.dp), tint = ink)
+            Text("Run on a computer", style = MaterialTheme.typography.bodyMedium)
+        } else if (several) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+            Text(status.current?.name.orEmpty(), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+            if (folder != null) Text("·", color = ink.copy(alpha = 0.6f))
         }
+        if (folder != null) {
+            Icon(Icons.Folder, null, Modifier.size(15.dp), tint = ink)
+            Text(Message.baseName(folder).ifEmpty { folder }, Modifier.weight(1f, fill = false), ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+        }
+        Icon(Icons.Right, null, Modifier.size(12.dp), tint = ink.copy(alpha = 0.6f))
     }
 }
 
