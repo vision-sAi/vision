@@ -31,6 +31,21 @@ final class VoiceEngine: ObservableObject {
     private var previewOpen = false {
         didSet { if !previewOpen { machinePreviewLoop?.cancel() } }
     }
+    /// Vision's voice comes out of the loudspeaker (true, the default) or the earpiece: the voice dock's speaker button.
+    @Published var onSpeaker = true {
+        didSet { if running { routeOutput() } }
+    }
+
+    /// The loudspeaker is the call's default (`.defaultToSpeaker`); the earpiece is that option taken off. Headphones
+    /// and Bluetooth win either way.
+    private func routeOutput() {
+        let session = AVAudioSession.sharedInstance()
+        var options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
+        if onSpeaker { options.insert(.defaultToSpeaker) }
+        guard session.categoryOptions != options else { return }
+        try? session.setCategory(.playAndRecord, mode: session.mode, options: options)
+    }
+
     /// The microphone is off. The engine keeps running: it is still cancelling echo and the
     /// reply still plays, we simply hear nothing.
     @Published var muted = false {
@@ -307,6 +322,7 @@ final class VoiceEngine: ObservableObject {
             throw error
         }
         running = true
+        routeOutput()
     }
 
     func stop() {

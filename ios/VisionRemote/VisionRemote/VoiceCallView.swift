@@ -1,38 +1,92 @@
+import AVFoundation
 import Combine
 import SwiftUI
 import UIKit
 
-/// Live voice mode's controls, in the composer's bottom row while a call runs: mute and end.  The call lives in the chat itself, the way ChatGPT's does: what you say and what
-/// Vision says stream into the transcript as ordinary turns, and the keyboard stays live, so you can
-/// type into the same call.  A spoken turn is sent as soon as it is heard.
-struct CallControls: View {
+/// Live voice mode's dock, in the composer's place while a call runs, as in the Claude app: what it's doing and the
+/// words it's hearing, a big microphone (a tap mutes) breathing with your voice, and under it "+", the model, the
+/// speaker and ✕ to hang up. The call lives in the chat itself: what you say and what Vision says stream into the
+/// transcript as ordinary turns.
+struct VoiceDock<Attach: View, Model: View>: View {
     @ObservedObject var call: VoiceCall
     var onEnd: () -> Void
+    @ViewBuilder var attach: () -> Attach
+    @ViewBuilder var model: () -> Model
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button { call.engine.muted.toggle() } label: {
-                Image(systemName: call.engine.muted ? "mic.slash.fill" : "mic.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 36, height: 36)
-                    .background(Color(.tertiarySystemFill), in: Circle())
-                    .foregroundStyle(call.engine.muted ? Color.red : Color.primary)
-                    .contentShape(Circle())
+        VStack(spacing: 14) {
+            Text(call.engine.interimTranscript.isEmpty ? call.dockCaption : call.engine.interimTranscript)
+                .font(.footnote)
+                .foregroundStyle(call.engine.interimTranscript.isEmpty ? Color.secondary.opacity(0.8) : Color.primary)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .frame(minHeight: 18)   // a blank caption keeps its line: the mic doesn't jump
+                .padding(.horizontal, 24)
+                .contentTransition(.opacity)
+                .animation(.easeInOut(duration: 0.2), value: call.dockCaption)
+            micButton
+            HStack(spacing: 10) {
+                attach()
+                    .frame(width: 48, height: 48)
+                    .modifier(ComposerGlass(interactive: true, radius: 24))
+                model()
+                    .padding(.horizontal, 14)
+                    .frame(height: 48)
+                    .modifier(ComposerGlass(interactive: true, radius: 24))
+                Spacer(minLength: 0)
+                Button { call.engine.onSpeaker.toggle() } label: {
+                    Image(systemName: call.engine.onSpeaker ? "speaker.wave.2" : "iphone")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .modifier(ComposerGlass(interactive: true, radius: 24))
+                .accessibilityLabel(call.engine.onSpeaker ? "Speaker on, switch to the earpiece" : "Earpiece, switch to the speaker")
+                Button(action: onEnd) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(Color.black)
+                        .frame(width: 48, height: 48)
+                        .background(Circle().fill(Color.white))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("End voice chat")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(call.engine.muted ? "Unmute" : "Mute")
-            Button(action: onEnd) {
-                Image(systemName: "phone.down.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 36, height: 36)
-                    .background(Color.red, in: Circle())
-                    .foregroundStyle(.white)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("End voice chat")
         }
-        .fixedSize()
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+
+    /// The microphone: glass, ringed by a halo that swells with your voice (and breathes while Vision talks).
+    private var micButton: some View {
+        let muted = call.engine.muted
+        return Button { call.engine.muted.toggle() } label: {
+            Image(systemName: muted ? "mic.slash" : "mic")
+                .font(.system(size: 24, weight: .regular))
+                .foregroundStyle(muted ? Color.red : Color.primary)
+                .frame(width: 64, height: 64)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .modifier(ComposerGlass(interactive: true, radius: 32))
+        .background {
+            TimelineView(.animation(paused: !call.engine.speaking)) { context in
+                let breath = call.engine.speaking
+                    ? 0.12 + 0.08 * sin(context.date.timeIntervalSinceReferenceDate * 3.2) : 0
+                let swell = muted ? 0 : min(1, call.engine.level * 1.6) * 0.45 + breath
+                ZStack {
+                    // One halo, only while there is sound: at rest the mic sits plain.
+                    Circle().fill(Color.accentColor.opacity(0.12)).scaleEffect(1 + swell * 0.8)
+                }
+                .frame(width: 64, height: 64)
+                .animation(.easeOut(duration: 0.12), value: swell)
+            }
+            .allowsHitTesting(false)
+        }
+        .accessibilityLabel(muted ? "Unmute" : "Mute")
     }
 }
 
@@ -104,6 +158,19 @@ final class VoiceCall: ObservableObject {
         }
     }
 
+    /// The voice dock's line over the microphone.
+    var dockCaption: String {
+        switch phase {
+        case .starting: return "Starting…"
+        case .listening: return engine.muted ? "Muted" : engine.hearing ? "Listening…" : ""   // quiet until there is something to say
+        case .transcribing: return "Hearing you out…"
+        case .missed: return "Didn't catch that"
+        case .waiting: return "Thinking…"
+        case .speaking: return "Speaking…"
+        case .failed(let why): return why.prefix(1).uppercased() + why.dropFirst()
+        }
+    }
+
     /// The composer's placeholder during a call: where it is, and that typing works too.
     var prompt: String {
         switch phase {
@@ -123,6 +190,7 @@ final class VoiceCall: ObservableObject {
         self.sessionID = sessionID
         phase = .starting
         engine.muted = false
+        engine.onSpeaker = true
         UIApplication.shared.isIdleTimerDisabled = true
         guard await VoiceEngine.requestPermission() else {
             phase = .failed("microphone is off — enable it in Settings")
@@ -263,7 +331,9 @@ final class VoiceCall: ObservableObject {
 
     private func recoverAudio(after delay: Duration) {
         audioRecovery?.cancel()
-        phase = .starting
+        // Only a call that had stopped says "Starting…" again. The voice-processing unit changes the route as
+        // every call begins, and saying it twice made the dock's line blink: Starting, nothing, Starting, nothing.
+        if case .failed = phase { phase = .starting }
         let currentSession = sessionID
         audioRecovery = Task { [weak self] in
             try? await Task.sleep(for: delay)
@@ -396,5 +466,125 @@ final class VoiceCall: ObservableObject {
         busy = value
         guard !value else { return }
         if phase == .waiting, !engine.speaking { phase = .listening }
+    }
+}
+
+// MARK: - dictation
+
+/// The composer's microphone: records what you say, then puts the words in the composer to read over and send, the
+/// Claude app's dictation. The words come from the computer's Whisper, or the phone's own recogniser in a phone chat.
+@MainActor
+final class Dictation: ObservableObject {
+    enum State: Equatable { case idle, recording, transcribing }
+
+    @Published private(set) var state: State = .idle
+    /// 0…1, the microphone's loudness, for the bars while recording.
+    @Published private(set) var level: Double = 0
+    @Published private(set) var started: Date?
+
+    private var recorder: AVAudioRecorder?
+    private var meter: Timer?
+
+    /// Starts recording; the reason it couldn't otherwise.
+    func start() async -> String? {
+        guard state == .idle else { return nil }
+        guard await VoiceEngine.requestPermission() else { return "The microphone is off for Vision. Turn it on in Settings." }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString).wav")
+        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
+                                       AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                                       AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+            try session.setActive(true)
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            recorder.isMeteringEnabled = true
+            guard recorder.record() else { throw CocoaError(.fileWriteUnknown) }
+            self.recorder = recorder
+        } catch {
+            AudioPlayer.deactivateSession()
+            return "Couldn't start the microphone: \(error.localizedDescription)"
+        }
+        state = .recording
+        started = Date()
+        meter = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.sample() }
+        }
+        return nil
+    }
+
+    private func sample() {
+        guard let recorder, recorder.isRecording else { return }
+        recorder.updateMeters()
+        let db = Double(recorder.averagePower(forChannel: 0))   // -160…0
+        let target = max(0, min(1, (db + 50) / 50))
+        level = level * 0.6 + target * 0.4
+    }
+
+    /// Stops and returns the words heard (empty when nothing was).
+    func finish(client: VisionClient) async throws -> String {
+        guard state == .recording, let recorder else { return "" }
+        let url = recorder.url
+        stopRecording()
+        state = .transcribing
+        defer {
+            state = .idle
+            try? FileManager.default.removeItem(at: url)
+        }
+        if client.onPhone {
+            guard await PhoneSpeech.requestPermission() else { throw PhoneError.unavailable("Speech recognition is off for Vision. Turn it on in Settings.") }
+            return try await PhoneSpeech.transcribe(url).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return try await client.transcribe(url).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Throws the recording away.
+    func cancel() {
+        guard state == .recording, let recorder else { return }
+        let url = recorder.url
+        stopRecording()
+        try? FileManager.default.removeItem(at: url)
+        state = .idle
+    }
+
+    private func stopRecording() {
+        meter?.invalidate()
+        meter = nil
+        recorder?.stop()
+        recorder = nil
+        level = 0
+        started = nil
+        AudioPlayer.deactivateSession()
+    }
+}
+
+/// While dictating: a few bars moving with your voice and the seconds so far, in the composer's row.
+struct DictationMeter: View {
+    @ObservedObject var dictation: Dictation
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if dictation.state == .transcribing {
+                ProgressView().controlSize(.small)
+                Text("Writing it down…").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 3) {
+                    ForEach(0..<5, id: \.self) { i in
+                        let shape = [0.55, 0.85, 1.0, 0.8, 0.6][i]
+                        Capsule()
+                            .fill(Color.red)
+                            .frame(width: 3, height: 4 + 16 * dictation.level * shape)
+                    }
+                }
+                .frame(height: 20)
+                .animation(.easeOut(duration: 0.08), value: dictation.level)
+                if let started = dictation.started {
+                    Text(started, style: .timer)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .fixedSize()
     }
 }

@@ -38,7 +38,7 @@ struct ChatsView: View, Equatable {
     var onClose: (() -> Void)? = nil
 
     enum Sheet: String, Identifiable {
-        case library, scheduled, sessions, usage, settings
+        case library, scheduled, sessions, settings
         var id: String { rawValue }
     }
 
@@ -132,13 +132,11 @@ struct ChatsView: View, Equatable {
                 header
                     .padding(.top, 8)
                     .padding(.bottom, 10)
-                searchField
-                    .padding(.bottom, 6)
                 if !searching {
                     projectsRow
                     ForEach(drawerScouts) { scout in scoutRow(scout) }
                     navRow("Library", icon: "books.vertical", sheet: .library)
-                    navRow("Usage", icon: "gauge.with.dots.needle.67percent", sheet: .usage)
+                    navRow("Chat history", icon: "bubble.left.and.bubble.right", sheet: .sessions)
                 }
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
@@ -154,7 +152,7 @@ struct ChatsView: View, Equatable {
             }
 
             Group {
-                if searching { if !rows.isEmpty { sectionTitle("Chats") } } else { chatsTitle }
+                if !searching || !rows.isEmpty { sectionTitle("Recents") }
                 if searching && titled.isEmpty && messageHits.isEmpty {
                     Text("Nothing matches")
                         .themeFont(.body)
@@ -217,7 +215,6 @@ struct ChatsView: View, Equatable {
                 case .library: LibraryView()
                 case .scheduled: ScheduledView()
                 case .sessions: SessionsView()
-                case .usage: UsageView()
                 case .settings: SettingsView()
                 }
             }
@@ -347,24 +344,6 @@ struct ChatsView: View, Equatable {
             .padding(.bottom, 4)
             .padding(.horizontal, 12)
             .accessibilityAddTraits(.isHeader)
-    }
-
-    /// The Chats title, with earlier conversations a small clock button at its end.
-    private var chatsTitle: some View {
-        HStack(alignment: .lastTextBaseline) {
-            sectionTitle("Chats")
-            Spacer()
-            Button { sheet = .sessions } label: {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 4)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Earlier conversations")
-        }
     }
 
     private var searchField: some View {
@@ -530,11 +509,21 @@ struct ChatsView: View, Equatable {
                     .frame(width: 8, height: 8)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(chat.title.isEmpty ? "New chat" : chat.title)
-                    .themeFont(size: 17)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                // The time sits up beside the title, as in Messages: the line under it then has room for the
+                // computer and the model.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(chat.title.isEmpty ? "New chat" : chat.title)
+                        .themeFont(size: 17)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Text(status(chat))
+                        .themeFont(.caption)
+                        .foregroundStyle(chat.waiting ? AnyShapeStyle(Color.purple) : AnyShapeStyle(.tertiary))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
                 HStack(spacing: 5) {
                     if chat.isTerminal {
                         Image(systemName: "terminal").imageScale(.small)
@@ -542,8 +531,8 @@ struct ChatsView: View, Equatable {
                         Image(systemName: "iphone").imageScale(.small)
                             .accessibilityLabel("On this iPhone")
                     }
-                    // With more than one computer paired, every row says which computer it's on, in place of the
-                    // model: the drawer has room for one name and the time, no more.
+                    // With more than one computer paired, every row says which computer it's on first; the model
+                    // and effort follow, and give way first when the line runs short.
                     if client.hasOtherMachines {
                         if chat.source == "phone" {
                             Text("iPhone")
@@ -553,13 +542,13 @@ struct ChatsView: View, Equatable {
                                 .truncationMode(.tail)
                                 .layoutPriority(-1)
                         }
-                        Text("·")
-                    } else if !chat.model.isEmpty {
-                        Text(chat.model + (chat.effort.isEmpty ? "" : " \(chat.effort)"))
-                            .layoutPriority(-1)
-                        Text("·")
+                        if !chat.model.isEmpty { Text("·") }
                     }
-                    Text(status(chat))
+                    if !chat.model.isEmpty {
+                        Text(chat.model + (chat.effort.isEmpty ? "" : " " + ModelPickerState.effortTitle(chat.effort)))
+                            .truncationMode(.tail)
+                            .layoutPriority(-2)
+                    }
                 }
                 .themeFont(.footnote)
                 .foregroundStyle(.secondary)
@@ -572,11 +561,11 @@ struct ChatsView: View, Equatable {
     }
 
     private func status(_ chat: ChatInfo) -> String {
-        if chat.waiting { return "needs your answer" }
+        if chat.waiting { return "needs you" }
         if chat.busy { return "working…" }
-        guard chat.updated > 0 else { return "idle" }
+        guard chat.updated > 0 else { return "" }
         let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .short
+        f.unitsStyle = .abbreviated
         return f.localizedString(for: Date(timeIntervalSince1970: chat.updated), relativeTo: Date())
     }
 }
@@ -858,68 +847,68 @@ struct FolderPickerView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if choosesComputer {
-                    computers
-                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-                if !recent.isEmpty {
-                    Section {
-                        ForEach(recent) { place in
-                            Button { pick(place.path) } label: {
-                                PlaceRow(symbol: "clock.arrow.circlepath", name: Self.name(of: place.label),
-                                         detail: Self.parent(of: place.label))
-                            }
-                            .foregroundStyle(.primary)
-                            .accessibilityLabel(place.label)
-                        }
-                    } header: {
-                        sectionHeader("Recent")
-                    }
-                }
-                if let listing {
-                    Section {
-                        ForEach(listing.folders) { folder in
-                            Button { open(folder.path) } label: {
-                                HStack(spacing: 0) {
-                                    PlaceRow(symbol: "folder.fill", name: folder.name, detail: nil)
-                                    Spacer(minLength: 8)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
-                                        .accessibilityHidden(true)
+            // The computers above a plain scroll of rows. A pinned inset (or a list row) left a large empty band
+            // under the title in this sheet: the scroll took the bar's height again on top of it.
+            VStack(spacing: 0) {
+            if choosesComputer { computers.padding(.top, 4).padding(.bottom, 6) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    if !recent.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            sectionHeader("Recent")
+                            rows(recent) { place in
+                                Button { pick(place.path) } label: {
+                                    PlaceRow(symbol: "clock", name: Self.name(of: place.label),
+                                             detail: Self.parent(of: place.label))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
                                 }
+                                .buttonStyle(PlaceButtonStyle())
+                                .accessibilityLabel(place.label)
                             }
-                            .foregroundStyle(.primary)
                         }
-                        if listing.folders.isEmpty {
-                            Text("No folders in here")
-                                .themeFont(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                        }
-                        if let more = listing.more, more > 0 {
-                            Text("and \(more) more").themeFont(.subheadline).foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        browseHeader(listing)
                     }
-                } else if let error {
-                    ContentUnavailableView("Can't see the folders", systemImage: "folder.badge.questionmark",
-                                           description: Text(error))
-                        .listRowBackground(Color.clear)
-                } else {
-                    HStack { Spacer(); ProgressView(); Spacer() }
-                        .padding(.vertical, 24)
-                        .listRowBackground(Color.clear)
+                    if let listing {
+                        VStack(alignment: .leading, spacing: 4) {
+                            browseHeader(listing)
+                            rows(listing.folders) { folder in
+                                Button { open(folder.path) } label: {
+                                    HStack(spacing: 0) {
+                                        PlaceRow(symbol: "folder.fill", name: folder.name, detail: nil)
+                                        Spacer(minLength: 8)
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(.tertiary)
+                                            .accessibilityHidden(true)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PlaceButtonStyle())
+                            }
+                            if listing.folders.isEmpty {
+                                Text("No folders in here")
+                                    .themeFont(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 16)
+                            }
+                            if let more = listing.more, more > 0 {
+                                Text("and \(more) more").themeFont(.subheadline).foregroundStyle(.secondary).padding(.top, 6)
+                            }
+                        }
+                    } else if let error {
+                        ContentUnavailableView("Can't see the folders", systemImage: "folder.badge.questionmark",
+                                               description: Text(error))
+                    } else {
+                        HStack { Spacer(); ProgressView(); Spacer() }
+                            .padding(.vertical, 24)
+                    }
                 }
+                .padding(.horizontal, 22)
+                .padding(.top, choosesComputer ? 8 : 4)
             }
-            .listSectionSpacing(18)
-            .scrollContentBackground(.hidden)
             .contentMargins(.bottom, 96, for: .scrollContent)
+            }
             .themeFont(.body)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -938,6 +927,16 @@ struct FolderPickerView: View {
         .presentationBackground(Color(.secondarySystemBackground))   // solid: the glass let the chat wash it out
     }
 
+    /// Rows with a hairline between each, inset to the text like a list's.
+    private func rows<Item: Identifiable, Row: View>(_ items: [Item], @ViewBuilder row: @escaping (Item) -> Row) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                if i > 0 { Divider().padding(.leading, 36) }
+                row(item).padding(.vertical, 9)
+            }
+        }
+    }
+
     private var choosesComputer: Bool { onPickOn != nil && client.hasOtherMachines }
 
     private func sectionHeader(_ text: String) -> some View {
@@ -949,15 +948,15 @@ struct FolderPickerView: View {
 
     /// Where the browse list is: a back chevron to the folder above, then this folder's name over its path.
     private func browseHeader(_ listing: FolderListing) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             if !listing.parent.isEmpty {
                 Button { open(listing.parent) } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .bold))
-                        .frame(width: 28, height: 28)
-                        .background(Color(.tertiarySystemFill), in: Circle())
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 22, height: 28)
+                        .contentShape(Rectangle())
                 }
-                .foregroundStyle(.primary)
+                .foregroundStyle(.tint)
                 .accessibilityLabel("Up one level")
             }
             VStack(alignment: .leading, spacing: 1) {
@@ -1026,13 +1025,13 @@ struct FolderPickerView: View {
                         HStack(spacing: 7) {
                             Image(systemName: Self.symbol(for: saved.name))
                                 .font(.system(size: 14, weight: .semibold))
-                            Text(saved.name).themeFont(.subheadline, weight: .semibold).lineLimit(1)
+                            Text(Self.shortName(saved.name)).themeFont(.subheadline, weight: .semibold).lineLimit(1)
                             if away {
                                 Circle().fill(.orange).frame(width: 6, height: 6)
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
                         .foregroundStyle(on ? Color.white : Color.primary)
                         .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color(.tertiarySystemFill)),
                                     in: Capsule())
@@ -1048,6 +1047,18 @@ struct FolderPickerView: View {
             .animation(.snappy(duration: 0.2), value: target?.id)
         }
         .sensoryFeedback(.selection, trigger: target?.id)
+    }
+
+    /// A computer's name as a chip shows it: Windows' made-up "DESKTOP-2OE17TV" is just "Desktop",
+    /// "doms-Mac-mini.local" is "doms Mac mini".
+    static func shortName(_ name: String) -> String {
+        var n = name
+        if n.hasSuffix(".local") { n = String(n.dropLast(6)) }
+        for (prefix, word) in [("DESKTOP-", "Desktop"), ("LAPTOP-", "Laptop")] where n.uppercased().hasPrefix(prefix) {
+            let tail = n.dropFirst(prefix.count)
+            if tail.count >= 6, tail.allSatisfy({ $0.isUppercase || $0.isNumber }) { return word }
+        }
+        return n.replacingOccurrences(of: "-", with: " ")
     }
 
     /// A laptop for a name that says so, a Mac for a Mac, a desktop otherwise.
@@ -1107,19 +1118,29 @@ struct FolderPickerView: View {
 
 
 /// A folder in the picker: its glyph in a soft accent tile, the name, and where it is in smaller type underneath.
+/// A folder row's press: the row dims a little, as a list row would highlight.
+private struct PlaceButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.primary)
+            .opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}
+
 private struct PlaceRow: View {
-    let symbol: String
+    let symbol: String?
     let name: String
     let detail: String?
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.tint)
-                .frame(width: 30, height: 30)
-                .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .accessibilityHidden(true)
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(.tint)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(name).lineLimit(1)
                 if let detail, !detail.isEmpty {
