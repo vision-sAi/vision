@@ -386,14 +386,6 @@ class ConversationTest {
         assertEquals(0, state.messages.single().shellCode)
     }
 
-    @Test fun `a suggestion goes once something is said`() {
-        hello(chat())
-        hear("suggestion", "chat" to "a", "text" to "run the tests")
-        assertEquals("run the tests", state.active!!.suggestion)
-        talk.send(Outgoing("no"))
-        assertEquals("", state.active!!.suggestion)
-    }
-
     @Test fun `plan mode and compacting ask the computer for the chat on screen`() {
         hear("hello", "chats" to listOf(chat("a", "mode" to "plan")), "compact" to true)
         assertEquals("plan", state.active!!.mode)

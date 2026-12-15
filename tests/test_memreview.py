@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vision import memory, memreview, suggest
+from vision import memory, memreview, oneshot
 from vision.config import Config
 
 CONVO = [
@@ -29,8 +29,8 @@ class MemReviewTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(self.tmp.cleanup)
-        suggest._failed.clear()
-        self.addCleanup(suggest._failed.clear)
+        oneshot._failed.clear()
+        self.addCleanup(oneshot._failed.clear)
 
     # -- parsing
     def test_parse_takes_the_json_array_out_of_prose_and_drops_bad_entries(self):
@@ -123,7 +123,7 @@ class MemReviewTests(unittest.TestCase):
         boom = mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("claude", 1))
         with mock.patch("vision.clis.find_cli", side_effect=lambda n: n), boom:
             self.assertEqual(memreview.proposals(cfg, CONVO), [])
-        suggest._failed.clear()
+        oneshot._failed.clear()
         with mock.patch("vision.clis.find_cli", side_effect=lambda n: n), mock.patch("subprocess.run", side_effect=_claude_said("[]")):
             self.assertEqual(memreview.proposals(cfg, CONVO), [])
         self.assertEqual(memreview.proposals(cfg, [{"role": "user", "text": "hi"}]), [])

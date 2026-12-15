@@ -92,7 +92,6 @@ def scene_chat(s: ui.ChatScreen) -> None:
     e.footer = "Worked for 48.4s · done 12:41 PM"
     s.add(ui.notice_grid("checkpoint saved"))
     s.add(ui.notice_grid("the quota is nearly used up: 9% left of the weekly window", "warn"))
-    s.suggestion = "Run the whole suite to be sure"
     s.scouts_fn = lambda: SCOUTS[:2]
 
 

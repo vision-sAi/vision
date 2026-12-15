@@ -136,7 +136,6 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             )
         )
         if (!sent) return false
-        editChat(chat.id) { it.copy(suggestion = "") }
         edit(chat.id) { list ->
             list + Message(
                 Role.User, text, imagePaths = attachments.filter(Message::isMedia), files = attachments.filterNot(Message::isMedia),
@@ -424,7 +423,6 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             }
             "done" -> done(chat, ev)
             "note" -> ev.string("text")?.let { text -> edit(chat) { it + Message(Role.Note, text) } }
-            "suggestion" -> editChat(chat) { it.copy(suggestion = ev.string("text").orEmpty()) }
             "shell" -> shell(chat, ev)
             "shell_output" -> edit(chat) { list ->
                 list.replaceLast({ it.role == Role.Shell && it.shellRunning && it.text == ev.string("text") }) {
@@ -435,7 +433,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     }
 
     private fun start(chat: String, ev: JsonObject) {
-        editChat(chat) { it.copy(busy = true, suggestion = "") }
+        editChat(chat) { it.copy(busy = true) }
         leftQueue.remove(chat)
         streamed[chat] = 0
         splitAt[chat] = 0
@@ -485,7 +483,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
     private fun shell(chat: String, ev: JsonObject) {
         val command = ev.string("text").orEmpty()
-        editChat(chat) { it.copy(shellRunning = ev.bool("running") == true, suggestion = "") }
+        editChat(chat) { it.copy(shellRunning = ev.bool("running") == true) }
         val isOpen = { m: Message -> m.role == Role.Shell && m.shellRunning && m.text == command }
         edit(chat) { list ->
             val ended = Message(Role.Shell, command, shellOutput = ev.string("output").orEmpty(), shellCode = ev.int("code"))

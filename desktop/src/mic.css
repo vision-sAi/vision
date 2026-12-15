@@ -22,3 +22,30 @@
 
 .composer .mic.transcribing { background: var(--hover); color: var(--text); padding: 0 10px 0 8px; cursor: progress; }
 .mic.transcribing .mic-icon { animation: pulse 1.2s ease-in-out infinite; }
+
+/* Voice mode (call.ts): the button beside the mic starts a call; during one the two give way to mute, a pill
+   saying where the call is (with how loud the microphone hears you) and ✕ to hang up. */
+.composer .talk.off { opacity: 0.4; cursor: default; }
+.composer .talk.off:hover { background: none; color: var(--dim); }
+.call { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.call[hidden] { display: none; }
+.call-pill {
+  display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 11px 0 10px; border-radius: 15px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--text);
+  font-size: 12.5px; white-space: nowrap; line-height: 1;
+}
+.call-level { position: relative; width: 8px; height: 8px; flex: none; }
+.call-level::before, .call-level::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--accent); }
+/* The halo grows with your voice. */
+.call-level::after { opacity: 0.3; transform: scale(calc(1 + var(--level, 0) * 2.2)); transition: transform 0.1s linear; }
+.call[data-phase="waiting"] .call-level::before, .call[data-phase="transcribing"] .call-level::before,
+.call[data-phase="starting"] .call-level::before { animation: pulse 1.2s ease-in-out infinite; }
+.call[data-phase="waiting"] .call-level::after, .call[data-phase="transcribing"] .call-level::after,
+.call[data-phase="starting"] .call-level::after, .call[data-phase="speaking"] .call-level::after { transform: none; opacity: 0; }
+.call[data-phase="speaking"] .call-level::before { animation: call-speak 0.9s ease-in-out infinite; }
+.call[data-phase="muted"] .call-pill { background: var(--hover); color: var(--dim); }
+.call[data-phase="muted"] .call-level::before { background: var(--dim); }
+.call[data-phase="muted"] .call-level::after { opacity: 0; }
+.call #call-mute[aria-pressed="true"] { color: var(--danger); }
+.call .call-end:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+@keyframes call-speak { 50% { transform: scale(1.5); } }

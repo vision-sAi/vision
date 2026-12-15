@@ -15,7 +15,7 @@ from dataclasses import dataclass
 MAX_PROPOSALS = 8        # more than fits a form, and more than one chat ever leaves
 TRANSCRIPT_CHARS = 40_000  # the end of a long conversation is what the facts came out of
 FACT_CHARS = 300
-MODELS = {"claude": "sonnet"}  # a step up from the suggestion's Haiku: a wrong fact outlives a wrong guess
+MODELS = {"claude": "sonnet"}  # a step up from the one-off default (Haiku): a wrong fact lasts
 
 PROMPT = """You review a conversation between a user and their assistant, Vision, for facts worth keeping in \
 Vision's long-term memory, which every later conversation reads.
@@ -108,7 +108,7 @@ def proposals(cfg, history: list[dict], timeout: float | None = None) -> list[Pr
     provider is asked first."""
     from vision import memory
     from vision.models import provider_for
-    from vision.suggest import one_shot
+    from vision.oneshot import one_shot
 
     if not any(m.get("role") == "assistant" for m in history):
         return []

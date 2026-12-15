@@ -723,6 +723,13 @@ microphone itself (macOS asks once) and sends a 16 kHz mono WAV to `POST /transc
 when the computer has a voice extra installed (hello `transcribe`) and is greyed while the voice is off, when
 `/transcribe` answers 503.
 
+The button after it starts voice mode, a call in the chat on screen as on the phone: just talk, and when you
+stop your words go in as a spoken turn (`message` with `voice`, `talk` and `speak`) and the reply is played a
+sentence at a time from the `audio` frames. Talk over Vision and it stops (the reply too, once it has begun);
+typing is answered out loud as well. During a call the bar shows mute, where the call is and ✕ to hang up,
+which sends `hush`; opening another chat hangs up too. Where the web view has no echo canceller the call is
+half duplex: nothing is heard while Vision talks.
+
 The desktop app notifies when a reply finishes or a chat asks something while its window isn't in front, when
 an agent's thread needs you or is ready for review, when a scout asks before running a command, and when a
 scout sends its status report. Settings › Notifications has a switch for each, the system's message sound,
@@ -752,17 +759,6 @@ chats, each with how it repeats and when it next runs, a switch to pause it, Run
 `scheduled` frames as they change. Its short form adds one: a reminder (the words come back as a notification) or
 a prompt sent into a chat you pick, once on a day this week, every day, on weekdays or every week. A scout's
 check-ins stay on the scout's page.
-
-After a typed reply, as in Claude Code's terminal, `vision serve` guesses the message you would send next
-(`vision/suggest.py`: one small call with the last few turns, whatever brain the chat is on: Claude's Haiku
-when Claude Code is installed, else Codex's newest Luna model, else Grok; one whose call fails, signed out
-say, is passed over for ten minutes and the next asked, and providers switched off in `[providers]` never are) and sends it
-as a `suggestion` frame, also kept in the chat's snapshot until the next message. The app shows it as the
-empty composer's grey text: the faded arrow sends it, and tapping the text puts it in the composer, selected,
-to change or type straight over. The terminal does the same in its empty input box: Tab
-puts the guess in the box, Enter sends it. A terminal's own chat makes its guess itself (and passes it to
-the phone when the chat is listed there); one joined to a phone chat shows the server's. Calls get none, and
-`[remote] suggestions = false` turns it off everywhere.
 
 A chat started from the phone or the desktop app begins on the saved default model (`/default`), in
 `[remote] new_chat_folder` (empty: `[brain] workdir`, else the folder `vision serve` started in) and in

@@ -221,9 +221,8 @@ def welcome_renderable(message: str, hint: str = ""):
 
 
 # ---------------------------------------------------------------- input word wrap
-class Suggestion(Processor):
-    """The guess at the next message (vision/suggest.py), grey in the empty box as Claude Code draws it.
-    Display-only: Tab puts it in the box, Enter sends it (ChatScreen)."""
+class Placeholder(Processor):
+    """The grey text in the empty box (ChatScreen._ghost), drawn as Claude Code draws it. Display-only."""
 
     def __init__(self, text_fn: Callable[[], str]):
         self.text_fn = text_fn
@@ -2687,9 +2686,6 @@ class ChatScreen:
         # Ctrl-D on an empty box: True = the chat is handling the exit itself (the memory review first)
         self.on_quit: Callable[[], bool] = lambda: False
         self.placeholder = PLACEHOLDER
-        # What the user would likely send next, grey in the empty box ("" = none). Set it from any thread;
-        # sending anything, or a reply starting, clears it.
-        self.suggestion = ""
         # Shell mode, Claude Code's `!`: typed on an empty box it turns the box into a shell prompt; Enter
         # runs the line through on_shell (cli.py) instead of sending it. Esc, or Backspace on an empty box, leaves.
         self.shell_mode = False
@@ -2726,7 +2722,7 @@ class ChatScreen:
             multiline=True, wrap_lines=True, history=ConversationHistory(),
             prompt=lambda: [("class:shell.prompt", " " + SHELL_MARK)] if self.shell_mode else [("", " ")],
             height=Dimension(min=2, max=8), dont_extend_height=True, style="class:composer",
-            input_processors=[Suggestion(self._ghost), WordWrap()],
+            input_processors=[Placeholder(self._ghost), WordWrap()],
         )
         form_open = Condition(lambda: self._form is not None)
         picker_open = Condition(lambda: self._picker is not None)
@@ -2734,18 +2730,12 @@ class ChatScreen:
         overlay = picker_open | form_open
         kb = KeyBindings()
 
-        suggesting = Condition(lambda: bool(self._suggestion_shown()))
-
         @kb.add("enter", filter=~overlay & ~menu_open)
         def _send(event):
             if self.shell_mode:
                 self._run_shell(self.area.text)
                 return
-            self._submit(self.area.text or self._suggestion_shown())
-
-        @kb.add("tab", filter=~overlay & ~menu_open & suggesting)
-        def _take_suggestion(event):
-            self._set_text(self._suggestion_shown())
+            self._submit(self.area.text)
 
         @kb.add("c-j")
         def _newline(event):
@@ -3590,19 +3580,11 @@ class ChatScreen:
         self.area.buffer.document = Document(text, len(text))
 
     def _ghost(self) -> str:
-        """What sits grey in the empty box: the suggestion when there is one, else the placeholder (not while
-        a form or picker has the box, nor in shell mode). Only the suggestion is sent by Enter."""
-        if self._suggestion_shown():
-            return self.suggestion
+        """What sits grey in the empty box: the placeholder (not while a form or picker has the box, nor in
+        shell mode)."""
         if self.shell_mode or self._form is not None or self._picker is not None or self._qsel is not None:
             return ""
         return self.placeholder
-
-    def _suggestion_shown(self) -> str:
-        """The suggestion while the box is empty and free (no reply, form, picker or queued edit), else ""."""
-        if self.busy or self.shell_mode or self._form is not None or self._picker is not None or self._qedit is not None or self._qsel is not None:
-            return ""
-        return self.suggestion
 
     def _run_shell(self, text: str) -> None:
         """Enter in shell mode: the line goes to on_shell to run, and the box is a message box again."""
@@ -3648,7 +3630,6 @@ class ChatScreen:
         if not text.lstrip().startswith("/"):
             self.area.buffer.append_to_history()
         self.area.buffer.reset()  # reload working lines so Up sees this turn, not a stale snapshot
-        self.suggestion = ""
         (self.on_steer if steer else self.on_submit)(expand_images(text))
 
     def _picker_rows(self):
