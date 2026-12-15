@@ -15,6 +15,7 @@ struct EmptyChatView: View {
     var body: some View {
         VStack(spacing: 16) {
             VisionFace(mood: mood, width: 99, pettable: true)
+                .drawerSwipeGuard()   // stroking it is petting, not pulling the chats out
             if let line = greeting {
                 // A fresh chat says something, not just a face.
                 Text(line)
