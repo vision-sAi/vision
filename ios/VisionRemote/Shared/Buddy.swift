@@ -84,11 +84,104 @@ struct VisionFace: View {
     var mood: VisionFaceMood
     var width: CGFloat
     var animated = true
+    /// Stroking it up and down with a finger (a sideways swipe stays the drawer's): it squishes under the hand and leans into it, smiles and blushes,
+    /// and hearts float up; a light tick on each stroke. It settles back to its mood a moment after letting go.
+    var pettable = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var petted = false
+    @State private var lastY: CGFloat?
+    @State private var lastDirection: CGFloat = 0
+    @State private var travel: CGFloat = 0
+    /// Which way this drag went first: sideways is the chats drawer's, so it isn't petting.
+    @State private var sideways: Bool?
+    @State private var strokes = 0
+    @State private var squish: CGFloat = 0   // + pressed down, − stretched up after the hand
+    @State private var lean: Double = 0
+    @State private var letGo = 0
 
     var body: some View {
         let canvas = width / 0.7
-        BuddyView(hue: Self.hue, trait: "sprout", mood: mood.buddy, size: canvas, animated: animated, props: mood == .asleep)
+        // The feet sit at about 82 % down the square canvas: it squishes and leans from there.
+        let feet = UnitPoint(x: 0.5, y: 0.82)
+        BuddyView(hue: Self.hue, trait: "sprout", mood: petted ? "petted" : mood.buddy, size: canvas, animated: animated,
+                  props: mood == .asleep && !petted)
+            .scaleEffect(x: 1 + squish * 0.05, y: 1 - squish * 0.08, anchor: feet)
+            .rotationEffect(.degrees(lean), anchor: feet)
             .frame(width: width, height: canvas * 0.66)
+            .overlay {
+                if pettable {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(pet)
+                        .accessibilityElement()
+                        .accessibilityLabel("Vision")
+                        .accessibilityAction(named: "Pet") { petBriefly() }
+                }
+            }
+            .sensoryFeedback(.impact(weight: .light, intensity: 0.7), trigger: strokes)
+    }
+
+    private var pet: some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .local)
+            .onChanged { drag in
+                if sideways == nil {
+                    let t = drag.translation
+                    guard hypot(t.width, t.height) >= 8 else { return }
+                    sideways = abs(t.width) > abs(t.height)   // the drawer's own test
+                }
+                guard sideways == false else { return }
+                let y = drag.location.y
+                defer { lastY = y }
+                guard let last = lastY else { return }
+                let dy = y - last
+                guard abs(dy) > 0.5 else { return }
+                travel += abs(dy)
+                let direction: CGFloat = dy > 0 ? 1 : -1
+                if !petted, travel > 24 {
+                    withAnimation(.snappy) { petted = true }
+                    strokes += 1
+                } else if petted, lastDirection != 0, direction != lastDirection {
+                    strokes += 1
+                }
+                lastDirection = direction
+                guard !reduceMotion else { return }
+                withAnimation(.interactiveSpring(response: 0.22, dampingFraction: 0.6)) {
+                    squish = direction * min(1, abs(dy) / 5)
+                    // Nuzzles toward the side the finger is on.
+                    lean = Double(max(-1, min(1, (drag.location.x - width / 2) / (width / 2)))) * 6
+                }
+            }
+            .onEnded { _ in
+                defer { sideways = nil }
+                guard sideways == false else { return }
+                lastY = nil
+                lastDirection = 0
+                travel = 0
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.4)) {
+                    squish = 0
+                    lean = 0
+                }
+                settle(after: 1.4)
+            }
+    }
+
+    /// VoiceOver's "Pet": the happy face and hearts for a moment.
+    private func petBriefly() {
+        withAnimation(.snappy) { petted = true }
+        strokes += 1
+        settle(after: 2)
+    }
+
+    /// Back to its mood once the hand has been gone a while (a new stroke in between keeps it happy).
+    private func settle(after seconds: Double) {
+        letGo += 1
+        let mine = letGo
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard mine == letGo, lastY == nil else { return }
+            withAnimation(.easeOut(duration: 0.3)) { petted = false }
+        }
     }
 }
 
@@ -135,6 +228,9 @@ struct BuddyMood {
             .init(id: "still_waiting", label: "Still waiting", dur: 4, still: 2, eyes: "sad", blink: true, sad: true, extras: ["dots"]),
             .init(id: "proud", label: "Proud", dur: 1, still: 0.3, eyes: "happy", hop: [.init(0, 0, 0), .init(0.5, 0, -1)]),
             .init(id: "worried", label: "Worried", dur: 0.5, still: 0.1, eyes: "small", hop: [.init(0, -0.4, 0), .init(0.5, 0.4, 0)], sad: true),
+            // Being stroked on the phone's empty chat: a contented bob, cheeks pink, hearts rising.
+            .init(id: "petted", label: "Happy", dur: 1.6, still: 0.4, eyes: "happy", hop: [.init(0, 0, 0), .init(0.5, 0, -0.3)],
+                  extras: ["hearts", "blush"]),
             .init(id: "out_cold", label: "Out cold", dur: 4, still: 1, eyes: "x", dim: true, extras: ["zz"]),
         ]
         return Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
@@ -174,6 +270,7 @@ func buddyHSL(_ h: Double, _ s: Double, _ l: Double, _ a: Double = 1) -> Color {
 private let amber = Color(red: 0.96, green: 0.65, blue: 0.14)
 private let green = Color(red: 0.25, green: 0.81, blue: 0.43)
 private let spark = Color(red: 1, green: 0.84, blue: 0.42)
+private let blush = Color(red: 1, green: 0.52, blue: 0.68)
 
 /// SVG path data as buddy.ts writes it: M L H V Q C Z, absolute or relative, nothing else.
 private func svgPath(_ d: String) -> Path {
@@ -249,6 +346,7 @@ private enum Shape {
     static let earsInner = svgPath("M22 40Q21 33 23 30Q27 34 29 39ZM78 40Q79 33 77 30Q73 34 71 39Z")
     static let curl = svgPath("M49 39C45 31 52 25 57 28C61 31 57 36 53 33")
     static let zed = svgPath("M77 26h6l-6 7h6")
+    static let heart = svgPath("M0 3C-3.4 0.4 -4.4 -1.2 -4.4 -2.6C-4.4 -4.6 -1.8 -5.4 0 -3.2C1.8 -5.4 4.4 -4.6 4.4 -2.6C4.4 -1.2 3.4 0.4 0 3Z")
     static let question = svgPath("M82 19.5C82 15 89 15 89 19.5C89 21.5 87.5 22.3 86.5 22.8C85.5 23.3 85.5 24 85.5 25")
 }
 
@@ -327,6 +425,12 @@ struct BuddyPainter {
                 }
             }
         }
+        if mood.extras.contains("blush") {
+            for side in [-1.0, 1.0] {
+                face.fill(Path(ellipseIn: CGRect(x: 50 + side * 21 - 4.2, y: 63 - 2.3, width: 8.4, height: 4.6)),
+                          with: .color(blush.opacity(0.5)))
+            }
+        }
         drawProps(&ctx)
     }
 
@@ -368,6 +472,15 @@ struct BuddyPainter {
                     z.opacity = u < 0.2 ? u / 0.2 : u < 0.7 ? 1 : (1 - u) / 0.3
                     z.translateBy(x: 9 * u, y: -10 * u)
                     z.stroke(Shape.zed, with: .color(buddyHSL(hue, 40, 78)), style: round(1.8))
+                }
+            case "hearts":
+                for (x, begin) in [(80.0, 0.0), (22, 0.7), (68, 1.25)] {
+                    let u = cycle(time, 1.8, begin: begin)
+                    var h = ctx
+                    h.opacity = u < 0.15 ? u / 0.15 : u < 0.6 ? 1 : (1 - u) / 0.4
+                    h.translateBy(x: x + sin(u * .pi * 2) * 2, y: 38 - 20 * u)
+                    h.scaleBy(x: 0.7 + 0.4 * u, y: 0.7 + 0.4 * u)
+                    h.fill(Shape.heart, with: .color(blush))
                 }
             case "question":
                 let colour = buddyHSL(hue, 60, 85)
