@@ -1396,15 +1396,27 @@ struct SessionRow: Decodable, Identifiable {
 
     /// A photo sent as the first message titles the chat "[Attached image: /long/path…]"; show
     /// "Photo" or "File" (plus whatever was typed with it) instead of the machine's file path.
+    /// Wherever the attachment sits ("why [Attached image: C:\…]" too), and a tag cut off by the
+    /// title's length limit, without its closing bracket, goes as well.
     var displayTitle: String {
-        guard title.hasPrefix("[Attached") else { return title.isEmpty ? "Untitled" : title }
-        let kind = title.hasPrefix("[Attached file") ? "File" : "Photo"
-        guard let end = title.firstIndex(of: "]") else { return kind }
-        let rest = title[title.index(after: end)...].trimmingCharacters(in: .whitespaces)
-        return rest.isEmpty ? kind : rest
+        guard hasAttachment else { return title.isEmpty ? "Untitled" : title }
+        var rest = title
+        while let start = rest.range(of: "[Attached") {
+            let end = rest[start.upperBound...].firstIndex(of: "]").map { rest.index(after: $0) } ?? rest.endIndex
+            rest.replaceSubrange(start.lowerBound..<end, with: " ")
+        }
+        let words = rest.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if !words.isEmpty { return words }
+        return title.hasPrefix("[Attached file") ? "File" : "Photo"
     }
 
-    var hasAttachment: Bool { title.hasPrefix("[Attached") }
+    var hasAttachment: Bool { title.contains("[Attached") }
+
+    /// "Opus 5.5" for the row: the effort is left to the chat itself.
+    var modelLabel: String {
+        guard let model, !model.isEmpty else { return ProviderStyle.title(provider) }
+        return model
+    }
 
     /// Epoch seconds for ordering: the timestamp, else estimated from the age text an older
     /// machine sends ("just now", "12 min ago", "3 h ago", "yesterday", "4 days ago", "Sep 12").

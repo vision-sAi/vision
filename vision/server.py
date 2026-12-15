@@ -700,6 +700,13 @@ class Chat:
         self._noted = (brain.cfg.model, brain.cfg.effort)  # the model the chat last ran on: a switch is said at the next turn
         self.conversation = VoiceConversation(cfg, agent=brain)
         self.title = title
+        # Who named it: "" nobody yet (the first message stands in), "auto" (vision/titles.py wrote it),
+        # "given" (opened with one: a task's, a project's, a branch's) or "user" (a rename).
+        self._title_by = "given" if title else ""
+        self._title_looks = 0   # times a model was asked for a first title (titles.TRIES at most)
+        self._title_final = False  # the written title has had its second look: it stays
+        self._title_turns = 0   # the user's messages since the title was written
+        self._titling = False
         self.created = time.time()
         self.updated = self.created
         self.busy = False
@@ -745,6 +752,8 @@ class Chat:
         if restored is not None:
             self._transcript = restored["history"] if restored["has_base"] or restored["history"] else None
             self.created, self.updated = restored["created"], restored["updated"]
+            if restored.get("title_by"):  # renamed, or written by titles.py (twice: it has had its second look)
+                self._title_by, self._title_final = restored["title_by"], restored.get("title_auto", 0) > 1
             if not self.title:
                 self.title = next((m["text"][:48] for m in self._transcript or []
                                    if m.get("role") == "user" and m.get("text")), "")
@@ -866,8 +875,9 @@ class Chat:
 
     def rename(self, title: str) -> None:
         """The user's own title: kept with the chat's journal, so a restart brings it back, and never
-        replaced by one worked out from the first message (those only fill an empty title)."""
-        self.title = title
+        replaced by one worked out from the first message (those only fill an empty title) or written
+        by a model (titles.py)."""
+        self.title, self._title_by = title, "user"
         if self.journal:
             self.journal.append("title", title=title)
         self.hub.post(self.summary())
@@ -1289,6 +1299,58 @@ class Chat:
                 asyncio.ensure_future(self.switch_model(model, effort))
             elif self.project and not self.closed:
                 self.hub.report_soon(self.project, delay=0.5)  # threads that stopped while it was replying
+            if self._title_due():
+                asyncio.ensure_future(self._write_title())
+
+    def _title_due(self) -> bool:
+        """A model should be asked for this chat's title now (vision/titles.py): it has none of its own
+        yet, or the one written a few turns ago is due its one second look. Never a title the user gave,
+        one the chat was opened with, or a project's."""
+        from vision import titles
+
+        if (self.closed or self.hub.restarting or self.project or self._titling or self._title_final
+                or not self.hub.cfg.remote.titles):
+            return False
+        if self._title_by == "":
+            return self._title_looks < titles.TRIES
+        return self._title_by == "auto" and self._title_turns >= titles.SECOND_LOOK_AFTER
+
+    async def _write_title(self) -> None:
+        """Ask for the title and put it on every app, unless the user named the chat meanwhile. A chat with
+        no subject yet (it has only said hello) keeps the first message and is asked about after its next turn."""
+        from vision import titles
+
+        self._titling = True
+        try:
+            loop = asyncio.get_running_loop()
+            rows = await loop.run_in_executor(None, self.history, 40)
+            current = self.title if self._title_by == "auto" else ""
+            if not titles.has_subject(rows):
+                return
+            if not current:
+                self._title_looks += 1
+            title = await loop.run_in_executor(
+                None, lambda: titles.write(rows, current, providers=getattr(self.hub.cfg.providers, "enabled", None),
+                                           prefer=self.brain.provider))
+            if self.closed or self.project or self._title_by != ("auto" if current else ""):
+                return  # renamed, or made a project, while the model thought
+            if current:
+                self._title_final = True  # looked at again: whatever it said, this is the title now
+            elif not title:
+                return
+            self._title_by, self._title_turns = "auto", 0
+            changed = bool(title) and title != self.title
+            if changed:
+                self.title = title
+                self.log(f"  title: {title}")
+            if self.journal:
+                self.journal.append("title", title=self.title, auto=2 if self._title_final else 1)
+            if changed:
+                self.hub.post(self.summary())
+        except Exception as e:  # noqa: BLE001  a title is never worth a traceback in the server's log
+            self.log(f"  title not written: {e}")
+        finally:
+            self._titling = False
 
     async def _run_one_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
         from vision.projects import checkin_note, report_note
@@ -1305,6 +1367,7 @@ class Chat:
             note = text[len(APPROVAL_PREFIX):].split("\n", 1)[0].strip()  # …and what the user decided about a request
         if note is None:
             self.auto_steps = 0
+            self._title_turns += 1
         if not self.title:
             self.title = _title_from(text)
         await loop.run_in_executor(None, self.history)  # seed from the typed session before it advances
@@ -3667,7 +3730,10 @@ class Hub:
             return cfg, brain, detail
 
         cfg, brain, detail = await loop.run_in_executor(None, build)
-        chat = self.open_chat(brain, cfg, title=info.title)
+        from vision.turnjournal import session_titles
+
+        # The name it had as a chat (a rename, or titles.py's), where it had one, over its first message.
+        chat = self.open_chat(brain, cfg, title=session_titles().get(info.id) or info.title)
         if info.provider != brain.provider:
             chat._transcript = await loop.run_in_executor(None, session_history, info.provider, info.id)
         chat.updated = time.time()
@@ -4240,17 +4306,18 @@ def create_app(hub: Hub) -> FastAPI:
     async def sessions() -> list[dict]:
         from vision.models import model_label
         from vision.sessions import list_all_sessions
-        from vision.turnjournal import session_brains
+        from vision.turnjournal import session_brains, session_titles
 
         loop = asyncio.get_running_loop()
         rows = await loop.run_in_executor(None, list_all_sessions)
         brains = await loop.run_in_executor(None, session_brains)  # the model and effort each one last ran on
+        titles = await loop.run_in_executor(None, session_titles)  # a chat's own title (a rename, or titles.py's) over its first message
         rows.sort(key=lambda s: s.last_active, reverse=True)  # every provider merged, newest first
         open_ids = {(c.provider, c.session_id): c.id for c in hub.chats.values()}
         return [
             {
                 "id": s.id,
-                "title": s.title,
+                "title": titles.get(s.id) or s.title,
                 "age": s.age(),
                 "updated": s.last_active,
                 "provider": s.provider,

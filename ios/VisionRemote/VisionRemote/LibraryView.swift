@@ -64,7 +64,9 @@ struct LibraryView: View {
                     .navigationTitle("Library")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { toolbar }
+                    .background(Color(.secondarySystemBackground))
             }
+            .presentationBackground(Color(.secondarySystemBackground))   // the model sheet's colour
         }
     }
 
@@ -184,7 +186,7 @@ struct LibraryView: View {
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
                                 .foregroundStyle(filter == f ? Color(.systemBackground) : Color(.label))
-                                .background(Capsule().fill(filter == f ? Color(.label) : Color(.secondarySystemFill)))
+                                .background(Capsule().fill(filter == f ? Color(.label) : Color(.tertiarySystemBackground)))
                         } else {
                             Text(f.rawValue)
                                 .themeFont(.footnote, weight: .medium)
@@ -204,14 +206,50 @@ struct LibraryView: View {
         .padding(.top, project == nil ? 4 : 0)
     }
 
+    /// The pictures under Today / Yesterday / This week / month headers, as small rounded tiles with gaps between.
     private func grid(_ items: [LibraryItem]) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
-            ForEach(items) { item in
-                LibraryTile(item: item, selected: selecting ? selected.contains(item.path) : nil) {
-                    if selecting { toggle(item) } else { viewing = item }
-                } onDelete: { requestDelete([item]) }
+        LazyVStack(alignment: .leading, spacing: 18) {
+            ForEach(Self.byDate(items), id: \.title) { group in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(group.title)
+                        .themeFont(.footnote, weight: .semibold)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+                        .accessibilityAddTraits(.isHeader)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+                        ForEach(group.items) { item in
+                            LibraryTile(item: item, selected: selecting ? selected.contains(item.path) : nil) {
+                                if selecting { toggle(item) } else { viewing = item }
+                            } onDelete: { requestDelete([item]) }
+                        }
+                    }
+                }
             }
         }
+        .padding(.horizontal, 12)
+    }
+
+    private struct DateGroup { let title: String; var items: [LibraryItem] }
+
+    /// Newest first, as the items come: a header each time the day's bucket changes.
+    private static func byDate(_ items: [LibraryItem]) -> [DateGroup] {
+        let cal = Calendar.current
+        var out: [DateGroup] = []
+        for item in items {
+            let d = item.date
+            let days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: .now)).day ?? 0
+            let title: String
+            if cal.isDateInToday(d) { title = "Today" }
+            else if cal.isDateInYesterday(d) { title = "Yesterday" }
+            else if days < 7 { title = "This week" }
+            else {
+                let sameYear = cal.component(.year, from: d) == cal.component(.year, from: .now)
+                title = d.formatted(sameYear ? .dateTime.month(.wide) : .dateTime.month(.wide).year())
+            }
+            if out.last?.title == title { out[out.count - 1].items.append(item) }
+            else { out.append(DateGroup(title: title, items: [item])) }
+        }
+        return out
     }
 
     private func files(_ items: [LibraryItem]) -> some View {
@@ -423,7 +461,7 @@ private struct LibraryTile: View {
                         Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
                     }
                 }
-                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(alignment: .bottomLeading) {
                     if item.kind == "video" {
                         Image(systemName: "play.fill")
@@ -434,13 +472,16 @@ private struct LibraryTile: View {
                     }
                 }
                 .overlay {
-                    if selected == true { Color.white.opacity(0.25) }
+                    if selected == true {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.25))
+                    }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if let selected {
                         SelectionMark(on: selected, overImage: true).padding(5).transition(.opacity)
                     }
                 }
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

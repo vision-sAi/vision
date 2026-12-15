@@ -1632,6 +1632,10 @@ final class VisionClient: ObservableObject {
             nextModel = nil      // spent on this chat
             nextEffort = nil
             player.stop()
+            // A call begun on the draft goes with the chat its first words opened. The draft keeps the
+            // chat it was started from as `activeChatID`, so without this the arrival reads as a switch
+            // away from that one and hangs the call up before its first reply is heard.
+            if inCall && activeChatID != info.id { callMovedTo = info.id }
             activeChatID = info.id
             pendingQuestions = questionsByChat[info.id]
             if let queued = pendingSend {
