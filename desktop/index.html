@@ -83,6 +83,12 @@
                 <button type="button" id="mic" class="tool-btn mic" hidden aria-pressed="false">
                   <span class="mic-icon"></span><span class="mic-dot"></span><span class="mic-level"></span><span class="mic-label"></span>
                 </button>
+                <button type="button" id="talk" class="tool-btn talk" hidden data-icon="AudioLines"></button>
+                <span id="call" class="call" hidden>
+                  <button type="button" id="call-mute" class="tool-btn" aria-pressed="false"></button>
+                  <span class="call-pill"><span class="call-level"></span><span id="call-state" aria-live="polite"></span></span>
+                  <button type="button" id="call-end" class="tool-btn call-end" title="End voice mode" data-icon="X"></button>
+                </span>
                 <button type="button" id="folder" class="chip-btn" title="The folder this chat works in">
                   <span data-icon="Folder"></span><span id="folder-text"></span>
                 </button>

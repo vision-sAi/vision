@@ -16,6 +16,8 @@ import { selfUpdates } from "./settings/about";
 import * as notifications from "./settings/notifications";
 import * as voicePage from "./settings/voice";
 import * as mic from "./mic";
+import * as call from "./call";
+import * as devices from "./devices";
 import { buddy } from "./buddy";
 import { IconName, icon, placeIcons } from "./icons";
 import { closeSetup, firstRun, setupInit, step } from "./setup";
@@ -50,7 +52,7 @@ const PROTOCOL = 1;                             // vision/server.py PROTOCOL thi
 let system: Json = {};                          // the system's appearance (lib.rs `appearance`)
 const closing = new Set<string>();             // chats closed here: closing the one on screen moves to the newest
 let wantNew = false;                            // a `new` went out: switch to the chat it opens
-let pendingSend: { text: string; images: string[]; mode: string } | null = null; // the draft's first message
+let pendingSend: { text: string; images: string[]; mode: string; spoken?: boolean } | null = null; // the draft's first message
 let paired: { url: string; name: string } | null = null; // the computer this window talks to
 let repairedLocal = false;                      // the local key was refreshed once after a refusal
 let attachments: Attachment[] = [];
@@ -207,6 +209,7 @@ function handle(ev: Json) {
       setCompactAvailable(!!ev.compact);
       voiceOn = !!ev.voice_on;
       mic.server(voiceOn, ev.transcribe ?? null);
+      call.refresh();
       serverVersion = ev.version ?? "";
       updateHow = ev.update ?? null;
       serverProtocol = typeof ev.protocol === "number" ? ev.protocol : null;
@@ -300,6 +303,7 @@ function handle(ev: Json) {
     case "voice_power":
       voiceOn = !!ev.on;
       mic.server(voiceOn);
+      call.refresh();
       settings.refresh();
       return;
     case "error":
@@ -311,6 +315,7 @@ function handle(ev: Json) {
       return;
   }
   if (!chat) return;
+  call.frame(kind, ev);
   const list = transcripts.get(chat);
   switch (kind) {
     case "start": {
@@ -518,7 +523,7 @@ function opened(chat: string) {
   if (first) {
     if (first.mode !== (chats.get(chat)?.mode ?? "auto")) send({ type: "mode", chat, mode: first.mode });
     transcripts.get(chat)!.push({ ...blank("user", first.text), images: first.images });
-    send({ type: "message", chat, text: first.text, images: first.images.length ? first.images : undefined });
+    send({ type: "message", chat, text: first.text, images: first.images.length ? first.images : undefined, ...spokenFlags(chat, first.spoken) });
   }
   drawAll();
 }
@@ -1208,7 +1213,7 @@ function drawDock() {
   const busy = !!c?.busy;
   $("stop").hidden = !busy;
   const scout = view === "scout" ? scouts.project(scouts.current) : undefined;
-  $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : busy ? "Queue a message"
+  $<HTMLTextAreaElement>("input").placeholder = call.on() ? "Talk or type" : draft ? "What should Vision work on?" : busy ? "Queue a message"
     : scout ? `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
   $("folder-text").textContent = draft ? draft.folder || "Folder" : c?.folder || "";
   $("folder").hidden = !draft && !c?.folder;
@@ -1475,6 +1480,7 @@ async function playLine(text: string) {
   const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
   try {
     const audio = new Audio(url);
+    await devices.route(audio);
     await new Promise<void>((done, fail) => {
       audio.onended = () => done();
       audio.onerror = () => fail(new Error("This computer couldn't play it."));
@@ -1499,6 +1505,7 @@ async function readAloud(m: Msg) {
       const wav = await invoke<ArrayBuffer>("speak", { text: piece });
       if (stopped) break;
       audio = new Audio(URL.createObjectURL(new Blob([wav], { type: "audio/wav" })));
+      await devices.route(audio);
       await new Promise<void>((done) => { audio!.onended = () => done(); audio!.onerror = () => done(); audio!.play().catch(() => done()); });
     }
   } catch (e) {
@@ -1683,7 +1690,7 @@ settings.setHost({
   machine: () => machine || hostOf(paired?.url),
   serverVersion: () => serverVersion,
   voiceOn: () => voiceOn,
-  setVoiceOn: (on) => { voiceOn = on; mic.server(voiceOn); },
+  setVoiceOn: (on) => { voiceOn = on; mic.server(voiceOn); call.refresh(); },
   hasTray: () => hasTray,
   defaultsChanged: () => { if (draft && !$<HTMLTextAreaElement>("input").value.trim()) { draft.workdir = ""; startDraft(); } },
   folderMenu: (anchor, current, pick) => folderMenu(anchor, current, pick),
@@ -1726,10 +1733,17 @@ function setMode(mode: string) {
   send({ type: "mode", chat: active, mode });
 }
 
-/** Send a message: into the open chat, or open the draft's chat with it first. */
-function sendText(text: string, images: string[]) {
+/** What a message carries during a call (call.ts): `voice` when it was said, `talk` when typed, and either way
+ * the reply is spoken. The first message of a new chat is the call's too: the call takes the chat up as it opens. */
+function spokenFlags(chat: string | null, spoken?: boolean): Json {
+  if (!call.on() || (call.chat() ?? chat) !== chat) return {};
+  return spoken ? { speak: true, voice: true, talk: true } : { speak: true, talk: true };
+}
+
+/** Send a message: into the open chat, or open the draft's chat with it first. `spoken`: said on a call. */
+function sendText(text: string, images: string[], spoken = false) {
   if (draft) {
-    pendingSend = { text, images, mode: draft.mode };
+    pendingSend = { text, images, mode: draft.mode, spoken };
     wantNew = true;
     send({ type: "new", workdir: draft.workdir || undefined, model: draft.model, effort: draft.effort });
     return;
@@ -1740,7 +1754,7 @@ function sendText(text: string, images: string[]) {
     transcripts.get(active)?.push({ ...blank("user", text), images });
     drawTranscript(true);
   }
-  send({ type: "message", chat: active, text, images: images.length ? images : undefined });
+  send({ type: "message", chat: active, text, images: images.length ? images : undefined, ...spokenFlags(active, spoken) });
 }
 
 /** `!command` in an open chat: run on the computer, in the chat's folder (the terminal's shell mode). */
@@ -1902,6 +1916,13 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("folder").onclick = (e) => { e.stopPropagation(); if (draft) openFolders(); };
   $("attach").onclick = () => $("file").click();
   mic.setup({ toast });
+  call.setup({
+    toast, send,
+    chat: () => (view === "agents" || view === "scheduled" ? null : draft ? null : active),
+    busy: (chat) => !!chats.get(chat)?.busy,
+    say: (text) => sendText(text, [], true),
+    changed: drawDock,
+  });
   $("file").addEventListener("change", () => {
     const f = $<HTMLInputElement>("file");
     if (f.files?.length) attach(f.files);
