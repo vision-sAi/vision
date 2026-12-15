@@ -7,9 +7,6 @@ struct ComposerField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
     var placeholder: String
-    /// The machine's guess at the next message, shown as the placeholder: tapping into the empty field puts it
-    /// in, selected, so it can be changed or typed straight over.
-    var suggestion = ""
     /// Speech preview is drawn in the field without altering the editable typed draft.
     var liveText = ""
     /// Live voice: no blinking caret, which sat on top of the speech preview and looked glitchy.
@@ -205,7 +202,7 @@ struct ComposerField: UIViewRepresentable {
 
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             if parent.inert { parent.onInertKey(); return false }
-            // `!` on an empty field, or over all of it (a suggestion tapped in, still selected), is shell mode.
+            // `!` on an empty field, or over all of it (all of it selected), is shell mode.
             let whole = range.location == 0 && range.length == (view.text as NSString).length
             if text == "!", whole, let bang = parent.onBang {
                 view.text = ""
@@ -236,11 +233,6 @@ struct ComposerField: UIViewRepresentable {
 
         func textViewDidBeginEditing(_ view: UITextView) {
             parent.focused = true
-            let guess = parent.suggestion
-            guard !guess.isEmpty, view.text.isEmpty else { return }
-            view.text = guess
-            parent.text = guess
-            DispatchQueue.main.async { view.selectedRange = NSRange(location: 0, length: (guess as NSString).length) }
         }
         func textViewDidEndEditing(_ view: UITextView) { parent.focused = false }
     }
@@ -343,7 +335,7 @@ private final class PlaceholderTextView: UITextView {
     }
 
     func displayHeight(for width: CGFloat) -> CGFloat {
-        guard !label.isHidden, !(label.text ?? "").isEmpty else { return 0 }  // a suggestion can wrap too
+        guard !label.isHidden, !(label.text ?? "").isEmpty else { return 0 }  // a long placeholder can wrap too
         return label.sizeThatFits(CGSize(width: width - 2 * ComposerField.handleRoom, height: .greatestFiniteMagnitude)).height
     }
 }

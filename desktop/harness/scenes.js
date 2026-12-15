@@ -10,7 +10,7 @@
     folder: "~/code/vision", busy: false, waiting: false, questions: [], queued: [], updated: now - ago, mode: "auto", ...more,
   });
   const CHATS = [
-    chat("c1", "Fix the flaky upload test", 600, { suggestion: "Run the whole suite to be sure", context: { tokens: 84_000, window: 200_000 } }),
+    chat("c1", "Fix the flaky upload test", 600, { context: { tokens: 84_000, window: 200_000 } }),
     chat("c2", "Weekend plans in Austin", 3000, { busy: true, model: "Sonnet 5.5", folder: "~" }),
     chat("c3", "Frigate camera dropouts", D + 100, { source: "terminal", folder: "~" }),
     chat("c4", "Draft the TestFlight notes", 3 * D, { waiting: true }),
@@ -1131,7 +1131,7 @@
       onSend: (f, emit) => {
         if (f.type !== "branch") return;
         const reply = "On CI the runner is slower, so the hourly sweep catches the upload more often. The same fix applies: skip files younger than a minute.";
-        const opened = { ...CHATS[0], chat: "c1-edit", title: "Fix the flaky upload test (edit)", updated: now, suggestion: "", context: null };
+        const opened = { ...CHATS[0], chat: "c1-edit", title: "Fix the flaky upload test (edit)", updated: now, context: null };
         emit({ ...opened, opened: true });
         emit(opened);
         setTimeout(() => emit({ type: "start", chat: "c1-edit", text: f.text }), 30);

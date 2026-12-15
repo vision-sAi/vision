@@ -110,7 +110,7 @@ def proposals(cfg, sources: list[Source], timeout: float | None = None, on_batch
     """The facts in `sources` worth moving into Vision's memory that it doesn't hold yet ([] when there are
     none or no provider could be asked). Claude is asked first; `on_batch(i, n)` says which call is running."""
     from vision import memory
-    from vision.suggest import one_shot
+    from vision.oneshot import one_shot
 
     existing = memory.facts() + [ln for name, _, _ in memory.topics() for ln in memory.facts(name)]
     topics = memory.topics()

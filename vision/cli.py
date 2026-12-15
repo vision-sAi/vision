@@ -1032,9 +1032,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     state.update({"turn_queue": TurnQueue(), "turn_lock": threading.Lock(), "turn_active": False, "turn_thread": None})
     state.update({"quota": None, "quota_warned": set()})  # the corner's figure, and the windows already warned about
     state.update({"brain_turns": 0, "reviewing": False})  # replies this chat has had (the memory review needs a few), and one running
-    # The guess at the next message (offer_suggestion): the last turns it reads, as (session, role, text),
-    # and a count that moves on with every turn, so a guess that lands after a newer one started is dropped.
-    state.update({"recent": [], "suggest_gen": 0})
     # Shell mode (`!`): the command running now, and those run since the last message as (command,
     # output, exit code; None when stopped), told to the brain with the next one (brain.shell_note).
     state.update({"shell_proc": None, "shell_runs": []})
@@ -1407,8 +1404,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             brain.shell, state["shell_runs"] = shell_note(state["shell_runs"]), []  # ahead of this message (inject_handoff)
         if cfg.brain.checkpoints and driver is brain and not follow and not joined():
             take_checkpoint(text)  # the tree before this reply, for /diff and /rewind
-        state["suggest_gen"] += 1
-        screen.suggestion = ""
         ss = None
         local = not (phone or follow)
         if local and (state["speak"] or (state["talk"] and not state["once"])) and not voice_off():  # a voice conversation always talks back
@@ -1661,7 +1656,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 reply = (turn.text if turn is not None else "") or "".join(streamed)
                 what = f"error: {error}" if error else reply_summary(reply)
                 desktop_notify("Vision", " · ".join(p for p in (f"reply ready · {took(elapsed)}", what) if p))
-            offer_suggestion(text, turn, bool(error) or turn is None, spoken, link_post)
             if timing:
                 timing.event("turn_finished")
                 timing.write()
@@ -1669,38 +1663,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             if driver is brain and not joined():
                 refresh_quota()
         return turn
-
-    def forget_suggestion():
-        """The conversation changed (/new, another session, joining or leaving a phone chat): the guess was for the
-        old one. Off the box now, and one still being made is dropped when it lands."""
-        state["suggest_gen"] += 1
-        state["recent"] = []
-        screen.suggestion = ""
-        screen.app.invalidate()
-
-    def offer_suggestion(text: str, turn, failed: bool, spoken: bool, link_post):
-        """After a typed reply, guess the user's next message (vision/suggest.py) and show it grey in the
-        empty box, on the phone too when this chat is linked. A joined chat gets the server's guess instead."""
-        if joined():
-            return
-        sid = (turn.session_id if turn is not None else None) or brain.session_id
-        reply = (turn.text if turn is not None else "") or ""
-        state["recent"] = (state["recent"] + [(sid, "user", text), (sid, "assistant", reply)])[-8:]
-        if failed or spoken or not cfg.remote.suggestions or not state["turn_queue"].empty():
-            return
-        rows = [{"role": role, "text": t} for s, role, t in state["recent"] if s == sid]
-        gen = state["suggest_gen"]
-
-        def guess():
-            from vision.suggest import suggest
-
-            text = suggest(rows, cfg.providers.enabled)
-            if text and gen == state["suggest_gen"] and not screen.busy and not state["quitting"]:
-                screen.suggestion = text
-                screen.app.invalidate()
-                link_post({"type": "suggestion", "text": text})
-
-        background(guess)
 
     def audit_line(text: str, routed: bool, channel: str):
         """In audit mode, what the router would have done with this request, logged (not shown in the
@@ -1988,7 +1950,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         if screen.busy or state["turn_active"]:
             note("[warn]wait for the current reply to finish (Esc cancels it), then /session again[/warn]")
             return
-        forget_suggestion()  # the phone chat's own comes with its summary
         if joined() and brain.chat_id == info["chat"]:
             note("already in that conversation")
             return
@@ -2002,12 +1963,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
 
         def on_note(text: str, kind: str):
             note(f"[err]{text}[/err]" if kind == "error" else text)
-
-        def suggested(text: str):
-            # The server's guess at the next message: grey in the empty box, as after a reply here.
-            if not (text and (screen.busy or state["turn_active"])):
-                screen.suggestion = text
-                screen.app.invalidate()
 
         def closed(reason: str):
             if state["guest"] != info["chat"] or reason != CLOSED_ON_PHONE:
@@ -2029,7 +1984,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             on_answered=lambda: screen.answer_questions(None),
             on_closed=closed,
             on_steered=lambda t: state["steered"](t) if state["steered"] else None,
-            on_suggestion=suggested,
         )
         try:
             remote.connect()
@@ -2065,7 +2019,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             return
         brain.close()
         state["guest"] = None
-        forget_suggestion()  # the phone chat's guess
         home, state["home"] = state["home"], None
         if home:
             brain, cfg.brain.model, cfg.brain.effort, cfg.brain.workdir = home
@@ -3045,7 +2998,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 note("still replying — start a new conversation once it has finished (Esc cancels)")
                 return
             detach()  # a joined phone chat: leave it (it carries on there), then start afresh here
-            forget_suggestion()
             brain.new_session()
             warm_brain()
             conversation.new_session()
@@ -3090,7 +3042,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                     attach(live[session_key(info)])
                     return
                 detach()  # a joined phone chat: leave it before this brain takes another conversation
-                forget_suggestion()
                 was = brain.workdir
                 msg = _apply_session(brain, info, cfg.brain)
                 if brain.workdir != was:
@@ -3513,7 +3464,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             "waiting": screen.form_open,
             "questions": screen.pending_questions,
             "queued": list(screen.sent) + [item.text for item in state["turn_queue"].shown()],  # sent ones wait for Claude to take them
-            "suggestion": screen.suggestion,
         }
 
     def link_frame(frame: dict):

@@ -217,10 +217,7 @@ class StatusRowTests(unittest.TestCase):
         sent = []
         screen.on_submit = sent.append
         self.assertEqual(screen._ghost(), screen.placeholder)
-        screen.suggestion = "run the tests"
-        self.assertEqual(screen._ghost(), "run the tests")
-        screen.suggestion = ""
-        screen._submit(screen.area.text or screen._suggestion_shown())
+        screen._submit(screen.area.text)
         self.assertEqual(sent, [])
         screen.shell_mode = True
         self.assertEqual(screen._ghost(), "")

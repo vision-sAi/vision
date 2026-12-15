@@ -439,8 +439,6 @@ port = 8765
 # The https:// address the phone should use away from home (your tunnel hostname).
 # Empty = detect Tailscale, else the LAN address.
 public_url = ""
-# After a reply, guess your next message (one small Haiku call) and offer it in the phone's empty composer.
-suggestions = true
 # The folder a chat started from the phone or the desktop app begins in (their Settings > New chats sets it).
 # Empty = [brain] workdir, else the folder `vision serve` was started in. The terminal keeps to [brain].
 new_chat_folder = ""
@@ -725,7 +723,6 @@ class RemoteConfig:
     host: str = "0.0.0.0"
     port: int = 8765
     public_url: str = ""
-    suggestions: bool = True
     # Where a chat opened from the phone or desktop starts, and in which mode; "" = [brain] workdir / mode.
     new_chat_folder: str = ""
     new_chat_mode: str = ""

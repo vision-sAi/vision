@@ -744,7 +744,6 @@ final class VisionClient: ObservableObject {
         // or `steered` frame takes the mark off.
         message.queued = chat.busy
         message.attached = images
-        if let idx = chats.firstIndex(where: { $0.id == chat.id }) { chats[idx].suggestion = "" }
         transcripts[chat.id, default: []].append(message)
         // A typed follow-up queued during a call waits for its turn in text; only the call speaks.
         let speak = voice || (inCall && !message.queued)
@@ -815,7 +814,6 @@ final class VisionClient: ObservableObject {
     func runShell(_ command: String) {
         let command = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !command.isEmpty, let chat = active, chat.source != "phone" else { return }
-        if let idx = chats.firstIndex(where: { $0.id == chat.id }) { chats[idx].suggestion = "" }
         sendFrame(["type": "shell", "text": command], chat: chat.id)
     }
 
@@ -1373,7 +1371,6 @@ final class VisionClient: ObservableObject {
         switch kind {
         case "start":
             setBusy(chat, true)
-            if let idx = chats.firstIndex(where: { $0.id == chat }) { chats[idx].suggestion = "" }
             leftQueue[chat] = nil
             streamed[chat] = 0
             splitAt[chat] = 0
@@ -1522,10 +1519,6 @@ final class VisionClient: ObservableObject {
             let command = ev["text"] as? String ?? ""
             if let i = transcripts[chat]?.lastIndex(where: { $0.role == .shell && $0.shellRunning && $0.text == command }) {
                 transcripts[chat]?[i].shellOutput = ev["output"] as? String ?? ""
-            }
-        case "suggestion":
-            if let idx = chats.firstIndex(where: { $0.id == chat }), !chats[idx].busy {
-                chats[idx].suggestion = ev["text"] as? String ?? ""
             }
         default:
             break

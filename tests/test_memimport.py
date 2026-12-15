@@ -41,7 +41,7 @@ class MemImportTests(unittest.TestCase):
         memory.remember("prefers short answers")
         reply = json.dumps([{"fact": "Prefers short answers", "topic": "", "about": ""}]
                            + [{"fact": f"fact number {i}", "topic": "app" if i == 0 else "", "about": "the app" if i == 0 else ""} for i in range(10)])
-        with mock.patch("vision.suggest.one_shot", return_value=reply) as call:
+        with mock.patch("vision.oneshot.one_shot", return_value=reply) as call:
             props = memimport.proposals(Config(), memimport.claude_sources(self.claude))
         self.assertEqual(call.call_args.kwargs["prefer"], "claude")
         self.assertIn("Builds run on the Mac called haru.", call.call_args.args[0])

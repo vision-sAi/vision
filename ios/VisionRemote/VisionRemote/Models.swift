@@ -591,7 +591,6 @@ struct ChatInfo: Identifiable, Equatable {
     var userText: String
     var queued: [String]       // messages waiting behind the reply on the machine, oldest first
     var shellRunning = false   // a shell-mode command is running in this chat's folder: the stop button stops it
-    var suggestion = ""        // the message the machine guesses comes next (vision/suggest.py): the empty composer's grey text
     var project = ""           // the project this is the chat of ("" for an ordinary chat, or from an older Vision)
     var pinned = false         // pinned to the top of the list, the same on every app (the machine keeps it)
     var created: Double
@@ -649,7 +648,6 @@ struct ChatInfo: Identifiable, Equatable {
         elapsedMs = ev["elapsed_ms"] as? Int ?? 0
         userText = ev["user_text"] as? String ?? ""
         queued = ev["queued"] as? [String] ?? []
-        suggestion = ev["suggestion"] as? String ?? ""
         shellRunning = ev["shell_running"] as? Bool ?? false
         project = ev["project"] as? String ?? ""
         pinned = ev["pinned"] as? Bool ?? false

@@ -760,17 +760,6 @@ chats, each with how it repeats and when it next runs, a switch to pause it, Run
 a prompt sent into a chat you pick, once on a day this week, every day, on weekdays or every week. A scout's
 check-ins stay on the scout's page.
 
-After a typed reply, as in Claude Code's terminal, `vision serve` guesses the message you would send next
-(`vision/suggest.py`: one small call with the last few turns, whatever brain the chat is on: Claude's Haiku
-when Claude Code is installed, else Codex's newest Luna model, else Grok; one whose call fails, signed out
-say, is passed over for ten minutes and the next asked, and providers switched off in `[providers]` never are) and sends it
-as a `suggestion` frame, also kept in the chat's snapshot until the next message. The app shows it as the
-empty composer's grey text: the faded arrow sends it, and tapping the text puts it in the composer, selected,
-to change or type straight over. The terminal does the same in its empty input box: Tab
-puts the guess in the box, Enter sends it. A terminal's own chat makes its guess itself (and passes it to
-the phone when the chat is listed there); one joined to a phone chat shows the server's. Calls get none, and
-`[remote] suggestions = false` turns it off everywhere.
-
 A chat started from the phone or the desktop app begins on the saved default model (`/default`), in
 `[remote] new_chat_folder` (empty: `[brain] workdir`, else the folder `vision serve` started in) and in
 `[remote] new_chat_mode` (empty: `[brain] mode`), so the terminal's own start is left alone. The desktop

@@ -371,7 +371,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .dock > * { width: 100%; max-width: 724px; }
 .dock .question { width: 100%; margin: 0 0 10px; flex: 0 1 auto; min-height: 0; }
 .dock .composer { flex: none; }
-/* A suggested reply shows as the empty composer's placeholder; Tab types it in. */
+/* A long placeholder stays on one line. */
 .composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer {
   display: flex; flex-direction: column; background: var(--card); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));

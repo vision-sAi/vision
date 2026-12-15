@@ -272,7 +272,7 @@ class WatchTests(unittest.TestCase):
             except StopIteration:
                 done.set()
                 threading.Event().wait()  # parked for good: with every=0 a thread let go would spin on the real check,
-                # and land in later tests' patches (test_suggest's subprocess fakes, a minute on)
+                # and land in later tests' patches (another test's subprocess fakes, a minute on)
 
         with patch.object(selfupdate, "behind", side_effect=behind):
             selfupdate.watch(lambda c: said.append(c.available), every=0, retry=0)

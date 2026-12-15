@@ -34,7 +34,6 @@ const GROUPS: [string, [string, Combo[]][]][] = [
     ["Send", ["Enter"]],
     ["New line", ["Shift+Enter"]],
     ["Switch between Auto and Plan", ["Shift+Tab"]],
-    ["Take the suggested reply (empty box)", ["Tab"]],
     ["Change model", ["Mod+Shift+KeyM"]],
     ["Stop the reply", ["Mod+Period", "Escape"]],
     ["Open in Terminal", ["Mod+Shift+KeyT"]],
