@@ -938,6 +938,10 @@ final class ModelPickerState: ObservableObject {
     @Published var model: String?
     @Published var effort: String?
     @Published var rememberedModels: [String: String] = [:]
+    /// The computer the catalogue on show was read from.
+    private var loadedFrom: UUID?
+    /// The new-chat pills as each computer last showed them: switched back to, they show again before it answers.
+    private var drafts: [UUID: (catalogue: ModelCatalogue, tab: String?, model: String?, effort: String?)] = [:]
 
     var currentTab: ModelCatalogue.Tab? {
         catalogue?.tabs.first { $0.tab == tab } ?? catalogue?.tabs.first
@@ -1017,6 +1021,21 @@ final class ModelPickerState: ObservableObject {
             return
         }
         let phone = client.active == nil ? Self.phoneTab() : nil   // a draft can go either way
+        // A computer saying hello (just switched to, or the socket coming back) is seconds from its own models: the
+        // pills hold rather than flash the phone's in between. A chat shows its own model meanwhile, not the last
+        // computer's pick.
+        if client.connection == .connecting, client.isConfigured, client.phoneDraftModel == nil {
+            // Only another computer's pick gives way: a socket coming back to the same one changes nothing.
+            if loadedFrom != client.currentConnection?.id {
+                if client.active != nil {
+                    model = nil; effort = nil
+                } else if let id = client.currentConnection?.id, let kept = drafts[id] {
+                    catalogue = kept.catalogue; tab = kept.tab; model = kept.model; effort = kept.effort
+                    loadedFrom = id
+                }
+            }
+            return
+        }
         guard client.connection == .online else {
             if let phone { showPhone([phone], current: client.phoneDraftModel ?? phone.models.last?.id ?? "") }
             return
@@ -1027,15 +1046,18 @@ final class ModelPickerState: ObservableObject {
             if let phone { result = ModelCatalogue(tabs: result.tabs + [phone], efforts: result.efforts, current: result.current, effort: result.effort) }
             if let id = client.phoneDraftModel, client.active == nil, phone != nil {
                 showPhone(result.tabs, current: id, server: result)
+                loadedFrom = client.currentConnection?.id
                 return
             }
             catalogue = result
+            loadedFrom = client.currentConnection?.id
             let provider = result.tabs.first { $0.models.contains { $0.id == result.current } }
                 ?? result.tabs.first
             tab = provider?.tab
             model = provider?.models.first { $0.id == result.current }?.id ?? provider?.models.first?.id
             effort = result.effort
             if let tab, let model { rememberedModels[tab] = model }
+            if client.active == nil, let id = client.currentConnection?.id { drafts[id] = (result, tab, model, effort) }
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
@@ -1070,38 +1092,45 @@ private struct PickerPillButton: View {
     let kind: PickerKind
     let title: String
     @Binding var isExpanded: Bool
+    /// The up chevron after the title: off for the model half when the effort half follows it in the same pill.
+    var chevron = true
+    /// A second, quieter word after the title in the same button: the effort, after the model.
+    var detail: String? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // The pill stays in the tree while the slider is open (just invisible) so its frame keeps
-        // being reported and the composer's layout doesn't shift.
-        // A second tap on the pill puts its slider away again.
+        // Opens the model sheet; the pill stays put underneath it, as in the Claude app.
         Button {
             withAnimation(reduceMotion ? nil : PickerMotion.animation) {
                 isExpanded.toggle()
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(title)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 10, weight: .bold))
+                if let detail, !detail.isEmpty {
+                    Text(detail)
+                        .themeFont(.footnote, weight: .medium)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.leading, 1)
+                }
+                if chevron {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .bold))
+                }
             }
             .themeFont(.subheadline, weight: .medium)
             .padding(.horizontal, 2)
             .frame(height: 38)
             .foregroundStyle(.primary)
-            .opacity(isExpanded ? 0 : 1)
-            .background(GeometryReader { geometry in
-                // On the chat card, which a drawer slide doesn't move: on the screen it changed every frame of one.
-                Color.clear.preference(key: PillFrameKey.self, value: [kind: geometry.frame(in: .named(SideDrawerMotion.card))])
-            })
             .frame(minHeight: 40)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressHapticButtonStyle())
-        .accessibilityValue(title)
+        .accessibilityValue(detail.map { "\(title), \($0) effort" } ?? title)
     }
 }
 
@@ -1109,15 +1138,17 @@ private struct PickerPillButton: View {
 struct ModelPickerButton: View {
     @ObservedObject var state: ModelPickerState
     @Binding var isExpanded: Bool
+    var chevron = true
+    var detail: String? = nil
     @EnvironmentObject private var client: VisionClient
 
     var body: some View {
-        PickerPillButton(kind: .model, title: state.selectedLabel(fallback: client.modelLabel), isExpanded: $isExpanded)
+        PickerPillButton(kind: .model, title: state.selectedLabel(fallback: client.modelLabel), isExpanded: $isExpanded, chevron: chevron, detail: detail)
             .accessibilityLabel("Choose model and provider")
             .disabled(client.busy || !(client.connection == .online || client.onPhone || (client.active == nil && PhoneModels.shared.anyReady)))
             .onChange(of: client.activeChatID) { _, _ in isExpanded = false }
             // Effort is in the id too, so a level changed from the machine shows up on the effort pill.
-            .task(id: "\(client.activeChatID ?? "")|\(client.modelLabel)|\(client.effort)|\(client.nextModel ?? "")|\(client.nextEffort ?? "")|\(client.connection == .online)|\(client.phoneDraftModel ?? "")|\(client.draft != nil)|\(PhoneModels.shared.ready.count)") {
+            .task(id: "\(client.activeChatID ?? "")|\(client.modelLabel)|\(client.effort)|\(client.nextModel ?? "")|\(client.nextEffort ?? "")|\(client.connection)|\(client.phoneDraftModel ?? "")|\(client.draft != nil)|\(PhoneModels.shared.ready.count)") {
                 await state.load(client)
             }
             .task {
@@ -1172,6 +1203,8 @@ private struct PickerOverlay<Content: View>: View {
     /// The composer card in global coordinates: the slider's track sits centred over it while it blurs underneath.
     let composer: CGRect
     let closeLabel: String
+    /// A card rather than a lone slider: its bottom edge sits on the composer's, covering it, and it runs nearly edge to edge.
+    var card = false
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var client: VisionClient
@@ -1189,7 +1222,7 @@ private struct PickerOverlay<Content: View>: View {
                 y: (pillFrame.midY - frame.minY) / max(1, frame.height))
             ZStack(alignment: .bottom) {
                 if isExpanded {
-                    Color.black.opacity(0.6)
+                    Color.black.opacity(card ? 0.4 : 0.6)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture { collapse() }
@@ -1197,8 +1230,9 @@ private struct PickerOverlay<Content: View>: View {
                         .accessibilityLabel(closeLabel)
                         .accessibilityAddTraits(.isButton)
                     content()
-                        .padding(.horizontal, 28)
+                        .padding(.horizontal, card ? 12 : 28)
                         .padding(.bottom, composer.isEmpty ? 16
+                                 : card ? max(16, frame.maxY - composer.maxY)
                                  : max(16, frame.maxY - composer.maxY + (composer.height - GlassChoiceSlider.height) / 2))
                         .allowsHitTesting(!closing)
                         .frame(width: geometry.size.width, height: geometry.size.height, alignment: .bottom)
@@ -1207,7 +1241,13 @@ private struct PickerOverlay<Content: View>: View {
             }
         }
         .allowsHitTesting(isExpanded)
-        .onChange(of: isExpanded) { _, open in if open { closing = false } }
+        .onChange(of: isExpanded) { _, open in
+            guard open else { return }
+            closing = false
+            // The keyboard would hold the card up against it, and the composer's selection handles
+            // draw above everything, so they'd float over the card.
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         .onChange(of: client.busy) { _, busy in if busy { collapse() } }
     }
 
@@ -1310,6 +1350,251 @@ struct EffortPickerOverlay: View {
     }
 }
 
+/// The model sheet, as in the Claude app: it slides up from the bottom with a grabber, an X and "Model" at the
+/// top, each provider's models in a rounded group with a tick on the one in use, and the effort slider under them.
+struct ModelSheet: View {
+    @ObservedObject var state: ModelPickerState
+    @Binding var isPresented: Bool
+    @EnvironmentObject private var client: VisionClient
+    @State private var picks = 0
+    /// Where the second provider's heading ends in the list, and how tall the effort card is: together they size the
+    /// opening height so the first provider shows whole with the next one's heading under it, never sliced in half.
+    @State private var peekY: CGFloat?
+    @State private var effortHeight: CGFloat?
+    @State private var detent: PresentationDetent = .medium
+
+    private var fitted: PresentationDetent? {
+        guard let peekY, let effortHeight else { return nil }
+        return .height(Self.headerHeight + peekY + 14 + effortHeight + 16)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if state.catalogue != nil {
+                            ForEach(state.providers) { provider in section(provider) }
+                        } else if let error = state.error {
+                            Button("Retry loading models") { Task { await state.load(client) } }
+                                .foregroundStyle(.primary)
+                                .accessibilityHint(error)
+                                .frame(maxWidth: .infinity, minHeight: 64)
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity, minHeight: 64)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 18)
+                    .coordinateSpace(.named(Self.listSpace))
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                .onAppear { proxy.scrollTo(selectedRow, anchor: .center) }
+            }
+            // Pinned under the list rather than its last row: swiping through the models leaves it where it is.
+            // Down into the home-bar area, the same 16 from the sheet's bottom edge as from its sides.
+            effort
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { effortHeight = $0 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+        }
+        // Held to the top: with the keyboard on its way back up under a closing sheet there is less room than the
+        // header and list want, and centred in it the header rode up over the grabber.
+        .frame(maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .ignoresSafeArea(.container, edges: .bottom)
+        // Half height to start, like Claude's; pulled up, it goes full height and the list gets the room.
+        // Measured once: after that the sheet stays put rather than jumping as the list or the levels change.
+        .presentationDetents(fitted.map { [$0, .large] } ?? [.medium, .large], selection: $detent)
+        // As in Claude: a swipe up on the list first pulls the sheet to full height, and only then scrolls the models.
+        .presentationContentInteraction(.resizes)
+        .onChange(of: fitted) { old, new in
+            if old == nil, let new, detent == .medium { detent = new }
+        }
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(32)
+        .presentationBackground(Color(.secondarySystemBackground))
+        .sensoryFeedback(.selection, trigger: picks)
+        .onChange(of: client.busy) { _, busy in if busy { isPresented = false } }
+        .onChange(of: client.activeChatID) { _, _ in isPresented = false }
+        #if DEBUG
+        .task { await demo() }
+        #endif
+    }
+
+    private static let headerHeight: CGFloat = 76
+    private static let listSpace = "modelList"
+
+    private var header: some View {
+        ZStack {
+            Text("Model")
+                .themeFont(.headline, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+            HStack {
+                Button { isPresented = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(Color.primary.opacity(0.12)))
+                }
+                .buttonStyle(PressHapticButtonStyle())
+                .accessibilityLabel("Close")
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 18)
+        .frame(height: Self.headerHeight)
+    }
+
+    /// The selected model takes effort levels: the iPhone's never do, and some of the computer's don't either.
+    private var hasEffort: Bool { !state.efforts.isEmpty && PhoneModel.named(state.model ?? "") == nil }
+
+    private var effort: some View {
+        GlassChoiceSlider(title: "Effort",
+                          selection: $state.effort,
+                          options: hasEffort ? state.efforts.map { .init(id: $0.id, title: ModelPickerState.effortTitle($0.label)) } : [],
+                          empty: "Off",
+                          only: "The only level for this model",
+                          onCommit: { state.commitEffort(client) },
+                          compact: true,
+                          none: "This model has no effort levels")
+            .disabled(client.connection != .online && hasEffort)
+            // The levels are the model's own: when the computer answers with another set (or none), the track
+            // crossfades to it rather than swapping under the finger.
+            .animation(.smooth(duration: 0.25), value: effortShape)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .modifier(SheetGroup())
+    }
+
+    private var effortShape: String { hasEffort ? state.efforts.map(\.id).joined(separator: ",") : "" }
+
+    private var selectedRow: String { "\(state.tab ?? ""):\(state.model ?? "")" }
+
+    /// One provider: a small heading (only when there's more than one) over a rounded group of rows split by hairlines.
+    private func section(_ provider: ModelCatalogue.Tab) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if state.providers.count > 1 {
+                HStack(spacing: 6) {
+                    Image(systemName: provider.tab == "iPhone" ? "iphone" : ProviderStyle.icon(provider.tab.lowercased()))
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(provider.tab.uppercased())
+                        .font(.system(size: 12, weight: .semibold))
+                        .tracking(0.6)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.leading, 16)
+                .accessibilityAddTraits(.isHeader)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.listSpace)).maxY } action: { y in
+                    if peekY == nil, provider.id == state.providers.dropFirst().first?.id { peekY = y }
+                }
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(provider.models.enumerated()), id: \.element.id) { index, entry in
+                    if index > 0 {
+                        Divider().overlay(Color.primary.opacity(0.08)).padding(.leading, 18)
+                    }
+                    row(entry, in: provider.tab).id("\(provider.tab):\(entry.id)")
+                }
+            }
+            .modifier(SheetGroup())
+        }
+    }
+
+    private func pick(_ entry: ModelCatalogue.Entry, in tab: String) {
+        guard entry.id != state.model || tab != state.tab else { return }
+        picks += 1
+        withAnimation(.smooth(duration: 0.25)) {
+            state.tab = tab
+            state.model = entry.id
+        }
+        state.commit(client)
+    }
+
+    #if DEBUG
+    /// Motion hook (`--open model-sheet`): a pick, the effort slid up two notches, two more picks, then closed, as fingers would.
+    private func demo() async {
+        guard CommandLine.arguments.contains(where: { $0.hasPrefix("model-sheet") }) else { return }
+        func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+        await pause(1.6)
+        if let tab = state.providers.first, let entry = tab.models.last { pick(entry, in: tab.tab) }
+        await pause(1.2)
+        for _ in 0..<2 {
+            let levels = state.efforts.map(\.id)
+            if let at = levels.firstIndex(of: state.effort ?? ""), at + 1 < levels.count {
+                withAnimation(.interactiveSpring(duration: 0.15)) { state.effort = levels[at + 1] }
+                state.commitEffort(client)
+            }
+            await pause(0.5)
+        }
+        if let tab = state.providers.last, let entry = tab.models.first { pick(entry, in: tab.tab) }
+        await pause(1.2)
+        if let tab = state.providers.first, let entry = tab.models.first { pick(entry, in: tab.tab) }
+        await pause(0.8)
+        isPresented = false
+    }
+    #endif
+
+    private func row(_ entry: ModelCatalogue.Entry, in tab: String) -> some View {
+        let selected = entry.id == state.model && tab == state.tab
+        return Button {
+            pick(entry, in: tab)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.label)
+                        .themeFont(.body)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !entry.description.isEmpty {
+                        Text(entry.description)
+                            .themeFont(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 0)
+                // The tick lands with a little spring on the new row and slips off the old one.
+                Image(systemName: "checkmark")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.blue)
+                    .opacity(selected ? 1 : 0)
+                    .scaleEffect(selected ? 1 : 0.4)
+                    .animation(selected ? .spring(duration: 0.35, bounce: 0.35) : .easeOut(duration: 0.15), value: selected)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ModelRowStyle())
+        .disabled(client.busy)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The rounded group the sheet's rows sit in; a pressed row lights to its corners.
+private struct SheetGroup: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(.tertiarySystemBackground)))
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+}
+
+/// A row of the model sheet: a press lights the whole row, at once on the way in and slowly on the way out, and
+/// the words stay crisp. The tick moving is the one haptic (ModelSheet), so none on the press.
+private struct ModelRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Color.primary.opacity(configuration.isPressed ? 0.07 : 0))
+            .animation(.easeOut(duration: configuration.isPressed ? 0.06 : 0.35), value: configuration.isPressed)
+    }
+}
+
 /// A discrete pill slider: native Liquid Glass, a white fill and an inset dark thumb, with the
 /// chosen title in big type above. VoiceOver adjusts the same choices without a drag gesture.
 private struct GlassChoiceSlider: View {
@@ -1319,8 +1604,11 @@ private struct GlassChoiceSlider: View {
     }
 
     static let height: CGFloat = 68
-    private let inset: CGFloat = 11
-    private let diameter: CGFloat = 46
+    /// The model card's slider is slimmer: a thin pill and a small thumb under a one-line label.
+    private var trackHeight: CGFloat { compact ? 34 : Self.height }
+    private var inset: CGFloat { compact ? 4 : 11 }
+    private var diameter: CGFloat { compact ? 26 : 46 }
+    private var dot: CGFloat { compact ? 5 : 8 }
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
@@ -1335,27 +1623,60 @@ private struct GlassChoiceSlider: View {
     let only: String
     /// Called on release; the slider stays open, the dimmed chat behind it closes it.
     let onCommit: () -> Void
+    /// Inside the model card: a small "Effort ... High" line above the track instead of the big title.
+    var compact = false
+    /// Compact with nothing to choose: said inside a quiet track the same size as the slider.
+    var none = ""
+
+    /// White on the dimmed chat; in the model card on a light screen the card is light, so it flips to black.
+    private var ink: Color { compact && colorScheme == .light ? .black : .white }
+    private var paper: Color { compact && colorScheme == .light ? .white : Color(white: 0.035) }
+    /// Light card: a soft charcoal fill and a white thumb lifted by a shadow, not solid black with a heavy ring.
+    private var light: Bool { compact && colorScheme == .light }
+    private var fill: Color { light ? Color(white: 0.22) : ink }
 
     private var index: Int { options.firstIndex { $0.id == selection } ?? 0 }
     private var selectedTitle: String { options.isEmpty ? empty : options[index].title }
     private var fraction: CGFloat { CGFloat(index) / CGFloat(max(1, options.count - 1)) }
 
     var body: some View {
-        VStack(spacing: 14) {
-            Text(selectedTitle)
-                .themeFont(.title2, weight: .semibold)
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity)
-                .contentTransition(.numericText())
+        VStack(spacing: compact ? 8 : 14) {
+            if compact {
+                HStack {
+                    Text(title)
+                        .themeFont(.subheadline, weight: .medium)
+                        .foregroundStyle(ink.opacity(0.6))
+                    Spacer()
+                    Text(selectedTitle)
+                        .themeFont(.subheadline, weight: .semibold)
+                        .foregroundStyle(ink)
+                        .contentTransition(.numericText())
+                }
+                .padding(.horizontal, 4)
+            } else {
+                Text(selectedTitle)
+                    .themeFont(.title2, weight: .semibold)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity)
+                    .contentTransition(.numericText())
+            }
             if options.count == 1 {
                 single
+            } else if options.isEmpty && compact {
+                Text(none)
+                    .themeFont(.subheadline, weight: .medium)
+                    .foregroundStyle(ink.opacity(0.45))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: trackHeight)
+                    .modifier(ChoiceGlass(interactive: false))
+                    .opacity(0.6)
             } else {
                 track
             }
         }
-        .opacity(isEnabled ? 1 : 0.45)
+        .opacity(isEnabled || options.isEmpty ? 1 : 0.45)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(options.count == 1 ? "\(selectedTitle), \(only)" : selectedTitle)
@@ -1371,7 +1692,8 @@ private struct GlassChoiceSlider: View {
             withAnimation(.snappy(duration: 0.18)) { selection = options[next].id }
             onCommit()
         }
-        .sensoryFeedback(.selection, trigger: index)
+        // Under a finger only: a model picked in the sheet moves the level too, and that pick has ticked already.
+        .sensoryFeedback(.selection, trigger: index) { _, _ in dragging || !compact }
     }
 
     /// One choice: nothing to slide, so the track becomes a quiet glass pill with the thumb
@@ -1379,19 +1701,19 @@ private struct GlassChoiceSlider: View {
     private var single: some View {
         HStack(spacing: 12) {
             Circle()
-                .fill(.white)
+                .fill(ink)
                 .frame(width: diameter, height: diameter)
-                .overlay(Image(systemName: "checkmark").font(.system(size: 17, weight: .bold)).foregroundStyle(Color(white: 0.035)))
+                .overlay(Image(systemName: "checkmark").font(.system(size: compact ? 12 : 17, weight: .bold)).foregroundStyle(paper))
             Text(only)
                 .themeFont(.subheadline, weight: .medium)
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(ink.opacity(0.7))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, inset)
         .frame(maxWidth: .infinity)
-        .frame(height: Self.height)
+        .frame(height: trackHeight)
         .modifier(ChoiceGlass(interactive: false))
     }
 
@@ -1401,23 +1723,24 @@ private struct GlassChoiceSlider: View {
             let centre = inset + diameter / 2 + travel * fraction
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(.white)
+                    .fill(fill)
                     .frame(width: diameter + travel * fraction, height: diameter)
                     .offset(x: inset)
                 ForEach(Array(options.enumerated()), id: \.element.id) { offset, _ in
                     Circle()
-                        .fill(offset <= index ? Color.black.opacity(0.2) : Color.white.opacity(0.3))
-                        .frame(width: 8, height: 8)
-                        .offset(x: inset + diameter / 2 + travel * CGFloat(offset) / CGFloat(max(1, options.count - 1)) - 4)
+                        .fill(offset <= index ? paper.opacity(0.2) : ink.opacity(0.3))
+                        .frame(width: dot, height: dot)
+                        .offset(x: inset + diameter / 2 + travel * CGFloat(offset) / CGFloat(max(1, options.count - 1)) - dot / 2)
                 }
                 Circle()
-                    .fill(Color(white: 0.035))
-                    .overlay(Circle().strokeBorder(.white, lineWidth: 3))
+                    .fill(paper)
+                    .overlay(Circle().strokeBorder(light ? Color(white: 0.22) : ink, lineWidth: compact ? 2 : (light ? 2 : 3)))
+                    .shadow(color: .black.opacity(light ? 0.18 : 0), radius: 4, y: 1)
                     .frame(width: diameter, height: diameter)
                     .scaleEffect(dragging ? 1.06 : 1)
                     .offset(x: centre - diameter / 2)
             }
-            .frame(width: geometry.size.width, height: Self.height, alignment: .leading)
+            .frame(width: geometry.size.width, height: trackHeight, alignment: .leading)
             .modifier(ChoiceGlass(interactive: false))
             .scaleEffect(x: layoutDirection == .rightToLeft ? -1 : 1, y: 1)
             // UIKit touch tracking rather than a SwiftUI DragGesture: the thumb jumps the instant
@@ -1433,7 +1756,7 @@ private struct GlassChoiceSlider: View {
                     onCommit()
                 }))
         }
-        .frame(height: Self.height)
+        .frame(height: trackHeight)
     }
 
     private func select(at position: CGFloat, width: CGFloat, travel: CGFloat) {

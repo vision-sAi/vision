@@ -5,16 +5,25 @@ import SwiftUI
 /// It carries the state this screen used to spell out — asleep while the machine is away, thinking
 /// while we look for it, an error face when it turned us down — so there is nothing to read and
 /// nothing to tidy away once the first message lands.  The exceptions: "Set up Vision" before pairing,
-/// and, once connected, the project or folder a fresh chat works in.
+/// and a project's title, and the line under the greeting naming the computer and folder a fresh chat works in.
 struct EmptyChatView: View {
     @EnvironmentObject private var client: VisionClient
     var onSetUp: () -> Void
-    /// Tapping the folder a fresh chat works in: pick another one for it.
-    var onFolder: (() -> Void)? = nil
+    /// Tapping the computer-and-folder line: the folder picker, with the computers on top when several are paired.
+    var onPlace: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 16) {
             VisionFace(mood: mood, width: 99)
+            if let line = greeting {
+                // A fresh chat says something, not just a face.
+                Text(line)
+                    .themeFont(size: 20, weight: .semibold)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 36)
+                    .padding(.bottom, -6)
+                    .transition(.opacity)
+            }
             if client.onPhone {
                 // A chat with the phone's own model: no computer, no folder, works anywhere.
                 Label(phoneModelName.map { "\($0) on this iPhone" } ?? "On this iPhone", systemImage: "iphone")
@@ -27,6 +36,19 @@ struct EmptyChatView: View {
                     .themeFont(.footnote)
                     .foregroundStyle(.tint)
                     .buttonStyle(.plain)
+            } else if let chat = opening {
+                // Opened from another computer's row: its title holds the screen while that computer says hello.
+                VStack(spacing: 6) {
+                    Text(chat.title.isEmpty ? "New chat" : chat.title)
+                        .themeFont(.headline)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                    Text("Opening on \(client.currentConnection?.name ?? "the other computer")…")
+                        .themeFont(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 36)
+                .accessibilityElement(children: .combine)
             } else if client.connection != .online {
                 EmptyView()   // the scout's face says it isn't connected
             } else if let project = client.activeProject {
@@ -53,38 +75,30 @@ struct EmptyChatView: View {
                 }
                 .padding(.horizontal, 36)
                 .accessibilityElement(children: .combine)
-            } else if let folder = client.active.map(\.folder) ?? client.nextFolder, !folder.isEmpty {
-                // A fresh chat (or the draft of one) says where it will work, the one thing that differs between
-                // two empty chats, and a tap changes it: nothing has been said yet, so this is the moment to.
-                Button { onFolder?() } label: {
-                    HStack(spacing: 6) {
-                        Label(folder, systemImage: "folder")
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                        if onFolder != nil {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 10, weight: .bold))
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .themeFont(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 36)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(onFolder == nil)
-                .padding(.horizontal, 24)
-                .accessibilityLabel("Working in \(folder)")
-                .accessibilityHint("Starts this chat in another folder")
             }
+            // Where a fresh chat runs and works, one plain line under the greeting; it hides itself where that's settled.
+            PlaceChip(onTap: onPlace)
         }
         .frame(maxWidth: .infinity)
-        // Centred in the transcript rather than stranded under the nav bar; the spare points keep
-        // an empty chat from scrolling.
-        .containerRelativeFrame(.vertical) { height, _ in max(220, height - 48) }
+        // No animation on the switch itself: the chat's scroll view is a new one per chat, and animating across
+        // that drew the old screen fading out over the new one, a second scout a few points off the first.
+        .sensoryFeedback(.selection, trigger: client.currentConnection?.id)
     }
+
+    /// The chat being opened from another computer's row, while it is still on its way.
+    private var opening: ChatInfo? { client.openingChat }
+
+    /// The line under the scout on a fresh chat (not a project's, which says its own title, nor while opening one).
+    private var greeting: String? {
+        guard client.isConfigured || client.onPhone, opening == nil, client.activeProject == nil,
+              client.draft != nil || client.active == nil else { return nil }
+        if !client.onPhone, client.connection != .online, client.connection != .connecting { return nil }
+        return Self.greetings[Self.greetingPick % Self.greetings.count]
+    }
+
+    private static let greetings = ["What are we on?", "What's next?", "Where were we?", "What can I do?"]
+    /// One pick per launch, so the line holds still between chats rather than changing on every new one.
+    private static let greetingPick = Int.random(in: 0..<100)
 
     private var phoneModelName: String? {
         (client.active?.modelID ?? client.phoneDraftModel).flatMap(PhoneModel.named)?.label
@@ -93,11 +107,113 @@ struct EmptyChatView: View {
     private var mood: VisionFaceMood {
         if client.onPhone { return .idle }
         guard client.isConfigured else { return .asleep }
+        if opening != nil { return .thinking }
         switch client.connection {
         case .online: return .idle
         case .connecting: return .thinking
         case .offline: return .asleep
         case .failed: return .error
+        }
+    }
+}
+
+extension VisionClient {
+    /// The chat being opened from another computer's row, while it is still on its way.
+    var openingChat: ChatInfo? {
+        guard let chat = active, landing == chat.id, connection == .connecting || connection == .online else { return nil }
+        return chat
+    }
+}
+
+/// The computer a fresh chat runs on and the folder it works in, as one pill in the composer's row beside the
+/// model: "● Laptop | ~". A tap opens the folder picker (with the computers along its top when there are several).
+/// Only while the chat is empty: once something is said, where it runs is settled.
+struct PlaceChip: View {
+    @EnvironmentObject private var client: VisionClient
+    /// Tapping it: the folder picker, with the computers on top when several are paired.
+    var onTap: () -> Void
+
+    var body: some View {
+        if showsMachinePicker {
+            // Between two computers, or on the phone's own model, there is no folder to name yet.
+            chip(folder: client.onPhone || client.connection != .online ? nil : folder)
+        } else if client.isConfigured, !client.onPhone, client.connection == .online,
+                  client.activeProject == nil, client.openingChat == nil, let folder {
+            chip(folder: folder)
+        }
+    }
+
+    /// With more than one computer paired, a fresh chat says which one it will run on, and a tap picks another.
+    private var showsMachinePicker: Bool {
+        client.isConfigured && client.hasOtherMachines && client.activeProject == nil && client.openingChat == nil
+            && (client.draft != nil || client.active == nil)
+    }
+
+    private var folder: String? {
+        (client.active.map(\.folder) ?? client.nextFolder).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// One plain line under the greeting, the way Control Center names who has the location: "● Laptop · 📁 src ›".
+    /// No pill: it reads as part of the greeting, and a tap opens the picker.
+    private func chip(folder: String?) -> some View {
+        Button(action: onTap) {
+            HStack(spacing: 6) {
+                if client.onPhone {
+                    // A draft on the phone's own model: the line offers the computers to take it to.
+                    Image(systemName: "desktopcomputer")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("Run on a computer")
+                } else if client.hasOtherMachines {
+                    // The computer's state at a glance: green answering, amber saying hello, grey away.
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 7, height: 7)
+                        .shadow(color: statusColor.opacity(0.7), radius: 3)
+                        .accessibilityHidden(true)
+                    Text(client.currentConnection?.name ?? "This computer")
+                        .layoutPriority(1)
+                    if folder != nil {
+                        Text("·").foregroundStyle(.tertiary)
+                    }
+                }
+                if let folder, !client.onPhone {
+                    Image(systemName: "folder")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(Self.shortName(folder))
+                        .foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .lineLimit(1)
+            .themeFont(.subheadline, weight: .medium)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleStyle())
+        .padding(.horizontal, 24)
+        .accessibilityLabel((client.onPhone ? "Run on a computer" : "On \(client.currentConnection?.name ?? "this computer")")
+                            + (folder.map { ", working in \($0)" } ?? ""))
+        .accessibilityHint("Picks another computer or folder for this chat")
+    }
+
+    /// "C:\Users\dom\src" → "src"; "~" stays "~".
+    static func shortName(_ path: String) -> String {
+        let parts = path.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        return parts.last.map(String.init) ?? path
+    }
+
+    private var statusColor: Color {
+        switch client.connection {
+        case .online: return .green
+        case .connecting: return .orange
+        case .offline, .failed: return .gray
         }
     }
 }

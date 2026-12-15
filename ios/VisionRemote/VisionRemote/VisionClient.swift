@@ -148,6 +148,15 @@ final class VisionClient: ObservableObject {
     private var linksTask: Task<Void, Never>?
     /// A chat to open once the computer just switched to has said hello (another computer's row, or a notification).
     private var pendingHistory: String?
+    /// Each other paired computer's conversations as they were when it was left, by its saved id: back in use, its
+    /// chats are on screen at once (and drawn from the heights already measured) while their history is fetched anew.
+    private var shelved: [UUID: [String: [Message]]] = [:]
+    /// What a new chat was set to on each other computer when it was left (the model and effort picked for it, the
+    /// folder it works in): back on it, the new-chat screen is as it was, at once.
+    private var heldDrafts: [UUID: (model: String?, effort: String?, folder: String?)] = [:]
+    /// The chat opened from another computer's row, until its transcript is here: the screen says it is opening
+    /// rather than showing an empty chat.
+    @Published private(set) var landing: String?
 
     // MARK: phone chats (PhoneModels.swift)
     /// Chats with a model running on this iPhone: in `chats` and `transcripts` like the machine's (source "phone"),
@@ -345,12 +354,37 @@ final class VisionClient: ObservableObject {
             let kept = chats.filter { $0.source != "phone" && $0.project.isEmpty }.map { $0.elsewhere(on: left) }
             otherChats = otherChats.filter { $0.machine != left.id } + kept
         }
+        if otherServer, let left = currentConnection {
+            heldDrafts[left.id] = (nextModel, nextEffort, machineFolder)
+            shelved[left.id] = transcripts.filter { id, list in
+                !list.isEmpty && !phoneRecords.contains { $0.id == id }
+            }.mapValues { list in
+                // A turn in flight is fetched whole on the way back: its half-written bubble doesn't wait there.
+                Array(list.suffix(80)).filter { !$0.streaming && !$0.queued }
+            }
+        }
         disconnect()
         serverURL = url
         token = newToken
-        if otherServer { clearServerState() }
+        if otherServer {
+            clearServerState()
+            loadedHistory = loadedHistory.filter { id, _ in phoneRecords.contains { $0.id == id } }
+        }
         rememberCurrent(name: name)
-        if let now = currentConnection { otherChats.removeAll { $0.machine == now.id } }
+        if otherServer, let now = currentConnection, let kept = shelved.removeValue(forKey: now.id) {
+            transcripts.merge(kept) { mine, _ in mine }
+        }
+        if otherServer, let now = currentConnection, let held = heldDrafts.removeValue(forKey: now.id) {
+            nextModel = held.model
+            nextEffort = held.effort
+            machineFolder = held.folder
+        }
+        if let now = currentConnection {
+            // Its chats as last seen stand in until it says hello: the drawer keeps its rows where they were, and a
+            // chat opened from one of them is on screen at once.
+            if otherServer { chats += otherChats.filter { $0.machine == now.id }.map { $0.landed() } }
+            otherChats.removeAll { $0.machine == now.id }
+        }
         connect()
         if otherServer { Task { await refreshLinks() } }
     }
@@ -389,6 +423,8 @@ final class VisionClient: ObservableObject {
         unregisterPush(from: Self.normalize(saved.url).flatMap(URL.init(string:)), bearer: Keychain.get("token.\(saved.id)") ?? "")
         Keychain.delete("token.\(saved.id)")
         savedConnections.removeAll { $0.id == saved.id }
+        shelved[saved.id] = nil
+        heldDrafts[saved.id] = nil
         otherChats.removeAll { $0.machine == saved.id }
         unreachableMachines.remove(saved.id)
     }
@@ -795,6 +831,7 @@ final class VisionClient: ObservableObject {
         player.stop()
         pendingSend = nil
         pendingQuestions = nil
+        landing = nil
         draft = Draft(folder: folder.flatMap { $0.isEmpty ? nil : $0 } ?? draft?.folder)
         // Away from the machine (or never paired), a new chat is one on the phone, if it has a model ready.
         if connection != .online { phoneDraftModel = PhoneModels.shared.defaultModel?.id }
@@ -1131,6 +1168,7 @@ final class VisionClient: ObservableObject {
         guard id != activeChatID || draft != nil else { return }
         willSwitchChat?()
         player.stop()   // only the chat on screen is heard
+        landing = nil
         draft = nil
         activeChatID = id
         pendingQuestions = questionsByChat[id]
@@ -1535,6 +1573,11 @@ final class VisionClient: ObservableObject {
         let snapshots = ev["chats"] as? [[String: Any]] ?? []
         let list = snapshots.compactMap(ChatInfo.init) + chats.filter { $0.source == "phone" }
         chats = list
+        // A draft begun while this computer was still saying hello (picked on the new-chat screen) asked for its
+        // folder too early: asked again now, or the folder chip never showed.
+        if draft != nil, machineFolder == nil {
+            Task { if let listing = try? await fetchFolders() { machineFolder = listing.label } }
+        }
         projects = (ev["projects"] as? [[String: Any]] ?? []).compactMap(ProjectInfo.init)
         // Threads may have moved on while the socket was down: the counts are the project's again until
         // a list is fetched, which the one on screen does straight away (ChatView).
@@ -1551,6 +1594,8 @@ final class VisionClient: ObservableObject {
             if ids.contains(want) {
                 activeChatID = want
                 Task { await fetchHistory(chat: want) }
+            } else if landing == want {
+                landing = nil   // closed over there since it was listed
             }
         }
         if activeChatID.map({ !ids.contains($0) }) ?? true {
@@ -2035,6 +2080,8 @@ final class VisionClient: ObservableObject {
 
     /// Recover a chat's typed and spoken turns from the machine, including after a reconnect.
     func fetchHistory(chat id: String) async {
+        // Whatever came back, the chat opened from another computer's row has had its look.
+        defer { if landing == id, connection == .online { landing = nil } }
         guard let wanted = chats.first(where: { $0.id == id })?.historyID else { return }
         guard let req = try? request("history", query: ["limit": "60", "chat": id]), let data = try? await perform(req),
               let items = try? JSONDecoder().decode([HistoryItem].self, from: data) else { return }
@@ -2815,9 +2862,12 @@ extension VisionClient {
     /// Open another computer's row: that computer comes into use, then the chat once it has said hello.
     func open(elsewhere row: ChatInfo) {
         guard let id = row.machine, let saved = savedConnections.first(where: { $0.id == id }) else { return }
+        willSwitchChat?()   // the chat on screen fades into this one, as between two chats of one computer
+        player.stop()
         switchTo(saved)
         activeChatID = row.machineChat
         pendingHistory = row.machineChat
+        landing = row.machineChat
     }
 
     /// Switch to the paired computer with this machine id, when it isn't the one in use. False: nothing to switch
@@ -2874,5 +2924,15 @@ extension VisionClient {
         activeChatID = made
         pendingHistory = made
         return nil
+    }
+}
+
+extension VisionClient {
+    /// A fresh chat on another paired computer: it comes into use with a new draft on screen.
+    func startNewChat(on saved: SavedConnection, in folder: String? = nil) {
+        switchTo(saved)
+        startNewChat(in: folder)
+        // It is still saying hello, which startNewChat reads as away: this chat is for that computer, not the phone.
+        phoneDraftModel = nil
     }
 }
