@@ -315,7 +315,7 @@ function handle(ev: Json) {
   switch (kind) {
     case "start": {
       const c = chats.get(chat);
-      if (c) { c.busy = true; c.suggestion = ""; }
+      if (c) { c.busy = true; }
       if (chat === active) drawDock();
       if (!list) break;
       let from = list.length;
@@ -414,10 +414,6 @@ function handle(ev: Json) {
       if (running) running.shellOutput = ev.output ?? "";
       break;
     }
-    case "suggestion":
-      { const c = chats.get(chat); if (c) c.suggestion = ev.text ?? ""; }
-      if (chat === active) drawDock();
-      return;
     default:
       return;
   }
@@ -1212,9 +1208,8 @@ function drawDock() {
   const busy = !!c?.busy;
   $("stop").hidden = !busy;
   const scout = view === "scout" ? scouts.project(scouts.current) : undefined;
-  suggested = !draft && !busy ? c?.suggestion ?? "" : "";
   $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : busy ? "Queue a message"
-    : suggested || (scout ? `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision");
+    : scout ? `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
   $("folder-text").textContent = draft ? draft.folder || "Folder" : c?.folder || "";
   $("folder").hidden = !draft && !c?.folder;
   $("folder").classList.toggle("fixed", !draft);
@@ -1788,9 +1783,6 @@ function drawSendReady() {
   $("composer").classList.toggle("blank", empty);
 }
 
-/** The reply Vision suggests for the active chat: the empty composer's placeholder, typed in by Tab. */
-let suggested = "";
-
 function grow(t: HTMLTextAreaElement) {
   drawSendReady();
   t.style.height = "auto";
@@ -1888,12 +1880,6 @@ window.addEventListener("DOMContentLoaded", async () => {
       grow(input);
     }
     if (e.key === "Tab" && e.shiftKey && !$("mode").hidden) { e.preventDefault(); $("mode").click(); }
-    if (e.key === "Tab" && !e.shiftKey && suggested && !input.value) {
-      e.preventDefault();
-      input.value = suggested;
-      grow(input);
-      drawShellMode();
-    }
   });
   input.addEventListener("input", () => { grow(input); drawShellMode(); });
   input.addEventListener("paste", (e) => {

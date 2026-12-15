@@ -162,9 +162,6 @@ struct ChatView: View {
     @EnvironmentObject private var client: VisionClient
     @Environment(\.theme) private var theme
     @State private var draft = ""
-    /// The guess a tap on the empty composer filled in (ComposerField), while it stands untouched: it belongs to the
-    /// chat it was guessed for, so it goes when that chat does instead of riding along into the next one.
-    @State private var filledGuess = ""
     @State private var attachments: [Attachment] = []
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var showPhotos = false
@@ -313,10 +310,8 @@ struct ChatView: View {
         // Leaving a draft for the chat it was opened over keeps the same chat id: the picture taken of the empty
         // screen must still fade, or it sits over that chat for good.
         .onChange(of: draft) { _, text in
-            let guess = client.chats.first { $0.id == client.activeChatID }?.suggestion ?? ""
-            filledGuess = !guess.isEmpty && text == guess ? text : ""
             // Written as it changes, so a send (which empties it) or the app being closed leaves the store right.
-            ComposerDrafts.put(filledGuess.isEmpty ? text : "", for: composerKey)
+            ComposerDrafts.put(text, for: composerKey)
         }
         .onChange(of: client.draft == nil) { _, left in
             if left, swapShot != nil { fadeSwapShot() }
@@ -1235,9 +1230,8 @@ struct ChatView: View {
             ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 14) {
             ComposerField(text: $draft, focused: $inputFocused,
-                          placeholder: client.inCall ? call.prompt : shellMode ? "Run a command on the computer" : !suggestion.isEmpty ? suggestion
+                          placeholder: client.inCall ? call.prompt : shellMode ? "Run a command on the computer"
                               : planMode ? "Plan with Vision" : "Message Vision",
-                          suggestion: suggestion,
                           liveText: draft.isEmpty ? call.engine.interimTranscript : "",
                           hidesCaret: client.inCall,
                           disabled: uploading,
@@ -1673,19 +1667,9 @@ struct ChatView: View {
     /// Whose words the composer holds: the chat on screen, or "new" for a chat not opened yet.
     private var composerKey: String { client.draft != nil ? "new" : (client.activeChatID ?? "new") }
 
-    /// Put the composer's words by for `key`. A guess filled in by a tap and never touched isn't anyone's words.
+    /// Put the composer's words by for `key`.
     private func stashComposer(for key: String) {
-        let words = !filledGuess.isEmpty && draft == filledGuess ? "" : draft
-        filledGuess = ""
-        ComposerDrafts.put(words, for: key)
-    }
-
-    /// What the machine guesses comes next, offered while the composer is empty and nothing is running.
-    private var suggestion: String {
-        // A new chat's draft has nothing to follow on from: the chat left behind keeps its own guess.
-        guard client.draft == nil, !client.inCall, !client.busy, !uploading, !shellMode, draft.isEmpty, attachments.isEmpty else { return "" }
-        // The chat on screen's own, never another's: `active` falls back to the last chat when none is chosen.
-        return client.chats.first { $0.id == client.activeChatID }?.suggestion ?? ""
+        ComposerDrafts.put(draft, for: key)
     }
 
     @ViewBuilder
@@ -1720,15 +1704,6 @@ struct ChatView: View {
                 Image(systemName: "stop.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38).foregroundStyle(Color.shellPink)
             }
             .accessibilityLabel("Stop command")
-        } else if !suggestion.isEmpty {
-            // The empty composer's grey text is the machine's guess at the next message: the arrow sends it
-            // (tapping the text puts it in the composer to change, ComposerField).
-            Button { client.send(suggestion) } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38)
-                    .foregroundStyle(planMode ? AnyShapeStyle(Color.green) : AnyShapeStyle(.tint))
-                    .opacity(0.45)
-            }
-            .accessibilityLabel("Send suggestion: \(suggestion)")
         } else if client.busy {
             Button(action: client.cancel) {
                 Image(systemName: "stop.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38)
