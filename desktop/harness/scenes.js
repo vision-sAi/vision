@@ -1253,6 +1253,95 @@
       { wait: 100, check: "Esc throws the recording away", fn: () => !mic().classList.contains("recording") && window.__transcribed.length === 2 },
       { check: "and doesn't stop a reply", fn: () => !window.__sent.some((f) => f.type === "cancel") },
     ] },
+    // Voice mode (call.ts): a call in the chat on screen. What is said goes out as a spoken turn, the reply's
+    // sentences are played, talking over them stops the reply, and hanging up hushes the chat.
+    call: { ...base, voiceOn: true, transcribe: true, mic: {}, heard: "what's left on the upload fix", steps: [
+      { wait: 300, check: "the voice mode button sits after the mic", fn: () => { const b = document.querySelector("#talk"); return !b.hidden && !b.classList.contains("off") && b.previousElementSibling?.id === "mic" && document.querySelector("#call").hidden; } },
+      { run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },
+      { wait: 400, check: "a call shows mute, where it is and hang up; the mic and the button step aside", fn: () => !document.querySelector("#call").hidden && mic().hidden && document.querySelector("#talk").hidden
+        && callState() === "Talk or type" && document.querySelector("#input").placeholder === "Talk or type" },
+      { run: () => { window.__micGain = 1; } },
+      { wait: 500, check: "it hears you start", fn: () => callState() === "Listening…" },
+      { run: () => { window.__micGain = 0; } },
+      { wait: 1300, check: "when you stop, what you said goes out as a spoken turn", fn: () => { const m = window.__sent.filter((f) => f.type === "message"); return window.__transcribed.length === 1 && m.length === 1
+        && m[0].chat === "c1" && m[0].text === "what's left on the upload fix" && m[0].speak === true && m[0].voice === true && m[0].talk === true; } },
+      { check: "and shows in the chat", fn: () => [...document.querySelectorAll("#transcript .msg.user")].pop()?.textContent.includes("what's left on the upload fix") },
+      { check: "it says it's thinking", fn: () => callState() === "Thinking…" },
+      { frame: { type: "start", chat: "c1", text: "what's left on the upload fix", speak: true } },
+      { frame: { type: "audio", chat: "c1", seq: 1, wav: "UklGRg==" } },
+      { wait: 200, check: "the filler is played", fn: () => window.__played.length === 1 && callState() === "Speaking" },
+      { frame: { type: "delta", chat: "c1", text: "Just the retry test. " } },
+      { frame: { type: "audio", chat: "c1", seq: 2, wav: "UklGRg==" } },
+      { wait: 200, check: "each sentence plays after the one before", fn: () => window.__played.length === 2 && window.__played[1] >= window.__played[0] + 3.9 },
+      { check: "another chat's speech is not played", fn: () => { window.__emit("frame", { type: "audio", chat: "c2", seq: 1, wav: "UklGRg==" }); return window.__played.length === 2; } },
+      { run: () => { window.__micGain = 1; } },
+      { wait: 700, check: "talking over Vision stops its voice and the reply", fn: () => window.__stopped === 2 && window.__sent.filter((f) => f.type === "cancel" && f.chat === "c1").length === 1 },
+      { frame: { type: "audio", chat: "c1", seq: 3, wav: "UklGRg==" } },
+      { wait: 150, check: "what was left of the stopped reply stays unsaid", fn: () => window.__played.length === 2 },
+    ] },
+    // The rest of a call: what you cut in with is sent, typing is answered out loud, mute, hanging up.
+    callend: { ...base, voiceOn: true, transcribe: true, mic: {}, heard: "no, the other one", steps: [
+      { wait: 300, run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },
+      { wait: 300, frame: { type: "start", chat: "c1", text: "which test", speak: true } },
+      { frame: { type: "delta", chat: "c1", text: "The retry test. " } },
+      { frame: { type: "audio", chat: "c1", seq: 1, wav: "UklGRg==" } },
+      { wait: 200, run: () => { window.__micGain = 1; } },
+      { wait: 700, frame: { type: "done", chat: "c1", text: "The retry test.", error: "", busy: false } },
+      { run: () => { window.__micGain = 0; } },
+      { wait: 1400, check: "what you cut in with is sent once you stop", fn: () => { const m = window.__sent.filter((f) => f.type === "message"); return window.__stopped === 1 && m.length === 1 && m[0].voice === true && m[0].text === "no, the other one"; } },
+      { type: ["#input", "and the docs?"] },
+      { key: ["#input", "Enter"] },
+      { wait: 100, check: "typing on a call is answered out loud as well", fn: () => { const m = window.__sent.filter((f) => f.type === "message").pop(); return m.text === "and the docs?" && m.speak === true && m.talk === true && !m.voice; } },
+      { frame: { type: "start", chat: "c1", text: "no, the other one", speak: true } },
+      { frame: { type: "done", chat: "c1", text: "Got it.", error: "", busy: false } },
+      { click: "#call-mute" },
+      { wait: 150, check: "mute says so", fn: () => callState() === "Muted" && document.querySelector("#call-mute").getAttribute("aria-pressed") === "true" },
+      { run: () => { window.__micGain = 1; } },
+      { wait: 600, check: "and hears nothing", fn: () => callState() === "Muted" && window.__transcribed.length === 1 },
+      { click: "#call-end" },
+      { wait: 150, check: "hanging up hushes the chat and gives the composer back", fn: () => window.__sent.some((f) => f.type === "hush" && f.chat === "c1") && document.querySelector("#call").hidden
+        && !document.querySelector("#talk").hidden && !mic().hidden && document.querySelector("#input").placeholder !== "Talk or type" },
+    ] },
+    // Settings › Voice picks this window's microphone and speakers; dictation, voice mode and read-aloud use them.
+    devices: { ...base, voiceOn: true, transcribe: true, heard: "hello", mic: { devices: [
+      { kind: "audioinput", deviceId: "default", label: "Default" }, { kind: "audioinput", deviceId: "m1", label: "Laptop microphone" }, { kind: "audioinput", deviceId: "m2", label: "USB headset" },
+      { kind: "audiooutput", deviceId: "s1", label: "Laptop speakers" }, { kind: "audiooutput", deviceId: "s2", label: "USB headset" }, { kind: "videoinput", deviceId: "v1", label: "Camera" }] }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=voice]" },
+      { wait: 300, check: "the microphones and speakers are listed under the system default", fn: () => { const names = (id) => [...document.querySelectorAll(`#${id} option`)].map((o) => o.textContent).join();
+        return names("pick-mic") === "System default,Laptop microphone,USB headset" && names("pick-speaker") === "System default,Laptop speakers,USB headset" && document.querySelector("#pick-mic").value === ""; } },
+      { run: () => { for (const [id, v] of [["pick-mic", "m2"], ["pick-speaker", "s2"]]) { const s = document.querySelector(`#${id}`); s.value = v; s.dispatchEvent(new Event("change")); } } },
+      { run: () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) },
+      { wait: 100, run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },
+      { wait: 300, check: "a call listens through the one picked and plays through the other", fn: () => window.__opened.join() === "m2" && window.__sinks.join() === "s2" },
+      { click: "#call-end" },
+      { wait: 100, run: () => micPress() },
+      { wait: 300, check: "dictation listens through it too", fn: () => window.__opened.join() === "m2,m2" },
+      { run: () => micRelease() },
+      { wait: 500, click: "[data-action=settings]" },
+      { wait: 400, check: "and the picks are still there", fn: () => document.querySelector("#pick-mic")?.value === "m2" && document.querySelector("#pick-speaker")?.value === "s2" },
+    ] },
+    // The call while Vision talks, for the picture.
+    callspeaking: { ...base, voiceOn: true, transcribe: true, mic: {}, steps: [
+      { wait: 300, run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },
+      { wait: 300, frame: { type: "audio", chat: "c1", seq: 1, wav: "UklGRg==" } },
+      { wait: 300, check: "the pill says Speaking", fn: () => callState() === "Speaking" },
+    ] },
+    // No echo canceller: nothing is heard while Vision talks, so its own voice can't cut it off.
+    callhalfduplex: { ...base, voiceOn: true, transcribe: true, mic: { echoCancelled: false }, steps: [
+      { wait: 300, run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },
+      { wait: 300, frame: { type: "start", chat: "c1", text: "hello", speak: true } },
+      { frame: { type: "delta", chat: "c1", text: "Hi. " } },
+      { frame: { type: "audio", chat: "c1", seq: 1, wav: "UklGRg==" } },
+      { wait: 200, run: () => { window.__micGain = 1; } },
+      { wait: 900, check: "sound over Vision's voice changes nothing", fn: () => callState() === "Speaking" && window.__stopped === 0 && !window.__sent.some((f) => f.type === "cancel") },
+    ] },
+    // The voice off: the button is greyed and says why.
+    calloff: { ...base, voiceOn: false, transcribe: true, mic: {}, steps: [
+      { wait: 300, click: "#talk" },
+      { wait: 100, check: "with the voice off the button says so and no call starts", fn: () => document.querySelector("#talk").classList.contains("off") && document.querySelector("#call").hidden
+        && document.querySelector("#toast").textContent.includes("Voice mode needs the voice on") },
+    ] },
     micrecording: { ...base, voiceOn: true, transcribe: true, mic: {}, steps: [
       { wait: 300, type: ["#input", "Draft: "] },
       { run: () => micPress() },
@@ -1301,6 +1390,7 @@
     const row = [...document.querySelectorAll(".set-row")].find((r) => r.querySelector(".set-text div")?.textContent === what);
     return row ? [...row.querySelectorAll(".keycap")].map((k) => k.textContent).join(" ") : "";
   }
+  const callState = () => document.querySelector("#call-state").textContent;
   function micPress() { mic().dispatchEvent(new PointerEvent("pointerdown", { button: 0, pointerId: 1, bubbles: true, cancelable: true })); }
   function micRelease() { mic().dispatchEvent(new PointerEvent("pointerup", { button: 0, pointerId: 1, bubbles: true })); }
 })();
