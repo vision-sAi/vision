@@ -79,21 +79,28 @@ struct ChatsView: View, Equatable {
         if chat.isElsewhere { elsewhereRow(chat) } else { hereRow(chat) }
     }
 
-    /// Another computer's chat: a tap switches to that computer and opens it. No preview or actions: they'd
-    /// ask the computer in use.
+    /// Another computer's chat: a tap switches to that computer and opens it. Long-press lifts the same preview and
+    /// Pin/Close as a chat here, asked of and sent to its own computer.
     private func elsewhereRow(_ chat: ChatInfo) -> some View {
         let away = chat.machine.map { client.unreachableMachines.contains($0) } ?? false
+        let openIt = {
+            showProjects(false)
+            client.open(elsewhere: chat)
+            DispatchQueue.main.async { close() }
+        }
         return Button {
-            flash("chat:" + chat.id) {
-                showProjects(false)
-                client.open(elsewhere: chat)
-                DispatchQueue.main.async { close() }
-            }
+            flash("chat:" + chat.id, then: openIt)
         } label: {
             row(chat)
         }
         .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "chat:" + chat.id))
-        .opacity(away ? 0.5 : 1)
+        .overlay(ChatRowMenu(client: client, chat: chat) {
+            flash("chat:" + chat.id, then: openIt)
+        } open: { openIt() } closing: { fading = chat.id } close: {
+            withAnimation(.smooth(duration: 0.4)) { client.close(elsewhere: chat) }
+            if fading == chat.id { fading = nil }
+        })
+        .opacity(fading == chat.id ? 0 : away ? 0.5 : 1)
         .accessibilityHint(away ? "\(chat.machineName) isn't answering" : "Switches to \(chat.machineName)")
         .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
         .listRowBackground(Color.clear)
@@ -535,28 +542,24 @@ struct ChatsView: View, Equatable {
                         Image(systemName: "iphone").imageScale(.small)
                             .accessibilityLabel("On this iPhone")
                     }
-                    // With more than one computer paired, which one each chat is on.
-                    if chat.source != "phone", client.hasOtherMachines,
-                       let name = chat.isElsewhere ? chat.machineName : client.currentConnection?.name {
-                        if !chat.isTerminal { Image(systemName: "desktopcomputer").imageScale(.small) }
-                        Text(name)
+                    // With more than one computer paired, every row says which computer it's on, in place of the
+                    // model: the drawer has room for one name and the time, no more.
+                    if client.hasOtherMachines {
+                        if chat.source == "phone" {
+                            Text("iPhone")
+                        } else {
+                            if !chat.isTerminal { Image(systemName: "desktopcomputer").imageScale(.small) }
+                            Text(chat.isElsewhere ? chat.machineName : client.currentConnection?.name ?? "This computer")
+                                .truncationMode(.tail)
+                                .layoutPriority(-1)
+                        }
                         Text("·")
-                    }
-                    // The model is what gives way when the line is too long: the time and the folder stay whole.
-                    if !chat.model.isEmpty {
+                    } else if !chat.model.isEmpty {
                         Text(chat.model + (chat.effort.isEmpty ? "" : " \(chat.effort)"))
                             .layoutPriority(-1)
                         Text("·")
                     }
                     Text(status(chat))
-                    // Where it works on the machine, by the folder's own name: the whole path never fits here
-                    // (VoiceOver still reads it).
-                    if !chat.folder.isEmpty {
-                        Text("·")
-                        Text(folderName(chat.folder))
-                            .truncationMode(.middle)
-                            .accessibilityLabel(chat.folder)
-                    }
                 }
                 .themeFont(.footnote)
                 .foregroundStyle(.secondary)
@@ -566,11 +569,6 @@ struct ChatsView: View, Equatable {
         }
         .frame(height: 52)
         .contentShape(Rectangle())
-    }
-
-    /// The last part of a folder's path ("~/code/vision" → "vision"); home itself stays "~".
-    private func folderName(_ path: String) -> String {
-        path.split(separator: "/").last.map(String.init) ?? path
     }
 
     private func status(_ chat: ChatInfo) -> String {
@@ -659,7 +657,8 @@ private struct ChatRowMenu: UIViewRepresentable {
                 let quit = row.chat.isTerminal
                 let pinned = row.chat.pinned
                 // Carry it on on another computer: offered when this one can send it and there is somewhere to go.
-                let targets = row.chat.source == "phone" || !row.client.canContinue ? [] : row.client.otherMachines
+                let targets = row.chat.source == "phone" || row.chat.isElsewhere || !row.client.canContinue
+                    ? [] : row.client.otherMachines
                 let elsewhere: [UIMenuElement] = targets.isEmpty ? [] : [
                     UIMenu(title: "Continue on", image: UIImage(systemName: "arrow.right.to.line"), children: targets.map { target in
                         UIAction(title: target.name, image: UIImage(systemName: "desktopcomputer"),
@@ -670,7 +669,8 @@ private struct ChatRowMenu: UIViewRepresentable {
                 ]
                 return UIMenu(children: elsewhere + [
                     UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in
-                        row.client.setPinned(row.chat.id, !pinned)
+                        if row.chat.isElsewhere { row.client.setPinned(elsewhere: row.chat, !pinned) }
+                        else { row.client.setPinned(row.chat.id, !pinned) }
                     },
                     UIAction(title: quit ? "Quit" : "Close", image: UIImage(systemName: quit ? "power" : "xmark"),
                              attributes: [.destructive, .keepsMenuPresented]) { [weak self] _ in
@@ -726,7 +726,7 @@ private struct ChatPreview: View {
     @Environment(\.theme) private var theme
 
     private var turns: [Message] {
-        let all = (client.transcripts[chat.id] ?? []).filter { $0.role != .note && !$0.trimmedText.isEmpty }
+        let all = ((chat.isElsewhere ? client.otherTranscripts : client.transcripts)[chat.id] ?? []).filter { $0.role != .note && !$0.trimmedText.isEmpty }
         let users = all.indices.filter { all[$0].role == .user }
         return Array(all[(users.suffix(2).first ?? all.startIndex)...])
     }
@@ -767,7 +767,9 @@ private struct ChatPreview: View {
         .clipped()
         .background(theme.backgroundColor)
         .task {
-            if client.transcripts[chat.id] == nil { await client.fetchHistory(chat: chat.id) }
+            // Another computer's chat is read from there each time: the phone keeps nothing of it.
+            if chat.isElsewhere { await client.fetchOtherHistory(chat) }
+            else if client.transcripts[chat.id] == nil { await client.fetchHistory(chat: chat.id) }
         }
     }
 

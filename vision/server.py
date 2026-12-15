@@ -76,7 +76,8 @@ on a timer with no model (watchers.py); a `watches` frame says the list changed.
 POST /chats/continue {title, rows: [{role, text}], from, from_folder?, workdir?, model?, effort?} carries a chat on
 from another computer (the phone's Continue on…): a new chat showing those rows, whose brain starts with them handed
 over (Hub.continue_chat); it answers with the chat's summary. POST /chats/{id}/note {text} adds a note line to a chat
-("Continued on Mac mini"). Both only when hello has `continue`.
+("Continued on Mac mini"). Both only when hello has `continue`. POST /chats/{id}/pin {pinned} and
+POST /chats/{id}/close are the `pin` and `close` frames, for a phone that is using another computer.
 GET /search?q=&limit= finds what was said in the open chats: [{chat, title, project, role, snippet}], one per
 chat whose message (or title) holds every word of q, newest chat first, the snippet around the first hit.
 Projects (projects.py, runs.py): /projects (list, make or edit), /projects/adopt (POST {chat} or {session_id,
@@ -2139,6 +2140,17 @@ class Hub:
                     break
         return hits
 
+    async def close_from_app(self, chat) -> None:
+        """An app's Close (a `close` frame, or POST /chats/{id}/close from a phone using another computer)."""
+        if chat.source == "terminal":
+            chat.quit()  # the terminal exits as if /quit were typed; its link going away removes it from the list
+            return
+        if isinstance(chat, Chat):
+            chat.shut()  # first: stopping the reply must not start what was queued behind it
+        await asyncio.to_thread(chat.cancel)
+        self.close_chat(chat, already_cancelled=True)
+        self.post({"type": "chat_closed", "chat": chat.id})
+
     # -- pinned chats: kept at the top of every app's list, the same on each
     def is_pinned(self, chat_id: str) -> bool:
         return chat_id in self.pinned
@@ -3563,14 +3575,7 @@ class Hub:
         elif kind == "cancel":
             await asyncio.to_thread(chat.cancel)
         elif kind == "close":
-            if chat.source == "terminal":
-                chat.quit()  # the terminal exits as if /quit were typed; its link going away removes it from the list
-                return
-            if isinstance(chat, Chat):
-                chat.shut()  # first: stopping the reply must not start what was queued behind it
-            await asyncio.to_thread(chat.cancel)
-            self.close_chat(chat, already_cancelled=True)
-            self.post({"type": "chat_closed", "chat": chat.id})
+            await self.close_from_app(chat)
         elif kind == "pin":
             self.pin(chat.id, bool(msg.get("pinned", True)))
         elif kind == "rename":
@@ -3984,6 +3989,18 @@ def create_app(hub: Hub) -> FastAPI:
         if not text or not hasattr(c, "mark"):
             raise HTTPException(status_code=400, detail="nothing to note")
         c.mark(text)
+        return {"ok": True}
+
+    # Pin and Close over HTTP: a phone using another computer acts on this one's chats from its drawer.
+    @app.post("/chats/{chat_id}/pin", dependencies=[Depends(bearer)])
+    async def chat_pin(chat_id: str, body: dict) -> dict:
+        c = chat_or_404(chat_id)
+        hub.pin(c.id, bool(body.get("pinned", True)))
+        return {"ok": True}
+
+    @app.post("/chats/{chat_id}/close", dependencies=[Depends(bearer)])
+    async def chat_close(chat_id: str) -> dict:
+        await hub.close_from_app(chat_or_404(chat_id))
         return {"ok": True}
 
     @app.get("/models", dependencies=[Depends(bearer)])

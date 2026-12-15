@@ -1619,6 +1619,28 @@ class PinTests(unittest.TestCase):
             self.assertFalse(hub.is_pinned(chat.id))
             self.assertEqual(server.load_pinned(), set())
 
+    def test_a_phone_using_another_computer_pins_and_closes_over_http(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from fastapi.testclient import TestClient
+
+        chat = SimpleNamespace(id="c1")
+        pins, closed = [], []
+        hub = SimpleNamespace(authorized=lambda token: token == "tok", log=lambda _: None,
+                              chat=lambda cid: chat if cid == "c1" else None,
+                              pin=lambda cid, on: pins.append((cid, on)),
+                              close_from_app=AsyncMock(side_effect=closed.append))
+        client = TestClient(server.create_app(hub))
+        auth = {"Authorization": "Bearer tok"}
+        self.assertEqual(client.post("/chats/c1/pin", json={"pinned": True}, headers=auth).status_code, 200)
+        self.assertEqual(client.post("/chats/c1/pin", json={"pinned": False}, headers=auth).status_code, 200)
+        self.assertEqual(pins, [("c1", True), ("c1", False)])
+        self.assertEqual(client.post("/chats/c1/close", headers=auth).status_code, 200)
+        self.assertEqual(closed, [chat])
+        self.assertEqual(client.post("/chats/nope/close", headers=auth).status_code, 404)
+        self.assertEqual(client.post("/chats/c1/close").status_code, 401)
+
 
 class SearchTests(unittest.TestCase):
     """GET /search: what was said in the open chats, one hit per chat, newest first, with a snippet."""

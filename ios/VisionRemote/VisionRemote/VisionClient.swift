@@ -141,6 +141,8 @@ final class VisionClient: ObservableObject {
     // MARK: other computers (light links, at the end of this file)
     /// The open chats of every other paired computer, as rows the drawer lists beside this one's (ChatInfo.elsewhere).
     @Published private(set) var otherChats: [ChatInfo] = []
+    /// What a long-pressed row of another computer's shows (its last turns, asked of that computer), by the row's id.
+    @Published private(set) var otherTranscripts: [String: [Message]] = [:]
     /// Paired computers that didn't answer the last look: their rows stay, dimmed.
     @Published private(set) var unreachableMachines: Set<UUID> = []
     /// The computer in use takes a chat carried on from another (hello's "continue"): Continue on… is offered only then.
@@ -2810,6 +2812,47 @@ extension VisionClient {
             return (list.compactMap(ChatInfo.init), machine)
         }
         return nil
+    }
+
+    /// Ask a row's own computer, over each of its addresses until one answers. Nil when none does.
+    private func askElsewhere(_ row: ChatInfo, _ path: String, query: [String: String] = [:], method: String = "GET",
+                              json: [String: Any]? = nil) async -> Data? {
+        guard let id = row.machine, let saved = savedConnections.first(where: { $0.id == id }),
+              let bearer = Keychain.get("token.\(saved.id)"), !bearer.isEmpty else { return nil }
+        for base in saved.bases {
+            guard var req = try? request(path, query: query, method: method, json: json, base: base, bearer: bearer) else { continue }
+            req.timeoutInterval = 8
+            do { return try await perform(req) } catch ClientError.http(_, _) { return nil } catch { continue }
+        }
+        return nil
+    }
+
+    /// The long-press preview of another computer's row: its last turns, read from that computer.
+    func fetchOtherHistory(_ row: ChatInfo) async {
+        guard row.isElsewhere,
+              let data = await askElsewhere(row, "history", query: ["limit": "20", "chat": row.machineChat]),
+              let items = try? JSONDecoder().decode([HistoryItem].self, from: data) else { return }
+        otherTranscripts[row.id] = items.compactMap { item in
+            switch item.role {
+            case "user": return Message.fromServer(role: .user, text: item.text)
+            case "assistant": return Message.fromServer(role: .assistant, text: item.text)
+            default: return nil
+            }
+        }
+    }
+
+    /// Pin or unpin another computer's chat there: the row moves at once, the next look confirms it.
+    func setPinned(elsewhere row: ChatInfo, _ on: Bool) {
+        if let i = otherChats.firstIndex(where: { $0.id == row.id }) { otherChats[i].pinned = on }
+        Task { _ = await askElsewhere(row, "chats/\(row.machineChat)/pin", method: "POST", json: ["pinned": on]) }
+    }
+
+    /// Close another computer's chat there (a terminal one quits). The row goes at once; a Vision too old for it
+    /// keeps the chat, and the next look brings the row back.
+    func close(elsewhere row: ChatInfo) {
+        otherChats.removeAll { $0.id == row.id }
+        otherTranscripts[row.id] = nil
+        Task { _ = await askElsewhere(row, "chats/\(row.machineChat)/close", method: "POST") }
     }
 
     /// Open another computer's row: that computer comes into use, then the chat once it has said hello.
