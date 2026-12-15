@@ -84,7 +84,7 @@ struct VisionFace: View {
     var mood: VisionFaceMood
     var width: CGFloat
     var animated = true
-    /// Stroking it up and down with a finger: it squishes under the hand and leans into it, smiles and blushes,
+    /// Stroking it up and down with a finger (a sideways swipe stays the drawer's): it squishes under the hand and leans into it, smiles and blushes,
     /// and hearts float up; a light tick on each stroke. It settles back to its mood a moment after letting go.
     var pettable = false
 
@@ -93,6 +93,8 @@ struct VisionFace: View {
     @State private var lastY: CGFloat?
     @State private var lastDirection: CGFloat = 0
     @State private var travel: CGFloat = 0
+    /// Which way this drag went first: sideways is the chats drawer's, so it isn't petting.
+    @State private var sideways: Bool?
     @State private var strokes = 0
     @State private var squish: CGFloat = 0   // + pressed down, − stretched up after the hand
     @State private var lean: Double = 0
@@ -123,6 +125,12 @@ struct VisionFace: View {
     private var pet: some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .local)
             .onChanged { drag in
+                if sideways == nil {
+                    let t = drag.translation
+                    guard hypot(t.width, t.height) >= 8 else { return }
+                    sideways = abs(t.width) > abs(t.height)   // the drawer's own test
+                }
+                guard sideways == false else { return }
                 let y = drag.location.y
                 defer { lastY = y }
                 guard let last = lastY else { return }
@@ -145,6 +153,8 @@ struct VisionFace: View {
                 }
             }
             .onEnded { _ in
+                defer { sideways = nil }
+                guard sideways == false else { return }
                 lastY = nil
                 lastDirection = 0
                 travel = 0
