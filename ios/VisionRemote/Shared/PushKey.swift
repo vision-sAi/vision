@@ -81,6 +81,8 @@ enum PushKey {
         /// Allow for this turn / Deny on `chat`'s Run this?, `approval` saying which asking).
         var category: String?
         var approval: String?
+        /// Shown Time Sensitive, through Focus and the summary: a reminder, a watch that fired (nil from an older Vision).
+        var urgent: Bool?
     }
 
     /// A sealed notification opened.

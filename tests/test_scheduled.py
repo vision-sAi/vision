@@ -181,7 +181,7 @@ class FiringTest(unittest.TestCase):
                          open_initial=False, journal_enabled=False)
         hub.schedule = Schedule(Path(d) / "s.json")
         hub.pushed = []
-        hub.push = lambda title, body, chat="": hub.pushed.append((title, body, chat))
+        hub.push = lambda title, body, chat="", **kw: hub.pushed.append((title, body, chat))
         return hub
 
     def test_a_task_runs_in_its_chat_and_pushes_that_reply(self):
