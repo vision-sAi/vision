@@ -846,7 +846,12 @@ struct FolderPickerView: View {
     var pickLabel = "Start chat here"
     /// Where the folders come from: the computer in use unless given (another paired one, for Continue on…).
     var fetch: ((String) async throws -> FolderListing)? = nil
+    /// A new chat with several computers paired: they are offered along the top, and a folder picked on another one
+    /// starts the chat there. Nil: folders of the one computer only.
+    var onPickOn: ((SavedConnection, String) -> Void)? = nil
     let onPick: (String) -> Void
+    /// The computer whose folders are shown, when `onPickOn` offers a choice.
+    @State private var target: SavedConnection?
     @State private var listing: FolderListing?
     @State private var recent: [FolderListing.Place] = []
     @State private var error: String?
@@ -854,28 +859,32 @@ struct FolderPickerView: View {
     var body: some View {
         NavigationStack {
             List {
+                if choosesComputer {
+                    computers
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
                 if !recent.isEmpty {
-                    Section("Recent") {
+                    Section {
                         ForEach(recent) { place in
-                            Button { onPick(place.path) } label: {
-                                Label(place.label, systemImage: "clock.arrow.circlepath")
-                                    .lineLimit(1)
-                                    .truncationMode(.head)
+                            Button { pick(place.path) } label: {
+                                PlaceRow(symbol: "clock.arrow.circlepath", name: Self.name(of: place.label),
+                                         detail: Self.parent(of: place.label))
                             }
                             .foregroundStyle(.primary)
+                            .accessibilityLabel(place.label)
                         }
+                    } header: {
+                        sectionHeader("Recent")
                     }
                 }
                 if let listing {
                     Section {
-                        if !listing.parent.isEmpty {
-                            Button { open(listing.parent) } label: { Label("Up one level", systemImage: "arrow.turn.left.up") }
-                                .foregroundStyle(.secondary)
-                        }
                         ForEach(listing.folders) { folder in
                             Button { open(folder.path) } label: {
-                                HStack {
-                                    Label(folder.name, systemImage: "folder").lineLimit(1)
+                                HStack(spacing: 0) {
+                                    PlaceRow(symbol: "folder.fill", name: folder.name, detail: nil)
                                     Spacer(minLength: 8)
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 13, weight: .semibold))
@@ -886,57 +895,242 @@ struct FolderPickerView: View {
                             .foregroundStyle(.primary)
                         }
                         if listing.folders.isEmpty {
-                            Text("No folders in here").foregroundStyle(.secondary)
+                            Text("No folders in here")
+                                .themeFont(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
                         }
                         if let more = listing.more, more > 0 {
-                            Text("and \(more) more").foregroundStyle(.secondary)
+                            Text("and \(more) more").themeFont(.subheadline).foregroundStyle(.secondary)
                         }
                     } header: {
-                        Text(listing.label).textCase(nil)
+                        browseHeader(listing)
                     }
                 } else if let error {
-                    Text(error).foregroundStyle(.secondary)
+                    ContentUnavailableView("Can't see the folders", systemImage: "folder.badge.questionmark",
+                                           description: Text(error))
+                        .listRowBackground(Color.clear)
                 } else {
-                    HStack { Spacer(); ProgressView(); Spacer() }.listRowBackground(Color.clear)
+                    HStack { Spacer(); ProgressView(); Spacer() }
+                        .padding(.vertical, 24)
+                        .listRowBackground(Color.clear)
                 }
             }
+            .listSectionSpacing(18)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 96, for: .scrollContent)
             .themeFont(.body)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
             }
-            .safeAreaInset(edge: .bottom) {
-                if let listing {
-                    Button { onPick(listing.path) } label: {
-                        Text(pickLabel)
-                            .themeFont(.body, weight: .semibold)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 8)
-                    .accessibilityHint("Picks \(listing.label)")
+            .overlay(alignment: .bottom) {
+                if let listing { startButton(listing) }
+            }
+            .animation(.snappy(duration: 0.25), value: listing?.path)
+            .task {
+                if target == nil { target = client.currentConnection }
+                open("")
+            }
+        }
+        .presentationBackground(Color(.secondarySystemBackground))   // solid: the glass let the chat wash it out
+    }
+
+    private var choosesComputer: Bool { onPickOn != nil && client.hasOtherMachines }
+
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .themeFont(.footnote, weight: .semibold)
+            .foregroundStyle(.secondary)
+            .textCase(nil)
+    }
+
+    /// Where the browse list is: a back chevron to the folder above, then this folder's name over its path.
+    private func browseHeader(_ listing: FolderListing) -> some View {
+        HStack(spacing: 10) {
+            if !listing.parent.isEmpty {
+                Button { open(listing.parent) } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: 28, height: 28)
+                        .background(Color(.tertiarySystemFill), in: Circle())
+                }
+                .foregroundStyle(.primary)
+                .accessibilityLabel("Up one level")
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(Self.name(of: listing.label))
+                    .themeFont(.subheadline, weight: .semibold)
+                    .foregroundStyle(.primary)
+                if !Self.parent(of: listing.label).isEmpty {
+                    Text(listing.label)
+                        .themeFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .truncationMode(.head)
                 }
             }
-            .task { open("") }
+            .lineLimit(1)
+        }
+        .textCase(nil)
+        .padding(.bottom, 2)
+    }
+
+    /// The button that starts the chat, naming the folder it starts in, over a fade so the list slides under it cleanly.
+    private func startButton(_ listing: FolderListing) -> some View {
+        Button { pick(listing.path) } label: {
+            VStack(spacing: 1) {
+                Text(pickLabel).themeFont(.body, weight: .semibold)
+                Text("in \(Self.name(of: listing.label))")
+                    .themeFont(.caption)
+                    .opacity(0.8)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .foregroundStyle(.white)
+            .background(Color.accentColor, in: Capsule())
+            .contentTransition(.opacity)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 20)
+        .padding(.top, 28)
+        .padding(.bottom, 8)
+        .background {
+            LinearGradient(stops: [.init(color: Color(.secondarySystemBackground).opacity(0), location: 0),
+                                   .init(color: Color(.secondarySystemBackground), location: 0.45)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+        .accessibilityLabel(pickLabel)
+        .accessibilityHint("Picks \(listing.label)")
+    }
+
+    /// The paired computers, as a row of chips: the one whose folders are shown filled in the accent.
+    private var computers: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(client.savedConnections) { saved in
+                    let on = saved.id == target?.id
+                    let away = client.unreachableMachines.contains(saved.id)
+                    Button {
+                        guard !on else { return }
+                        target = saved
+                        listing = nil
+                        recent = []
+                        error = nil
+                        open("")
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: Self.symbol(for: saved.name))
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(saved.name).themeFont(.subheadline, weight: .semibold).lineLimit(1)
+                            if away {
+                                Circle().fill(.orange).frame(width: 6, height: 6)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .foregroundStyle(on ? Color.white : Color.primary)
+                        .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color(.tertiarySystemFill)),
+                                    in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(away && !on ? 0.55 : 1)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                    .accessibilityHint(away ? "\(saved.name) isn't answering" : "Shows \(saved.name)'s folders")
+                }
+            }
+            .padding(.horizontal, 20)
+            .animation(.snappy(duration: 0.2), value: target?.id)
+        }
+        .sensoryFeedback(.selection, trigger: target?.id)
+    }
+
+    /// A laptop for a name that says so, a Mac for a Mac, a desktop otherwise.
+    private static func symbol(for name: String) -> String {
+        let n = name.lowercased()
+        if n.contains("laptop") || n.contains("book") { return "laptopcomputer" }
+        if n.contains("mac") { return "macmini" }
+        return "desktopcomputer"
+    }
+
+    /// The last part of a path as shown ("~\src\vision" → "vision"; "~" → "Home"; "C:\" → "C:").
+    static func name(of label: String) -> String {
+        if label == "~" { return "Home" }
+        let parts = label.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        return parts.last.map(String.init) ?? label
+    }
+
+    /// The path above that last part ("~\src\vision" → "~\src"), or "" at the top.
+    static func parent(of label: String) -> String {
+        guard label != "~", let cut = label.dropLast().lastIndex(where: { $0 == "/" || $0 == "\\" }) else { return "" }
+        let head = String(label[..<cut])
+        return head.isEmpty ? String(label[...cut]) : head
+    }
+
+    private func pick(_ path: String) {
+        if let onPickOn, let target, target.id != client.currentConnection?.id || client.onPhone {
+            onPickOn(target, path)
+        } else {
+            onPick(path)
         }
     }
 
     /// Show a folder ("" = where the picker starts). A folder that can't be read leaves the one shown.
     private func open(_ path: String) {
+        let from = target
         Task {
             do {
-                let next = try await (fetch ?? { try await client.fetchFolders(path: $0) })(path)
+                let next: FolderListing
+                if let fetch {
+                    next = try await fetch(path)
+                } else if let from, from.id != client.currentConnection?.id {
+                    next = try await client.fetchFolders(path: path, on: from)
+                } else {
+                    next = try await client.fetchFolders(path: path)
+                }
+                guard from?.id == target?.id else { return }   // another computer picked meanwhile
                 if let places = next.recent { recent = places }
                 listing = next
                 error = nil
             } catch {
+                guard from?.id == target?.id else { return }
                 if listing == nil { self.error = SettingsView.explain(error) } else { client.toast = "Couldn't open that folder" }
             }
         }
     }
 }
 
+
+/// A folder in the picker: its glyph in a soft accent tile, the name, and where it is in smaller type underneath.
+private struct PlaceRow: View {
+    let symbol: String
+    let name: String
+    let detail: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.tint)
+                .frame(width: 30, height: 30)
+                .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).lineLimit(1)
+                if let detail, !detail.isEmpty {
+                    Text(detail)
+                        .themeFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}

@@ -615,6 +615,17 @@ struct ChatInfo: Identifiable, Equatable {
         return row
     }
 
+    /// Another computer's row as that computer's own chat, for when it comes into use: it stands in, as last seen,
+    /// until the computer says hello with its real list.
+    func landed() -> ChatInfo {
+        var row = self
+        row.id = machineChat
+        row.machine = nil
+        row.machineName = ""
+        row.machineChat = ""
+        return row
+    }
+
     init?(_ ev: [String: Any]) {
         guard let id = ev["chat"] as? String else { return nil }
         self.id = id
