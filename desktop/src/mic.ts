@@ -13,7 +13,7 @@ import * as shortcuts from "./settings/shortcuts";
 
 type State = "idle" | "starting" | "recording" | "transcribing";
 
-const RATE = 16000;            // what Whisper wants: the server resamples anything else, but this is smaller
+export const RATE = 16000;            // what Whisper wants: the server resamples anything else, but this is smaller
 const HOLD_MS = 350;           // pressed longer than this, letting go stops; shorter is a click that toggles
 const MIN_SECONDS = 0.3;       // anything shorter is a slip, not words
 const MAX_SECONDS = 300;
@@ -23,6 +23,7 @@ let state: State = "idle";
 let heard = false;                    // a hello has come in
 let installed: boolean | undefined;   // hello.transcribe (undefined: a Vision from before it said)
 let voiceOn = false;
+let onCall = false;                   // voice mode (call.ts) has the microphone: no dictating meanwhile
 let pressedAt = 0;
 let holding = false;                  // the button or the shortcut is down
 let stopWanted = false;               // let go while the microphone was still opening
@@ -49,6 +50,20 @@ export function server(on: boolean, canTranscribe?: boolean | null) {
   draw();
 }
 
+/** Recording or transcribing. */
+export const busy = () => state !== "idle";
+
+/** What call.ts goes by: no Whisper on that computer means no button (undefined until hello), and why it can't start. */
+export const offered = () => heard && installed !== false;
+export const whyNot = () => unusable();
+
+/** A call started or ended: the button steps aside while it has the microphone. */
+export function call(on: boolean) {
+  onCall = on;
+  if (on) stop(true);
+  draw();
+}
+
 /** Why the button can't be used right now, or "" when it can. */
 function unusable(): string {
   if (!navigator.mediaDevices?.getUserMedia) return "This window can't reach a microphone.";
@@ -61,7 +76,7 @@ const usable = () => installed !== false && !unusable();
 function draw() {
   const b = button();
   if (!b) return;
-  b.hidden = !heard || installed === false; // no Whisper on that computer: nothing to offer
+  b.hidden = !offered() || onCall; // no Whisper on that computer: nothing to offer
   const why = unusable();
   // Greyed rather than disabled: a disabled button shows no tooltip in every web view, and a press says why.
   b.classList.toggle("off", !!why && state === "idle");
@@ -158,7 +173,7 @@ async function stop(discard = false) {
   }
 }
 
-function join(parts: Float32Array[]): Float32Array {
+export function join(parts: Float32Array[]): Float32Array {
   const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;
   for (const p of parts) { out.set(p, at); at += p.length; }
@@ -166,7 +181,7 @@ function join(parts: Float32Array[]): Float32Array {
 }
 
 /** To 16 kHz by averaging each output sample's span of input: a box filter, plenty for speech. */
-function downsample(input: Float32Array, rate: number): Float32Array {
+export function downsample(input: Float32Array, rate: number): Float32Array {
   if (rate <= RATE) return input;
   const ratio = rate / RATE;
   const out = new Float32Array(Math.floor(input.length / ratio));
@@ -180,7 +195,7 @@ function downsample(input: Float32Array, rate: number): Float32Array {
 }
 
 /** 16-bit PCM WAV, mono. */
-function wav(samples: Float32Array, rate: number): Uint8Array {
+export function wav(samples: Float32Array, rate: number): Uint8Array {
   const buf = new DataView(new ArrayBuffer(44 + samples.length * 2));
   const text = (at: number, s: string) => { for (let i = 0; i < s.length; i++) buf.setUint8(at + i, s.charCodeAt(i)); };
   text(0, "RIFF"); buf.setUint32(4, 36 + samples.length * 2, true); text(8, "WAVE");

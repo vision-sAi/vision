@@ -723,6 +723,13 @@ microphone itself (macOS asks once) and sends a 16 kHz mono WAV to `POST /transc
 when the computer has a voice extra installed (hello `transcribe`) and is greyed while the voice is off, when
 `/transcribe` answers 503.
 
+The button after it starts voice mode, a call in the chat on screen as on the phone: just talk, and when you
+stop your words go in as a spoken turn (`message` with `voice`, `talk` and `speak`) and the reply is played a
+sentence at a time from the `audio` frames. Talk over Vision and it stops (the reply too, once it has begun);
+typing is answered out loud as well. During a call the bar shows mute, where the call is and ✕ to hang up,
+which sends `hush`; opening another chat hangs up too. Where the web view has no echo canceller the call is
+half duplex: nothing is heard while Vision talks.
+
 The desktop app notifies when a reply finishes or a chat asks something while its window isn't in front, when
 an agent's thread needs you or is ready for review, when a scout asks before running a command, and when a
 scout sends its status report. Settings › Notifications has a switch for each, the system's message sound,

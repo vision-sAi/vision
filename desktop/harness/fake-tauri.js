@@ -34,20 +34,27 @@
   window.Notification.requestPermission = async () => (window.Notification.permission = "granted");
 
   // A microphone for the mic button's scenes (`mic: {denied?}`): headless Chrome has none, and its audio
-  // never runs without a real click. Plays a 48 kHz tone through the page's ScriptProcessor in real time.
+  // never runs without a real click. Plays a 48 kHz tone through the page's ScriptProcessor in real time
+  // (`window.__micGain = 0` is a quiet room), and counts what voice mode plays and stops (`__played`, `__stopped`).
+  window.__played = [];
+  window.__stopped = 0;
   window.__transcribed = [];
   if (scene.mic) {
     const RATE = 48000;
     Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => {
       if (scene.mic.denied) throw new DOMException("Permission denied", "NotAllowedError");
-      return { getTracks: () => [{ stop() {} }] };
+      const track = { stop() {}, getSettings: () => ({ echoCancellation: scene.mic.echoCancelled !== false }) };
+      return { getTracks: () => [track], getAudioTracks: () => [track] };
     } } });
     let t = 0;
     window.AudioContext = class {
       sampleRate = RATE;
       destination = {};
+      get currentTime() { return performance.now() / 1000; }
       resume() { return Promise.resolve(); }
       close() { return Promise.resolve(); }
+      decodeAudioData() { return Promise.resolve({ duration: scene.mic.sentenceSeconds ?? 4 }); }
+      createBufferSource() { return { connect() {}, start(at) { window.__played.push(at); }, stop() { window.__stopped++; } }; }
       createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
       createScriptProcessor(size) {
         const node = {
@@ -55,7 +62,7 @@
           connect() {
             this.timer = setInterval(() => {
               const d = new Float32Array(size);
-              for (let i = 0; i < size; i++, t++) d[i] = 0.3 * Math.sin(t / 8) * (0.5 + 0.5 * Math.sin(t / 9000));
+              for (let i = 0; i < size; i++, t++) d[i] = (window.__micGain ?? 1) * 0.3 * Math.sin(t / 8) * (0.5 + 0.5 * Math.sin(t / 9000));
               node.onaudioprocess?.({ inputBuffer: { getChannelData: () => d } });
             }, (size / RATE) * 1000);
           },
