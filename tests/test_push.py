@@ -67,6 +67,10 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual((msg["project"], msg["thread"]), ("p1", "t1"))  # a tap opens that thread
         self.assertNotIn("thread", push.message("Calendar", "b", thread="t1"))  # a thread only with its project
 
+    def test_urgent_rides_in_the_message_only_when_asked(self):
+        self.assertNotIn("urgent", push.message("T", "b"))
+        self.assertIs(push.message("Reminder", "call the dentist", urgent=True)["urgent"], True)
+
 
 @unittest.skipIf(cryptography is None, "cryptography not installed")
 class SendTests(unittest.TestCase):

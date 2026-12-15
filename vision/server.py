@@ -2316,7 +2316,7 @@ class Hub:
         self.schedule.ran(task["id"], chat.id if chat is not None else "")
         self.post({"type": "toast", "text": text})
         self.post({"type": "scheduled"})
-        self.push("Reminder", task["prompt"], chat.id if chat is not None else "")
+        self.push("Reminder", task["prompt"], chat.id if chat is not None else "", urgent=True)
         if shutil.which("notify-send"):  # and on this machine's desktop
             subprocess.Popen(["notify-send", "--app-name=Vision", "Reminder", task["prompt"]],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2324,10 +2324,10 @@ class Hub:
         return chat
 
     def push(self, title: str, body: str, chat: str = "", project: str = "", thread: str = "", category: str = "",
-             approval: str = "") -> None:
+             approval: str = "", urgent: bool = False) -> None:
         """Notify the phones (push.py), off the loop; quietly nothing when push is not set up. With
         `project` and `thread`, a tap opens that project thread; `category` (with `approval`) gives it
-        buttons (push.message)."""
+        buttons; `urgent` shows it Time Sensitive (push.message)."""
         from vision import push
 
         if not push.ready(self.cfg.push):
@@ -2336,7 +2336,7 @@ class Hub:
         def go() -> None:
             try:
                 failed = push.send(self.cfg.push, title, body, chat, project=project, thread=thread, category=category,
-                                   approval=approval)
+                                   approval=approval, urgent=urgent)
             except Exception as e:  # noqa: BLE001
                 failed = [str(e)]
             for line in failed:
@@ -2464,7 +2464,7 @@ class Hub:
             self.post({"type": "toast", "text": line})
             if home is not None:
                 home.remind(line + (f"\n\n```\n{detail[:1500]}\n```" if detail else ""))
-            self.push(f"Watch: {title}", detail[:180] or told["text"], home.id if home is not None else "")
+            self.push(f"Watch: {title}", detail[:180] or told["text"], home.id if home is not None else "", urgent=True)
             return
         what = watch.get("cmd") or watch.get("url")
         prompt = (f"{watch['then']}\n\n(The watch “{title}” on `{what}` {told['text']}"

@@ -33,6 +33,9 @@ final class NotificationService: UNNotificationServiceExtension {
                 content.categoryIdentifier = category        // its buttons (ScoutActions, registered by the app)
                 if let approval = message.approval { content.userInfo["approval"] = approval }
             }
+            if message.urgent == true {
+                content.interruptionLevel = .timeSensitive   // the app's time-sensitive entitlement lets it through Focus
+            }
         }
         contentHandler(content)
     }

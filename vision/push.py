@@ -195,8 +195,9 @@ def unregister(token: str, path: Path | None = None) -> bool:
 
 # -- sealing
 def message(title: str, body: str, chat: str = "", project: str = "", thread: str = "", category: str = "",
-            approval: str = "") -> dict:
-    """What the phone shows, before it is sealed: {title, body, chat, machine, project?, thread?, category?, approval?}
+            approval: str = "", urgent: bool = False) -> dict:
+    """What the phone shows, before it is sealed: {title, body, chat, machine, project?, thread?, category?, approval?,
+    urgent?} (`urgent`: the app shows it Time Sensitive, through Focus and summaries: a reminder, a watch that fired)
     (the app opens `chat` on a tap; with `project` and `thread`, that project thread's view; `machine`: this
     computer's machine_id, so a phone paired with several opens it on the right one). `category` puts
     buttons on it, answered without opening the app: "approval" (Approve / Deny `approval`, a scout's request)
@@ -216,6 +217,8 @@ def message(title: str, body: str, chat: str = "", project: str = "", thread: st
         msg["category"] = category
         if approval:
             msg["approval"] = approval
+    if urgent:
+        msg["urgent"] = True
     return msg
 
 
@@ -359,7 +362,7 @@ def _post_relay(relay: str, secret: str, token: str, sandbox: bool, data: str, t
 
 def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path | None = None,
          post=_post, timeout: float = 10, project: str = "", thread: str = "", category: str = "",
-         approval: str = "") -> list[str]:
+         approval: str = "", urgent: bool = False) -> list[str]:
     """Notify every registered phone; returns one line per phone that did not get it (empty = all did,
     or there are none). Raises PushError when push is not set up."""
     if not ready(cfg, path):
@@ -372,7 +375,7 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
         if post is _post and direct(cfg) and not (_curl_http2() or _httpx_http2()):
             raise PushError(NO_HTTP2)
         return []
-    msg = message(title, body, chat, project, thread, category, approval)
+    msg = message(title, body, chat, project, thread, category, approval, urgent)
     failed, gone, moved = [], [], {}
     for dev in targets:
         label = dev.get("name") or dev["token"][:8]
