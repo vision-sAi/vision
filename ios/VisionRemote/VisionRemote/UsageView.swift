@@ -23,14 +23,17 @@ struct UsageView: View {
     var body: some View {
         NavigationStack {
             content
-                .background(Color(.systemGroupedBackground))
+                .background(Color(.secondarySystemBackground))
                 .navigationTitle("Usage")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { Task { await load() } } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .symbolEffect(.rotate, options: .repeat(.continuous), isActive: refreshing)
+                            if refreshing {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
                         }
                         .disabled(refreshing)
                         .accessibilityLabel("Refresh")
@@ -42,6 +45,7 @@ struct UsageView: View {
                 }
         }
         // Only fetches when nothing has loaded yet; otherwise the app keeps it fresh in the background.
+        .presentationBackground(Color(.secondarySystemBackground))   // the model sheet's colour
         .task { if client.usage == nil { await load() } }
     }
 
@@ -56,7 +60,7 @@ struct UsageView: View {
             }
         } else {
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(spacing: 12) {
                     if report != nil {
                         updatedLine
                         ForEach(providers) { ProviderUsageCard(provider: $0) }
@@ -69,7 +73,6 @@ struct UsageView: View {
                 .padding(.bottom, 28)
                 .animation(.smooth, value: client.usageFetchedAt)
             }
-            .refreshable { await load() }
         }
     }
 
@@ -90,11 +93,11 @@ struct UsageView: View {
                     }
                 }
             }
-            .themeFont(.footnote)
-            .foregroundStyle(.secondary)
+            .themeFont(.caption)
+            .foregroundStyle(.tertiary)
             .contentTransition(.opacity)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 4)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 2)
         }
     }
 
@@ -127,21 +130,20 @@ private struct ProviderUsageCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             header
             if let error = provider.error {
-                Label { Text(LocalizedStringKey(error)) } icon: { Image(systemName: "exclamationmark.circle") }
+                Text(LocalizedStringKey(error))
                     .themeFont(.footnote)
                     .foregroundStyle(.secondary)
-                    .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             } else if provider.windows.isEmpty {
                 Text("Nothing to show yet.").themeFont(.footnote).foregroundStyle(.secondary)
             } else {
                 bars
             }
             if let banked = provider.banked, banked.count > 0 {
+                Divider()
                 BankedResets(provider: provider.provider, label: provider.label, banked: banked,
                              tint: ProviderStyle.tint(provider.provider), usable: !loading, result: $resetOutcome)
             }
@@ -160,13 +162,13 @@ private struct ProviderUsageCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .animation(.smooth, value: resetOutcome)
     }
 
     private var header: some View {
         HStack(spacing: 10) {
-            ProviderBadge(provider: provider.provider, size: 28)
+            ProviderBadge(provider: provider.provider, size: 24)
             Text(provider.label).themeFont(.headline)
             if let plan = provider.plan, !plan.isEmpty {
                 Text(plan)
@@ -187,7 +189,7 @@ private struct ProviderUsageCard: View {
 
     /// One bar per window, stacked.
     private var bars: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             ForEach(provider.windows) { w in
                 UsageBar(window: w, tint: ProviderStyle.tint(provider.provider), loading: loading)
             }
@@ -326,15 +328,22 @@ private struct UsageBar: View {
         switch window.label {
         case "Current session": return "Session"
         case "Current week": return "Week"
+        case "Current month": return "Month"
         case "Current window": return "Window"
         default: return window.label
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).themeFont(.subheadline, weight: .semibold).lineLimit(1)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).themeFont(.subheadline, weight: .semibold).lineLimit(1).layoutPriority(1)
+                // "Session  resets in 1h 58m": lower case, as the tail of the name.
+                Text(resets.prefix(1).lowercased() + resets.dropFirst())
+                    .themeFont(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 8)
                 if let pct {
                     Text("\(Int(pct.rounded()))%")
@@ -357,12 +366,7 @@ private struct UsageBar: View {
                     }
                 }
             }
-            .frame(height: 8)
-            Text(resets)
-                .themeFont(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            .frame(height: 6)
         }
         .onAppear { withAnimation(.smooth(duration: 0.8).delay(0.1)) { shown = pct ?? 0 } }
         .onChange(of: pct) { _, new in withAnimation(.smooth) { shown = new ?? 0 } }

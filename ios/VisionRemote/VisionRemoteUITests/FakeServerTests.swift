@@ -168,29 +168,6 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(element(app, label: "Took 12.3s").exists, "the earlier one keeps its own")
     }
 
-    /// The machine's guess at the next message: grey in the empty composer, sent by the faded arrow, or put in
-    /// the composer (selected, to type over or change) by tapping it.
-    func testASuggestionIsSentFromTheArrowOrEditedFirst() throws {
-        try call("_scene", ["chats": [["chat": "g1", "title": "Guess", "busy": false, "history_id": "h1", "suggestion": "yes, move it"]],
-                            "history": ["g1": [["role": "user", "text": "Why does my loop run once?"],
-                                               ["role": "assistant", "text": "The return is inside it. Want me to move it?"]]]])
-        let app = launch()
-        let arrow = app.buttons["Send suggestion: yes, move it"]
-        XCTAssertTrue(arrow.waitForExistence(timeout: 10))
-        shoot(app, "suggestion-shown")
-        app.textViews["messageInput"].tap()
-        Thread.sleep(forTimeInterval: 1.5)
-        shoot(app, "suggestion-edit")
-        XCTAssertEqual(app.textViews["messageInput"].value as? String, "yes, move it")
-        app.textViews["messageInput"].typeText("no")
-        XCTAssertEqual(app.textViews["messageInput"].value as? String, "no", "typing goes over the selected guess")
-
-        app.textViews["messageInput"].clearText()
-        XCTAssertTrue(arrow.waitForExistence(timeout: 3), "emptied, the guess is back")
-        arrow.tap()
-        XCTAssertNotNil(try frame { $0["type"] as? String == "message" && $0["text"] as? String == "yes, move it" })
-    }
-
     /// The first key typed into the empty composer, and the draft cleared again, leave it where it was: one line
     /// of text is as tall as the empty field.
     func testTheComposerHoldsStillAsTheFirstKeyGoesIn() throws {
@@ -239,45 +216,18 @@ final class FakeServerTests: XCTestCase {
         XCTAssertLessThan(note.frame.minY, bubbles.firstMatch.frame.minY, "the switch is said above the message it came before")
     }
 
-    /// A suggestion tapped in is all selected; its start handle, flush with the field's left edge, can be dragged
-    /// right to take in less, as the end handle can be dragged left.
-    func testTheStartHandleOfATappedInSuggestionMoves() throws {
-        try call("_scene", ["chats": [["chat": "g1", "title": "Guess", "busy": false, "history_id": "h1",
-                                       "suggestion": "yes, move it out of the loop"]],
-                            "history": ["g1": [["role": "user", "text": "Why does my loop run once?"],
-                                               ["role": "assistant", "text": "The return is inside it. Want me to move it?"]]]])
-        let app = launch()
-        let input = app.textViews["messageInput"]
-        XCTAssertTrue(app.buttons["Send suggestion: yes, move it out of the loop"].waitForExistence(timeout: 10))
-        input.tap()
-        Thread.sleep(forTimeInterval: 1.5)   // the keyboard up, the guess in and selected, its handles drawn
-        XCTAssertEqual(input.value as? String, "yes, move it out of the loop")
-        shoot(app, "suggestion-selected")
-        // Where a finger lands on the start handle: on its bar, a hair left of the first letter, which sits 14 pt in
-        // from the field's edge (ComposerField.handleRoom).
-        let handle = input.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 12, dy: 0))
-        handle.press(forDuration: 0.3, thenDragTo: handle.withOffset(CGVector(dx: 60, dy: 0)))
-        Thread.sleep(forTimeInterval: 1)
-        shoot(app, "suggestion-start-handle-dragged")
-        input.typeText("Z")   // replaces whatever is still selected
-        let value = input.value as? String ?? ""
-        XCTAssertNotEqual(value, "Z", "the start handle didn't move: the whole guess was still selected")
-        XCTAssertTrue(value.hasPrefix("y") && value.hasSuffix("Z"), "the start of the guess kept, the rest replaced: \(value)")
-    }
-
     /// `!` in the empty composer turns it into a shell prompt; the command goes to the computer, and its row
     /// shows what it printed.
     func testBangRunsACommandOnTheComputer() throws {
-        try call("_scene", ["chats": [["chat": "sh1", "title": "Shell", "busy": false, "history_id": "h1", "suggestion": "thanks"]],
+        try call("_scene", ["chats": [["chat": "sh1", "title": "Shell", "busy": false, "history_id": "h1"]],
                             "history": ["sh1": [["role": "user", "text": "Hi"], ["role": "assistant", "text": "Hello."]]],
                             "shell": true])
         let app = launch()
         let input = app.textViews["messageInput"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
-        input.tap()   // the suggestion comes in, selected
+        input.tap()
         Thread.sleep(forTimeInterval: 1)
-        XCTAssertEqual(input.value as? String, "thanks")
-        input.typeText("!")   // over the selected suggestion: shell mode all the same
+        input.typeText("!")
         XCTAssertEqual(input.value as? String ?? "", "", "the ! switches the mode; it isn't typed")
         input.typeText("git status")   // (the simulator's typing never auto-capitalises, so `Pwd` can't be caught here)
         shoot(app, "shell-typing")
