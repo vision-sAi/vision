@@ -150,6 +150,16 @@ class CodexLiveUsageTests(unittest.TestCase):
         self.assertIn("No Codex usage yet", text)
 
 
+class CodexWindowLabelTests(unittest.TestCase):
+    def test_a_limit_is_named_by_its_length(self):
+        from vision.usage import _codex_window_label
+
+        self.assertEqual(_codex_window_label(300), "Current session")
+        self.assertEqual(_codex_window_label(10080), "Current week")
+        self.assertEqual(_codex_window_label(43200), "Current month")  # the Free plan's only limit
+        self.assertEqual(_codex_window_label(2880), "Current window")
+
+
 if __name__ == "__main__":
     unittest.main()
 

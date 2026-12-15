@@ -527,6 +527,17 @@ def _claude_windows(brain) -> dict:
     }
 
 
+def _codex_window_label(mins: int) -> str:
+    """A Codex limit by its length: under a day is the session; Free plans have only one, of 30 days."""
+    if mins < 1440:
+        return "Current session"
+    if 6 * 1440 <= mins <= 8 * 1440:
+        return "Current week"
+    if 28 * 1440 <= mins <= 31 * 1440:
+        return "Current month"
+    return "Current window"
+
+
 def _codex_data(brain) -> dict:
     limits = brain.rate_limits()
     if not limits:
@@ -538,7 +549,7 @@ def _codex_data(brain) -> dict:
         if not w:
             continue
         mins = w.get("window_minutes") or 0
-        label = default if not mins else ("Current session" if mins < 1440 else ("Current week" if mins == 10080 else "Current window"))
+        label = default if not mins else _codex_window_label(mins)
         windows.append(_window(label, w.get("used_percent"), w.get("resets_at")))
     notes = []
     credits = rl.get("credits") or {}
