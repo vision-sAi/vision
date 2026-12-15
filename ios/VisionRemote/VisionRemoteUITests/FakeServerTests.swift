@@ -98,6 +98,137 @@ final class FakeServerTests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
     }
 
+
+    // PROBE-TEMP
+    func testProbeLongReply() throws {
+        let para = "The sheet was taking the height of the tab you'd just left, one step behind. That's why Codex had a dead gap and the iPhone tab was too short and clipped. "
+        var rows: [[String: Any]] = []
+        for i in 0..<9 {
+            rows.append(["role": "user", "text": "Question number \(i), do better"])
+            rows.append(["role": "assistant", "text": "Answer \(i). " + String(repeating: para, count: 2 + i % 3), "duration_ms": 9000])
+        }
+        try call("_scene", ["chats": [["chat": "c1", "title": "Long one", "busy": false, "history_id": "h1"]], "history": ["c1": rows]])
+        let app = launch(["--no-push"])
+        XCTAssertTrue(text(app, containing: "Question number 8").waitForExistence(timeout: 10))
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["Don’t Allow", "Don't Allow"] where board.buttons[label].waitForExistence(timeout: 2) { board.buttons[label].tap() }
+        Thread.sleep(forTimeInterval: 2)
+        let input = app.textViews["messageInput"]
+        input.tap()
+        input.typeText("A new turn")
+        app.buttons["Send"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        var reply = ""
+        for i in 0..<8 {
+            reply += "Part \(i). " + para + para + "\n\n"
+            try call("_push", ["type": "delta", "chat": "c1", "text": "Part \(i). " + para + para + "\n\n"])
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        reply += "FINALMARK the end."
+        try call("_push", ["type": "delta", "chat": "c1", "text": "FINALMARK the end."])
+        try call("_push", ["type": "done", "chat": "c1", "text": reply, "error": "", "busy": false, "duration_ms": 916500])
+        Thread.sleep(forTimeInterval: 1.5)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()   // keyboard away
+        Thread.sleep(forTimeInterval: 1.5)
+        for _ in 0..<4 { app.swipeUp(velocity: .fast); Thread.sleep(forTimeInterval: 0.8) }
+        Thread.sleep(forTimeInterval: 2)
+        let mark = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "916")).firstMatch
+        print("PROBE footer exists \(mark.exists)")
+        let anchor = mark.exists ? mark : app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "copy")).allElementsBoundByIndex.last!
+        func y() -> CGFloat { anchor.frame.minY }
+        print("PROBE at end: footer y \(y()) screen \(app.frame.height) composer \(input.frame.minY)")
+        func close(_ how: String) {
+            if how == "tap" { app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap() }
+            else {
+                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+                from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: -260, dy: 0)))
+            }
+            Thread.sleep(forTimeInterval: 1.2)
+        }
+        func run(_ name: String, open: () -> Void, how: String) {
+            let before = y()
+            open()
+            Thread.sleep(forTimeInterval: 1.2)
+            let out = y()
+            close(how)
+            print("PROBE \(name): before \(before) open \(out) after \(y()) shift \(y() - before)")
+        }
+        let swipe = {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 260, dy: 0)))
+        }
+        let slow = {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 200, dy: 30)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        let button = { app.buttons["Chats"].firstMatch.tap() }
+        run("swipe, tap shut", open: swipe, how: "tap")
+        run("button, tap shut", open: button, how: "tap")
+        run("slow swipe, tap shut", open: slow, how: "tap")
+        run("button, swipe shut", open: button, how: "swipe")
+        run("swipe, swipe shut", open: swipe, how: "swipe")
+    }
+
+    // PROBE-TEMP
+    func testProbeDrawerShift() throws {
+        let para = "The sheet was taking the height of the tab you'd just left, one step behind. That's why Codex had a dead gap and the iPhone tab was too short and clipped. "
+        var rows: [[String: Any]] = []
+        for i in 0..<9 {
+            rows.append(["role": "user", "text": "Question number \(i), do better"])
+            rows.append(["role": "assistant", "text": "Answer \(i). " + String(repeating: para, count: 2 + i % 3), "duration_ms": 9000])
+        }
+        try call("_scene", ["chats": [["chat": "c1", "title": "Long one", "busy": false, "history_id": "h1"]], "history": ["c1": rows]])
+        let app = launch(["--no-push"])
+        let mark = text(app, containing: "Question number 8")
+        XCTAssertTrue(mark.waitForExistence(timeout: 10))
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["Don’t Allow", "Don't Allow"] where board.buttons[label].waitForExistence(timeout: 2) { board.buttons[label].tap() }
+        Thread.sleep(forTimeInterval: 4)   // settled: past the opening hold
+        func y() -> CGFloat { mark.frame.minY }
+        func pull(_ name: String, dy: CGFloat, press: TimeInterval = 0.05) {
+            let before = y()
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.45))
+            start.press(forDuration: press, thenDragTo: start.withOffset(CGVector(dx: 260, dy: dy)))
+            Thread.sleep(forTimeInterval: 1.2)
+            let open = y()
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            Thread.sleep(forTimeInterval: 1.2)
+            print("PROBE \(name): before \(before) open \(open) after \(y()) shift \(y() - before)")
+        }
+        pull("flat at bottom", dy: 0)
+        pull("down-right at bottom", dy: 60)
+        pull("up-right at bottom", dy: -60)
+        // Scrolled up a little, as after reading back.
+        let mid = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        mid.press(forDuration: 0.05, thenDragTo: mid.withOffset(CGVector(dx: 0, dy: 120)))
+        Thread.sleep(forTimeInterval: 1.5)
+        pull("flat scrolled up", dy: 0)
+        pull("down-right scrolled up", dy: 60)
+        pull("up-right scrolled up", dy: -60)
+        // A turn sent from here: pinned to the top, the reply under it.
+        let input = app.textViews["messageInput"]
+        input.tap()
+        input.typeText("A new turn")
+        app.buttons["Send"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 3)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()   // keyboard away
+        Thread.sleep(forTimeInterval: 1.5)
+        let turn = text(app, containing: "A new turn")
+        print("PROBE pinned turn exists \(turn.exists) at \(turn.exists ? turn.frame.minY : -1)")
+        func pull2(_ name: String, dy: CGFloat) {
+            let before = turn.frame.minY
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 260, dy: dy)))
+            Thread.sleep(forTimeInterval: 1.2)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            Thread.sleep(forTimeInterval: 1.2)
+            print("PROBE \(name): before \(before) after \(turn.frame.minY) shift \(turn.frame.minY - before)")
+        }
+        pull2("pinned flat", dy: 0)
+        pull2("pinned down-right", dy: 60)
+        pull2("pinned up-right", dy: -60)
+    }
+
     private static let file = "/u/20260930-000000-aaaaaa-notes.md"
     private static let photo = "/u/20260930-000001-bbbbbb.jpg"
     private static let withAttachments = "Look at this\n\n[Attached file: \(file)]\n[Attached image: \(photo)]"
