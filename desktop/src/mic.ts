@@ -9,6 +9,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { Mic, createElement } from "lucide";
+import * as devices from "./devices";
 import * as shortcuts from "./settings/shortcuts";
 
 type State = "idle" | "starting" | "recording" | "transcribing";
@@ -100,7 +101,7 @@ async function start() {
   level = 0;
   draw();
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    stream = await devices.openMic({ channelCount: 1, echoCancellation: true, noiseSuppression: true });
     ctx = new AudioContext();
     await ctx.resume().catch(() => {});
     source = ctx.createMediaStreamSource(stream);

@@ -17,6 +17,7 @@ import * as notifications from "./settings/notifications";
 import * as voicePage from "./settings/voice";
 import * as mic from "./mic";
 import * as call from "./call";
+import * as devices from "./devices";
 import { buddy } from "./buddy";
 import { IconName, icon, placeIcons } from "./icons";
 import { closeSetup, firstRun, setupInit, step } from "./setup";
@@ -1484,6 +1485,7 @@ async function playLine(text: string) {
   const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
   try {
     const audio = new Audio(url);
+    await devices.route(audio);
     await new Promise<void>((done, fail) => {
       audio.onended = () => done();
       audio.onerror = () => fail(new Error("This computer couldn't play it."));
@@ -1508,6 +1510,7 @@ async function readAloud(m: Msg) {
       const wav = await invoke<ArrayBuffer>("speak", { text: piece });
       if (stopped) break;
       audio = new Audio(URL.createObjectURL(new Blob([wav], { type: "audio/wav" })));
+      await devices.route(audio);
       await new Promise<void>((done) => { audio!.onended = () => done(); audio!.onerror = () => done(); audio!.play().catch(() => done()); });
     }
   } catch (e) {

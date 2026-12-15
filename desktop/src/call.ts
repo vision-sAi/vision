@@ -10,6 +10,7 @@
 // heard while Vision talks, so there is no cutting in (Esc still stops the reply).
 
 import { invoke } from "@tauri-apps/api/core";
+import * as devices from "./devices";
 import { icon } from "./icons";
 import * as mic from "./mic";
 import type { Json } from "./render";
@@ -143,10 +144,11 @@ export async function start() {
   host.changed();
   draw();
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    stream = await devices.openMic({ channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true });
     if (phase !== "starting") { stream.getTracks().forEach((t) => t.stop()); stream = null; return; } // hung up meanwhile
     fullDuplex = stream.getAudioTracks?.()[0]?.getSettings?.().echoCancellation === true;
     ctx = new AudioContext();
+    await devices.route(ctx);
     await ctx.resume().catch(() => {});
     source = ctx.createMediaStreamSource(stream);
     // ScriptProcessor rather than an AudioWorklet, as mic.ts: in every WebKit, and no module file.
@@ -344,5 +346,11 @@ export function setup(h: Host) {
     stopSpeaking();
     dropping = true;
   }, true);
+  // Settings › Voice picked other devices mid-call: the speakers change under it, a microphone needs the call reopened.
+  window.addEventListener("audio-devices", (e) => {
+    if (!on()) return;
+    if ((e as CustomEvent).detail === "speaker") { if (ctx) devices.route(ctx); }
+    else { end(); start(); }
+  });
   draw();
 }

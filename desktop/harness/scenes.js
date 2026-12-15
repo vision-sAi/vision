@@ -1302,6 +1302,25 @@
       { wait: 150, check: "hanging up hushes the chat and gives the composer back", fn: () => window.__sent.some((f) => f.type === "hush" && f.chat === "c1") && document.querySelector("#call").hidden
         && !document.querySelector("#talk").hidden && !mic().hidden && document.querySelector("#input").placeholder !== "Talk or type" },
     ] },
+    // Settings › Voice picks this window's microphone and speakers; dictation, voice mode and read-aloud use them.
+    devices: { ...base, voiceOn: true, transcribe: true, heard: "hello", mic: { devices: [
+      { kind: "audioinput", deviceId: "default", label: "Default" }, { kind: "audioinput", deviceId: "m1", label: "Laptop microphone" }, { kind: "audioinput", deviceId: "m2", label: "USB headset" },
+      { kind: "audiooutput", deviceId: "s1", label: "Laptop speakers" }, { kind: "audiooutput", deviceId: "s2", label: "USB headset" }, { kind: "videoinput", deviceId: "v1", label: "Camera" }] }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=voice]" },
+      { wait: 300, check: "the microphones and speakers are listed under the system default", fn: () => { const names = (id) => [...document.querySelectorAll(`#${id} option`)].map((o) => o.textContent).join();
+        return names("pick-mic") === "System default,Laptop microphone,USB headset" && names("pick-speaker") === "System default,Laptop speakers,USB headset" && document.querySelector("#pick-mic").value === ""; } },
+      { run: () => { for (const [id, v] of [["pick-mic", "m2"], ["pick-speaker", "s2"]]) { const s = document.querySelector(`#${id}`); s.value = v; s.dispatchEvent(new Event("change")); } } },
+      { run: () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) },
+      { wait: 100, run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },
+      { wait: 300, check: "a call listens through the one picked and plays through the other", fn: () => window.__opened.join() === "m2" && window.__sinks.join() === "s2" },
+      { click: "#call-end" },
+      { wait: 100, run: () => micPress() },
+      { wait: 300, check: "dictation listens through it too", fn: () => window.__opened.join() === "m2,m2" },
+      { run: () => micRelease() },
+      { wait: 500, click: "[data-action=settings]" },
+      { wait: 400, check: "and the picks are still there", fn: () => document.querySelector("#pick-mic")?.value === "m2" && document.querySelector("#pick-speaker")?.value === "s2" },
+    ] },
     // The call while Vision talks, for the picture.
     callspeaking: { ...base, voiceOn: true, transcribe: true, mic: {}, steps: [
       { wait: 300, run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },

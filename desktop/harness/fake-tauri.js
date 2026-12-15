@@ -28,7 +28,7 @@
   window.__sent = [];
   window.__notified = [];
   // Every scene shares one browser profile: Settings choices one scene makes mustn't reach the next.
-  for (const key of ["notifications", "dictation-keys"]) localStorage.removeItem(key);
+  for (const key of ["notifications", "dictation-keys", "mic-device", "speaker-device"]) localStorage.removeItem(key);
   window.Notification = function (title, options) { window.__notified.push({ title, body: options?.body, sound: options?.sound }); };
   window.Notification.permission = scene.notifyPermission ?? "granted";  // "default": not asked yet
   window.Notification.requestPermission = async () => (window.Notification.permission = "granted");
@@ -41,8 +41,14 @@
   window.__transcribed = [];
   if (scene.mic) {
     const RATE = 48000;
-    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => {
+    // `mic.devices`: what enumerateDevices lists; `__opened` is the device each getUserMedia asked for ("" the
+    // default), `__sinks` where each AudioContext and Audio was sent.
+    window.__opened = [];
+    window.__sinks = [];
+    HTMLMediaElement.prototype.setSinkId = async function (id) { window.__sinks.push(id); };
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { enumerateDevices: async () => scene.mic.devices ?? [], getUserMedia: async (c) => {
       if (scene.mic.denied) throw new DOMException("Permission denied", "NotAllowedError");
+      window.__opened.push(c?.audio?.deviceId?.exact ?? "");
       const track = { stop() {}, getSettings: () => ({ echoCancellation: scene.mic.echoCancelled !== false }) };
       return { getTracks: () => [track], getAudioTracks: () => [track] };
     } } });
@@ -51,6 +57,7 @@
       sampleRate = RATE;
       destination = {};
       get currentTime() { return performance.now() / 1000; }
+      setSinkId(id) { window.__sinks.push(id); return Promise.resolve(); }
       resume() { return Promise.resolve(); }
       close() { return Promise.resolve(); }
       decodeAudioData() { return Promise.resolve({ duration: scene.mic.sentenceSeconds ?? 4 }); }
