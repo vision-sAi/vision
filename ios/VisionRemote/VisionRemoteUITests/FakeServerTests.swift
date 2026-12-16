@@ -773,7 +773,7 @@ final class FakeServerTests: XCTestCase {
         let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Tax return")).firstMatch
         XCTAssertTrue(pinned.waitForExistence(timeout: 10))
         XCTAssertTrue(text(app, containing: "Pinned").exists)
-        XCTAssertTrue(pinned.label.contains("~/code/vision"), "its row says where it works: \(pinned.label)")
+        XCTAssertTrue(pinned.label.contains("vision"), "its row says the folder it works in: \(pinned.label)")
         XCTAssertLessThan(pinned.frame.minY, other.frame.minY, "pinned first, though the other moved last")
         other.press(forDuration: 1.0)
         let pin = app.buttons["Pin"]
@@ -1059,17 +1059,17 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Paris").exists)
     }
 
-    /// Retry under the last reply asks its question again, in a new chat from there.
+    /// Retry under a reply sends the message it answered again, in the same chat.
     func testAReplyIsRetried() throws {
         try call("_scene", ["chats": [["chat": "r1", "title": "Capitals", "busy": false, "history_id": "h1"]], "history": ["r1": talked]])
         let app = launch()
         XCTAssertTrue(text(app, containing: "Madrid").waitForExistence(timeout: 10))
-        let retry = onScreen(app.buttons.matching(NSPredicate(format: "label == %@", "Retry")))
-        XCTAssertTrue(retry.exists)
-        retry.tap()
-        let branch = try frame { $0["type"] as? String == "branch" }
-        XCTAssertEqual(branch?["at"] as? Int, 2)
-        XCTAssertEqual(branch?["text"] as? String, "And of Spain?")
+        let retries = app.buttons.matching(NSPredicate(format: "label == %@", "Retry"))
+        XCTAssertEqual(retries.count, 2, "one under each reply")
+        retries.allElementsBoundByIndex.max { $0.frame.minY < $1.frame.minY }?.tap()
+        let again = try frame { $0["text"] as? String == "What is the capital of France?" || $0["text"] as? String == "And of Spain?" }
+        XCTAssertEqual(again?["chat"] as? String, "r1")
+        XCTAssertEqual(again?["text"] as? String, "And of Spain?")
     }
 
     func testAChatIsRenamedFromTheDrawer() throws {
@@ -1098,12 +1098,14 @@ final class FakeServerTests: XCTestCase {
                             "history": ["k1": talked], "compact": true])
         let app = launch()
         XCTAssertTrue(text(app, containing: "Madrid").waitForExistence(timeout: 10))
+        app.textViews["messageInput"].tap()   // the gauge is in the composer's row once it's open
         let gauge = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "context")).firstMatch
         XCTAssertTrue(gauge.waitForExistence(timeout: 5))
         gauge.tap()
         let compact = app.buttons["Compact the conversation"]
         XCTAssertTrue(compact.waitForExistence(timeout: 5))
         compact.tap()
+        XCTAssertTrue(text(app, containing: "Summarising the conversation").waitForExistence(timeout: 5), "what it's doing meanwhile")
         XCTAssertEqual(try frame { $0["type"] as? String == "compact" }?["chat"] as? String, "k1")
         XCTAssertTrue(text(app, containing: "Compacted the conversation").waitForExistence(timeout: 8), "it says so in the chat")
     }
@@ -1112,7 +1114,8 @@ final class FakeServerTests: XCTestCase {
     func testPermissionsAreReadAndChanged() throws {
         try call("_scene", ["chats": [], "permissions": [
             "allow": ["Bash(git push:*)"], "ask": [], "deny": ["Read(.env)"], "builtin": ["Read(.env)"],
-            "scouts": [["action": "publish", "label": "Push or open a pull request", "rule": "", "default": "asks"]]]])
+            "scouts": [["action": "publish", "label": "Push or open a pull request", "rule": "",
+                        "leash": ["checkins": "asks", "autonomous": "does"]]]]])
         let app = launch(["--open", "settings"])
         let row = app.buttons["Permissions"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -1400,7 +1403,7 @@ final class FakeServerTests: XCTestCase {
         schedule.tap()
         XCTAssertTrue(app.navigationBars["Schedule"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Status report now"].exists)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["Schedule"].buttons.firstMatch.tap()
         app.buttons["Save"].tap()
         let changed = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["leash"] as? String == "autonomous" }
         XCTAssertNotNil(changed, "Wait for review, off, is saved as the leash that merges")
@@ -1423,15 +1426,17 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertEqual(row.label, "Retired, 2")
         row.tap()
-        app.buttons["Old site options"].tap()
-        app.buttons["Bring back"].tap()
-        XCTAssertEqual(try frame { $0["type"] as? String == "_project_resume" }?["project"] as? String, "p2")
         app.buttons["Photo sort options"].tap()
         app.buttons["Delete for good"].tap()
         let sure = app.buttons["Delete"].firstMatch
         XCTAssertTrue(sure.waitForExistence(timeout: 5), "it asks first")
         sure.tap()
         XCTAssertEqual(try frame { $0["type"] as? String == "_project_delete" }?["project"] as? String, "p3")
+        XCTAssertTrue(app.buttons["Photo sort options"].waitForNonExistence(timeout: 5))
+        app.buttons["Old site options"].tap()
+        app.buttons["Bring back"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_project_resume" }?["project"] as? String, "p2")
+        XCTAssertEqual(try frame { $0["type"] as? String == "new" }?["project"] as? String, "p2", "back, its chat opens")
     }
 
     /// A project's chat with open threads shows one small pill saying so; a tap lists them, each with where

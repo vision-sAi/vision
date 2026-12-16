@@ -290,7 +290,7 @@ struct ChatsView: View, Equatable {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(scout.task).themeFont(size: 16, weight: .medium).lineLimit(1)
                     HStack(spacing: 5) {
-                        if !scout.scout.name.isEmpty { Text(scout.scout.name).foregroundStyle(.secondary).layoutPriority(1) }
+                        if !scout.scout.name.isEmpty { Text(scout.scout.name + " ·").foregroundStyle(.secondary).layoutPriority(1) }
                         Text(line).fontWeight(ScoutWords.reviews(counts) > 0 ? .semibold : .regular)
                             .foregroundStyle(toneColor(scout, counts: counts))
                     }

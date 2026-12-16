@@ -981,7 +981,7 @@ struct RetiredScoutsView: View {
                     Button { dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel("Close")
                 }
             }
-            .confirmationDialog("Delete \(deleting?.name ?? "this scout") for good?",
+            .confirmationDialog("Delete “\(deleting?.task ?? "this scout")” for good?",
                                 isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                                 titleVisibility: .visible, presenting: deleting) { scout in
                 Button("Delete", role: .destructive) { delete(scout) }

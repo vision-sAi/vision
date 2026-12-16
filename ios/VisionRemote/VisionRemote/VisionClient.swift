@@ -1818,7 +1818,7 @@ final class VisionClient: ObservableObject {
                 if !chat.partial.isEmpty {
                     list[idx].text = Self.dropCodePoints(chat.partial, splitAt[chat.id] ?? 0)
                 }
-                list[idx].status = list[idx].text.isEmpty ? "working…" : ""
+                list[idx].status = !list[idx].text.isEmpty ? "" : list[idx].status.isEmpty ? "working…" : list[idx].status
                 if list[idx].startedAt == nil { list[idx].startedAt = chat.replyBegan }
                 // The machine's elapsed time leaves out time spent waiting on a question, and holds still during one.
                 if chat.waiting, list[idx].pausedAt == nil {

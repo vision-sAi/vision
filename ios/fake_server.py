@@ -139,10 +139,10 @@ async def _compact(chat_id: str) -> None:
     if chat is None:
         return
     before = (chat.get("context") or {}).get("tokens", 0)
-    await _send_all({**chat, "busy": True})
     await _send_all({"type": "start", "chat": chat_id, "text": "", "note": "Compacting the conversation"})
     await _send_all({"type": "status", "chat": chat_id, "tool": "", "label": "Summarising the conversation…"})
-    await asyncio.sleep(0.5)
+    await _send_all({"type": "chat", **chat, "busy": True})
+    await asyncio.sleep(3)  # long enough for a test to see it under way
     scene["history"].setdefault(chat_id, []).append(
         {"role": "note", "text": f"Compacted the conversation ({before // 1000}k tokens) into a summary; Vision carries on from it in a fresh session.",
          "compacted": True, "summary": "", "duration_ms": 500})
@@ -150,7 +150,7 @@ async def _compact(chat_id: str) -> None:
         chat["context"] = {**chat["context"], "tokens": 3900}
     await _send_all({"type": "done", "chat": chat_id, "text": "", "error": "", "busy": False, "compacted": True,
                      "session_id": None, "duration_ms": 500})
-    await _send_all({**chat, "busy": False})
+    await _send_all({"type": "chat", **chat, "busy": False})
 
 
 async def _changed(thread: dict) -> None:
@@ -955,7 +955,7 @@ async def _rename(msg: dict) -> None:
     chat = next((c for c in scene["chats"] if c["chat"] == msg.get("chat")), None)
     if chat is not None and title:
         chat["title"] = title
-        await _send_all(chat)
+        await _send_all({"type": "chat", **chat})
 
 
 async def _branch(websocket: WebSocket, msg: dict) -> None:
@@ -967,7 +967,7 @@ async def _branch(websocket: WebSocket, msg: dict) -> None:
         await websocket.send_json({"type": "error", "text": "That message is no longer in this chat. Open the chat again and retry."})
         return
     text = str(msg.get("text") or "").strip()
-    new = {**chat, "chat": f"{chat['chat']}-edit{len(scene['chats'])}", "title": f"{chat.get('title') or 'Chat'} (edit)",
+    new = {"type": "chat", **chat, "chat": f"{chat['chat']}-edit{len(scene['chats'])}", "title": f"{chat.get('title') or 'Chat'} (edit)",
            "busy": False, "pinned": False}
     scene["chats"].append(new)
     scene["history"][new["chat"]] = list(rows[:at])

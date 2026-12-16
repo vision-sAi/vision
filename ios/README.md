@@ -145,9 +145,9 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   not every launch), or they fit and an update is out for the computer, with what to run there. An
   update the computer finds while the app is connected shows up straight away.
 - Under a finished reply, beside its time, small buttons copy the whole reply, hand it to the share sheet
-  (as the machine wrote it, markdown included) and retry it. A reply still being written has none.
+  (as the machine wrote it, markdown included) and send its question again. A reply still being written has none.
 - Hold a message you sent for **Edit**: it goes back in the composer, and sending it carries on from there in a
-  new chat, as Retry does. The chat you were in stays as it was. Neither is in a scout's chat or one on the phone.
+  new chat; the one you were in stays as it was. Not in a scout's chat or one on the phone.
 - Hold a chat in the drawer to rename it. The gauge beside the composer says how full the conversation is, with
   **Compact the conversation** in its menu when the computer can.
 - Tap the mic to dictate: the machine transcribes and the words land in the composer, yours to correct

@@ -1695,7 +1695,7 @@ struct ProjectSettingsView: View {
                     }
                 }
             }
-            .confirmationDialog("Retire \(live.name)?", isPresented: $confirmingArchive, titleVisibility: .visible) {
+            .confirmationDialog("Retire “\(live.task)”?", isPresented: $confirmingArchive, titleVisibility: .visible) {
                 Button("Retire", role: .destructive) { archive() }
             } message: {
                 Text("It leaves Scouts and its chat carries on as an ordinary one. Nothing is deleted.")

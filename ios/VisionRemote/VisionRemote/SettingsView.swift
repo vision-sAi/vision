@@ -67,8 +67,8 @@ struct SettingsView: View {
                         .tint(.primary)
                         .sheet(isPresented: $showingScheduled) {
                             ScheduledView()
-                                .presentationDetents([.fraction(0.88), .large])
-                                .presentationDragIndicator(.visible)
+                                .presentationDetents([.large])
+                                .presentationDragIndicator(.hidden)
                         }
                     }
                 }
