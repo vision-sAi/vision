@@ -359,8 +359,8 @@ output_device = ""
 # talking (transcription and the model's own thinking time), the voice says a short "hmm" instead of
 # leaving dead air, then the reply follows. The phrases are made in the current voice at warm-up and kept
 # under ~/.local/state/vision/fillers, so they cost nothing on the turn. With several listed, one is picked
-# at random, never the same one twice running. false turns the filler off.
-filler = true
+# at random, never the same one twice running. Off by default: true turns it on.
+filler = false
 filler_after_ms = 700
 filler_phrases = ["Hmm."]
 
@@ -679,7 +679,7 @@ class VoiceConfig:
     output_device: str = ""
     port: int = 8766
     # Something to say while the reply is still coming: see [voice] filler in DEFAULT_CONFIG.
-    filler: bool = True
+    filler: bool = False
     filler_after_ms: int = 700
     filler_phrases: list[str] = field(default_factory=lambda: list(FILLER_PHRASES))
 

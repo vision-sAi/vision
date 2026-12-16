@@ -1284,6 +1284,7 @@ class DefaultsEndpointTests(unittest.TestCase):
                 self.fillers = (self.voice, phrases)
 
         cfg = Config()
+        cfg.voice.filler = True  # off by default; on here, so a voice change remakes the fillers in it
         with tempfile.TemporaryDirectory() as d:
             path, voices = Path(d) / "config.toml", Path(d) / "voices"
             path.write_text('[voice]\n# who speaks\nvoice = "jarvis"\n')
