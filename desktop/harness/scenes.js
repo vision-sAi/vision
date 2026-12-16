@@ -214,7 +214,7 @@
     "POST projects/p1/approvals/ap1": (q, b) => ({ ...PROJECTS[0].approvals[0], state: b.decision === "approve" ? "approved" : "denied", ...(b.command ? { edited: b.command } : {}) }),
     "POST projects/p1/checkins": (q, b) => ({ ...PROJECTS[0], checkin: { ...PROJECTS[0].checkin, schedule: { id: "k1", enabled: true, next_run: now + 7200, ...b } } }),
     "POST projects/p9/checkins": (q, b) => ({ checkin: { schedule: { id: "k9", enabled: true, ...b }, last: null, running: null } }),
-    "POST projects": (q, b) => ({ id: "p9", title: b.goal, goal: b.goal, status: "active", folder: "~/code/vision", threads: {}, chat: "",
+    "POST projects": (q, b) => ({ id: b.id ?? "p9", title: b.goal, goal: b.goal, status: "active", folder: "~/code/vision", threads: {}, chat: "",
       scout: { name: b.scout?.name ?? "Pip", hue: b.scout?.hue ?? 205, trait: b.scout?.trait ?? "antenna" }, mood: "asleep", leash: "checkins" }),
   };
   SCOUT_HTTP["POST scouts/draft"] = (q, b) => /^Every weekday at 7, /.test(b.text)
@@ -993,11 +993,11 @@
       { check: "the Scouts heading adds up what each scout's row says", fn: () => document.querySelector(".scouts-head .needs-link")?.textContent === "3 need you" && document.querySelector(".chat-item.scout .scout-line")?.textContent === "3 need you" },
       openAtlas,
       { wait: 300, check: "a scout's page shows its name and goal", fn: () => document.querySelector(".scout-titles .scout-name")?.textContent === "Atlas" && document.querySelector(".scout-leash")?.hidden && !!document.querySelector(".scout-goal")?.textContent },
-      { check: "the rail has its five sections", fn: () => [...document.querySelectorAll(".rail-head h3")].map((h) => h.textContent).join(",") === "Needs you,Activity,On its own,Schedule,Remembers" },
+      { check: "the rail has only what needs you and today", fn: () => [...document.querySelectorAll(".rail-head h3")].map((h) => h.textContent).join(",") === "Needs you,Today" },
       { check: "a thread report shows as a card", fn: () => document.querySelectorAll(".report-card .report-list li").length === 3 },
       { check: "what needs you is listed", fn: () => document.querySelectorAll(".need-card:not(.approval-card)").length === 2 },
       { check: "today's activity is listed", fn: () => document.querySelectorAll(".timeline .ev").length === 5 },
-      { check: "it asks before pushing or merging", fn: () => document.querySelector(".ask-row .toggle")?.classList.contains("on") },
+      { check: "its settings stay off the page", fn: () => !document.querySelector("#scout-rail .ask-row, #scout-rail .fact-add") },
       { check: "the composer speaks to the scout", fn: () => document.querySelector("#input").placeholder === "Tell Atlas what to do next…" },
       { frame: { type: "activity", project: "p1", event: { at: now, kind: "finished", text: "“Write the Agents board tests” finished: 12 scenes pass" } } },
       { wait: 100, check: "a finished thread makes the buddy cheer", fn: () => document.querySelector(".scout-head .buddy")?.dataset.mood === "found_it" },
@@ -1010,25 +1010,24 @@
         const c = document.querySelector(".checkin-card");
         return c?.querySelector("b")?.textContent === "Morning check-in" && c.querySelector(".pill")?.textContent === "2 need you" && c.querySelector(".report-when")?.textContent.includes("39 min");
       } },
-      { check: "the rail says when it checks in", fn: () => document.querySelector(".rail-row .link-btn")?.textContent === "every morning at 8:00" },
-      { check: "and what its threads have used", fn: () => [...document.querySelectorAll(".rail-row")].some((r) => r.textContent.includes("48k tokens")) },
       { check: "a resting scout's line says when it's next", fn: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Wren")).querySelector(".scout-line").textContent.includes(":00") },
-      { run: () => document.querySelector(".rail-row .link-btn").click() },
-      { wait: 80, run: () => { const k = document.querySelector(".sched-kind"); k.value = "every"; k.dispatchEvent(new Event("change")); document.querySelector(".sched-hours").value = "120"; } },
-      { run: () => document.querySelector(".sched-editor .chip-btn").click() },
-      { wait: 150, check: "the schedule can be changed from the rail", fn: () => document.querySelector(".rail-row .link-btn")?.textContent === "every 2 hours" },
-      { run: () => document.querySelector(".checkin-now").click() },
-      { wait: 80, check: "Check in now asks the server", fn: () => window.__http.some((r) => r.method === "POST" && r.path === "projects/p1/checkin") },
+      { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+      { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
+      { wait: 80, check: "Edit scout says when it reports", fn: () => document.querySelector(".sched-kind").value === "daily" && document.querySelector(".sched-time").value === "08:00" },
+      { run: () => { const k = document.querySelector(".sched-kind"); k.value = "every"; k.dispatchEvent(new Event("change")); document.querySelector(".sched-hours").value = "120"; } },
+      { run: () => document.querySelector(".scout-foot .primary").click() },
+      { wait: 150, check: "and changes it", fn: () => window.__http.some((r) => r.path === "projects/p1/checkins" && r.body?.every_minutes === 120) },
+      { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+      { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Status report now").click() },
+      { wait: 80, check: "Status report now asks the server", fn: () => window.__http.some((r) => r.method === "POST" && r.path === "projects/p1/checkin") },
       { frame: { type: "checkin", project: "p1", chat: "sc1", state: "started", label: "Afternoon check-in", started: now } },
       { wait: 80, check: "the buddy wakes up for it", fn: () => document.querySelector(".scout-head .buddy")?.dataset.mood === "waking" },
-      { check: "and the button says it's under way", fn: () => document.querySelector(".checkin-now").textContent === "Reporting…" },
     ] },
 
     approvals: { ...base, http: SCOUT_HTTP, steps: [
       openAtlas,
       { wait: 300, check: "a request to run something waits in Needs you", fn: () => document.querySelector(".approval-card .approval-command")?.textContent === "git push -u origin vision/t-review" },
       { check: "and counts towards what needs you", fn: () => document.querySelector(".rail-section .rail-count")?.textContent === "3" },
-      { check: "what it may do alone is one line of words, with no grid", fn: () => !document.querySelector(".rule-row") && /^Asks first: .*pushing.*\. Never: .*\.$/.test(document.querySelector(".rules-note")?.textContent ?? "") },
       { run: () => [...document.querySelectorAll(".approval-card button")].find((b) => b.textContent === "Edit").click() },
       { wait: 80, check: "Edit turns the command into a field", fn: () => document.querySelector(".approval-edit")?.value === "git push -u origin vision/t-review" },
       { run: () => { document.querySelector(".approval-edit").value = "git push origin vision/t-review"; } },
@@ -1041,10 +1040,15 @@
     leash: { ...base, http: SCOUT_HTTP, steps: [
       openAtlas,
       // The leash is one switch, "asks first": Atlas asks first, so turning it off lets it go ahead on its own.
-      { wait: 300, check: "the leash switch shows it asks first", fn: () => document.querySelector("#scout-rail .ask-row .toggle")?.getAttribute("aria-checked") === "true" },
-      { run: () => document.querySelector("#scout-rail .ask-row .toggle").click() },
-      { wait: 80, check: "the leash switch sends the leash", fn: () => window.__http.some((r) => r.body?.settings?.leash === "autonomous") },
-      { run: () => { const r = document.querySelector("#scout-rail"); r.scrollTop = r.scrollHeight; } },
+      { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+      { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
+      { wait: 100, check: "the leash switch shows it asks first", fn: () => document.querySelector(".scout-sheet .ask-row .toggle")?.getAttribute("aria-checked") === "true" },
+      { run: () => document.querySelector(".scout-sheet .ask-row .toggle").click() },
+      { run: () => document.querySelector(".scout-foot .primary").click() },
+      { wait: 150, check: "the leash switch sends the leash", fn: () => window.__http.some((r) => r.body?.settings?.leash === "autonomous") },
+      { check: "and an untouched schedule isn't sent", fn: () => !window.__http.some((r) => r.method === "POST" && r.path === "projects/p1/checkins") },
+      { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+      { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
     ] },
 
     scoutneeds: { ...base, http: SCOUT_HTTP, steps: [
@@ -1059,7 +1063,10 @@
 
     scoutmemory: { ...base, http: SCOUT_HTTP, steps: [
       openAtlas,
-      { wait: 300, check: "the memory shows without dates", fn: () => document.querySelector(".fact-text")?.textContent === "The user prefers to review changes before they land" },
+      { wait: 300, run: () => {} },
+      { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+      { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
+      { wait: 100, check: "the memory shows without dates", fn: () => document.querySelector(".fact-text")?.textContent === "The user prefers to review changes before they land" },
       { type: [".fact-add", "Releases go out on Fridays"] },
       { key: [".fact-add", "Enter"] },
       { wait: 150, check: "a fact can be added", fn: () => [...document.querySelectorAll(".fact-text")].some((f) => f.textContent === "Releases go out on Fridays") },
@@ -1093,12 +1100,24 @@
       { wait: 150, check: "New scout asks one thing", fn: () => document.querySelector(".quick-input")?.placeholder.startsWith("What should it do?") && !document.querySelector(".scout-name-input") },
       { type: [".quick-input", "Keep the server tests green, check every morning"] },
       { wait: 450, check: "one line says who it'll be and when it reports, from the words", fn: () => document.querySelector(".quick-line")?.textContent === "Pip · reports every morning at 8:00" },
+      { check: "it asks before pushing unless told otherwise", fn: () => document.querySelector(".quick-sheet .ask-row .toggle")?.getAttribute("aria-checked") === "true" },
+      { run: () => document.querySelector(".quick-sheet .ask-row .toggle").click() },
       { run: () => document.querySelector(".quick-sheet .scout-foot .primary").click() },
-      { wait: 250, check: "Send scout makes it in one call and opens its page", fn: () => window.__http.some((r) => r.path === "scouts" && r.body?.text?.startsWith("Keep the server"))
+      { wait: 250, check: "Send scout makes it in one call and opens its page", fn: () => window.__http.some((r) => r.path === "scouts" && r.body?.text?.startsWith("Keep the server") && r.body?.settings?.leash === "autonomous")
         && document.querySelector(".scout-titles .scout-name")?.textContent === "Pip" },
+      { check: "a new scout's page is just its chat", fn: () => document.querySelector("#scout-rail").hidden },
       { run: () => document.querySelector(".chat-item.new-scout").click() },
       { wait: 150, type: [".quick-input", "Every weekday at 7, give me the three tech stories worth reading"] },
       { wait: 450, run: () => {} },
+    ] },
+
+    freshscout: { ...base, http: SCOUT_HTTP, onSend: (f, emit) => {
+      if (f.type === "new" && f.project === "p9") emit({ type: "chat", ...CHATS[0], chat: "sc9", title: "Keep the server tests green", project: "p9", opened: true });
+    }, steps: [
+      { wait: 300, run: () => document.querySelector(".chat-item.new-scout").click() },
+      { wait: 150, type: [".quick-input", "Keep the server tests green, check every morning"] },
+      { wait: 450, run: () => document.querySelector(".quick-sheet .scout-foot .primary").click() },
+      { wait: 400, check: "with nothing to show there is no rail", fn: () => document.querySelector("#scout-rail").hidden && !document.querySelector(".app").classList.contains("with-rail") },
     ] },
 
     needsinbox: { ...base, http: SCOUT_HTTP, steps: [

@@ -1171,8 +1171,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .rail-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
 .rail-head h3 { margin: 0; font-size: 11.5px; font-weight: 650; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; }
 .rail-count { font-size: 12px; color: var(--dim); }
-.rail-empty, .rail-note { margin: 0; font-size: 12.5px; color: var(--dim); }
-.rail-note { margin-top: 8px; }
+.rail-empty { margin: 0; font-size: 12.5px; color: var(--dim); }
 /* What needs you: neutral cards; the dot says which kind (amber a question, green ready to land, violet a request to run). */
 .need-card {
   border: 1px solid var(--line); background: var(--card);
@@ -1206,6 +1205,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .fact-text { flex: 1; min-width: 0; }
 .fact .icon-btn { width: 22px; height: 22px; visibility: hidden; flex: none; }
 .fact:hover .icon-btn { visibility: visible; }
+.facts:empty + .fact-add { margin-top: 0; }
 .fact-add { width: 100%; margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: 6px 9px; font-size: 12.5px; outline: none; }
 .fact-add:focus { border-color: var(--accent); }
 
@@ -1241,9 +1241,6 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 
 /* Check-ins */
 .checkin-now { flex: none; height: 30px; }
-.checkin-now:disabled { opacity: 0.6; }
-.rail-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 0 0; font-size: 12.5px; }
-.rail-row > span:last-child, .rail-row > button:last-child { text-align: right; }
 .link-btn { border: 0; background: none; padding: 0; color: var(--accent); font-size: 12.5px; text-align: right; }
 .link-btn:hover { text-decoration: underline; }
 .sched-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

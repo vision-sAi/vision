@@ -453,6 +453,9 @@ class QuickScoutTest(unittest.TestCase):
             asked = tc.post("/scouts", json={"text": "Fix the flaky test when I ask", "scout": {"name": "Bo"}}, headers=self.auth).json()
             self.assertEqual(asked["scout"]["name"], "Bo")
             self.assertIsNone(self.hub.schedule.for_project(asked["id"]))
+            self.assertEqual(asked["leash"], "checkins")
+            alone = tc.post("/scouts", json={"text": "Fix the flaky test", "settings": {"leash": "autonomous"}}, headers=self.auth).json()
+            self.assertEqual(alone["leash"], "autonomous")
             self.assertEqual(tc.post("/scouts", json={"text": "every morning"}, headers=self.auth).status_code, 400)
 
     def test_needs_gathers_every_scouts_asks(self):
