@@ -1259,6 +1259,7 @@ struct ChatView: View {
             }
             .animation(.spring(duration: 0.35, bounce: 0.1), value: client.inCall)
             .onCardFrame { composerCard = $0 }
+            folderLine
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -1715,6 +1716,23 @@ struct ChatView: View {
         .buttonStyle(PressHapticButtonStyle())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
+    }
+
+    /// An open chat's folder as one plain line under the composer: always in sight, nothing to tap (a chat stays in
+    /// the folder it started in). An empty chat says it under its greeting instead; a call's dock has no room for it.
+    @ViewBuilder private var folderLine: some View {
+        if !shown.isEmpty, !client.inCall, attach == nil || attach == .menu,
+           let path = client.active?.folder, !path.isEmpty {
+            Text(path)
+                .themeFont(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .frame(maxWidth: .infinity)
+                .padding(.top, -2)
+                .allowsHitTesting(false)
+                .accessibilityLabel("Working in \(path)")
+        }
     }
 
     /// Plan mode as a switch in the "+" menu: a tick and a green icon when it is on. A tap flips it and
