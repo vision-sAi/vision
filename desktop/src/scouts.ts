@@ -75,9 +75,8 @@ function play(pid: string, mood: Mood, seconds: number) {
   host.changed();
 }
 
-// The one choice of how far a scout goes alone (its leash underneath): ask before big changes, or don't.
-const ASK_LABEL = "Ask me before big changes";
-const ASK_NOTE = "Off, it pushes, deletes and merges without asking.";
+// The one choice of how far a scout goes alone (its leash underneath): ask before pushing or merging, or don't.
+const ASK_LABEL = "Ask before pushing or merging";
 const asksFirst = (leash: string) => leash !== "autonomous";
 const leashOf = (asking: boolean) => (asking ? "checkins" : "autonomous");
 /** A switch, `on` to start with; `change` gets each flip. */
@@ -315,7 +314,7 @@ async function post(path: string, method = "POST", body?: Json) {
   try { return await host.http(method, path, undefined, body); } catch (e) { host.toast(String(e)); return null; }
 }
 
-/** The rail: an open thread's panel, else what needs you, today's activity, the leash and the memory. */
+/** The rail: an open thread's panel, else what needs you, today's activity, what it does on its own, its schedule and the memory. */
 export function drawRail(box: HTMLElement, p: Json) {
   box.replaceChildren();
   const open = agents.selectedIn(p.id);
@@ -346,10 +345,12 @@ export function drawRail(box: HTMLElement, p: Json) {
   }
   box.append(s2);
 
+  const alone = railSection("On its own", "");
+  alone.append(askSwitch(asksFirst(p.leash), (on) => { void post("projects", "POST", { id: p.id, settings: { leash: leashOf(on) } }); }),
+    el("p", "rail-note rules-note", rulesNote(p)));
+  box.append(alone);
+
   const s3 = railSection("Schedule", "");
-  s3.append(askSwitch(asksFirst(p.leash), (on) => { void post("projects", "POST", { id: p.id, settings: { leash: leashOf(on) } }); }),
-    el("p", "rail-note", ASK_NOTE));
-  s3.append(rulesBox(p));
   const sched = p.checkin?.schedule;
   const row = (label: string, value: HTMLElement | string) => {
     const r = el("div", "rail-row");
@@ -452,40 +453,22 @@ function clock(ts: number): string {
 
 // ---------------------------------------------------------------- the leash's rules and approvals
 
-const RULE_WORDS: [string, string][] = [["does", "Does it"], ["asks", "Asks"], ["never", "Never"]];
+// What each action is called in the one line under the switch (an action the app doesn't know: its own label).
+const RULE_SHORT: Record<string, string> = {
+  land: "landing branches",
+  publish: "pushing and opening pull requests",
+  send: "sending email, messages or comments",
+  destructive: "deleting outside its folder or installing software",
+};
+const RULE_LEADS: [string, string][] = [["does", "On its own"], ["asks", "Asks first"], ["never", "Never"]];
 
-/** Each action's rule (Does it / Asks / Never), from the project's `rules`; a set one can go back to the default. */
-function rulesBox(p: Json): HTMLElement {
-  const box = el("div", "rules");
-  box.append(el("div", "rules-head", "What it may do alone"));
-  for (const r of p.rules ?? []) {
-    const row = el("div", "rule-row" + (r.set ? " set" : ""));
-    const top = el("div", "rule-top");
-    top.append(el("span", "rule-label", r.label));
-    if (r.set) {
-      const reset = el("button", "link-btn small", "Default");
-      reset.title = "Back to what its setting says";
-      reset.onclick = () => post("projects", "POST", { id: p.id, settings: { rules: { [r.action]: "default" } } });
-      top.append(reset);
-    }
-    const seg = el("div", "segmented rule-seg");
-    for (const [value, label] of RULE_WORDS) {
-      const b = el("button", r.rule === value ? "on" : "", label);
-      b.onclick = async () => {
-        if (r.rule === value) return;
-        seg.querySelectorAll("button").forEach((x) => x.classList.remove("on"));
-        b.classList.add("on");
-        await post("projects", "POST", { id: p.id, settings: { rules: { [r.action]: value } } });
-      };
-      seg.append(b);
-    }
-    row.append(top, seg);
-    box.append(row);
-  }
-  const fixed = el("div", "rule-row fixed");
-  fixed.append(el("span", "rule-label", "Go past its usage budget"), el("span", "dim small", "Never"));
-  box.append(fixed);
-  return box;
+/** What the scout may do alone, in words, from the rules the server enforces (the project's `rules`). */
+function rulesNote(p: Json): string {
+  const rules: Json[] = p.rules ?? [];
+  return RULE_LEADS.map(([choice, lead]) => {
+    const said = rules.filter((r) => r.rule === choice).map((r) => RULE_SHORT[r.action] ?? String(r.label ?? r.action).toLowerCase());
+    return said.length ? `${lead}: ${said.join("; ")}.` : "";
+  }).filter(Boolean).join(" ");
 }
 
 /** A request to run something that asks first: what, who asks and why, with Approve / Edit / Deny. */

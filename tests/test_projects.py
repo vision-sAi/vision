@@ -75,7 +75,18 @@ class CoordinatorTest(unittest.TestCase):
         self.assertIn("Land only when the user has said to", ask)
         free = prompt_section(clean({"goal": "g", "settings": {"autonomy": "free", "updates": "needs_you"}}))
         self.assertIn("is set to `On its own`", free)
-        self.assertIn("Land only when the user has said to", free)  # landing asks first on every leash by default
+        self.assertIn("Land a thread once its checks passed", free)  # left on its own, it lands what passed
+        self.assertIn("Never end a turn by asking whether to go on", free)
+        self.assertIn("Nobody needs to answer for you to go on", free)
+        self.assertNotIn("reports in a row without a word", free)
+        self.assertNotIn("Never end a turn by asking whether to go on", ask)
+        self.assertIn(f"After {projects.AUTO_STEPS} reports in a row without a word", ask)
+        for text in (ask, free):  # what every scout is told, whatever it may do alone
+            self.assertIn("Do what the goal says, then stop.", text)
+            self.assertIn("Work is run before it's pushed or becomes a pull request", text)
+            self.assertIn("is yours to get going again", text)
+            self.assertIn("stopped by hand stays stopped", text)
+            self.assertIn("Use as few threads as the work needs.", text)
         landing = prompt_section(clean({"goal": "g", "settings": {"autonomy": "free", "rules": {"land": "does"}}}))
         self.assertIn("Land a thread once its checks passed", landing)
         self.assertIn("Updates are `needs_you`", free)
@@ -115,6 +126,9 @@ class CoordinatorTest(unittest.TestCase):
         self.assertIsNone(projects.report_note("[Thread] not one"))
         capped = projects.report_message([done], step=projects.AUTO_STEPS)
         self.assertIn("don't start or continue any thread now", capped)
+        alone = projects.report_message([done], step=projects.AUTO_STEPS + 5, alone=True)
+        self.assertNotIn("don't start or continue any thread now", alone)  # left on its own, it isn't stopped to ask
+        self.assertIn("Review this and decide what's next", alone)
 
     def test_reports_read_back_from_a_session_as_notes(self):
         from vision.sessions import _append_turn

@@ -47,9 +47,10 @@ class LeashTest(unittest.TestCase):
     def test_rules_follow_the_leash_unless_set(self):
         self.assertEqual(effective_rules(_project(leash="checkins")), {"land": "asks", "publish": "asks", "send": "asks", "destructive": "asks"})
         self.assertEqual(effective_rules(_project(leash="autonomous"))["publish"], "does")
+        self.assertEqual(effective_rules(_project(leash="autonomous"))["land"], "does")  # on its own, it lands too
         self.assertEqual(effective_rules(_project(leash="on_call")), effective_rules(_project(leash="checkins")))
         p = _project(leash="autonomous", rules={"publish": "never", "send": "does"})
-        self.assertEqual(effective_rules(p), {"land": "asks", "publish": "never", "send": "does", "destructive": "asks"})
+        self.assertEqual(effective_rules(p), {"land": "does", "publish": "never", "send": "does", "destructive": "asks"})
         cleared = clean_settings({"rules": {"publish": "default"}}, p["settings"])
         self.assertEqual(cleared["rules"], {"send": "does"})
         for bad in ({"fly": "does"}, {"publish": "maybe"}, "never"):
@@ -59,12 +60,30 @@ class LeashTest(unittest.TestCase):
     def test_each_rule_kind_becomes_permission_rules(self):
         p = _project(leash="autonomous", rules={"send": "never"})
         ask, deny = rule_patterns(p, "coordinator")
-        self.assertIn("Bash(vision thread land:*)", ask)  # land asks
+        self.assertNotIn("Bash(vision thread land:*)", ask + deny)  # land: does it, left on its own
+        self.assertIn("Bash(vision thread land:*)", rule_patterns(_project(leash="checkins"), "coordinator")[0])  # else it asks
         self.assertNotIn("Bash(git push:*)", ask + deny)  # publish: does it
         self.assertIn("Bash(gh issue comment:*)", deny)  # send: never
         self.assertIn("Bash(sudo:*)", ask)  # destructive asks
         t_ask, _ = rule_patterns(p, "thread")
         self.assertNotIn("Bash(vision thread land:*)", t_ask)  # threads can't land: not their rule
+
+    def test_a_scouts_rules_own_what_the_ask_first_list_also_catches(self):
+        from vision.config import Config
+        from vision.projects import goes_alone, owns
+
+        kept = [rule for rule in Config().router.approval if not owns(rule)]
+        for rule in ("Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh release:*)", "Bash(rm -rf:*)", "Bash(mail:*)", "Bash(apt:*)"):
+            self.assertNotIn(rule, kept, rule)  # the scout's own rule decides these
+        for rule in ("Bash(ssh:*)", "Bash(scp:*)", "Bash(kubectl apply:*)", "Bash(curl -d:*)"):
+            self.assertIn(rule, kept, rule)  # no rule of a scout's covers these: they still ask
+        self.assertTrue(owns("Bash(ssh:*)", alone=True))  # one left on its own reaches other machines
+        self.assertFalse(owns("Bash(kubectl apply:*)", alone=True))
+        self.assertFalse(owns("Write"))
+        self.assertFalse(owns("Bash(git:*)x"))
+        self.assertTrue(goes_alone(_project(leash="autonomous")))
+        self.assertFalse(goes_alone(_project(leash="checkins")))
+        self.assertFalse(goes_alone(None))
 
     def test_the_patterns_catch_what_they_mean(self):
         ask, _ = rule_patterns(_project(leash="checkins"), "coordinator")
@@ -209,7 +228,8 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((p["leash"], p["settings"]["autonomy"]), ("autonomous", "free"))
             self.assertEqual({r["action"]: r["rule"] for r in p["rules"]}["publish"], "does")
             chat = self.hub.chats[tc.post(f"/projects/{p['id']}/open", headers=self.auth).json()["chat"]]
-            self.assertIn("Bash(vision thread land:*)", chat.brain.cfg.ask_tools)
+            self.assertNotIn("Bash(vision thread land:*)", chat.brain.cfg.ask_tools)  # left on its own, it lands
+            self.assertIn("Bash(sudo:*)", chat.brain.cfg.ask_tools)
             self.assertIn("Edit(.env)", chat.brain.cfg.ask_tools)
             self.assertNotIn("Bash(git push:*)", chat.brain.cfg.ask_tools)
             r = tc.post("/projects", json={"id": p["id"], "settings": {"rules": {"publish": "never"}}}, headers=self.auth).json()

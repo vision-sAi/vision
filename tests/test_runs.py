@@ -160,6 +160,21 @@ class ThreadRunTest(ThreadsTestBase):
         cfg, workdir, model, effort, denied, note, w = self.built[0]
         self.assertEqual((workdir, model, effort, cfg.mode), (str(self.tmp / "work"), "opus", "medium", "auto"))
         self.assertIn("Bash(git push:*)", denied)  # approval-only commands stay denied in the background
+        scout = self.threads()
+        scout.rules = lambda: (["Bash(sudo:*)"], [])  # a scout: its own rules decide what it may push or send
+        t = scout.start("Add the feed endpoint")
+        wait_for(lambda: scout.find(t["id"])["state"] != "working")
+        cfg, _, _, _, denied, _, _ = self.built[-1]
+        self.assertNotIn("Bash(git push:*)", denied)  # told it may push, it isn't stopped by the ask-first list
+        self.assertIn("Bash(ssh:*)", denied)  # what no rule of its own covers still asks
+        alone = self.threads(leash="autonomous")
+        alone.rules = lambda: ([], [])
+        t = alone.start("Build it on the other machine")
+        wait_for(lambda: alone.find(t["id"])["state"] != "working")
+        denied = self.built[-1][4]
+        self.assertNotIn("Bash(ssh:*)", denied)  # left on its own, it reaches the user's other machines
+        self.assertIn("Bash(kubectl apply:*)", denied)  # a deploy still asks
+        self.assertEqual((cfg.ask_tools, cfg.allow_tools), (["Bash(sudo:*)"], []))
         self.assertIn('thread "Add the events endpoint" of the user\'s project "Calendar"', note)
         self.assertIn("Use CalDAV.", note)
         self.assertEqual(w.prompts[0]["type"], "vision_task")
@@ -221,10 +236,10 @@ class ThreadRunTest(ThreadsTestBase):
         wait_for(lambda: pt.find(t["id"])["activity"] == "running tests")
         pt.tell(t["id"], "skip the docs")
         self.assertEqual(w.prompts[-1], {"type": "vision_task_update", "message": "skip the docs"})
-        pt.stop(t["id"])
+        pt.stop(t["id"], "coordinator")
         gate.set()
         wait_for(lambda: pt.find(t["id"])["state"] != "working")
-        self.assertEqual(pt.find(t["id"])["state"], "idle")
+        self.assertEqual((pt.find(t["id"])["state"], pt.find(t["id"])["error"]), ("idle", "stopped by its scout"))
 
     def test_a_long_go_is_told_to_wrap_up_then_stopped_at_its_limit(self):
         class Busy(FakeWorker):
@@ -445,6 +460,7 @@ class CoordinationTest(ThreadsTestBase):
         wait_for(lambda: pt.find(s["id"])["state"] != "working")
         self.assertEqual(len(self.stops), stops)  # the user stopped it: no report, no push
         self.assertTrue(pt.find(s["id"])["reported"])
+        self.assertEqual(pt.find(s["id"])["error"], "stopped by hand")  # its scout leaves that one alone
         self.assertGreater(pt.tokens_out(), -1)
 
     def test_pause_holds_working_threads_and_resume_carries_them_on(self):

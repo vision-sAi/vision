@@ -1192,7 +1192,7 @@ final class FakeServerTests: XCTestCase {
         let leash = app.buttons["Schedule"]
         XCTAssertTrue(leash.waitForExistence(timeout: 5))
         leash.tap()
-        app.switches["Ask me before big changes"].firstMatch.switches.firstMatch.tap()
+        app.switches["Ask before pushing or merging"].firstMatch.switches.firstMatch.tap()
         let changed = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["leash"] as? String == "autonomous" }
         XCTAssertNotNil(changed, "the leash is saved as it's changed")
         app.buttons["Does it"].firstMatch.tap()

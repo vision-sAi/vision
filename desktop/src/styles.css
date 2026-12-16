@@ -1258,15 +1258,6 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .checkin-going { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 
 /* The leash's rules and approval requests */
-.rules { margin-top: 12px; display: flex; flex-direction: column; }
-.rules-head { font-size: 12px; font-weight: 600; color: var(--dim); margin-bottom: 2px; }
-.rule-row { padding: 8px 0; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; }
-.rule-row.fixed { flex-direction: row; justify-content: space-between; align-items: center; border-bottom: 0; }
-.rule-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.rule-label { font-size: 12.5px; line-height: 1.35; }
-.rule-row.set .rule-label { font-weight: 600; }
-.rule-seg { margin: 0; display: flex; }
-.rule-seg button { flex: 1; font-size: 12px; padding: 2px 6px; }
 .link-btn.small { font-size: 11.5px; flex: none; }
 /* Settings › Permissions: rule rows (words over the rule itself), the add line and the read-only lists. */
 .perm-intro { margin: 12px 0 0; line-height: 1.45; }
