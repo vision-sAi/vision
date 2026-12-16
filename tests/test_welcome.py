@@ -7,6 +7,7 @@ import unittest
 from contextlib import contextmanager
 from io import StringIO
 from pathlib import Path
+from dataclasses import replace
 from unittest.mock import patch
 
 from vision import clis, config, providers, welcome
@@ -21,6 +22,11 @@ def saved_login(name, thorough=False):
     there = (Path(os.environ["HOME"]) / LOGIN_FILES[name]).is_file()
     return there, "signed in" if there else "not signed in"
 
+
+
+def page_only(name: str):
+    """That provider as one with only a page to visit, no installer to run."""
+    return patch.dict(providers.REGISTRY, {name: replace(providers.REGISTRY[name], install_cmd="")})
 
 class ScriptedIO:
     """Answers in order; every question and command is kept for the assertions."""
@@ -142,7 +148,7 @@ class WizardTests(WizardCase):
     def test_several_ticked_are_set_up_in_turn(self):
         self.servers["http://localhost:11434/v1"] = ["qwen3"]
         io = ScriptedIO(ticks=["grok", "_server:ollama", welcome.AGENT], answers=["", "gemini --experimental-acp"])
-        with patch.object(clis, "local_model_ids", return_value=["qwen3"]):
+        with patch.object(clis, "local_model_ids", return_value=["qwen3"]), page_only("grok"):
             self.wizard(io).run()
         text = self.text(io)
         self.assertLess(text.index("◆ Grok"), text.index("◆ Ollama"))
@@ -280,7 +286,8 @@ class WizardTests(WizardCase):
 
     def test_a_cli_with_only_a_page_points_there_and_reports_still_missing(self):
         io = ScriptedIO(ticks=["grok"])
-        ready = self.wizard(io).run()
+        with page_only("grok"):
+            ready = self.wizard(io).run()
         self.assertEqual(io.ran, [])
         self.assertIn("https://x.ai/cli", self.text(io))
         self.assertIn("Can't see `grok` yet", self.text(io))

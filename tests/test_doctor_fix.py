@@ -68,8 +68,8 @@ class DoctorFixTests(unittest.TestCase):
         self.assertIn("fixing: install Claude Code", text)
         self.assertIn(providers.REGISTRY["claude"].install_cmd, runs)  # curl on Linux and macOS, PowerShell on Windows
         self.assertIn("fixing: install Codex", text)
-        self.assertNotIn("fixing: install Grok", text)  # no installer, only a page: left as a hint
-        self.assertIn("Grok CLI: not installed", text)
+        self.assertIn("fixing: install Grok", text)  # xAI's own installer script
+        self.assertIn(providers.REGISTRY["grok"].install_cmd, runs)
         self.assertIn("fixed: install Claude Code", text)
 
     def test_without_fix_nothing_runs(self):
