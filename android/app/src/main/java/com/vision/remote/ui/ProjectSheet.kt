@@ -39,6 +39,7 @@ import com.vision.remote.core.MemoryFact
 import com.vision.remote.core.Project
 import com.vision.remote.core.ProjectThread
 import com.vision.remote.core.Reports
+import com.vision.remote.core.aloneWords
 import com.vision.remote.core.line
 import com.vision.remote.core.oneLine
 import com.vision.remote.core.relative
@@ -62,7 +63,6 @@ private sealed class Within(val title: String, val from: Within?, val key: Strin
     data object NewThread : Within("New thread", Overview)
     data object Settings : Within("Settings", Overview)
     data object Schedule : Within("Status reports", Settings)
-    data object Alone : Within("What it may do alone", Settings)
     data object Running : Within("How it runs", Settings)
     class Model(val role: String, title: String) : Within(title, Running)
 
@@ -100,7 +100,6 @@ fun ProjectSheet(client: VisionClient, state: ChatsState, status: VisionClient.S
                 Within.NewThread -> NewThread(client, project) { page = Within.Thread(it) }
                 Within.Settings -> ProjectSettingsPage(client, project, save, { page = it }, close)
                 Within.Schedule -> SchedulePage(client, project)
-                Within.Alone -> AlonePage(client, project, save)
                 Within.Running -> RunningPage(client, project, save) { role, title -> page = Within.Model(role, title) }
                 is Within.Model -> {
                     val list = rememberLoad(client) { client.catalogue(project.settings["${at.role}_model"]) }
@@ -230,7 +229,9 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
         Group {
             PickRow("Status reports", project.reports.words(LocalLocale.current.platformLocale), way = Icons.Right) { onGo(Within.Schedule) }
             Between(inset = false)
-            PickRow("What it may do alone", if (project.asks) "Asks first" else "Doesn't ask", way = Icons.Right) { onGo(Within.Alone) }
+            SwitchRow("Ask before pushing or merging", aloneWords(project.rules), project.asks, !doer.busy) {
+                doer.run { save(arrayOf("settings" to mapOf("leash" to if (it) "checkins" else "autonomous"))) }
+            }
             Between(inset = false)
             PickRow("How it runs", "", way = Icons.Right) { onGo(Within.Running) }
         }
@@ -320,27 +321,6 @@ private fun SchedulePage(client: VisionClient, project: Project) {
 
 /** What a rule about a scout can say. */
 val RULES = listOf("does" to "Does it", "asks" to "Asks first", "never" to "Never does it")
-
-@Composable
-private fun AlonePage(client: VisionClient, project: Project, save: Save) {
-    val doer = rememberDoer(client)
-    fun set(vararg settings: Pair<String, Any?>) = doer.run { save(arrayOf("settings" to mapOf(*settings))) }
-    PageBody {
-        Group(Modifier.padding(top = 8.dp)) {
-            SwitchRow(
-                "Ask before pushing or merging", if (project.asks) "" else "Off, it pushes, deletes and merges without asking.", project.asks, !doer.busy,
-            ) { set("leash" to if (it) "checkins" else "autonomous") }
-        }
-        if (project.rules.isNotEmpty()) Group {
-            project.rules.forEachIndexed { i, rule ->
-                if (i > 0) Between(inset = false)
-                val back = if (rule.set) listOf("default" to "As usual") else emptyList()
-                DropRow(rule.label, RULES + back, rule.rule, if (rule.set) "Set by you" else "", !doer.busy) { set("rules" to mapOf(rule.action to it)) }
-            }
-        }
-        Note("Editing files on its own branch, running tests and committing there are always fine.")
-    }
-}
 
 @Composable
 private fun RunningPage(client: VisionClient, project: Project, save: Save, onModel: (String, String) -> Unit) {
