@@ -102,6 +102,12 @@ function progress(body: HTMLElement, host: SettingsHost, first: Json) {
 
 /** Set up: the switch, a line to hear, which voice and how fast. Everything it shows is fetched first and drawn at
  *  once, so a redraw (refresh) swaps in a whole page rather than rows popping in. */
+/** Seconds in words: "a minute", "30 minutes", "45 seconds". */
+function span(s: number): string {
+  const [n, unit] = s >= 3600 && s % 3600 === 0 ? [s / 3600, "hour"] : s >= 60 && s % 60 === 0 ? [s / 60, "minute"] : [s, "second"];
+  return n === 1 ? (unit === "hour" ? "an hour" : `a ${unit}`) : `${n} ${unit}s`;
+}
+
 async function ready(body: HTMLElement, host: SettingsHost) {
   const power = toggle(host.voiceOn(), async (on) => {
     host.setVoiceOn(on);  // first, so the voice_power frame this sends back finds nothing changed
@@ -130,7 +136,7 @@ async function ready(body: HTMLElement, host: SettingsHost) {
       }
     });
     voice.append(setRow("Keep voice loaded",
-      "On: the voice and speech recognition stay in GPU memory for a minute after you last use them, so the next turn starts at once. Off: they unload as soon as they're done, freeing the VRAM.",
+      `On: the voice and speech recognition stay in GPU memory for ${span(host.voiceIdle())} after you last use them, so the next turn starts at once. Off: they unload as soon as they're done, freeing the VRAM.`,
       keep));
   }
   if (justSetUp) body.append(section("Your voice is ready", soundCheck(host)));

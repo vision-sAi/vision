@@ -2221,6 +2221,7 @@ class Hub:
         self._stt = None
         self._voice_used = time.monotonic()  # the voice or the ears were last asked for (the idle unload)
         self._voice_busy = 0  # syntheses, transcriptions and spoken replies starting now; the idle unload waits for them
+        self.voice_loading: dict | None = None  # the `voice_loading` frame of a cold load under way, for a window that joins
         self.in_call: set = set()  # the sockets with voice mode open (`voice_mode` frames): the voice stays loaded meanwhile
         self._clip_lock = threading.Lock()
         self._stt_error = ""  # why speech recognition failed to load, for /health
@@ -2900,7 +2901,12 @@ class Hub:
             fresh = self._speaker is None
             if fresh:
                 self._speaker = Speaker(self.cfg.voice)
-        self._speaker._load()
+                self._speaker.on_stage = lambda stage: self.voice_stage("voice", stage)
+        try:
+            self._speaker._load()
+        except Exception as e:
+            self.voice_stage("voice", "failed", str(e))
+            raise
         if not self.cfg.voice.enabled:  # switched off while it loaded: let it go again
             self.voice_power(False)
             raise VoiceOff()
@@ -2921,17 +2927,45 @@ class Hub:
                     from vision.stt import Transcriber
 
                     self._stt = Transcriber(self.cfg.listen)
+                    self._stt.on_stage = lambda stage: self.voice_stage("ears", stage)
             stt = self._stt
             stt.warm_up()
             self._stt_error = ""
         except Exception as e:
             self._stt_error = str(e)
+            self.voice_stage("ears", "failed", str(e))
             raise
         self._voice_used = time.monotonic()
         if not self.cfg.voice.enabled:  # switched off while it loaded
             self.voice_power(False)
             raise VoiceOff()
         return stt
+
+    def voice_stage(self, part: str, stage: str, error: str = "") -> None:
+        """A cold load got somewhere: `part` ("ears": speech recognition, "voice") is "loading", "warming", "ready"
+        or "failed". Apps in voice mode say so instead of sitting quiet."""
+        name = self.cfg.listen.whisper_model if part == "ears" else self.cfg.voice.voice
+        ev = {"type": "voice_loading", "part": part, "name": name, "stage": stage}
+        if error:
+            ev["error"] = error
+        self.voice_loading = dict(ev) if stage in ("loading", "warming") else None
+        self.post(ev)
+
+    def preload_voice(self, ws, ears: bool) -> None:
+        """Voice mode opened on `ws`: load what its first turn needs while you get talking. Blocks while loading.
+        Hanging up stops it before the next part, and what it loaded is then let go as after any use."""
+        try:
+            with self._using_voice():
+                if ears and ws in self.in_call:
+                    self.stt()
+                if ws in self.in_call:
+                    self.speaker()
+            if ws in self.in_call:
+                self.post({"type": "voice_loading", "stage": "done"})
+        except VoiceOff:
+            pass
+        except Exception as e:  # noqa: BLE001  the app was told by voice_stage; the turn itself tries again
+            self.log(f"voice did not load: {e}")
 
     def voice_power(self, on: bool, save: bool = False) -> None:
         """The voice switch (/voice on|off, the phone's Settings): on lets the voice and the ears load on use;
@@ -3114,6 +3148,9 @@ class Hub:
             "compact": True,  # takes `compact` frames: an app offers Compact only then
             "voice_on": self.cfg.voice.enabled,  # the voice switch; a `voice_power` frame when it changes
             "voice_warm": self.cfg.voice.keep_warm,  # Keep voice loaded; a `voice_warm` frame when it changes
+            "voice_idle_s": self.cfg.voice.idle_unload_s,  # how long Keep voice loaded keeps it after the last use
+            "end_silence_ms": self.cfg.listen.end_silence_ms,  # the quiet that ends what you say, for an app's voice mode
+            "voice_loading": self.voice_loading,  # a cold load under way, as its last `voice_loading` frame
             "voice_mode": True,  # takes `voice_mode` frames: an app sends them as its voice mode opens and closes
             "voice_setup": True,  # GET/POST /voice/setup: an app offers Set up voice only then
             "transcribe": whisper_installed(),  # POST /transcribe has a Whisper here (and answers 503 while voice_on is off)
@@ -3794,6 +3831,8 @@ class Hub:
             # turns don't wait on a reload; closing it (or the socket going) lets the idle unload have them.
             if msg.get("on"):
                 self.in_call.add(ws)
+                # `ears`: the app sends its audio here to be transcribed (a phone may do that itself).
+                threading.Thread(target=self.preload_voice, args=(ws, bool(msg.get("ears"))), daemon=True).start()
             else:
                 self.in_call.discard(ws)
                 self._voice_used = time.monotonic()

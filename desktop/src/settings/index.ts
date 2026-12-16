@@ -46,6 +46,8 @@ export interface SettingsHost {
   setVoiceOn(on: boolean): void;
   /** Keep voice loaded ([voice] keep_warm); null when the server predates it. */
   voiceWarm(): boolean | null;
+  /** How many seconds Keep voice loaded keeps it after the last use. */
+  voiceIdle(): number;
   setVoiceWarm(on: boolean): void;
   /** Say a line in Vision's voice through this computer's speakers; resolves when it has been said. */
   speak(text: string): Promise<void>;

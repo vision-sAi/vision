@@ -204,6 +204,7 @@ class HubKeepWarmTests(HubVoicePowerTests):
         hub = self._hub()
         hub.cfg.voice.keep_warm = False
         closed = self._loaded(hub)
+        hub.preload_voice = lambda *_: None
         ws = object()
         hub.clients.add(ws)
         asyncio.run(hub.handle(ws, {"type": "voice_mode", "on": True}))
@@ -218,6 +219,69 @@ class HubKeepWarmTests(HubVoicePowerTests):
         asyncio.run(hub.handle(ws, {"type": "voice_mode", "on": False}))
         self.assertEqual(closed, ["ears", "voice"], "hanging up frees it at once")
         self.assertTrue(hub.hello()["voice_mode"])
+
+    def test_voice_mode_preloads_and_says_each_stage(self):
+        hub = self._hub()
+        ws = object()
+        hub.clients.add(ws)
+        hub.in_call.add(ws)
+
+        class Part:
+            on_stage = None
+
+            def __init__(self, cfg):
+                pass
+
+            def warm_up(self):
+                for stage in ("loading", "warming", "ready"):
+                    self.on_stage(stage)
+
+            _load = warm_up
+
+            def close(self):
+                pass
+
+        with patch("vision.stt.Transcriber", Part), patch("vision.server.Speaker", Part):
+            hub.preload_voice(ws, ears=True)
+        self.assertEqual([(e.get("part"), e["stage"]) for e in self.posted if e["type"] == "voice_loading"],
+                         [(p, s) for p in ("ears", "voice") for s in ("loading", "warming", "ready")] + [(None, "done")])
+        self.assertIsNone(hub.hello()["voice_loading"], "nothing under way any more")
+
+    def test_hello_says_the_quiet_that_ends_an_utterance(self):
+        hub = self._hub()
+        hub.cfg.listen.end_silence_ms = 550
+        self.assertEqual(hub.hello()["end_silence_ms"], 550)
+
+    def test_hanging_up_mid_preload_loads_no_more_and_lets_go(self):
+        hub = self._hub()
+        hub.cfg.voice.keep_warm = False
+        ws = object()
+        hub.clients.add(ws)
+        hub.in_call.add(ws)
+        closed = self._loaded(hub)
+        hub._speaker = None
+        with patch.object(hub, "stt", side_effect=lambda: hub.in_call.discard(ws)), patch.object(hub, "speaker") as speaker:
+            hub.preload_voice(ws, ears=True)
+        speaker.assert_not_called()
+        self.assertEqual(closed, ["ears"])
+        self.assertNotIn({"type": "voice_loading", "stage": "done"}, self.posted)
+
+    def test_a_failed_preload_is_told_not_raised(self):
+        hub = self._hub()
+        ws = object()
+        hub.in_call.add(ws)
+
+        class Broken:
+            def __init__(self, cfg):
+                pass
+
+            def _load(self):
+                raise RuntimeError("out of memory")
+
+        with patch("vision.server.Speaker", Broken):
+            hub.preload_voice(ws, ears=False)
+        failed = [e for e in self.posted if e.get("stage") == "failed"]
+        self.assertEqual([(e["part"], e["error"]) for e in failed], [("voice", "out of memory")])
 
     def test_a_socket_gone_mid_call_no_longer_holds_it(self):
         hub = self._hub()

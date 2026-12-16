@@ -46,6 +46,7 @@ let machine = "";
 let readAloudOn = false;                        // hello.read_aloud: POST /speak/pieces is there
 let shellOn = false;                            // hello.shell: the computer runs `!` commands
 let lookingOn = false;                          // hello.looking: the server takes `looking` frames
+let voiceIdle = 60;                             // hello.voice_idle_s: how long Keep voice loaded keeps it after use
 let voiceModeFrames = false;                    // hello.voice_mode: the server takes `voice_mode` frames
 let voiceModeSent = false;                      // what this connection last told it: voice mode is open
 let voiceOn = false;                            // hello.voice_on, then `voice_power` frames
@@ -215,6 +216,9 @@ function handle(ev: Json) {
       setCompactAvailable(!!ev.compact);
       voiceOn = !!ev.voice_on;
       voiceWarm = typeof ev.voice_warm === "boolean" ? ev.voice_warm : null;
+      voiceIdle = typeof ev.voice_idle_s === "number" ? ev.voice_idle_s : 60;
+      call.endSilence(ev.end_silence_ms);
+      call.voiceLoading(ev.voice_loading ?? null);
       voiceModeFrames = !!ev.voice_mode;
       voiceModeSent = false;  // a new connection: a call still open says so again
       syncVoiceMode();
@@ -304,6 +308,9 @@ function handle(ev: Json) {
       return;
     case "voice_setup":
       voicePage.onSetup(ev);
+      return;
+    case "voice_loading":
+      call.voiceLoading(ev);
       return;
     case "voice_warm":
       if (voiceWarm === !!ev.on) return;  // this window's own switch: it already shows it
@@ -1869,7 +1876,7 @@ function syncVoiceMode() {
   const open = call.on();
   if (!voiceModeFrames || open === voiceModeSent) return;
   voiceModeSent = open;
-  send({ type: "voice_mode", on: open });
+  send(open ? { type: "voice_mode", on: true, ears: true } : { type: "voice_mode", on: false });
 }
 
 settings.setHost({
@@ -1895,6 +1902,7 @@ settings.setHost({
   voiceOn: () => voiceOn,
   setVoiceOn: (on) => { voiceOn = on; mic.server(voiceOn); call.refresh(); },
   voiceWarm: () => voiceWarm,
+  voiceIdle: () => voiceIdle,
   setVoiceWarm: (on) => { voiceWarm = on; },
   hasTray: () => hasTray,
   defaultsChanged: () => { if (draft && !$<HTMLTextAreaElement>("input").value.trim()) { draft.workdir = ""; startDraft(); } },
