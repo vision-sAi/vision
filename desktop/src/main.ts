@@ -280,7 +280,7 @@ function handle(ev: Json) {
       scouts.onCheckin(ev);
       if (ev.state === "done" && !document.hasFocus()) {
         const p = scouts.project(ev.project);
-        if (p) notify(`${scouts.nameOf(p)} sent a status report`, ev.needs_you ? `${ev.needs_you} to review` : String(ev.summary ?? "").split("\n")[0].slice(0, 160), "reports");
+        if (p) notify(scouts.taskOf(p), ev.needs_you ? `${ev.needs_you} to review` : String(ev.summary ?? "").split("\n")[0].slice(0, 160), "reports");
       }
       return;
     case "thread":
@@ -905,7 +905,7 @@ function drawHeader() {
   $("chat-folder").title = "";
   if (view === "scout") {
     const p = scouts.project(scouts.current);
-    $("chat-title").textContent = p ? scouts.nameOf(p) : "";
+    $("chat-title").textContent = p ? scouts.taskOf(p) : "";
     $("chat-folder").textContent = "";
     return;
   }
@@ -2057,7 +2057,7 @@ changesSheet.setHost({
   title: (chat) => chats.get(chat)?.title || "New chat",
 });
 history.setHost({
-  http, openHit, scoutName: (chat) => { const p = projects.find((x) => x.chat === chat); return p ? scouts.nameOf(p) : null; },
+  http, openHit, scoutName: (chat) => { const p = projects.find((x) => x.chat === chat); return p ? scouts.taskOf(p) : null; },
   title: (chat) => (chats.has(chat) ? chats.get(chat)!.title || "New chat" : null),
   resume: (id, provider) => { resuming = true; send({ type: "resume", session_id: id, ...(provider ? { provider } : {}) }); },
 });

@@ -1107,10 +1107,12 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .scouts-head b { color: var(--warn); font-weight: 650; text-transform: none; letter-spacing: 0; }
 .scouts-head .needs-link { border: 0; background: none; padding: 0; font-size: inherit; color: var(--side-dim); font-weight: 600; text-transform: none; letter-spacing: 0; cursor: pointer; }
 .scouts-head .needs-link:hover { text-decoration: underline; }
-/* A scout is one line: its buddy, its name, and what it's up to in that state's colour. */
-.chat-item.scout { height: 34px; gap: 9px; padding-left: 6px; }
-.scout-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; line-height: 1.45; }
+/* A scout: its buddy and its task, with its name and what it's up to (in that state's colour) beneath. */
+.chat-item.scout { height: 44px; gap: 9px; padding-left: 6px; }
+.scout-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.4; }
 .scout-text .chat-name { font-weight: 600; flex: none; }
+.scout-under { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11.5px; }
+.scout-who-name { flex: none; color: var(--side-dim); }
 .scout-line { font-size: 11.5px; color: var(--side-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scout-line.tone-busy { color: var(--accent); }
 .scout-line.tone-done { color: var(--ok); }
