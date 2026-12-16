@@ -116,11 +116,24 @@
         return args.handler;
       case "plugin:event|unlisten": return null;
       case "appearance": return { os, scheme: theme, accent: scene.accent ?? "#3daee9" };
-      case "saved": return scene.unpaired && !paired ? null : { url: "http://127.0.0.1:8765", name: "" };
+      case "saved": {
+        if (scene.unpaired && !paired) return null;
+        const c = computers.find((c) => c.url === currentUrl) ?? computers[0];
+        return c ? { url: c.url, name: c.name } : null;
+      }
+      case "computers": return computers.map((c) => ({ url: c.url, name: c.name, current: c.url === currentUrl }));
+      case "switch_computer": currentUrl = args.url; (window.__switched ??= []).push(args.url); setTimeout(connectNow, 30); return null;
       case "resume":
         if (scene.unpaired) return false;
         setTimeout(() => { connectNow(); runSteps(); }, 30);
         return true;
+      case "rename_computer": {
+        window.__renamed = args.name;
+        const c = computers.find((c) => c.url === (args.url ?? currentUrl));
+        if (c) c.name = args.name.trim();
+        return null;
+      }
+      case "saved_key": return "vk_test_key_1234";
       case "local_vision": return serving ? { url: "http://127.0.0.1:8765", token: "t" } : null;
       case "vision_here": return { installed, serving, os, offer_git: !!scene.offerGit };
       case "provider_status": return scene.providers ?? [];
@@ -139,7 +152,12 @@
         return run;
       }
       case "pair": paired = true; setTimeout(connectNow, 30); return null;
-      case "forget": return null;
+      case "forget": {
+        const url = args.url ?? currentUrl;
+        computers = computers.filter((c) => c.url !== url);
+        if (url === currentUrl) currentUrl = "";
+        return null;
+      }
       case "send": window.__sent.push(args.frame); scene.onSend?.(args.frame, emitFrame); return null;
       case "http": return http(args);
       case "upload": return "/home/me/.local/share/vision/uploads/20261024-120000-abc123-file.png";
@@ -165,6 +183,10 @@
       default: throw new Error(`fake tauri has no command ${cmd}`);
     }
   }
+
+  // The saved computers: this one, plus any the scene lists.
+  let computers = [{ url: "http://127.0.0.1:8765", name: "" }, ...(scene.computers ?? [])];
+  let currentUrl = computers[0].url;
 
   const emitFrame = (frame) => emit("frame", frame);
 

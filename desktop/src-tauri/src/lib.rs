@@ -63,31 +63,73 @@ fn socket_url(base: &str) -> String {
     }
 }
 
+/// The single pairing an older version kept, read in once into computers.json.
 fn pairing_file(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join("pairing.json"))
 }
 
-fn load_pairing(app: &AppHandle) -> Option<Pairing> {
-    let text = std::fs::read_to_string(pairing_file(app)?).ok()?;
-    serde_json::from_str(&text).ok()
+/// Every computer this window has been paired with, and the one it talks to now (by address). Kept in
+/// computers.json; an older single pairing.json is read in as the first.
+#[derive(Default, Serialize, Deserialize)]
+struct Computers {
+    #[serde(default)]
+    current: String,
+    #[serde(default)]
+    list: Vec<Pairing>,
 }
 
-fn save_pairing(app: &AppHandle, pairing: Option<&Pairing>) -> Result<(), String> {
-    let path = pairing_file(app).ok_or("no config folder")?;
-    let Some(pairing) = pairing else {
-        let _ = std::fs::remove_file(&path);
-        return Ok(());
-    };
+impl Computers {
+    fn current(&self) -> Option<&Pairing> {
+        self.list.iter().find(|p| p.url == self.current)
+    }
+    fn find_mut(&mut self, url: &str) -> Option<&mut Pairing> {
+        self.list.iter_mut().find(|p| p.url == url)
+    }
+}
+
+fn computers_file(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("computers.json"))
+}
+
+fn load_computers(app: &AppHandle) -> Computers {
+    if let Some(saved) = computers_file(app).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()) {
+        return saved;
+    }
+    let old: Option<Pairing> = pairing_file(app).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok());
+    match old {
+        Some(p) => Computers { current: p.url.clone(), list: vec![p] },
+        None => Computers::default(),
+    }
+}
+
+fn save_computers(app: &AppHandle, all: &Computers) -> Result<(), String> {
+    let path = computers_file(app).ok_or("no config folder")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, serde_json::to_vec_pretty(pairing).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&path, serde_json::to_vec_pretty(all).unwrap()).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
+    if let Some(old) = pairing_file(app) {
+        let _ = std::fs::remove_file(old); // read in already
+    }
     Ok(())
+}
+
+/// The computer this window talks to now.
+fn load_pairing(app: &AppHandle) -> Option<Pairing> {
+    load_computers(app).current().cloned()
+}
+
+/// Stop talking to anything (the socket closes; the list is left as it is).
+fn hang_up(app: &AppHandle) {
+    let link = app.state::<Link>();
+    link.generation.fetch_add(1, Ordering::SeqCst);
+    *link.outbox.lock().unwrap() = None;
+    *link.pairing.lock().unwrap() = None;
 }
 
 fn status(app: &AppHandle, state: &str, detail: &str) {
@@ -181,6 +223,47 @@ fn saved(app: AppHandle) -> Option<Value> {
     load_pairing(&app).map(|p| json!({"url": p.url, "name": p.name}))
 }
 
+/// Every saved computer, without keys, the current one marked: the switcher and Settings › Computers.
+#[tauri::command]
+fn computers(app: AppHandle) -> Value {
+    let all = load_computers(&app);
+    json!(all.list.iter().map(|p| json!({"url": p.url, "name": p.name, "current": p.url == all.current})).collect::<Vec<_>>())
+}
+
+/// Talk to another saved computer instead.
+#[tauri::command]
+fn switch_computer(app: AppHandle, url: String) -> Result<(), String> {
+    let mut all = load_computers(&app);
+    let pairing = all.list.iter().find(|p| p.url == url).cloned().ok_or("That computer isn't saved here.")?;
+    all.current = url;
+    save_computers(&app, &all)?;
+    start(&app, pairing);
+    Ok(())
+}
+
+/// Call a saved computer (the current one when no `url`) something of this window's own, as the phone lets you
+/// ("" goes back to the name it gives itself). The socket stays up.
+#[tauri::command]
+fn rename_computer(app: AppHandle, url: Option<String>, name: String) -> Result<(), String> {
+    let mut all = load_computers(&app);
+    let url = url.unwrap_or_else(|| all.current.clone());
+    let name = name.trim().to_string();
+    all.find_mut(&url).ok_or("That computer isn't saved here.")?.name = name.clone();
+    save_computers(&app, &all)?;
+    if let Some(live) = app.state::<Link>().pairing.lock().unwrap().as_mut().filter(|p| p.url == url) {
+        live.name = name;
+    }
+    Ok(())
+}
+
+/// A saved computer's key (the current one's when no `url`), for Settings to show when asked.
+#[tauri::command]
+fn saved_key(app: AppHandle, url: Option<String>) -> Option<String> {
+    let all = load_computers(&app);
+    let url = url.unwrap_or_else(|| all.current.clone());
+    all.list.into_iter().find(|p| p.url == url).map(|p| p.token)
+}
+
 /// Connect with the saved pairing (on start-up).
 #[tauri::command]
 fn resume(app: AppHandle) -> bool {
@@ -210,7 +293,8 @@ fn local_vision() -> Option<Value> {
     (!token.is_empty()).then(|| json!({"url": url, "token": token}))
 }
 
-/// Pair with a Vision (address and key, or a pasted pairing code) and connect to it.
+/// Pair with a Vision (address and key, or a pasted pairing code), keep it beside the others, and connect to it.
+/// One already saved gets the new key; a name given it here is kept over the one the code carries.
 #[tauri::command]
 fn pair(app: AppHandle, url: String, token: String, name: Option<String>) -> Result<(), String> {
     let url = normalize(&url).ok_or("Give it an address.")?;
@@ -218,20 +302,39 @@ fn pair(app: AppHandle, url: String, token: String, name: Option<String>) -> Res
     if token.is_empty() {
         return Err("Give it the key.".into());
     }
-    let pairing = Pairing { url, token, name: name.unwrap_or_default() };
-    save_pairing(&app, Some(&pairing))?;
+    let mut all = load_computers(&app);
+    let pairing = match all.find_mut(&url) {
+        Some(known) => {
+            known.token = token;
+            if known.name.is_empty() {
+                known.name = name.unwrap_or_default();
+            }
+            known.clone()
+        }
+        None => {
+            let p = Pairing { url: url.clone(), token, name: name.unwrap_or_default() };
+            all.list.push(p.clone());
+            p
+        }
+    };
+    all.current = url;
+    save_computers(&app, &all)?;
     start(&app, pairing);
     Ok(())
 }
 
-/// Unpair: close the socket and forget the address and key.
+/// Forget a saved computer (the current one when no `url`): its address and key go. Forgetting the current one
+/// closes the socket; the window then switches to another or asks for one.
 #[tauri::command]
-fn forget(app: AppHandle) -> Result<(), String> {
-    let link = app.state::<Link>();
-    link.generation.fetch_add(1, Ordering::SeqCst);
-    *link.outbox.lock().unwrap() = None;
-    *link.pairing.lock().unwrap() = None;
-    save_pairing(&app, None)
+fn forget(app: AppHandle, url: Option<String>) -> Result<(), String> {
+    let mut all = load_computers(&app);
+    let url = url.unwrap_or_else(|| all.current.clone());
+    all.list.retain(|p| p.url != url);
+    if all.current == url {
+        all.current = String::new();
+        hang_up(&app);
+    }
+    save_computers(&app, &all)
 }
 
 /// Send a frame over the socket (`message`, `answer`, `cancel`, `new`, …).
@@ -939,7 +1042,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![saved, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe])
+        .invoke_handler(tauri::generate_handler![saved, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
