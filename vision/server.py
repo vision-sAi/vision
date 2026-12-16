@@ -749,6 +749,11 @@ class Chat:
         self._checkpoints: list = []
         self._cp_key: tuple | None = None
         self._cp_lock = threading.RLock()
+        # This turn's checkpoint (None when the folder can't be snapshot) and the edits its tools make, finished
+        # into it when the turn ends (end_checkpoint), so the sheet can show what each reply itself changed.
+        self._turn_cp = None
+        self._recorder = None
+        self._turn_text, self._turn_at = "", 0.0
         self.journal = None
         self._journal_has_base = bool(restored and restored["has_base"])
         if hub.journal_enabled:
@@ -907,8 +912,12 @@ class Chat:
         folder is within its caps). Never fails the turn: when it cannot be, there is simply no checkpoint."""
         from vision import checkpoints
 
+        self._turn_cp, self._recorder = None, None
         if not getattr(self.brain.cfg, "checkpoints", True):
             return
+        self._turn_text, self._turn_at = text, time.time()
+        self._recorder = checkpoints.EditRecorder()
+        self.brain.on_edit = self._recorder.saw  # the files its edit tools change, inside the folder or not
         try:
             cp = checkpoints.snapshot(self.brain.workdir, text)
             if cp is None:
@@ -917,8 +926,33 @@ class Chat:
                 cps = self.checkpoint_list()
                 cps.append(cp)
                 del cps[:-checkpoints.PER_SESSION]
+            self._turn_cp = cp
         except Exception as e:  # noqa: BLE001  a checkpoint is a nicety
             self.log(f"  no checkpoint: {e}")
+
+    def end_checkpoint(self) -> None:
+        """Finish this turn's checkpoint when the turn ends: the folder as the reply left it, and the files its edit
+        tools changed that the snapshots don't hold. A folder too big to snapshot (a home folder) still gets a
+        checkpoint when the reply edited files, holding only those. Never fails the turn."""
+        from vision import checkpoints
+
+        cp, recorder = self._turn_cp, self._recorder
+        self._turn_cp = self._recorder = None
+        if recorder is not None and getattr(self.brain, "on_edit", None) == recorder.saw:
+            self.brain.on_edit = None
+        try:
+            if cp is not None:
+                checkpoints.end(cp, recorder)
+            elif recorder is not None and recorder.before:
+                edits = recorder.finish()
+                if edits:
+                    with self._cp_lock:
+                        cps = self.checkpoint_list()
+                        cps.append(checkpoints.Checkpoint(tree="", root=self.brain.workdir, at=self._turn_at,
+                                                          text=checkpoints._trim(self._turn_text), edits=edits))
+                        del cps[:-checkpoints.PER_SESSION]
+        except Exception as e:  # noqa: BLE001
+            self.log(f"  checkpoint not finished: {e}")
 
     def save_checkpoints(self) -> None:
         from vision import checkpoints
@@ -928,9 +962,12 @@ class Chat:
                 checkpoints.save(self.brain.provider, self.brain.session_id, self._checkpoints)
                 self.checkpoint_list()  # the key now carries the id
 
-    def changes(self) -> dict:
+    def changes(self, by: str = "") -> dict:
         """The Changes sheet: each checkpoint, newest first, with what has changed in the folder since it
-        ({path, added, removed, hunks} per file, and the unified diff). `id` is what …/rewind takes."""
+        ({path, added, removed, hunks} per file, and the unified diff). `id` is what …/rewind takes.
+        by="reply": what each reply itself changed instead (changes_by_reply)."""
+        if by == "reply":
+            return self.changes_by_reply()
         from vision import checkpoints
         from vision.brain import unified_diff_hunks
 
@@ -941,7 +978,7 @@ class Chat:
         out = {"folder": workdir, "repo": repo, "shadow": repo is None, "enabled": enabled, "busy": self.busy,
                "checkpoints": []}
         with self._cp_lock:
-            cps = list(self.checkpoint_list())
+            cps = [cp for cp in self.checkpoint_list() if cp.tree]  # one holding only recorded edits has no folder to put back
         now: dict[tuple, str] = {}  # (folder, store) → its tree now, written once for every checkpoint in it
         for n, cp in enumerate(reversed(cps), start=1):
             row = {"n": n, "id": cp.tree, "at": cp.at, "text": cp.label(), "root": cp.root, "files": [], "diff": "",
@@ -969,17 +1006,123 @@ class Chat:
 
         with self._cp_lock:
             cps = self.checkpoint_list()
-            cp = next((c for c in reversed(cps) if c.tree == tree), None)
+            cp = next((c for c in reversed(cps) if c.tree and c.tree == tree), None)
             if cp is None:
                 raise KeyError(tree)
             before = checkpoints.restore(cp)
             before.text = f"before Undo to “{cp.label()}”"
+            before.kind = "rewind"
+            checkpoints.end(before)  # …and after: what the rewind itself changed
             cps.append(before)
             del cps[:-checkpoints.PER_SESSION]
             self.save_checkpoints()
         self.mark(f"Files put back as they were before “{cp.label()}”")
         self.log(f"  rewound to {cp.tree[:10]}")
         return {"ok": True, "undo": before.tree}
+
+    def changes_by_reply(self) -> dict:
+        """The Changes sheet by reply: each checkpoint, newest first, with what that reply itself changed (its tree
+        before → as it ended, and its recorded edits outside what the trees hold), and between them what changed
+        while no reply ran (`kind` "between": the user, another app, a background job), which has no Undo.
+        A checkpoint from before ends were recorded shows what changed since it (`since`), with only the
+        whole-folder Undo. `undo` says the row's own Undo (…/undo {checkpoint: id}) applies; `rewind`, Undo everything
+        since (…/rewind {checkpoint: tree})."""
+        from vision import checkpoints
+        from vision.brain import unified_diff_hunks
+
+        workdir = self.brain.workdir
+        enabled = bool(getattr(self.brain.cfg, "checkpoints", True))
+        repo = checkpoints.repo_root(workdir)
+        out = {"folder": workdir, "repo": repo, "shadow": repo is None, "enabled": enabled, "busy": self.busy,
+               "by": "reply", "checkpoints": []}
+        with self._cp_lock:
+            cps = list(self.checkpoint_list())
+            running = self._turn_cp
+        now: dict[tuple, str] = {}
+
+        def tree_now(cp) -> str:
+            where = (cp.root, cp.store)
+            if where not in now:
+                now[where] = checkpoints.tree_now(cp.root, cp.store)
+            return now[where]
+
+        def row(cp, kind: str, key: str, at: float, text: str, a: str, b: str, edits: bool) -> dict:
+            r = {"id": key, "tree": cp.tree if kind != "between" else "", "kind": kind, "at": at, "text": text, "root": cp.root, "files": [], "diff": "",
+                 "truncated": False, "error": "", "since": False, "undo": False, "rewind": False}
+            try:
+                patch = ""
+                if a and b and a != b:
+                    _stat, patch = checkpoints.diff_between(cp, a, b)
+                    sections = _patch_sections(patch)
+                    r["files"] = [{"path": path, "added": ad, "removed": rm, "hunks": unified_diff_hunks(sections.get(path, ""))}
+                                  for path, ad, rm in checkpoints.files_between(cp, a, b)]
+                if edits:
+                    for f in checkpoints.edit_files(cp):
+                        r["files"].append({"path": f["path"], "added": f["added"], "removed": f["removed"],
+                                           "hunks": unified_diff_hunks(f["patch"]), "outside": True})
+                        patch += ("\n" if patch else "") + f["patch"]
+                r["truncated"] = len(patch) > CHANGES_PATCH_CHARS
+                r["diff"] = patch[:CHANGES_PATCH_CHARS]
+            except checkpoints.CheckpointError as e:
+                r["error"] = str(e)
+            return r
+
+        rows: list[dict] = []
+        prev = None
+        for cp in cps:
+            same = prev is not None and prev.tree and cp.tree and (prev.root, prev.store) == (cp.root, cp.store)
+            if same and prev.after and prev.after != cp.tree:
+                rows.append(row(cp, "between", f"between-{cp.key}", cp.at, "Changed between replies", prev.after, cp.tree, False))
+            if cp is running:
+                r = row(cp, "reply", cp.key, cp.at, cp.label(), "", "", False)
+                r["running"] = True
+            elif cp.tree and not cp.after:
+                try:
+                    r = row(cp, cp.kind or "reply", cp.key, cp.at, cp.label(), cp.tree, tree_now(cp), True)
+                except checkpoints.CheckpointError as e:
+                    r = row(cp, cp.kind or "reply", cp.key, cp.at, cp.label(), "", "", False)
+                    r["error"] = str(e)
+                r["since"] = True
+            else:
+                r = row(cp, cp.kind or "reply", cp.key, cp.at, cp.label(), cp.tree, cp.after, True)
+                r["undo"] = bool(r["files"]) and not r["error"]
+            r["rewind"] = bool(cp.tree) and cp is not running
+            rows.append(r)
+            prev = cp
+        last = cps[-1] if cps else None
+        if last is not None and last is not running and last.tree and last.after:
+            try:
+                current = tree_now(last)
+                if current != last.after:
+                    rows.append(row(last, "between", f"between-{last.key}-now", time.time(), "Changed since the last reply",
+                                    last.after, current, False))
+            except checkpoints.CheckpointError:
+                pass
+        for n, r in enumerate(reversed(rows), start=1):
+            r["n"] = n
+            out["checkpoints"].append(r)
+        return out
+
+    def undo(self, key: str, mode: str = "") -> dict:
+        """Take back what one reply changed, file by file (checkpoints.undo); the undo is kept as the newest
+        checkpoint, so it can be undone the same way. KeyError for no such checkpoint; Conflicts when files changed
+        since don't merge and `mode` is "" (nothing touched), "skip" leaves those, "force" overwrites them."""
+        from vision import checkpoints
+
+        with self._cp_lock:
+            cps = self.checkpoint_list()
+            cp = next((c for c in reversed(cps) if c.key == key), None)
+            if cp is None:
+                raise KeyError(key)
+            record, done, left = checkpoints.undo(cp, mode)
+            if record is not None:
+                cps.append(record)
+                del cps[:-checkpoints.PER_SESSION]
+                self.save_checkpoints()
+        if done:
+            self.mark(f"Took back what “{cp.label()}” changed ({len(done)} file{'s' if len(done) != 1 else ''})")
+        self.log(f"  undid {cp.key[:10]}: {len(done)} put back, {len(left)} left")
+        return {"ok": True, "undone": done, "conflicts": left, "undo": record.key if record is not None else ""}
 
     def rename(self, title: str) -> None:
         """The user's own title: kept with the chat's journal, so a restart brings it back, and never
@@ -1653,6 +1796,8 @@ class Chat:
             self._transcript.extend(entries)
             self._transcript = self._transcript[-200:]
         _record_agents(self.brain.provider, session_id or self.brain.session_id, entries)
+        if self._turn_cp is not None or self._recorder is not None:
+            await loop.run_in_executor(None, self.end_checkpoint)  # the folder as this reply left it
         if self._checkpoints:
             try:
                 await loop.run_in_executor(None, self.save_checkpoints)  # under the session id the turn ended with
@@ -4332,10 +4477,34 @@ def create_app(hub: Hub) -> FastAPI:
         return c
 
     @app.get("/chats/{chat_id}/changes", dependencies=[Depends(bearer)])
-    async def chat_changes(chat_id: str) -> dict:
-        """What each turn's checkpoint says has changed in the chat's folder since (Chat.changes)."""
+    async def chat_changes(chat_id: str, by: str = "") -> dict:
+        """What each turn's checkpoint says has changed in the chat's folder since (Chat.changes); ?by=reply, what
+        each reply itself changed (Chat.changes_by_reply)."""
         c = checkpointed(chat_id)
-        return await asyncio.get_running_loop().run_in_executor(None, c.changes)
+        return await asyncio.get_running_loop().run_in_executor(None, c.changes, by)
+
+    @app.post("/chats/{chat_id}/undo", dependencies=[Depends(bearer)])
+    async def chat_undo(chat_id: str, body: dict) -> dict:
+        """{checkpoint: an `id` from …/changes?by=reply, mode: "" | "skip" | "force"}: what that reply changed
+        taken back, file by file (Chat.undo): {ok: true, undone, conflicts, undo}. Files changed since that don't
+        merge: {ok: false, conflicts: [paths], message} and nothing touched, unless `mode` says to skip or
+        overwrite them (an answer, not an error, so every app can offer those)."""
+        from vision.checkpoints import CheckpointError, Conflicts
+
+        c = checkpointed(chat_id)
+        if c.busy:
+            raise HTTPException(status_code=409, detail="still replying: undo once it has finished")
+        mode = str(body.get("mode") or "")
+        if mode not in ("", "skip", "force"):
+            raise HTTPException(status_code=400, detail="mode is skip or force")
+        try:
+            return await asyncio.get_running_loop().run_in_executor(None, c.undo, str(body.get("checkpoint") or ""), mode)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="no such checkpoint")
+        except Conflicts as e:
+            return {"ok": False, "message": str(e), "conflicts": e.paths, "undone": [], "undo": ""}
+        except CheckpointError as e:
+            raise HTTPException(status_code=409, detail=f"undo failed: {e}")
 
     @app.post("/chats/{chat_id}/rewind", dependencies=[Depends(bearer)])
     async def chat_rewind(chat_id: str, body: dict) -> dict:

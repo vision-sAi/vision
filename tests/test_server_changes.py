@@ -45,8 +45,18 @@ class _Brain:
     def cancel(self):
         pass
 
+    on_edit = None
+    outside = ""  # a file a reply named "outside" creates there, reported as Claude Code's Write result
+
     def ask(self, text, on_text=None, **kw):
         self.session_id = self.session_id or "sess-changes"
+        if text == "outside":
+            Path(_Brain.outside).write_text("made outside\n", encoding="utf-8")
+            if self.on_edit:
+                self.on_edit({"type": "create", "filePath": _Brain.outside, "content": "made outside\n"})
+            if on_text:
+                on_text("done")
+            return _Turn("done", self.session_id)
         path = Path(self.workdir) / "notes.txt"
         old = path.read_text(encoding="utf-8") if path.exists() else ""
         path.write_text(old + text + "\n", encoding="utf-8")
@@ -223,6 +233,88 @@ class ChangesTests(unittest.TestCase):
             with TestClient(server.create_app(hub)) as tc:
                 self.assertEqual(tc.get("/chats/x/changes", headers=AUTH).status_code, 409)
                 self.assertEqual(tc.post("/chats/x/rewind", json={"checkpoint": "a"}, headers=AUTH).status_code, 409)
+
+    def test_by_reply_each_reply_its_own_changes_between_rows_and_undo(self):
+        from fastapi.testclient import TestClient
+
+        hub = self._hub()
+        chat = hub.open_chat()
+        with TestClient(server.create_app(hub)) as tc:
+            self._turns(tc, chat, "one")
+            (Path(self.repo) / "mine.txt").write_text("the user's own\n", encoding="utf-8")
+            self._turns(tc, chat, "two")
+            rows = tc.get(f"/chats/{chat.id}/changes", params={"by": "reply"}, headers=AUTH).json()["checkpoints"]
+            self.assertEqual([(r["kind"], r["text"]) for r in rows],
+                             [("reply", "two"), ("between", "Changed between replies"), ("reply", "one")])
+            two, between, one = rows
+            self.assertEqual({f["path"] for f in one["files"]}, {"notes.txt"}, "only what that reply did")
+            self.assertEqual({f["path"] for f in two["files"]}, {"notes.txt", "added.txt"})
+            self.assertEqual({f["path"] for f in between["files"]}, {"mine.txt"})
+            self.assertTrue(one["undo"] and one["rewind"] and not between["undo"])
+            self.assertTrue(one["tree"] and one["id"] != one["tree"])
+            # The default view is as before, for the apps that read it.
+            plain = tc.get(f"/chats/{chat.id}/changes", headers=AUTH).json()["checkpoints"]
+            self.assertEqual([r["text"] for r in plain], ["two", "one"])
+            self.assertNotIn("kind", plain[0])
+
+            # Reply two appended "two" right under reply one's "one": taking one back alone doesn't merge, so it is
+            # refused with the file named and nothing touched, and skipping leaves nothing to do.
+            r = tc.post(f"/chats/{chat.id}/undo", json={"checkpoint": one["id"]}, headers=AUTH)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual((r.json()["ok"], r.json()["conflicts"]), (False, ["notes.txt"]))
+            r = tc.post(f"/chats/{chat.id}/undo", json={"checkpoint": one["id"], "mode": "skip"}, headers=AUTH)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual((r.json()["undone"], r.json()["conflicts"], r.json()["undo"]), ([], ["notes.txt"], ""))
+
+            # Reply two taken back: its files only; the user's file between the replies stays.
+            r = tc.post(f"/chats/{chat.id}/undo", json={"checkpoint": two["id"]}, headers=AUTH)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(sorted(r.json()["undone"]), ["added.txt", "notes.txt"])
+            notes = (Path(self.repo) / "notes.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
+            self.assertEqual(notes, "start\none\n")
+            self.assertFalse((Path(self.repo) / "added.txt").exists())
+            self.assertTrue((Path(self.repo) / "mine.txt").exists())
+            rows = tc.get(f"/chats/{chat.id}/changes", params={"by": "reply"}, headers=AUTH).json()["checkpoints"]
+            self.assertEqual(rows[0]["kind"], "undo")
+            self.assertEqual(rows[0]["id"], r.json()["undo"])
+
+            # Now nothing sits on top of reply one: it comes out cleanly.
+            r = tc.post(f"/chats/{chat.id}/undo", json={"checkpoint": one["id"]}, headers=AUTH)
+            self.assertEqual(r.status_code, 200, r.text)
+            notes = (Path(self.repo) / "notes.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
+            self.assertEqual(notes, "start\n")
+
+            self.assertEqual(tc.post(f"/chats/{chat.id}/undo", json={"checkpoint": "nope"}, headers=AUTH).status_code, 404)
+            self.assertEqual(tc.post(f"/chats/{chat.id}/undo", json={"checkpoint": one["id"], "mode": "x"}, headers=AUTH).status_code, 400)
+            chat.busy = True
+            self.assertEqual(tc.post(f"/chats/{chat.id}/undo", json={"checkpoint": one["id"]}, headers=AUTH).status_code, 409)
+            chat.busy = False
+
+    def test_an_edit_outside_the_folder_and_a_folder_too_big_to_snapshot(self):
+        from fastapi.testclient import TestClient
+
+        out = Path(self.tmp) / "elsewhere"
+        out.mkdir()
+        target = str(out / "made.txt")
+        big = Path(self.tmp) / "big"
+        big.mkdir()
+        for folder, snapshots in ((self.repo, True), (str(big), False)):
+            with patch.object(_Brain, "outside", target), patch.object(_Brain, "folder", folder), \
+                    patch.object(checkpoints, "SHADOW_MAX_FILES", 0), \
+                    patch.object(checkpoints, "STORE", Path(self.tmp) / f"checkpoints-{snapshots}.json"):
+                hub = self._hub()
+                chat = hub.open_chat()
+                with TestClient(server.create_app(hub)) as tc:
+                    self._turns(tc, chat, "outside")
+                    self.assertIsNone(chat.brain.on_edit, "recording stops with the turn")
+                    (row,) = tc.get(f"/chats/{chat.id}/changes", params={"by": "reply"}, headers=AUTH).json()["checkpoints"]
+                    self.assertEqual([(f["path"], f.get("outside")) for f in row["files"]], [(target, True)])
+                    self.assertIn("+made outside", row["files"][0]["hunks"][0]["lines"])
+                    self.assertEqual(row["rewind"], snapshots, "no folder to put back without a snapshot")
+                    self.assertEqual(len(tc.get(f"/chats/{chat.id}/changes", headers=AUTH).json()["checkpoints"]), int(snapshots))
+                    r = tc.post(f"/chats/{chat.id}/undo", json={"checkpoint": row["id"]}, headers=AUTH)
+                    self.assertEqual(r.status_code, 200, r.text)
+                    self.assertFalse(os.path.exists(target), folder)
 
     def test_patch_sections(self):
         patch_text = ("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-x\n+y\n"
