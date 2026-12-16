@@ -72,7 +72,10 @@ export function placeFixed(box: HTMLElement, anchor: HTMLElement,
   const left = Math.min(Math.max(8, align === "left" ? a.left : a.right - w), W - w - 8);
   const up = prefer === "above" ? h <= above || above >= below : !(h <= below || below >= above);
   box.style.left = `${left}px`;
-  box.style.top = `${up ? a.top - h - gap : a.bottom + gap}px`;
+  // Opening upward it hangs from its bottom edge, so content that grows or shrinks later (a tab switched
+  // in the model menu) keeps it sitting by the anchor instead of floating off.
+  box.style.top = up ? "auto" : `${a.bottom + gap}px`;
+  box.style.bottom = up ? `${H - (a.top - gap)}px` : "auto";
 }
 
 export function toolOf(t: Json): Tool {

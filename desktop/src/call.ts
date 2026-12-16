@@ -89,11 +89,11 @@ function label(): string {
   if (caption) return caption;
   switch (phase) {
     case "starting": return "Starting…";
-    case "transcribing": return "Hearing you out…";
-    case "speaking": return "Speaking";
-    case "waiting": return silenced ? "Replying in text" : "Thinking…";
+    case "transcribing": return "";
+    case "speaking": return "";  // the orb says it
+    case "waiting": return "";  // the orb says it
     // Quiet until there is something to say; the line keeps its height so the mic doesn't jump.
-    default: return muted ? "Muted" : inSpeech && !overVision ? "Listening…" : "";
+    default: return muted ? "Muted" : "";
   }
 }
 

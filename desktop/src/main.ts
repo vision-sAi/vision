@@ -19,7 +19,7 @@ import * as voicePage from "./settings/voice";
 import * as mic from "./mic";
 import * as call from "./call";
 import * as devices from "./devices";
-import { buddy } from "./buddy";
+import { buddy, visionFace } from "./buddy";
 import { IconName, icon, placeIcons } from "./icons";
 import { closeSetup, firstRun, setupInit, step } from "./setup";
 import { initFind, openFind, refreshFind } from "./find";
@@ -101,7 +101,7 @@ async function prefetch(chat: string) {
 async function prefetchRecent() {
   const scoutChats = new Set(projects.map((p) => p.chat));
   const recent = [...chats.values()].filter((c) => !scoutChats.has(c.chat) && !c.project)
-    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 8);
+    .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 8);
   for (const c of recent) await prefetch(c.chat);
 }
 
@@ -471,19 +471,21 @@ function select(chat: string) {
 // ---------------------------------------------------------------- new chats
 
 /** A new chat, kept here until its first message: the folder and model are picked first, as in the phone app. */
+let lastDefaults: Partial<Draft> & { modelLabel: string } = { modelLabel: "" };  // the server's newest new-chat defaults
 async function startDraft() {
   view = "chat";
   const keepFolder = draft?.workdir ? draft : null;
-  draft = { workdir: keepFolder?.workdir ?? "", folder: keepFolder?.folder ?? "", modelLabel: "", mode: "auto" };
+  // The last defaults show straight away, so the model pill doesn't flash "Model" while the server answers.
+  draft = { workdir: keepFolder?.workdir ?? "", folder: keepFolder?.folder ?? "", mode: "auto", ...lastDefaults };
   active = null;
   drawAll();
   $("input").focus();
   try {
-    const folders = await http("GET", "folders");
+    const [folders, defaults] = await Promise.all([http("GET", "folders"), http("GET", "models")]);
     if (draft && !draft.workdir) { draft.workdir = folders.path; draft.folder = folders.label; }
-    const defaults = await http("GET", "models");
-    if (draft) { draft.model = defaults.current; draft.effort = defaults.effort; draft.modelLabel = modelLabel(defaults, defaults.current, defaults.effort); }
-    if (draft && defaults.mode) draft.mode = defaults.mode;  // Settings > New chats (an older server: auto)
+    // mode: Settings > New chats (an older server: auto)
+    lastDefaults = { model: defaults.current, effort: defaults.effort, modelLabel: modelLabel(defaults, defaults.current, defaults.effort), ...(defaults.mode ? { mode: defaults.mode } : {}) };
+    if (draft) Object.assign(draft, lastDefaults);
     drawDock();
     drawWelcome();
   } catch { /* the chips stay blank until the server answers */ }
@@ -635,18 +637,24 @@ function drawAll() {
 }
 
 /** Which date heading a chat goes under, by when it last changed. */
+/** A sidebar row's corner: how long since it last moved ("now", "12m", "3h", "2d"). A chat that's working or
+ *  needs you shows a dot there instead. */
+function rowStatus(c: Json): string {
+  if (!c.updated) return "";
+  const s = Date.now() / 1000 - c.updated;
+  return s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : s < 7 * 86400 ? `${Math.floor(s / 86400)}d`
+    : new Date(c.updated * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
 function groupOf(updated: number, now = new Date()): string {
+  // Three buckets, so a few chats spread over the days don't spend a heading each (History keeps the finer ones).
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((day(now) - day(new Date(updated * 1000))) / 86400000);
-  if (days <= 0) return "Today";
-  if (days === 1) return "Yesterday";
-  if (days < 7) return "Previous 7 days";
-  if (days < 30) return "Previous 30 days";
-  return "Older";
+  return days <= 0 ? "Today" : days < 7 ? "This week" : "Older";
 }
 
 function drawSidebar() {
-  $("machine").textContent = machine || hostOf(paired?.url) || "Vision";
+  $("machine").textContent = computerName() || "Vision";
   const nav = $("chats");
   const naming = renaming?.where === "side" ? renaming : null; // a row's name being edited keeps its field, and the caret in it
   const refocus = !!naming && document.activeElement === naming.input;
@@ -658,26 +666,28 @@ function drawSidebar() {
 
   const all = [...chats.values()]
     .filter((c) => !scoutChats.has(c.chat) && !(c.project && projects.some((p) => p.id === c.project)))
-    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (b.updated ?? 0) - (a.updated ?? 0));
+    .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
   let heading = "";
   for (const c of all) {
-    const group = c.pinned ? "Pinned" : groupOf(c.updated ?? 0);
+    const group = groupOf(c.updated ?? 0);
     if (group !== heading) { nav.append(el("div", "group", group)); heading = group; }
     const editing = naming && naming.chat === c.chat ? naming.input : null;
     const item = el("div", "chat-item" + (c.chat === active && view === "chat" ? " active" : "") + (editing ? " renaming" : ""));
-    item.title = [c.title, c.model, c.folder].filter(Boolean).join(" · ");
+    item.title = [c.title, c.folder].filter(Boolean).join(" · ");
+    // As on the phone: the title with the time (or what it's doing) up beside it, and under it the computer
+    // it's on and its model and effort.
     const text = el("span", "chat-text");
-    text.append(editing ?? el("span", "chat-name", c.title || "New chat"));
-    if (c.folder) text.append(el("span", "chat-folder", c.folder));
+    const top = el("span", "chat-top");
+    top.append(editing ?? el("span", "chat-name", c.title || "New chat"));
+    if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy ? el("span", "dot busy chat-busy") : el("span", "chat-when", rowStatus(c)));
+    text.append(top);
+    const sub = el("span", "chat-sub");
+    if (c.source === "terminal") sub.append(icon("Terminal", 11));
+    const model = c.model ? c.model + (c.effort ? " " + effortTitle(c.effort) : "") : "";
+    sub.append(el("span", "chat-machine", c.machine || computerName() || "This computer"));
+    if (model) sub.append(el("span", "chat-model", "· " + model));
+    text.append(sub);
     item.append(text);
-    if (c.waiting) item.append(el("span", "dot ask"));
-    else if (c.busy) item.append(el("span", "dot busy"));
-    else if (c.source === "terminal") item.append(el("span", "badge", "terminal"));
-    const pin = el("button", "icon-btn pin" + (c.pinned ? " on" : ""));
-    pin.append(icon(c.pinned ? "PinOff" : "Pin", 13));
-    pin.title = c.pinned ? "Unpin" : "Pin to the top";
-    pin.onclick = (e) => { e.stopPropagation(); setPinned(c.chat, !c.pinned); };
-    item.append(pin);
     const close = el("button", "icon-btn close");
     close.append(icon("X", 14));
     close.title = c.source === "terminal" ? "Quit this chat in its terminal" : "Close this chat";
@@ -720,11 +730,10 @@ function bringFoundIntoView() {
   hit.classList.add("found");
 }
 
-/** Pin a chat to the top of the list, or unpin it: the server keeps it, so the phone shows the same. */
-function setPinned(chat: string, on: boolean) {
-  const c = chats.get(chat);
-  if (c) { c.pinned = on; drawSidebar(); }
-  send({ type: "pin", chat, pinned: on });
+/** What this window calls the computer it talks to: the name given it here (Settings › Computer), else the one it
+ *  gives itself, else its address. */
+function computerName(): string {
+  return paired?.name?.trim() || machine || hostOf(paired?.url);
 }
 
 function projectName(p: Json): string {
@@ -745,7 +754,7 @@ function drawNotice() {
   const local = isLocal(paired?.url);
   let text = "";
   let urgent = false;
-  if (serverProtocol === null || serverProtocol < PROTOCOL) { text = `Vision on ${machine || "that computer"} is older than this app, so some things won't work.`; urgent = true; }
+  if (serverProtocol === null || serverProtocol < PROTOCOL) { text = `Vision on ${computerName() || "that computer"} is older than this app, so some things won't work.`; urgent = true; }
   else if (serverProtocol > PROTOCOL) { text = "This app is older than Vision: get the newest app so everything works."; urgent = true; }
   else if (updateHow) text = "A new version of Vision is out.";
   box.hidden = !text || localStorage.getItem("notice-hidden") === text + updateHow;
@@ -761,7 +770,7 @@ function drawNotice() {
     box.append(b);
   } else {
     const how = updateHow || "vision upgrade";
-    box.append(el("code", "", how), el("span", "dim small", `on ${machine || "that computer"}`));
+    box.append(el("code", "", how), el("span", "dim small", `on ${computerName() || "that computer"}`));
   }
   const x = el("button", "icon-btn");
   x.append(icon("X", 14));
@@ -870,10 +879,11 @@ function drawBadge() {
 }
 
 function drawHeader() {
-  $("open-terminal").hidden = true;  // a chat's own button; the scout page and the board have their own header
   $("usage-ring").hidden = view !== "chat";  // top right in a chat, as on the phone
   usage.drawRing();  // another chat may run on another brain
   $("chat-title").title = "";
+  $("chat-folder").classList.remove("head-folder");
+  $("chat-folder").title = "";
   if (view === "scout") {
     const p = scouts.project(scouts.current);
     $("chat-title").textContent = p ? scouts.nameOf(p) : "";
@@ -895,10 +905,21 @@ function drawHeader() {
   if (!naming) $("chat-title").textContent = c ? c.title || "New chat" : "";
   else if (naming.parentElement !== $("chat-title")) $("chat-title").replaceChildren(naming);
   $("chat-title").title = c && !draft && !naming ? "Double-click to rename" : "";
-  $("chat-folder").textContent = c?.folder ?? "";
-  // As on the phone: the chat in a terminal window on its computer, `vision --join` (one already in a
-  // terminal has nowhere to go).
-  $("open-terminal").hidden = !c || !!draft || c.source === "terminal";
+  // Its folder, as the new chat's chip named it: a folder icon and "Home" or the folder's name, the path on hover.
+  const head = $("chat-folder");
+  head.replaceChildren();
+  if (c?.folder) {
+    head.classList.add("head-folder");
+    head.title = c.folder;
+    head.append(icon("Folder", 13), el("span", "", folderChip(c.folder)));
+  }
+}
+
+/** A folder as the composer's chip names it: "Home" for the home folder, else its last part. */
+function folderChip(path?: string): string {
+  if (!path) return "Folder";
+  if (path === "~" || path === "~/" || path === "~\\") return "Home";
+  return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
 }
 
 function greeting(): string {
@@ -906,51 +927,15 @@ function greeting(): string {
   return h < 5 ? "Up late" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 }
 
-const STARTERS: [IconName, string, string][] = [
-  ["FileText", "Review today's changes", "Review what changed in this folder today"],
-  ["Lightbulb", "Plan something", "Help me plan something"],
-  ["Search", "Find a bug", "Find and fix a bug"],
-];
-
-/** The new-chat page: a greeting, the composer in the middle, and a few ways to start. */
+/** The new-chat page: Vision's face (pet it) and a greeting; the composer stays at the bottom, as in a chat. */
 function drawWelcome() {
   const on = !!draft && view === "chat";
   $("welcome").hidden = !on;
   $("transcript").hidden = on;
   $("main").classList.toggle("is-welcome", on);
-  const composer = $("composer");
-  if (on && composer.parentElement !== $("welcome-slot")) $("welcome-slot").append(composer);
-  if (!on && composer.parentElement !== $("dock")) $("dock").append(composer);
   if (!on) return;
   $("greeting").textContent = greeting();
-  const chips = $("chips");
-  chips.replaceChildren();
-  for (const [glyph, label, text] of STARTERS) {
-    const b = el("button", "chip");
-    b.append(icon(glyph, 14), el("span", "", label));
-    b.onclick = () => { const i = $<HTMLTextAreaElement>("input"); i.value = text; grow(i); i.focus(); };
-    chips.append(b);
-  }
-  scouts.drawHome($("home-scouts"));
-  drawRecent();
-}
-
-/** The home page's last few chats, to pick one back up. */
-function drawRecent() {
-  const box = $("home-recent");
-  box.replaceChildren();
-  const recent = [...chats.values()]
-    .filter((c) => c.title && !(c.project && projects.some((p) => p.id === c.project)))
-    .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 3);
-  if (!recent.length) return;
-  const list = el("div", "home-recent");
-  for (const c of recent) {
-    const row = el("button", "home-chat");
-    row.append(icon("MessageSquare", 15), el("span", "home-chat-title", c.title), el("span", "dim small", agents.ago(c.updated ?? 0)));
-    row.onclick = () => select(c.chat);
-    list.append(row);
-  }
-  box.append(el("div", "home-label", "Pick up where you left off"), list);
+  if (!$("home-face").firstChild) $("home-face").append(visionFace(84));
 }
 
 const rendered = new WeakMap<Msg, HTMLElement>(); // finished messages drawn once, reused while a reply streams
@@ -1179,11 +1164,13 @@ function drawDock() {
   const scout = view === "scout" ? scouts.project(scouts.current) : undefined;
   $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : busy ? "Queue a message"
     : scout ? `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
-  // A new chat's folder is picked under the greeting; an open chat's shows in the header and the + menu.
-  $("folder-text").textContent = draft ? draft.folder || "Folder" : "";
+  // A new chat's folder is a chip in the composer's bar ("Home" for ~, else the folder's own name; the full path
+  // on hover); an open chat's shows in the header and the + menu.
+  $("folder-text").textContent = draft ? folderChip(draft.folder) : "";
+  $("folder").title = draft?.folder ? `Works in ${draft.folder}. Click to choose another folder` : "Choose the folder this chat works in";
   $("folder").hidden = !draft;
   $("model-text").replaceChildren();
-  const [name, ...rest] = (draft ? draft.modelLabel || "Model" : [c?.model, c?.effort].filter(Boolean).join(" · ") || "Model").split(" · ");
+  const [name, ...rest] = (draft ? draft.modelLabel || "Model" : [c?.model, c?.effort && effortTitle(c.effort)].filter(Boolean).join(" · ") || "Model").split(" · ");
   $("model-text").append(el("b", "", name));
   if (rest.length) $("model-text").append(el("span", "model-effort", " · " + rest.join(" · ")));
   $("model").hidden = !draft && !c;
@@ -1199,6 +1186,7 @@ function drawDock() {
   $("mode").setAttribute("aria-pressed", String(plan));
   $("composer").classList.toggle("plan", plan && !!(draft || c));
   $<HTMLButtonElement>("plus").disabled = !draft && !c;
+  $<HTMLButtonElement>("attach").disabled = !draft && !c;
   drawSendReady();
   drawAttachments();
 }
@@ -1231,27 +1219,12 @@ function openPlus() {
     box.append(b);
     return b;
   };
-  row("Paperclip", "Attach files", () => { closePopover(); $("file").click(); });
-  row("Image", "Paste a screenshot", () => { closePopover(); pasteFromClipboard(); }, { key: mod + "+V" });
-  const folder = draft ? draft.folder || "Folder" : c?.folder || "";
-  if (draft) row("Folder", "Folder", () => openFolders("", plus), { sub: folder, trailing: "ChevronRight" });
-  else if (folder) row("Folder", "Folder", null, { sub: folder }).title = "A chat stays in the folder it started in";
-  box.append(el("div", "menu-sep"));
   const plan = planOn();
   const busy = !!c?.busy && !draft;
   const p = row("CirclePause", "Plan mode", busy ? null : () => { closePopover(); setMode(plan ? "auto" : "plan"); },
     { key: "Shift+Tab", trailing: "Check", on: plan, cls: "plan-item" });
   p.title = busy ? "Switch modes once this reply has finished" : plan ? "Back to Auto: Vision runs tools as it goes" : "Vision proposes a plan and waits for your yes";
   popover(plus, box, 300, "left");
-}
-
-const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl";
-
-/** What the clipboard holds (a screenshot, copied files), attached as if pasted into the box. */
-function pasteFromClipboard() {
-  const pending = invoke<Json[]>("paste_files");
-  pending.then((found) => { if (!found.length) toast("Nothing to paste."); });
-  attachUploaded(pending, ["Pasting…"]);
 }
 
 /** What goes with the next message, above the text as on the phone: pictures as thumbnails, other files as a
@@ -1693,23 +1666,104 @@ function hidePairing() {
 }
 
 async function connect(url: string, token: string, name: string) {
-  const pasted = url.trim().startsWith("{") ? safeJson(url) : null;
-  if (pasted) { url = pasted.url ?? ""; token = pasted.token ?? ""; name = pasted.name ?? ""; }
   try {
-    await invoke("pair", { url, token, name });
-    chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; machine = "";
-    paired = await invoke<{ url: string; name: string } | null>("saved");
-    $("pair").hidden = true;
-    showApp();
+    await pairWith(url, token, name);
   } catch (e) {
     showPairing(String(e));
   }
 }
 
+/** Pair and start over on it; a pasted `vision pair` code in `url` brings its own key and name. Throws. */
+async function pairWith(url: string, token: string, name = "") {
+  const pasted = url.trim().startsWith("{") ? safeJson(url) : null;
+  if (pasted) { url = pasted.url ?? ""; token = pasted.token ?? ""; name = pasted.name ?? ""; }
+  await invoke("pair", { url, token, name });
+  await cameOnline();
+}
+
+/** Saved computers, without keys; `current` is the one this window talks to. */
+interface Computer { url: string; name: string; current: boolean }
+
+/** Talk to another saved computer: its chats, scouts and settings take the window's place. */
+async function switchComputer(url: string) {
+  if (url === paired?.url) return;
+  try {
+    await invoke("switch_computer", { url });
+    await cameOnline();
+  } catch (e) {
+    toast(`Couldn't switch: ${e}`);
+  }
+}
+
+/** Forget a saved computer (the current one when no `url`). Losing the current one moves to the next saved,
+ *  else asks for one. */
+async function forgetComputer(url?: string) {
+  const wasCurrent = !url || url === paired?.url;
+  await invoke("forget", { url: url ?? null });
+  if (!wasCurrent) { drawComputers(); return; }
+  const next = (await invoke<Computer[]>("computers"))[0];
+  if (next) { await invoke("switch_computer", { url: next.url }); await cameOnline(); return; }
+  forgetAll();
+  paired = null;
+  settings.closeSettings();  // nothing left to set
+  $("app").hidden = true;
+  showPairing();
+}
+
+/** What one computer showed goes, before another's comes in. */
+function forgetAll() {
+  chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; machine = ""; lastDefaults = { modelLabel: "" };
+}
+
+/** Just connected (paired, switched or forgotten into another): start the window over on it. */
+async function cameOnline() {
+  forgetAll();
+  paired = await invoke<{ url: string; name: string } | null>("saved");
+  $("pair").hidden = true;
+  showApp();
+  drawComputers();
+  settings.refresh("computer");  // Settings stays open over a switch, an add or a removal: show the list as it is now
+}
+
+/** The sidebar's footer names the computer; with several saved, a little chevron says it switches. */
+async function drawComputers() {
+  const all = await invoke<Computer[]>("computers").catch(() => [] as Computer[]);
+  $("computer").classList.toggle("several", all.length > 1);
+}
+
+/** The footer's menu: every saved computer to switch to, then add another or manage them. */
+async function computerMenu(anchor: HTMLElement) {
+  const all = await invoke<Computer[]>("computers").catch(() => [] as Computer[]);
+  const box = el("div", "menu");
+  box.append(el("div", "menu-label", "Computers"));
+  for (const c of all) {
+    const b = el("button", "menu-item" + (c.current ? " on" : ""));
+    const text = el("span", "menu-text");
+    text.append(el("span", "", (c.current ? computerName() : c.name) || placeName(c.url)), el("span", "dim small menu-sub", placeName(c.url)));
+    b.append(icon("Monitor", 15), text);
+    if (c.current) b.append(icon("Check", 14));
+    b.onclick = (e) => { e.stopPropagation(); closePopover(); switchComputer(c.url); };
+    box.append(b);
+  }
+  const add = el("button", "menu-item");
+  add.append(icon("Plus", 15), el("span", "menu-text", "Add a computer…"));
+  add.onclick = (e) => { e.stopPropagation(); closePopover(); settings.addComputer(); };
+  const manage = el("button", "menu-item");
+  manage.append(icon("Settings", 15), el("span", "menu-text", "Manage computers…"));
+  manage.onclick = (e) => { e.stopPropagation(); closePopover(); settings.open("computer"); };
+  box.append(add, manage);
+  popover(anchor, box, 280);
+}
+
+/** Where a computer is, in words: "This computer" for one on this machine, else its host name. */
+function placeName(url: string): string {
+  return isLocal(url) ? "This computer" : hostOf(url) || url;
+}
+
 /** On launch: the computer this window was last connected to, else a Vision running right here. */
 async function start() {
   paired = await invoke<{ url: string; name: string } | null>("saved");
-  if (paired && (await invoke<boolean>("resume"))) { showApp(); return; }
+  if (paired && (await invoke<boolean>("resume"))) { showApp(); drawComputers(); return; }
   const local = await invoke<Json | null>("local_vision");
   if (local) { await connect(local.url, local.token, ""); return; }
   firstRun();
@@ -1743,7 +1797,7 @@ function setConnection(state: string, detail: string) {
   $("conn").className = `conn ${state}`;
   const where = isLocal(paired?.url) ? "This computer" : hostOf(paired?.url);
   $("conn-text").textContent = state === "online" ? where : CONN_TEXT[state] ?? state;
-  $("computer").title = detail || `${where} · change computer`;
+  $("computer").title = detail || `${where} · switch computer`;
   if (state === "online") repairedLocal = false;
 }
 
@@ -1770,7 +1824,7 @@ function toggleSidebar() {
 function act(action: string) {
   switch (action) {
     case "new_chat": startDraft(); break;
-    case "connect": showPairing(); break;
+    case "connect": if (paired && !$("app").hidden) settings.addComputer(); else showPairing(); break;
     case "find": openFind(); break;
     case "search": history.open(); break;
     case "history": history.open(); break;
@@ -1798,7 +1852,21 @@ settings.setHost({
   http, toast, modelMenu, speak: playLine, modelLabel, showPairing, applyAppearance: () => applyAppearance(),
   paired: () => paired,
   local: () => isLocal(paired?.url),
-  machine: () => machine || hostOf(paired?.url),
+  machine: () => computerName(),
+  renameComputer: async (url, name) => {
+    await invoke("rename_computer", { url, name });
+    if (paired && paired.url === url) paired = { ...paired, name: name.trim() };
+    drawSidebar();
+    drawHeader();
+  },
+  computerKey: (url) => invoke<string | null>("saved_key", { url }),
+  computers: () => invoke<Computer[]>("computers"),
+  switchComputer,
+  forgetComputer: (url) => forgetComputer(url),
+  pairComputer: (url: string, token: string) => pairWith(url, token),
+  localVision: () => invoke<{ url: string; token: string } | null>("local_vision"),
+  ownName: () => machine,
+  placeName,
   serverVersion: () => serverVersion,
   voiceOn: () => voiceOn,
   setVoiceOn: (on) => { voiceOn = on; mic.server(voiceOn); call.refresh(); },
@@ -1816,12 +1884,6 @@ settings.setHost({
     updateHow = r.update ?? null;
     drawNotice();
     return { update: updateHow, known: !!r.known, why: r.why ?? "" };
-  },
-  disconnect: async () => {
-    await invoke("forget");
-    chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; paired = null;
-    $("app").hidden = true;
-    showPairing();
   },
   checkAppUpdate: async () => {
     if (installKind === "dev") return null;
@@ -1992,10 +2054,11 @@ window.addEventListener("DOMContentLoaded", async () => {
   for (const b of document.querySelectorAll<HTMLElement>("[data-action]")) b.onclick = () => act(b.dataset.action!);
   initFind({ chat: () => active, scrolled: () => { stuck = nearBottom($("transcript")); } });
   initCompact({ chat: () => (active && !draft ? chats.get(active) : undefined), send, popover, closePopover });
-  $("computer").onclick = () => showPairing();
+  $("computer").onclick = () => computerMenu($("computer"));
   $("viewer").onclick = () => ($("viewer").hidden = true);
   $("settings").onclick = (e) => { if (e.target === $("settings")) $("settings").hidden = true; };
   $("pair-close").onclick = hidePairing;
+  $("pair").onclick = (e) => { if (e.target === $("pair") && !$("pair-close").hidden) hidePairing(); };
   $("pair-form").onsubmit = (e) => {
     e.preventDefault();
     connect($<HTMLInputElement>("pair-url").value, $<HTMLInputElement>("pair-token").value, "");
@@ -2041,6 +2104,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("model").onclick = (e) => { e.stopPropagation(); openModels(); };
   $("folder").onclick = (e) => { e.stopPropagation(); if (draft) openFolders(); };
   $("plus").onclick = (e) => { e.stopPropagation(); openPlus(); };
+  $("attach").onclick = () => $("file").click();
   mic.setup({ toast });
   call.setup({
     toast, send,
@@ -2110,6 +2174,14 @@ window.addEventListener("DOMContentLoaded", async () => {
     e.preventDefault();
     if (/^(https?|mailto):/i.test(a.href)) openUrl(a.href).catch((err) => toast(String(err)));
   });
+  // Clicking the button of the menu that's open closes it, rather than opening it again (caught before the
+  // button's own handler runs).
+  document.addEventListener("click", (e) => {
+    if ($("popover").hidden || !popAnchor?.contains(e.target as Node)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    closePopover();
+  }, true);
   document.addEventListener("click", (e) => {
     if (!$("popover").hidden && !$("popover").contains(e.target as Node)) closePopover();
   });
@@ -2117,9 +2189,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented) return;
     if (!$("viewer").hidden) $("viewer").hidden = true;
+    else if (!$("pair").hidden && paired) hidePairing();  // over Settings when adding a computer: it goes first
     else if (!$("settings").hidden && $("popover").hidden) $("settings").hidden = true;
     else if (!$("popover").hidden) closePopover();
-    else if (!$("pair").hidden && paired) hidePairing();
     else act("stop");
   });
 

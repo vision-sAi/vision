@@ -14,7 +14,7 @@
     chat("c2", "Weekend plans in Austin", 3000, { busy: true, model: "Sonnet 5.5", folder: "~" }),
     chat("c3", "Frigate camera dropouts", D + 100, { source: "terminal", folder: "~" }),
     chat("c4", "Draft the TestFlight notes", 3 * D, { waiting: true }),
-    chat("c5", "Compare NAS drives", 12 * D, { folder: "~", pinned: true }),
+    chat("c5", "Compare NAS drives", 12 * D, { folder: "~" }),
     chat("c6", "Homelab backup plan", 50 * D, { folder: "~" }),
     chat("sc1", "Vision desktop app", 120, { project: "p1" }),
   ];
@@ -280,14 +280,10 @@
       } },
       { check: "Shift+Return breaks the line instead of sending", fn: () => document.querySelector("#input").value === "first line\nsecond line" && !sentOf("message").length },
       { run: () => { const i = document.querySelector("#input"); i.value = ""; i.dispatchEvent(new Event("input")); } },
-      { check: "a pinned chat heads the list", fn: () => document.querySelector("#chats .group:not(.scouts-head)")?.textContent === "Pinned" && document.querySelector("#chats .group:not(.scouts-head) + .chat-item .chat-name")?.textContent === "Compare NAS drives" },
-      { check: "a chat can be opened in a terminal from its title bar", fn: () => !document.querySelector("#open-terminal").hidden },
-      { run: () => document.querySelector("#open-terminal").click() },
+      { run: () => window.__emit("menu", "open_terminal") },  // the app menu's Open in Terminal (Ctrl+Shift+T)
       { wait: 50, check: "which asks its computer to open it", fn: () => sentOf("open_terminal")[0]?.chat === "c1" },
-      { check: "a chat's row says the folder it works in", fn: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky"))?.querySelector(".chat-folder")?.textContent === "~/code/vision" },
-      { run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Weekend plans"))?.querySelector(".pin").click() },
-      { wait: 50, check: "pinning another tells the server", fn: () => sentOf("pin").some((f) => f.chat === "c2" && f.pinned === true) },
-      { check: "and it joins the pinned group", fn: () => { const names = []; let n = [...document.querySelectorAll("#chats .group")].find((g) => g.textContent === "Pinned")?.nextElementSibling; while (n && n.classList.contains("chat-item")) { names.push(n.querySelector(".chat-name").textContent); n = n.nextElementSibling; } return names.sort().join() === "Compare NAS drives,Weekend plans in Austin"; } },
+      { check: "a chat's row says its computer, model and effort, as on the phone", fn: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky"))?.querySelector(".chat-sub")?.textContent === "studio· Opus 5.5 High" },
+      { check: "with the time up beside the title", fn: () => /^\d+m$/.test([...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky"))?.querySelector(".chat-when")?.textContent ?? "") },
     ] },
 
     cards: { ...base, steps: [
@@ -302,9 +298,8 @@
     welcome: { ...base, steps: [
       { wait: 300, click: ".side-row[data-action=new_chat]" },
       { wait: 200, check: "a new chat shows the welcome page", fn: () => !document.querySelector("#welcome").hidden },
-      { check: "the composer sits in the middle", fn: () => document.querySelector("#welcome-slot #composer") !== null },
-      { check: "home shows the scouts, the one waiting on you first", fn: () => document.querySelectorAll(".home-scout").length === 4 && document.querySelector(".home-scout").classList.contains("needs") },
-      { check: "and the last few chats", fn: () => document.querySelectorAll(".home-chat").length === 3 },
+      { check: "the composer stays at the bottom, as in a chat", fn: () => document.querySelector("#dock #composer") !== null },
+      { check: "Vision's face sits over the greeting", fn: () => document.querySelector("#home-face .vision-face .buddy") !== null },
       { type: ["#input", "Tidy up the README"] },
       { key: ["#input", "Enter"] },
       { wait: 50, check: "the first send opens a chat in the picked folder", fn: () => sentOf("new")[0]?.workdir === "/home/me" },
@@ -312,24 +307,43 @@
       { wait: 100, run: () => document.querySelector("#input").value = "" },
     ], onSend: (f, emit) => { if (f.type === "new") { /* stay on the welcome page for the shot */ } } },
 
+    // Stroking Vision's face on the home page: it goes happy, hearts rise, and it leans toward the pointer.
+    welcomepet: { ...base, steps: [
+      { wait: 300, click: ".side-row[data-action=new_chat]" },
+      { wait: 200, run: () => {
+        // Keeps stroking (the shot is taken a few seconds in, after it would have settled).
+        const f = document.querySelector(".vision-face"), r = f.getBoundingClientRect();
+        let i = 0;
+        const stroke = () => f.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: r.right - 8, clientY: r.top + (i++ % 2 ? 10 : r.height - 10) }));
+        for (let k = 0; k < 12; k++) stroke();
+        setInterval(stroke, 120);
+      } },
+      { wait: 60, check: "stroking it makes it happy", fn: () => document.querySelector(".vision-face .buddy").dataset.mood === "petted" },
+      { check: "and it nuzzles toward the pointer", fn: () => parseFloat(document.querySelector(".vision-face .buddy").style.transform.slice(7)) > 2 },
+    ] },
+
     folders: { ...base, steps: [
       { wait: 300, click: ".side-row[data-action=new_chat]" },
       { wait: 200, click: "#folder" },
       { wait: 200, check: "the folder menu lists recent folders", fn: () => document.querySelector("#popover .menu-item") !== null },
     ] },
 
-    // A new chat: the folder it will work in under the greeting.
+    // An open chat's folder beside its title: icon and name, the path on hover.
+    headfolder: { ...base, steps: [
+      { wait: 300, check: "the header names the chat's folder", fn: () => document.querySelector("#chat-folder").textContent === "vision" && document.querySelector("#chat-folder").title === "~/code/vision" && !!document.querySelector("#chat-folder svg") },
+    ] },
+    // A new chat: the folder it will work in, a chip in the composer's bar ("Home" for ~).
     welcomefolder: { ...base, steps: [
       { wait: 300, click: ".side-row[data-action=new_chat]" },
-      { wait: 300, check: "the folder shows under the greeting", fn: () => !gone(document.querySelector("#folder")) && document.querySelector("#folder-text").textContent === "~" },
+      { wait: 300, check: "the folder shows in the composer's bar, ~ as Home", fn: () => !gone(document.querySelector("#folder")) && !!document.querySelector("#composer #folder") && document.querySelector("#folder-text").textContent === "Home" },
     ] },
-    // The composer's "+": attach, paste, the folder and plan mode, blooming out of the button.
+    // The composer's "+": plan mode, blooming out of the button; attach files is the paperclip beside it.
     plusmenu: { ...base, steps: [
       { wait: 300, click: "#plus" },
       { wait: 450, check: "the + opens its menu, turning into a ✕", fn: () => !document.querySelector("#popover").hidden && document.querySelector("#plus").classList.contains("open")
-        && [...document.querySelectorAll("#popover .round-item .menu-text > span:first-child")].map((s) => s.textContent).join() === "Attach files,Paste a screenshot,Folder,Plan mode" },
+        && [...document.querySelectorAll("#popover .round-item .menu-text > span:first-child")].map((s) => s.textContent).join() === "Plan mode" },
       { check: "the + turns to a ✕", fn: () => getComputedStyle(document.querySelector("#plus svg")).transform !== "none" },
-      { check: "an open chat's folder shows but can't be changed", fn: () => [...document.querySelectorAll("#popover .round-item")][2].disabled },
+      { check: "Attach files is a paperclip beside the +", fn: () => { const a = document.querySelector("#attach"), p = document.querySelector("#plus"); return !!a.querySelector("svg") && a.getBoundingClientRect().left >= p.getBoundingClientRect().right - 1 && Math.abs(a.getBoundingClientRect().top - p.getBoundingClientRect().top) < 2; } },
     ] },
     // Plan from the "+": a green chip by it, the composer glowing green; the chip's ✕ goes back to Auto.
     planchip: { ...base, steps: [
@@ -341,6 +355,48 @@
       { type: ["#input", "yes, commit it and push the branch"] },
       { run: () => window.__emit("tauri://drag-drop", { paths: ["/home/me/Pictures/chart.png", "/home/me/test_upload.log"], position: { x: 600, y: 400 } }) },
       { wait: 400, check: "with something to send, the round button sends", fn: () => getComputedStyle(document.querySelector("#send")).display !== "none" },
+    ] },
+
+    // Settings › Computers: name a computer here, see its key, and switch to another saved one.
+    computername: { ...base, computers: [{ url: "https://tank.example.ts.net", name: "" }], steps: [
+      { wait: 300, check: "with two computers saved, the sidebar's computer says it switches", fn: () => document.querySelector("#computer").classList.contains("several") },
+      { click: "#computer" },
+      { wait: 150, check: "and opens a menu of them", fn: () => [...document.querySelectorAll("#popover .menu-item")].map((b) => b.textContent).join("|").includes("tank.example.ts.net") },
+      { click: "#computer" },
+      { wait: 150, check: "clicking its button again closes it", fn: () => document.querySelector("#popover").hidden },
+      { wait: 100, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=computer]" },
+      { wait: 200, check: "Settings lists both", fn: () => document.querySelectorAll(".set-name").length === 2 },
+      { run: () => { const i = document.querySelector(".set-name"); i.value = "Desk PC"; i.dispatchEvent(new Event("change")); } },
+      { wait: 100, check: "renaming a computer saves it", fn: () => window.__renamed === "Desk PC" },
+      { check: "and the sidebar calls it that", fn: () => document.querySelector("#machine").textContent === "Desk PC" },
+      { run: () => { window.__copied = ""; navigator.clipboard.writeText = async (t) => { window.__copied = t; }; [...document.querySelectorAll(".set-row button")].find((b) => b.textContent === "Copy key").click(); } },
+      { wait: 100, check: "Copy key puts its key on the clipboard", fn: () => window.__copied === "vk_test_key_1234" },
+      { run: () => [...document.querySelectorAll(".set-row button")].find((b) => b.textContent === "Use").click() },
+      { wait: 200, check: "Use switches with Settings left open", fn: () => (window.__switched ?? []).includes("https://tank.example.ts.net") && !document.querySelector("#settings").hidden },
+      { check: "and its list redrawn on the new one", fn: () => document.querySelectorAll(".set-current").length === 1 && document.querySelectorAll(".set-name")[1].closest(".set-row").textContent.includes("Connected") },
+      { run: () => [...document.querySelectorAll(".set-row button")].find((b) => b.textContent.startsWith("Add a computer")).click() },
+      { wait: 100, check: "Add opens its form right in Settings, no sheet", fn: () => document.querySelectorAll(".set-add .set-field").length === 2 && document.querySelector("#pair").hidden && !document.querySelector("#settings").hidden },
+      { check: "with the address box ready to type in", fn: () => document.activeElement === document.querySelector(".set-add .set-field") },
+      { run: () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) },
+      { wait: 50, check: "and Escape folds the form, Settings still open", fn: () => !document.querySelector(".set-add") && !document.querySelector("#settings").hidden },
+    ] },
+
+    // The sidebar's "Add a computer…": Settings › Computers with the form out, as rows of its card.
+    addcomputer: { ...base, computers: [{ url: "https://tank.example.ts.net", name: "Tank" }], steps: [
+      { wait: 300, click: "#computer" },
+      { wait: 150, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent.startsWith("Add a computer")).click() },
+      { wait: 300, check: "it opens Settings › Computers with the add form, no sheet", fn: () => !document.querySelector("#settings").hidden && document.querySelector(".set-body").dataset.page === "computer" && document.querySelectorAll(".set-add .set-field").length === 2 && document.querySelector("#pair").hidden },
+      { run: () => { const i = document.querySelector(".set-add .set-field"); i.value = "studio.example.ts.net"; } },
+      { wait: 800, check: "settled", fn: () => true },
+    ] },
+
+    // Switching to another saved computer starts the window over on it.
+    switchcomputer: { ...base, computers: [{ url: "https://tank.example.ts.net", name: "Tank" }], steps: [
+      { wait: 300, click: "#computer" },
+      { wait: 150, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent.includes("Tank")).click() },
+      { wait: 200, check: "picking one switches to it", fn: () => (window.__switched ?? []).includes("https://tank.example.ts.net") },
+      { check: "and the sidebar names it", fn: () => document.querySelector("#machine").textContent === "Tank" },
     ] },
 
     newchats: { ...base, steps: [
@@ -357,7 +413,7 @@
         && document.querySelector(".set-folder").textContent === "~/code/vision" },
       { run: () => document.querySelector(".set-close").click() },
       { wait: 50, click: ".side-row[data-action=new_chat]" },
-      { wait: 200, check: "a new chat then starts in that folder, in Plan", fn: () => document.querySelector("#folder-text").textContent === "~/code/vision"
+      { wait: 200, check: "a new chat then starts in that folder, in Plan", fn: () => document.querySelector("#folder-text").textContent === "vision" && document.querySelector("#folder").title.includes("~/code/vision")
         && !document.querySelector("#mode").hidden && document.querySelector("#composer").classList.contains("plan") },
       { type: ["#input", "Look over the docs"] },
       { key: ["#input", "Enter"] },
@@ -1244,6 +1300,13 @@
       ] },
 
     collapsed: { ...base, steps: [{ wait: 300, click: ".side-top [data-action=toggle_sidebar]" }, { wait: 400, check: "the sidebar folds away", fn: () => document.querySelector(".main").getBoundingClientRect().left < 20 }] },
+    // Half way through hiding it (held there: headless Chrome doesn't run transitions on its virtual clock): the chat
+    // card slides over a sidebar that keeps its full width, as the phone's drawer.
+    sliding: { ...base, steps: [
+      { wait: 300, run: () => { const a = document.querySelector(".app"); a.style.transition = "none"; a.style.gridTemplateColumns = "120px 1fr"; } },
+      { wait: 100, check: "the card is part way across", fn: () => Math.round(document.querySelector(".main").getBoundingClientRect().left) === 120 },
+      { check: "and the sidebar underneath keeps its width", fn: () => Math.round(document.querySelector(".sidebar").getBoundingClientRect().width) === parseInt(getComputedStyle(document.documentElement).getPropertyValue("--side-w")) },
+    ] },
 
     usage: { ...base, http: USAGE_HTTP, steps: [
       { wait: 300, click: "#context" },
@@ -1340,7 +1403,7 @@
         && callState() === "" && gone(document.querySelector("#input")) && !document.querySelector("#call-voice").hidden && !document.querySelector("#call-end").hidden
         && document.querySelector("#composer").classList.contains("incall") },
       { run: () => { window.__micGain = 1; } },
-      { wait: 500, check: "it hears you start", fn: () => callState() === "Listening…" },
+      { wait: 500, check: "it hears you start, without a Listening label", fn: () => callState() === "" },
       { run: () => { window.__micGain = 0; } },
       { wait: 1300, check: "when you stop, what you said goes out as a spoken turn", fn: () => { const m = window.__sent.filter((f) => f.type === "message"); return window.__transcribed.length === 1 && m.length === 1
         && m[0].chat === "c1" && m[0].text === "what's left on the upload fix" && m[0].speak === true && m[0].voice === true && m[0].talk === true; } },
@@ -1348,7 +1411,7 @@
       { check: "it says it's thinking", fn: () => callState() === "Thinking…" },
       { frame: { type: "start", chat: "c1", text: "what's left on the upload fix", speak: true } },
       { frame: { type: "audio", chat: "c1", seq: 1, wav: "UklGRg==" } },
-      { wait: 200, check: "the filler is played", fn: () => window.__played.length === 1 && callState() === "Speaking" },
+      { wait: 200, check: "the filler is played", fn: () => window.__played.length === 1 && (document.querySelector("#call").dataset.phase === "speaking" && callState() === "") },
       { frame: { type: "delta", chat: "c1", text: "Just the retry test. " } },
       { frame: { type: "audio", chat: "c1", seq: 2, wav: "UklGRg==" } },
       { wait: 200, check: "each sentence plays after the one before", fn: () => window.__played.length === 2 && window.__played[1] >= window.__played[0] + 3.9 },
@@ -1409,7 +1472,7 @@
     callspeaking: { ...base, voiceOn: true, transcribe: true, mic: {}, steps: [
       { wait: 300, run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },
       { wait: 300, frame: { type: "audio", chat: "c1", seq: 1, wav: "UklGRg==" } },
-      { wait: 300, check: "the pill says Speaking", fn: () => callState() === "Speaking" },
+      { wait: 300, check: "it is speaking, with no word under the orb", fn: () => (document.querySelector("#call").dataset.phase === "speaking" && callState() === "") },
     ] },
     // No echo canceller: nothing is heard while Vision talks, so its own voice can't cut it off.
     callhalfduplex: { ...base, voiceOn: true, transcribe: true, mic: { echoCancelled: false }, steps: [
@@ -1418,7 +1481,7 @@
       { frame: { type: "delta", chat: "c1", text: "Hi. " } },
       { frame: { type: "audio", chat: "c1", seq: 1, wav: "UklGRg==" } },
       { wait: 200, run: () => { window.__micGain = 1; } },
-      { wait: 900, check: "sound over Vision's voice changes nothing", fn: () => callState() === "Speaking" && window.__stopped === 0 && !window.__sent.some((f) => f.type === "cancel") },
+      { wait: 900, check: "sound over Vision's voice changes nothing", fn: () => (document.querySelector("#call").dataset.phase === "speaking" && callState() === "") && window.__stopped === 0 && !window.__sent.some((f) => f.type === "cancel") },
     ] },
     // The voice off: the button is greyed and says why.
     calloff: { ...base, voiceOn: false, transcribe: true, mic: {}, steps: [

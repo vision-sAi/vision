@@ -43,7 +43,7 @@
   :root:not([data-theme="light"]) {
     --accent: #8b6cff;
     --backdrop: radial-gradient(1100px 700px at -10% -10%, #3b2a75 0%, transparent 60%),
-                radial-gradient(900px 650px at 110% 110%, #1b3a73 0%, transparent 55%), #0e0c15;
+                #0e0c15;  /* no glow in the bottom right: just dark there */
     --bg: #17151f; --panel: #221f2c; --raised: #1f1c29; --card: #252232; --group: #2f2b3d;
     --hover: rgba(255, 255, 255, 0.06); --selected: rgba(139, 108, 255, 0.2);
     --line: rgba(255, 255, 255, 0.07); --line-strong: rgba(255, 255, 255, 0.14); --pane-edge: rgba(255, 255, 255, 0.07);
@@ -58,7 +58,7 @@
 :root[data-theme="dark"] {
   --accent: #8b6cff;
   --backdrop: radial-gradient(1100px 700px at -10% -10%, #3b2a75 0%, transparent 60%),
-              radial-gradient(900px 650px at 110% 110%, #1b3a73 0%, transparent 55%), #0e0c15;
+              #0e0c15;  /* no glow in the bottom right: just dark there */
   --bg: #17151f; --panel: #221f2c; --raised: #1f1c29; --card: #252232; --group: #2f2b3d;
   --hover: rgba(255, 255, 255, 0.06); --selected: rgba(139, 108, 255, 0.2);
   --line: rgba(255, 255, 255, 0.07); --line-strong: rgba(255, 255, 255, 0.14); --pane-edge: rgba(255, 255, 255, 0.07);
@@ -77,7 +77,7 @@
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
-  --side-w: 260px;
+  --side-w: 300px;
   --top-h: 46px;
   --lights: 0px; /* room the macOS window buttons take at the top left */
 }
@@ -112,7 +112,14 @@ svg.icon { width: 16px; height: 16px; stroke-width: 1.8; flex: none; }
 .app { display: grid; grid-template-columns: var(--side-w) 1fr; height: calc(100 * var(--vh)); padding: 8px 8px 8px 0; }
 :root.collapsed .app { padding-left: 8px; }
 :root.collapsed .app { grid-template-columns: 0 1fr; }
-:root.collapsed .sidebar { visibility: hidden; }
+/* Showing and hiding the sidebar, as the phone's drawer: the sidebar holds still underneath at its full width and the
+   chat card slides over it the whole way, keeping its rounded card shape; no fade, no reflow inside the sidebar. */
+.app { transition: grid-template-columns 0.38s cubic-bezier(0.32, 0.72, 0, 1), padding-left 0.38s cubic-bezier(0.32, 0.72, 0, 1); }
+.app { overflow: hidden; }
+.main { position: relative; z-index: 1; }  /* over the sidebar as it slides */
+.sidebar { width: var(--side-w); transition: visibility 0s; }
+:root.collapsed .sidebar { visibility: hidden; transition: visibility 0s 0.38s; }
+@media (prefers-reduced-motion: reduce) { .app { transition: none; } }
 :root:not(.collapsed) .when-collapsed { display: none; }
 
 .sidebar {
@@ -131,7 +138,7 @@ svg.icon { width: 16px; height: 16px; stroke-width: 1.8; flex: none; }
 .search:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
 .search input { flex: 1; min-width: 0; border: 0; outline: none; background: none; }
 .chats { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
-.group { font-size: 10.5px; font-weight: 650; color: var(--side-dim); padding: 14px 8px 4px; text-transform: uppercase; letter-spacing: 0.09em; }
+.group { font-size: 10.5px; font-weight: 650; color: var(--side-dim); padding: 10px 8px 2px; text-transform: uppercase; letter-spacing: 0.09em; }
 .chat-item {
   display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 9px; border-radius: 10px;
 }
@@ -141,20 +148,27 @@ svg.icon { width: 16px; height: 16px; stroke-width: 1.8; flex: none; }
 }
 .chat-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-item .badge { flex: none; font-size: 10.5px; color: var(--side-dim); }
-/* A chat's row: its title, and under it the folder it works in. */
-.chat-item:has(.chat-folder) { height: 42px; }
-.chat-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
-.chat-text .chat-name { flex: none; }
-.chat-folder { font-size: 11.5px; color: var(--side-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A chat's row, as on the phone: its title with the time small beside it, and under it the computer, model and
+   effort. The model gives way first when the line runs short. */
+.chat-item:has(.chat-sub) { height: 44px; }
+.chat-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+.chat-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.chat-when { flex: none; font-size: 11px; color: var(--side-dim); opacity: 0.8; font-variant-numeric: tabular-nums; }
+.chat-sub { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 11.5px; color: var(--side-dim); white-space: nowrap; }
+.chat-sub svg.icon { flex: none; width: 11px; height: 11px; }
+.chat-machine { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chat-model { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.chat-busy { align-self: center; margin: 0 8px 0 7px; }  /* the same 22 px slot as the time */
 .dot.busy { background: var(--accent); box-shadow: 0 0 8px var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 .dot.ask { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
-.chat-item .close { display: none; width: 22px; height: 22px; }
+/* Hovering a row floats its X over the time (or busy dot) in a slot that's always kept, so nothing shifts. */
+.chat-item { position: relative; }
+.chat-item .close { display: none; width: 22px; height: 22px; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); }
 .chat-item:hover .close { display: inline-grid; }
-.chat-item .pin { display: none; width: 22px; height: 22px; }
-.chat-item:hover .pin { display: inline-grid; }
-.chat-item .pin + .close { margin-left: -4px; }
-.chat-item:hover .dot, .chat-item:hover .badge { display: none; }
+.chat-when { min-width: 22px; text-align: right; }
+.chat-item:hover .chat-when, .chat-item:hover .chat-busy { visibility: hidden; }
+.chat-item:hover .badge { display: none; }
 .empty-list { padding: 10px; color: var(--dim); font-size: 12.5px; }
 /* A search hit inside a chat: its title, and the line that matched with the words marked. */
 .found { animation: found 1.6s ease-out; border-radius: 12px; }
@@ -198,10 +212,13 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 }
 :root.collapsed .chat-head { padding-left: calc(10px + var(--lights)); }
 .head-left { display: flex; align-items: center; gap: 4px; min-width: 0; }
-#open-terminal { flex: none; }
 .title-wrap { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding-left: 4px; }
 .chat-head h1 { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #chat-folder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A chat's folder beside its title: icon and name, readable rather than a faint path. */
+#chat-folder.head-folder { display: inline-flex; align-items: center; gap: 5px; align-self: center; font-size: 12.5px; color: var(--side-dim, var(--dim)); }
+#chat-folder.head-folder svg.icon { flex: none; width: 13px; height: 13px; }
+#chat-folder.head-folder span { overflow: hidden; text-overflow: ellipsis; }
 .model-btn {
   display: flex; align-items: center; gap: 4px; flex: none; border: 0; background: none; border-radius: 7px;
   padding: 5px 8px; color: var(--dim); font-size: 13px;
@@ -266,6 +283,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 
 /* ---------------------------------------------------------------- connect sheet */
 .pair { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); z-index: 20; }
+#pair { z-index: 21; }  /* adding a computer from Settings: the connect sheet over it */
 .pair.sheet { background: rgba(0, 0, 0, 0.32); }
 .pair-card {
   position: relative; width: 400px; display: flex; flex-direction: column; gap: 12px; background: var(--raised);
@@ -315,53 +333,13 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
   padding: calc(7 * var(--vh)) 28px calc(6 * var(--vh)); overflow-y: auto;
 }
-.welcome h2 {
-  margin: 0; font-size: 38px; font-weight: 750; letter-spacing: -0.035em;
-  background: linear-gradient(95deg, var(--text) 10%, var(--accent) 60%, var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent;
-}
-.welcome h2 { margin-bottom: 22px; }
-#welcome-slot { width: 100%; max-width: 700px; }
-#welcome-slot .composer { width: 100%; margin: 0; }
-.chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; max-width: 700px; }
-.chip svg.icon { width: 14px; height: 14px; color: var(--dim); }
-.chip { display: inline-flex; align-items: center; gap: 6px; }
-.chip {
-  border: 1px solid var(--line-strong); background: var(--card); border-radius: 10px; padding: 6px 13px; font-size: 13px; color: var(--dim);
-}
-.chip:hover { color: var(--text); border-color: var(--accent); }
-.main.is-welcome .dock .composer { display: none; }
+.welcome h2 { margin: 0 0 10px; font-size: 26px; font-weight: 650; letter-spacing: -0.02em; color: var(--text); }
+/* Vision's face over the greeting (buddy.ts visionFace): stroke it with the pointer and it nuzzles in. */
+.home-face { margin-bottom: 8px; }
+.vision-face { position: relative; cursor: grab; }
+.vision-face > .buddy { position: absolute; left: 50%; top: 50%; transform-origin: 50% 82%; }
+.vision-face > .buddy.springing { transition: transform 0.45s cubic-bezier(0.34, 1.8, 0.5, 1); }
 .main.is-welcome .chat-head { border-bottom-color: transparent; }
-.home-section { width: 100%; max-width: 700px; }
-.home-section:empty { display: none; }
-#home-scouts { margin-top: 34px; }
-#home-recent { margin-top: 22px; }
-.home-label { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 650; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; margin: 0 2px 8px; }
-.home-scouts { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
-.home-scout {
-  display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; text-align: left;
-  border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text);
-  transition: border-color 0.12s, background 0.12s;
-}
-.home-scout:hover { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
-.home-scout.needs {
-  border-color: color-mix(in srgb, var(--warn) 55%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 10%, transparent);
-}
-.home-scout-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
-.home-scout-text b { font-size: 13.5px; font-weight: 600; }
-.home-scout-line { font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.home-scout.needs .home-scout-line { color: var(--warn); }
-.home-scout .pill { align-self: flex-start; }
-.home-add { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; color: var(--dim); font-size: 12.5px; text-transform: none; letter-spacing: 0; font-weight: 500; }
-.home-add:hover { color: var(--accent); }
-.home-add.needs { margin-left: auto; margin-right: 14px; }
-.home-recent { display: flex; flex-direction: column; }
-.home-chat {
-  display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px;
-  background: none; color: var(--text); text-align: left; font-size: 13.5px;
-}
-.home-chat:hover { background: var(--hover); }
-.home-chat svg.icon { color: var(--dim); flex: none; }
-.home-chat-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------------------------------------------------------------- dock and composer */
 /* The dock may shrink (its question form gives up height first) so the composer never drops off the bottom. */
@@ -407,6 +385,9 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .plus-btn:hover:not(:disabled), .plus-btn.open { background: var(--hover); }
 .plus-btn.open svg.icon { transform: rotate(45deg); }
 .plus-btn:disabled { opacity: 0.4; cursor: default; }
+/* Attach files: beside the +, outside its menu. */
+.attach-btn svg.icon { width: 19px; height: 19px; color: var(--dim); transition: color 0.15s; }
+.attach-btn:hover:not(:disabled) svg.icon { color: var(--text); }
 .mode-chip {
   display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px 0 11px; border: 0; border-radius: 16px; flex: none;
   background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); font-size: 13px; font-weight: 600; line-height: 1;
@@ -432,14 +413,18 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .model-pill:disabled { opacity: 0.45; cursor: default; }
 /* Nothing to send and nothing running: the round button calls; otherwise it sends (and Stop joins it mid-reply). */
 .composer.offers-call #send, .composer:not(.offers-call) #talk, .composer.busy.blank #send { display: none; }
-.welcome-folder {
-  display: inline-flex; align-items: center; gap: 6px; margin: -16px 0 18px; padding: 4px 10px; border: 0; border-radius: 10px;
-  background: none; color: var(--dim); font-size: 13px;
+/* A new chat's folder, in the bar beside the paperclip: a quiet pill like the model's. */
+.folder-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; max-width: 200px; padding: 0 9px 0 11px; border: 0;
+  border-radius: 16px; flex: 0 1 auto; min-width: 0; background: none; color: var(--dim); font-size: 13px; line-height: 1;
+  transition: background 0.15s, color 0.15s;
 }
-.welcome-folder[hidden] { display: none; }
-.welcome-folder [data-icon] { display: grid; place-items: center; }
-.welcome-folder svg.icon { width: 14px; height: 14px; }
-.welcome-folder:hover { background: var(--hover); color: var(--text); }
+.folder-chip[hidden] { display: none; }
+.folder-chip [data-icon] { display: grid; place-items: center; flex: none; }
+.folder-chip svg.icon { width: 15px; height: 15px; }
+.folder-chip [data-icon="ChevronDown"] svg.icon { width: 13px; height: 13px; }
+.folder-chip #folder-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-chip:hover { background: var(--hover); color: var(--text); }
 @keyframes chip-in { from { opacity: 0; transform: scale(0.7); } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 /* Every control in the bar shares one height, radius and icon size, so they line up as a set. */
@@ -525,7 +510,8 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
   animation: chip-in 0.3s cubic-bezier(0.3, 1.35, 0.6, 1);
 }
 .attachment.thumb { width: 72px; display: grid; place-items: center; color: var(--dim); }
-.attachment.thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 11px; display: block; }
+/* Pinned to the box: as a grid item a tall picture took its own height and spilled down over the text. */
+.attachment.thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 11px; display: block; }
 .attachment.file { display: flex; align-items: center; gap: 10px; padding: 0 16px 0 12px; max-width: 250px; }
 .file-ic { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 10px; background: color-mix(in srgb, var(--text) 9%, transparent); }
 .file-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
@@ -760,7 +746,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
   font: inherit; padding: 1px 6px; margin-left: -7px; outline: none;
 }
 .chat-head h1 .rename-input { font-weight: 600; width: min(420px, 50vw); }
-.chat-item.renaming .pin, .chat-item.renaming .close { display: none; }
+.chat-item.renaming .close { display: none; }
 .reply-error {
   display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; padding: 9px 12px; border-radius: 10px; font-size: 13.5px;
   background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger);
@@ -1232,7 +1218,6 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .scout-goal-input { min-height: 74px; font-size: 14px; overflow-x: hidden; overflow-wrap: anywhere; }
 .scout-goal-input:focus, .scout-name-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
 .small-chips { justify-content: flex-start; margin-top: 2px; gap: 6px; }
-.small-chips .chip { font-size: 12px; padding: 4px 10px; text-align: left; }
 .scout-who { display: flex; gap: 20px; align-items: center; }
 .scout-preview { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 130px; flex: none; padding: 10px 0; border-radius: 12px; background: var(--panel); }
 .preview-name { font-weight: 650; font-size: 15px; }
@@ -1319,9 +1304,6 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .app-update-act { color: var(--accent); font-weight: 600; }
 
 /* ---------------------------------------------------------------- motion */
-.app { transition: grid-template-columns 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
-.sidebar { transition: opacity 0.18s; }
-:root.collapsed .sidebar { opacity: 0; }
 .transcript.opening, .welcome.opening, .agents.opening { animation: fade-in 0.18s ease-out; }
 .msg.enter { animation: rise-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .steps.open > .steps-list, .card.open > .card-body { animation: fade-in 0.14s ease-out; }
@@ -1457,7 +1439,6 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .usage-ring[data-level="full"] .fill { stroke: var(--danger); }
 .usage-ring[data-level=""] .fill { stroke: none; }
 #usage-ring-text { position: relative; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-.chat-head > #usage-ring + #open-terminal { margin-left: 6px; }
 
 /* ---------------------------------------------------------------- History (history.ts) */
 .history-card { width: 600px; height: calc(82 * var(--vh)); }
@@ -1499,3 +1480,30 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .history-row.loading { cursor: default; }
 .history-row.loading span { color: transparent; background: var(--line); border-radius: 6px; width: fit-content; }
 .history-none { text-align: center; margin: 36px 0; }
+
+/* Settings › Computer: its name here, and its key (hidden until shown). */
+/* Its name is the row's title, editable in place: plain text until hovered or clicked. */
+.set-name { width: 100%; max-width: 280px; margin: -3px 0 -3px -6px; padding: 2px 6px; border: 1px solid transparent; border-radius: 6px; background: none; outline: none; font-weight: inherit; }
+.set-name:hover { border-color: var(--line-strong); }
+.set-name:focus { border-color: var(--line-strong); background: color-mix(in srgb, var(--text) 5%, transparent); }
+/* Settings › Computers' add form: its rows join the card, fields filling the right side. */
+.set-field {
+  width: 340px; max-width: 60%; padding: 7px 11px; border: 1px solid var(--line-strong); border-radius: 9px;
+  background: color-mix(in srgb, var(--text) 5%, transparent); font-size: 13px; outline: none; transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+.set-field:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.set-field:focus { background: color-mix(in srgb, var(--text) 7%, transparent); border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.set-field::placeholder { color: var(--dim); opacity: 0.8; }
+.set-add { animation: set-add-in 0.22s ease-out; }
+@keyframes set-add-in { from { opacity: 0; transform: translateY(-4px); } }
+.set-add-foot { min-height: 54px; }
+.set-add-foot > div:first-child { min-width: 0; }
+.set-add-foot .error { color: var(--danger); }
+.set-add-foot .primary { padding: 6px 16px; }
+.set-add-foot .primary:disabled { opacity: 0.6; }
+.chip-btn.bordered.on { background: var(--hover); }
+.set-key { flex: 0 1 auto; min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; align-self: center; font-size: 12px; color: var(--dim); user-select: all; }
+.set-current { height: 22px; padding: 0 9px; align-self: center; }
+.menu-sub { font-size: 11.5px; }
+/* The sidebar's computer, with more than one saved: a chevron says it switches. */
+.computer.several::after { content: ""; width: 7px; height: 7px; margin: 0 4px 3px 2px; flex: none; border: solid var(--side-dim); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }

@@ -23,6 +23,24 @@ export interface SettingsHost {
   paired(): { url: string; name: string } | null;
   local(): boolean;
   machine(): string;
+  /** Call a saved computer something of this window's own ("" goes back to its own name). */
+  renameComputer(url: string, name: string): Promise<void>;
+  /** A saved computer's key, to show when asked. */
+  computerKey(url: string): Promise<string | null>;
+  /** Every saved computer (no keys), the one this window talks to marked. */
+  computers(): Promise<{ url: string; name: string; current: boolean }[]>;
+  switchComputer(url: string): Promise<void>;
+  /** Forget a saved computer; the current one gives way to the next saved, else the connect screen. */
+  forgetComputer(url: string): Promise<void>;
+  /** Pair another computer beside the saved ones (a pasted `vision pair` code works as the url) and switch to
+   *  it; rejects with what went wrong. */
+  pairComputer(url: string, token: string): Promise<void>;
+  /** A Vision running on this computer, if there is one. */
+  localVision(): Promise<{ url: string; token: string } | null>;
+  /** The name the current computer gives itself (its hello), under any given here. */
+  ownName(): string;
+  /** "This computer", or the host a computer's address names. */
+  placeName(url: string): string;
   serverVersion(): string;
   voiceOn(): boolean;
   setVoiceOn(on: boolean): void;
@@ -45,7 +63,6 @@ export interface SettingsHost {
    *  is then "git" (it has no Git), "tarball" (it was installed without) or "" (its remote can't be reached). */
   checkServerUpdate(): Promise<{ update: string | null; known: boolean; why: string }>;
   showPairing(): void;
-  disconnect(): Promise<void>;
   /** The desktop app's own update: look for one, and install the one found (then relaunch). */
   checkAppUpdate(): Promise<{ version: string; notes: string } | null>;
   installAppUpdate(): Promise<void>;
@@ -122,6 +139,12 @@ export function refresh(id?: string) {
 export function isOpen(): boolean {
   const card = document.getElementById("settings-card")!;
   return !document.getElementById("settings")!.hidden && card.classList.contains("set-paged");
+}
+
+/** Settings › Computers with the form to add one already open. */
+export function addComputer() {
+  computer.addOnOpen();
+  open("computer");
 }
 
 export function closeSettings() {
