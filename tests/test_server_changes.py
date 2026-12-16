@@ -74,6 +74,7 @@ class ChangesTests(unittest.TestCase):
         self.stack.enter_context(patch.object(_Brain, "folder", self.repo))
         self.stack.enter_context(patch.object(checkpoints, "STATE_DIR", tmp))
         self.stack.enter_context(patch.object(checkpoints, "STORE", tmp / "checkpoints.json"))
+        self.stack.enter_context(patch.object(checkpoints, "SHADOW_DIR", tmp / "shadow"))
         self.stack.enter_context(patch("vision.turnjournal.JOURNAL_DIR", tmp / "journals"))
         self.stack.enter_context(patch.object(server, "PINNED", tmp / "pinned.json"))
         self.stack.enter_context(patch("vision.link.LIVE_DIR", tmp / "live"))
@@ -159,13 +160,49 @@ class ChangesTests(unittest.TestCase):
             self.assertEqual(tc.post(f"/chats/{chat.id}/rewind", json={"checkpoint": first["id"]}, headers=AUTH).status_code, 409)
             chat.busy = False
 
-    def test_outside_git_or_with_checkpoints_off_a_turn_runs_and_records_nothing(self):
+    def test_a_folder_outside_git_is_checkpointed_in_a_shadow_store_and_undone_undoably(self):
+        from fastapi.testclient import TestClient
+
+        plain = Path(os.path.realpath(Path(self.tmp) / "plain"))
+        plain.mkdir()
+        (plain / "notes.txt").write_text("start\n", encoding="utf-8")
+        (plain / "mine.txt").write_text("never seen\n", encoding="utf-8")
+        # (setUp points STATE_DIR at the temp folder holding this one, which the guard would refuse)
+        with patch.object(_Brain, "folder", str(plain)), patch.object(checkpoints, "STATE_DIR", Path(self.tmp) / "state"):
+            hub = self._hub()
+            chat = hub.open_chat()
+            with TestClient(server.create_app(hub)) as tc:
+                self._turns(tc, chat, "one", "two")
+                body = tc.get(f"/chats/{chat.id}/changes", headers=AUTH).json()
+                self.assertIsNone(body["repo"])
+                self.assertTrue(body["shadow"])
+                cps = body["checkpoints"]
+                self.assertEqual([c["text"] for c in cps], ["two", "one"])
+                first = cps[1]
+                self.assertEqual(first["error"], "")
+                self.assertEqual({f["path"] for f in first["files"]}, {"notes.txt", "added.txt"})
+                self.assertIn("+two", first["diff"])
+
+                r = tc.post(f"/chats/{chat.id}/rewind", json={"checkpoint": first["id"]}, headers=AUTH)
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual((plain / "notes.txt").read_text(encoding="utf-8"), "start\n")
+                self.assertFalse((plain / "added.txt").exists())
+                self.assertTrue((plain / "mine.txt").exists())
+
+                r = tc.post(f"/chats/{chat.id}/rewind", json={"checkpoint": r.json()["undo"]}, headers=AUTH)
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual((plain / "notes.txt").read_text(encoding="utf-8"), "start\none\ntwo\n")
+                self.assertTrue((plain / "added.txt").exists())
+        self.assertEqual(sorted(p.name for p in plain.iterdir()), ["added.txt", "mine.txt", "notes.txt"],
+                         "nothing of Vision's in the folder")
+
+    def test_outside_git_over_the_caps_or_with_checkpoints_off_a_turn_runs_and_records_nothing(self):
         from fastapi.testclient import TestClient
 
         plain = Path(self.tmp) / "plain"
         plain.mkdir()
         for folder, on in ((str(plain), True), (self.repo, False)):
-            with patch.object(_Brain, "folder", folder):
+            with patch.object(_Brain, "folder", folder), patch.object(checkpoints, "SHADOW_MAX_FILES", 0):
                 hub = self._hub()
                 chat = hub.open_chat()
                 chat.brain.cfg.checkpoints = on

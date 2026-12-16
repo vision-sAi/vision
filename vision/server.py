@@ -78,8 +78,9 @@ from another computer (the phone's Continue on…): a new chat showing those row
 over (Hub.continue_chat); it answers with the chat's summary. POST /chats/{id}/note {text} adds a note line to a chat
 ("Continued on Mac mini"). Both only when hello has `continue`. POST /chats/{id}/pin {pinned} and
 POST /chats/{id}/close are the `pin` and `close` frames, for a phone that is using another computer.
-GET /chats/{id}/changes is the Changes sheet: before each turn in a git repository the chat's folder is recorded
-(checkpoints.py, as the terminal's /diff), and this lists them newest first, {folder, repo, enabled, busy,
+GET /chats/{id}/changes is the Changes sheet: before each turn the chat's folder is recorded (checkpoints.py, as the
+terminal's /diff; outside git in a private shadow store, `shadow` true, within size caps), and this lists them
+newest first, {folder, repo, shadow, enabled, busy,
 checkpoints: [{n, id, at, text, root, files: [{path, added, removed, hunks}], diff, truncated, error}]}, each with
 what changed since. POST /chats/{id}/rewind {checkpoint: id} puts the folder back (409 while replying); the folder
 as it was just before becomes the newest checkpoint, so an Undo can be undone. A terminal's chat: 409.
@@ -743,7 +744,7 @@ class Chat:
         self._sent: list[str] = []
         self._driver = None  # what answers this turn (the brain, or the conversation model on a call)
         self._compact_stopped = False  # Stop pressed while compacting: the chat keeps the session it has
-        # The folder before each turn in a git repository (vision/checkpoints.py), for the Changes sheet and
+        # The folder before each turn (in a git repository, or a shadow store outside one) (vision/checkpoints.py), for the Changes sheet and
         # its Undo, and the (provider, session id) they belong to, as the terminal's /diff and /rewind keep them.
         self._checkpoints: list = []
         self._cp_key: tuple | None = None
@@ -902,8 +903,8 @@ class Chat:
             return self._checkpoints
 
     def take_checkpoint(self, text: str) -> None:
-        """Record the folder before a turn, when it is in a git repository and checkpoints are on. Never
-        fails the turn: outside git, or when git fails, there is simply no checkpoint."""
+        """Record the folder before a turn, when checkpoints are on (outside git through a shadow store, when the
+        folder is within its caps). Never fails the turn: when it cannot be, there is simply no checkpoint."""
         from vision import checkpoints
 
         if not getattr(self.brain.cfg, "checkpoints", True):
@@ -935,22 +936,25 @@ class Chat:
 
         workdir = self.brain.workdir
         enabled = bool(getattr(self.brain.cfg, "checkpoints", True))
-        out = {"folder": workdir, "repo": checkpoints.repo_root(workdir), "enabled": enabled, "busy": self.busy,
+        repo = checkpoints.repo_root(workdir)
+        # shadow: the folder is outside git, so its checkpoints live in a private store of Vision's (checkpoints.py)
+        out = {"folder": workdir, "repo": repo, "shadow": repo is None, "enabled": enabled, "busy": self.busy,
                "checkpoints": []}
         with self._cp_lock:
             cps = list(self.checkpoint_list())
-        now: dict[str, str] = {}  # repository → its tree now, written once for every checkpoint in it
+        now: dict[tuple, str] = {}  # (folder, store) → its tree now, written once for every checkpoint in it
         for n, cp in enumerate(reversed(cps), start=1):
             row = {"n": n, "id": cp.tree, "at": cp.at, "text": cp.label(), "root": cp.root, "files": [], "diff": "",
                    "truncated": False, "error": ""}
             try:
-                if cp.root not in now:
-                    now[cp.root] = checkpoints.tree_now(cp.root)
-                if now[cp.root] != cp.tree:
-                    _stat, patch = checkpoints.diff(cp, now[cp.root])
+                where = (cp.root, cp.store)
+                if where not in now:
+                    now[where] = checkpoints.tree_now(cp.root, cp.store)
+                if now[where] != cp.tree:
+                    _stat, patch = checkpoints.diff(cp, now[where])
                     sections = _patch_sections(patch)
                     row["files"] = [{"path": path, "added": a, "removed": r, "hunks": unified_diff_hunks(sections.get(path, ""))}
-                                    for path, a, r in checkpoints.files(cp, now[cp.root])]
+                                    for path, a, r in checkpoints.files(cp, now[where])]
                     row["truncated"] = len(patch) > CHANGES_PATCH_CHARS
                     row["diff"] = patch[:CHANGES_PATCH_CHARS]
             except checkpoints.CheckpointError as e:
@@ -1486,7 +1490,7 @@ class Chat:
         self._note_switch()
         self.post({"type": "start", "text": text, "speak": speak, **({"note": note} if note is not None else {})})
         self.hub.post(self.summary())
-        # The folder as it is before this reply touches it (the Changes sheet's Undo); nothing outside git.
+        # The folder as it is before this reply touches it (the Changes sheet's Undo).
         await loop.run_in_executor(None, self.take_checkpoint, note if note is not None else text)
 
         wire = None
