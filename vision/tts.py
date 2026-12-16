@@ -663,6 +663,8 @@ class Qwen3Engine:
     x-vector of the real reference still fixes the timbre), so pitch, energy and pace carry over instead of
     every sentence starting cold, and the codec decoder is seeded with that audio so the join is seamless."""
 
+    on_warm = None  # set by Speaker._load: called once the weights are in, before the first generation
+
     sound_tags = False
     continuity = True  # generate(cont=True) is supported
     CARRY_FRAMES = 200  # ~16 s of the reply so far is carried as context (whole chunks, newest first)
@@ -799,6 +801,8 @@ class Qwen3Engine:
         if self._ref is None:
             self.set_voice(self.cfg.voice)  # raises the helpful "no such voice" error
         self._build_prompt()
+        if self.on_warm:
+            self.on_warm()
         # First generation warms the kernels and caches; do it now, not on the first reply.
         for _ in self.generate("Ready."):
             pass
@@ -1108,6 +1112,8 @@ class Qwen3MlxEngine:
     fingerprint), and its codec decoder's streaming_step / reset_streaming_state are wrapped for the
     chunk to record the codes as they are decoded and to prime a fresh decoder."""
 
+    on_warm = None  # as Qwen3Engine's
+
     sound_tags = False
     continuity = True  # generate(cont=True) is supported
     CARRY_FRAMES = Qwen3Engine.CARRY_FRAMES  # ~16 s of the reply so far is carried as context
@@ -1160,6 +1166,8 @@ class Qwen3MlxEngine:
         self.device = "mlx"
         bits = re.search(r"-(\d+bit|bf16)$", self.repo)
         self.quant = bits.group(1) if bits and bits.group(1) != "bf16" else "none"
+        if self.on_warm:
+            self.on_warm()
         # First generation compiles the kernels and encodes the reference; do it now, not on the first reply.
         for _ in self.generate("Ready."):
             pass
@@ -1356,6 +1364,8 @@ def mlx_design_voice(description: str, text: str, language: str = "English", tak
 class Speaker:
     """Lazy-loading voice: picks the engine from the config and owns playback."""
 
+    on_stage = None  # called with "loading", "warming" and "ready" as a cold load goes (Hub.voice_stage)
+
     def __init__(self, cfg: VoiceConfig):
         self.cfg = cfg
         self._loaded = False
@@ -1379,6 +1389,9 @@ class Speaker:
                 return
             if self._load_error and time.monotonic() - self._load_error[1] < self.RETRY_S:
                 raise self._load_error[0]
+            stage = self.on_stage or (lambda _stage: None)
+            stage("loading")
+            self.engine.on_warm = lambda: stage("warming")
             try:
                 self.engine.load()
             except Exception as e:
@@ -1386,6 +1399,7 @@ class Speaker:
                 raise
             self._load_error = None
             self._loaded = True
+            stage("ready")
 
     @property
     def device(self) -> str:

@@ -1558,7 +1558,7 @@
       { wait: 400, check: "the composer becomes the call: the big mic, Vision's voice and hang up; no text box", fn: () => !document.querySelector("#call").hidden && gone(mic()) && document.querySelector("#talk").hidden
         && callState() === "" && gone(document.querySelector("#input")) && !document.querySelector("#call-voice").hidden && !document.querySelector("#call-end").hidden
         && document.querySelector("#composer").classList.contains("incall") },
-      { check: "and tells the computer voice mode is open, once, so it keeps the voice loaded between turns", fn: () => JSON.stringify(window.__sent.filter((f) => f.type === "voice_mode")) === '[{"type":"voice_mode","on":true}]' },
+      { check: "and tells the computer voice mode is open, once, so it keeps the voice loaded between turns", fn: () => JSON.stringify(window.__sent.filter((f) => f.type === "voice_mode")) === '[{"type":"voice_mode","on":true,"ears":true}]' },
       { run: () => { window.__micGain = 1; } },
       { wait: 500, check: "it hears you start, without a Listening label", fn: () => callState() === "" },
       { run: () => { window.__micGain = 0; } },
@@ -1577,6 +1577,32 @@
       { wait: 700, check: "talking over Vision stops its voice and the reply", fn: () => window.__stopped === 2 && window.__sent.filter((f) => f.type === "cancel" && f.chat === "c1").length === 1 },
       { frame: { type: "audio", chat: "c1", seq: 3, wav: "UklGRg==" } },
       { wait: 150, check: "what was left of the stopped reply stays unsaid", fn: () => window.__played.length === 2 },
+    ] },
+    // A cold start: the call says what the computer is loading, then that it's ready.
+    callload: { ...base, voiceOn: true, transcribe: true, mic: {}, steps: [
+      { wait: 300, run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },
+      { wait: 300, frame: { type: "voice_loading", part: "ears", name: "large-v3-turbo", stage: "loading" } },
+      { wait: 100, check: "loading speech recognition says so", fn: () => callState() === "Loading speech recognition (large-v3-turbo)…" },
+      { frame: { type: "voice_loading", part: "ears", name: "large-v3-turbo", stage: "ready" } },
+      { frame: { type: "voice_loading", part: "voice", name: "streamer", stage: "loading" } },
+      { wait: 100, check: "then the voice", fn: () => callState() === "Loading voice (streamer)…" },
+      { frame: { type: "voice_loading", part: "voice", name: "streamer", stage: "warming" } },
+      { wait: 100, check: "then warming it up", fn: () => callState() === "Warming up voice (streamer)…" },
+      { frame: { type: "voice_loading", part: "voice", name: "streamer", stage: "ready" } },
+      { frame: { type: "voice_loading", stage: "done" } },
+      { wait: 100, check: "then ready", fn: () => callState() === "Ready" },
+      { wait: 1600, check: "which passes", fn: () => callState() === "" },
+      { frame: { type: "voice_loading", part: "voice", name: "streamer", stage: "failed", error: "out of memory" } },
+      { wait: 100, check: "a failed load says why", fn: () => document.body.textContent.includes("The voice didn't load: out of memory") },
+      { frame: { type: "voice_loading", part: "voice", name: "streamer", stage: "warming" } },
+    ] },
+    // The computer's end_silence_ms decides how long a quiet ends what you say (2 s here, not the usual 0.8).
+    callpause: { ...base, voiceOn: true, transcribe: true, mic: {}, endSilence: 2000, heard: "hello", steps: [
+      { wait: 300, run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },
+      { wait: 400, run: () => { window.__micGain = 1; } },
+      { wait: 600, run: () => { window.__micGain = 0; } },
+      { wait: 1300, check: "a pause shorter than the setting doesn't send", fn: () => !window.__sent.some((f) => f.type === "message") },
+      { wait: 1300, check: "one longer than it does", fn: () => window.__sent.filter((f) => f.type === "message").length === 1 },
     ] },
     // The rest of a call: what you cut in with is sent, typing is answered out loud, mute, hanging up.
     callend: { ...base, voiceOn: true, transcribe: true, mic: {}, heard: "no, the other one", steps: [

@@ -31,7 +31,7 @@ export interface Host {
 }
 
 const ONSET_S = 0.08;        // this long above the bar is a voice, not a click
-const END_S = 0.8;           // this long quiet and you've finished
+const END_S = 0.8;           // this long quiet and you've finished, unless the computer says otherwise (endSilence)
 const MIN_SPEECH_S = 0.25;   // less voice than this in an utterance is a cough
 const MAX_SPEECH_S = 120;
 const PREROLL_S = 0.4;       // kept from before the onset, so the first consonant isn't lost
@@ -39,6 +39,8 @@ const BARGE_S = 0.35;        // this much voice over Vision's and you mean it
 const LINGER_S = 0.6;        // quiet between two sentences of one reply is not the end of it
 const ECHO_TAIL_S = 0.25;    // the room still rings with Vision's voice this long after a sentence
 const SENT_WAIT_MS = 15000;  // how long what was said may go unanswered before the call stops saying Thinking
+
+let endS = END_S;
 
 let host: Host = { toast: () => {}, chat: () => null, busy: () => false, say: () => {}, send: () => {}, changed: () => {} };
 let phase: Phase = "off";
@@ -48,6 +50,8 @@ let shownOn = false;               // what the composer last showed, so starting
 let bound: string | null = null;   // the chat the call is with
 let caption = "";                  // a passing word in the state's place ("Didn't catch that")
 let captionTimer = 0;
+let loading: Json | null = null;   // the computer is loading the voice or speech recognition: its last `voice_loading` frame
+let sawLoading = false;            // this call has shown a load, so it says when that is over
 let ticker = 0;
 let level = 0;
 let sentAt = 0;                    // when the last thing said went out, until its `start` comes back
@@ -87,6 +91,7 @@ const speakingFor = (tail: number) => !!ctx && played && ctx.currentTime < playU
 
 function label(): string {
   if (caption) return caption;
+  if (loading && phase !== "starting" && !muted) return loadingLabel(loading);
   switch (phase) {
     case "starting": return "Starting…";
     case "transcribing": return "";
@@ -95,6 +100,32 @@ function label(): string {
     // Quiet until there is something to say; the line keeps its height so the mic doesn't jump.
     default: return muted ? "Muted" : "";
   }
+}
+
+function loadingLabel(ev: Json): string {
+  const what = ev.part === "ears" ? "speech recognition" : "voice";
+  return `${ev.stage === "warming" ? "Warming up" : "Loading"} ${what}${ev.name ? ` (${ev.name})` : ""}…`;
+}
+
+/** The computer's [listen] end_silence_ms; an older Vision doesn't send it. */
+export function endSilence(ms: unknown) {
+  endS = typeof ms === "number" && ms > 0 ? Math.max(0.2, ms / 1000) : END_S;
+}
+
+/** A `voice_loading` frame: the computer is getting the voice ready, has it, or couldn't. */
+export function voiceLoading(ev: Json | null) {
+  loading = ev && (ev.stage === "loading" || ev.stage === "warming") ? ev : null;
+  if (!on()) return;
+  if (loading) sawLoading = true;
+  else if (ev?.stage === "failed") {
+    sawLoading = false;
+    host.toast(`${ev.part === "ears" ? "Speech recognition" : "The voice"} didn't load: ${ev.error ?? "unknown error"}`);
+  } else if (ev?.stage === "done" && sawLoading) {
+    sawLoading = false;
+    say("Ready");
+    return;
+  }
+  draw();
 }
 
 function draw() {
@@ -180,6 +211,7 @@ export async function start() {
   silenced = false;
   bound = host.chat();
   caption = "";
+  sawLoading = !!loading;
   sentAt = 0;
   replied = dropping = false;
   resetUtterance();
@@ -294,7 +326,7 @@ function hear(data: Float32Array, rate: number) {
   heardFor += seconds;
   if (loud) { voiced += seconds; quiet = 0; } else quiet += seconds;
   if (overVision && voiced >= BARGE_S) { overVision = false; bargeIn(); }
-  if (quiet < END_S && heardFor < MAX_SPEECH_S) return;
+  if (quiet < endS && heardFor < MAX_SPEECH_S) return;
   const said = utterance, enough = voiced >= MIN_SPEECH_S && !overVision; // a blip over Vision's voice was its echo
   resetUtterance();
   if (enough) heard(said, rate);

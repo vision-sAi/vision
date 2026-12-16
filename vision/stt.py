@@ -51,6 +51,7 @@ def mlx_whisper_repo(cfg: ListenConfig) -> str | None:
 
 
 class Transcriber:
+    on_stage = None  # called with "loading", "warming" and "ready" as a cold load goes (Hub.voice_stage)
     # How long close() waits for the MLX worker to let the model go. It is quick unless the worker is wedged in
     # a preview (what LIVE_STOP_TIMEOUT_S guards against); then /talk off must not hang on it.
     UNLOAD_TIMEOUT_S = 3.0
@@ -63,6 +64,10 @@ class Transcriber:
         self.mlx_error: str | None = None  # why the MLX build did not load, when it did not (`vision doctor` says)
         self.device = "?"
         self._lock = threading.Lock()
+
+    def _stage(self, stage: str) -> None:
+        if self.on_stage:
+            self.on_stage(stage)
 
     def _load_mlx(self, repo: str) -> bool:
         """Whisper on the Mac's GPU. False (and faster-whisper takes over) if it will not load."""
@@ -77,6 +82,7 @@ class Transcriber:
 
             transformers.logging.set_verbosity_error()  # a tokenizer notice on every load
             model = load_model(mlx_fetch(repo))
+            self._stage("warming")
             model.generate(np.zeros(SAMPLE_RATE, dtype=np.float32), language="en")  # compile the kernels now
             return model
 
@@ -99,10 +105,12 @@ class Transcriber:
         with self._lock:
             if self._model is not None:
                 return
+            self._stage("loading")
             os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1" if quiet else "0")
             thread_only_tqdm()
             repo = mlx_whisper_repo(self.cfg)
             if repo and self._load_mlx(repo):
+                self._stage("ready")
                 return
             if WINDOWS:  # before the import: what it loads would otherwise stop the voice loading
                 _preload_cuda_libs()
@@ -127,12 +135,14 @@ class Transcriber:
                     if dev == "cuda":
                         _preload_cuda_libs()
                     self._model = WhisperModel(name, device=dev, compute_type=ct)
+                    self._stage("warming")
                     # Touch the encoder once so missing CUDA libs fail here, not mid-conversation, and the
                     # first real words don't wait for the kernels. list(): the segments are a generator, and
                     # nothing runs until it is read.
                     segments, _ = self._model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), beam_size=1, language="en")
                     list(segments)
                     self.device = f"{dev}/{name}"
+                    self._stage("ready")
                     return
                 except Exception as e:  # noqa: BLE001
                     last = e
