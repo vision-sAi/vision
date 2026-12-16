@@ -392,9 +392,32 @@
     plusmenu: { ...base, steps: [
       { wait: 300, click: "#plus" },
       { wait: 450, check: "the + opens its menu, turning into a ✕", fn: () => !document.querySelector("#popover").hidden && document.querySelector("#plus").classList.contains("open")
-        && [...document.querySelectorAll("#popover .round-item .menu-text > span:first-child")].map((s) => s.textContent).join() === "Plan mode" },
+        && [...document.querySelectorAll("#popover .round-item .menu-text > span:first-child")].map((s) => s.textContent).join() === "Plan mode,Export as Markdown" },
       { check: "the + turns to a ✕", fn: () => getComputedStyle(document.querySelector("#plus svg")).transform !== "none" },
       { check: "Attach files is a paperclip beside the +", fn: () => { const a = document.querySelector("#attach"), p = document.querySelector("#plus"); return !!a.querySelector("svg") && a.getBoundingClientRect().left >= p.getBoundingClientRect().right - 1 && Math.abs(a.getBoundingClientRect().top - p.getBoundingClientRect().top) < 2; } },
+    ] },
+    // Export as Markdown, in the same menu, then the server's text saved on this computer and where it went.
+    exportmenu: { ...base, steps: [
+      { wait: 300, click: "#plus" },
+      { wait: 450, check: "the + offers Export as Markdown", fn: () => document.querySelector("#popover .export-item")?.textContent === "Export as Markdown" && !!document.querySelector("#popover .export-item svg") },
+    ] },
+    exportsaved: { ...base, http: { "GET chats/c1/export": { filename: "2026-12-16-fix-the-flaky-upload-test.md", markdown: "# Fix the flaky upload test\n" } }, steps: [
+      { wait: 300, click: "#plus" },
+      { wait: 200, click: "#popover .export-item" },
+      { wait: 200, check: "it saves the server's text under its name", fn: () => window.__saved?.length === 1 && window.__saved[0].name === "2026-12-16-fix-the-flaky-upload-test.md" && window.__saved[0].text === "# Fix the flaky upload test\n" },
+      { check: "and says where the file is", fn: () => !document.querySelector("#toast").hidden && document.querySelector("#toast").textContent === "Saved to /home/me/Documents/vision/2026-12-16-fix-the-flaky-upload-test.md" },
+      { check: "the menu has closed", fn: () => document.querySelector("#popover").hidden },
+    ] },
+    // A Vision from before exports answers 404 "not found"; one with nothing said yet says so itself.
+    exportold: { ...base, http: { "GET chats/c1/export": () => { throw "not found"; }, "GET chats/c2/export": () => { throw "Nothing to export yet."; } }, steps: [
+      { wait: 300, run: () => window.__emit("menu", "export") },
+      { wait: 200, check: "an older Vision is named as the reason", fn: () => document.querySelector("#toast").textContent === "The Vision on studio is too old to export chats. Update it, then try again." && !window.__saved },
+      { run: () => [...document.querySelectorAll(".chat-item")].find((c) => c.textContent.includes("Weekend plans")).click() },
+      { wait: 200, run: () => window.__emit("menu", "export") },
+      { wait: 200, check: "the server's own reason is passed on", fn: () => document.querySelector("#toast").textContent === "Couldn't export the chat: Nothing to export yet." },
+      { click: ".side-row[data-action=new_chat]" },
+      { wait: 200, click: "#plus" },
+      { wait: 200, check: "a chat not started has no export", fn: () => !!document.querySelector("#popover .plan-item") && !document.querySelector("#popover .export-item") },
     ] },
     // Plan from the "+": a green chip by it, the composer glowing green; the chip's ✕ goes back to Auto.
     planchip: { ...base, steps: [

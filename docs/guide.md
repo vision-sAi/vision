@@ -269,7 +269,10 @@ Conversations are read from Claude Code's, Codex's and Grok's own session stores
 is written. `vision -c` / `vision talk -c` continues the last conversation.
 `/export` saves the current conversation as markdown (a title line, then a `## You` / `## Vision`
 section per turn, tool calls left out) to `~/Documents/vision/<date>-<title>.md`; `/export <file>` or
-`/export <folder>` puts it elsewhere. From the shell, `vision sessions` lists every conversation,
+`/export <folder>` puts it elsewhere. The desktop app has it as **Export as Markdown**, in the + menu of
+an open chat and as Ctrl+Shift+E: the whole chat, wherever it runs, saved in `Documents/vision` (or
+Downloads) on the computer the app is on, never over a file already there (`GET /chats/{id}/export` on
+the server). From the shell, `vision sessions` lists every conversation,
 `vision sessions grep <words>` finds the ones where all the words were said (case-insensitive, the
 three best lines each, `--all-lines` for every one, `-p claude` for one provider), and
 `vision sessions export <id> [-o path]` writes one out.

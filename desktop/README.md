@@ -18,6 +18,7 @@ The address and key are kept in the app's config folder (`~/.config/com.vision.d
 - `!command` runs a command on the computer, in the chat's folder.
 - Esc stops the reply (or closes whatever is open).
 - Ctrl/Cmd-N new chat, Ctrl/Cmd-K search, Ctrl/Cmd-B sidebar, Ctrl/Cmd-Shift-M model, Ctrl/Cmd-, settings.
+- Ctrl/Cmd-Shift-E exports the chat as Markdown (also in the + menu), to `Documents/vision` on this computer.
 
 ## Building
 

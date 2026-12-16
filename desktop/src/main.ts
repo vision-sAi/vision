@@ -1218,7 +1218,24 @@ function planOn(): boolean {
   return (draft ? draft.mode : c?.mode ?? "auto") === "plan";
 }
 
-/** The "+": attach, paste, the folder and plan mode, in a menu that blooms out of it. */
+let exporting = false;
+
+/** The whole chat as a Markdown file on this computer (which needn't be the one Vision runs on). */
+async function exportChat(chat: string) {
+  if (exporting) return;
+  exporting = true;
+  try {
+    const file = await http("GET", `chats/${encodeURIComponent(chat)}/export`);
+    if (!file?.markdown) throw "Vision answered with nothing.";
+    toast(`Saved to ${await invoke<string>("save_export", { name: String(file.filename ?? ""), text: String(file.markdown) })}`, 8000);
+  } catch (e) {
+    // The chat is open here, so "not found" is a Vision from before exports, which has no such address.
+    toast(!/^(not found|HTTP 40[45])$/i.test(String(e)) ? `Couldn't export the chat: ${e}`
+      : chats.has(chat) ? `The Vision on ${computerName() || "that computer"} is too old to export chats. Update it, then try again.` : "That chat has closed.", 8000);
+  } finally { exporting = false; }
+}
+
+/** The "+": plan mode, and exporting an open chat, in a menu that blooms out of it. */
 function openPlus() {
   const plus = $("plus");
   if (!$("popover").hidden && popAnchor === plus) { closePopover(); return; }
@@ -1244,6 +1261,7 @@ function openPlus() {
   const busy = !!c?.busy && !draft;
   const p = row("CirclePause", "Plan mode", busy ? null : () => { closePopover(); setMode(plan ? "auto" : "plan"); },
     { key: "Shift+Tab", trailing: "Check", on: plan, cls: "plan-item" });
+  if (c && !draft) row("FileDown", "Export as Markdown", () => { closePopover(); exportChat(c.chat); }, { cls: "export-item" }).title = "Save the whole chat as a file on this computer";
   p.title = busy ? "Switch modes once this reply has finished" : plan ? "Back to Auto: Vision runs tools as it goes" : "Vision proposes a plan and waits for your yes";
   popover(plus, box, 300, "left");
 }
@@ -1320,13 +1338,13 @@ function attachPaths(paths: string[]) {
 }
 
 let toastTimer = 0;
-function toast(text: string) {
+function toast(text: string, ms = 4000) {
   if (!text) return;
   const t = $("toast");
   t.textContent = text;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (t.hidden = true), 4000);
+  toastTimer = window.setTimeout(() => (t.hidden = true), ms);
 }
 
 // ---------------------------------------------------------------- popovers: model, folder
@@ -1859,6 +1877,11 @@ function act(action: string) {
       if (!c) toast("Open a chat first.");
       else if (c.source === "terminal") toast("That chat is already open in a terminal.");
       else send({ type: "open_terminal", chat: c.chat });  // the server says how it went, as a toast
+      break;
+    }
+    case "export": {
+      const c = active && !draft && (view === "chat" || view === "scout") ? chats.get(active) : undefined;
+      if (c) exportChat(c.chat); else toast("Open a chat first.");
       break;
     }
     case "settings": settings.open(); break;

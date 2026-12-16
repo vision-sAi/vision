@@ -159,6 +159,7 @@ def shell_note(runs: list[tuple[str, str, int | None]], max_chars: int = 12_000)
 
 
 COMPACTED = "This conversation was compacted to free its context."  # opens a handoff that carries a chat on (server Chat.compact)
+CATCHUP_START = "Since your last turn the user talked with Vision by voice"  # opens the note of voice turns the session missed
 
 
 def inject_handoff(brain, prompt: str) -> str:
@@ -185,7 +186,7 @@ def inject_handoff(brain, prompt: str) -> str:
     if not catchup:
         return prompt
     return (
-        "Since your last turn the user talked with Vision by voice (those turns were answered by the "
+        f"{CATCHUP_START} (those turns were answered by the "
         f"conversation model, not you). What was said:\n\n{catchup}\n\n---\n\nContinue naturally from "
         f"here; do not mention this note unless asked. The user's next message:\n\n{prompt}"
     )

@@ -484,6 +484,76 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Save an exported chat (GET /chats/{id}/export) on this computer, in Documents/vision, where `/export` puts them
+/// (else Downloads), and answer where it went. `name` comes from the server, so only a plain file name is taken of it.
+#[tauri::command]
+async fn save_export(name: String, text: String) -> Result<String, String> {
+    let dirs: Vec<std::path::PathBuf> = [dirs::document_dir().map(|d| d.join("vision")), dirs::download_dir()].into_iter().flatten().collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut why = "there is no Documents or Downloads folder".to_string();
+        for dir in dirs {
+            match write_new(&dir, &export_file_name(&name), &text) {
+                Ok(path) => return Ok(path.display().to_string()),
+                Err(e) => why = format!("{}: {e}", dir.display()),
+            }
+        }
+        Err(why)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A name from the server as a plain `.md` file name any system takes: no folders, drives or streams (`a:b`),
+/// no hidden file, and none of the names Windows keeps for devices.
+fn export_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let plain: String = base.chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '-' } else { c }).collect();
+    let edges = |c: char| c == '.' || c.is_whitespace();
+    let plain = plain.trim_matches(edges);
+    let stem = match plain.char_indices().rev().nth(2) {
+        Some((at, _)) if plain[at..].eq_ignore_ascii_case(".md") => &plain[..at],
+        _ if plain.eq_ignore_ascii_case("md") => "", // it was only ".md"
+        _ => plain,
+    };
+    let stem: String = stem.chars().take(100).collect();
+    let stem = stem.trim_matches(edges);
+    let device = stem.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (device.strip_prefix("COM").or(device.strip_prefix("LPT"))).is_some_and(|n| n.chars().count() == 1);
+    match stem {
+        "" => "conversation.md".into(),
+        _ if reserved => format!("chat-{stem}.md"),
+        _ => format!("{stem}.md"),
+    }
+}
+
+/// Write `text` to `name` in `dir` (made if need be), or to `name-2`, `-3`… when that is taken: never over a file.
+fn write_new(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::io::{Error, ErrorKind, Write};
+    std::fs::create_dir_all(dir)?;
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    for n in 1..10_000 {
+        let path = dir.join(if n == 1 { format!("{stem}.md") } else { format!("{stem}-{n}.md") });
+        // `create_new` fails on anything already there, a dangling link included, with no gap to race in.
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                return match file.write_all(text.as_bytes()).and_then(|()| file.sync_all()) {
+                    Ok(()) => Ok(path),
+                    Err(e) => {
+                        drop(file);
+                        let _ = std::fs::remove_file(&path); // half a chat is worse than none
+                        Err(e)
+                    }
+                };
+            }
+            // Windows calls a folder of that name "access denied" rather than there already.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists || path.symlink_metadata().is_ok() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Error::new(ErrorKind::AlreadyExists, "too many files with that name"))
+}
+
 /// A file from the paired Vision as raw bytes (a reply's picture from GET /image, an upload's thumbnail).
 #[tauri::command]
 async fn fetch_bytes(link: State<'_, Link>, path: String, query: Option<HashMap<String, String>>) -> Result<tauri::ipc::Response, String> {
@@ -651,11 +721,12 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let model = item("model", "Change Model…", "CmdOrCtrl+Shift+M")?;
     let stop = item("stop", "Stop Reply", "CmdOrCtrl+.")?;
     let terminal = item("open_terminal", "Open in Terminal", "CmdOrCtrl+Shift+T")?;
+    let export = item("export", "Export as Markdown", "CmdOrCtrl+Shift+E")?;
 
     let mut file = SubmenuBuilder::new(app, "File").item(&new_chat).item(&new_scout).separator().item(&connect);
     let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().separator().item(&find).build()?;
     let view = SubmenuBuilder::new(app, "View").item(&board).item(&coming).item(&usage).separator().item(&sidebar).item(&search).separator().fullscreen().build()?;
-    let chat = SubmenuBuilder::new(app, "Chat").item(&model).item(&stop).separator().item(&terminal).build()?;
+    let chat = SubmenuBuilder::new(app, "Chat").item(&model).item(&stop).separator().item(&terminal).item(&export).build()?;
     let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?;
 
     if cfg!(target_os = "macos") {
@@ -1089,7 +1160,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe])
+        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, save_export, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -1226,6 +1297,38 @@ mod tests {
         let mut px = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut px).unwrap();
         assert_eq!(px, [255, 0, 0, 255, 0, 0, 255, 128]);
+    }
+
+    #[test]
+    fn an_exports_name_is_only_ever_a_plain_markdown_file() {
+        assert_eq!(export_file_name("2026-12-16-fix-the-lock.md"), "2026-12-16-fix-the-lock.md");
+        assert_eq!(export_file_name("Été.MD"), "Été.md");
+        assert_eq!(export_file_name("../../.ssh/authorized_keys"), "authorized_keys.md");
+        assert_eq!(export_file_name(r"C:\Windows\System32\evil.exe"), "evil.exe.md");
+        assert_eq!(export_file_name("C:evil.md"), "C-evil.md");
+        assert_eq!(export_file_name("notes.txt:stream"), "notes.txt-stream.md");
+        assert_eq!(export_file_name("a\0b\nc.md. . "), "a-b-c.md");
+        for nothing in ["", ".", "..", "/", "a/", ".md", "..\\", " . "] {
+            assert_eq!(export_file_name(nothing), "conversation.md", "{nothing:?}");
+        }
+        for device in ["con.md", "NUL", "com1.x.md", "LPT9.md"] {
+            assert!(export_file_name(device).starts_with("chat-"), "{device}");
+        }
+        assert_eq!(export_file_name("common.md"), "common.md");
+        assert_eq!(export_file_name(&"é".repeat(300)).chars().count(), 103);
+    }
+
+    #[test]
+    fn an_export_never_lands_on_a_file_that_is_there() {
+        let dir = std::env::temp_dir().join(format!("vision-export-{}", std::process::id())).join("vision");
+        let first = write_new(&dir, "chat.md", "one").unwrap(); // the folder is made
+        let second = write_new(&dir, "chat.md", "two").unwrap();
+        std::fs::create_dir(dir.join("chat-3.md")).unwrap();
+        let fourth = write_new(&dir, "chat.md", "four").unwrap();
+        assert_eq!([&first, &second, &fourth], [&dir.join("chat.md"), &dir.join("chat-2.md"), &dir.join("chat-4.md")]);
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(second).unwrap(), "two");
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]

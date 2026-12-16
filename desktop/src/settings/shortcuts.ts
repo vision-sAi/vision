@@ -37,6 +37,7 @@ const GROUPS: [string, [string, Combo[]][]][] = [
     ["Change model", ["Mod+Shift+KeyM"]],
     ["Stop the reply", ["Mod+Period", "Escape"]],
     ["Open in Terminal", ["Mod+Shift+KeyT"]],
+    ["Export as Markdown", ["Mod+Shift+KeyE"]],
     ["Save a rename, or a message being edited", ["Enter"]],
   ]],
   ["Find in chat", [

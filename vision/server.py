@@ -727,6 +727,8 @@ class Chat:
         self._questions: list[dict] = []
         self._wire: WireSpeaker | None = None
         self._lock = threading.Lock()
+        self._landed = True  # the turn in user_text/partial is in the transcript (whole_history adds one that isn't)
+        self._opened_from: tuple[str, str] | None = None  # (provider, session id) of another provider's conversation carried on here
         # A remote transcript includes typed and spoken turns, never the private worker's JSON.
         # Kept for the lifetime of the chat so reconnecting phones recover voice-only turns too.
         self._transcript: list[dict] | None = None
@@ -1217,6 +1219,22 @@ class Chat:
             rows = fold_checkins(rows, checkins(self.hub.projects.root / self.project))  # one card per check-in
         return rows
 
+    def whole_history(self) -> list[dict]:
+        """Every row of the conversation, for an export. history() holds only the latest; what came before them
+        is in the chat's journal (every turn run here, whichever provider answered), and what came before the
+        chat was opened here in the session it carried on. Reads files: call it off the loop."""
+        from vision.sessions import join_history, session_history
+        from vision.turnjournal import recover
+
+        self.history()
+        with self._lock:
+            rows, running = list(self._transcript or []), _running_rows(self)
+        records = self.journal.read() if self.journal else []
+        if records:
+            rows = join_history(recover(records)["history"], rows, trimmed=len(rows) >= TRANSCRIPT_ROWS)
+        came_from = self._opened_from or _first_session(records) or (self.brain.provider, self.brain.session_id or "")
+        return join_history(session_history(*came_from, limit=0), rows) + running
+
     # -- turn control
     def queue(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
         """`voice`: spoken; `talk`: typed during a call. Both go to the conversation model, so one
@@ -1497,7 +1515,7 @@ class Chat:
                        "duration_ms": int((time.time() - self._started) * 1000)}
                 with self._lock:
                     base = list(self._transcript or [])
-                    self._transcript = [*base, row][-200:]
+                    self._transcript = [*base, row][-TRANSCRIPT_ROWS:]
                 if self.journal:  # a restart before the next turn carries on from the summary too
                     if not self._journal_has_base:
                         self.journal.append("base", history=base)
@@ -1602,7 +1620,7 @@ class Chat:
         from vision.projects import checkin_note, report_note
 
         loop = asyncio.get_running_loop()
-        self.busy, self.partial, self.user_text = True, "", text
+        self.busy, self.partial, self.user_text, self._landed = True, "", text, False
         self.agents, self.tools, self._steers = {}, {}, []
         idle = time.time() - self.updated
         self.updated = time.time()
@@ -1788,7 +1806,8 @@ class Chat:
             if self._transcript is None:
                 self._transcript = []
             self._transcript.extend(entries)
-            self._transcript = self._transcript[-200:]
+            self._transcript = self._transcript[-TRANSCRIPT_ROWS:]
+            self._landed = True
         _record_agents(self.brain.provider, session_id or self.brain.session_id, entries)
         if self._turn_cp is not None or self._recorder is not None:
             await loop.run_in_executor(None, self.end_checkpoint)  # the folder as this reply left it
@@ -1853,6 +1872,32 @@ def _split_timer(chat) -> None:
     chat._started = now
     if chat._asked:
         chat._asked = now
+
+
+TRANSCRIPT_ROWS = 200  # the latest rows a chat keeps in memory once it has run a turn
+
+
+def _running_rows(chat) -> list[dict]:
+    """The exchange under way, as far as it has got, for an export made meanwhile; [] when none is."""
+    if not chat.busy or chat._landed or not chat.user_text:
+        return []
+    partial = chat.partial
+    return [*_turn_entries(chat.user_text, partial, "", partial, [], list(chat._steers)),
+            {"role": "note", "text": "Vision was still replying when this was exported."}]
+
+
+def _first_session(records: list[dict]) -> tuple[str, str] | None:
+    """(provider, session id) of the first provider session in a chat's journal: the one it was opened on, or
+    its first turn's."""
+    from vision.models import provider_for
+
+    model = ""
+    for r in records:
+        if r.get("event") in ("chat", "model"):
+            model = r.get("model") or model
+        if r.get("session_id"):
+            return provider_for(model), r["session_id"]
+    return None
 
 
 _assistant_entry = agentlog.assistant_entry
@@ -1936,6 +1981,7 @@ class LinkedChat:
         self.agents: dict[str, dict] = {}  # this turn's agent rows, as Chat.agents (from the terminal's frames)
         self.tools: dict[str, dict] = {}  # …and its tool calls, as Chat.tools
         self._steers: list[tuple] = []
+        self._landed = True  # as Chat._landed
 
     # -- what the hub reads
     @property
@@ -2008,6 +2054,16 @@ class LinkedChat:
                 first = next((m["text"] for m in self._transcript if m.get("role") == "user" and m.get("text")), "")
                 self.title = _title_from(first)
             return list(self._transcript[-max(1, min(limit, 200)):])
+
+    def whole_history(self) -> list[dict]:
+        """Every row, as Chat.whole_history: what came before the latest is in the terminal's session."""
+        from vision.sessions import join_history, session_history
+
+        self.history()
+        with self._lock:
+            rows, running = list(self._transcript or []), _running_rows(self)
+        return join_history(session_history(self.provider, self.session_id or "", limit=0), rows,
+                            trimmed=len(rows) >= TRANSCRIPT_ROWS) + running
 
     # -- phone → terminal
     def queue(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
@@ -2102,7 +2158,7 @@ class LinkedChat:
                 self._started += time.time() - self._asked
                 self._asked = 0.0
         if kind == "start":
-            self.busy, self.partial, self.user_text = True, "", ev.get("text", "")
+            self.busy, self.partial, self.user_text, self._landed = True, "", ev.get("text", ""), False
             self.agents, self.tools, self._steers = {}, {}, []
             self.updated = self._started = time.time()
             self._asked, self._parts = 0.0, []
@@ -2157,7 +2213,8 @@ class LinkedChat:
                 if self._transcript is None:
                     self._transcript = []
                 self._transcript.extend(entries)
-                self._transcript = self._transcript[-200:]
+                self._transcript = self._transcript[-TRANSCRIPT_ROWS:]
+                self._landed = True
             self.updated = time.time()
             self.busy = bool(ev.get("busy"))
             ev.setdefault("history_id", self.history_id)
@@ -4084,6 +4141,7 @@ class Hub:
         chat = self.open_chat(brain, cfg, title=session_titles().get(info.id) or info.title)
         if info.provider != brain.provider:
             chat._transcript = await loop.run_in_executor(None, session_history, info.provider, info.id)
+            chat._opened_from = (info.provider, info.id)
         chat.updated = time.time()
         return chat, detail
 
@@ -4373,6 +4431,28 @@ def create_app(hub: Hub) -> FastAPI:
     async def history(limit: int = 60, chat: str | None = None) -> list[dict]:
         c = chat_or_404(chat)
         return await asyncio.get_running_loop().run_in_executor(None, c.history, limit)
+
+    @app.get("/chats/{chat_id}/export", dependencies=[Depends(bearer)])
+    async def chat_export(chat_id: str) -> dict:
+        """The whole conversation as Markdown, as /export writes it in a terminal: {filename, markdown}. The app
+        saves it on its own computer. 409 while nothing has been said."""
+        from vision.sessions import export_markdown, export_name, has_content
+
+        c = chat_or_404(chat_id)
+
+        def export() -> dict | None:
+            rows = c.whole_history()
+            if not has_content(rows):
+                return None
+            s = c.summary()
+            title = s.get("title") or ""
+            return {"filename": export_name(title, c.updated),
+                    "markdown": export_markdown(title, c.provider, rows, c.updated, s.get("model") or "")}
+
+        out = await asyncio.get_running_loop().run_in_executor(None, export)
+        if out is None:
+            raise HTTPException(status_code=409, detail="Nothing to export yet: the conversation starts with the first message.")
+        return out
 
     @app.post("/chats/continue", dependencies=[Depends(bearer)])
     async def continue_chat(body: dict) -> dict:

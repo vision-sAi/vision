@@ -907,27 +907,121 @@ def match_window(line: str, needles: list[str], width: int = GREP_WIDTH) -> str:
     return ("…" if start else "") + piece + ("…" if start + width < len(line) else "")
 
 
+def join_history(whole: list[dict], rows: list[dict], *, trimmed: bool = False) -> list[dict]:
+    """`rows` with what came before them in `whole`, a longer record of the same conversation. Where they
+    start is found by their first message; with `trimmed` (rows cut short by a limit, so the first may be one
+    `whole` words differently) by the first of them that is there. Unchanged when they don't meet."""
+    def said(history: list[dict]) -> list[tuple[int, tuple]]:
+        return [(i, (m["role"], m["text"].strip())) for i, m in enumerate(history)
+                if m.get("role") in ("user", "assistant", "checkin") and (m.get("text") or "").strip()]
+
+    full, mine = said(whole), said(rows)
+    for k in range(len(mine) if trimmed else min(1, len(mine))):
+        follow = [key for _, key in mine[k:k + 40]]
+        # The same words can be said twice ("yes"): the place where the most of what follows agrees too.
+        best = max(((sum(a == b for (_, a), b in zip(full[j:], follow)), j) for j, (_, key) in enumerate(full)
+                    if key == follow[0]), default=None)
+        if best:
+            return whole[:full[best[1]][0]] + rows
+    return rows
+
+
+_ATTACHED = re.compile(r"\[Attached (image|file|video): (.+)\]")
+# The rest of what server.with_attachments adds for the brain: a video's frames, and the nudge to open them.
+_ATTACH_NOISE = re.compile(r"\[(?:Video length|Frame) .*\]|Look at the attached image\(s\)\."
+                           r"|Watch the attached video\(s\) through their frames\.|Read the attached file\(s\)\.")
+_VIDEO_SAID = re.compile(r"\[Video audio, transcribed: (.*)\]")
+
+
+def _export_message(text: str) -> str:
+    """A message as the user sent it: its attachments by file name, without their paths on this computer."""
+    if not _ATTACHED.search(text):
+        return text
+    lines = []
+    for line in text.split("\n"):
+        if m := _ATTACHED.fullmatch(line.strip()):
+            lines.append(f"- Attached {m[1]}: {re.split(r'[\\/]', m[2])[-1]}")
+        elif m := _VIDEO_SAID.fullmatch(line.strip()):
+            lines.append(f"  (said in it: {m[1]})")
+        elif not _ATTACH_NOISE.fullmatch(line.strip()):
+            lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def _export_rows(messages: list[dict]) -> list[dict]:
+    """The rows an export writes: a status report's turn and its reply as one, and the notes Vision put ahead of a
+    message for the brain taken off it (what was said on a call goes back to turns of its own)."""
+    from vision.brain import CATCHUP_START, COMPACTED
+    from vision.projects import fold_checkins
+
+    out: list[dict] = []
+    for m in fold_checkins(messages):
+        text = m.get("text") or ""
+        if m.get("role") == "user" and text.startswith((CATCHUP_START, COMPACTED)) and _HANDOFF_MARKER in text:
+            head, text = text.rsplit(_HANDOFF_MARKER, 1)
+            if head.startswith(COMPACTED):
+                out.append({"role": "note", "text": "The conversation before this was compacted into a summary."})
+            else:
+                said = head.partition("What was said:\n\n")[2].rsplit("\n\n---\n\n", 1)[0]
+                out.extend(_transcript_turns(said))
+            m = {**m, "text": text}
+        out.append(m)
+    return out
+
+
+def _export_section(m: dict) -> list[str]:
+    """One row as markdown blocks; [] when there is nothing in it to read."""
+    role, text = m.get("role"), (m.get("text") or "").strip()
+    error = (m.get("error") or "").strip()
+    if role == "note":
+        return ["\n".join(f"> {line}".rstrip() for line in text.splitlines())] if text else []
+    if role == "shell":  # a `!` command the user ran, and what it printed
+        shown = f"$ {text}\n{(m.get('output') or '').rstrip()}".rstrip()
+        fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", shown)), default=0))
+        ended = [f"Exit code {m['code']}"] if m.get("code") else []
+        return ["## You", f"{fence}console\n{shown}\n{fence}", *ended]
+    if role == "user":
+        text = _export_message(text)
+        return ["## You", text] if text else []
+    blocks = [text] if text else []
+    if error and error != text:
+        blocks.append(f"> Vision could not answer: {' '.join(error.split())}")
+    if role == "checkin" and m.get("label"):
+        return [f"## Vision: {m['label']}", *blocks]
+    return ["## Vision", *blocks] if blocks else []
+
+
+def has_content(messages: list[dict]) -> bool:
+    """Whether an export of these rows would hold anything that was said."""
+    return any(_export_section(m) for m in messages)
+
+
 def export_markdown(title: str, provider: str, messages: list[dict], when: float | None = None, model: str = "") -> str:
     """The conversation as markdown: a title, a provider/model/date line, then a section per turn."""
     stamp = datetime.fromtimestamp(when or time.time()).strftime("%Y-%m-%d %H:%M")
     lines = [f"# {title.strip() or 'Vision conversation'}", "", " · ".join(x for x in (_title(provider), model, stamp) if x), ""]
-    for m in messages:
-        text = (m.get("text") or "").strip()
-        if text:
-            lines += [f"## {'You' if m.get('role') == 'user' else 'Vision'}", "", text, ""]
+    for m in _export_rows(messages):
+        for block in _export_section(m):
+            lines += [block, ""]
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def export_path(title: str, when: float | None = None, directory: str = "") -> str:
-    """Where an export goes by default: ~/Documents/vision/<date>-<title-slug>.md, never over an
-    existing file (a -2, -3… suffix)."""
+def export_name(title: str, when: float | None = None) -> str:
+    """An export's file name: <date>-<title-slug>.md."""
     day = datetime.fromtimestamp(when or time.time()).strftime("%Y-%m-%d")
     stem = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:48].rstrip("-") or "conversation"
+    return f"{day}-{stem}.md"
+
+
+def export_path(title: str, when: float | None = None, directory: str = "") -> str:
+    """Where an export goes by default: export_name in ~/Documents/vision, never over an existing file
+    (a -2, -3… suffix)."""
     folder = os.path.expanduser(directory or EXPORT_DIR)
-    path = os.path.join(folder, f"{day}-{stem}.md")
+    stem = export_name(title, when).removesuffix(".md")
+    path = os.path.join(folder, f"{stem}.md")
     n = 2
     while os.path.exists(path):
-        path = os.path.join(folder, f"{day}-{stem}-{n}.md")
+        path = os.path.join(folder, f"{stem}-{n}.md")
         n += 1
     return path
 

@@ -161,6 +161,7 @@
       }
       case "send": window.__sent.push(args.frame); scene.onSend?.(args.frame, emitFrame); return null;
       case "http": return http(args);
+      case "save_export": (window.__saved ??= []).push(args); return `/home/me/Documents/vision/${args.name}`;
       case "upload": return "/home/me/.local/share/vision/uploads/20261024-120000-abc123-file.png";
       case "fetch_bytes": return PNG;
       case "upload_path": return { name: args.path.split("/").pop(), path: `/home/me/.local/share/vision/uploads/x-${args.path.split("/").pop()}` };
