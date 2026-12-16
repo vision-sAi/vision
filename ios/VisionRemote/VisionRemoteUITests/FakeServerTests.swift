@@ -420,6 +420,22 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(named.count, 1, "one row called Voice")
     }
 
+    /// Keep voice loaded: says what each side does, and the switch changes it on the computer.
+    func testKeepVoiceLoadedSaysWhatItDoesAndSwitches() throws {
+        try call("_scene", ["chats": [["chat": "v1", "title": "Voice", "busy": false, "history_id": "h1"]],
+                            "voice_on": true, "voice_warm": true])
+        let settings = launch(["--open", "settings"])
+        let toggle = settings.switches["voiceWarmSwitch"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertTrue(text(settings, containing: "Stays loaded a minute after use").waitForExistence(timeout: 5))
+        shoot(settings, "voice-warm-on")
+        toggle.switches.firstMatch.exists ? toggle.switches.firstMatch.tap() : toggle.tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_voice_warm" && $0["on"] as? Bool == false })
+        XCTAssertTrue(text(settings, containing: "Unloads as soon as it's done").waitForExistence(timeout: 5))
+        shoot(settings, "voice-warm-off")
+        XCTAssertTrue(try sent("voice_mode").isEmpty, "no call, so no voice_mode frame")
+    }
+
     private func voiceSetupScene(_ setup: [String: Any]) throws {
         try call("_scene", ["chats": [["chat": "v1", "title": "Voice", "busy": false, "history_id": "h1"]],
                             "voice_on": true, "voice_setup": setup,
