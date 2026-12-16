@@ -763,7 +763,7 @@ half duplex: nothing is heard while Vision talks.
 
 The desktop app notifies when a reply finishes or a chat asks something while its window isn't in front, when
 an agent's thread is ready for review, and when a
-scout sends its status report. Settings › Notifications has a switch for each, the system's message sound,
+scout reports back from a scheduled run. Settings › Notifications has a switch for each, the system's message sound,
 and quiet hours: every day between two times nothing notifies, while the sidebar and the tray still keep
 count. It also says whether the system lets Vision notify (with a button to ask) and sends a test. Reminders
 are notified by the computer Vision runs on (and a paired phone), not the app. Settings › Shortcuts lists
@@ -789,7 +789,7 @@ it opens. **Coming up** (in the sidebar, or View › Coming Up) lists the remind
 chats, each with how it repeats and when it next runs, a switch to pause it, Run now and Cancel, and follows
 `scheduled` frames as they change. Its short form adds one: a reminder (the words come back as a notification) or
 a prompt sent into a chat you pick, once on a day this week, every day, on weekdays or every week. A scout's
-check-ins stay on the scout's page.
+own schedule stays with the scout (Edit scout).
 
 A chat started from the phone or the desktop app begins on the saved default model (`/default`), in
 `[remote] new_chat_folder` (empty: `[brain] workdir`, else the folder `vision serve` started in) and in
@@ -943,23 +943,25 @@ worktree is fine. `scout_rules` under `[brain]`
 vision project set <id> leash=autonomous rule.publish=never rule.send=default
 ```
 
-**New scout** in the apps asks one thing: what should it do? Say when in the same words ("keep the tests
-green, check every morning", "every weekday at 7, give me three tech stories", "fix the flaky test when I ask")
-and the schedule is read out of them, with what's left as the goal; a line beneath shows the name, the goal
-and when it'll report before you send it (`POST /scouts/draft`, then `POST /scouts {text, workdir?}`). Nothing
-said about when means every morning at 8. More options opens the full form with all of it filled in.
+**New scout** in the apps asks one thing: what should it do? It starts on that as soon as you send it. For one
+that repeats, say when in the same words ("keep the tests green, check every morning", "every weekday at 7, give
+me three tech stories"): the schedule is read out of them, with what's left as the goal, and a line beneath says
+so before you send it ("Starts now, then every morning at 8:00"). With no time named there's no schedule, and "when I
+ask" leaves it waiting for you (`POST /scouts/draft`, then `POST /scouts {text, title?, workdir?, scout?}`).
+Name and look holds its name, colour and look. The apps list a scout by its task ("Fix the tray icon"), with its name beneath: a
+small quick model writes that from a long goal, as it does a chat's title (`[remote] titles`), and Edit scout changes it.
 
 **To review** gathers every scout's finished work into one list, newest first (`GET /needs`). Apply lands its
 branch; a row opens its scout. On the desktop the Scouts heading's count opens the list.
 
 On the phone, the drawer's **Scouts** page lists them by their buddies, with those that have work to review first. A
-scout's chat shows its check-ins and thread reports as cards; the pill at its top opens its sheet: its threads, Library and memory, and Check in now. Its settings
-hold its name, colour and look, and **Leash and check-ins** (the leash, each rule, the schedule). A
+scout's chat shows its scheduled runs and thread reports as cards; the pill at its top opens its sheet: its threads, Library and memory. Its settings
+hold its task, name, colour and look, Wait for review, and its schedule if it has one. A
 finished thread's notification has Land on it, which works from the Lock Screen without opening the app. The
 Scouts widget shows each scout's buddy and how much it has to review.
 
-A scout **checks in** on a schedule you give it (every morning at 8, weekdays at 9, every two hours) or
-when you press Check in now. A check-in is a turn of the project's chat on its own: it's told what
+A scout with a schedule (every morning at 8, weekdays at 9, every two hours) **checks in** on it.
+A check-in is a turn of the project's chat on its own: it's told what
 changed since the last one (what its threads did, new commits in the folder, how long the computer
 slept), works on the goal as its autonomy allows, and ends with a short report, which the apps show as
 a card. One push follows if there's work to review (every time with `notify all`, never with `none`). A

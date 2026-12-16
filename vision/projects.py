@@ -1,7 +1,7 @@
 """Projects: a goal, a folder and instructions around one chat, the way Claude's Projects keep work together.
 
 A project lives in ~/.local/share/vision/projects/<id>/project.json:
-{id, title, goal, instructions, workdirs: [abs path], chat, status: active|paused|archived,
+{id, title, title_by, goal, instructions, workdirs: [abs path], chat, status: active|paused|archived,
 created, updated, settings: {coordinator_model, coordinator_effort, thread_model, thread_effort,
 max_threads, isolation, autonomy, leash, rules, updates, notify}, scout: {name, hue, trait}}.
 
@@ -14,6 +14,9 @@ older name for the same setting (ask, balanced, free) and is kept in step with i
 leaves it to the user (`asks`: it runs only when they tell it to in its chat) or never does; what an action is
 and its default by leash are in ACTIONS. They're enforced where the work happens: the coordinator's and its
 threads' brains get the rules as permission rules (`rule_patterns`), and never is a hard deny.
+
+The title is the scout's task in a few words, and what the apps call it by: the goal's first line until a
+model writes a shorter one (titles.task), or the user's own (`title_by`: goal, auto or user).
 
 Every project is also a scout: `scout` gives it a name, a colour and a trait for the apps'
 buddy avatar, chosen when it's made (`suggest_scout`, never a name, and while there are spares never a
@@ -35,7 +38,8 @@ checkins.jsonl (one line per check-in: when it started and ended, how much work 
 
 A check-in (scheduled.py kind `checkin`, run by the server's Hub.checkin) is a turn of the project's chat
 that starts with `[Check-in]` and a <vision-checkin> block (`checkin_message`): what changed since the last
-one, and to work on the goal and then report in a few lines. History views fold that turn and its reply
+one, and to work on the goal and then report in a few lines. Only a scout whose brief names a time has a
+schedule (`parse_brief`); any other starts on its goal when it's sent (Hub.start_scout). History views fold that turn and its reply
 into one {role: "checkin"} row (`fold_checkins`), which the apps draw as a report card.
 
 A thread that stops reports back to the coordinator as a turn of its own (`report_message`): a
@@ -132,6 +136,11 @@ def _title_from(goal: str) -> str:
         return line
     cut = line[:TITLE_CHARS].rsplit(" ", 1)[0] or line[:TITLE_CHARS]
     return cut.rstrip(" ,;:-") + "…"
+
+
+def title_by(project: dict) -> str:
+    """Who titled a project: "goal" (its first line stands in), "auto" (titles.task wrote it) or "user"."""
+    return project.get("title_by") or ("goal" if project.get("title") == _title_from(project.get("goal") or "-") else "user")
 
 
 def clean_settings(body, old: dict | None = None) -> dict:
@@ -444,8 +453,8 @@ def suggest_scout(goal: str, others: list[dict], scout: dict | None = None) -> d
     return out
 
 
-# A new scout from one sentence ("keep the tests green, check every morning at 8"): when it reports is read out
-# of the words, and what's left is the goal. Nothing said about when: every morning at 8.
+# A new scout from one sentence ("keep the tests green, check every morning at 8"): when it runs is read out of
+# the words, and what's left is the goal. Nothing said about when: no schedule, it starts now and does it once.
 _TIME = r"(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?|noon|midnight)"
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _PARTS = {"morning": "08:00", "afternoon": "14:00", "evening": "18:00", "night": "21:00", "day": "09:00"}
@@ -462,7 +471,6 @@ _WHEN = [
     ("daily", re.compile(_LEAD + r"\b(?:tonight|in\s+the\s+(morning|afternoon|evening))?\s*at\s+" + _TIME + r"\b", re.I)),
 ]
 _NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "six": 6, "eight": 8, "twelve": 12}
-DEFAULT_REPORTS = {"repeat": "daily", "time": "08:00"}
 
 
 def _brief_time(text: str | None, part: str | None = None) -> str:
@@ -485,17 +493,18 @@ def _brief_time(text: str | None, part: str | None = None) -> str:
 
 
 def parse_brief(text: str) -> dict:
-    """One sentence → {goal, reports}: `reports` is what POST …/checkins takes ({repeat: off} for one that only
-    works when asked). The schedule's words are taken out of the goal."""
+    """One sentence → {goal, reports, start}: `reports` is what POST …/checkins takes ({repeat: off} when the
+    words name no time), `start` whether it sets off as soon as it's sent (not one that only works when asked).
+    The schedule's words are taken out of the goal."""
     text = " ".join(str(text or "").split())
-    reports, found = dict(DEFAULT_REPORTS), None
+    reports, start, found = {"repeat": "off"}, True, None
     for kind, pattern in _WHEN:
         m = pattern.search(text)
         if not m:
             continue
         g = m.groups()
         if kind == "on_call":
-            reports = {"repeat": "off"}
+            start = False
         elif kind == "every":
             n = int(g[0]) if g[0].isdigit() else _NUMBERS[g[0].lower()]
             minutes = n * 60 if g[1].lower().startswith("h") else n
@@ -516,35 +525,44 @@ def parse_brief(text: str) -> dict:
         break
     goal = text
     if found is not None:
-        start = found.start()
-        if start == 0:  # "Ping me every evening…": the lead verb is the sentence's own, so it stays
-            start = re.match(_LEAD, found.group(0), re.I).end()
-        goal = text[:start] + text[found.end():]
+        cut = found.start()
+        if cut == 0:  # "Ping me every evening…": the lead verb is the sentence's own, so it stays
+            cut = re.match(_LEAD, found.group(0), re.I).end()
+        goal = text[:cut] + text[found.end():]
     goal = re.sub(r"\s+([,.;:!?])", r"\1", goal)
     goal = re.sub(r"\s{2,}", " ", goal).strip(" ,;:-")
     goal = re.sub(r"\s+(?:and|then)$", "", goal, flags=re.I).strip(" ,;:-")
     if goal:
         goal = goal[0].upper() + goal[1:]
-    return {"goal": goal, "reports": reports}
+    return {"goal": goal, "reports": reports, "start": start}
 
 
-def reports_words(reports: dict) -> str:
-    """"Reports every morning at 8:00", "Reports every 2 hours", "Works only when you ask"."""
+def schedule_words(reports: dict) -> str:
+    """"every morning at 8:00", "every 2 hours", "" for no schedule."""
     repeat = reports.get("repeat")
     if repeat == "off":
-        return "Works only when you ask"
+        return ""
     if repeat == "every":
         m = int(reports.get("every_minutes") or 60)
-        return f"Reports every {m} minutes" if m % 60 else "Reports every hour" if m == 60 else f"Reports every {m // 60} hours"
+        return f"every {m} minutes" if m % 60 else "every hour" if m == 60 else f"every {m // 60} hours"
     at = str(reports.get("time") or "08:00").lstrip("0") or "0:00"
     at = at if not at.startswith(":") else "0" + at
     if repeat == "weekdays":
-        return f"Reports weekdays at {at}"
+        return f"weekdays at {at}"
     if repeat == "weekly":
-        return f"Reports every {_DAYS[int(reports.get('weekday') or 0)].title()} at {at}"
+        return f"every {_DAYS[int(reports.get('weekday') or 0)].title()} at {at}"
     hh = int(str(reports.get("time") or "08:00")[:2])
     part = "morning" if 5 <= hh < 12 else "afternoon" if 12 <= hh < 17 else "evening" if 17 <= hh < 21 else "night"
-    return f"Reports every {part} at {at}"
+    return f"every {part} at {at}"
+
+
+def brief_words(brief: dict) -> str:
+    """When a scout from this brief (parse_brief) works: "Starts now", "Starts now, then every morning at 8:00",
+    "Works only when you ask"."""
+    if not brief["start"]:
+        return "Works only when you ask"
+    then = schedule_words(brief["reports"])
+    return f"Starts now, then {then}" if then else "Starts now"
 
 
 def _working_mood(activity: str) -> str:
@@ -656,7 +674,13 @@ def clean(body: dict, old: dict | None = None) -> dict:
     if len(goal) > GOAL_CHARS:
         raise ValueError(f"keep the goal under {GOAL_CHARS} characters; put the rest in the instructions")
     project["goal"] = goal
-    project["title"] = str(project.get("title") or "").strip()[:TITLE_CHARS] or _title_from(goal)
+    title = str(project.get("title") or "").strip()[:TITLE_CHARS]
+    by = title_by(old) if old else "goal"
+    if title and title != (old or {}).get("title"):
+        by = "user"
+    elif not title or (by != "user" and goal != (old or {}).get("goal")):
+        title, by = _title_from(goal), "goal"  # none of its own, or another goal than the one it was written for
+    project["title"], project["title_by"] = title, by
     instructions = str(project.get("instructions") or "").strip()
     if len(instructions) > INSTRUCTION_CHARS:
         raise ValueError(f"keep the instructions under {INSTRUCTION_CHARS} characters")
@@ -748,7 +772,7 @@ def prompt_section(project: dict | None) -> str:
     if not project:
         return ""
     settings = clean_settings({}, project.get("settings"))
-    lines = [f'This chat is the user\'s project "{project.get("title") or "untitled"}" and you are its coordinator: you '
+    lines = ["This chat is one of the user's projects and you are its coordinator: you "
              "scope what the user asks, do quick things yourself, hand longer or parallel work to threads, review "
              "what they bring back and keep everything aimed at the goal.",
              f"Goal: {project.get('goal', '').strip()}"]
@@ -869,7 +893,7 @@ def recap(transcript: list[dict]) -> str:
 
     said = [m for m in transcript if m.get("role") in ("user", "assistant") and not report_note(m.get("text") or "")
             or m.get("role") == "checkin" and m.get("text")]
-    said = [{**m, "role": "assistant", "text": f"({m.get('label') or 'Status report'}) {m['text']}"} if m["role"] == "checkin" else m
+    said = [{**m, "role": "assistant", "text": f"({m.get('label') or 'Report'}) {m['text']}"} if m["role"] == "checkin" else m
             for m in said]
     return format_transcript(said, max_chars=RECAP_CHARS)
 
@@ -935,10 +959,10 @@ def unwrap_turn(text: str) -> tuple[str, str]:
 
 # -- check-ins: a scout's turn on its own, on its schedule
 def checkin_label(started: float) -> str:
-    """Morning check-in, Afternoon…, Evening…, Night…, by the hour it started."""
+    """Morning report, Afternoon…, Evening…, Night…, by the hour it started."""
     hour = datetime.fromtimestamp(started).hour
     part = "Morning" if 5 <= hour < 12 else "Afternoon" if 12 <= hour < 17 else "Evening" if 17 <= hour < 22 else "Night"
-    return f"{part} status report"
+    return f"{part} report"
 
 
 def _ago(seconds: float) -> str:
@@ -956,13 +980,13 @@ def checkin_message(started: float, since: float | None, changes: list[str], *, 
     `asleep_s`: how much of the time since the last one the computer slept."""
     label = checkin_label(started)
     data = {"started": round(started, 1), "since": round(since, 1) if since else None, "why": why}
-    when = (f"The last one was {_ago(started - since)} ago" if since else "This is its first status report") + (
+    when = (f"The last one was {_ago(started - since)} ago" if since else "This is its first run on the schedule") + (
         f", and the computer slept for {_ago(asleep_s)} of that." if asleep_s >= 300 else ".")
     late = (f" It was due at {datetime.fromtimestamp(missed).strftime('%H:%M on %a %d %b')}, but this computer was asleep "
             "or Vision was off, so it runs now, once." if missed else "")
-    asked = "The user asked for it just now." if why == "now" else "It's the project's scheduled status report."
+    asked = "The user asked for it just now." if why == "now" else "It's the project's schedule."
     lines = [f"{CHECKIN_PREFIX}{label}", f"{CHECKIN_OPEN}{json.dumps(data)}{CHECKIN_CLOSE}",
-             f"A status report, from Vision, not the user's words. {asked} {when}{late}"]
+             f"Time to work on the goal. This is from Vision, not the user's words. {asked} {when}{late}"]
     if changes:
         lines.append("Since then:")
         lines.extend(f"- {_cut(c, 200)}" for c in changes[:20])
@@ -981,7 +1005,7 @@ def checkin_of(text: str) -> dict | None:
     """{label, started, since, why} of a check-in turn, or None when the text is no check-in."""
     if not text.startswith(CHECKIN_PREFIX):
         return None
-    label = text[len(CHECKIN_PREFIX):].split("\n", 1)[0].strip() or "Status report"
+    label = text[len(CHECKIN_PREFIX):].split("\n", 1)[0].strip() or "Report"
     data: dict = {}
     if CHECKIN_OPEN in text and CHECKIN_CLOSE in text:
         try:
@@ -1245,6 +1269,16 @@ class ProjectStore:
                 project["scout"] = suggest_scout(project["goal"], self._other_scouts(self._projects, project["id"]),
                                                  project.get("scout"))
             self._projects[project["id"]] = project
+            self._save(project)
+            return dict(project)
+
+    def set_title(self, pid: str, title: str, goal: str) -> dict | None:
+        """The title titles.task wrote for `goal`, unless the user named the project or changed its goal meanwhile."""
+        with self._lock:
+            project = self._projects.get(pid)
+            if project is None or not title or title_by(project) != "goal" or project["goal"] != goal:
+                return None
+            project["title"], project["title_by"] = title[:TITLE_CHARS], "auto"
             self._save(project)
             return dict(project)
 

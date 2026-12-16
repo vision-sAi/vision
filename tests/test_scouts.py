@@ -55,18 +55,44 @@ class BriefTest(unittest.TestCase):
             "Digest new Rust crates every friday at 5pm": ("Digest new Rust crates", {"repeat": "weekly", "weekday": 4, "time": "17:00"}),
             "Ping me every evening at 6 with what changed": ("Ping me with what changed", {"repeat": "daily", "time": "18:00"}),
             "Every morning, read the news and give me three stories": ("Read the news and give me three stories", {"repeat": "daily", "time": "08:00"}),
-            "Fix the flaky tests only when I ask": ("Fix the flaky tests", {"repeat": "off"}),
-            "watch this page for a price drop": ("Watch this page for a price drop", {"repeat": "daily", "time": "08:00"}),
+            "Fix the flaky tests only when I ask": ("Fix the flaky tests", {"repeat": "off"}, False),
+            "watch this page for a price drop": ("Watch this page for a price drop", {"repeat": "off"}),  # no time said: no schedule
         }
-        for text, (goal, reports) in cases.items():
-            self.assertEqual(projects.parse_brief(text), {"goal": goal, "reports": reports}, text)
+        for text, (goal, reports, *start) in cases.items():
+            self.assertEqual(projects.parse_brief(text), {"goal": goal, "reports": reports, "start": start != [False]}, text)
 
     def test_the_words_the_apps_show(self):
-        w = projects.reports_words
-        self.assertEqual(w({"repeat": "daily", "time": "08:00"}), "Reports every morning at 8:00")
-        self.assertEqual(w({"repeat": "every", "every_minutes": 60}), "Reports every hour")
-        self.assertEqual(w({"repeat": "weekly", "weekday": 4, "time": "17:00"}), "Reports every Friday at 17:00")
-        self.assertEqual(w({"repeat": "off"}), "Works only when you ask")
+        w = lambda text: projects.brief_words(projects.parse_brief(text))  # noqa: E731
+        self.assertEqual(w("Fix the tray icon"), "Starts now")
+        self.assertEqual(w("Read the news every morning"), "Starts now, then every morning at 8:00")
+        self.assertEqual(w("Triage issues hourly"), "Starts now, then every hour")
+        self.assertEqual(w("Digest crates every friday at 5pm"), "Starts now, then every Friday at 17:00")
+        self.assertEqual(w("Fix the tests when I ask"), "Works only when you ask")
+
+    def test_the_title_is_the_goals_until_one_is_written_or_given(self):
+        p = clean({"goal": "Look into why the tray icon goes missing after the computer sleeps, and fix it"})
+        self.assertEqual(p["title_by"], "goal")
+        self.assertTrue(p["title"].startswith("Look into why") and p["title"].endswith("…"))
+        self.assertEqual(clean({"goal": "Fix the menu"}, p)["title"], "Fix the menu")
+        auto = {**p, "title": "Fix the tray icon", "title_by": "auto"}
+        self.assertEqual(clean({"instructions": "be brief"}, auto)["title"], "Fix the tray icon")
+        self.assertEqual(clean({"goal": "Fix the menu"}, auto)["title_by"], "goal")  # another job: named again
+        own = clean({"title": "Tray"}, auto)
+        self.assertEqual((own["title_by"], clean({"goal": "Fix the menu"}, own)["title"]), ("user", "Tray"))
+        old = {k: v for k, v in p.items() if k != "title_by"}  # from before titles were written
+        self.assertEqual(projects.title_by(old), "goal")
+        self.assertEqual(projects.title_by({**old, "title": "Mine"}), "user")
+
+    def test_a_written_title_never_replaces_the_users(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = ProjectStore(Path(d))
+            p = s.upsert({"goal": "Look into why the tray icon goes missing"})
+            self.assertIsNone(s.set_title(p["id"], "Fix the tray", "another goal"))
+            self.assertIsNone(s.set_title(p["id"], "", p["goal"]))
+            self.assertEqual(s.set_title(p["id"], "Fix the tray", p["goal"])["title"], "Fix the tray")
+            self.assertIsNone(s.set_title(p["id"], "Again", p["goal"]))
+            mine = s.upsert({"goal": "Look into it", "title": "Mine"})
+            self.assertIsNone(s.set_title(mine["id"], "Theirs", mine["goal"]))
 
 
 class StoreTest(unittest.TestCase):
@@ -267,8 +293,8 @@ class CheckinTurnTest(unittest.TestCase):
         self.assertIn("- “Tray” finished: fixed", text)
         info = checkin_of(text)
         self.assertEqual((info["started"], info["why"]), (started, "scheduled"))
-        self.assertTrue(info["label"].endswith("status report"))
-        self.assertIn("This is its first status report", checkin_message(started, None, []))
+        self.assertTrue(info["label"].endswith("report"))
+        self.assertIn("This is its first run on the schedule", checkin_message(started, None, []))
         self.assertIsNone(checkin_of("hello"))
         self.assertEqual(unwrap_turn(text)[0], "checkin")
 
@@ -286,7 +312,7 @@ class CheckinTurnTest(unittest.TestCase):
             self.assertEqual((card["text"], card["started"], card["ended"], card["needs_you"], card["duration_ms"]),
                              ("Fixed the tray.", 500.0, 530.0, 2, 30000))
             self.assertEqual(folded[3]["text"], "")  # still running
-            self.assertNotIn("Status report", projects.recap(rows[:2]))
+            self.assertNotIn("(Report)", projects.recap(rows[:2]))
 
     def test_turn_entries_mark_the_checkin(self):
         from vision.agentlog import turn_entries
@@ -299,9 +325,11 @@ class _Reporter(_Brain):
     """A coordinator that answers a check-in with a short report."""
 
     prompts: list = []
+    alone: list = []  # whether each ran with nobody there to ask
 
     def ask(self, prompt, **_):
         _Reporter.prompts.append(prompt)
+        _Reporter.alone.append(getattr(self, "unattended", False))
         self.session_id = "s1"
         return SimpleNamespace(text="Fixed the tray icon on its branch.\nThe change is ready for your review.", session_id="s1",
                                model="m", error="", is_error=False)
@@ -358,7 +386,7 @@ class CheckinServerTest(unittest.TestCase):
             started = self._until(ws, lambda ev: ev["type"] == "checkin")
             self.assertEqual(started["state"], "started")
             begun = self._until(ws, lambda ev: ev["type"] == "start")
-            self.assertTrue(begun["note"].endswith("status report"))  # shown as a note, not as the user's words
+            self.assertTrue(begun["note"].endswith("report"))  # shown as a note, not as the user's words
             done = self._until(ws, lambda ev: ev["type"] == "checkin")
             self.assertEqual((done["state"], done["needs_you"]), ("done", 1))
             self.assertIn("Fixed the tray icon", done["summary"])
@@ -371,7 +399,7 @@ class CheckinServerTest(unittest.TestCase):
             kinds = [e["kind"] for e in tc.get(f"/projects/{p['id']}/activity", headers=self.auth).json()["events"]]
             self.assertEqual(kinds[:2], ["checkin_done", "checkin"])
             # One push, because there's work to review (notify is needs_you).
-            self.assertEqual(self.pushed, [("Atlas sent a status report · 1 to review", "Fixed the tray icon on its branch.")])
+            self.assertEqual(self.pushed, [("Triage issues · 1 to review", "Fixed the tray icon on its branch.")])
 
     def test_schedule_skips_and_catch_up(self):
         from fastapi.testclient import TestClient
@@ -437,18 +465,43 @@ class CheckinServerTest(unittest.TestCase):
 class QuickScoutTest(unittest.TestCase):
     setUp = CheckinServerTest.setUp
 
+    def _said(self, project: dict) -> str:
+        """The first thing said in a project's chat, once its turn has run."""
+        chat = self.hub.chats[project["chat"]]
+        end = time.time() + 5
+        while chat.busy and time.time() < end:
+            time.sleep(0.02)
+        return next(r["text"] for r in chat.history() if r["role"] == "user")
+
+    def test_a_long_goal_gets_a_short_title(self):
+        from fastapi.testclient import TestClient
+
+        with patch("vision.titles.ask", return_value="Fix the tray icon"), TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/scouts", json={"text": "Look into why the tray icon goes missing after sleep and fix it"}, headers=self.auth).json()
+            end = time.time() + 5
+            while self.hub.projects.get(p["id"])["title_by"] != "auto" and time.time() < end:
+                time.sleep(0.02)
+            self.assertEqual(self.hub.projects.get(p["id"])["title"], "Fix the tray icon")
+            self.assertEqual(self.hub.chats[p["chat"]].title, "Fix the tray icon")
+
     def test_one_sentence_makes_a_scout_with_its_schedule(self):
         from fastapi.testclient import TestClient
 
         with TestClient(self.server.create_app(self.hub)) as tc:
             draft = tc.post("/scouts/draft", json={"text": "Tidy the notes every weekday at 9"}, headers=self.auth).json()
-            self.assertEqual((draft["goal"], draft["words"]), ("Tidy the notes", "Reports weekdays at 9:00"))
+            self.assertEqual((draft["goal"], draft["words"]), ("Tidy the notes", "Starts now, then weekdays at 9:00"))
             self.assertIn(draft["scout"]["name"], SCOUT_NAMES)
             p = tc.post("/scouts", json={"text": "Tidy the notes every weekday at 9", "workdir": self.dir.name}, headers=self.auth).json()
             self.assertEqual((p["goal"], p["scout"]["name"]), ("Tidy the notes", draft["scout"]["name"]))
             task = self.hub.schedule.for_project(p["id"])
             self.assertEqual((task["repeat"], task["time"]), ("weekdays", "09:00"))
+            self.assertEqual(self._said(p), "Tidy the notes")  # and it has started: its goal is the first message
+            self.assertTrue(_Reporter.alone[-1])  # with nobody there to ask
+            once = tc.post("/scouts", json={"text": "Fix the tray icon", "title": "Tray"}, headers=self.auth).json()
+            self.assertEqual((once["title"], self._said(once)), ("Tray", "Fix the tray icon"))
+            self.assertIsNone(self.hub.schedule.for_project(once["id"]))  # nothing said about when: no schedule
             asked = tc.post("/scouts", json={"text": "Fix the flaky test when I ask", "scout": {"name": "Bo"}}, headers=self.auth).json()
+            self.assertEqual(asked["chat"], "")  # only when asked: not started
             self.assertEqual(asked["scout"]["name"], "Bo")
             self.assertIsNone(self.hub.schedule.for_project(asked["id"]))
             self.assertEqual(asked["leash"], "checkins")

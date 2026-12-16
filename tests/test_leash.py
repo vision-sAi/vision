@@ -321,7 +321,7 @@ class PhoneTest(unittest.TestCase):
             self.assertEqual(len(scouts), 1)
             s = scouts[0]
             self.assertEqual((s["id"], s["needs"], s["line"], s["mood"]), (p["id"], 0, "resting", "asleep"))
-            self.assertEqual(set(s), {"id", "name", "hue", "trait", "mood", "needs", "line", "next_checkin"})
+            self.assertEqual(set(s), {"id", "title", "name", "hue", "trait", "mood", "needs", "line", "next_checkin"})
 
 
 def asyncio_run(hub, coro):

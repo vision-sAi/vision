@@ -50,7 +50,7 @@ class PromptSectionTest(unittest.TestCase):
         self.assertEqual(prompt_section(None), "")
         p = clean({"goal": "Fix the build", "title": "Build", "instructions": "Never push.", "workdirs": ["/a", "/b"]})
         text = prompt_section(p)
-        self.assertIn('project "Build"', text)
+        self.assertNotIn("Build", text)  # the title can be written while the first turn runs: it mustn't restart it
         self.assertIn("Goal: Fix the build", text)
         self.assertIn("Never push.", text)
         self.assertIn(f"{A}, {B}", text)

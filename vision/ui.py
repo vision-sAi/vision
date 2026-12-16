@@ -2605,9 +2605,13 @@ def scout_state(project: dict) -> tuple[str, str] | None:
     return SCOUT_WORDS.get(project.get("mood") or "")
 
 
+def _short(title: str, n: int = 28) -> str:
+    return title if len(title) <= n else title[: n - 1].rstrip(" ,;:-") + "…"
+
+
 def scout_fragments(projects: list[dict], shown: int = SCOUTS_SHOWN) -> list[tuple[str, str]]:
     """The scouts at the head of the status row, up to `shown`, those with work to review first: a dot in the
-    scout's own colour (its buddy's body), its name in bold and what it is up to (scout_state)."""
+    scout's own colour (its buddy's body), its task in bold and what it is up to (scout_state)."""
     rows = [(p, st) for p in projects or [] if (st := scout_state(p))]
     rows.sort(key=lambda r: not scout_needs(r[0]))  # stable: otherwise the server's order, latest first
     out: list[tuple[str, str]] = []
@@ -2616,7 +2620,7 @@ def scout_fragments(projects: list[dict], shown: int = SCOUTS_SHOWN) -> list[tup
         if out:
             out.append(("", "   "))
         out += [(f"fg:{hsl(float(scout.get('hue') or 0), 54, 55)}", "● "),
-                (f"bold fg:{TEXT}", scout.get("name") or p.get("title") or "scout"), (f"fg:{colour}", " " + words)]
+                (f"bold fg:{TEXT}", _short(p.get("title") or scout.get("name") or "scout")), (f"fg:{colour}", " " + words)]
     return out
 
 

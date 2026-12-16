@@ -87,7 +87,7 @@ chat whose message (or title) holds every word of q, newest chat first, the snip
 Projects (projects.py, runs.py): /projects (list, make or edit), /projects/adopt (POST {chat} or {session_id,
 provider?}: an open chat becomes a project's, as it is), /projects/{id} (one; DELETE archives),
 …/open, …/pause, …/resume, …/delete (a retired one, for good), …/memory (GET, POST {fact}, DELETE …/memory/{n}), …/activity (GET ?limit=&since=:
-the events, newest first), …/checkin (POST: check in now), …/checkins (POST the check-in schedule), …/threads (list, POST starts
+the events, newest first), …/checkin (POST: run its scheduled turn now), …/checkins (POST its schedule), …/threads (list, POST starts
 one {objective, title?, edits?, after?}), …/threads/{tid} (one, with its run log) and its …/tell, …/message
 (the user's own, from the phone), …/stop, …/resolve, …/land, …/diff (what landing brings in; ?path= for one
 file's patch) and …/history; GET /library?project= is a
@@ -693,6 +693,7 @@ class Chat:
         self.id = chat_id or secrets.token_hex(6)
         self.cfg = cfg
         self.project = ""  # the id of the project this chat is the chat of (projects.py), "" for none
+        self._alone_text = ""  # a scout's goal, sent as its first turn (Hub.start_scout): nobody is there to ask
         self._project_prompt = ""  # …and what its brain is told about it every turn
         self.auto_steps = 0  # thread reports run here since the user last said anything (projects.AUTO_STEPS)
         self._call_until = 0.0  # a call is taken to be on until then: a while after the last thing said on one
@@ -1718,8 +1719,10 @@ class Chat:
         if self.shell_notes and driver is self.brain:
             self.brain.shell, self.shell_notes = "\n\n".join(self.shell_notes), []  # inject_handoff puts them ahead of the message
         self.brain.on_mode_change = self._mode_switched
-        # A check-in or a thread's report runs while the user is away: a call that asks first is skipped, not asked.
-        self.brain.unattended = bool(self.project) and text.startswith((CHECKIN_PREFIX, REPORT_PREFIX))
+        # A check-in, a thread's report or a scout's start runs while the user is away: a call that asks first is
+        # skipped, not asked.
+        self.brain.unattended = bool(self.project) and (text.startswith((CHECKIN_PREFIX, REPORT_PREFIX)) or text == self._alone_text)
+        self._alone_text = ""
         self.brain.on_steer_taken = self._steer_landed
         prompt = text
         if self.project:
@@ -2259,6 +2262,7 @@ class Hub:
         self._project_opening: dict[str, asyncio.Future] = {}  # project id → its chat on the way (one per project)
         self.threads: dict = {}  # project id → its ProjectThreads (runs.py), made when first needed
         self._moods: dict[str, str] = {}  # project id → the mood its scout was last shown in
+        self._titled: set[tuple[str, str]] = set()  # (project, goal) a title was asked for (title_soon)
         self._checkins: dict[str, float] = {}  # chat id → when the check-in it's running started
         self._own_rules = (list(cfg.brain.ask_tools or []), list(cfg.brain.denied_tools or []))  # [brain]'s, for threads
         from vision.projects import set_default_rules
@@ -2610,11 +2614,10 @@ class Hub:
             workdir = os.path.abspath(os.path.expanduser(self.cfg.brain.workdir)) if self.cfg.brain.workdir else os.getcwd()
         project = self.projects.upsert({"goal": str(task.get("prompt") or ""), "title": str(task.get("title") or ""),
                                         "workdirs": [workdir]})
-        name = (project.get("scout") or {}).get("name") or project.get("title") or "Scout"
         fields = {k: task[k] for k in ("repeat", "time", "date", "weekday", "every_minutes", "enabled") if k in task}
         try:
             self.schedule.upsert({"kind": "checkin", "project": project["id"], "prompt": "",
-                                  "title": f"{name}'s status report", **fields})
+                                  "title": project["title"], **fields})
         except (TypeError, ValueError):
             self.projects.delete(project["id"])
             raise
@@ -2874,6 +2877,8 @@ class Hub:
 
     async def _watch_schedule(self) -> None:
         self.fold_tasks_into_scouts()
+        for project in self.projects.list():
+            self.title_soon(project)  # one from before titles were written, or whose model wasn't there
         while True:
             try:
                 for task in self.schedule.due():
@@ -3252,11 +3257,11 @@ class Hub:
             line = (review_words(needs) if needs else "paused" if project.get("status") == "paused"
                     else "working" if "working" in states else "when asked" if leash == "on_call" else "resting")
             scout = project.get("scout") or {}
-            out.append({"id": project["id"], "name": scout.get("name") or project.get("title") or "Scout",
+            out.append({"id": project["id"], "title": project["title"], "name": scout.get("name") or project.get("title") or "Scout",
                         "hue": scout.get("hue", 205), "trait": scout.get("trait") or "antenna",
                         "mood": mood(project, threads), "needs": needs, "line": line,
                         "next_checkin": (task or {}).get("next_run") if leash != "on_call" else None})
-        return sorted(out, key=lambda x: (-x["needs"], x["name"].casefold()))
+        return sorted(out, key=lambda x: (-x["needs"], x["title"].casefold()))
 
     def _glance_chats(self, count: int = 3) -> list[dict]:
         """The Recent Chats widget: the chats last spoken in, each with the opening of its latest reply (as
@@ -3315,7 +3320,7 @@ class Hub:
         out = []
         for project in self.projects.list():
             scout = project.get("scout") or {}
-            who = {"project": project["id"], "name": scout.get("name") or project.get("title") or "Scout",
+            who = {"project": project["id"], "task": project["title"], "name": scout.get("name") or project.get("title") or "Scout",
                    "hue": scout.get("hue", 205), "trait": scout.get("trait") or "antenna"}
             pt = self.threads.get(project["id"])
             if pt is None and (self.projects.root / project["id"] / "threads.json").exists():
@@ -3481,18 +3486,17 @@ class Hub:
             record_checkin(folder, record)
         except OSError as e:
             self.log(f"project {pid}: couldn't keep the check-in: {e}")
-        name = (project.get("scout") or {}).get("name") or project.get("title") or "Your scout"
         words = review_words(reviews) or "nothing to review"
-        event = log_activity(folder, "checkin_done", f"Status report: {words}" if not error else f"Status report stopped: {error}")
+        event = log_activity(folder, "checkin_done", f"Reported: {words}" if not error else f"Stopped: {error}")
         self.post({"type": "activity", "project": pid, "event": event})
-        self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "done", "label": info.get("label") or "Status report",
+        self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "done", "label": info.get("label") or "Report",
                    "started": round(started, 1), "ended": round(ended, 1), "summary": (reply or "")[:SUMMARY_CHARS],
                    "needs_you": reviews, **({"error": error} if error else {})})
         self.post_project(project)
         notify = (project.get("settings") or {}).get("notify") or "needs_you"
         if notify == "all" or (notify == "needs_you" and (reviews or error)):
             first = next((ln.strip() for ln in (reply or "").splitlines() if ln.strip()), "")
-            self.push(f"{name} sent a status report" + (f" · {words}" if reviews else ""), error or first[:180] or words, chat.id, project=pid)
+            self.push(project["title"] + (f" · {words}" if reviews else ""), error or first[:180] or words, chat.id, project=pid)
 
     def moods_changed(self) -> None:
         """Projects whose scout's mood is no longer the one the apps were shown (a thread changed, or time
@@ -3690,6 +3694,48 @@ class Hub:
                     chat.switch_when_free(new["coordinator_model"], new.get("coordinator_effort") or None)
             self.post(chat.summary())
         self.post_project(project)
+        self.title_soon(project)
+
+    def title_soon(self, project: dict) -> None:
+        """Have a model put a new project's task in a few words (titles.task), in the background, while its goal's
+        first line stands in. Never over a title the user gave; one try for each goal."""
+        from vision.projects import title_by
+
+        if title_by(project) != "goal" or project.get("status") == "archived" or not self.cfg.remote.titles:
+            return
+        key = (project["id"], project["goal"])
+        if key in self._titled:
+            return
+        self._titled.add(key)
+
+        def write() -> None:
+            from vision import titles
+
+            try:
+                title = titles.task(project["goal"], providers=getattr(self.cfg.providers, "enabled", None))
+                named = self.projects.set_title(project["id"], title, project["goal"])
+            except Exception as e:  # noqa: BLE001  a title is never worth a traceback in the server's log
+                self.log(f"project {project['id']}: title not written: {e}")
+                return
+            if named is None:
+                return
+            self.log(f"project {named['id']}: title: {named['title']}")
+            if (chat := self.project_chat(named)) is not None:
+                chat.title = named["title"]
+                self.post(chat.summary())
+            self.post_project(named)
+        threading.Thread(target=write, daemon=True).start()
+
+    async def start_scout(self, project: dict) -> None:
+        """Set a new scout off: its goal is the first message in its chat, run as a turn with nobody there to
+        ask. One that can't open its chat is left for the user to open."""
+        try:
+            chat = await self.open_project_chat(project)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"project {project['id']}: couldn't open its chat to start: {e}")
+            return
+        chat._alone_text = project["goal"]
+        chat.queue(project["goal"], speak=False, voice=False)
 
     def delete_project(self, project: dict) -> list[str]:
         """A retired project gone for good: its threads stopped and their worktrees removed (one with work
@@ -5056,30 +5102,37 @@ def create_app(hub: Hub) -> FastAPI:
         return hub.view_project(project)
 
     def scout_draft(body: dict) -> dict:
-        from vision.projects import parse_brief, reports_words, suggest_scout
+        from vision.projects import brief_words, parse_brief, suggest_scout
 
         brief = parse_brief(str(body.get("text") or ""))
         others = [p.get("scout") or {} for p in hub.projects.list()]
-        return {**brief, "words": reports_words(brief["reports"]), "scout": suggest_scout(brief["goal"], others)}
+        return {**brief, "words": brief_words(brief), "scout": suggest_scout(brief["goal"], others)}
 
     @app.post("/scouts/draft", dependencies=[Depends(bearer)])
     async def scouts_draft(body: dict) -> dict:
-        """What one sentence {text} would make: {goal, reports, words ("Reports every morning at 8:00"),
+        """What one sentence {text} would make: {goal, reports, start, words ("Starts now, then every morning at 8:00"),
         scout: {name, hue, trait}}. Nothing is saved; the apps show it as you type."""
         return scout_draft(body)
 
     @app.post("/scouts", dependencies=[Depends(bearer)])
     async def scouts_new(body: dict) -> dict:
-        """A new scout from one sentence {text, workdir?, scout?, settings?}: the goal, when it reports and whether it only
-        works when asked come out of the words (POST /scouts/draft shows them first). Answers the project."""
+        """A new scout from one sentence {text, title?, workdir?, scout?, settings?}: the goal, any schedule and whether
+        it only works when asked come out of the words (POST /scouts/draft shows them first). Unless it only works
+        when asked, it starts on the goal now. Answers the project."""
         draft = scout_draft(body)
         if not draft["goal"]:
             raise HTTPException(status_code=400, detail="say what it should do")
         scout = {**draft["scout"], **{k: v for k, v in (body.get("scout") or {}).items() if v not in (None, "")}}
         project = await projects_save({"goal": draft["goal"], "scout": scout,
+                                       **({"title": body["title"]} if str(body.get("title") or "").strip() else {}),
                                        **({"workdir": body["workdir"]} if body.get("workdir") else {}),
                                        **({"settings": body["settings"]} if body.get("settings") else {})})
-        return await project_checkins(project["id"], draft["reports"])
+        if draft["reports"]["repeat"] != "off":
+            project = await project_checkins(project["id"], draft["reports"])
+        if draft["start"]:
+            await hub.start_scout(project)
+            project = hub.view_project(hub.projects.get(project["id"]) or project)  # with its chat
+        return project
 
     @app.get("/needs", dependencies=[Depends(bearer)])
     async def needs_list() -> list[dict]:
@@ -5180,13 +5233,13 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/projects/{ref}/checkin", dependencies=[Depends(bearer)])
     async def project_checkin(ref: str) -> dict:
-        """Check in now (the apps' Check in now): a check-in turn in the project's chat. Answers {chat}."""
+        """Run a scout's scheduled turn now (a button older apps have). Answers {chat}."""
         project = project_or_404(ref)
         if project.get("status") in ("archived", "paused"):
             raise HTTPException(status_code=409, detail=f"that project is {project['status']}")
         chat = await hub.checkin(project["id"], why="now")
         if chat is None:
-            raise HTTPException(status_code=409, detail="it couldn't send a status report now")
+            raise HTTPException(status_code=409, detail="it couldn't start now")
         return {"chat": chat.id}
 
     @app.post("/projects/{ref}/checkins", dependencies=[Depends(bearer)])
@@ -5199,11 +5252,10 @@ def create_app(hub: Hub) -> FastAPI:
             if old is not None:
                 hub.schedule.delete(old["id"])
         else:
-            name = (project.get("scout") or {}).get("name") or project.get("title") or "Scout"
             fields = {k: body[k] for k in ("repeat", "time", "weekday", "every_minutes", "enabled") if k in body}
             try:
                 hub.schedule.upsert({**({"id": old["id"]} if old else {}), "kind": "checkin", "project": project["id"],
-                                     "title": f"{name}'s status report", "prompt": "", **fields})
+                                     "title": project["title"], "prompt": "", **fields})
             except (TypeError, ValueError) as e:
                 raise HTTPException(status_code=400, detail=str(e)) from None
         hub.post({"type": "scheduled"})

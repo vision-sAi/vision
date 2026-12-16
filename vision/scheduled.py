@@ -127,11 +127,11 @@ def clean(body: dict, old: dict | None = None) -> dict:
     if task["kind"] == "checkin":
         task["project"] = str(task.get("project") or "")
         if not task["project"]:
-            raise ValueError("a status report needs its project")
+            raise ValueError("a scout's schedule needs its project")
     elif not task["prompt"]:
         raise ValueError("a scheduled task needs a prompt")
     task["title"] = (str(task.get("title") or "").strip()[:80] or task["prompt"].splitlines()[0][:60]
-                     if task["prompt"] else str(task.get("title") or "").strip()[:80] or "Status report")
+                     if task["prompt"] else str(task.get("title") or "").strip()[:80] or "Scout")
     if task.get("repeat") not in REPEATS:
         raise ValueError(f"repeat must be one of {', '.join(REPEATS)}")
     if task["repeat"] == "every":
