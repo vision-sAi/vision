@@ -1000,6 +1000,37 @@ class SubagentTests(unittest.TestCase):
         brain.session_id = "s2"  # another conversation: its own list
         self.assertEqual(checklist_of(brain).items(), [])
 
+    def test_edit_results_reach_on_edit_from_the_main_conversation_and_subagents(self):
+        A = self.AGENT
+
+        def use(tid, name, args, parent=None):
+            return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": args}]},
+                    "parent_tool_use_id": parent}
+
+        edit = {"filePath": "/home/x/elsewhere/a.toml", "structuredPatch": [{"oldStart": 1, "newStart": 1, "lines": ["-a", "+b"]}]}
+        made = {"type": "create", "filePath": "/home/x/elsewhere/new.txt", "content": "hi"}
+        events = [
+            {"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-x"},
+            self._tool_start("t1", "Edit"), use("t1", "Edit", {"file_path": edit["filePath"]}),
+            {**self._tool_result("t1"), "tool_use_result": edit},
+            self._tool_start("t2", "Read"), use("t2", "Read", {"file_path": "/home/x/r.txt"}),
+            {**self._tool_result("t2"), "tool_use_result": {"type": "text", "file": {"filePath": "/home/x/r.txt"}}},
+            self._tool_start(A, "Agent"),
+            {"type": "system", "subtype": "task_started", "task_id": "k1", "tool_use_id": A, "description": "Write it", "subagent_type": "general-purpose"},
+            use("c1", "Write", {"file_path": made["filePath"]}, parent=A),
+            {**self._tool_result("c1", parent=A), "tool_use_result": made},
+            {"type": "system", "subtype": "task_notification", "task_id": "k1", "tool_use_id": A, "status": "completed", "summary": "ok"},
+            self._tool_result(A, text="ok"),
+            {"type": "result", "subtype": "success", "session_id": "s1", "result": "done"},
+        ]
+        seen = []
+        brain = self._brain()
+        brain.on_edit = seen.append
+        with patch("subprocess.Popen", return_value=_Process(events)), patch("vision.brain.Brain._remember_session"):
+            turn = brain.ask("go")
+        self.assertEqual(turn.text, "done")
+        self.assertEqual(seen, [edit, made], "a Read's result is not an edit")
+
     def test_subagent_steps_are_tracked_and_its_text_stays_out_of_the_reply(self):
         A = self.AGENT
         events = [

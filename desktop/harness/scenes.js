@@ -96,6 +96,32 @@
         ] }] },
       ] },
   ] };
+  // GET chats/c1/changes?by=reply: what each reply itself changed, an edit outside the folder, what changed
+  // between replies (no Undo), and one from before ends were recorded (everything since, whole-folder Undo only).
+  const UP = "/home/me/code/uploader";
+  const BY_REPLY = { folder: UP, repo: UP, enabled: true, busy: false, by: "reply", checkpoints: [
+    { n: 1, id: "t3-3", tree: "t3", kind: "reply", at: now - 120, text: "Turn the retry on in my global config too", root: UP, truncated: false, error: "", diff: "",
+      since: false, undo: true, rewind: true,
+      files: [{ path: "/home/me/.config/uploader/config.toml", outside: true, added: 1, removed: 1,
+        hunks: [{ old: 3, new: 3, lines: [" [upload]", "-retries = 0", "+retries = 1", " timeout = 30"] }] }] },
+    { n: 2, id: "between-t3-3", tree: "", kind: "between", at: now - 125, text: "Changed between replies", root: UP, truncated: false, error: "", diff: "",
+      since: false, undo: false, rewind: false,
+      files: [{ path: "README.md", added: 2, removed: 0, hunks: [{ old: 8, new: 8, lines: [" ## Uploads", "+", "+Uploads retry once."] }] }] },
+    { n: 3, id: "t2-2", tree: "t2", kind: "reply", at: now - 420, text: "Retry the upload once before failing", root: UP, truncated: false, error: "", diff: "",
+      since: false, undo: true, rewind: true,
+      files: [{ path: "src/upload.ts", added: 3, removed: 1, hunks: [{ old: 40, new: 40, lines: [
+        " export async function upload(file: File) {",
+        "-  return await send(file);",
+        "+  try { return await send(file); } catch (e) {",
+        "+    return await send(file);  // one retry: the CI runner drops the first connection",
+        "+  }",
+        " }",
+      ] }] }] },
+    { n: 4, id: "t1-1", tree: "t1", kind: "reply", at: now - 560, text: "Make the upload test wait for the server", root: UP, truncated: false, error: "", diff: "",
+      since: true, undo: false, rewind: true,
+      files: [{ path: "tests/upload.test.ts", added: 2, removed: 2, hunks: [{ old: 12, new: 12, lines: [
+        "-  startServer();", "-  await sleep(200);", "+  const server = startServer();", "+  await server.ready;"] }] }] },
+  ] };
   const HISTORY = { c1: [
     { role: "user", text: "why does test_upload fail about one run in five?" },
     { role: "assistant", text: t1 + t2 + t3, duration_ms: 48400, tools: TOOLS, agents: AGENTS },
@@ -1152,6 +1178,51 @@
         { wait: 50, click: ".changes-yes" },
         { wait: 150, check: "a refusal shows the server's words", fn: () => document.querySelector(".changes-refused")?.textContent.includes("still replying") },
       ] },
+    // By reply: each reply's own changes, Undo this reply (POST chats/c1/undo) with a yes first, files that don't
+    // merge offered to skip or overwrite, and Undo everything since (POST chats/c1/rewind with the row's tree).
+    changesreply: { ...base,
+      http: {
+        "GET chats/c1/changes": (q) => q?.by === "reply" ? BY_REPLY : CHANGES,
+        "POST chats/c1/undo": (_q, body) => {
+          (window.__undos ??= []).push(body);
+          return body.mode ? { ok: true, undone: ["src/upload.ts"], conflicts: body.mode === "skip" ? ["README.md"] : [], undo: "u1" }
+            : { ok: false, message: "1 file changed since that reply and can't be merged: src/upload.ts", conflicts: ["src/upload.ts"], undone: [], undo: "" };
+        },
+        "POST chats/c1/rewind": (_q, body) => { (window.__rewinds ??= []).push(body); return { ok: true, undo: "t9" }; },
+      },
+      steps: [
+        { wait: 300, click: "#changes-btn" },
+        { wait: 250, check: "asked by reply", fn: () => window.__http.some((h) => h.path === "chats/c1/changes" && h.query?.by === "reply") },
+        { check: "each reply and what changed between them, newest first", fn: () => [...document.querySelectorAll(".changes-text")].map((t) => t.textContent).join("|")
+          === "Turn the retry on in my global config too|Changed between replies|Retry the upload once before failing|Make the upload test wait for the server" },
+        { check: "between replies is marked as not from one", fn: () => document.querySelector(".changes-row.between .changes-tag")?.textContent === "not from a reply" },
+        { click: ".changes-row:first-child .changes-top" },
+        { wait: 80, check: "a file outside the folder says so", fn: () => document.querySelector(".changes-row.open .changes-path .changes-tag")?.textContent === "outside the folder" },
+        { check: "a reply has both Undos", fn: () => !!document.querySelector(".changes-row.open .changes-undo-btn") && !!document.querySelector(".changes-row.open .changes-rewind-btn") },
+        { click: ".changes-row:first-child .changes-top" },
+        { run: () => document.querySelectorAll(".changes-row")[1].querySelector(".changes-top").click() },
+        { wait: 80, check: "between replies has no Undo", fn: () => !document.querySelector(".changes-row.open .changes-undo") },
+        { run: () => document.querySelectorAll(".changes-row")[1].querySelector(".changes-top").click() },
+        { run: () => document.querySelectorAll(".changes-row")[2].querySelector(".changes-top").click() },
+        { wait: 80, click: ".changes-row.open .changes-undo-btn" },
+        { wait: 50, check: "Undo this reply asks first", fn: () => document.querySelector(".changes-ask")?.textContent.includes("Later changes stay") && !window.__undos },
+        { click: ".changes-yes" },
+        { wait: 150, check: "then undoes that reply by its id", fn: () => window.__undos?.[0]?.checkpoint === "t2-2" && !window.__undos[0].mode },
+        { check: "files that don't merge are named, with skip or overwrite", fn: () => document.querySelector(".changes-ask")?.textContent.includes("src/upload.ts") && document.querySelectorAll(".changes-undo button").length === 3 },
+        { run: () => [...document.querySelectorAll(".changes-undo button")].find((b) => b.textContent === "Skip them").click() },
+        { wait: 150, check: "skipping sends mode skip", fn: () => window.__undos?.[1]?.mode === "skip" },
+        { check: "and says what it left", fn: () => document.querySelector("#toast").textContent.includes("leaving 1 file") },
+        { run: () => document.querySelectorAll(".changes-row")[3].querySelector(".changes-top").click() },
+        { wait: 80, check: "one from before ends were recorded has only the whole-folder Undo", fn: () => !document.querySelector(".changes-row.open .changes-undo-btn") && !!document.querySelector(".changes-row.open .changes-rewind-btn") },
+        { click: ".changes-row.open .changes-rewind-btn" },
+        { wait: 50, click: ".changes-yes" },
+        { wait: 150, check: "Undo everything since rewinds to the row's tree", fn: () => window.__rewinds?.[0]?.checkpoint === "t1" },
+      ] },
+    changesreplysheet: { ...base, http: { "GET chats/c1/changes": (q) => q?.by === "reply" ? BY_REPLY : CHANGES }, steps: [
+      { wait: 300, click: "#changes-btn" },
+      { wait: 250, click: ".changes-top" },
+      { wait: 300 },
+    ] },
     changessheet: { ...base, http: { "GET chats/c1/changes": () => CHANGES }, steps: [
       { wait: 300, click: "#changes-btn" },
       { wait: 250, click: ".changes-top" },

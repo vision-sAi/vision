@@ -1537,3 +1537,8 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .changes-ask { margin-right: auto; font-size: 13px; }
 .changes-undo .primary { padding: 5px 14px; background: var(--danger); }
 .changes-undo-btn { height: 30px; }
+.changes-rewind-btn { height: 30px; }
+.changes-undo button svg.icon { margin-right: 4px; }
+.changes-tag { font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; white-space: nowrap; }
+.changes-path .changes-tag { margin-left: 2px; }
+.changes-row.between .changes-text { color: var(--dim); font-style: italic; }

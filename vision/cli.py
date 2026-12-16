@@ -830,9 +830,11 @@ HELP_TEXT = (
     "the brains work there from the next reply on; bare /cd says where you are) · "
     "[bold]/instructions[/bold] the folder's own instructions every brain reads: a .vision.md in the working directory or a folder above it "
     "(up to the repository root or home; [brain].folder_instructions names the file) · "
-    "[bold]/diff[/bold] what changed in the files since the last reply started (a checkpoint of the working tree is taken before "
-    "each reply; outside git in a private store of Vision's, for folders within its size caps; /diff 3 compares with the third-last, /diff list shows them) · "
-    "[bold]/rewind[/bold] put the files back as they were before the last reply (/rewind 3; a rewind can itself be rewound) · "
+    "[bold]/diff[/bold] what the last reply changed in the files (a checkpoint of the working tree is taken before and after "
+    "each reply; outside git in a private store of Vision's, for folders within its size caps; files edited outside the folder are "
+    "recorded too; /diff 3 for the third-last, /diff list shows them) · "
+    "[bold]/undo[/bold] take back what the last reply changed, file by file, merging around later edits (/undo 3; an undo can itself be undone) · "
+    "[bold]/rewind[/bold] put the whole folder back as it was before the last reply (/rewind 3; a rewind can itself be rewound) · "
     "[bold]/new[/bold] fresh conversation · [bold]/session[/bold] pick an earlier conversation "
     "(Claude, Codex and Grok tabs; same provider resumes that thread, another provider continues it here) "
     "(/session <id> resumes one; /session id shows the current id) · "
@@ -926,9 +928,10 @@ def _menu_commands(cfg: Config, brain_ref: Callable[[], object]) -> list[SlashCo
         SlashCommand("cd", "change the working directory (~, .., - or a path)", typed_args=lambda arg: _cd_choices(arg, brain_ref().workdir)),
         SlashCommand("instructions", "the folder's .vision.md instructions in effect, and their text"),
         SlashCommand("new", "start a fresh conversation"),
-        SlashCommand("diff", "what changed since the last reply started (/diff 3: the third-last; /diff list)",
+        SlashCommand("diff", "what the last reply changed (/diff 3: the third-last; /diff list)",
                      lambda: [("list", "the checkpoints: one per reply, newest first")]),
-        SlashCommand("rewind", "put the files back as they were before the last reply (/rewind 3: before the third-last)"),
+        SlashCommand("undo", "take back what the last reply changed, file by file (/undo 3: the third-last)"),
+        SlashCommand("rewind", "put the whole folder back as it was before the last reply (/rewind 3: before the third-last)"),
         SlashCommand("mode", "auto or plan mode (Shift-Tab toggles)", lambda: [("auto", "every tool runs, no approvals"), ("plan", "read-only until you approve the plan")], aliases=("auto", "plan")),
         SlashCommand("usage", "subscription usage", lambda: [("all", "every provider"), ("claude", "Claude subscription windows"), ("codex", "Codex subscription windows"), ("grok", "Grok weekly allowance"), ("full", "also show what has been contributing")]),
         SlashCommand("version", "Vision and the Claude Code, Codex and Grok versions", lambda: [("all", "Vision and every CLI"), ("claude", "Claude Code only"), ("codex", "Codex only"), ("grok", "Grok only"), ("vision", "Vision only")], aliases=("versions",)),
@@ -1053,7 +1056,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     state.update({"driver": None, "steered": None})
     # The working tree before each brain turn (vision.checkpoints), for /diff and /rewind, and the
     # (provider, session id) they were taken in: another conversation starts from what was saved for it.
-    state.update({"checkpoints": [], "cp_key": None})
+    state.update({"checkpoints": [], "cp_key": None, "turn_cp": None, "recorder": None, "turn_text": "", "turn_at": 0.0})
 
     def checkpoint_list() -> list:
         """This conversation's checkpoints, oldest first. A conversation whose id is not known yet
@@ -1070,15 +1073,43 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         return state["checkpoints"]
 
     def take_checkpoint(text: str) -> None:
-        """Record the working tree before a brain turn in a git repository; nothing outside one."""
+        """Record the working tree before a brain turn (in a repository, or a shadow store outside one), and start
+        recording the files its edit tools change (inside the folder or not)."""
         from vision import checkpoints
 
+        recorder = checkpoints.EditRecorder()
+        state.update({"turn_cp": None, "recorder": recorder, "turn_text": text, "turn_at": time.time()})
+        brain.on_edit = recorder.saw
         cp = checkpoints.snapshot(brain.workdir, text)
         if cp is None:
             return
         cps = checkpoint_list()
         cps.append(cp)
         del cps[:-checkpoints.PER_SESSION]
+        state["turn_cp"] = cp
+
+    def end_checkpoint() -> None:
+        """When the turn ends: the tree as the reply left it, and the edits the tree doesn't hold (as Chat.end_checkpoint)."""
+        from vision import checkpoints
+
+        cp, recorder = state["turn_cp"], state["recorder"]
+        state["turn_cp"] = state["recorder"] = None
+        if recorder is None:
+            return
+        if getattr(brain, "on_edit", None) == recorder.saw:
+            brain.on_edit = None
+        try:
+            if cp is not None:
+                checkpoints.end(cp, recorder)
+            elif recorder.before:
+                edits = recorder.finish()
+                if edits:
+                    cps = checkpoint_list()
+                    cps.append(checkpoints.Checkpoint(tree="", root=brain.workdir, at=state["turn_at"],
+                                                      text=checkpoints._trim(state["turn_text"]), edits=edits))
+                    del cps[:-checkpoints.PER_SESSION]
+        except Exception:  # noqa: BLE001  a checkpoint is a nicety
+            pass
 
     def save_checkpoints(session_id: str | None) -> None:
         from vision import checkpoints
@@ -1623,6 +1654,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 journal_event("done", text=(turn.text if turn is not None else "") or "".join(streamed),
                               error=error, session_id=(turn.session_id if turn is not None else None) or brain.session_id)
             if driver is brain and not follow and not joined():
+                end_checkpoint()
                 save_checkpoints((turn.session_id if turn is not None else None) or brain.session_id)
             if (agent_frames or tool_frames) and not joined():
                 # The rows stay with the conversation (the server keeps a joined chat's itself).
@@ -2949,7 +2981,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                     f" (cut at {folderprompt.CLI_MAX_CHARS} characters)" if ins.cut else "")
                 parts.append(f"[bold]{head}[/bold]\n{escape(ins.text)}")
             note("\n\n".join(parts))
-        elif cmd in ("diff", "rewind"):
+        elif cmd in ("diff", "rewind", "undo"):
             from vision import checkpoints
             from vision.ui import diff_grid
 
@@ -2961,7 +2993,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 return
             cps = checkpoint_list()
             if not cps and checkpoints.repo_root(brain.workdir) is None and not checkpoints.shadowable(brain.workdir):
-                note(f"[warn]{short_path(brain.workdir)} is outside git and too big (or a home or drive root) to checkpoint[/warn]")
+                note(f"[warn]{short_path(brain.workdir)} is outside git and too big (or a home or drive root) to checkpoint; "
+                     "files the replies edit are still recorded, and none has yet[/warn]")
                 return
             if cmd == "diff" and arg.strip().lower() == "list":
                 listed = checkpoints.rows(cps)
@@ -2972,13 +3005,77 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             if cp is None:
                 note("no checkpoints yet: one is taken before each reply" if not cps else f"[warn]no checkpoint {arg.strip()}: /diff list shows them (1 to {len(cps)})[/warn]")
                 return
-            if cmd == "rewind" and screen.busy:
-                note("still replying — rewind once it has finished (Esc cancels)")
+            if cmd in ("rewind", "undo") and screen.busy:
+                note(f"still replying — {cmd} once it has finished (Esc cancels)")
+                return
+            if cmd == "rewind" and not cp.tree:
+                note("that reply's folder isn't snapshot (too big, or a home folder): /undo takes back the files it edited")
                 return
             which = f"before “{cp.label()}”"
 
+            def reply_patch() -> tuple[str, str]:
+                """What that reply itself changed: its tree before → as it ended, and its recorded edits."""
+                stat, patch = checkpoints.diff_between(cp, cp.tree, cp.after) if cp.tree else ("", "")
+                for f in checkpoints.edit_files(cp):
+                    stat += f"\n {f['path']} | +{f['added']} -{f['removed']}"
+                    patch += ("\n" if patch else "") + f"diff --git a/{f['path']} b/{f['path']}\n" + f["patch"]
+                return stat.strip("\n"), patch
+
+            def undo_work():
+                try:
+                    stat, _patch = reply_patch()
+                except checkpoints.CheckpointError as e:
+                    note(f"[err]{e}[/err]")
+                    return
+                if not stat:
+                    note(f"“{cp.label()}” changed no files")
+                    return
+                question = {"question": f"Take back what “{cp.label()}” changed? Later changes to other files stay.\n\n{stat}",
+                            "header": "Undo", "multiSelect": False,
+                            "options": [{"label": "Yes", "description": "put those files back (the undo can itself be undone)"},
+                                        {"label": "No", "description": "leave everything as it is"}]}
+                if (screen.ask_questions([question]) or {}).get(question["question"]) != "Yes":
+                    note("left as it is")
+                    return
+                mode = ""
+                while True:
+                    try:
+                        record, done, left = checkpoints.undo(cp, mode)
+                        break
+                    except checkpoints.Conflicts as e:
+                        q = {"question": f"These changed again since and don't merge:\n" + "\n".join(e.paths), "header": "Undo",
+                             "multiSelect": False,
+                             "options": [{"label": "Skip them", "description": "take back the rest, leave these as they are"},
+                                         {"label": "Overwrite them", "description": "put them back as they were, losing the later changes"},
+                                         {"label": "Cancel", "description": "leave everything as it is"}]}
+                        pick = (screen.ask_questions([q]) or {}).get(q["question"])
+                        if pick not in ("Skip them", "Overwrite them"):
+                            note("left as it is")
+                            return
+                        mode = "skip" if pick == "Skip them" else "force"
+                    except checkpoints.CheckpointError as e:
+                        note(f"[err]undo failed: {e}[/err]")
+                        return
+                if record is not None:
+                    cps.append(record)  # so /undo 1 undoes the undo
+                    del cps[:-checkpoints.PER_SESSION]
+                    save_checkpoints(brain.session_id)
+                note(f"took back {len(done)} file{'s' if len(done) != 1 else ''}" + (f"; left {len(left)}: " + ", ".join(left) if left else "")
+                     + (" (/undo undoes this)" if record is not None else ""))
+
+            if cmd == "undo":
+                background(undo_work)
+                return
+
             def work():
                 try:
+                    if cmd == "diff" and (cp.after or not cp.tree):
+                        stat, patch = reply_patch()
+                        if not stat:
+                            note(f"“{cp.label()}” changed no files")
+                        else:
+                            screen.add(diff_grid(f"what “{cp.label()}” changed ({short_path(cp.root)}):", stat, patch))
+                        return
                     stat, patch = checkpoints.diff(cp)
                 except checkpoints.CheckpointError as e:
                     note(f"[err]{e}[/err]")
@@ -3001,6 +3098,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 except checkpoints.CheckpointError as e:
                     note(f"[err]rewind failed: {e}[/err]")
                     return
+                before.kind = "rewind"
+                checkpoints.end(before)
                 cps.append(before)  # so /rewind 1 undoes the rewind
                 del cps[:-checkpoints.PER_SESSION]
                 save_checkpoints(brain.session_id)

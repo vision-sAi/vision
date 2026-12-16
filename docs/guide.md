@@ -218,22 +218,30 @@ is cut there. The coding CLIs' own files follow the folder too, whichever brain 
 Codex chat in a repo with a `CLAUDE.md` gets its rules, a Claude chat an `AGENTS.md`'s; Grok and the
 local models get both, a file linked to the other counts once, and these are cut at 24,000 characters).
 `/instructions` lists them as handed over.
-In a git repository Vision takes a checkpoint of the working tree before every reply (tracked and untracked
-files, ignored ones left out; nothing is committed and your index and HEAD stay where they are), so you can see
-and undo what the model did: `/diff` shows what changed since the last reply started (`/diff 3` since the
-third-last, `/diff list` the checkpoints with the message each was taken for), and `/rewind` puts the files
-back as they were then after a `Yes` (`/rewind 3` likewise; a rewind is itself a checkpoint, so `/rewind`
-again undoes it). The checkpoints are git trees kept under `refs/vision/checkpoints` (not in `git log`;
-`git update-ref -d refs/vision/checkpoints` drops them), and which belong to which conversation is kept in
+In a git repository Vision takes a checkpoint of the working tree before and after every reply (tracked and
+untracked files, ignored ones left out; nothing is committed and your index and HEAD stay where they are), so you
+can see and undo what each reply did: `/diff` shows what the last reply changed (`/diff 3` the third-last,
+`/diff list` the checkpoints with the message each was taken for). `/undo` takes back just what that reply changed,
+file by file, after a `Yes`: files changed again since are merged (the reply's edit taken out, the later ones
+kept), and any that don't merge are named, to skip or overwrite. `/rewind` puts the whole folder back as it was
+before the reply instead (everything since undone). An undo or a rewind is itself a checkpoint, so `/undo` or
+`/rewind` again takes it back. Outside git the same works through a private store of Vision's, for folders within
+its size caps. Files a reply's edit tools change outside the folder (or ignored by git, or in a folder too big to
+checkpoint, such as your home folder) are recorded from the tools' own results and show and undo with the rest;
+a change made by a shell command outside the folder isn't seen. The checkpoints are git trees kept under
+`refs/vision/checkpoints` (not in `git log`; `git update-ref -d refs/vision/checkpoints` drops them), recorded
+files are kept for 30 days, and which belong to which conversation is kept in
 `~/.local/state/vision/checkpoints.json`, so a resumed conversation can still `/diff`. `checkpoints = false`
 under `[brain]` switches them off.
 Chats run by `vision serve` (the desktop app's and the phone's) take the same checkpoints, under the same
 conversation, so a resumed terminal session can `/diff` them too. In the desktop app the **Changes** button at
-the top of a chat opens the Changes sheet: each message that has changes since it was sent, newest first, with
-the time and each changed file's +/- counts; click one for its diffs, and **Undo to here** (after a yes) puts
-the files back as they were before it. That Undo is itself a checkpoint, so it can be undone the same way. It
-is refused while the chat is replying (the sheet says so), and a chat open in a terminal has no Changes
-button: use `/diff` and `/rewind` there. With nothing changed yet the sheet says "No changes yet".
+the top of a chat opens the Changes sheet: each reply that changed files, newest first, with the time and each
+changed file's +/- counts, and between replies what changed while none ran (by you or another app, marked "not
+from a reply", with no Undo). Click one for its diffs, **Undo this reply** (as `/undo`) and **Undo everything
+since** (as `/rewind`), each after a yes. Both are refused while the chat is replying (the sheet says so), and a
+chat open in a terminal has no Changes button: use `/diff`, `/undo` and `/rewind` there. With nothing changed yet
+the sheet says "No changes yet". The phone apps show what has changed since each message, with the whole-folder
+Undo.
 You can cut a spoken reply short by voice (`barge_in` under `[listen]`, in `/talk`, `vision talk` and
 with the wake word on): `"wake"` (the default) means say "Vision" — a tiny CPU Whisper keeps listening
 over Vision's own voice, so it works on speakers, and "Vision, what about Mars?" runs straight away, while
