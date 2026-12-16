@@ -323,6 +323,7 @@
   window.SCENES = {
     chat: { ...base, steps: [
       { wait: 300, check: "the composer shows how full the chat's context is", fn: () => !document.querySelector("#context").hidden && document.querySelector("#context-text").textContent === "42%" },
+      { check: "the model pill leaves room for the tail of a g", fn: () => { const t = document.querySelector("#model-text"); return t.textContent.endsWith("High") && t.scrollHeight <= t.clientHeight; } },
       { run: () => {
         const i = document.querySelector("#input");
         i.focus(); i.value = "first line"; i.setSelectionRange(10, 10);
