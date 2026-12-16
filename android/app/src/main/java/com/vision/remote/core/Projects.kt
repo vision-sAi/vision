@@ -44,6 +44,18 @@ data class Reports(
 }
 
 /** One thing a scout may do, and whether it does it, asks first or never does. `set`: by the user, not by its leash. */
+/** What each action is called in the line under a scout's one switch (one the app doesn't know: its own label). */
+private val RULE_SHORT = mapOf(
+    "land" to "landing branches", "publish" to "pushing and opening pull requests",
+    "send" to "sending email, messages or comments", "destructive" to "deleting outside its folder or installing software",
+)
+
+/** What a scout may do alone, in words, from the rules the server enforces. */
+fun aloneWords(rules: List<ScoutRule>): String = listOf("does" to "On its own", "asks" to "Asks first", "never" to "Never").mapNotNull { (choice, lead) ->
+    val said = rules.filter { it.rule == choice }.map { RULE_SHORT[it.action] ?: it.label.lowercase() }
+    if (said.isEmpty()) null else "$lead: ${said.joinToString("; ")}."
+}.joinToString(" ")
+
 data class ScoutRule(val action: String, val label: String, val rule: String, val set: Boolean) {
     companion object {
         fun from(o: JsonObject) = o.string("action")?.let { ScoutRule(it, o.string("label") ?: it, o.string("rule").orEmpty(), o.bool("set") ?: false) }

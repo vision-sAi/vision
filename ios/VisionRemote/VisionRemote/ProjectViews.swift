@@ -736,7 +736,17 @@ enum ScoutWords {
 
     /// The one choice of how far a scout goes alone (its leash underneath): ask first, or don't.
     static let askLabel = "Ask before pushing or merging"
-    static let askNote = "Off, it pushes, deletes and merges without asking."
+    /// What each action is called in the one line under the switch (one the app doesn't know: its own label).
+    private static let ruleShort = ["land": "landing branches", "publish": "pushing and opening pull requests",
+                                    "send": "sending email, messages or comments",
+                                    "destructive": "deleting outside its folder or installing software"]
+    /// What the scout may do alone, in words, from the rules the server enforces.
+    static func rulesNote(_ rules: [ScoutRule]) -> String {
+        [("does", "On its own"), ("asks", "Asks first"), ("never", "Never")].compactMap { choice, lead in
+            let said = rules.filter { $0.rule == choice }.map { ruleShort[$0.action] ?? $0.label.lowercased() }
+            return said.isEmpty ? nil : "\(lead): \(said.joined(separator: "; "))."
+        }.joined(separator: " ")
+    }
     static func asks(_ leash: String) -> Bool { leash != "autonomous" }
     static func leash(asking: Bool) -> String { asking ? "checkins" : "autonomous" }
 }
@@ -1042,7 +1052,7 @@ struct ScoutScheduleEditor: View {
     private func send() { onChange(payload) }
 }
 
-/// A scout's leash, its rules and its check-ins, each saved as it's changed.
+/// A scout's leash (one switch, with what its rules allow in words) and its check-ins, each saved as it's changed.
 struct ScoutLeashPage: View {
     @EnvironmentObject private var client: VisionClient
     let projectID: String
@@ -1058,36 +1068,7 @@ struct ScoutLeashPage: View {
                     Toggle(ScoutWords.askLabel, isOn: Binding(get: { ScoutWords.asks(project.leash) },
                                                               set: { v in save { try await client.setLeash(projectID, ScoutWords.leash(asking: v)) } }))
                 } footer: {
-                    Text(ScoutWords.askNote)
-                }
-                Section {
-                    ForEach(project.rules) { rule in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(rule.label).font(.subheadline.weight(rule.set ? .semibold : .regular))
-                                Spacer()
-                                if rule.set {
-                                    Button("Default") { save { try await client.setRule(projectID, action: rule.action, rule: "default") } }
-                                        .font(.caption).buttonStyle(.borderless)
-                                }
-                            }
-                            Picker(rule.label, selection: Binding(get: { rule.rule },
-                                                                  set: { v in save { try await client.setRule(projectID, action: rule.action, rule: v) } })) {
-                                Text("Does it").tag("does")
-                                Text("Asks").tag("asks")
-                                Text("Never").tag("never")
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                        }
-                        .padding(.vertical, 2)
-                    }
-                    LabeledContent("Go past its usage budget", value: "Never")
-                } header: {
-                    Text("What it may do alone")
-                } footer: {
-                    Text("Editing files on its own branch, running tests and committing there are always fine. A call that asks "
-                         + "first waits here as a request; never is refused.")
+                    Text(ScoutWords.rulesNote(project.rules))
                 }
                 Section {
                     ScoutScheduleEditor(schedule: project.checkin?.schedule) { body in

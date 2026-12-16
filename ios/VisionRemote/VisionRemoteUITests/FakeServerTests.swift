@@ -1195,9 +1195,8 @@ final class FakeServerTests: XCTestCase {
         app.switches["Ask before pushing or merging"].firstMatch.switches.firstMatch.tap()
         let changed = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["leash"] as? String == "autonomous" }
         XCTAssertNotNil(changed, "the leash is saved as it's changed")
-        app.buttons["Does it"].firstMatch.tap()
-        let rule = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["rules"] != nil }
-        XCTAssertEqual((rule?["settings"] as? [String: Any])?["rules"] as? [String: String], ["land": "does"])
+        XCTAssertTrue(text(app, containing: "Asks first:").waitForExistence(timeout: 5), "what it may do alone is said in a line")
+        XCTAssertFalse(app.buttons["Does it"].exists, "with no grid of rules")
         app.buttons["Status report now"].tap()
         XCTAssertNotNil(try frame { $0["type"] as? String == "_checkin" })
     }

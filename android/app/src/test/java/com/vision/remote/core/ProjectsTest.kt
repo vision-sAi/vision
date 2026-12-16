@@ -31,6 +31,14 @@ class ProjectsTest {
         assertFalse(project("""{"id":"p","settings":{"leash":"autonomous"}}""").asks)
     }
 
+    @Test fun `what a scout may do alone is said in one line`() {
+        val p = project("""{"id":"p","rules":[{"action":"land","label":"Land","rule":"does"},{"action":"publish","label":"Push","rule":"does"},
+            {"action":"send","label":"Send","rule":"never"},{"action":"fly","label":"Fly a kite","rule":"asks"}]}""")
+        assertEquals("On its own: landing branches; pushing and opening pull requests. Asks first: fly a kite. " +
+            "Never: sending email, messages or comments.", aloneWords(p.rules))
+        assertEquals("", aloneWords(emptyList()))
+    }
+
     @Test fun `its line says what needs you before anything else`() {
         val asking = """{"id":"p","mood":"focused","approvals":[{"id":"a","state":"pending"},{"id":"b","state":"denied"}]}"""
         assertEquals("1 needs you", line(asking))
