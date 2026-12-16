@@ -272,18 +272,11 @@ function handle(ev: Json) {
     case "activity":
       scouts.onActivity(ev.project, ev.event ?? {});
       return;
-    case "approval":
-      scouts.onApproval(ev.project, ev.approval ?? {});
-      if (ev.approval?.state === "pending" && !document.hasFocus()) {
-        const p = scouts.project(ev.project);
-        if (p) notify(`${scouts.nameOf(p)} asks to run`, String(ev.approval.command ?? "").slice(0, 160), "approvals");
-      }
-      return;
     case "checkin":
       scouts.onCheckin(ev);
       if (ev.state === "done" && !document.hasFocus()) {
         const p = scouts.project(ev.project);
-        if (p) notify(`${scouts.nameOf(p)} sent a status report`, ev.needs_you ? `${ev.needs_you} need${ev.needs_you === 1 ? "s" : ""} you` : String(ev.summary ?? "").split("\n")[0].slice(0, 160), "reports");
+        if (p) notify(`${scouts.nameOf(p)} sent a status report`, ev.needs_you ? `${ev.needs_you} to review` : String(ev.summary ?? "").split("\n")[0].slice(0, 160), "reports");
       }
       return;
     case "thread":
@@ -653,7 +646,7 @@ function drawAll() {
 
 /** Which date heading a chat goes under, by when it last changed. */
 /** A sidebar row's corner: how long since it last moved ("now", "12m", "3h", "2d"). A chat that's working or
- *  needs you shows a dot there instead. */
+ *  asking you something shows a dot there instead. */
 function rowStatus(c: Json): string {
   if (!c.updated) return "";
   const s = Date.now() / 1000 - c.updated;
@@ -886,10 +879,10 @@ function drawBadge() {
   invoke("set_tray_status", { text: agents.summary() }).catch(() => {});
   const c = agents.counts();
   const badge = $("agents-badge");
-  const n = c.needs || c.working;
+  const n = c.review || c.working;
   badge.hidden = !n;
   badge.textContent = String(n);
-  badge.className = "pill " + (c.asks ? "ask" : c.review ? "ready" : "busy");
+  badge.className = "pill " + (c.review ? "ready" : "busy");
   if (view === "agents") drawHeader();
 }
 

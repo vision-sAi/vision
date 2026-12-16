@@ -37,8 +37,6 @@ a phone → machine frame without one goes to the most recently active chat.
                      and `mood` its buddy avatar, sent again when the mood changes; `leash` its autonomy as
                      on_call | checkins | autonomous) · project_removed {project} (archived; …/resume brings it back)
                    activity {project, event: {at, kind, text, thread?}} (a line in the project's activity log)
-                   approval {project, approval: {id, target, title, tool, input, command, rule, action, state, …}} (a scout
-                     asked leave to run something, or the user decided: projects.py approvals)
                    checkin {project, chat, state: started|done, label, started, ended?, summary?, needs_you?, error?}
                      (a scout's check-in began or ended; GET /history has a finished one as a {role: "checkin"} row)
                    thread {project, thread: {id, title, objective, state, queued, paused, activity, tools, model, effort,
@@ -89,8 +87,7 @@ chat whose message (or title) holds every word of q, newest chat first, the snip
 Projects (projects.py, runs.py): /projects (list, make or edit), /projects/adopt (POST {chat} or {session_id,
 provider?}: an open chat becomes a project's, as it is), /projects/{id} (one; DELETE archives),
 …/open, …/pause, …/resume, …/delete (a retired one, for good), …/memory (GET, POST {fact}, DELETE …/memory/{n}), …/activity (GET ?limit=&since=:
-the events, newest first), …/checkin (POST: check in now), …/checkins (POST the check-in schedule), …/approvals
-(GET; POST …/approvals/{aid} {decision: approve|deny, command?}), …/threads (list, POST starts
+the events, newest first), …/checkin (POST: check in now), …/checkins (POST the check-in schedule), …/threads (list, POST starts
 one {objective, title?, edits?, after?}), …/threads/{tid} (one, with its run log) and its …/tell, …/message
 (the user's own, from the phone), …/stop, …/resolve, …/land, …/diff (what landing brings in; ?path= for one
 file's patch) and …/history; GET /library?project= is a
@@ -144,7 +141,7 @@ from vision.sessions import claude_history
 from vision.planvoice import plan_answer, plan_question, plan_summary
 from vision.procs import WINDOWS, hidden
 from vision.voicesetup import VoiceSetup
-from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX
+from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX, goes_alone
 from vision.reply import status_label
 from vision.tts import SAMPLE_RATE, Speaker, StreamingSpeaker, log_voice_line
 
@@ -796,8 +793,6 @@ class Chat:
         brain.chat_id = self.id  # its shell gets VISION_CHAT (brain_env): `vision remind` comes back here
         brain.project_prompt = self._project_prompt  # a model switch keeps the project in the new brain's prompt
         old = getattr(self, "_brain", None)
-        if old is not None and getattr(old, "allowed_once", None):
-            brain.allowed_once = old.allowed_once  # what the user approved carries over a model switch
         self._brain = brain
         self._apply_rules()
 
@@ -1723,9 +1718,8 @@ class Chat:
         if self.shell_notes and driver is self.brain:
             self.brain.shell, self.shell_notes = "\n\n".join(self.shell_notes), []  # inject_handoff puts them ahead of the message
         self.brain.on_mode_change = self._mode_switched
-        # A check-in runs while the user is away: a call that asks first files an approval request instead of a form.
-        self.brain.on_approval = ((lambda tool, args, rule: self.hub.request_approval(self.project, "coordinator", tool, args, rule))
-                                  if self.project and text.startswith(CHECKIN_PREFIX) else None)
+        # A check-in or a thread's report runs while the user is away: a call that asks first is skipped, not asked.
+        self.brain.unattended = bool(self.project) and text.startswith((CHECKIN_PREFIX, REPORT_PREFIX))
         self.brain.on_steer_taken = self._steer_landed
         prompt = text
         if self.project:
@@ -2838,7 +2832,7 @@ class Hub:
     MOOD_POLL = 60.0
 
     async def _watch_moods(self) -> None:
-        """Moods that change with time alone (still_waiting, proud wearing off) reach the apps."""
+        """Moods that change with time alone (proud wearing off) reach the apps."""
         while True:
             await asyncio.sleep(self.MOOD_POLL)
             try:
@@ -2858,7 +2852,7 @@ class Hub:
     def fold_tasks_into_scouts(self) -> None:
         """Scheduled tasks from before scouts took them over (on their own, not set from a chat) become
         scouts on the same schedule, and an on-call scout (a leash the apps no longer offer) becomes one
-        that asks first with its schedule off, which is what on call did. Once, as the server starts serving."""
+        that waits for review with its schedule off, which is what on call did. Once, as the server starts serving."""
         from vision.projects import clean_settings
 
         for project in self.projects.list(include_archived=True):
@@ -3144,7 +3138,6 @@ class Hub:
                     on_stop=lambda t: self.thread_stopped(pid, t))
                 pt.on_activity = lambda e: self.post({"type": "activity", "project": pid, "event": e})
                 pt.rules = lambda: self.thread_rules(pid)
-                pt.on_approval = lambda tid, tool, args, rule: self.request_approval(pid, tid, tool, args, rule)
         return pt
 
     def thread_base(self, pid: str):
@@ -3207,25 +3200,24 @@ class Hub:
         }
 
     def _glance_scouts(self) -> list[dict]:
-        """The Scouts widget: each scout's buddy (name, hue, trait, mood), how many things need the user, and one
-        line on where it stands; those that need the user first."""
-        from vision.projects import approvals, clean_settings, mood
+        """The Scouts widget: each scout's buddy (name, hue, trait, mood), how much work there is to review, and one
+        line on where it stands; those with some first."""
+        from vision.projects import clean_settings, mood, review_words
 
         out = []
         for project in self.projects.list():
             pt = self.threads.get(project["id"])
             threads = pt.list() if pt is not None else []
-            pending = approvals(self.projects.root / project["id"], pending_only=True)
             states = [t.get("state") for t in threads]
-            needs = states.count("waiting_on_you") + states.count("ready_for_review") + len(pending)
+            needs = states.count("ready_for_review")
             leash = clean_settings({}, project.get("settings"))["leash"]
             task = self.schedule.for_project(project["id"]) if hasattr(self.schedule, "for_project") else None
-            line = (f"{needs} need{'s' if needs == 1 else ''} you" if needs else "paused" if project.get("status") == "paused"
+            line = (review_words(needs) if needs else "paused" if project.get("status") == "paused"
                     else "working" if "working" in states else "when asked" if leash == "on_call" else "resting")
             scout = project.get("scout") or {}
             out.append({"id": project["id"], "name": scout.get("name") or project.get("title") or "Scout",
                         "hue": scout.get("hue", 205), "trait": scout.get("trait") or "antenna",
-                        "mood": mood(project, threads, pending=pending), "needs": needs, "line": line,
+                        "mood": mood(project, threads), "needs": needs, "line": line,
                         "next_checkin": (task or {}).get("next_run") if leash != "on_call" else None})
         return sorted(out, key=lambda x: (-x["needs"], x["name"].casefold()))
 
@@ -3276,50 +3268,35 @@ class Hub:
             pt = self.project_threads(project)
         view = project_view(project, pt.counts() if pt is not None else None)
         view["tokens_out"] = pt.tokens_out() if pt is not None else 0
-        pending = self.pending_approvals(project["id"])
-        view["approvals"] = pending
-        view["mood"] = self._moods[project["id"]] = self.mood_of(project, pt, pending)
+        view["mood"] = self._moods[project["id"]] = self.mood_of(project, pt)
         view["checkin"] = self.checkin_view(project)
         return view
 
-    def pending_approvals(self, pid: str) -> list[dict]:
-        from vision.projects import approvals
-
-        return approvals(self.projects.root / pid, pending_only=True)
-
     def needs(self) -> list[dict]:
-        """Everything every live scout is waiting on the user for, newest first: requests to run something
-        (`approval`), questions a thread asked (`question`) and finished work to look at (`review`, `can_apply`
-        when it has a branch to land). Each names its scout, so one list serves them all."""
+        """Everything the live scouts have for the user, newest first: finished work to review (`kind` is always
+        `review`; `can_apply` when it has a branch to land). Each names its scout, so one list serves them all."""
         out = []
         for project in self.projects.list():
             scout = project.get("scout") or {}
             who = {"project": project["id"], "name": scout.get("name") or project.get("title") or "Scout",
                    "hue": scout.get("hue", 205), "trait": scout.get("trait") or "antenna"}
-            for a in self.pending_approvals(project["id"]):
-                out.append({**who, "kind": "approval", "id": a["id"], "title": f"{a.get('title') or who['name']} asks to run",
-                            "text": a.get("command") or "", "tool": a.get("tool") or "", "at": a.get("created") or 0})
             pt = self.threads.get(project["id"])
             if pt is None and (self.projects.root / project["id"] / "threads.json").exists():
                 pt = self.project_threads(project)
             for t in pt.list() if pt is not None else []:
                 result = t.get("last_result") or {}
-                if t.get("state") == "waiting_on_you":
-                    out.append({**who, "kind": "question", "id": t["id"], "title": t.get("title") or "A question",
-                                "text": t.get("question") or result.get("question") or "", "at": t.get("updated") or 0})
-                elif t.get("state") == "ready_for_review":
+                if t.get("state") == "ready_for_review":
                     out.append({**who, "kind": "review", "id": t["id"], "title": t.get("title") or "Finished work",
                                 "text": result.get("summary") or "", "can_apply": bool(t.get("branch")), "at": t.get("updated") or 0})
         return sorted(out, key=lambda n: -float(n["at"] or 0))
 
-    def mood_of(self, project: dict, pt=None, pending: list[dict] | None = None) -> str:
+    def mood_of(self, project: dict, pt=None) -> str:
         from vision.projects import mood
 
         pt = pt if pt is not None else self.threads.get(project["id"])
-        pending = self.pending_approvals(project["id"]) if pending is None else pending
-        return mood(project, pt.list() if pt is not None else [], pending=pending)
+        return mood(project, pt.list() if pt is not None else [])
 
-    # -- a scout's rules and approvals (projects.py): what asks first becomes a request the user decides
+    # -- a scout's rules (projects.py)
     def thread_rules(self, pid: str) -> tuple[list[str], list[str]]:
         """(ask, deny) permission rules for the project's threads: [brain]'s own, plus the project's."""
         from vision.projects import rule_patterns
@@ -3353,87 +3330,6 @@ class Hub:
         if brain.scout_rules != scouts_before:
             for project in self.projects.list():
                 self.post_project(project)
-
-    def request_approval(self, pid: str, target: str, tool: str, args: dict, rule: str | None) -> str | None:
-        """File an approval request for a call that asks first (from a thread's worker, or the coordinator during
-        a check-in): kept in approvals.json, an `approval` frame, a line of activity, and a push unless notify is
-        none. Called from worker threads. Returns the approval's id."""
-        from vision.projects import add_approval, log_activity
-
-        project = self.projects.get(pid)
-        if project is None:
-            return None
-        folder = self.projects.root / pid
-        pt = self.threads.get(pid)
-        thread = pt.store.get(target) if pt is not None and target != "coordinator" else None
-        name = (project.get("scout") or {}).get("name") or project.get("title") or "Your scout"
-        who = (thread or {}).get("title") or name
-        approval, new = add_approval(folder, target=target, tool=tool, tool_input=args, rule=rule, title=who)
-        if not new:
-            return approval["id"]
-        self.log(f"project {pid}: approval {approval['id']} asked by {target}: {approval['command'][:80]}")
-        event = log_activity(folder, "approval", f"Asks to run: {approval['command']}", thread=target if thread else "")
-        self.post({"type": "activity", "project": pid, "event": event})
-        self.post({"type": "approval", "project": pid, "approval": approval})
-        self.post_project(project)
-        if ((project.get("settings") or {}).get("notify") or "needs_you") != "none":
-            self.push(f"{name} asks to run", approval["command"][:180], project.get("chat") or "", project=pid,
-                      thread=target if thread else "", category="approval", approval=approval["id"])
-        return approval["id"]
-
-    def decide(self, pid: str, aid: str, approve: bool, command: str = "") -> dict:
-        """The user approved (as it was, or with `command` edited) or denied a request: the caller is let through
-        once and told to go ahead, or told it was declined if it's waiting on the answer. KeyError: no such
-        approval; ValueError: decided already."""
-        from vision.projects import approved_call, decide_approval, log_activity
-
-        project = self.projects.get(pid)
-        if project is None:
-            raise KeyError(pid)
-        folder = self.projects.root / pid
-        approval = decide_approval(folder, aid, approve, command)
-        call = approved_call(approval)
-        target = approval["target"]
-        pt = self.project_threads(project) if target != "coordinator" else None
-        thread = pt.store.get(target) if pt is not None else None
-        if approve:
-            told = f"The user approved: {call}" + (" (as they edited it)" if approval.get("edited") else "")
-            tell = f"{told}. Run exactly that now, then carry on with the work."
-        else:
-            told = f"The user declined: {approval['command']}"
-            tell = f"{told}. Don't run it or work around it; carry on without it, or say what you'd do instead."
-        if thread is not None and thread["state"] != "resolved":
-            if approve:
-                pt.allow(target, call)
-            if approve or thread["state"] == "waiting_on_you":
-                try:
-                    pt.tell(target, tell)
-                except (KeyError, ValueError) as e:
-                    self.log(f"project {pid}: couldn't tell thread {target} about approval {aid}: {e}")
-        elif (approve or target == "coordinator") and self.loop is not None and not self.loop.is_closed():
-            # The coordinator (or a closed thread's work, which it would pick up): told in its chat, on the loop.
-            done = asyncio.run_coroutine_threadsafe(
-                self._tell_coordinator(project, call if approve else "", f"{APPROVAL_PREFIX}{told}\n{tell}"), self.loop)
-            done.add_done_callback(lambda f: not f.cancelled() and f.exception() and self.log(f"project {pid}: approval {aid} not passed on: {f.exception()}"))
-        event = log_activity(folder, "approved" if approve else "denied", f"{'Approved' if approve else 'Declined'}: {call}",
-                             thread=target if thread else "")
-        self.post({"type": "activity", "project": pid, "event": event})
-        self.post({"type": "approval", "project": pid, "approval": approval})
-        self.post_project(project)
-        return approval
-
-    async def _tell_coordinator(self, project: dict, call: str, text: str) -> None:
-        """What the user decided, to the project's chat (opened if it isn't), with `call` let through once."""
-        try:
-            chat = await self.open_project_chat(project)
-        except Exception as e:  # noqa: BLE001
-            self.log(f"project {project['id']}: couldn't open its chat for an approval: {e}")
-            return
-        if call:
-            if not isinstance(getattr(chat.brain, "allowed_once", None), list):
-                chat.brain.allowed_once = []  # a brain Vision doesn't gate (the rules only reach it in its prompt)
-            chat.brain.allowed_once.append(call)
-        chat.queue(text, speak=False, voice=False)
 
     def checkin_view(self, project: dict) -> dict:
         """A scout's check-ins as the apps show them: its schedule (None: no schedule), when the next is
@@ -3526,9 +3422,9 @@ class Hub:
 
     def checkin_done(self, chat, text: str, reply: str, error: str) -> None:
         """A check-in turn ended: kept (checkins.jsonl), a `checkin` frame and a line of activity, and one
-        push by the project's notify setting: always with `all`, only when something needs the user with
-        `needs_you`."""
-        from vision.projects import SUMMARY_CHARS, checkin_of, log_activity, record_checkin
+        push by the project's notify setting: always with `all`, only when there's work to review (or it failed)
+        with `needs_you`."""
+        from vision.projects import SUMMARY_CHARS, checkin_of, log_activity, record_checkin, review_words
 
         info = checkin_of(text) or {}
         started = float(info.get("started") or self._checkins.get(chat.id) or time.time())
@@ -3539,31 +3435,31 @@ class Hub:
         pid = project["id"]
         pt = self.threads.get(pid)
         counts = pt.counts() if pt is not None else {}
-        needs = int(counts.get("waiting_on_you", 0)) + int(counts.get("ready_for_review", 0)) + len(self.pending_approvals(pid))
+        reviews = int(counts.get("ready_for_review", 0))
         ended = time.time()
         folder = self.projects.root / pid
-        record = {"started": round(started, 1), "ended": round(ended, 1), "needs_you": needs, "chat": chat.id,
+        record = {"started": round(started, 1), "ended": round(ended, 1), "needs_you": reviews, "chat": chat.id,
                   **({"error": error} if error else {})}
         try:
             record_checkin(folder, record)
         except OSError as e:
             self.log(f"project {pid}: couldn't keep the check-in: {e}")
         name = (project.get("scout") or {}).get("name") or project.get("title") or "Your scout"
-        words = f"{needs} need{'s' if needs == 1 else ''} you" if needs else "nothing needs you"
+        words = review_words(reviews) or "nothing to review"
         event = log_activity(folder, "checkin_done", f"Status report: {words}" if not error else f"Status report stopped: {error}")
         self.post({"type": "activity", "project": pid, "event": event})
         self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "done", "label": info.get("label") or "Status report",
                    "started": round(started, 1), "ended": round(ended, 1), "summary": (reply or "")[:SUMMARY_CHARS],
-                   "needs_you": needs, **({"error": error} if error else {})})
+                   "needs_you": reviews, **({"error": error} if error else {})})
         self.post_project(project)
         notify = (project.get("settings") or {}).get("notify") or "needs_you"
-        if notify == "all" or (notify == "needs_you" and (needs or error)):
+        if notify == "all" or (notify == "needs_you" and (reviews or error)):
             first = next((ln.strip() for ln in (reply or "").splitlines() if ln.strip()), "")
-            self.push(f"{name} sent a status report" + (f" · {words}" if needs else ""), error or first[:180] or words, chat.id, project=pid)
+            self.push(f"{name} sent a status report" + (f" · {words}" if reviews else ""), error or first[:180] or words, chat.id, project=pid)
 
     def moods_changed(self) -> None:
         """Projects whose scout's mood is no longer the one the apps were shown (a thread changed, or time
-        passed: needs_you turns still_waiting, proud wears off) go out again as `project` frames."""
+        passed: proud wears off) go out again as `project` frames."""
         for project in self.projects.list():
             now = self.mood_of(project)
             if self._moods.get(project["id"], now) != now:
@@ -3603,13 +3499,15 @@ class Hub:
         """A thread stopped (called from its worker's thread): a push by the project's notify setting
         (projects.should_push), and a report turn for the project's coordinator a moment later, so
         threads stopping together come in one turn."""
-        from vision.projects import push_kind, should_push, stop_line
+        from vision.projects import effective_rules, push_kind, should_push, stop_line
 
         project = self.projects.get(pid)
         if project is None or thread["state"] == "resolved":
             return
         self.post_project(project)
         kind = push_kind(thread)
+        if kind == "review" and effective_rules(project)["land"] == "does":
+            kind = "done"  # the scout merges it itself: nothing for the user to review
         pt = self.threads.get(pid)
         if should_push((project.get("settings") or {}).get("notify", "needs_you"), kind, thread.get("last_stop") or ""):
             ready = thread["state"] == "ready_for_review" and bool(thread.get("branch"))
@@ -3617,9 +3515,9 @@ class Hub:
                       **({"category": "land"} if ready else {}))  # finished with a branch: Land on the notification
         if pt is not None and pt.store.get(thread["id"]) is not None:
             pt.store.update(thread["id"], last_stop=kind)
-        # A question or a failure reaches the coordinator straight away; plain finishes wait a little, so
+        # A failure reaches the coordinator straight away; plain finishes wait a little, so
         # threads finishing near each other cost the coordinator one turn, not one each.
-        self.report_soon(pid, delay=self.REPORT_BATCH_S if kind == "done" else self.REPORT_URGENT_S)
+        self.report_soon(pid, delay=self.REPORT_URGENT_S if kind == "failed" else self.REPORT_BATCH_S)
 
     def voice_project(self, pid: str, status: str) -> dict | None:
         """The project as the conversation model on a call gets it (VoiceConversation.project): the threads
@@ -3673,7 +3571,7 @@ class Hub:
     async def report(self, pid: str) -> None:
         """A report turn in the project's chat for every thread that stopped unreported (its chat opened if it
         has gone). A chat that's busy gets it when its replies are done (Chat.run_turn calls back)."""
-        from vision.projects import goes_alone, report_message
+        from vision.projects import report_message
 
         project = self.projects.get(pid)
         pt = self.threads.get(pid)
@@ -5146,7 +5044,7 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.get("/needs", dependencies=[Depends(bearer)])
     async def needs_list() -> list[dict]:
-        """The Needs you inbox: what every scout is waiting on you for, newest first (Hub.needs)."""
+        """Every scout's finished work to review, newest first (Hub.needs)."""
         return await run_off_loop(hub.needs)
 
     @app.post("/projects/adopt", dependencies=[Depends(bearer)])
@@ -5240,27 +5138,6 @@ def create_app(hub: Hub) -> FastAPI:
 
         folder = hub.projects.root / project_or_404(ref)["id"]
         return {"events": await run_off_loop(activity, folder, max(1, min(limit, 500)), since)}
-
-    @app.get("/projects/{ref}/approvals", dependencies=[Depends(bearer)])
-    async def project_approvals(ref: str, all: bool = False) -> list[dict]:  # noqa: A002
-        """What the scout asked leave to do: waiting ones, or with `all` the decided ones too (oldest first)."""
-        from vision.projects import approvals
-
-        return approvals(hub.projects.root / project_or_404(ref)["id"], pending_only=not all)
-
-    @app.post("/projects/{ref}/approvals/{aid}", dependencies=[Depends(bearer)])
-    async def project_decide(ref: str, aid: str, body: dict) -> dict:
-        """{decision: approve | deny, command?}: `command` approves an edited shell command instead."""
-        project = project_or_404(ref)
-        decision = str(body.get("decision") or "").lower()
-        if decision not in ("approve", "deny"):
-            raise HTTPException(status_code=400, detail="decision must be approve or deny")
-        try:
-            return await run_off_loop(lambda: hub.decide(project["id"], aid, decision == "approve", str(body.get("command") or "")))
-        except KeyError:
-            raise HTTPException(status_code=404, detail=f"no approval {aid!r}") from None
-        except ValueError as e:
-            raise HTTPException(status_code=409, detail=str(e)) from None
 
     @app.post("/projects/{ref}/checkin", dependencies=[Depends(bearer)])
     async def project_checkin(ref: str) -> dict:

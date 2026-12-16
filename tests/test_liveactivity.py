@@ -18,11 +18,11 @@ def thread(title, state, updated=0):
 
 
 class SummaryTests(unittest.TestCase):
-    def test_the_card_names_threads_needing_you_first_then_working_ones_and_counts_them_all(self):
-        state = la.summary([thread("Docs", "working", 1), thread("Storage", "waiting_on_you", 2), thread("Old", "idle"),
+    def test_the_card_names_working_threads_first_then_finished_ones_and_counts_them_all(self):
+        state = la.summary([thread("Docs", "working", 1), thread("Old", "idle"),
                             thread("Login", "ready_for_review", 3), thread("Merge", "landing", 4), thread("Gone", "resolved")])
-        self.assertEqual([r["title"] for r in state["rows"]], ["Storage", "Docs", "Merge", "Login"])
-        self.assertEqual((state["working"], state["needsYou"], state["ready"]), (2, 1, 1))
+        self.assertEqual([r["title"] for r in state["rows"]], ["Docs", "Merge", "Login"])
+        self.assertEqual((state["working"], state["needsYou"], state["ready"]), (2, 0, 1))
         self.assertTrue(la.active(state))
 
     def test_only_a_few_names_fit_and_long_ones_are_cut(self):
@@ -36,7 +36,7 @@ class SummaryTests(unittest.TestCase):
         self.assertFalse(la.active(None))
 
     def test_the_headline(self):
-        self.assertEqual(la.headline({"working": 2, "needsYou": 1, "ready": 0}), "2 threads working · 1 needs you")
+        self.assertEqual(la.headline({"working": 2, "needsYou": 0, "ready": 1}), "2 threads working · 1 ready to review")
         self.assertEqual(la.headline({"working": 0, "needsYou": 0, "ready": 1}), "All done · 1 ready to review")
 
 
@@ -58,10 +58,8 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(push.unseal(key, state["enc"]), self.STATE["rows"])
         self.assertNotIn("enc", la.payload("update", self.STATE)["aps"]["content-state"])  # no key: counts alone
 
-    def test_an_update_is_quiet_unless_something_needs_you_and_an_end_lingers(self):
+    def test_an_update_is_quiet_and_an_end_lingers(self):
         self.assertNotIn("alert", la.payload("update", self.STATE)["aps"])
-        waiting = dict(self.STATE, needsYou=1)
-        self.assertEqual(la.payload("update", waiting)["aps"]["alert"]["body"], "1 thread working · 1 needs you")
         end = la.payload("end", dict(self.STATE, working=0), now=100)["aps"]
         self.assertEqual(end["dismissal-date"], 100 + la.LINGER_S)
 
@@ -146,7 +144,7 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(self.sent[-1][1]["event"], "start")
 
         la.register({"kind": "card", "token": "bb"}, self.path)  # the card came up and handed over its own token
-        self.change([thread("Docs", "waiting_on_you")])
+        self.change([thread("Docs", "landing")])
         self.assertEqual((self.sent[-1][0], self.sent[-1][1]["event"]), ("bb", "update"))
 
         self.change([thread("Docs", "ready_for_review")])

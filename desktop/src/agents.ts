@@ -14,7 +14,7 @@ export interface AgentsHost {
   /** The board's counts changed (the sidebar badge). */
   changed: () => void;
   /** A desktop notification. */
-  notify: (title: string, body: string, kind: "asks" | "review") => void;
+  notify: (title: string, body: string, kind: "review") => void;
 }
 
 let host: AgentsHost;
@@ -52,12 +52,12 @@ export function onThread(pid: string, thread: Json) {
   const before = threads.get(k);
   const now: Json = { ...before, ...thread, project: pid };
   threads.set(k, now);
-  // Turning to need the user, or finishing with something to look at, is worth a notification.
-  if (before && before.state !== now.state && (NEEDS.includes(now.state) || REVIEW.includes(now.state))) {
+  // Finishing with something to look at is worth a notification.
+  if (before && before.state !== now.state && REVIEW.includes(now.state)) {
     const project = host.projects().find((p) => p.id === pid);
     const where = project ? host.projectName(project) : "Agents";
-    host.notify(now.state === "waiting_on_you" ? `${where}: needs you` : `${where}: ready for review`,
-      `${now.title || "A thread"}${lineOf(now) ? ` · ${lineOf(now)}` : ""}`, NEEDS.includes(now.state) ? "asks" : "review");
+    host.notify(`${where}: ready for review`,
+      `${now.title || "A thread"}${lineOf(now) ? ` · ${lineOf(now)}` : ""}`, "review");
   }
   host.changed();
   redraw();
@@ -78,27 +78,22 @@ export function onSlept(gap: { from: number; to: number }) {
   redraw();
 }
 
-const NEEDS = ["waiting_on_you"];
 const REVIEW = ["ready_for_review", "landing"];
 const WORKING = ["working"];
 
-/** What waits on the user, one count everywhere (the sidebar, a scout's row and rail, this badge, the tray):
- * a thread's question, its work to review, and a scout's request to run something. `review` and `asks` are
- * the parts of it, for the badge's colour. */
-export function counts(): { needs: number; working: number; review: number; asks: number } {
-  let asks = 0, working = 0, review = 0;
+/** One count everywhere (the sidebar, a scout's row and rail, this badge, the tray): work to review, and what's running. */
+export function counts(): { working: number; review: number } {
+  let working = 0, review = 0;
   for (const t of threads.values()) {
-    if (NEEDS.includes(t.state)) asks++;
-    else if (REVIEW.includes(t.state)) review++;
+    if (REVIEW.includes(t.state)) review++;
     else if (WORKING.includes(t.state) || t.queued) working++;
   }
-  for (const p of host.projects()) if (p.status !== "archived") asks += p.approvals?.length ?? 0;
-  return { needs: asks + review, working, review, asks };
+  return { working, review };
 }
 
 export function summary(): string {
   const c = counts();
-  return [c.needs && `${c.needs} need${c.needs === 1 ? "s" : ""} you`, c.working && `${c.working} working`].filter(Boolean).join(" · ");
+  return [c.review && `${c.review} to review`, c.working && `${c.working} working`].filter(Boolean).join(" · ");
 }
 
 // ---------------------------------------------------------------- drawing
@@ -121,18 +116,18 @@ function span(seconds: number): string {
 }
 
 const STATE: Record<string, [string, string]> = {
-  waiting_on_you: ["Needs you", "ask"], ready_for_review: ["Ready for review", "ready"], landing: ["Landing", "ready"],
+  ready_for_review: ["Ready for review", "ready"], landing: ["Landing", "ready"],
   working: ["Working", "busy"], idle: ["Idle", "idle"], resolved: ["Done", "idle"],
 };
 
 function stateOf(t: Json): [string, string] {
   if (t.queued && t.state !== "working") return ["Queued", "busy"];
+  if (t.state === "idle" && ["blocked", "failed"].includes(t.last_result?.status)) return ["Couldn't finish", "ask"];
   return STATE[t.state] ?? [t.state, "idle"];
 }
 
-/** What a thread's card says under its title: its question, its result, or what it is doing. */
+/** What a thread's card says under its title: its result, or what it is doing. */
 function lineOf(t: Json): string {
-  if (t.state === "waiting_on_you") return t.question || t.last_result?.question || "Waiting for you";
   if (REVIEW.includes(t.state)) return t.last_result?.summary || "Finished; ready to look at";
   if (t.error) return t.error;
   return t.activity || t.last_result?.summary || t.objective || "";
@@ -203,9 +198,8 @@ export function draw(box: HTMLElement) {
     lanes.append(section);
   };
   if (all.length) {
-    lane("Needs you", "ask", all.filter((t) => NEEDS.includes(t.state)), "Nothing waiting on you.");
     lane("Ready for review", "ready", all.filter((t) => REVIEW.includes(t.state)), "Nothing to look at yet.");
-    lane("Working", "busy", all.filter((t) => WORKING.includes(t.state) || (t.queued && !NEEDS.includes(t.state) && !REVIEW.includes(t.state))), "Nothing running.");
+    lane("Working", "busy", all.filter((t) => WORKING.includes(t.state) || (t.queued && !REVIEW.includes(t.state))), "Nothing running.");
     lane("Idle", "idle", all.filter((t) => t.state === "idle" && !t.queued), "Finished, with nothing to land.");
   }
 
@@ -336,11 +330,6 @@ function panel(t: Json): HTMLElement {
   box.append(meta);
 
   const body = el("div", "panel-body");
-  if (t.state === "waiting_on_you") {
-    const q = el("div", "panel-question");
-    q.append(el("div", "q-header", "It asks"), markdown(t.question || t.last_result?.question || "It's waiting for you."));
-    body.append(q);
-  }
   if (t.error) { const e = el("div", "reply-error"); e.append(icon("CircleAlert", 15), el("span", "", t.error)); body.append(e); }
   if (t.activity && t.state === "working") {
     const a = el("div", "panel-activity");
@@ -376,7 +365,7 @@ function panel(t: Json): HTMLElement {
   const foot = el("div", "panel-foot");
   const msg = el("textarea", "plan-changes") as HTMLTextAreaElement;
   msg.rows = 1;
-  msg.placeholder = t.state === "waiting_on_you" ? "Answer it…" : t.state === "working" ? "Steer it…" : "Tell it what to do next…";
+  msg.placeholder = t.state === "working" ? "Steer it…" : "Tell it what to do next…";
   const sendIt = async () => {
     const text = msg.value.trim();
     if (!text) return;

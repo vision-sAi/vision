@@ -205,7 +205,7 @@ def header_renderable(*, model: str, directory: str, voice: str, resumed: bool =
     if scouts:
         third.append_text(Text.assemble(sep, (f"{scouts} scout{'s' * (scouts != 1)}", DIM)))
         if needing:
-            third.append_text(Text.assemble((", ", FAINT), (f"{needing} need{'s' * (needing == 1)} you", WARN)))
+            third.append_text(Text.assemble((", ", FAINT), (f"{needing} to review", OK)))
     facts = Text("\n").join([head, Text.assemble((model, ACCENT_HI), sep, (directory, DIM)), third])
     return Group(_indented(_open_card(facts)), Text(""), open_tips())
 
@@ -2583,7 +2583,7 @@ def _card(body, title, kind: str = ""):
     return VSplit([Window(width=GUTTER), card, Window()])
 
 
-SCOUTS_SHOWN = 3  # scouts named on the status row, those waiting on you first
+SCOUTS_SHOWN = 3  # scouts named on the status row, those with work to review first
 # What a scout is up to in a word or two and its colour, by its buddy's mood (desktop scouts.ts stateOf);
 # a mood not listed (asleep, resting) keeps it off the status row.
 SCOUT_WORDS = {"worried": ("something failed", DANGER), "focused": ("working", ACCENT_HI), "curious": ("reading up", ACCENT_HI),
@@ -2591,24 +2591,22 @@ SCOUT_WORDS = {"worried": ("something failed", DANGER), "focused": ("working", A
 
 
 def scout_needs(project: dict) -> int:
-    """How many things wait on you from a scout: its threads' questions and work to look at, and its approval requests."""
-    t = project.get("threads") or {}
-    return int(t.get("waiting_on_you") or 0) + int(t.get("ready_for_review") or 0) + len(project.get("approvals") or [])
+    """How much finished work a scout has for you to review."""
+    return int((project.get("threads") or {}).get("ready_for_review") or 0)
 
 
 def scout_state(project: dict) -> tuple[str, str] | None:
-    """(words, colour) for a scout on the status row: `needs you` / `2 need you` in amber, else its mood's
-    words; None for one that is archived or has nothing to say (asleep)."""
+    """(words, colour) for a scout on the status row: `2 to review` in green, else its mood's words; None for one
+    that is archived or has nothing to say (asleep)."""
     if project.get("status") == "archived":
         return None
-    n = scout_needs(project)
-    if n:
-        return ("needs you" if n == 1 else f"{n} need you"), WARN
+    if n := scout_needs(project):
+        return f"{n} to review", OK
     return SCOUT_WORDS.get(project.get("mood") or "")
 
 
 def scout_fragments(projects: list[dict], shown: int = SCOUTS_SHOWN) -> list[tuple[str, str]]:
-    """The scouts at the head of the status row, up to `shown`, those waiting on you first: a dot in the
+    """The scouts at the head of the status row, up to `shown`, those with work to review first: a dot in the
     scout's own colour (its buddy's body), its name in bold and what it is up to (scout_state)."""
     rows = [(p, st) for p in projects or [] if (st := scout_state(p))]
     rows.sort(key=lambda r: not scout_needs(r[0]))  # stable: otherwise the server's order, latest first

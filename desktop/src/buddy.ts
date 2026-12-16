@@ -5,11 +5,11 @@
 // found_it, out_cold) the app plays on events. ios/VisionRemote/Shared/Buddy.swift draws the same.
 
 export type Mood =
-  | "asleep" | "waking" | "curious" | "focused" | "found_it" | "needs_you" | "still_waiting" | "proud" | "worried" | "out_cold" | "petted";
+  | "asleep" | "waking" | "curious" | "focused" | "found_it" | "proud" | "worried" | "out_cold" | "petted";
 export type Trait = "antenna" | "sprout" | "ears" | "curl";
 export interface Scout { name?: string; hue?: number; trait?: string }
 
-const AMBER = "#f5a524", GREEN = "#3fcf6e", SPARK = "#ffd76a", BLUSH = "#ff85ad";
+const GREEN = "#3fcf6e", SPARK = "#ffd76a", BLUSH = "#ff85ad";
 const HEART = "M0 3C-3.4 0.4 -4.4 -1.2 -4.4 -2.6C-4.4 -4.6 -1.8 -5.4 0 -3.2C1.8 -5.4 4.4 -4.6 4.4 -2.6C4.4 -1.2 3.4 0.4 0 3Z";
 const H = (h: number, s: number, l: number, a = 1) => `hsla(${h},${s}%,${l}%,${a})`;
 const f = (n: number) => (+n).toFixed(2);
@@ -28,9 +28,6 @@ export const MOODS: Record<Mood, MoodDef> = {
   curious: { label: "Curious", dur: 3.2, still: .8, eyes: "open", blink: true, extras: ["question"] },
   focused: { label: "Focused", dur: 1.6, still: .2, eyes: "focused", blink: true, look: [[0, 0, .5]] },
   found_it: { label: "Found it", dur: 1.4, still: .3, eyes: "star", hop: [[0, 0, 0], [.2, 0, -2], [.45, 0, -1], [.6, 0, 0]], extras: ["sparks"] },
-  needs_you: { label: "Needs you", dur: 1.6, still: .5, eyes: "big", blink: true,
-    hop: [[0, 0, 0], [.15, 0, -1], [.3, 0, 0], [.45, 0, -1], [.6, 0, 0]], extras: ["bang"] },
-  still_waiting: { label: "Still waiting", dur: 4, still: 2, eyes: "sad", blink: true, sad: true, extras: ["dots"] },
   proud: { label: "Proud", dur: 1, still: .3, eyes: "happy", hop: [[0, 0, 0], [.5, 0, -1]] },
   worried: { label: "Worried", dur: .5, still: .1, eyes: "small", sad: true, hop: [[0, -.4, 0], [.5, .4, 0]] },
   out_cold: { label: "Out cold", dur: 4, still: 1, eyes: "x", extras: ["zz"], dim: true },
@@ -40,7 +37,7 @@ export const MOODS: Record<Mood, MoodDef> = {
 
 export const TRAITS: Trait[] = ["antenna", "sprout", "ears", "curl"];
 export const MOOD_WORDS: Record<Mood, string> = Object.fromEntries(Object.entries(MOODS).map(([k, m]) => [k, m.label])) as Record<Mood, string>;
-const PROPS = new Set(["zz", "question", "sparks", "bang", "dots"]); // dropped when small
+const PROPS = new Set(["zz", "question", "sparks"]); // dropped when small
 
 // ---------------------------------------------------------------- the shapes
 
@@ -94,10 +91,9 @@ function trait(type: string, mood: Mood, c: Colours, id: string): string {
     case "curl":
       return `<path d="M49 39C45 31 52 25 57 28C61 31 57 36 53 33" fill="none" stroke="${c.top}" stroke-width="3.2" stroke-linecap="round"/>`;
     default: { // antenna
-      const bulb = mood === "needs_you" ? AMBER : mood === "proud" || mood === "found_it" ? GREEN : droop ? c.low : c.glow;
-      const flash = mood === "needs_you" ? `<animate attributeName="opacity" values=".35;1" keyTimes="0;.5" dur=".8s" calcMode="discrete" repeatCount="indefinite"/>` : "";
+      const bulb = mood === "proud" || mood === "found_it" ? GREEN : droop ? c.low : c.glow;
       return `<defs><radialGradient id="${id}b" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".35" stop-color="${bulb}"/><stop offset="1" stop-color="${bulb}"/></radialGradient></defs>
-        <path d="M67.5 39V27" stroke="${c.low}" stroke-width="2.2" stroke-linecap="round"/><circle cx="67.5" cy="24.5" r="3.6" fill="url(#${id}b)">${flash}</circle>`;
+        <path d="M67.5 39V27" stroke="${c.low}" stroke-width="2.2" stroke-linecap="round"/><circle cx="67.5" cy="24.5" r="3.6" fill="url(#${id}b)"/>`;
     }
   }
 }
@@ -113,8 +109,6 @@ function extras(list: string[], h: number): string {
         <animateTransform attributeName="transform" type="translate" values="0 0;9 -10" dur="3s" begin="${d}s" repeatCount="indefinite"/>
         ${line("M77 26h6l-6 7h6", H(h, 40, 78), 1.8)}</g>`).join("");
     if (e === "question") s += line("M82 19.5C82 15 89 15 89 19.5C89 21.5 87.5 22.3 86.5 22.8C85.5 23.3 85.5 24 85.5 25", H(h, 60, 85), 2.2) + `<circle cx="85.5" cy="30" r="1.3" fill="${H(h, 60, 85)}"/>`;
-    if (e === "bang") s += `<g>${steps("opacity", ["1", "1", "1", ".35"], .8)}${line("M87 17v8", AMBER, 3)}<circle cx="87" cy="30.5" r="1.7" fill="${AMBER}"/></g>`;
-    if (e === "dots") s += [0, 1, 2].map((i) => `<circle cx="${79 + i * 6}" cy="28" r="1.7" fill="${H(h, 20, 72)}" opacity=".3">${steps("opacity", [".3", ".3", ".3", ".3"].map((v, j) => (j === i ? "1" : v)), 2.4)}</circle>`).join("");
     if (e === "hearts") s += ([[80, 0], [22, .7], [68, 1.25]] as const).map(([x, d]) => `<g opacity="0">
         <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.15;.6;1" dur="1.8s" begin="${d}s" repeatCount="indefinite"/>
         <animateTransform attributeName="transform" type="translate" values="${x} 38;${x + 2} 33;${x} 28;${x - 2} 23;${x} 18" dur="1.8s" begin="${d}s" repeatCount="indefinite"/>

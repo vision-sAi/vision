@@ -68,7 +68,7 @@ class GutterTests(unittest.TestCase):
         from vision.ui import header_renderable
 
         out = _print(header_renderable(model="Opus 5 · high", directory="~", voice="off", scouts=3, needing=1), width=100)
-        self.assertIn("voice off  ·  3 scouts, 1 needs you", out)
+        self.assertIn("voice off  ·  3 scouts, 1 to review", out)
         out = _print(header_renderable(model="Opus 5 · high", directory="~", voice="off", scouts=1, needing=0), width=100)
         self.assertIn("voice off  ·  1 scout", out)
         self.assertNotIn("need", out)
@@ -149,18 +149,18 @@ class StatusRowTests(unittest.TestCase):
     PROJECTS = [
         {"scout": {"name": "Moss", "hue": 140}, "mood": "proud", "threads": {}},
         {"scout": {"name": "Wren", "hue": 270}, "mood": "asleep", "threads": {}},
-        {"scout": {"name": "Atlas", "hue": 205}, "mood": "needs_you", "threads": {"waiting_on_you": 1}},
-        {"scout": {"name": "Fern", "hue": 90}, "mood": "worried", "threads": {"ready_for_review": 1}, "approvals": [{"id": "x"}]},
+        {"scout": {"name": "Atlas", "hue": 205}, "mood": "proud", "threads": {"ready_for_review": 1}},
+        {"scout": {"name": "Fern", "hue": 90}, "mood": "worried", "threads": {"ready_for_review": 2}},
         {"scout": {"name": "Juniper", "hue": 28}, "mood": "focused", "threads": {}},
         {"scout": {"name": "Old", "hue": 0}, "mood": "focused", "status": "archived", "threads": {}},
     ]
 
     def test_a_scout_says_what_it_is_up_to(self):
-        from vision.theme import DANGER, OK, WARN
+        from vision.theme import DANGER, OK
         from vision.ui import scout_state
 
-        self.assertEqual(scout_state({"mood": "needs_you", "threads": {"waiting_on_you": 1}}), ("needs you", WARN))
-        self.assertEqual(scout_state({"mood": "worried", "threads": {"ready_for_review": 1}, "approvals": [{}]}), ("2 need you", WARN))
+        self.assertEqual(scout_state({"mood": "proud", "threads": {"ready_for_review": 1}}), ("1 to review", OK))
+        self.assertEqual(scout_state({"mood": "worried", "threads": {"ready_for_review": 2}}), ("2 to review", OK))
         self.assertEqual(scout_state({"mood": "worried"}), ("something failed", DANGER))
         self.assertEqual(scout_state({"mood": "proud"}), ("landed something", OK))
         self.assertEqual(scout_state({"mood": "focused"})[0], "working")
@@ -168,13 +168,13 @@ class StatusRowTests(unittest.TestCase):
         self.assertIsNone(scout_state({"mood": "asleep"}))  # nothing to say: off the row
         self.assertIsNone(scout_state({"mood": "focused", "status": "archived"}))
 
-    def test_three_scouts_at_most_those_waiting_on_you_first(self):
+    def test_three_scouts_at_most_those_with_work_to_review_first(self):
         from vision.theme import hsl
         from vision.ui import scout_fragments
 
         frags = scout_fragments(self.PROJECTS)
         text = "".join(t for _, t in frags)
-        self.assertEqual(text, "● Atlas needs you   ● Fern 2 need you   ● Moss landed something")
+        self.assertEqual(text, "● Atlas 1 to review   ● Fern 2 to review   ● Moss landed something")
         self.assertIn((f"fg:{hsl(205, 54, 55)}", "● "), frags)  # the dot in the scout's own colour
         self.assertEqual(scout_fragments([]), [])
 

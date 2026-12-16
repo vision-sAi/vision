@@ -166,15 +166,18 @@ class ThreadRunTest(ThreadsTestBase):
         wait_for(lambda: scout.find(t["id"])["state"] != "working")
         cfg, _, _, _, denied, _, _ = self.built[-1]
         self.assertNotIn("Bash(git push:*)", denied)  # told it may push, it isn't stopped by the ask-first list
-        self.assertIn("Bash(ssh:*)", denied)  # what no rule of its own covers still asks
+        self.assertNotIn("Bash(ssh:*)", denied)  # waiting for review, it still builds on the user's other machines
         alone = self.threads(leash="autonomous")
         alone.rules = lambda: ([], [])
         t = alone.start("Build it on the other machine")
         wait_for(lambda: alone.find(t["id"])["state"] != "working")
         denied = self.built[-1][4]
         self.assertNotIn("Bash(ssh:*)", denied)  # left on its own, it reaches the user's other machines
-        self.assertIn("Bash(kubectl apply:*)", denied)  # a deploy still asks
-        self.assertEqual((cfg.ask_tools, cfg.allow_tools), (["Bash(sudo:*)"], []))
+        self.assertIn("Bash(kubectl apply:*)", denied)  # a deploy is still refused
+        self.assertNotIn("Bash(curl -X POST:*)", denied)  # it may publish, so a pull request by curl isn't refused
+        self.assertEqual(self.built[-1][0].ask_tools, ["Bash(curl -X POST *)", "Bash(curl -d *)"])  # other posts ask
+        self.assertIn("open its pull request without asking", self.built[-1][5])
+        self.assertEqual((cfg.ask_tools, cfg.allow_tools), (["Bash(sudo:*)", "Bash(curl -X POST *)", "Bash(curl -d *)"], []))
         self.assertIn('thread "Add the events endpoint" of the user\'s project "Calendar"', note)
         self.assertIn("Use CalDAV.", note)
         self.assertEqual(w.prompts[0]["type"], "vision_task")
@@ -208,24 +211,39 @@ class ThreadRunTest(ThreadsTestBase):
         self.assertEqual(pt.find(a["id"])["state"], "ready_for_review")
         self.assertEqual(pt.find(a["id"])["tools"], 1)
 
-    def test_an_answer_and_a_follow_up_go_into_the_same_session(self):
-        w = FakeWorker(ASKS, DONE, LOOKED)
+    def test_a_follow_up_goes_into_the_same_session(self):
+        w = FakeWorker(DONE, LOOKED)
         self.workers = [w]
         pt = self.threads()
         t = pt.start("Set up storage")
-        wait_for(lambda: pt.find(t["id"])["state"] == "waiting_on_you")
-        self.assertEqual(pt.find(t["id"])["question"], "Postgres or SQLite?")
-        wait_for(lambda: self.stops)  # the stop is reported just after the state is set
-        self.assertEqual(self.stops[-1]["state"], "waiting_on_you")
-        pt.tell(t["id"], "SQLite")
         wait_for(lambda: pt.find(t["id"])["state"] == "ready_for_review")
         pt.tell(t["id"], "now add an index")
-        wait_for(lambda: len(pt.find(t["id"])["runs"]) == 3)
+        wait_for(lambda: len(pt.find(t["id"])["runs"]) == 2)
         self.assertEqual(len(self.built), 1)  # one worker the whole way
-        self.assertEqual([p["type"] for p in w.prompts], ["vision_task", "vision_task_answer", "vision_task_continue"])
-        self.assertEqual(w.prompts[1]["answer"], "SQLite")
-        self.assertEqual(w.prompts[2]["message"], "now add an index")
-        self.assertEqual([r["kind"] for r in pt.find(t["id"])["runs"]], ["start", "answer", "continue"])
+        self.assertEqual([p["type"] for p in w.prompts], ["vision_task", "vision_task_continue"])
+        self.assertEqual(w.prompts[1]["message"], "now add an index")
+        self.assertEqual([r["kind"] for r in pt.find(t["id"])["runs"]], ["start", "continue"])
+
+    def test_a_thread_never_stops_on_a_question(self):
+        made = {**ASKS, "changes": ["db.py"]}
+        for leash in ("on_call", "checkins", "autonomous"):
+            for script, state, asked in (((ASKS, DONE), "ready_for_review", 1),  # told nobody's there, it goes on
+                                         ((made,) * 3, "ready_for_review", 2),  # still asks, with work to look at
+                                         ((ASKS,) * 3, "idle", 2)):  # still asks, with nothing: it couldn't finish
+                with self.subTest(leash=leash, state=state, asked=asked):
+                    w = FakeWorker(*script)
+                    self.workers = [w]
+                    pt = self.threads(leash=leash)
+                    pt.rules = lambda: ([], [])
+                    t = pt.start("Set up storage")
+                    wait_for(lambda: pt.find(t["id"])["state"] != "working")
+                    t = pt.find(t["id"])
+                    self.assertEqual((t["state"], t["question"]), (state, ""))
+                    self.assertEqual([p["answer"] for p in w.prompts[1:]], [runs.NOBODY_MESSAGE] * asked)
+                    if asked == 2:
+                        self.assertIn("Left open: Postgres or SQLite?", t["last_result"]["findings"])
+                        self.assertEqual((t["last_result"]["status"], t["error"]),
+                                         ("completed", "") if state == "ready_for_review" else ("blocked", "Postgres or SQLite?"))
 
     def test_a_message_steers_a_working_thread_and_stop_makes_it_idle(self):
         gate = threading.Event()
@@ -304,18 +322,18 @@ class ThreadRunTest(ThreadsTestBase):
         self.assertEqual(w.prompts[0]["type"], "vision_task_resume")
         self.assertEqual(again.find(t["id"])["runs"][-1]["kind"], "resume")
 
-    def test_an_answer_after_a_restart_goes_into_the_old_session(self):
-        self.workers = [FakeWorker(ASKS, session="s4")]
+    def test_a_message_after_a_restart_goes_into_the_old_session(self):
+        self.workers = [FakeWorker(LOOKED, session="s4")]
         pt = self.threads()
         t = pt.start("Pick storage")
-        wait_for(lambda: pt.find(t["id"])["state"] == "waiting_on_you")
+        wait_for(lambda: pt.find(t["id"])["state"] == "idle")
         w = FakeWorker(DONE, session="s4")
         self.workers = [w]
         again = self.threads()  # a new process: no worker for it in memory
         again.tell(t["id"], "SQLite")
         wait_for(lambda: again.find(t["id"])["state"] == "ready_for_review")
         self.assertEqual(w.resumed, "s4")
-        self.assertEqual(w.prompts[0], {"type": "vision_task_answer", "answer": "SQLite", "granted": [], "still_denied": []})
+        self.assertEqual(w.prompts[0], {"type": "vision_task_continue", "message": "SQLite"})
 
     def test_resolve_closes_it_and_a_message_starts_a_new_thread_after_it(self):
         first, second = FakeWorker(DONE), FakeWorker(LOOKED, session="s2")
@@ -364,23 +382,12 @@ class ThreadRunTest(ThreadsTestBase):
         pt.tell(t["id"], "after the weekend")
         wait_for(lambda: pt.find(t["id"])["session_id"] == "s3")
 
-    def test_an_answer_always_goes_into_the_session_that_asked(self):
-        w = FakeWorker(ASKS, DONE)
-        self.workers = [w]
-        pt = self.threads()
-        t = pt.start("Pick storage")
-        wait_for(lambda: pt.find(t["id"])["state"] == "waiting_on_you")
-        pt.store.update(t["id"], context_tokens=runs.FRESH_CONTEXT + 1)
-        pt.tell(t["id"], "SQLite")
-        wait_for(lambda: pt.find(t["id"])["state"] == "ready_for_review")
-        self.assertEqual((len(self.built), w.prompts[1]["type"]), (1, "vision_task_answer"))
-
     def test_sweep_closes_threads_long_finished_without_changes(self):
         pt = self.threads()
         long_ago, now = time.time() - runs.CLOSE_IDLE_S - 60, time.time()
         for tid, state, result, at, more in (
                 ("look", "idle", LOOKED, long_ago, {}), ("built", "ready_for_review", DONE, long_ago, {}),
-                ("recent", "idle", LOOKED, now, {}), ("asks", "waiting_on_you", ASKS, long_ago, {}),
+                ("recent", "idle", LOOKED, now, {}),
                 ("failed", "idle", {**LOOKED, "status": "failed"}, long_ago, {}),
                 ("unheard", "idle", LOOKED, long_ago, {"reported": False})):
             pt.store.update(tid, title=tid, state=state, last_result=result, runs=[{"at": at, "kind": "start"}],
@@ -388,8 +395,8 @@ class ThreadRunTest(ThreadsTestBase):
         closed = pt.sweep()
         self.assertEqual([c["id"] for c in closed], ["look"])
         self.assertIn("idle", pt.find("look")["note"])
-        self.assertEqual([pt.find(x)["state"] for x in ("built", "recent", "asks", "failed", "unheard")],
-                         ["ready_for_review", "idle", "waiting_on_you", "idle", "idle"])
+        self.assertEqual([pt.find(x)["state"] for x in ("built", "recent", "failed", "unheard")],
+                         ["ready_for_review", "idle", "idle", "idle"])
         self.assertEqual(pt.sweep(), [])
 
 
@@ -649,7 +656,7 @@ class ServerTest(ThreadsTestBase):
     def test_start_list_tell_and_close_over_http_with_frames_and_a_report(self):
         from fastapi.testclient import TestClient
 
-        self.workers = [FakeWorker(ASKS, DONE)]
+        self.workers = [FakeWorker(LOOKED, DONE)]
         _Brain.asked.clear()
         self.hub.REPORT_BATCH_S = 0.05
         with TestClient(self.server.create_app(self.hub)) as tc, tc.websocket_connect("/ws", headers=self.auth) as ws:
@@ -660,24 +667,23 @@ class ServerTest(ThreadsTestBase):
             t = tc.post(f"/projects/{p['id']}/threads", json={"objective": "Set up storage"}, headers=self.auth).json()
             self.assertEqual(t["title"], "Set up storage")
             self.assertNotIn("pending", t)
-            frames = self._drain(ws, lambda e: e["type"] == "thread" and e["thread"]["state"] == "waiting_on_you")
+            frames = self._drain(ws, lambda e: e["type"] == "thread" and e["thread"]["state"] == "idle")
             self.assertNotIn("runs", frames[-1]["thread"])  # frames stay small
             # The coordinator gets a report turn: the phone shows its line as a note, the brain gets the data.
             start = self._drain(ws, lambda e: e["type"] == "start" and e.get("note"))[-1]
             self.assertEqual(start["chat"], chat["chat"])
-            self.assertIn("needs you: Postgres or SQLite?", start["note"])
+            self.assertIn("“Set up storage” finished: ", start["note"])
             self.assertTrue(start["text"].startswith(projects.REPORT_PREFIX))
             self._drain(ws, lambda e: e["type"] == "done")
             sent = _Brain.asked[-1]
             self.assertTrue(sent.startswith(projects.STATUS_OPEN))  # the live status block rides ahead of it
-            self.assertIn("waiting on you · Set up storage", sent)
-            self.assertIn('"question": "Postgres or SQLite?"', sent)
+            self.assertIn("idle · Set up storage", sent)
             history = tc.get(f"/history?chat={chat['chat']}", headers=self.auth).json()
             self.assertEqual([m["role"] for m in history][-2:], ["note", "assistant"])  # never shown as the user's words
             self.assertEqual(self.hub.threads[p["id"]].unreported(), [])
             listed = tc.get(f"/projects/{p['id']}/threads", headers=self.auth).json()
             self.assertEqual(len(listed[0]["runs"]), 1)
-            self.assertEqual(tc.get(f"/projects/{p['id']}", headers=self.auth).json()["threads"]["waiting_on_you"], 1)
+            self.assertEqual(tc.get(f"/projects/{p['id']}", headers=self.auth).json()["threads"]["idle"], 1)
             tc.post(f"/projects/{p['id']}/threads/{t['id']}/message", json={"text": "SQLite"}, headers=self.auth)
             self._drain(ws, lambda e: e["type"] == "thread" and e["thread"]["state"] == "ready_for_review")
             closed = tc.post(f"/projects/{p['id']}/threads/{t['id'][:3]}/resolve", json={}, headers=self.auth).json()
@@ -716,23 +722,27 @@ class ServerTest(ThreadsTestBase):
             history = tc.get(f"/history?chat={chat_id}", headers=self.auth).json()
             self.assertEqual(history[0]["text"], "Keep dates in UTC")  # the phone still shows what came before
 
-    def test_finished_threads_wait_to_report_together_but_a_question_comes_at_once(self):
+    def test_finished_threads_wait_to_report_together_but_a_failure_comes_at_once(self):
         p = self.hub.projects.upsert({"goal": "Calendar", "workdirs": [str(self.tmp / "work")]})
         with patch.object(self.hub, "push"), patch.object(self.hub, "report_soon") as soon:
             self.hub.thread_stopped(p["id"], {"id": "t1", "title": "A", "state": "ready_for_review", "last_result": DONE})
             self.assertEqual(soon.call_args[1]["delay"], self.hub.REPORT_BATCH_S)
-            self.hub.thread_stopped(p["id"], {"id": "t2", "title": "B", "state": "waiting_on_you", "question": "Which?"})
+            self.hub.thread_stopped(p["id"], {"id": "t2", "title": "B", "state": "idle", "error": "tests failed"})
             self.assertEqual(soon.call_args[1]["delay"], self.hub.REPORT_URGENT_S)
 
-    def test_a_push_goes_out_only_when_a_thread_needs_you(self):
+    def test_a_push_goes_out_for_work_to_review_and_for_a_failure(self):
         p = self.hub.projects.upsert({"goal": "Calendar", "workdirs": [str(self.tmp / "work")]})
         with patch.object(self.hub, "push") as push:
-            self.hub.thread_stopped(p["id"], {"id": "t1", "title": "A", "state": "ready_for_review", "last_result": DONE})
+            self.hub.thread_stopped(p["id"], {"id": "t1", "title": "A", "state": "idle", "last_result": LOOKED})
             push.assert_not_called()
-            self.hub.thread_stopped(p["id"], {"id": "t2", "title": "B", "state": "waiting_on_you", "question": "Which?"})
+            ready = {"id": "t2", "title": "B", "state": "ready_for_review", "last_result": DONE}
+            self.hub.thread_stopped(p["id"], ready)
             push.assert_called_once()
-            self.assertIn("“B” needs you: Which?", push.call_args[0][1])
+            self.assertIn("“B” is ready for review", push.call_args[0][1])
             self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2"})  # a tap opens the thread
+            self.hub.projects.upsert({"id": p["id"], "settings": {"leash": "autonomous"}})
+            self.hub.thread_stopped(p["id"], ready)  # it merges this itself: nothing to review
+            push.assert_called_once()
             failing = {"id": "t3", "title": "C", "state": "idle", "error": "tests failed"}
             self.hub.thread_stopped(p["id"], failing)
             self.assertEqual(push.call_count, 2)
@@ -856,7 +866,7 @@ class CliTest(unittest.TestCase):
 
     def test_list_show_tell_and_close(self):
         p = {"id": "ab12", "title": "Calendar"}
-        t = {"id": "t1", "title": "Add events", "objective": "Add events", "state": "waiting_on_you", "question": "Which?",
+        t = {"id": "t1", "title": "Add events", "objective": "Add events", "state": "idle", "error": "Which?",
              "folder": "~/x", "model": "opus", "effort": "high", "updated": 0,
              "runs": [{"at": 0, "kind": "start", "status": "waiting_for_user", "duration_s": 3, "summary": "Need a choice."}]}
         result, calls = self._run("list", "-p", "ab", answers=[p, [t]], env={"VISION_CHAT": ""})

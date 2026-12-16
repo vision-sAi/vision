@@ -1,6 +1,6 @@
 // Scouts: every project is a scout, someone with a name, a buddy avatar (buddy.ts) and a
 // leash, that works on its goal in the background. This module draws the sidebar's Scouts section, a scout's
-// page around its project chat (the header, report cards, and a rail that shows only when something needs you
+// page around its project chat (the header, report cards, and a rail that shows only when there's work to review
 // or happened today) and the New scout and Edit scout sheets (its leash, schedule and memory are in Edit). main.ts owns the connection and the chat itself.
 
 import * as agents from "./agents";
@@ -75,34 +75,38 @@ function play(pid: string, mood: Mood, seconds: number) {
   host.changed();
 }
 
-// The one choice of how far a scout goes alone (its leash underneath): ask before pushing or merging, or don't.
-const ASK_LABEL = "Ask before pushing or merging";
-const asksFirst = (leash: string) => leash !== "autonomous";
-const leashOf = (asking: boolean) => (asking ? "checkins" : "autonomous");
-/** A switch, `on` to start with; `change` gets each flip. */
-function askSwitch(on: boolean, change: (on: boolean) => void): HTMLElement {
+// The one choice of where a scout stops (its leash underneath): with its work ready to review, or merged.
+const WAIT_LABEL = "Wait for review";
+const waits = (leash: string) => leash !== "autonomous";
+const leashOf = (waiting: boolean) => (waiting ? "checkins" : "autonomous");
+const waitHint = (on: boolean) => on ? "It stops when the work is ready, with a pull request open. You merge."
+  : "It opens the pull request and merges it to the main branch once the checks pass.";
+/** A switch, `on` to start with, and a line on what it means as it's set; `change` gets each flip. */
+function waitSwitch(on: boolean, change: (on: boolean) => void): HTMLElement {
   const row = el("label", "ask-row");
+  const hint = el("span", "dim small ask-hint", waitHint(on));
   const t = el("button", "toggle" + (on ? " on" : "")) as HTMLButtonElement;
   t.type = "button";
   t.setAttribute("role", "switch");
   t.setAttribute("aria-checked", String(on));
-  t.onclick = () => { on = !on; t.classList.toggle("on", on); t.setAttribute("aria-checked", String(on)); change(on); };
-  row.append(el("span", "", ASK_LABEL), t);
+  t.onclick = () => { on = !on; t.classList.toggle("on", on); t.setAttribute("aria-checked", String(on)); hint.textContent = waitHint(on); change(on); };
+  const words = el("span", "ask-words");
+  words.append(el("span", "", WAIT_LABEL), hint);
+  row.append(words, t);
   return row;
 }
 
-/** How many things wait on the user: its threads' questions and work to look at, and its approval requests. */
-function needCount(p: Json): number {
-  const t = p.threads ?? {};
-  return (t.waiting_on_you ?? 0) + (t.ready_for_review ?? 0) + (p.approvals?.length ?? 0);
+/** How much finished work a scout has for the user to review. */
+function reviewCount(p: Json): number {
+  return p.threads?.ready_for_review ?? 0;
 }
 
-/** What a scout is up to, in a word or two, and its colour: `ask` (amber) when something waits on you,
- * `busy` (violet) while it works, `done` (green) after it found or landed something, `failed`, or `quiet`. */
+/** What a scout is up to, in a word or two, and its colour: `busy` (violet) while it works, `done` (green)
+ * when it has work to review or found or landed something, `failed`, or `quiet`. */
 export function stateOf(p: Json): [string, string] {
   if (isRetired(p)) return ["retired", "quiet"];
-  const n = needCount(p);
-  if (n) return [`${n} need${n === 1 ? "s" : ""} you`, "ask"];
+  const n = reviewCount(p);
+  if (n) return [`${n} to review`, "done"];
   const mood = moodOf(p);
   const word = ({ worried: "something failed", focused: "working", curious: "reading up", proud: "landed something", found_it: "found it",
     waking: "waking up", out_cold: "paused while asleep" } as Record<string, string>)[mood];
@@ -119,15 +123,6 @@ export function onActivity(pid: string, event: Json) {
   if (list) activity.set(pid, [event, ...list.filter((e) => !(e.at === event.at && e.text === event.text))]);
   if (["ready", "finished", "landed"].includes(event.kind)) play(pid, "found_it", 4);
   else host.changed();
-}
-
-/** An approval request came in, or was decided (here or elsewhere). */
-export function onApproval(pid: string, approval: Json) {
-  const p = project(pid);
-  if (!p) return;
-  const rest = (p.approvals ?? []).filter((a: Json) => a.id !== approval.id);
-  p.approvals = approval.state === "pending" ? [...rest, approval] : rest;
-  host.changed();
 }
 
 /** A check-in began (the buddy wakes up) or ended (the card comes with the chat's next history). */
@@ -164,10 +159,10 @@ export function drawSidebar(nav: HTMLElement, query: string, onPage: boolean) {
   if (query && !all.length) return;  // searching, and no scout matches: no heading over nothing
   const head = el("div", "group scouts-head");
   head.append(el("span", "", "Scouts"));
-  const needs = all.reduce((n, p) => n + needCount(p), 0);  // things, not scouts: the same count as each row
-  if (needs) {
-    const b = el("button", "needs-link", `${needs} need${needs === 1 ? "s" : ""} you`);
-    b.title = "Everything your scouts are waiting on you for";
+  const reviews = all.reduce((n, p) => n + reviewCount(p), 0);  // things, not scouts: the same count as each row
+  if (reviews) {
+    const b = el("button", "needs-link", `${reviews} to review`);
+    b.title = "Everything your scouts have finished";
     b.onclick = () => openInbox();
     head.append(b);
   }
@@ -186,7 +181,7 @@ export function drawSidebar(nav: HTMLElement, query: string, onPage: boolean) {
   for (const p of all) {
     const on = onPage && p.id === current;
     const mood = isRetired(p) ? "asleep" : moodOf(p);
-    const quiet = !on && !["needs_you", "still_waiting", "found_it", "worried"].includes(mood);
+    const quiet = !on && !["found_it", "worried"].includes(mood);
     const item = el("div", "chat-item scout" + (on ? " active" : "") + (isRetired(p) ? " retired" : ""));
     const text = el("span", "scout-text");
     const [state, tone] = stateOf(p);
@@ -308,7 +303,7 @@ async function post(path: string, method = "POST", body?: Json) {
   try { return await host.http(method, path, undefined, body); } catch (e) { host.toast(String(e)); return null; }
 }
 
-/** The rail: an open thread's panel, else what needs you and today's activity. False when there is nothing
+/** The rail: an open thread's panel, else the work to review and today's activity. False when there is nothing
  * to show, and the page is then just the chat. */
 export function drawRail(box: HTMLElement, p: Json): boolean {
   box.replaceChildren();
@@ -316,12 +311,10 @@ export function drawRail(box: HTMLElement, p: Json): boolean {
   if (open) { box.classList.add("with-thread"); box.append(agents.threadPanel(open)); return true; }
   box.classList.remove("with-thread");
 
-  const needs = agents.threadsOf(p.id).filter((t) => ["waiting_on_you", "ready_for_review"].includes(t.state) && !notNow.has(notKey(t)));
-  const asks: Json[] = p.approvals ?? [];
-  if (needs.length || asks.length) {
-    const s = railSection("Needs you", String(needs.length + asks.length));
-    for (const a of asks) s.append(approvalCard(p, a));
-    for (const t of needs) s.append(needCard(p, t));
+  const ready = agents.threadsOf(p.id).filter((t) => t.state === "ready_for_review" && !notNow.has(notKey(t)));
+  if (ready.length) {
+    const s = railSection("Ready to review", String(ready.length));
+    for (const t of ready) s.append(reviewCard(p, t));
     box.append(s);
   }
 
@@ -384,11 +377,10 @@ function railSection(title: string, count: string): HTMLElement {
 
 const notKey = (t: Json) => `${t.project}/${t.id}/${t.updated ?? 0}`;
 
-function needCard(p: Json, t: Json): HTMLElement {
-  const ready = t.state === "ready_for_review";
-  const card = el("div", "need-card" + (ready ? " ready" : ""));
+function reviewCard(p: Json, t: Json): HTMLElement {
+  const card = el("div", "need-card ready");
   card.append(el("div", "need-title", t.title || "A thread"));
-  const line = ready ? t.last_result?.summary : t.question || t.last_result?.question;
+  const line = t.last_result?.summary;
   if (line) card.append(el("div", "need-line", line));
   const meta = [t.branch && `branch ${t.branch}`, t.tools ? `${t.tools} tools` : ""].filter(Boolean).join(" · ");
   if (meta) card.append(el("div", "need-meta", meta));
@@ -398,11 +390,11 @@ function needCard(p: Json, t: Json): HTMLElement {
     b.onclick = (e) => { e.stopPropagation(); run(); };
     buttons.append(b);
   };
-  if (ready && t.branch) button("Land", "primary land", async () => {
+  if (t.branch) button("Land", "primary land", async () => {
     const r = await post(`projects/${p.id}/threads/${t.id}/land`);
     if (r) agents.onThread(p.id, r);
   });
-  button(ready ? "Review" : "Answer", ready && t.branch ? "chip-btn bordered" : "primary", () => agents.selectThread(p.id, t.id));
+  button("Review", t.branch ? "chip-btn bordered" : "primary", () => agents.selectThread(p.id, t.id));
   button("Not now", "chip-btn bordered", () => {
     notNow.add(notKey(t));
     notNow = new Set([...notNow].slice(-200));
@@ -421,46 +413,6 @@ function factText(line: string): string {
 
 function clock(ts: number): string {
   return new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
-
-// ---------------------------------------------------------------- the leash's rules and approvals
-
-/** A request to run something that asks first: what, who asks and why, with Approve / Edit / Deny. */
-function approvalCard(p: Json, a: Json): HTMLElement {
-  const card = el("div", "need-card approval-card");
-  const rule = (p.rules ?? []).find((r: Json) => r.action === a.action);
-  card.append(el("div", "need-title", `${a.title || nameOf(p)} asks to run`));
-  const code = el("code", "approval-command", a.command);
-  card.append(code);
-  card.append(el("div", "need-meta", rule ? `${rule.label}: asks first` : a.rule ? `${a.rule} asks first` : "needs your say-so"));
-  const buttons = el("div", "need-buttons");
-  const decide = async (decision: string, command?: string) => {
-    (document.activeElement as HTMLElement | null)?.blur(); // the rail holds still while something in it is typed into
-    buttons.querySelectorAll("button").forEach((b) => ((b as HTMLButtonElement).disabled = true));
-    const r = await post(`projects/${p.id}/approvals/${a.id}`, "POST", { decision, ...(command ? { command } : {}) });
-    if (r) onApproval(p.id, r);
-    else buttons.querySelectorAll("button").forEach((b) => ((b as HTMLButtonElement).disabled = false));
-  };
-  const button = (label: string, cls: string, run: () => void) => {
-    const b = el("button", cls, label);
-    b.onclick = (e) => { e.stopPropagation(); run(); };
-    buttons.append(b);
-  };
-  button("Approve", "primary", () => decide("approve"));
-  if (a.tool === "Bash") button("Edit", "chip-btn bordered", () => {
-    const input = el("textarea", "approval-edit") as HTMLTextAreaElement;
-    input.value = a.command;
-    input.rows = 2;
-    code.replaceWith(input);
-    input.focus();
-    buttons.replaceChildren();
-    button("Approve edited", "primary", () => decide("approve", input.value.trim()));
-    button("Cancel", "chip-btn bordered", () => { input.blur(); host.changed(); });
-  });
-  button("Deny", "chip-btn bordered", () => decide("deny"));
-  card.append(buttons);
-  card.onclick = null;
-  return card;
 }
 
 // ---------------------------------------------------------------- check-ins
@@ -545,13 +497,13 @@ function scheduleEditor(current: Json | null | undefined, save: (body: Json) => 
   return box;
 }
 
-/** A check-in as a card: when it ran, what it says, how many things need the user. */
+/** A check-in as a card: when it ran, what it says, how much work there is to review. */
 export function checkinCard(c: Json, p: Json): HTMLElement {
   const card = el("div", "report-card checkin-card");
   const head = el("div", "report-head");
-  const needs = Number(c.needs_you) || 0;
-  head.append(buddy(scoutOf(p), c.text ? (needs ? "needs_you" : "proud") : "waking", 22, { still: true }), el("b", "", c.label || "Status report"));
-  if (needs) head.append(el("span", "pill ask", `${needs} need${needs === 1 ? "s" : ""} you`));
+  const reviews = Number(c.needs_you) || 0; // the server's older name for it
+  head.append(buddy(scoutOf(p), c.text ? "proud" : "waking", 22, { still: true }), el("b", "", c.label || "Status report"));
+  if (reviews) head.append(el("span", "pill ready", `${reviews} to review`));
   if (c.started) {
     const mins = c.ended ? Math.max(1, Math.round((c.ended - c.started) / 60)) : 0;
     head.append(el("span", "report-when", c.ended ? `${clock(c.started)} – ${clock(c.ended)} · ${mins} min` : clock(c.started)));
@@ -581,13 +533,13 @@ export function reportCard(text: string, p: Json): HTMLElement | null {
   const m = REPORT.exec(text.trim());
   if (!m) return null;
   const lines = m[1] ? [m[1]] : m[3].split(" · ");
-  const needs = lines.filter((l) => / needs you: /.test(l)).length;
+  const reviews = lines.filter((l) => / is ready for review: /.test(l)).length;
   const failed = lines.some((l) => / stopped: /.test(l));
   const card = el("div", "report-card");
   const head = el("div", "report-head");
-  head.append(buddy(scoutOf(p), needs ? "needs_you" : failed ? "worried" : "proud", 22, { still: true }),
+  head.append(buddy(scoutOf(p), failed ? "worried" : "proud", 22, { still: true }),
     el("b", "", lines.length === 1 ? "Report" : `${lines.length} threads reported`));
-  if (needs) head.append(el("span", "pill ask", `${needs} need${needs === 1 ? "s" : ""} you`));
+  if (reviews) head.append(el("span", "pill ready", `${reviews} to review`));
   card.append(head);
   const list = el("ul", "report-list");
   for (const line of lines) {
@@ -703,7 +655,7 @@ function openForm(edit?: Json, prefill?: { goal?: string; reports?: Json; workdi
   folder.title = "Where it works (optional)";
   folder.onclick = (e) => { e.stopPropagation(); host.pickFolder(folder, (path, label) => { state.workdir = path; state.folder = label; drawFolder(); }); };
 
-  const leash = askSwitch(asksFirst(state.leash), (on) => (state.leash = leashOf(on)));
+  const leash = waitSwitch(waits(state.leash), (on) => (state.leash = leashOf(on)));
 
   const start: Json = prefill?.reports ?? { repeat: "daily", time: "08:00" };
   let schedule: Json = edit ? { repeat: "keep" } : start;
@@ -821,7 +773,7 @@ function openQuick() {
   folder.onclick = (e) => { e.stopPropagation(); host.pickFolder(folder, (path, label) => { workdir = path; folderLabel = label; drawFolder(); }); };
   drawFolder();
   drawLine();
-  body.append(text, line, folder, askSwitch(true, (on) => (leash = leashOf(on))));
+  body.append(text, line, folder, waitSwitch(true, (on) => (leash = leashOf(on))));
 
   const foot = el("div", "scout-foot");
   const error = el("p", "error small");
@@ -852,7 +804,7 @@ function openQuick() {
   text.focus();
 }
 
-// ---------------------------------------------------------------- Needs you: every scout's asks in one place
+// ---------------------------------------------------------------- To review: every scout's finished work in one place
 
 let inbox: HTMLElement | null = null; // the sheet's list while it's open
 let inboxTimer = 0;
@@ -864,15 +816,15 @@ export function inboxChanged() {
   inboxTimer = window.setTimeout(() => void fillInbox(), 300);
 }
 
-/** The Needs you sheet: what every scout is waiting on you for (GET /needs), newest first, a row each with
- * its one next step: Approve a request, answer a question, Apply finished work. A row opens its scout. */
+/** The To review sheet: every scout's finished work (GET /needs), newest first, a row each with Apply when it
+ * has a branch. A row opens its scout. */
 export function openInbox() {
   const sheet = document.getElementById("settings")!;
   const card = document.getElementById("settings-card")!;
   card.classList.remove("set-paged");
   card.classList.add("scout-sheet", "inbox-sheet");
   const head = el("div", "set-head");
-  head.append(el("h2", "", "Needs you"));
+  head.append(el("h2", "", "To review"));
   const x = el("button", "icon-btn");
   x.append(icon("X", 16));
   const close = () => { sheet.hidden = true; inbox = null; card.classList.remove("scout-sheet", "inbox-sheet"); };
@@ -894,8 +846,8 @@ async function fillInbox() {
   box.replaceChildren();
   if (!items.length) {
     const empty = el("div", "inbox-empty");
-    empty.append(buddy({ hue: 140, trait: "sprout" }, "proud", 64, { still: true }), el("b", "", "Nothing needs you"),
-      el("span", "dim small", "Your scouts are getting on with it. Anything that needs a yes lands here."));
+    empty.append(buddy({ hue: 140, trait: "sprout" }, "proud", 64, { still: true }), el("b", "", "Nothing to review"),
+      el("span", "dim small", "Your scouts are getting on with it. Finished work lands here."));
     box.append(empty);
     return;
   }
@@ -908,90 +860,40 @@ function ago(ts: number): string {
   return s < 3600 ? `${Math.max(1, Math.round(s / 60))}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
 }
 
-/** The two lines a need reads as: who wants what, and the thing itself. */
-function needWords(n: Json): [string, string] {
-  if (n.kind === "approval") return [`${n.name} wants to run`, n.text];
-  if (n.kind === "question") return [`${n.name} asked`, n.text];
-  return [`${n.name} finished “${n.title}”`, n.text];
-}
-
 function inboxRow(n: Json): HTMLElement {
-  const row = el("div", `inbox-row kind-${n.kind}`);
+  const row = el("div", "inbox-row");
   const open = () => {
     document.getElementById("settings")!.hidden = true;
     inbox = null;
     host.open(n.project);
-    if (n.kind !== "approval") setTimeout(() => agents.selectThread(n.project, n.id), 200);
+    setTimeout(() => agents.selectThread(n.project, n.id), 200);
   };
   row.onclick = open;
-  row.append(buddy({ hue: n.hue, trait: n.trait }, n.kind === "review" ? "proud" : "needs_you", 24, { still: true }));
+  row.append(buddy({ hue: n.hue, trait: n.trait }, "proud", 24, { still: true }));
   const text = el("div", "inbox-text");
-  const [lead, detail] = needWords(n);
   const top = el("div", "inbox-lead");
-  top.append(el("b", "", lead), el("span", "inbox-when", ago(n.at)));
-  const detailEl = n.kind === "approval" ? el("code", "inbox-command", detail) : el("div", "inbox-detail", detail);
-  text.append(top, detailEl);
+  top.append(el("b", "", `${n.name} finished “${n.title}”`), el("span", "inbox-when", ago(n.at)));
+  text.append(top, el("div", "inbox-detail", n.text));
   const actions = el("div", "inbox-actions");
   const error = el("p", "error small");
   error.hidden = true;
-  const stop = (e: Event) => e.stopPropagation();
-  const link = (label: string, run: () => Promise<unknown>) => {
-    const b = el("button", "link-btn", label) as HTMLButtonElement;
-    b.onclick = async (e) => {
-      stop(e);
-      actions.querySelectorAll("button").forEach((x) => ((x as HTMLButtonElement).disabled = true));
+  if (n.can_apply) {
+    const apply = el("button", "link-btn", "Apply") as HTMLButtonElement;
+    apply.onclick = async (e) => {
+      e.stopPropagation();
+      apply.disabled = true;
       error.hidden = true;
       try {
-        await run();
+        agents.onThread(n.project, await host.http("POST", `projects/${n.project}/threads/${n.id}/land`, undefined, {}));
         row.classList.add("done");
         inboxChanged();
       } catch (err) {
         error.hidden = false;
         error.textContent = String(err);
-        actions.querySelectorAll("button").forEach((x) => ((x as HTMLButtonElement).disabled = false));
+        apply.disabled = false;
       }
     };
-    actions.append(b);
-    return b;
-  };
-  const decide = (decision: string, command?: string) => async () => {
-    const r = await host.http("POST", `projects/${n.project}/approvals/${n.id}`, undefined, { decision, ...(command ? { command } : {}) });
-    onApproval(n.project, r);
-  };
-  if (n.kind === "approval") {
-    link("Approve", decide("approve"));
-    if (n.tool === "Bash") {
-      const edit = el("button", "link-btn dim", "Edit");
-      edit.onclick = (e) => {
-        stop(e);
-        const input = el("textarea", "approval-edit") as HTMLTextAreaElement;
-        input.value = n.text;
-        input.rows = 2;
-        input.onclick = stop;
-        detailEl.replaceWith(input);
-        input.focus();
-        actions.replaceChildren();
-        link("Approve edited", async () => decide("approve", input.value.trim())());
-      };
-      actions.append(edit);
-    }
-    link("Deny", decide("deny")).classList.add("dim");
-  } else if (n.kind === "question") {
-    const answer = el("input", "inbox-answer") as HTMLInputElement;
-    answer.placeholder = "Answer…";
-    answer.onclick = stop;
-    const send = link("Send", async () => {
-      if (!answer.value.trim()) { answer.focus(); throw new Error("Type an answer first."); }
-      const r = await host.http("POST", `projects/${n.project}/threads/${n.id}/message`, undefined, { text: answer.value.trim() });
-      agents.onThread(n.project, r);
-    });
-    answer.addEventListener("keydown", (e) => { if (e.key === "Enter") send.click(); });
-    actions.prepend(answer);
-  } else if (n.can_apply) {
-    link("Apply", async () => {
-      const r = await host.http("POST", `projects/${n.project}/threads/${n.id}/land`, undefined, {});
-      agents.onThread(n.project, r);
-    });
+    actions.append(apply);
   }
   text.append(actions, error);
   row.append(text);
