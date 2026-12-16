@@ -46,6 +46,8 @@ from vision.theme import (ACCENT, ACCENT_HI, CARD, CARD_EDGE, CHIP_BG, CHIP_INK,
 
 USER_STYLE = f"bold {TEXT}"  # the user's own words, behind the violet bar (see MarkedLines)
 SEL_STYLE = f"bg:{SELECTION}"  # a mouse selection over the transcript
+FIND_STYLE = f"bg:{mix(WARN, CARD, 0.65)} {TEXT}"  # /find's matches: amber sunk into the dark
+FIND_HERE_STYLE = f"bg:{WARN} {CODE}"  # ...and the one it is on
 PREFIX_W = BUDDY_WIDTH  # the buddy's input gutter width
 # The transcript's two-cell gutter: the user's words sit behind a violet `▌` on every row, Vision's prose
 # indented behind it with no mark, `◉ ` marks words still being heard and `! ` a shell command. Copying
@@ -341,10 +343,14 @@ def user_grid(text: str) -> MarkedLines:
     return MarkedLines(body)
 
 
-def reply_grid(text: str, markdown: bool = True) -> Group:
+class PastReply(Group):
+    """A finished reply's block (reply_grid), a type of its own so that /find can tell it from a notice."""
+
+
+def reply_grid(text: str, markdown: bool = True) -> PastReply:
     """A finished reply as a static transcript block (a resumed conversation's earlier turns): indented
     behind the gutter like a live reply, with its blank line above and below."""
-    return Group(Text(""), _reply_grid(ChatMarkdown(text) if markdown else Text(text), REPLY_MARK), Text(""))
+    return PastReply(Text(""), _reply_grid(ChatMarkdown(text) if markdown else Text(text), REPLY_MARK), Text(""))
 
 
 def hearing_grid(text: str) -> Table:
@@ -1629,12 +1635,120 @@ def render_ansi(renderable, width: int) -> str:
     return buf.getvalue()
 
 
+_ROW_LEAD = re.compile(rf"(?:\s*{USER_MARK})*\s*")  # a row's margin: blanks and the bars of a message or a quote
+
+
+def find_in_rows(rows: list[list], pattern: re.Pattern, edge: int) -> list[list[tuple[int, int, int]]]:
+    """Where `pattern` (a literal, see ChatScreen.find) is in rendered rows, each match as the pieces it
+    covers: (row, first char, end char), more than one when it wraps. The rows are read as the text they
+    were wrapped from, `edge` cells wide: a break the wrap made (the next word would not have fitted) is a space again, or nothing where a long word or a run of CJK was cut; a line that just
+    ended stays a break, which no search matches across."""
+    flat: list[str] = []
+    starts: list[int] = []  # where each piece of `flat` begins in the joined text...
+    places: list[tuple[int, int]] = []  # ...and the (row, char) it came from
+    at = 0
+    last: tuple[str, int, int] | None = None  # the row before: its text, margin and the cell it must fit in
+    for r, row in enumerate(rows):
+        text = "".join(f[1] for f in row if "[ZeroWidthEscape]" not in f[0]).rstrip()
+        lead = _ROW_LEAD.match(text).end()
+        if lead >= len(text):
+            last = None
+            flat.append("\n")
+            at += 1
+            continue
+        gap = "\n"
+        if last:
+            before, margin, fits = last
+            end = get_cwidth(before)
+            tail = before.rfind(" ") + 1  # the last word of the row before
+            if end + get_cwidth(text[lead]) > fits and tail in (margin, lead):
+                gap = ""  # a word as wide as the row: cut, not wrapped
+            elif end + 1 + get_cwidth(text[lead:].split(" ", 1)[0]) > fits:
+                gap = " "
+        flat += [gap, text[lead:]]
+        at += len(gap)
+        starts.append(at)
+        places.append((r, lead))
+        at += len(text) - lead
+        # A quote's text stops 2 cells short per bar, and code has its fill's one cell of padding.
+        last = (text, lead, edge - 2 * text[:lead].count(USER_MARK) - any(f"bg:{CODE}" in f[0] for f in row))
+    joined = "".join(flat)
+    out = []
+    for m in pattern.finditer(joined):
+        pieces = []
+        i = max(0, bisect.bisect_right(starts, m.start()) - 1)
+        while i < len(starts) and starts[i] < m.end():
+            r, lead = places[i]
+            size = (starts[i + 1] if i + 1 < len(starts) else len(joined)) - starts[i]
+            a, b = max(0, m.start() - starts[i]), min(size, m.end() - starts[i])
+            if b > a:
+                pieces.append((r, lead + a, lead + b))
+            i += 1
+        out.append(pieces)
+    return out
+
+
+def _mark_row(row: list, spans: list[tuple[int, int, str]]) -> list:
+    """The row with each (first char, end char, style) of `spans`, in order and apart, styled on top."""
+    out: list = []
+    at = 0
+    for frag in row:
+        st, txt, *rest = frag
+        if "[ZeroWidthEscape]" in st:
+            out.append(frag)
+            continue
+        done = 0
+        for a, b, style in spans:
+            a, b = max(a - at, done), min(b - at, len(txt))
+            if b <= a:
+                continue
+            if a > done:
+                out.append((st, txt[done:a], *rest))
+            out.append((f"{st} {style}", txt[a:b], *rest))
+            done = b
+        if done < len(txt):
+            out.append((st, txt[done:], *rest) if done else frag)
+        at += len(txt)
+    return out
+
+
 class _Entry:
     def __init__(self, renderable, gap_before: bool = False):
         self.renderable = renderable
         self.gap_before = gap_before
         self._cache: dict[int, str] = {}
         self._lines: dict[int, list[list]] = {}
+        self._found: tuple = (None, None, [])  # (pattern, the lines it was looked for in, the matches), see find
+        self._scans: list[tuple] = []  # ...and (rows, matches) per piece of prose behind it
+
+    def prose(self, width: int) -> list[tuple[int, list[list], int, int]]:
+        """What /find looks in: (first line, rows, margin the lines add to those rows, width they wrapped at)
+        per run of conversation text. Only messages and replies have any: not the notices, the open card,
+        a command's output."""
+        r = self.renderable
+        if isinstance(r, PastReply):
+            return [(0, self.lines(width), 0, width)]
+        if isinstance(r, MarkedLines) and r.mark is None:
+            return [(0, self.lines(width), 0, width + 2)]  # its own bar is no quote's (see find_in_rows)
+        return []
+
+    def find(self, pattern: re.Pattern, width: int) -> list[list[tuple[int, int, int]]]:
+        """The matches in this entry's lines at `width` (see find_in_rows), kept until the text, the
+        width or the search changes: this is asked on every frame."""
+        lines = self.lines(width)
+        if self._found[0] is pattern and self._found[1] is lines:
+            return self._found[2]
+        known = self._scans if self._found[0] is pattern else []
+        self._scans, out = [], []
+        for first, rows, margin, edge in self.prose(width):
+            # A reply's lines are rebuilt for its spinner and timer alone: the same rows are not read twice.
+            hits = next((h for seen, h in known if seen is rows), None)
+            if hits is None:
+                hits = find_in_rows(rows, pattern, edge)
+            self._scans.append((rows, hits))
+            out += [[(first + r, margin + a, margin + b) for r, a, b in pieces] for pieces in hits]
+        self._found = (pattern, lines, out)
+        return out
 
     def ansi(self, width: int) -> str:
         if width not in self._cache:
@@ -1902,6 +2016,12 @@ class _ReplyEntry(_Entry):
         self._line_progress = -1.0
         self._floor: dict[int, int] = {}  # per width: most rows shown so far (never shrink mid-reply)
         self._static_marks: dict[tuple, list[list]] = {}
+        self._prose: dict[int, list[tuple]] = {}  # per width: where the prose sits in the lines, see prose
+
+    def prose(self, width: int) -> list[tuple[int, list[list], int, int]]:
+        """The reply's own words as shown so far, without its tool rows, live line and footer."""
+        self.lines(width)
+        return self._prose.get(width, [])
 
     def full(self, width: int, fresh: bool = True) -> _Segments:
         """The rendered whole buffer at `width`, in pieces around the marks. With fresh=False a
@@ -2108,6 +2228,7 @@ class _ReplyEntry(_Entry):
         if width not in self._lines:
             inner = max(20, width - 1)
             rows: list[list] = []
+            prose: list[tuple] = []
             parts = self.full(width, fresh=self.done).cut(shown)
             for n, (kind, payload) in enumerate(parts):
                 if kind == "text":
@@ -2118,6 +2239,8 @@ class _ReplyEntry(_Entry):
                     block = self._mark_rows(payload, spin, inner - GUTTER, settled=n < len(parts) - 1)
                 # A blank line before each run of prose; the rows sit straight under the prose that led to them.
                 rows += [[], *block] if rows and kind == "text" else block
+                if kind == "text":  # + 1: the blank line put on top at the end
+                    prose.append((len(rows) - len(block) + 1, payload, GUTTER, max(20, width - GUTTER - 1)))
             if self.ended is None:
                 # Live line while the brain works, Claude Code's shape: `⠋ having a look… (3s · ↓ 1.2k ·
                 # esc to stop)`. Not through _ROW_CACHE: it changes ten times a second. A tool call's own
@@ -2159,6 +2282,7 @@ class _ReplyEntry(_Entry):
             out = [[], *rows]  # a blank line between the user's message and the reply, as under it
             if self.done:
                 out.append([])
+            self._prose[width] = prose
             self._lines[width] = out
         return self._lines[width]
 
@@ -2654,6 +2778,14 @@ class ChatScreen:
         self.scroll_top: int | None = None  # first visible transcript line; None = follow the bottom
         self._view = (0, 0, 0)  # (top line, window height, line count) as of the last render
         self._visible_rows = 0
+        # /find: the search on now (None = closed), the match it is on as (entry, nth in it), so that it
+        # stays the same one while text arrives or the window is resized, and the window row that match is
+        # held at (None once the reader scrolls away). See find and _find_top.
+        self._find: re.Pattern | None = None
+        self._find_text = ""  # the last search, open or not: a bare /find repeats it
+        self._find_at: tuple[_Entry, int] | None = None
+        self._find_row: int | None = None
+        self._find_count = (0, 0)  # (which, of how many) as of the last render
         # Mouse selection over the transcript: [(line, col) pressed, (line, col) now] in transcript
         # coordinates, copied when the button comes up. While it is held the screen has the mouse
         # (see _grab), so a release over the input box or the status row still ends it there. The
@@ -2899,12 +3031,31 @@ class ChatScreen:
         @kb.add("c-home")
         @kb.add("escape", "home")
         def _top(event):
+            self._find_row = None
             self.scroll_top = 0
 
         @kb.add("c-end")
         @kb.add("escape", "end")
         def _bottom(event):
-            self.scroll_top = None
+            self._follow()
+
+        # /find's keys. Esc closes the search before it means anything else (a second one then cancels the
+        # reply); ↑/↓ are its own only on an empty box, so a message being typed keeps its cursor keys.
+        finding = Condition(lambda: self._find is not None) & ~overlay & ~menu_open & ~shell & ~picking
+
+        @kb.add("up", filter=finding & empty_box)
+        @kb.add("c-p", filter=finding)
+        def _find_previous(event):
+            self.find_step(-1)
+
+        @kb.add("down", filter=finding & empty_box)
+        @kb.add("c-n", filter=finding)
+        def _find_next(event):
+            self.find_step(1)
+
+        @kb.add("escape", eager=True, filter=finding)
+        def _find_esc(event):
+            self.find_close()
 
         # picker keys
         @kb.add("up", filter=picker_open)
@@ -3038,7 +3189,8 @@ class ChatScreen:
         # Claude Code. A click (or Ctrl-End) goes back to following the bottom.
         jump_win = ConditionalContainer(
             Window(FormattedTextControl(self._jump_text, focusable=False), height=1, dont_extend_width=True),
-            filter=Condition(lambda: self.scroll_top is not None),
+            filter=Condition(lambda: self.scroll_top is not None
+                             and (self._find_row is None or sum(self._view[:2]) < self._view[2])),  # a match held at the very bottom
         )
         transcript = FloatContainer(self.transcript, floats=[Float(jump_win, bottom=0)])
         # The conversation's title and folder pinned over the transcript, once it has a title.
@@ -3130,6 +3282,7 @@ class ChatScreen:
     def scroll_by(self, lines: int) -> None:
         """Move the transcript view by `lines` (negative = up). Reaching the bottom resumes following."""
         top, _, _ = self._view
+        self._find_row = None
         self.scroll_top = max(0, top + lines)  # clamped to the bottom (→ follow) at the next render
         self.app.invalidate()
 
@@ -3137,12 +3290,98 @@ class ChatScreen:
         def click(mouse_event):
             if mouse_event.event_type != MouseEventType.MOUSE_UP:
                 return NotImplemented
-            self.scroll_top = None
+            self._follow()
             self.app.invalidate()
 
         top, h, n = self._view
         below = max(0, n - top - h)
         return [("class:jump", f" ↓ Jump to bottom · {below} line{'' if below == 1 else 's'} below ", click)]
+
+    def _follow(self, asked: bool = True) -> None:
+        """Back to following the bottom. Not `asked` (something was added under the conversation): a match
+        /find is holding in view stays where it is."""
+        if asked:
+            self._find_row = None
+        if self._find_row is None:
+            self.scroll_top = None
+
+    # -- /find
+    def find(self, text: str = "") -> None:
+        """Mark every match of `text` (as typed, whatever its case) in the messages and replies, and go to
+        the most recent. Without `text`, the last search again."""
+        text = re.sub(r"\s*\n\s*", " ", text) or self._find_text
+        if not text:
+            self.notice("/find <words> looks for them in this conversation", 5)
+            return
+        self._find_text = text
+        self._find = re.compile(re.escape(text), re.IGNORECASE)
+        matches = self._find_matches()
+        if not matches:
+            self.find_close()
+            self.notice(f"No matches for “{self._find_label()}”", 4)
+            return
+        self._notice = ("", 0.0)  # an earlier "No matches" would sit on the count
+        self._find_go(matches, len(matches) - 1)
+
+    def find_step(self, step: int) -> None:
+        """The next (1) or previous (-1) match, round the ends."""
+        matches = self._find_matches()
+        if matches:
+            self._find_go(matches, (self._find_index([m[:2] for m in matches]) + step) % len(matches))
+
+    def find_close(self) -> None:
+        """Esc: the marks go, the view stays."""
+        self._find = self._find_at = self._find_row = None
+        self.app.invalidate()
+
+    def _find_label(self) -> str:
+        return self._find_text if len(self._find_text) <= 24 else self._find_text[:23] + "…"
+
+    def _find_matches(self) -> list[tuple[_Entry, int, int]]:
+        """Every match, oldest first: (entry, nth in it, transcript line it starts on)."""
+        w = self._width()
+        out, line = [], 0
+        with self._lock:
+            entries = list(self.entries)
+        for e in entries:
+            out += [(e, k, line + pieces[0][0]) for k, pieces in enumerate(e.find(self._find, w))]
+            line += len(e.lines(w))
+        return out
+
+    def _find_index(self, matches: list[tuple[_Entry, int]]) -> int:
+        """Where the current match is in `matches`; when a re-render took it away, the one nearest before it
+        in its entry, else the last."""
+        e, k = self._find_at or (None, 0)
+        return max((i for i, (other, n) in enumerate(matches) if other is e and n <= k), default=len(matches) - 1)
+
+    def _find_go(self, matches: list[tuple[_Entry, int, int]], i: int) -> None:
+        e, k, line = matches[i]
+        top, h, _ = self._view
+        self._find_at = (e, k)
+        self._find_count = (i + 1, len(matches))
+        self._find_row = line - top if top <= line < top + h - 1 else h // 2  # already in view: nothing moves
+        self.app.invalidate()
+
+    def _find_top(self, entries: list[_Entry], blocks: list[list], found: list[list], h: int, max_top: int) -> None:
+        """Count the matches for the status row and, while the current one is held, set scroll_top so it
+        keeps its row whatever grows, folds or rewraps around it."""
+        n = sum(len(f) for f in found)
+        e, k = self._find_at or (None, 0)
+        at = next((j for j, other in enumerate(entries) if other is e), None)
+        before = sum(len(f) for f in found[:at]) if at is not None else n
+        here = min(k + 1, len(found[at])) if at is not None else 0
+        self._find_count = (min(n, before + here) or min(1, n), n)
+        if self._find_row is None:
+            return
+        if at is None:  # its entry is gone (another conversation was opened): nothing to hold on to
+            self._follow()
+        elif k < len(found[at]):
+            line = sum(len(b) for b in blocks[:at]) + found[at][k][0][0]
+            # Never the last row while there is more below: the jump pill sits there.
+            self.scroll_top = max(0, min(line - min(self._find_row, max(0, h - 2)), max_top))
+            self._find_row = line - self.scroll_top
+        elif self.scroll_top is not None:
+            self.scroll_top = min(self.scroll_top, max_top)
 
     # -- rendering
     def _transcript_text(self):
@@ -3151,21 +3390,33 @@ class ChatScreen:
         grew (65 ms at ten messages). We do the scrolling arithmetic ourselves instead."""
         w = self._width()
         with self._lock:
-            blocks = [e.lines(w) for e in self.entries]
+            entries = list(self.entries)
+            blocks = [e.lines(w) for e in entries]
         n = sum(len(b) for b in blocks)
         info = self.transcript.render_info
         h = info.window_height if info else self._transcript_height()
         max_top = max(0, n - h)
-        if self.scroll_top is not None and self.scroll_top >= max_top:
+        pattern = self._find
+        found = [e.find(pattern, w) for e in entries] if pattern else []
+        if pattern:
+            self._find_top(entries, blocks, found, h, max_top)
+        if self.scroll_top is not None and self.scroll_top >= max_top and self._find_row is None:
             self.scroll_top = None
         top = max_top if self.scroll_top is None else min(self.scroll_top, max_top)
         frags: list = []
         rows = 0
         i = 0  # transcript line number at the start of the current block
         sel = self._sel_range()
-        for b in blocks:
+        for j, b in enumerate(blocks):
             if i + len(b) > top and rows < h:
+                marks: dict[int, list] = {}
+                for k, pieces in enumerate(found[j] if found else ()):
+                    style = FIND_HERE_STYLE if self._find_at == (entries[j], k) else FIND_STYLE
+                    for r, a, z in pieces:
+                        marks.setdefault(i + r, []).append((a, z, style))
                 for row in b[max(0, top - i): max(0, top - i) + h - rows]:
+                    if top + rows in marks:
+                        row = _mark_row(row, marks[top + rows])
                     if rows:
                         frags.append(("", "\n"))
                     span = _sel_cols(sel, top + rows) if sel else None
@@ -3395,6 +3646,11 @@ class ChatScreen:
             # A notice takes the whole row: the usual status line is long enough that a message
             # appended to its end can land off-screen, and the point is that it gets seen.
             return FormattedText([("class:status", "  "), ("class:status.key", self._notice[0])])
+        if self._find is not None:
+            which, n = self._find_count
+            keys = "Ctrl-P previous · Ctrl-N next" if self.area.text else "↑ previous · ↓ next"
+            return FormattedText([("class:status", "  "), ("class:status.key", f"{which}/{n}"),
+                                  ("class:status", f"  “{self._find_label()}”   {keys} · Esc closes")])
         parts = [("class:status", "  ")]
         narrow = self._width() < BUDDY_MIN_COLUMNS  # the buddy shares the row there: room for one scout
         if self.buddy and narrow:  # first, where the gutter would have held him
@@ -3593,6 +3849,7 @@ class ChatScreen:
             return
         self.area.buffer.reset()
         self.shell_mode = False
+        self.find_close()
         self.on_shell(command)
 
     def _submit(self, text: str, now: bool = False) -> None:
@@ -3630,6 +3887,8 @@ class ChatScreen:
         if not text.lstrip().startswith("/"):
             self.area.buffer.append_to_history()
         self.area.buffer.reset()  # reload working lines so Up sees this turn, not a stale snapshot
+        if not re.match(r"\s*/find\b", text, re.IGNORECASE):
+            self.find_close()  # done looking: the transcript follows the message (or the command's answer)
         (self.on_steer if steer else self.on_submit)(expand_images(text))
 
     def _picker_rows(self):
@@ -3649,7 +3908,7 @@ class ChatScreen:
     def _finish_form(self, cancel: bool = False) -> None:
         f, self._form = self._form, None
         cb, self._form_cb = self._form_cb, lambda a: None
-        self.scroll_top = None  # what the answer leads to (the plan being carried out) should be in view
+        self._follow()  # what the answer leads to (the plan being carried out) should be in view
         if f is not None:
             cb(None if cancel else f.answers())
         self.app.invalidate()
@@ -3689,7 +3948,7 @@ class ChatScreen:
         e = _Entry(renderable, gap_before)
         with self._lock:
             self.entries.append(e)
-        self.scroll_top = None
+        self._follow(asked=False)
         self.app.invalidate()
         return e
 
@@ -3697,7 +3956,7 @@ class ChatScreen:
         """Redraw an entry with new content in place (the live transcript of what is being said)."""
         e.renderable = renderable
         e.invalidate()
-        self.scroll_top = None
+        self._follow(asked=False)
         self.app.invalidate()
 
     def remove_entry(self, e: _Entry) -> None:
@@ -3749,7 +4008,7 @@ class ChatScreen:
         e.reveal_all()
         with self._lock:
             self.entries.append(e)
-        self.scroll_top = None
+        self._follow(asked=False)
         self.app.invalidate()
         return e
 

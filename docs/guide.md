@@ -61,6 +61,14 @@ each edit's diff. `/clear` wipes the screen. `/copy` puts the last reply's
 last fenced code block on the clipboard (`/copy 2` the one before it, `/copy reply` the whole reply as
 markdown) through `wl-copy`, `xclip` or `xsel`, or an OSC 52 escape where none of those is around (over SSH or on a Mac,
 if the terminal allows it: iTerm2 with clipboard access allowed, Ghostty and kitty do, Terminal.app doesn't); it says how many lines went.
+`/find words` looks for exactly that text, in any case, in your messages and Vision's replies: every match is
+marked, the view goes to the most recent one and the status row says which of how many it is on (`3/12`). ↑ and ↓
+on an empty box step to the previous and next match, round the ends; Ctrl-P and Ctrl-N do the same with something
+typed. Esc closes the search and clears the marks (while it is open Esc does only that: press it again to cancel a
+reply), and sending a message closes it too. The match you are on keeps its place while a reply streams in, and new
+matches join the count; scroll or press Ctrl-End to move off it. `/find` alone repeats the last search. It looks at
+what the transcript holds (a resumed chat shows its last 200 turns), not in tool-call rows, command output or
+notices, and a phrase that wraps inside a table cell is not matched across its lines.
 While a reply is being worked out a spinner line says what Vision is doing (`thinking…`, `using Bash…`).
 When it delegates to subagents (Claude Code's Agent tool: Explore, Plan, general-purpose…) each one gets
 its own block above the reply — `⠋ Explore what it was asked` with the tool calls it makes listed

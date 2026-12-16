@@ -853,6 +853,7 @@ HELP_TEXT = (
     "[bold]/project [goal][/bold] make this chat a project (its work runs on in threads after you leave; a fresh chat joins this folder's project) · "
     "[bold]/threads[/bold] a project chat's threads (/threads all adds closed ones) · [bold]/tell <thread> <text>[/bold] message one of them · "
     "[bold]/copy[/bold] copy the last reply's last code block to the clipboard (/copy 2 the one before it; /copy reply the whole reply) · "
+    "[bold]/find <words>[/bold] find text in this conversation (↑/↓ step through the matches, Esc closes) · "
     "[bold]/clear[/bold] clear the screen · [bold]/quit[/bold]\n"
     "[bold]/agent opus|codex [--effort low|medium|high|…] [request][/bold] have that agent do the request (or the next message); "
     "in words works too: “use Opus high for this”, “have Codex handle this” · "
@@ -964,6 +965,7 @@ def _menu_commands(cfg: Config, brain_ref: Callable[[], object]) -> list[SlashCo
         SlashCommand("router", "the front end: off, audit or on (add save to keep it)", lambda: [("off", "the voice model decides delegation itself"), ("audit", "log routes, change nothing"), ("on", "enforce: basic → local, weather, search, else the default agent")]),
         SlashCommand("copy", "copy the last reply's last code block to the clipboard",
                      lambda: [("reply", "the whole last reply"), ("2", "the code block before the last")]),
+        SlashCommand("find", "find text in this conversation (/find <words>; alone, the last search again)"),
         SlashCommand("clear", "clear the screen"),
         SlashCommand("help", "show the command list"),
         SlashCommand("quit", "leave Vision", aliases=("exit", "q")),
@@ -2638,6 +2640,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             with screen._lock:
                 screen.entries.clear()
             paint_open()
+        elif cmd == "find":
+            screen.find(arg)
         elif cmd == "copy":
             from vision.ui import code_blocks, copy_to_clipboard
 
