@@ -224,6 +224,9 @@ struct ChatView: View {
     @State private var pageBox: CGRect = .zero        // the chat page on the chat card; the attach menu is placed in it
     /// The user message sent from this screen most recently; it gets pinned to the top so the reply reads downward.
     @State private var pinnedTurn: UUID?
+    /// The latest user message already on screen: a turn that was there before (a busy chat opened mid-reply, its
+    /// earlier history landing underneath later) is no send, and never gets pinned.
+    @State private var seenTurn: UUID?
     /// True for a moment after a chat is opened, while its transcript may still be loading.
     @State private var opening = false
     /// Bumped on every chat open, so a timer left over from an earlier open (fast switching) does nothing.
@@ -237,9 +240,8 @@ struct ChatView: View {
     /// The transcript as it last drew before a switch (TranscriptShotter), fading out over the next chat's.
     @State private var swapShot: UIImage?
     @State private var swapShotOpacity = 1.0
-    /// The new chat's transcript waits out the old one's picture, then rises in (see fadeSwapShot).
+    /// The new chat's transcript waits out the old one's picture, then fades in where it stands (see fadeSwapShot).
     @State private var incomingOpacity = 1.0
-    @State private var incomingOffset: CGFloat = 0
     @State private var shotter = TranscriptShotter.Box()
     /// The message a search hit opened the chat at, lit for a moment (see jumpToFound).
     @State private var found: Message.ID?
@@ -528,13 +530,17 @@ struct ChatView: View {
     private func chatPage(pushed: Bool) -> some View {
         // The composer floats over the transcript so messages scroll under its translucent card.
         transcript
-            .opacity(incomingOpacity).offset(y: incomingOffset)
+            .opacity(incomingOpacity)
             // Switching chats: the last chat's transcript, as last drawn, goes before the new one comes in.
             .overlay {
                 if let swapShot {
-                    Image(uiImage: swapShot).resizable().aspectRatio(contentMode: .fill)
+                    // The picture is of the whole scroll view, which runs under the bars: laid over all of it, not
+                    // centred in the room between them, where it sat low by half of how much taller the top bar is than
+                    // the bottom one (most with the drawer out), and the old chat dipped as it was tapped away.
+                    Image(uiImage: swapShot)
                         .scaleEffect(0.97 + 0.03 * swapShotOpacity)
-                        .opacity(swapShotOpacity).clipped().allowsHitTesting(false)
+                        .opacity(swapShotOpacity).allowsHitTesting(false)
+                        .ignoresSafeArea()
                 }
             }
             .scrollDisabled(cardOpen)
@@ -876,17 +882,9 @@ struct ChatView: View {
             // shifting it.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(settling ? .bottom : nil, for: .sizeChanges)
-            // While a chat is opening its content grows above the fold (held-back bubbles, history): follow the
-            // bottom from here, once the growth is laid out.  A scrollTo straight after the state change, even a
-            // main-queue hop later, still runs before layout and aims at the old bottom.
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
-                if opening && pinnedTurn == nil { scrollToBottom(proxy, animated: false) }
-            }
-            // On a push the nav bar's and composer's insets arrive a few frames after the first layout, leaving the
-            // end short of the composer; the settle anchor holds content growing, not the room shrinking.
-            .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, _ in
-                if settling && pinnedTurn == nil { scrollToBottom(proxy, animated: false) }
-            }
+            // While a chat is opening its content grows above the fold (held-back bubbles, history) and its room
+            // changes (insets arriving late, the card sliding home): the offset watch below keeps it on its bottom.
+            // Not a `scrollTo("bottom")` from here: under the card's slide that came up a few points short for a frame.
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
                 // The safe-area composer can share this recogniser; only taps outside it dismiss typing.
@@ -901,10 +899,34 @@ struct ChatView: View {
             // chat is home again. Scrolling is off for the whole trip, so any move meanwhile isn't the reader's: the
             // scroll view re-settling under the shrink, a point or so each trip and far more on some screens.
             // (From the top of the content, the insets taken off, which is what `scrollTo(y:)` counts in.)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in
+            .onScrollGeometryChange(for: [CGFloat].self) {
+                [$0.contentOffset.y + $0.contentInsets.top, max(0, $0.contentSize.height - $0.containerSize.height)]
+            } action: { _, at in
+                let y = at[0], bottom = at[1]
                 drawerHold.y = y
                 if !showChats && !drawerAway { drawerHold.rest = y }
-                PROBELOG("offset \(y) held \(String(describing: drawerHold.held)) gliding \(drawerHold.gliding) open \(showChats) away \(drawerAway)")
+                PROBELOG("offset \(y) bottom \(bottom) held \(String(describing: drawerHold.held)) gliding \(drawerHold.gliding) open \(showChats) away \(drawerAway) opening \(opening)")
+                // A chat opening has nothing of the drawer's to hold: it sits at its own bottom as its history lands
+                // above. Held there too, in the same measure: under the card's slide home a scroll to the bottom
+                // came up a few points short, and the transcript stepped down as the drawer landed.
+                if settling, pinnedTurn == nil {
+                    guard !drawerHold.putting else { return }
+                    if drawerAway || showChats {
+                        // Under the slide, a real step only: the measure itself wavers by half a point there, and
+                        // chasing that moved text that was standing still.
+                        if abs(y - bottom) > 1.5 { putBottom(bottom) }
+                    } else if abs(y - bottom) > 0.3 {
+                        // Home: the card's last easing-in drags it a point short of its end, a pixel a frame, and
+                        // it is put back as it goes. Left, the whole point was made up in one step as the history
+                        // landed. This scroll takes in the same frame, which a spot by number does not: as the
+                        // history lands the offset stays put, and that frame would show whatever is now there.
+                        drawerHold.putting = true
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                        DispatchQueue.main.async { drawerHold.putting = false }
+                    }
+                    return
+                }
+                if opening { return }
                 // On the move it wavers by a fraction of a point a frame, which nobody sees: only a real step is undone.
                 guard let held = drawerHold.held, !drawerHold.gliding, !drawerHold.putting, abs(y - held) > 1 else { return }
                 putBack(held)
@@ -945,7 +967,8 @@ struct ChatView: View {
                         drawerHold.gliding = false
                         if let held = drawerHold.held, abs(drawerHold.y - held) > 0.1 { putBack(held) }
                     }
-                } else if drawerHold.held == nil {
+                } else if drawerHold.held == nil, !opening {
+                    // Not for a chat picked in the drawer, on its way in: `rest` is still where the last chat sat.
                     drawerHold.held = drawerHold.rest
                 }
             }
@@ -969,6 +992,7 @@ struct ChatView: View {
             .onChange(of: composerFrame) { _, _ in endMoved(proxy) }
             .onChange(of: shown.count) { _, _ in
                 guard !shown.isEmpty else { return }
+                defer { seenTurn = shown.last(where: { $0.role == .user })?.id }
                 if opening {
                     // History landing for a chat we just opened: stay glued to the bottom, no send choreography.
                     stageIn()
@@ -1014,19 +1038,20 @@ struct ChatView: View {
     }
 
     /// Fade-through from the chat that was on screen: its picture (taken in `select`, before anything changed) is
-    /// over the new transcript already. It goes first, quickly, and only then does the new one rise in, so two
-    /// screens of text never sit on top of each other half-faded.
+    /// over the new transcript already. It goes first, quickly, and only then does the new one fade in, so two
+    /// screens of text never sit on top of each other half-faded. In place: a rise read as the transcript shifting.
     private func fadeSwapShot() {
         swapShotOpacity = 1
         incomingOpacity = 0
-        incomingOffset = 14
+        // Picked from the drawer, the card is still sliding home: the old picture rides most of that, and the new text
+        // only shows once the card has all but stopped. Faded in sooner, it was seen creeping sideways as it appeared.
+        let hold = showChats || drawerAway ? 0.18 : 0
         DispatchQueue.main.async {
-            withAnimation(.easeIn(duration: Self.swapOut)) { swapShotOpacity = 0 }
-            withAnimation(.easeOut(duration: Self.swapIn).delay(Self.swapOut)) {
+            withAnimation(.easeIn(duration: Self.swapOut).delay(hold)) { swapShotOpacity = 0 }
+            withAnimation(.easeOut(duration: hold > 0 ? 0.26 : Self.swapIn).delay(hold + Self.swapOut)) {
                 incomingOpacity = 1
-                incomingOffset = 0
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.swapOut + 0.1) { if swapShotOpacity == 0 { swapShot = nil } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + hold + Self.swapOut + 0.1) { if swapShotOpacity == 0 { swapShot = nil } }
         }
     }
     /// The transcript back where the drawer found it, in one step.
@@ -1037,6 +1062,24 @@ struct ChatView: View {
         still.disablesAnimations = true
         withTransaction(still) { transcriptScroll.scrollTo(y: y) }
         DispatchQueue.main.async { drawerHold.putting = false }
+    }
+
+    /// The transcript on its bottom edge again, in one step (while a chat settles).
+
+    /// The transcript on its bottom again, in one step (while a chat settles): as the history lands above, the
+    /// offset stays where it was and the screen would show whatever is now there. Put there by number, the one
+    /// scroll that lands exactly under the card's slide, and the pin taken off again at once: the scroll view goes
+    /// back to its last pinned spot whenever the card moves, and that spot is stale the moment more lands.
+    private func putBottom(_ y: CGFloat) {
+        PROBELOG("putBottom \(y) from \(drawerHold.y) away \(drawerAway) open \(showChats)")
+        drawerHold.putting = true
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { transcriptScroll.scrollTo(y: y) }
+        DispatchQueue.main.async {
+            withTransaction(still) { transcriptScroll = ScrollPosition() }
+            drawerHold.putting = false
+        }
     }
 
     static let swapOut: TimeInterval = 0.16
@@ -1050,9 +1093,11 @@ struct ChatView: View {
         stagedChat = client.activeChatID
         stagedEmpty = shown.isEmpty
         pinnedTurn = nil
+        seenTurn = shown.last(where: { $0.role == .user })?.id
         following = false
         // No restore point from the last chat's transcript for this one to land on.
         dragFrom = nil
+        // No pin: the scroll view's own bottom anchor holds it while the chat settles (see putBottom).
         transcriptScroll = ScrollPosition()
         glideGeneration += 1
         gliding = false
@@ -1068,7 +1113,20 @@ struct ChatView: View {
             if openGeneration == generation { opening = false; jumpToFound(proxy) }
         }
         // Pictures fetched from the machine can land well after that, over a slow connection especially.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { settle(generation, checks: 0) }
+    }
+
+    /// Lets go of the bottom once the chat has what the machine holds of it. A cold launch draws the transcript it
+    /// kept and hears from the machine seconds later: let go on a timer alone, the news landed under the fold and
+    /// the chat sat short of its end. A touch lets go at once, as ever; with no machine to hear from, half a minute.
+    private func settle(_ generation: Int, checks: Int) {
+        guard openGeneration == generation, settling else { return }
+        guard client.historyLanded(client.activeChatID) || checks >= 54 else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { settle(generation, checks: checks + 1) }
+            return
+        }
+        // A beat more: what just landed is still being laid out.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             if openGeneration == generation { settling = false }
         }
     }
@@ -1090,8 +1148,8 @@ struct ChatView: View {
         }
     }
 
-    /// The last dozen bubbles draw at once and the rest follow once the chats drawer has settled, so laying out a
-    /// long thread never shares frames with the drawer's slide.  The scroll holds its bottom while the earlier
+    /// The last dozen bubbles draw at once and the rest follow once the screen is still (see landWhenStill), so
+    /// laying out a long thread never shares frames with the drawer's slide.  The scroll holds its bottom while the earlier
     /// bubbles land (see `settling`), so nothing visible moves: a scrollTo here ran before their layout and left
     /// the old bottom's offset, near the top of the full thread, on screen for a few frames.
     private func stageIn() {
@@ -1099,8 +1157,23 @@ struct ChatView: View {
         guard heldBack > 0 else { return }
         // The generation, not the chat id: hopping A → B → A quickly must not let A's first timer land early.
         let generation = openGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + SideDrawerMotion.duration + 0.1) { land(generation) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + SideDrawerMotion.duration + 0.1) { landWhenStill(generation) }
     }
+    /// The landing waits for a still screen: the card home and at rest, the swap's fade done. Building a batch of
+    /// bubbles takes a few frames' worth of time; on a moving screen those frames were dropped, and the last of
+    /// the card's slide and of the fade-in jumped. Back out to the drawer meanwhile, it waits for that trip too.
+    private func landWhenStill(_ generation: Int) {
+        guard openGeneration == generation, heldBack > 0 else { return }
+        guard !drawerAway, swapShot == nil else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { landWhenStill(generation) }
+            return
+        }
+        // A beat past the card's arrival: its spring is still easing in, and the new chat still fading up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            if drawerAway { landWhenStill(generation) } else { land(generation) }
+        }
+    }
+
 
     /// The held-back bubbles, a batch a frame, nearest the bottom first: in one go a long thread stalled the
     /// screen for as long as all of them took to build. Bubbles seen before stand in (BubbleSlot), so a batch of
@@ -1121,7 +1194,7 @@ struct ChatView: View {
     private var newTurn: Message.ID? {
         guard let i = shown.lastIndex(where: { $0.role == .user }) else { return nil }
         let turn = shown[i]
-        guard turn.id != pinnedTurn, shown[(i + 1)...].allSatisfy({ $0.streaming }) else { return nil }
+        guard turn.id != pinnedTurn, turn.id != seenTurn, shown[(i + 1)...].allSatisfy({ $0.streaming }) else { return nil }
         return turn.id
     }
 
@@ -1334,6 +1407,7 @@ struct ChatView: View {
             ComposerField(text: $draft, focused: $inputFocused,
                           placeholder: client.inCall ? call.prompt : shellMode ? "Run a command on the computer"
                               : planMode ? "Plan with Vision" : compactComposer ? collapsedPlaceholder : "Message Vision",
+                          fadesPlaceholder: swapShot != nil,
                           liveText: draft.isEmpty ? call.engine.interimTranscript : "",
                           hidesCaret: client.inCall,
                           disabled: uploading,

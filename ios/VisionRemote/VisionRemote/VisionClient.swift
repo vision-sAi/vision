@@ -1895,6 +1895,11 @@ final class VisionClient: ObservableObject {
     }
 
     private var loadedHistory: [String: String] = [:]   // chat id → history_id the transcript was loaded from
+    /// The chat's transcript is the machine's, not just the one kept from last time (a chat on this phone always is).
+    func historyLanded(_ id: String?) -> Bool {
+        guard let id else { return true }
+        return loadedHistory[id] != nil || phoneRecords.contains { $0.id == id }
+    }
     private var leftQueue: [String: [Message]] = [:]     // chat id → queued messages removed or sent now here since its last turn began
 
     // MARK: - HTTP

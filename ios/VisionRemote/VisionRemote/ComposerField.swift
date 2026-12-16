@@ -7,6 +7,8 @@ struct ComposerField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
     var placeholder: String
+    /// A chat switch is under way: a new placeholder fades through in step with the transcript.
+    var fadesPlaceholder = false
     /// Speech preview is drawn in the field without altering the editable typed draft.
     var liveText = ""
     /// Live voice: no blinking caret, which sat on top of the speech preview and looked glitchy.
@@ -79,6 +81,7 @@ struct ComposerField: UIViewRepresentable {
         let font = theme.uiFont(size: 18)
         if view.font != font { view.font = font }   // a theme picked in Settings restyles the draft too
         if view.text != text { view.text = text }
+        (view as? PlaceholderTextView)?.fadesPlaceholder = fadesPlaceholder
         (view as? PlaceholderTextView)?.placeholder = placeholder
         (view as? PlaceholderTextView)?.liveText = liveText
         (view as? PlaceholderTextView)?.hidesCaret = hidesCaret
@@ -262,8 +265,30 @@ private final class KeyboardLid: UIView {
 private final class PlaceholderTextView: UITextView {
     private let label = UILabel()
 
+    /// Set before `placeholder`: its next change fades through (out, then the new words in) on the chat swap's
+    /// timing, so the model line doesn't change ahead of the transcript above it.
+    var fadesPlaceholder = false
+    private var swaps = 0
+
     var placeholder: String = "" {
-        didSet { refresh() }
+        didSet {
+            guard fadesPlaceholder, placeholder != oldValue, !oldValue.isEmpty, !label.isHidden, liveText.isEmpty,
+                  window != nil else {
+                refresh()
+                return
+            }
+            swaps += 1
+            let swap = swaps
+            UIView.animate(withDuration: ChatView.swapOut, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+                self.label.alpha = 0
+            } completion: { _ in
+                guard swap == self.swaps else { return }   // a newer swap brings the words in
+                self.refresh()
+                UIView.animate(withDuration: ChatView.swapIn, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                    self.label.alpha = 1
+                }
+            }
+        }
     }
 
     var liveText: String = "" {
