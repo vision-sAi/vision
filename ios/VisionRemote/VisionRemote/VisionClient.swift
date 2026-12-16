@@ -95,6 +95,9 @@ final class VisionClient: ObservableObject {
     /// and spoken replies wait. `canSwitchVoice`: the computer's Vision has the switch (hello's "voice_on").
     @Published var voiceOn = true
     @Published var canSwitchVoice = false
+    /// Keep voice loaded on the computer ([voice] keep_warm, hello's "voice_warm"): off, it loads the voice when
+    /// needed and frees the GPU after a few idle minutes. nil: a Vision without the switch.
+    @Published var voiceWarm: Bool?
     /// Setting the voice up on the computer from here (hello's "voice_setup"; nil until asked, or from a Vision
     /// before it). `voiceJustSetUp`: it went in while this app knew of it, so Settings keeps its page for the sound check.
     @Published private(set) var voiceSetup: VoiceSetup?
@@ -1312,6 +1315,9 @@ final class VisionClient: ObservableObject {
             // Switched in Settings here, on another phone, or with /voice on|off in a terminal.
             voiceOn = ev["on"] as? Bool ?? true
             return
+        case "voice_warm":
+            voiceWarm = ev["on"] as? Bool ?? true
+            return
         case "voice_setup":
             // Someone is setting the voice up, here or in another app. One that ended says too little: ask.
             if let data = try? JSONSerialization.data(withJSONObject: ev),
@@ -1559,6 +1565,7 @@ final class VisionClient: ObservableObject {
         canReadAloud = ev["read_aloud"] as? Bool ?? false
         canSwitchVoice = ev["voice_on"] is Bool
         voiceOn = ev["voice_on"] as? Bool ?? true
+        voiceWarm = ev["voice_warm"] as? Bool
         canSetUpVoice = ev["voice_setup"] as? Bool ?? false
         // A setup we were following may have ended, and the computer restarted, while we were away.
         if voiceSetup != nil { Task { await fetchVoiceSetup() } }
@@ -2251,6 +2258,15 @@ final class VisionClient: ObservableObject {
         let req = try request("voice/power", method: "POST", json: ["on": on])
         let saved = try await JSONDecoder().decode(VoicePower.self, from: perform(req)).on
         voiceOn = saved
+        return saved
+    }
+
+    /// Keep voice loaded: on holds the voice and speech recognition in the computer's GPU memory (loading them now);
+    /// off loads them on use and unloads them after [voice] idle_unload_s. Answers with the state saved.
+    func setVoiceWarm(_ on: Bool) async throws -> Bool {
+        let req = try request("voice/warm", method: "POST", json: ["on": on])
+        let saved = try await JSONDecoder().decode(VoicePower.self, from: perform(req)).on
+        voiceWarm = saved
         return saved
     }
 

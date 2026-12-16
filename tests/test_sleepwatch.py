@@ -64,7 +64,7 @@ class HelloTests(unittest.TestCase):
 
         hub = server.Hub.__new__(server.Hub)
         hub.chats, hub.projects = {}, SimpleNamespace(list=lambda: [])
-        hub.cfg = SimpleNamespace(voice=SimpleNamespace(enabled=True))
+        hub.cfg = SimpleNamespace(voice=SimpleNamespace(enabled=True, keep_warm=True))
         self.assertEqual(hub.hello()["asleep"], [])
         c = Clocks()
         hub.sleep = SleepWatch(wall=lambda: c.wall, mono=lambda: c.mono)

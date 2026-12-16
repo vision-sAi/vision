@@ -79,6 +79,7 @@ async def set_scene(request: Request) -> dict:
     scene["continue"] = body.get("continue", False)  # hello's "continue": takes a chat from another computer
     scene["shell"] = body.get("shell", False)  # hello's "shell": the computer runs shell-mode commands
     scene["voice_on"] = body.get("voice_on")  # hello's "voice_on" (None: a Vision from before the voice switch)
+    scene["voice_warm"] = body.get("voice_warm")  # hello's "voice_warm": Keep voice loaded (None: a Vision from before it)
     scene["voice_setup"] = body.get("voice_setup")  # what GET /voice/setup answers (None: a Vision from before it)
     scene["read_aloud"] = body.get("read_aloud", False)  # hello's "read_aloud": /speak/pieces is there
     scene["transcribe"] = body.get("transcribe")  # hello's "transcribe" (None: a Vision from before it)
@@ -163,6 +164,15 @@ async def voice_power(request: Request) -> dict:
     scene["voice_on"] = bool(body.get("on"))
     await _send_all({"type": "voice_power", "on": scene["voice_on"]})
     return {"on": scene["voice_on"]}
+
+
+@app.post("/voice/warm")
+async def voice_warm(request: Request) -> dict:
+    body = await request.json()
+    frames.append({"type": "_voice_warm", **body})
+    scene["voice_warm"] = bool(body.get("on"))
+    await _send_all({"type": "voice_warm", "on": scene["voice_warm"]})
+    return {"on": scene["voice_warm"]}
 
 
 @app.get("/voice/setup")
@@ -969,6 +979,8 @@ async def ws(websocket: WebSocket) -> None:
             hello["phone_actions"] = True
         if scene.get("voice_on") is not None:
             hello["voice_on"] = scene["voice_on"]
+        if scene.get("voice_warm") is not None:
+            hello["voice_warm"] = scene["voice_warm"]
         if scene.get("voice_setup"):
             hello["voice_setup"] = True
         if scene.get("transcribe") is not None:

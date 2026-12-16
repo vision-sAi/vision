@@ -316,6 +316,13 @@ neither. While it is off, spoken replies, `/say`, `/talk`, `/listen`, the wake w
 (the phone's call button is dimmed and says so). `/voice on`, or the switch, loads them again in the background.
 The service keeps CUDA's own context, a few hundred MB, until it next restarts.
 
+**Keep voice loaded.** With the voice on, the background service loads the voice and speech recognition as it
+starts and keeps them in GPU memory, so every spoken turn starts at once. Switch Keep voice loaded off (in the
+phone's or the desktop app's Settings, under the voice switch, saved as `[voice] keep_warm = false`) and it loads
+them only when something needs them, so the first spoken turn after a quiet spell waits a few seconds, then lets
+them go again once `[voice] idle_unload_s` (300, five minutes) pass with no spoken reply, call, dictation or
+read-aloud. Terminals load their own voice per session either way.
+
 Spoken turns (`vision talk`, `/talk`, `/listen`, wake words, barge-in and the iPhone's live voice mode) use
 a conversation model: the chat's own model when that is a Claude, Codex or Local one, and
 `[conversation].model` (**Sonnet at low effort** by default) for a Grok chat. It handles ordinary

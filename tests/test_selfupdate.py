@@ -309,7 +309,7 @@ class HelloTests(unittest.TestCase):
         hub = server.Hub.__new__(server.Hub)
         hub.chats, hub.posted, hub.logged = {}, [], []
         hub.projects = SimpleNamespace(list=lambda: [])  # hello lists the projects too
-        hub.cfg = SimpleNamespace(voice=SimpleNamespace(enabled=True))  # …and the voice switch
+        hub.cfg = SimpleNamespace(voice=SimpleNamespace(enabled=True, keep_warm=True))  # …and the voice switch
         hub.post = hub.posted.append
         hub.log = hub.logged.append
         return hub

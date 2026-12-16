@@ -574,6 +574,9 @@
       { click: ".set-nav-item[data-page=voice]" },
       { wait: 150, check: "the voice picker lists voices", fn: () => document.querySelectorAll("#settings select option").length === 2
         && document.querySelector(".set-nav-item.on")?.dataset.page === "voice" },
+      { check: "Keep voice loaded sits under the voice switch, on", fn: () => [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded"))?.querySelector(".toggle.on") },
+      { run: () => [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded")).querySelector(".toggle").click() },
+      { wait: 150, check: "switching it off asks the computer to load the voice on use", fn: () => window.__http.some((c) => c.path === "voice/warm" && c.body?.on === false) },
       { run: () => document.querySelector(".set-close").click() },
       { wait: 50, click: "[data-action=settings]" },
       { wait: 150, check: "it opens again where it was left", fn: () => document.querySelector(".set-nav-item.on")?.dataset.page === "voice" },

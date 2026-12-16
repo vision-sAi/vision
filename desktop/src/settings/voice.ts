@@ -108,6 +108,13 @@ function ready(body: HTMLElement, host: SettingsHost) {
       refresh("voice");
     })));
   if (!host.voiceOn()) { body.append(voice); return; }
+  const warm = host.voiceWarm();
+  if (warm !== null) voice.append(setRow("Keep voice loaded",
+    "Holds the voice and speech recognition in GPU memory so replies start at once. Off: they load when needed and free the VRAM after five minutes unused.",
+    toggle(warm, async (on) => {
+      try { host.setVoiceWarm((await host.http("POST", "voice/warm", undefined, { on })).on); } catch (err) { host.toast(String(err)); }
+      refresh("voice");
+    })));
   if (justSetUp) body.append(section("Your voice is ready", soundCheck(host)));
   else voice.append(soundCheck(host));
   body.append(voice);

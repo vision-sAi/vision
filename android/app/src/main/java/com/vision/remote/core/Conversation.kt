@@ -33,6 +33,8 @@ data class ChatsState(
     /** The computer's voice is switched on; `canSwitchVoice`: and there is a switch. */
     val voiceOn: Boolean = true,
     val canSwitchVoice: Boolean = false,
+    /** Keep voice loaded on the computer ([voice] keep_warm); null where its Vision has no such switch. */
+    val voiceWarm: Boolean? = null,
     /** The models on the phone itself that are ready, the one new chats there start on first. */
     val phoneModels: List<ModelCatalogue.Entry> = emptyList(),
     /** The chat opened from another computer's row, until its transcript is here: the screen says it is opening. */
@@ -288,6 +290,10 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         s = s.copy(voiceOn = on)
     }
 
+    fun voiceWarm(on: Boolean) {
+        s = s.copy(voiceWarm = on)
+    }
+
     fun select(id: String) {
         s = s.copy(drafting = false, activeId = id, landing = null)
         if (s.transcripts[id] == null) askHistory(id)
@@ -397,6 +403,10 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             }
             "voice_power" -> {  // switched here, on another phone or in a terminal
                 voicePower(ev.bool("on") ?: true)
+                return
+            }
+            "voice_warm" -> {
+                voiceWarm(ev.bool("on") ?: true)
                 return
             }
             "toast" -> {
@@ -553,6 +563,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             canTranscribe = ev.bool("transcribe") ?: false,
             voiceOn = ev.bool("voice_on") ?: true,
             canSwitchVoice = ev.bool("voice_on") != null,
+            voiceWarm = ev.bool("voice_warm"),
         )
         closed.removeAll(ids)
         snapshots.forEach(::takeSnapshot)
