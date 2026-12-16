@@ -2,7 +2,8 @@
 // talk: when you stop, the computer's Whisper works out what you said (POST /transcribe, as dictation does),
 // it goes into the chat as a spoken turn, and the reply comes back out loud a sentence at a time (the `audio`
 // frames every client is sent; this window plays them only during a call). Talk over Vision and it stops.
-// Typing still works and is answered out loud too.
+// While it runs, the composer is the call: what it's doing, a big microphone that mutes you, a button that
+// mutes Vision's voice (the replies then come as text only) and hang up. No typing on a call.
 //
 // The microphone stays open the whole call. Hearing where an utterance starts and ends is done here, on how
 // loud each block is against the room's own noise. Vision's voice coming back in through the microphone is
@@ -42,6 +43,8 @@ const SENT_WAIT_MS = 15000;  // how long what was said may go unanswered before 
 let host: Host = { toast: () => {}, chat: () => null, busy: () => false, say: () => {}, send: () => {}, changed: () => {} };
 let phase: Phase = "off";
 let muted = false;
+let silenced = false;               // Vision's voice muted: replies come as text only
+let shownOn = false;               // what the composer last showed, so starting and ending morph it once
 let bound: string | null = null;   // the chat the call is with
 let caption = "";                  // a passing word in the state's place ("Didn't catch that")
 let captionTimer = 0;
@@ -75,6 +78,8 @@ const playing = new Set<AudioBufferSourceNode>();
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 
 export const on = () => phase !== "off";
+/** Vision's voice is muted on this call: what is sent asks for no speech. */
+export const silent = () => on() && silenced;
 /** The chat a typed message is answered out loud in. */
 export const chat = () => (on() ? bound : null);
 
@@ -86,31 +91,70 @@ function label(): string {
     case "starting": return "Starting…";
     case "transcribing": return "Hearing you out…";
     case "speaking": return "Speaking";
-    case "waiting": return "Thinking…";
-    default: return muted ? "Muted" : inSpeech && !overVision ? "Listening…" : "Talk or type";
+    case "waiting": return silenced ? "Replying in text" : "Thinking…";
+    // Quiet until there is something to say; the line keeps its height so the mic doesn't jump.
+    default: return muted ? "Muted" : inSpeech && !overVision ? "Listening…" : "";
   }
 }
 
 function draw() {
-  const talk = $("talk"), dock = $("call");
-  if (!talk || !dock) return;
+  const talk = $("talk"), dock = $("call"), composer = $("composer");
+  if (!talk || !dock || !composer) return;
   talk.hidden = !mic.offered() || on();
   const why = mic.whyNot();
   talk.classList.toggle("off", !!why);
   talk.setAttribute("aria-disabled", String(!!why));
   talk.title = why ? why.replace("Dictation", "Voice mode") : "Talk with Vision: it listens and answers out loud";
-  dock.hidden = !on();
+  if (on() !== shownOn) {
+    shownOn = on();
+    morph(composer, () => {
+      composer.classList.toggle("incall", shownOn);
+      dock.hidden = !shownOn;
+      $("call-voice").hidden = $("call-end").hidden = !shownOn;
+    });
+  }
   if (!on()) return;
   dock.dataset.phase = muted && phase === "listening" ? "muted" : phase;
   $("call-state").textContent = label();
-  (dock.querySelector(".call-level") as HTMLElement).style.setProperty("--level", (muted ? 0 : level).toFixed(2));
+  dock.style.setProperty("--level", (muted ? 0 : level).toFixed(2));
   const m = $("call-mute");
   if (m.dataset.muted !== String(muted)) {
     m.dataset.muted = String(muted);
-    m.replaceChildren(icon(muted ? "MicOff" : "Mic"));
+    m.replaceChildren(icon(muted ? "MicOff" : "Mic", 24));
     m.title = muted ? "Unmute" : "Mute";
     m.setAttribute("aria-pressed", String(muted));
   }
+  const v = $("call-voice");
+  if (v.dataset.silenced !== String(silenced)) {
+    v.dataset.silenced = String(silenced);
+    v.replaceChildren(icon(silenced ? "VolumeX" : "Volume2", 17));
+    v.title = silenced ? "Vision's voice is off: replies come as text. Turn it back on" : "Mute Vision's voice";
+    v.setAttribute("aria-pressed", String(silenced));
+  }
+}
+
+/** Change `el` and let its height glide from the old to the new instead of jumping. */
+function morph(el: HTMLElement, change: () => void) {
+  const from = el.offsetHeight;
+  change();
+  const to = el.offsetHeight;
+  if (!from || Math.abs(to - from) < 2 || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  el.classList.add("morphing");
+  el.style.height = `${from}px`;
+  void el.offsetHeight;
+  el.style.height = `${to}px`;
+  const done = () => { el.classList.remove("morphing"); el.style.height = ""; el.removeEventListener("transitionend", end); clearTimeout(timer); };
+  const end = (e: TransitionEvent) => { if (e.target === el && e.propertyName === "height") done(); };
+  el.addEventListener("transitionend", end);
+  const timer = window.setTimeout(done, 700);
+}
+
+/** Mute or unmute Vision's voice: muted, what is playing stops and the replies after come as text only. */
+function setSilenced(on: boolean) {
+  silenced = on;
+  if (on) stopSpeaking();
+  settle();
+  draw();
 }
 
 function say(text: string, ms = 1400) {
@@ -133,6 +177,7 @@ export async function start() {
   if (why) { host.toast(why.replace("Dictation", "Voice mode")); return; }
   phase = "starting";
   muted = false;
+  silenced = false;
   bound = host.chat();
   caption = "";
   sentAt = 0;
@@ -293,7 +338,7 @@ export function frame(kind: string, ev: Json) {
     case "start": sentAt = 0; replied = dropping = false; break;
     case "delta": replied = true; break;
     case "done": sentAt = 0; break;
-    case "audio": if (!dropping && typeof ev.wav === "string") play(ev.wav); break;
+    case "audio": if (!dropping && !silenced && typeof ev.wav === "string") play(ev.wav); break;
   }
 }
 
@@ -340,6 +385,7 @@ export function setup(h: Host) {
   talk.onclick = () => start();
   $("call-end").onclick = () => end();
   $("call-mute").onclick = () => { muted = !muted; draw(); };
+  $("call-voice").onclick = () => setSilenced(!silenced);
   // Esc while Vision is talking quietens it at once; main.ts's Escape goes on to stop the reply.
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !on() || !speakingFor(0)) return;

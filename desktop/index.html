@@ -53,6 +53,7 @@
             </div>
             <div id="scout-head" class="scout-head" hidden></div>
           </div>
+          <span id="context" class="context" hidden tabindex="0"><svg viewBox="0 0 20 20"><circle class="track" cx="10" cy="10" r="8" /><circle class="fill" cx="10" cy="10" r="8" pathLength="100" /></svg><span id="context-text"></span></span>
           <button id="open-terminal" class="icon-btn" data-action="open_terminal" data-icon="Terminal" title="Open in a terminal on the computer (Ctrl+Shift+T)" hidden></button>
         </header>
 
@@ -63,6 +64,9 @@
 
         <section id="welcome" class="welcome" hidden>
           <h2 id="greeting"></h2>
+          <button type="button" id="folder" class="welcome-folder" title="Choose the folder this chat works in">
+            <span data-icon="Folder"></span><span id="folder-text"></span><span data-icon="ChevronDown"></span>
+          </button>
           <div id="welcome-slot"></div>
           <div id="chips" class="chips"></div>
           <div id="home-scouts" class="home-section"></div>
@@ -74,30 +78,28 @@
           <form id="composer" class="composer">
             <div id="attachments" class="attachments" hidden></div>
             <textarea id="input" rows="1" placeholder="Message Vision"></textarea>
+            <!-- A call (call.ts): what it's doing over a big microphone that mutes you; the text box steps aside. -->
+            <div id="call" class="call" hidden>
+              <div id="call-state" class="call-state" aria-live="polite"></div>
+              <div class="call-mic"><span class="call-halo"></span><button type="button" id="call-mute" class="call-mute" aria-pressed="false"></button></div>
+            </div>
             <div class="composer-bar">
               <div class="bar-left">
-                <button type="button" id="mode" class="chip-btn mode-btn" aria-pressed="false" title="Auto runs tools as it goes; Plan proposes a plan first (Shift+Tab)">
-                  <span id="mode-icon" data-icon="Zap"></span><span id="mode-text">Auto</span>
-                </button>
-                <button type="button" id="attach" class="tool-btn" title="Attach files" data-icon="Paperclip"></button>
-                <button type="button" id="mic" class="tool-btn mic" hidden aria-pressed="false">
-                  <span class="mic-icon"></span><span class="mic-dot"></span><span class="mic-level"></span><span class="mic-label"></span>
-                </button>
-                <button type="button" id="talk" class="tool-btn talk" hidden data-icon="AudioLines"></button>
-                <span id="call" class="call" hidden>
-                  <button type="button" id="call-mute" class="tool-btn" aria-pressed="false"></button>
-                  <span class="call-pill"><span class="call-level"></span><span id="call-state" aria-live="polite"></span></span>
-                  <button type="button" id="call-end" class="tool-btn call-end" title="End voice mode" data-icon="X"></button>
-                </span>
-                <button type="button" id="folder" class="chip-btn" title="The folder this chat works in">
-                  <span data-icon="Folder"></span><span id="folder-text"></span>
+                <button type="button" id="plus" class="plus-btn" title="Attach files, folder and plan mode" aria-haspopup="menu" data-icon="Plus"></button>
+                <button type="button" id="mode" class="mode-chip" aria-pressed="false" hidden title="Plan mode: Vision proposes a plan and waits for your yes. Click for Auto (Shift+Tab)">
+                  <span data-icon="CirclePause"></span><span id="mode-text">Plan</span><span data-icon="X"></span>
                 </button>
               </div>
               <div class="bar-right">
-                <span id="context" class="context" hidden><svg viewBox="0 0 20 20"><circle class="track" cx="10" cy="10" r="8" /><circle class="fill" cx="10" cy="10" r="8" pathLength="100" /></svg><span id="context-text"></span></span>
-                <button type="button" id="model" class="chip-btn" title="Model and effort">
+                <button type="button" id="model" class="model-pill" title="Model and effort">
                   <span id="model-text"></span><span data-icon="ChevronDown"></span>
                 </button>
+                <button type="button" id="mic" class="tool-btn mic" hidden aria-pressed="false">
+                  <span class="mic-icon"></span><span class="mic-dot"></span><span class="mic-level"></span><span class="mic-label"></span>
+                </button>
+                <button type="button" id="talk" class="round talk" hidden data-icon="AudioLines"></button>
+                <button type="button" id="call-voice" class="round call-voice" hidden aria-pressed="false"></button>
+                <button type="button" id="call-end" class="round call-end" hidden title="End voice mode" data-icon="X"></button>
                 <button type="button" id="stop" class="round stop" hidden title="Stop the reply (Esc)" data-icon="Square"></button>
                 <button type="submit" id="send" class="round send" title="Send (Return)" data-icon="ArrowUp"></button>
               </div>
