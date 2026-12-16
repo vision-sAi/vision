@@ -940,7 +940,7 @@ def _export_message(text: str) -> str:
     lines = []
     for line in text.split("\n"):
         if m := _ATTACHED.fullmatch(line.strip()):
-            lines.append(f"- Attached {m[1]}: {re.split(r'[\\/]', m[2])[-1]}")
+            lines.append("- Attached {}: {}".format(m[1], re.split(r"[\\/]", m[2])[-1]))
         elif m := _VIDEO_SAID.fullmatch(line.strip()):
             lines.append(f"  (said in it: {m[1]})")
         elif not _ATTACH_NOISE.fullmatch(line.strip()):
