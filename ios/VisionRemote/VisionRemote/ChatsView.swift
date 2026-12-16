@@ -503,9 +503,9 @@ struct ChatsView: View, Equatable {
 
     private func row(_ chat: ChatInfo) -> some View {
         HStack(spacing: 10) {
-            if chat.busy || chat.waiting {
+            if chat.waiting {
                 Circle()
-                    .fill(chat.waiting ? Color.purple : Color.orange)
+                    .fill(Color.purple)
                     .frame(width: 8, height: 8)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -518,11 +518,19 @@ struct ChatsView: View, Equatable {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
-                    Text(status(chat))
-                        .themeFont(.caption)
-                        .foregroundStyle(chat.waiting ? AnyShapeStyle(Color.purple) : AnyShapeStyle(.tertiary))
-                        .lineLimit(1)
-                        .fixedSize()
+                    // A running chat shows a dot where the time goes, not a word.
+                    if chat.busy && !chat.waiting {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 8, height: 8)
+                            .accessibilityLabel("Working")
+                    } else {
+                        Text(status(chat))
+                            .themeFont(.caption)
+                            .foregroundStyle(chat.waiting ? AnyShapeStyle(Color.purple) : AnyShapeStyle(.tertiary))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                 }
                 HStack(spacing: 5) {
                     if chat.isTerminal {
@@ -549,6 +557,14 @@ struct ChatsView: View, Equatable {
                             .truncationMode(.tail)
                             .layoutPriority(-2)
                     }
+                    // The folder it works in, last: the first to give way when the line runs short.
+                    if let folder = Self.folderName(chat.folder) {
+                        if !chat.model.isEmpty || client.hasOtherMachines { Text("·") }
+                        Image(systemName: "folder").imageScale(.small)
+                        Text(folder)
+                            .truncationMode(.tail)
+                            .layoutPriority(-3)
+                    }
                 }
                 .themeFont(.footnote)
                 .foregroundStyle(.secondary)
@@ -558,6 +574,13 @@ struct ChatsView: View, Equatable {
         }
         .frame(height: 52)
         .contentShape(Rectangle())
+    }
+
+    /// The chat's folder by its own name ("~" for home); nil when the server doesn't say.
+    static func folderName(_ folder: String) -> String? {
+        let parts = folder.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        guard !folder.isEmpty else { return nil }
+        return parts.last.map(String.init) ?? folder
     }
 
     private func status(_ chat: ChatInfo) -> String {
