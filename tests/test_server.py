@@ -502,8 +502,9 @@ class WidgetTests(unittest.TestCase):
                  "windows": [{"label": "Current session", "used_percent": 9.0, "resets_at": 1792271940.0, "resets": "x"}]},
                 {"provider": "grok", "label": "Grok", "error": "Grok usage unavailable: not signed in", "windows": []}]
 
-        self.addCleanup(patch.stopall)
-        patch("vision.usage.usage_all", usage_all).start()
+        stub = patch("vision.usage.usage_all", usage_all)
+        stub.start()
+        self.addCleanup(stub.stop)
         return hub
 
     def test_threads_usage_and_next_up(self):
