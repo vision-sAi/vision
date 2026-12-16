@@ -275,6 +275,52 @@ final class FakeServerTests: XCTestCase {
 
     /// A reply says how long its turn took, as the terminal's footer does: from history, and from the
     /// `done` of a reply that finishes while the app is watching.
+    /// The Changes sheet by reply: each reply's own files (one outside the folder), what changed between replies,
+    /// Undo this reply with a yes, files that don't merge offered to skip, and Undo everything since by the row's tree.
+    func testTheChangesSheetUndoesOneReply() throws {
+        let file: ([String: Any]) -> [String: Any] = { $0.merging(["hunks": [["old": 1, "new": 1, "lines": ["-a", "+b"]]]]) { a, _ in a } }
+        let reply: [String: Any] = ["folder": "/home/me/code/uploader", "enabled": true, "busy": false, "by": "reply", "checkpoints": [
+            ["id": "t3-3", "tree": "t3", "kind": "reply", "at": 3, "text": "Turn the retry on globally", "undo": true, "rewind": true,
+             "files": [file(["path": "/home/me/.config/uploader/config.toml", "outside": true, "added": 1, "removed": 1])]],
+            ["id": "between-t3-3", "tree": "", "kind": "between", "at": 2.5, "text": "Changed between replies", "undo": false, "rewind": false,
+             "files": [file(["path": "README.md", "added": 2, "removed": 0])]],
+            ["id": "t2-2", "tree": "t2", "kind": "reply", "at": 2, "text": "Retry the upload once", "undo": true, "rewind": true,
+             "files": [file(["path": "src/upload.ts", "added": 3, "removed": 1])]],
+        ]]
+        try call("_scene", ["chats": [["chat": "c1", "title": "Uploads", "busy": false, "history_id": "h1", "source": "server",
+                                       "folder": "~/code/uploader"]],
+                            "history": ["c1": [["role": "user", "text": "Make uploads sturdier"], ["role": "assistant", "text": "Done."]]],
+                            "changes": ["reply": reply], "undo_conflicts": ["src/upload.ts"]])
+        let app = launch()
+        XCTAssertTrue(text(app, containing: "Done.").waitForExistence(timeout: 10))
+        onScreen(app.buttons.matching(NSPredicate(format: "label == %@", "Changes"))).tap()
+        XCTAssertTrue(text(app, containing: "Turn the retry on globally").waitForExistence(timeout: 5), "each reply listed")
+        XCTAssertTrue(text(app, containing: "not from a reply").exists, "between replies, marked")
+        XCTAssertNotNil(try frame { $0["path"] as? String == "chats/c1/changes" && $0["by"] as? String == "reply" }, "asked by reply")
+        shoot(app, "changes-by-reply")
+
+        text(app, containing: "Turn the retry on globally").tap()
+        XCTAssertTrue(text(app, containing: "outside").waitForExistence(timeout: 3), "a file outside the folder says so")
+        text(app, containing: "Turn the retry on globally").tap()
+
+        app.staticTexts["Retry the upload once"].firstMatch.tap()
+        onScreen(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Undo this reply"))).tap()
+        XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 3), "a yes first")
+        app.buttons["Undo"].tap()
+        XCTAssertNotNil(try frame { $0["path"] as? String == "chats/c1/undo" && $0["checkpoint"] as? String == "t2-2" && ($0["mode"] as? String ?? "") == "" })
+        XCTAssertTrue(app.buttons["Skip them"].waitForExistence(timeout: 5), "files that don't merge: skip or overwrite")
+        shoot(app, "changes-conflict")
+        app.buttons["Skip them"].tap()
+        XCTAssertNotNil(try frame { $0["path"] as? String == "chats/c1/undo" && $0["mode"] as? String == "skip" })
+        XCTAssertTrue(text(app, containing: "leaving 1 file").waitForExistence(timeout: 5), "says what it left")
+
+        app.staticTexts["Retry the upload once"].firstMatch.tap()
+        onScreen(app.buttons.matching(NSPredicate(format: "label == %@", "Undo everything since"))).tap()
+        XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 3))
+        app.buttons["Undo"].tap()
+        XCTAssertNotNil(try frame { $0["path"] as? String == "chats/c1/rewind" && $0["checkpoint"] as? String == "t2" }, "rewound by the row's tree")
+    }
+
     func testARepliesFooterSaysHowLongItTook() throws {
         try call("_scene", ["chats": [["chat": "t1", "title": "Timed", "busy": false, "history_id": "h1"]],
                             "history": ["t1": [["role": "user", "text": "First question"],
