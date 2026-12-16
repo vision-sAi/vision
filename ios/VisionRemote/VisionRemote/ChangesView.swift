@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// What GET /chats/{id}/changes answers: before each turn of a chat in `vision serve` the machine records its folder
-/// (a checkpoint, as the terminal's /diff), and each comes back with every file changed in the folder since.
+/// What GET /chats/{id}/changes?by=reply answers: the machine records a chat's folder before and after each reply (as
+/// the terminal's /diff), and the files a reply's edit tools change outside it, so each row is what that one reply
+/// changed; rows of kind "between" are what changed while no reply ran. A machine from before ?by=reply answers with
+/// every file changed since each message (`byReply` false), and only the whole-folder Undo.
 struct ChatChanges: Decodable {
     struct Checkpoint: Decodable, Identifiable, Hashable {
-        /// The checkpoint's tree: what POST …/rewind takes.
+        /// What POST …/undo takes (and, from an older machine, what …/rewind takes).
         var id: String
         var at: Double
         /// The message that started the turn.
@@ -13,17 +15,33 @@ struct ChatChanges: Decodable {
         var truncated: Bool
         /// The machine couldn't read this one: shown on its row.
         var error: String
+        /// "reply"; "between" for what changed between replies (no Undo); "undo" or "rewind" for the record of one.
+        var kind: String
+        /// The tree POST …/rewind takes ("" when the folder can't be put back).
+        var tree: String
+        /// Everything changed since that message (from before ends were recorded), not what the reply changed.
+        var since: Bool
+        /// "Undo this reply" (…/undo) applies; `rewind`, "Undo everything since" (…/rewind).
+        var undo: Bool
+        var rewind: Bool
+
+        var between: Bool { kind == "between" }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
             id = try c.decode(String.self, forKey: .id)
+            kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "reply"
+            tree = (try? c.decodeIfPresent(String.self, forKey: .tree)) ?? ""
+            since = (try? c.decodeIfPresent(Bool.self, forKey: .since)) ?? false
+            undo = (try? c.decodeIfPresent(Bool.self, forKey: .undo)) ?? false
+            rewind = (try? c.decodeIfPresent(Bool.self, forKey: .rewind)) ?? false
             at = (try? c.decodeIfPresent(Double.self, forKey: .at)) ?? 0
             text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
             files = (try? c.decodeIfPresent([File].self, forKey: .files)) ?? []
             truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
             error = (try? c.decodeIfPresent(String.self, forKey: .error)) ?? ""
         }
-        private enum Keys: String, CodingKey { case id, at, text, files, truncated, error }
+        private enum Keys: String, CodingKey { case id, at, text, files, truncated, error, kind, tree, since, undo, rewind }
 
         var added: Int { files.reduce(0) { $0 + $1.added } }
         var removed: Int { files.reduce(0) { $0 + $1.removed } }
@@ -34,6 +52,8 @@ struct ChatChanges: Decodable {
         var added: Int
         var removed: Int
         var hunks: [DiffHunk]
+        /// A file outside the chat's folder, recorded from the edit tool that changed it.
+        var outside: Bool
         var id: String { path }
 
         init(from decoder: Decoder) throws {
@@ -42,8 +62,9 @@ struct ChatChanges: Decodable {
             added = (try? c.decodeIfPresent(Int.self, forKey: .added)) ?? 0
             removed = (try? c.decodeIfPresent(Int.self, forKey: .removed)) ?? 0
             hunks = (try? c.decodeIfPresent([DiffHunk].self, forKey: .hunks)) ?? []
+            outside = (try? c.decodeIfPresent(Bool.self, forKey: .outside)) ?? false
         }
-        private enum Keys: String, CodingKey { case path, added, removed, hunks }
+        private enum Keys: String, CodingKey { case path, added, removed, hunks, outside }
 
         /// The hunks as numbered lines, a `nil` between hunks (as an edit's card draws them).
         var lines: [DiffLine?] {
@@ -56,6 +77,7 @@ struct ChatChanges: Decodable {
     var folder: String
     var enabled: Bool
     var busy: Bool
+    var byReply: Bool
     var checkpoints: [Checkpoint]
 
     init(from decoder: Decoder) throws {
@@ -63,15 +85,39 @@ struct ChatChanges: Decodable {
         folder = (try? c.decodeIfPresent(String.self, forKey: .folder)) ?? ""
         enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
         busy = (try? c.decodeIfPresent(Bool.self, forKey: .busy)) ?? false
+        byReply = ((try? c.decodeIfPresent(String.self, forKey: .by)) ?? "") == "reply"
         checkpoints = (try? c.decodeIfPresent([Checkpoint].self, forKey: .checkpoints)) ?? []
+        if !byReply {  // an older machine: each row is "since", rewound by its id
+            for i in checkpoints.indices {
+                checkpoints[i].tree = checkpoints[i].id
+                checkpoints[i].rewind = true
+                checkpoints[i].undo = false
+            }
+        }
     }
-    private enum Keys: String, CodingKey { case folder, enabled, busy, checkpoints }
+    private enum Keys: String, CodingKey { case folder, enabled, busy, checkpoints, by }
 }
 
-/// The Changes sheet, from the chat's top bar: each message whose turn changed files in the chat's folder, newest
-/// first, with the files and their +/− counts. A message opens to its files (a tap shows one's diff) and "Undo to
-/// here", which after a yes puts the folder back as it was before that message (POST …/rewind). The folder as it was
-/// just before an Undo becomes the newest checkpoint, so an Undo can be undone the same way. As the desktop's sheet.
+/// What POST /chats/{id}/undo answers: `ok` false when files changed since don't merge (`conflicts`), nothing touched.
+struct UndoResult: Decodable {
+    var ok: Bool
+    var undone: [String]
+    var conflicts: [String]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? true
+        undone = (try? c.decodeIfPresent([String].self, forKey: .undone)) ?? []
+        conflicts = (try? c.decodeIfPresent([String].self, forKey: .conflicts)) ?? []
+    }
+    private enum Keys: String, CodingKey { case ok, undone, conflicts }
+}
+
+/// The Changes sheet, from the chat's top bar: what each reply changed, newest first, with the files and their +/−
+/// counts, and between replies what changed while none ran. A reply opens to its files (a tap shows one's diff) and two
+/// Undos, each after a yes: "Undo this reply" takes back just its files, merging around later changes (POST …/undo;
+/// files that don't merge are named, to skip or overwrite), and "Undo everything since" puts the whole folder back
+/// (POST …/rewind). Either is kept as the newest row, so it can be undone the same way. As the desktop's sheet.
 struct ChangesView: View {
     @EnvironmentObject private var client: VisionClient
     @Environment(\.theme) private var theme
@@ -83,7 +129,9 @@ struct ChangesView: View {
     @State private var error: String?
     @State private var loading = false
     @State private var open: Set<String> = []
-    @State private var confirming: ChatChanges.Checkpoint?
+    @State private var confirming: ChatChanges.Checkpoint?       // "Undo everything since" waiting for a yes
+    @State private var confirmingUndo: ChatChanges.Checkpoint?   // "Undo this reply" waiting for a yes
+    @State private var clash: Clash?                             // files an Undo couldn't merge: skip or overwrite?
     @State private var undoing = ""
     @State private var refused: String?      // the machine's answer to the last Undo it turned down
     @State private var done: String?
@@ -116,12 +164,29 @@ struct ChangesView: View {
         .presentationBackground(Color(.secondarySystemBackground))
         .task { await load() }
         .sheet(item: $shownFile) { ChangedFileSheet(file: $0) }
-        .confirmationDialog("Undo to here?", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+        .confirmationDialog(data?.byReply == true ? "Undo everything since?" : "Undo to here?",
+                            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                             titleVisibility: .visible, presenting: confirming) { cp in
-            Button("Undo", role: .destructive) { Task { await undo(cp) } }
+            Button("Undo", role: .destructive) { Task { await rewind(cp) } }
             Button("Cancel", role: .cancel) { confirming = nil }
         } message: { cp in
-            Text("Put the files back as they were before “\(Self.short(cp.text))”? Everything changed since is undone.")
+            Text("Put the whole folder back as it was before “\(Self.short(cp.text))”? Everything changed since is undone.")
+        }
+        .confirmationDialog("Undo this reply?", isPresented: Binding(get: { confirmingUndo != nil }, set: { if !$0 { confirmingUndo = nil } }),
+                            titleVisibility: .visible, presenting: confirmingUndo) { cp in
+            Button("Undo", role: .destructive) { Task { await undo(cp) } }
+            Button("Cancel", role: .cancel) { confirmingUndo = nil }
+        } message: { cp in
+            Text("Take back what “\(Self.short(cp.text))” changed? Later changes stay.")
+        }
+        .alert(clash.map { $0.paths.count == 1 ? "This file changed since" : "These files changed since" } ?? "",
+               isPresented: Binding(get: { clash != nil }, set: { if !$0 { clash = nil } }), presenting: clash) { c in
+            Button("Skip them") { Task { await undo(c.checkpoint, mode: "skip") } }
+            Button("Overwrite them", role: .destructive) { Task { await undo(c.checkpoint, mode: "force") } }
+            Button("Cancel", role: .cancel) { clash = nil }
+        } message: { c in
+            let one = c.paths.count == 1
+            Text("\(one ? "It" : "They") can't be merged with what the reply did: \(c.paths.joined(separator: ", ")). Skip \(one ? "it" : "them") and take back the rest, or overwrite \(one ? "it" : "them"), losing the later changes.")
         }
     }
 
@@ -153,7 +218,9 @@ struct ChangesView: View {
                     if data == nil {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                     } else {
-                        Text("Newest first. Each message shows what has changed in the folder since it was sent; Undo puts the files back as they were then.")
+                        Text(data?.byReply == true
+                             ? "Newest first. Each reply shows what it changed; Undo takes back just that and keeps later changes."
+                             : "Newest first. Each message shows what has changed in the folder since it was sent; Undo puts the files back as they were then.")
                             .themeFont(.caption)
                             .foregroundStyle(.secondary)
                         VStack(spacing: 0) {
@@ -214,7 +281,8 @@ struct ChangesView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(cp.text.isEmpty ? "(no message)" : cp.text)
                             .themeFont(.subheadline, weight: .semibold)
-                            .foregroundStyle(.primary)
+                            .italic(cp.between)
+                            .foregroundStyle(cp.between ? .secondary : .primary)
                             .lineLimit(isOpen ? 4 : 2)
                             .multilineTextAlignment(.leading)
                         HStack(spacing: 6) {
@@ -225,6 +293,7 @@ struct ChangesView: View {
                             }
                             if cp.added > 0 { Text("+\(cp.added)").foregroundStyle(Color.green) }
                             if cp.removed > 0 { Text("−\(cp.removed)").foregroundStyle(Color.red.opacity(0.9)) }
+                            if cp.between { tag("not from a reply") } else if cp.since { tag("everything since") }
                             Spacer(minLength: 6)
                             Text(Self.when(cp.at)).foregroundStyle(.secondary)
                         }
@@ -240,9 +309,26 @@ struct ChangesView: View {
         }
     }
 
-    /// An open message: its error, its files (a tap shows one's diff), and Undo.
+    /// A small outlined word beside a row's figures.
+    private func tag(_ words: String) -> some View {
+        Text(words)
+            .themeFont(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(Color.secondary.opacity(0.4), lineWidth: 1))
+    }
+
+    /// An open reply: its error, its files (a tap shows one's diff), and its Undos.
     private func detail(_ cp: ChatChanges.Checkpoint) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            if cp.between {
+                Text("Changed while no reply was running: by you, another app, or something a reply left running.")
+                    .themeFont(.caption).foregroundStyle(.secondary)
+            } else if cp.since {
+                Text("From before Vision recorded where each reply ended: this is everything changed since that message.")
+                    .themeFont(.caption).foregroundStyle(.secondary)
+            }
             if !cp.error.isEmpty {
                 Text(cp.error).themeFont(.caption).foregroundStyle(.red)
             }
@@ -261,17 +347,31 @@ struct ChangesView: View {
                     .themeFont(.caption)
                     .foregroundStyle(.secondary)
             }
-            HStack {
-                Spacer()
-                Button(role: .destructive) {
-                    refused = nil
-                    done = nil
-                    confirming = cp
-                } label: {
+            if cp.undo || cp.rewind {
+                HStack(spacing: 8) {
+                    Spacer()
                     if undoing == cp.id {
                         ProgressView().controlSize(.small)
                     } else {
-                        Label("Undo to here", systemImage: "arrow.uturn.backward")
+                        if cp.rewind {
+                            Button(role: data?.byReply == true ? nil : .destructive) {
+                                refused = nil
+                                done = nil
+                                confirming = cp
+                            } label: {
+                                Label(data?.byReply == true ? "Everything since" : "Undo to here", systemImage: "arrow.counterclockwise")
+                            }
+                            .accessibilityLabel(data?.byReply == true ? "Undo everything since" : "Undo to here")
+                        }
+                        if cp.undo {
+                            Button(role: .destructive) {
+                                refused = nil
+                                done = nil
+                                confirmingUndo = cp
+                            } label: {
+                                Label("Undo this reply", systemImage: "arrow.uturn.backward")
+                            }
+                        }
                     }
                 }
                 .buttonStyle(.bordered)
@@ -303,6 +403,7 @@ struct ChangesView: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 6) {
+                if file.outside { tag("outside") }
                 if file.added > 0 { Text("+\(file.added)").foregroundStyle(Color.green) }
                 if file.removed > 0 { Text("−\(file.removed)").foregroundStyle(Color.red.opacity(0.9)) }
             }
@@ -330,13 +431,37 @@ struct ChangesView: View {
         }
     }
 
-    private func undo(_ cp: ChatChanges.Checkpoint) async {
+    /// Undo this reply; with `mode` once the user said what to do about files that don't merge.
+    private func undo(_ cp: ChatChanges.Checkpoint, mode: String = "") async {
+        confirmingUndo = nil
+        clash = nil
+        undoing = cp.id
+        refused = nil
+        defer { undoing = "" }
+        do {
+            let got = try await client.undoChat(chat: chatID, checkpoint: cp.id, mode: mode)
+            if !got.ok {
+                clash = Clash(checkpoint: cp, paths: got.conflicts)
+                return
+            }
+            open.removeAll()
+            done = got.undone.isEmpty ? "Nothing needed taking back"
+                : "Took back what “\(Self.short(cp.text))” changed" + (got.conflicts.isEmpty ? "" : ", leaving \(got.conflicts.count == 1 ? "1 file" : "\(got.conflicts.count) files")")
+            undoing = ""
+            await load()
+        } catch {
+            refused = Self.explain(error)
+        }
+    }
+
+    /// Undo everything since: the whole folder as it was before that message.
+    private func rewind(_ cp: ChatChanges.Checkpoint) async {
         confirming = nil
         undoing = cp.id
         refused = nil
         defer { undoing = "" }
         do {
-            try await client.rewindChat(chat: chatID, checkpoint: cp.id)
+            try await client.rewindChat(chat: chatID, checkpoint: cp.tree.isEmpty ? cp.id : cp.tree)
             open.removeAll()
             done = "Files put back as they were before “\(Self.short(cp.text))”"
             undoing = ""
@@ -344,6 +469,13 @@ struct ChangesView: View {
         } catch {
             refused = Self.explain(error)
         }
+    }
+
+    /// An Undo that found files changed since that don't merge, waiting for skip or overwrite.
+    struct Clash: Identifiable {
+        let checkpoint: ChatChanges.Checkpoint
+        let paths: [String]
+        var id: String { checkpoint.id }
     }
 
     /// A refusal's own words (409: still replying, a terminal chat), else the usual explanation.

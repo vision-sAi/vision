@@ -20,7 +20,9 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "permissions": {allow, ask, deny, builtin, scouts, claude} (GET/POST /permissions),
                 "vision_memory": {topic ("" = the core): {about, facts: [line…]}} (GET/POST /memory…),
                 "name": "what the computer calls itself", "machine": "its machine id",
-                "continue": bool (hello's "continue": POST /chats/continue and /chats/{id}/note answer)}
+                "continue": bool (hello's "continue": POST /chats/continue and /chats/{id}/note answer),
+                "changes": {"reply": GET /chats/{id}/changes?by=reply, "since": without it},
+                "undo_conflicts": [paths] (POST /chats/{id}/undo without a mode answers ok false with these)}
                                                                      reset: what the next hello and /health carry
 Two of these on two ports stand for two paired computers (the app's light links, Continue on…). HTTP calls the
 app makes that a test checks (push/register, chats/continue, chats/{id}/note) land in /_frames as "_http" frames.
@@ -91,6 +93,8 @@ async def set_scene(request: Request) -> dict:
     scene["usage"] = body.get("usage") or []  # GET /usage's provider rows
     scene["scheduled"] = body.get("scheduled") or []  # GET /scheduled's tasks
     scene["permissions"] = body.get("permissions")  # GET /permissions' rules; None: a Vision from before them
+    scene["changes"] = body.get("changes") or {}  # "reply" / "since": what GET /chats/{id}/changes answers
+    scene["undo_conflicts"] = body.get("undo_conflicts") or []  # files a first POST …/undo can't merge
     new_chat.update({"model": "opus", "effort": "high", "workdir": "", "mode": "auto"})
     frames.clear()
     return {"ok": True}
@@ -293,6 +297,32 @@ async def chat_close(cid: str) -> dict:
     scene["chats"] = [c for c in scene["chats"] if c.get("chat") != cid]
     await _send_all({"type": "chat_closed", "chat": cid})
     return {"ok": True}
+
+
+@app.get("/chats/{cid}/changes")
+async def chat_changes(cid: str, by: str = "") -> dict:
+    """The Changes sheet (vision/server.py's GET /chats/{id}/changes): by reply, or since each message."""
+    frames.append({"type": "_http", "path": f"chats/{cid}/changes", "by": by})
+    empty = {"folder": "", "enabled": True, "busy": False, "checkpoints": []}
+    return (scene.get("changes") or {}).get("reply" if by == "reply" else "since") or empty
+
+
+@app.post("/chats/{cid}/undo")
+async def chat_undo(cid: str, request: Request) -> dict:
+    """Undo this reply: files that don't merge come back (ok false) until a mode says skip or force."""
+    body = await request.json()
+    frames.append({"type": "_http", "path": f"chats/{cid}/undo", "checkpoint": body.get("checkpoint"), "mode": body.get("mode", "")})
+    clash = scene.get("undo_conflicts") or []
+    if clash and not body.get("mode"):
+        return {"ok": False, "conflicts": clash, "undone": [], "undo": "", "message": "changed since"}
+    return {"ok": True, "undone": ["src/upload.ts"], "conflicts": clash if body.get("mode") == "skip" else [], "undo": "u1"}
+
+
+@app.post("/chats/{cid}/rewind")
+async def chat_rewind(cid: str, request: Request) -> dict:
+    body = await request.json()
+    frames.append({"type": "_http", "path": f"chats/{cid}/rewind", "checkpoint": body.get("checkpoint")})
+    return {"ok": True, "undo": "t9"}
 
 
 @app.get("/history")

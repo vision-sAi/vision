@@ -189,8 +189,9 @@ fun ChangesSheet(client: VisionClient, chat: String, title: String, onClose: () 
             title = { Text(if (paths.size == 1) "This file changed since" else "These files changed since", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
-                    "They can't be merged with what the reply did: ${paths.joinToString(", ")}. Skip them and take back the rest, " +
-                        "or overwrite them, losing the later changes.",
+                    (if (paths.size == 1) "It can't be merged with what the reply did: ${paths[0]}. Skip it and take back the rest, or overwrite it, "
+                    else "They can't be merged with what the reply did: ${paths.joinToString(", ")}. Skip them and take back the rest, or overwrite them, ") +
+                        "losing the later changes.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
