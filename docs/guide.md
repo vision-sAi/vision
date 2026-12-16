@@ -313,15 +313,16 @@ terminals show the same percentage beside its inline face.
 and speech recognition so the GPU is free, and keeps them unloaded: it is saved as `[voice] enabled = false`, the
 background service and every terminal on the machine follow it, and a service started while it is off loads
 neither. While it is off, spoken replies, `/say`, `/talk`, `/listen`, the wake word and the phone's calls wait
-(the phone's call button is dimmed and says so). `/voice on`, or the switch, loads them again in the background.
+(the phone's call button is dimmed and says so). `/voice on`, or the switch, lets them load again when next used.
 The service keeps CUDA's own context, a few hundred MB, until it next restarts.
 
-**Keep voice loaded.** With the voice on, the background service loads the voice and speech recognition as it
-starts and keeps them in GPU memory, so every spoken turn starts at once. Switch Keep voice loaded off (in the
-phone's or the desktop app's Settings, under the voice switch, saved as `[voice] keep_warm = false`) and it loads
-them only when something needs them, so the first spoken turn after a quiet spell waits a few seconds, then lets
-them go again once `[voice] idle_unload_s` (300, five minutes) pass with no spoken reply, call, dictation or
-read-aloud. Terminals load their own voice per session either way.
+**Keep voice loaded.** The background service loads the voice and speech recognition when something first needs
+them (a spoken reply, call, dictation or read-aloud), so the first spoken turn after a quiet spell waits a few
+seconds. With Keep voice loaded on (in the phone's or the desktop app's Settings, under the voice switch; `[voice]
+keep_warm`), they stay in GPU memory until `[voice] idle_unload_s` (60, a minute) pass with no voice use, so the
+turns of a voice session start at once. Off, they are let go the moment nothing is using them, and switching it
+off frees the VRAM straight away. Either way, while voice mode is open in an app they stay loaded between its
+turns, and go (at once, or a minute later) when it hangs up. Terminals load their own voice per session either way.
 
 Spoken turns (`vision talk`, `/talk`, `/listen`, wake words, barge-in and the iPhone's live voice mode) use
 a conversation model: the chat's own model when that is a Claude, Codex or Local one, and

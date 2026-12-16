@@ -194,7 +194,7 @@
   /** The socket comes up and the server says hello. */
   function connectNow() {
     emit("connection", { state: "online", detail: "" });
-    emitFrame({ type: "hello", name: "studio", read_aloud: true, shell: true, compact: scene.compact ?? true, voice_on: !!scene.voiceOn, voice_warm: scene.voiceWarm ?? true, transcribe: !!scene.transcribe, version: "0.9.3", asleep: scene.asleep ?? [], update: scene.update ?? null, protocol: scene.protocol ?? 1, chats: scene.chats ?? [], projects: scene.projects ?? [] });
+    emitFrame({ type: "hello", name: "studio", read_aloud: true, shell: true, compact: scene.compact ?? true, voice_on: !!scene.voiceOn, voice_warm: scene.voiceWarm ?? true, voice_mode: scene.voiceMode ?? true, transcribe: !!scene.transcribe, version: "0.9.3", asleep: scene.asleep ?? [], update: scene.update ?? null, protocol: scene.protocol ?? 1, chats: scene.chats ?? [], projects: scene.projects ?? [] });
   }
 
   /** Run the scene's steps in order (once: after connecting, or from the start on a first run). */

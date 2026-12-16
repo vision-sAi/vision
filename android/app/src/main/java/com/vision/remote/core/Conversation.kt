@@ -107,6 +107,16 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
     /** A call is running: what is sent is answered aloud. */
     var inCall = false
+        set(value) { field = value; syncVoiceMode() }
+
+    private var canSayVoiceMode = false  // hello's "voice_mode": the computer takes `voice_mode` frames
+    private var voiceModeSent = false    // what this connection last told it
+
+    /** Tell the computer whether voice mode is open here, so it keeps the voice loaded between the call's turns. */
+    private fun syncVoiceMode() {
+        if (!canSayVoiceMode || inCall == voiceModeSent) return
+        if (machine.send(frame("voice_mode", "on" to inCall))) voiceModeSent = inCall  // not sent: hello says it again
+    }
 
     /** The chat opened here for the last message sent with none open. */
     var opened: String? = null
@@ -567,6 +577,9 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         )
         closed.removeAll(ids)
         snapshots.forEach(::takeSnapshot)
+        canSayVoiceMode = ev.bool("voice_mode") ?: false
+        voiceModeSent = false  // a new connection: a call still open says so again
+        syncVoiceMode()
     }
 
     /** A chat's snapshot: new, changed, or the reply to our own `new`. */

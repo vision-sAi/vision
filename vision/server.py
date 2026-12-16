@@ -1974,8 +1974,9 @@ class LinkedChat:
             speak = bool(ev.get("speak"))
             if speak:
                 try:
-                    sp = self.hub.speaker()
-                    self._wire = WireSpeaker(sp, sink=lambda seq, wav: self.post({"type": "audio", "seq": seq, "wav": base64.b64encode(wav).decode()}))
+                    with self.hub._using_voice():  # the idle unload leaves it be until the wire is in place
+                        sp = self.hub.speaker()
+                        self._wire = WireSpeaker(sp, sink=lambda seq, wav: self.post({"type": "audio", "seq": seq, "wav": base64.b64encode(wav).decode()}))
                     if ev.get("voice"):
                         from vision.cli import _arm_filler
 
@@ -2005,6 +2006,7 @@ class LinkedChat:
                 except Exception:  # noqa: BLE001
                     pass
                 self.post({"type": "audio_end"})
+                self.hub.voice_done()
             reply = ev.get("text") or self.partial
             # (the terminal keeps the agent rows with the conversation itself: vision.agentlog)
             entries = _turn_entries(self.user_text, reply, ev.get("error") or "", self.partial, list(self.agents.values()), self._steers,
@@ -2078,8 +2080,9 @@ class Hub:
         self.events: asyncio.Queue | None = None
         self._speaker: Speaker | None = None
         self._stt = None
-        self._voice_used = time.monotonic()  # the voice or the ears were last asked for (keep_warm off: idle unload)
-        self._voice_busy = 0  # one-off syntheses and transcriptions running now; the idle unload waits for them
+        self._voice_used = time.monotonic()  # the voice or the ears were last asked for (the idle unload)
+        self._voice_busy = 0  # syntheses, transcriptions and spoken replies starting now; the idle unload waits for them
+        self.in_call: set = set()  # the sockets with voice mode open (`voice_mode` frames): the voice stays loaded meanwhile
         self._clip_lock = threading.Lock()
         self._stt_error = ""  # why speech recognition failed to load, for /health
         self._lock = threading.Lock()
@@ -2773,13 +2776,18 @@ class Hub:
         if not self.cfg.voice.enabled:
             raise VoiceOff()
         self._voice_used = time.monotonic()
-        with self._lock:
-            if self._stt is None:
-                from vision.stt import Transcriber
+        try:
+            with self._lock:
+                if self._stt is None:
+                    from vision.stt import Transcriber
 
-                self._stt = Transcriber(self.cfg.listen)
-        stt = self._stt
-        stt.warm_up()
+                    self._stt = Transcriber(self.cfg.listen)
+            stt = self._stt
+            stt.warm_up()
+            self._stt_error = ""
+        except Exception as e:
+            self._stt_error = str(e)
+            raise
         self._voice_used = time.monotonic()
         if not self.cfg.voice.enabled:  # switched off while it loaded
             self.voice_power(False)
@@ -2787,7 +2795,7 @@ class Hub:
         return stt
 
     def voice_power(self, on: bool, save: bool = False) -> None:
-        """The voice switch (/voice on|off, the phone's Settings): on loads the voice and the ears in the background;
+        """The voice switch (/voice on|off, the phone's Settings): on lets the voice and the ears load on use;
         off unloads both, so the GPU is free, and refuses to load them again until it is back on. `save`: write
         [voice] enabled to config.toml, which terminals on this machine read too. Blocks while unloading."""
         if save:
@@ -2820,20 +2828,22 @@ class Hub:
         return bool(gone)
 
     def voice_keep_warm(self, keep: bool, save: bool = False) -> None:
-        """The "Keep voice loaded" switch ([voice] keep_warm): on loads the voice and the ears now and keeps them;
-        off leaves them loaded until idle_unload_s pass without voice use, then lets them go (voice_idle_check)."""
+        """The "Keep voice loaded" switch ([voice] keep_warm). Either way the voice and the ears load on use. On, they
+        stay loaded for idle_unload_s after the last voice use; off, they go the moment nothing is using them, so
+        switching it off frees the VRAM now (voice_idle_check)."""
         if save:
             from vision.config import save_voice_keep_warm
 
             save_voice_keep_warm(keep)
         was, self.cfg.voice.keep_warm = self.cfg.voice.keep_warm, keep
-        self._voice_used = time.monotonic()
-        if keep and not was and self.cfg.voice.enabled:
-            self.warm_up(titles=False)
+        if keep:
+            self._voice_used = time.monotonic()
         if was != keep:
-            self.log("voice kept loaded" if keep else
-                     f"voice loads on use and unloads after {self.cfg.voice.idle_unload_s / 60:g} min idle")
+            self.log(f"voice stays loaded {self.cfg.voice.idle_unload_s:g} s after use" if keep else
+                     "voice unloads as soon as it is not in use")
             self.post({"type": "voice_warm", "on": keep})
+        if not keep:
+            self.voice_idle_check()
 
     @contextmanager
     def _using_voice(self):
@@ -2846,23 +2856,36 @@ class Hub:
             with self._lock:
                 self._voice_busy -= 1
             self._voice_used = time.monotonic()
+            self.voice_done()
 
-    VOICE_IDLE_POLL = 30.0
+    def voice_done(self) -> None:
+        """A synthesis, transcription or spoken reply ended: with Keep voice loaded off, let the voice go now."""
+        if not self.cfg.voice.keep_warm:
+            try:
+                self.voice_idle_check()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"voice did not unload: {e}")
+
+    VOICE_IDLE_POLL = 5.0
 
     def voice_idle_check(self) -> bool:
-        """With keep_warm off: unload the voice and the ears once idle_unload_s passed without any voice use.
-        A spoken reply still being made counts as use. Whether it unloaded."""
+        """Unload the voice and the ears once nothing uses them: with Keep voice loaded on, after idle_unload_s
+        without voice use; off, at once. A spoken reply still being made, or voice mode open in an app (between
+        its turns too), counts as use. Whether it unloaded."""
         voice = self.cfg.voice
-        if voice.keep_warm or not voice.enabled or (self._speaker is None and self._stt is None):
+        if not voice.enabled or (self._speaker is None and self._stt is None):
             return False
         now = time.monotonic()
-        if self._voice_busy or any(getattr(c, "_wire", None) for c in list(self.chats.values())):
+        if (self._voice_busy or self.in_call & self.clients
+                or any(getattr(c, "_wire", None) for c in list(self.chats.values()))):
             self._voice_used = now
             return False
-        if now - self._voice_used < max(0.0, voice.idle_unload_s):
+        linger = max(0.0, voice.idle_unload_s) if voice.keep_warm else 0.0
+        if now - self._voice_used < linger:
             return False
         if self._unload_voice():
-            self.log(f"voice idle for {voice.idle_unload_s / 60:g} min: unloaded the voice and speech recognition")
+            self.log(f"voice unused for {linger:g} s: unloaded the voice and speech recognition" if linger else
+                     "voice not in use: unloaded the voice and speech recognition")
             return True
         return False
 
@@ -2912,24 +2935,8 @@ class Hub:
         return server_status(self.cfg.voice, self.cfg.listen, self._speaker, self._stt, self._stt_error)
 
     def warm_up(self, titles: bool = True) -> None:
-        """Load the ears and the voice in the background so the first spoken turn is quick (not while the
-        voice is off), and the continued chats' titles (`titles`)."""
-        def ears():
-            try:
-                stt = self.stt()
-                self._stt_error = ""
-                self.log(f"ears ready: {stt.device}")
-            except Exception as e:  # noqa: BLE001
-                self._stt_error = str(e)
-                self.log(f"ears unavailable: {e}")
-
-        def voice():
-            try:
-                sp = self.speaker()
-                self.log(f"voice ready: {sp.voice} on {sp.device}")
-            except Exception as e:  # noqa: BLE001
-                self.log(f"voice unavailable: {e}")
-
+        """Load the continued chats' titles (`titles`) in the background. The ears and the voice are not
+        preloaded: they load on first use and go again when unused (voice_idle_check)."""
         def load_titles():
             # The continued session's title comes from its transcript on disk.
             for chat in list(self.chats.values()):
@@ -2940,11 +2947,9 @@ class Hub:
                 if chat.title:
                     self.post(chat.summary())
 
-        if self.cfg.voice.enabled and not self.cfg.voice.keep_warm:
-            self.log("voice loads on first use ([voice] keep_warm = false)")
-        elif self.cfg.voice.enabled:
-            threading.Thread(target=ears, daemon=True).start()
-            threading.Thread(target=voice, daemon=True).start()
+        if self.cfg.voice.enabled:
+            # Loaded on use and let go when unused (voice_idle_check), so the VRAM is free between voice sessions.
+            self.log("voice loads on first use")
         else:
             self.log("voice off: not loading the voice or speech recognition (/voice on, or the phone's Settings)")
         if titles:
@@ -2970,6 +2975,7 @@ class Hub:
             "compact": True,  # takes `compact` frames: an app offers Compact only then
             "voice_on": self.cfg.voice.enabled,  # the voice switch; a `voice_power` frame when it changes
             "voice_warm": self.cfg.voice.keep_warm,  # Keep voice loaded; a `voice_warm` frame when it changes
+            "voice_mode": True,  # takes `voice_mode` frames: an app sends them as its voice mode opens and closes
             "voice_setup": True,  # GET/POST /voice/setup: an app offers Set up voice only then
             "transcribe": whisper_installed(),  # POST /transcribe has a Whisper here (and answers 503 while voice_on is off)
             "workdir": chats[0].workdir if chats else "",
@@ -3723,6 +3729,7 @@ class Hub:
                 dead.append(ws)
         for ws in dead:
             self.clients.discard(ws)
+            self.in_call.discard(ws)
 
     async def pump(self) -> None:
         assert self.events
@@ -3738,6 +3745,16 @@ class Hub:
             return
         if kind == "looking":
             selfupdate.nudge()
+            return
+        if kind == "voice_mode":
+            # An app opened or closed voice mode: the voice and the ears stay loaded while it is open, so its
+            # turns don't wait on a reload; closing it (or the socket going) lets the idle unload have them.
+            if msg.get("on"):
+                self.in_call.add(ws)
+            else:
+                self.in_call.discard(ws)
+                self._voice_used = time.monotonic()
+                await asyncio.to_thread(self.voice_done)
             return
         if kind == "phone_can":
             if ws in self.phones:
@@ -5532,6 +5549,10 @@ def create_app(hub: Hub) -> FastAPI:
         finally:
             hub.clients.discard(websocket)
             hub.phones.discard(websocket)
+            if websocket in getattr(hub, "in_call", ()):  # gone mid-call: as good as hung up
+                hub.in_call.discard(websocket)
+                hub._voice_used = time.monotonic()
+                await asyncio.to_thread(hub.voice_done)
             if who == "phone" and (actions := getattr(hub, "phone_actions", None)):
                 actions.left(websocket)
             if mirror:

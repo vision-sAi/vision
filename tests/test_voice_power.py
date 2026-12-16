@@ -129,7 +129,8 @@ class HubVoicePowerTests(unittest.TestCase):
 
 
 class HubKeepWarmTests(HubVoicePowerTests):
-    """[voice] keep_warm off: nothing loads at start, and what a turn loaded goes again after idle_unload_s."""
+    """Keep voice loaded ([voice] keep_warm): nothing loads at start; on, what a turn loaded stays idle_unload_s
+    after the last use; off, it goes the moment nothing uses it."""
 
     test_off_unloads_both_and_refuses_to_load_them_again = None
     test_on_loads_them_in_the_background_and_saves = None
@@ -149,69 +150,101 @@ class HubKeepWarmTests(HubVoicePowerTests):
         hub._speaker, hub._stt = Loaded("voice"), Loaded("ears")
         return closed
 
-    def test_starting_cold_loads_nothing(self):
-        hub = self._hub()
-        hub.cfg.voice.keep_warm = False
-        with patch.object(hub, "speaker") as speaker, patch.object(hub, "stt") as stt:
-            hub.warm_up(titles=False)
-            time.sleep(0.1)
-        speaker.assert_not_called()
-        stt.assert_not_called()
+    def test_starting_loads_nothing_either_way(self):
+        for keep in (True, False):
+            hub = self._hub()
+            hub.cfg.voice.keep_warm = keep
+            with patch.object(hub, "speaker") as speaker, patch.object(hub, "stt") as stt:
+                hub.warm_up(titles=False)
+                time.sleep(0.1)
+            speaker.assert_not_called()
+            stt.assert_not_called()
 
-    def test_idle_unloads_after_the_wait_and_not_before(self):
+    def test_kept_loaded_it_lingers_a_minute_then_goes(self):
         hub = self._hub()
-        hub.cfg.voice.keep_warm, hub.cfg.voice.idle_unload_s = False, 300
+        self.assertEqual(hub.cfg.voice.idle_unload_s, 60)
         closed = self._loaded(hub)
-        hub._voice_used = time.monotonic() - 200
+        hub._voice_used = time.monotonic() - 50
         self.assertFalse(hub.voice_idle_check())
-        hub._voice_used = time.monotonic() - 301
+        hub.voice_done()
+        self.assertEqual(closed, [], "a use ending does not unload it while kept loaded")
+        hub._voice_used = time.monotonic() - 61
         self.assertTrue(hub.voice_idle_check())
         self.assertEqual(closed, ["ears", "voice"])
         self.assertIsNone(hub._speaker)
         self.assertFalse(hub.voice_idle_check(), "nothing left to unload")
 
-    def test_kept_warm_never_unloads(self):
-        hub = self._hub()
-        closed = self._loaded(hub)
-        hub._voice_used = time.monotonic() - 10_000
-        self.assertFalse(hub.voice_idle_check())
-        self.assertEqual(closed, [])
-
-    def test_a_spoken_reply_or_a_synthesis_in_flight_holds_it(self):
+    def test_off_it_goes_as_soon_as_a_use_ends(self):
         hub = self._hub()
         hub.cfg.voice.keep_warm = False
         closed = self._loaded(hub)
-        hub._voice_used = time.monotonic() - 10_000
         with hub._using_voice():
-            self.assertFalse(hub.voice_idle_check())
-        hub._voice_used = time.monotonic() - 10_000
+            self.assertFalse(hub.voice_idle_check(), "not while it is in use")
+        self.assertEqual(closed, ["ears", "voice"], "unloaded as the use ended")
+
+    def test_a_spoken_reply_in_flight_holds_it(self):
+        hub = self._hub()
+        hub.cfg.voice.keep_warm = False
+        closed = self._loaded(hub)
 
         class Speaking:
             _wire = object()
 
         hub.chats["x"] = Speaking()
         self.assertFalse(hub.voice_idle_check())
-        self.assertGreater(hub._voice_used, time.monotonic() - 5, "the wait starts again when the reply ends")
+        hub.voice_done()
         self.assertEqual(closed, [])
+        Speaking._wire = None
+        hub.voice_done()
+        self.assertEqual(closed, ["ears", "voice"])
 
-    def test_the_switch_saves_posts_and_warms_when_turned_on(self):
+    def test_voice_mode_open_holds_it_between_turns_then_closing_lets_it_go(self):
+        import asyncio
+
+        hub = self._hub()
+        hub.cfg.voice.keep_warm = False
+        closed = self._loaded(hub)
+        ws = object()
+        hub.clients.add(ws)
+        asyncio.run(hub.handle(ws, {"type": "voice_mode", "on": True}))
+        with hub._using_voice():
+            pass
+        hub.voice_done()
+        self.assertEqual(closed, [], "a turn ending mid-call keeps it loaded")
+        hub.cfg.voice.keep_warm = True
+        hub._voice_used = time.monotonic() - 10_000
+        self.assertFalse(hub.voice_idle_check(), "kept loaded, a long quiet spell in a call holds it too")
+        hub.cfg.voice.keep_warm = False
+        asyncio.run(hub.handle(ws, {"type": "voice_mode", "on": False}))
+        self.assertEqual(closed, ["ears", "voice"], "hanging up frees it at once")
+        self.assertTrue(hub.hello()["voice_mode"])
+
+    def test_a_socket_gone_mid_call_no_longer_holds_it(self):
+        hub = self._hub()
+        hub.cfg.voice.keep_warm = False
+        closed = self._loaded(hub)
+        hub.in_call.add(object())  # not among the clients any more
+        self.assertTrue(hub.voice_idle_check())
+        self.assertEqual(closed, ["ears", "voice"])
+
+    def test_the_switch_saves_posts_and_off_unloads_now(self):
         from fastapi.testclient import TestClient
 
         from vision.server import create_app
 
         hub = self._hub()
-        warmed, saved = [], []
-        hub.warm_up = lambda titles=True: warmed.append(titles)
+        closed = self._loaded(hub)
+        saved = []
         client = TestClient(create_app(hub))
         auth = {"Authorization": "Bearer token"}
         with patch("vision.config.save_voice_keep_warm", saved.append):
             self.assertEqual(client.post("/voice/warm", json={"on": False}, headers=auth).json(), {"on": False})
             self.assertFalse(hub.hello()["voice_warm"])
-            self.assertEqual(warmed, [], "off loads nothing")
+            self.assertEqual(closed, ["ears", "voice"], "switching it off frees the VRAM at once")
             self.assertEqual(client.post("/voice/warm", json={"on": True}, headers=auth).json(), {"on": True})
+            self.assertIsNone(hub._speaker, "on loads nothing until it is used")
             self.assertEqual(client.post("/voice/warm", json={"on": 1}, headers=auth).status_code, 400)
         self.assertEqual(saved, [False, True])
-        self.assertEqual(warmed, [False])
         self.assertIn({"type": "voice_warm", "on": False}, self.posted)
         self.assertIn({"type": "voice_warm", "on": True}, self.posted)
 

@@ -131,7 +131,7 @@ private fun VoiceSwitch(on: Boolean, enabled: Boolean, onSwitch: (Boolean) -> Un
 private fun KeepLoadedSwitch(on: Boolean, enabled: Boolean, onSwitch: (Boolean) -> Unit) = Box(
     Modifier.toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = onSwitch),
 ) {
-    val about = if (on) "Held in GPU memory · ready at once" else "Loads on use, unloads when idle"
+    val about = if (on) "Stays loaded a minute after use" else "Unloads as soon as it's done"
     TileRow(Icons.Gauge, Tint.Teal.colour, "Keep voice loaded", AnnotatedString(about)) { Toggle(on, enabled) }
 }
 
