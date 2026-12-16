@@ -68,6 +68,34 @@
     prompt: "Find every caller of drop_uploads and say when each runs.",
     steps: [{ tool: "Grep", detail: "drop_uploads" }, { tool: "Read", detail: "vision/server.py" }],
     summary: "Two callers: the `unqueue` handler and the hourly sweep." }];
+  // GET chats/c1/changes: two messages that changed files since, and one with nothing since.
+  const CHANGES = { folder: "/home/me/code/uploader", repo: "/home/me/code/uploader", enabled: true, busy: false, checkpoints: [
+    { n: 1, id: "t3", at: now - 120, text: "Check the CI log again", root: "/home/me/code/uploader", files: [], diff: "", truncated: false, error: "" },
+    { n: 2, id: "t2", at: now - 420, text: "Retry the upload once before failing", root: "/home/me/code/uploader", truncated: false, error: "", diff: "",
+      files: [{ path: "src/upload.ts", added: 3, removed: 1, hunks: [{ old: 40, new: 40, lines: [
+        " export async function upload(file: File) {",
+        "-  return await send(file);",
+        "+  try { return await send(file); } catch (e) {",
+        "+    return await send(file);  // one retry: the CI runner drops the first connection",
+        "+  }",
+        " }",
+      ] }] }] },
+    { n: 3, id: "t1", at: now - 560, text: "Make the upload test wait for the server", root: "/home/me/code/uploader", truncated: false, error: "", diff: "",
+      files: [
+        { path: "src/upload.ts", added: 3, removed: 1, hunks: [{ old: 40, new: 40, lines: [" export async function upload(file: File) {", "-  return await send(file);", "+  try { return await send(file); } catch (e) {", "+    return await send(file);", "+  }", " }"] }] },
+        { path: "tests/upload.test.ts", added: 4, removed: 2, hunks: [{ old: 12, new: 12, lines: [
+          " test(\"uploads a file\", async () => {",
+          "-  startServer();",
+          "-  await sleep(200);",
+          "+  const server = startServer();",
+          "+  await server.ready;",
+          "   const res = await upload(fixture(\"cat.png\"));",
+          "+  expect(res.status).toBe(200);",
+          "+  await server.close();",
+          " });",
+        ] }] },
+      ] },
+  ] };
   const HISTORY = { c1: [
     { role: "user", text: "why does test_upload fail about one run in five?" },
     { role: "assistant", text: t1 + t2 + t3, duration_ms: 48400, tools: TOOLS, agents: AGENTS },
@@ -1102,6 +1130,38 @@
         { check: "and switches to the chat it opens", fn: () => document.querySelector("#settings").hidden && document.querySelector("#chat-title").textContent === "Why is the Plex transcoder pinning a core" },
       ] },
     // …and the sheet left open, for its picture.
+    // Changes: what the chat's replies changed in its folder (GET chats/c1/changes), a row's diffs, and Undo
+    // with a yes first (POST chats/c1/rewind); a refusal (409) shows the server's words.
+    changes: { ...base,
+      http: {
+        "GET chats/c1/changes": () => CHANGES,
+        "POST chats/c1/rewind": (_q, body) => { if (window.__rewinds) throw "still replying: undo once it has finished"; window.__rewinds = [body]; return { ok: true, undo: "t9" }; },
+      },
+      steps: [
+        { wait: 300, check: "a chat the server runs has a Changes button", fn: () => !document.querySelector("#changes-btn").hidden },
+        { click: "#changes-btn" },
+        { wait: 250, check: "the sheet lists the messages with changes since, newest first", fn: () => [...document.querySelectorAll(".changes-text")].map((t) => t.textContent).join("|") === "Retry the upload once before failing|Make the upload test wait for the server" },
+        { check: "with their files' +/- counts", fn: () => document.querySelector(".changes-meta")?.textContent.startsWith("1 file+3−1") },
+        { click: ".changes-top" },
+        { wait: 80, check: "a row opens to its diff", fn: () => document.querySelectorAll(".changes-row.open .diff-row.add").length === 3 },
+        { click: ".changes-undo-btn" },
+        { wait: 50, check: "Undo asks first", fn: () => !!document.querySelector(".changes-ask") && !window.__rewinds },
+        { click: ".changes-yes" },
+        { wait: 150, check: "then rewinds to that checkpoint's id", fn: () => window.__rewinds?.[0]?.checkpoint === "t2" },
+        { click: ".changes-top" },
+        { wait: 50, click: ".changes-undo-btn" },
+        { wait: 50, click: ".changes-yes" },
+        { wait: 150, check: "a refusal shows the server's words", fn: () => document.querySelector(".changes-refused")?.textContent.includes("still replying") },
+      ] },
+    changessheet: { ...base, http: { "GET chats/c1/changes": () => CHANGES }, steps: [
+      { wait: 300, click: "#changes-btn" },
+      { wait: 250, click: ".changes-top" },
+      { wait: 300 },
+    ] },
+    changesempty: { ...base, http: { "GET chats/c1/changes": () => ({ folder: "/home/me/notes", repo: null, enabled: true, busy: false, checkpoints: [] }) }, steps: [
+      { wait: 300, click: "#changes-btn" },
+      { wait: 250, check: "no checkpoints: a plain empty state, not about git", fn: () => document.querySelector(".usage-empty b")?.textContent === "No changes yet" },
+    ] },
     historysheet: { ...base, http: { "GET sessions": () => SESSIONS }, steps: [
       { wait: 300, click: ".side-row[data-action=history]" },
       { wait: 400 },

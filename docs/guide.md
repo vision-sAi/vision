@@ -227,6 +227,13 @@ again undoes it). The checkpoints are git trees kept under `refs/vision/checkpoi
 `git update-ref -d refs/vision/checkpoints` drops them), and which belong to which conversation is kept in
 `~/.local/state/vision/checkpoints.json`, so a resumed conversation can still `/diff`. `checkpoints = false`
 under `[brain]` switches them off.
+Chats run by `vision serve` (the desktop app's and the phone's) take the same checkpoints, under the same
+conversation, so a resumed terminal session can `/diff` them too. In the desktop app the **Changes** button at
+the top of a chat opens the Changes sheet: each message that has changes since it was sent, newest first, with
+the time and each changed file's +/- counts; click one for its diffs, and **Undo to here** (after a yes) puts
+the files back as they were before it. That Undo is itself a checkpoint, so it can be undone the same way. It
+is refused while the chat is replying (the sheet says so), and a chat open in a terminal has no Changes
+button: use `/diff` and `/rewind` there. With nothing changed yet the sheet says "No changes yet".
 You can cut a spoken reply short by voice (`barge_in` under `[listen]`, in `/talk`, `vision talk` and
 with the wake word on): `"wake"` (the default) means say "Vision" — a tiny CPU Whisper keeps listening
 over Vision's own voice, so it works on speakers, and "Vision, what about Mars?" runs straight away, while

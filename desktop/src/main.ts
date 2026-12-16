@@ -12,6 +12,7 @@ import * as scouts from "./scouts";
 import * as schedules from "./schedules";
 import * as usage from "./usage";
 import * as history from "./history";
+import * as changesSheet from "./changes";
 import * as settings from "./settings";
 import { selfUpdates } from "./settings/about";
 import * as notifications from "./settings/notifications";
@@ -881,6 +882,10 @@ function drawBadge() {
 
 function drawHeader() {
   $("usage-ring").hidden = view !== "chat";  // top right in a chat, as on the phone
+  { // Changes (and Undo) for a chat the server runs; a terminal's chat has /diff and /rewind there.
+    const c = view === "chat" && !draft && active ? chats.get(active) : undefined;
+    $("changes-btn").hidden = !c || c.source === "terminal";
+  }
   usage.drawRing();  // another chat may run on another brain
   $("chat-title").title = "";
   $("chat-folder").classList.remove("head-folder");
@@ -2023,6 +2028,10 @@ usage.setHost({
   http, chat: () => (view === "chat" || view === "scout" ? active : null),
   provider: () => (!draft && active ? chats.get(active)?.provider ?? null : null),
 });
+changesSheet.setHost({
+  http, toast,
+  title: (chat) => chats.get(chat)?.title || "New chat",
+});
 history.setHost({
   http, openHit, scoutName: (chat) => { const p = projects.find((x) => x.chat === chat); return p ? scouts.nameOf(p) : null; },
   title: (chat) => (chats.has(chat) ? chats.get(chat)!.title || "New chat" : null),
@@ -2073,6 +2082,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   // shows up as soon as the window is looked at. Quiet when it can't be sent: nothing is waiting on it.
   window.addEventListener("focus", () => { if (lookingOn) invoke("send", { frame: { type: "looking" } }).catch(() => {}); });
   $("usage-ring").onclick = () => usage.open();
+  $("changes-btn").onclick = () => { if (active && !draft) changesSheet.show(active); };
   $("chat-title").addEventListener("dblclick",() => { if (view === "chat" && active && !draft) startRename(active, "head"); });
 
   $("composer").onsubmit = (e) => { e.preventDefault(); submit(); };
