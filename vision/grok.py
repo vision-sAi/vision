@@ -254,7 +254,7 @@ def sandbox_for(cfg: BrainConfig) -> str:
 
 
 def _cli_model(alias: str) -> str:
-    """`/model grok` is a nickname for grok-4.6; the CLI wants the real id."""
+    """`/model grok` is a nickname for Grok's newest model; the CLI wants the real id."""
     from vision.models import find
 
     m = find(alias or "")
@@ -338,12 +338,13 @@ class GrokBrain:
         return GrokBrain._read_last().get("id") or None
 
     def context_window(self) -> int:
-        """The model's window from the CLI's models cache (~/.grok/models_cache.json), else 256k."""
+        """The model's window from the CLI's models cache, else 256k."""
+        from vision.models import grok_cache_rows
+
+        info = dict(grok_cache_rows()).get(_cli_model(self.cfg.model)) or {}
         try:
-            with open(os.path.join(GROK_HOME, "models_cache.json"), encoding="utf-8") as f:
-                info = json.load(f).get("models", {}).get(_cli_model(self.cfg.model), {}).get("info", {})
             return int(info.get("context_window") or 0) or 256_000
-        except (OSError, ValueError, AttributeError):
+        except (TypeError, ValueError):
             return 256_000
 
     @staticmethod

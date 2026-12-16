@@ -269,8 +269,8 @@ class DoctorUsageTests(unittest.TestCase):
 
         with patch("vision.brain.create_brain", side_effect=create_brain), patch("vision.cli._usage_for", side_effect=lambda b, full: f"{b.provider} usage"):
             result = _usage_selection(SimpleNamespace(brain=BrainConfig()), None, "all")
-        self.assertEqual(made, ["opus", "gpt-6-astra", "grok-4.6"])  # each provider's default (the fallback lists here)
-        self.assertIn("grok-4.6 usage", _render(result))
+        self.assertEqual(made, ["opus", "gpt-6-astra", "grok-4.7"])  # each provider's default (the fallback lists here)
+        self.assertIn("grok-4.7 usage", _render(result))
 
 
 if __name__ == "__main__":

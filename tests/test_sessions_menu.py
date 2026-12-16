@@ -149,7 +149,7 @@ class SessionListingTests(unittest.TestCase):
                 }, f)
 
         grok_sess("g-vision", "Add Grok support", "You are Vision, a personal AI assistant running locally.")
-        grok_sess("g-tui", "Interactive grok", "You are Grok 4.6 released by xAI.")
+        grok_sess("g-tui", "Interactive grok", "You are Grok 4.7 released by xAI.")
         with patch("vision.grok.GROK_SESSIONS", os.path.join(self.tmp.name, "grok")):
             got = sessions.list_sessions("grok")
         self.assertEqual([(s.id, s.title, s.cwd) for s in got], [("g-vision", "Add Grok support", "/w")])
@@ -325,7 +325,7 @@ class TranscriptTests(unittest.TestCase):
              patch("vision.brain.create_brain", side_effect=create_brain):
             brain = create_brain(cfg.brain)
             earlier = []
-            for i, model in enumerate(("opus", "gpt-6-astra", "grok-4.6", "local-model", "opus")):
+            for i, model in enumerate(("opus", "gpt-6-astra", "grok-4.7", "local-model", "opus")):
                 if i:
                     brain, _ = _switch_model(cfg, brain, model, voice_mode=False)
                     for text in earlier:

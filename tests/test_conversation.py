@@ -192,7 +192,7 @@ class ConversationTests(unittest.TestCase):
         self.assertTrue(turn.is_error)
 
     def test_task_model_and_effort_are_normalised(self):
-        self.assertEqual(validate_task({**TASK, "model": "Grok", "effort": "Max"})["model"], "grok-4.6")
+        self.assertEqual(validate_task({**TASK, "model": "Grok", "effort": "Max"})["model"], "grok-4.7")
         self.assertEqual(validate_task({**TASK, "model": "grok", "effort": "Max"})["effort"], "max")
         self.assertEqual(validate_task({**TASK, "model": None, "effort": None}), {**TASK, "model": None, "effort": None})
         self.assertEqual(validate_task(dict(TASK)), TASK)
@@ -757,7 +757,7 @@ class VoiceModelTests(unittest.TestCase):
 
     def setUp(self):
         self.cfg = Config()
-        self.cfg.brain.model = "grok-4.6"  # a Grok chat: the voice is the config's fallback
+        self.cfg.brain.model = "grok-4.7"  # a Grok chat: the voice is the config's fallback
         self.agent = SimpleNamespace(cfg=self.cfg.brain, provider="grok", session_id="s", workdir="/tmp", ask=Mock())
         self.voice = VoiceConversation(self.cfg, self.agent)
         self.voice.history.append({"id": "1", "user": "hello", "events": []})
@@ -794,7 +794,7 @@ class VoiceModelTests(unittest.TestCase):
         self.cfg.brain.model = "local-model"
         self.voice.follow()
         self.assertEqual((self.cfg.conversation.model, self.cfg.conversation.effort), ("local-model", "off"))
-        self.cfg.brain.model = "grok-4.6"  # can't talk: back to the fallback, at a Claude effort again
+        self.cfg.brain.model = "grok-4.7"  # can't talk: back to the fallback, at a Claude effort again
         self.voice.follow()
         self.assertEqual((self.cfg.conversation.model, self.cfg.conversation.effort), ("sonnet", "low"))
         self.assertEqual(len(self.voice.history), 1)
