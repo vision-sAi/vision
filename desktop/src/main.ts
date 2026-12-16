@@ -1212,50 +1212,120 @@ function drawDock() {
   const c = active ? chats.get(active) : undefined;
   const busy = !!c?.busy;
   $("stop").hidden = !busy;
+  $("composer").classList.toggle("busy", busy);
   const scout = view === "scout" ? scouts.project(scouts.current) : undefined;
-  $<HTMLTextAreaElement>("input").placeholder = call.on() ? "Talk or type" : draft ? "What should Vision work on?" : busy ? "Queue a message"
+  $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : busy ? "Queue a message"
     : scout ? `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
-  $("folder-text").textContent = draft ? draft.folder || "Folder" : c?.folder || "";
-  $("folder").hidden = !draft && !c?.folder;
-  $("folder").classList.toggle("fixed", !draft);
-  $("folder").title = draft ? "Choose the folder this chat works in" : "A chat stays in the folder it started in";
-  $("model-text").textContent = draft ? draft.modelLabel || "Model" : [c?.model, c?.effort].filter(Boolean).join(" · ") || "Model";
+  // A new chat's folder is picked under the greeting; an open chat's shows in the header and the + menu.
+  $("folder-text").textContent = draft ? draft.folder || "Folder" : "";
+  $("folder").hidden = !draft;
+  $("model-text").replaceChildren();
+  const [name, ...rest] = (draft ? draft.modelLabel || "Model" : [c?.model, c?.effort].filter(Boolean).join(" · ") || "Model").split(" · ");
+  $("model-text").append(el("b", "", name));
+  if (rest.length) $("model-text").append(el("span", "model-effort", " · " + rest.join(" · ")));
   $("model").hidden = !draft && !c;
-  drawContext(draft ? undefined : c?.context);
-  // Model and mode hold still while a reply runs: the chips grey out rather than refuse a click.
-  for (const id of ["model", "mode"]) $<HTMLButtonElement>(id).disabled = busy && !draft;
+  drawContext(draft || view !== "chat" ? undefined : c?.context);
+  // Model and mode hold still while a reply runs: they grey out rather than refuse a click.
+  $<HTMLButtonElement>("model").disabled = busy && !draft;
+  $<HTMLButtonElement>("mode").disabled = busy && !draft;
   $("model").title = busy && !draft ? "Switch models once this reply has finished" : "Model and effort";
-  const mode = draft ? draft.mode : c?.mode ?? "auto";
-  $("mode").classList.toggle("on", mode === "plan");
-  $("mode").setAttribute("aria-pressed", String(mode === "plan"));
-  if ($("mode-text").textContent !== (mode === "plan" ? "Plan" : "Auto")) {
-    $("mode-text").textContent = mode === "plan" ? "Plan" : "Auto";
-    $("mode-icon").replaceChildren(icon(mode === "plan" ? "ListTodo" : "Zap"));
-  }
-  $("mode").hidden = !draft && !c;
-  $("mode").title = busy && !draft ? "Switch modes once this reply has finished"
-    : "Auto runs tools as it goes; Plan proposes a plan first (Shift+Tab)";
+  // Auto is the norm and shows nothing; Plan, which changes what a send does, is a green chip by the + and the
+  // composer glows green, as on the phone.
+  const plan = (draft ? draft.mode : c?.mode ?? "auto") === "plan";
+  $("mode").hidden = !plan || (!draft && !c);
+  $("mode").setAttribute("aria-pressed", String(plan));
+  $("composer").classList.toggle("plan", plan && !!(draft || c));
+  $<HTMLButtonElement>("plus").disabled = !draft && !c;
   drawSendReady();
   drawAttachments();
 }
 
+/** Whether Plan is on for what the composer sends to. */
+function planOn(): boolean {
+  const c = active ? chats.get(active) : undefined;
+  return (draft ? draft.mode : c?.mode ?? "auto") === "plan";
+}
+
+/** The "+": attach, paste, the folder and plan mode, in a menu that blooms out of it. */
+function openPlus() {
+  const plus = $("plus");
+  if (!$("popover").hidden && popAnchor === plus) { closePopover(); return; }
+  const c = active ? chats.get(active) : undefined;
+  if (!draft && !c) return;
+  const box = el("div", "menu plus-menu");
+  const row = (glyph: IconName, label: string, onclick: (() => void) | null, opts: { sub?: string; key?: string; trailing?: IconName; on?: boolean; cls?: string } = {}) => {
+    const b = el("button", "menu-item round-item" + (opts.on ? " on" : "") + (opts.cls ? " " + opts.cls : ""));
+    const ic = el("span", "round-ic");
+    ic.append(icon(glyph, 17));
+    const text = el("span", "menu-text");
+    text.append(el("span", "", label));
+    if (opts.sub) text.append(el("span", "menu-sub", opts.sub));
+    b.append(ic, text);
+    if (opts.key) b.append(el("span", "menu-key", opts.key));
+    if (opts.trailing) b.append(icon(opts.trailing, 15));
+    if (onclick) b.onclick = (ev) => { ev.stopPropagation(); onclick(); };
+    else { (b as HTMLButtonElement).disabled = true; b.classList.add("fixed"); }
+    box.append(b);
+    return b;
+  };
+  row("Paperclip", "Attach files", () => { closePopover(); $("file").click(); });
+  row("Image", "Paste a screenshot", () => { closePopover(); pasteFromClipboard(); }, { key: mod + "+V" });
+  const folder = draft ? draft.folder || "Folder" : c?.folder || "";
+  if (draft) row("Folder", "Folder", () => openFolders("", plus), { sub: folder, trailing: "ChevronRight" });
+  else if (folder) row("Folder", "Folder", null, { sub: folder }).title = "A chat stays in the folder it started in";
+  box.append(el("div", "menu-sep"));
+  const plan = planOn();
+  const busy = !!c?.busy && !draft;
+  const p = row("CirclePause", "Plan mode", busy ? null : () => { closePopover(); setMode(plan ? "auto" : "plan"); },
+    { key: "Shift+Tab", trailing: "Check", on: plan, cls: "plan-item" });
+  p.title = busy ? "Switch modes once this reply has finished" : plan ? "Back to Auto: Vision runs tools as it goes" : "Vision proposes a plan and waits for your yes";
+  popover(plus, box, 300, "left");
+}
+
+const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl";
+
+/** What the clipboard holds (a screenshot, copied files), attached as if pasted into the box. */
+function pasteFromClipboard() {
+  const pending = invoke<Json[]>("paste_files");
+  pending.then((found) => { if (!found.length) toast("Nothing to paste."); });
+  attachUploaded(pending, ["Pasting…"]);
+}
+
+/** What goes with the next message, above the text as on the phone: pictures as thumbnails, other files as a
+ * card with their name and kind, each with a round ✕ on its corner. */
 function drawAttachments() {
   const box = $("attachments");
   box.hidden = !attachments.length;
   box.replaceChildren();
   for (const a of attachments) {
-    const chip = el("div", "attachment" + (a.error ? " failed" : a.path ? "" : " uploading"));
-    if (a.preview) { const img = el("img") as HTMLImageElement; img.src = a.preview; chip.append(img); }
-    else chip.append(icon("Paperclip", 14));
-    chip.append(el("span", "", a.name));
-    chip.title = a.error ?? (a.path ? a.path : "Uploading…");
+    const picture = !!a.preview || PICTURE.test(a.name);
+    const tile = el("div", "attachment" + (picture ? " thumb" : " file") + (a.error ? " failed" : a.path ? "" : " uploading"));
+    tile.dataset.name = a.name;
+    if (a.preview) { const img = el("img") as HTMLImageElement; img.src = a.preview; img.alt = a.name; tile.append(img); }
+    else if (picture) tile.append(icon("Image", 22));
+    else {
+      const ic = el("span", "file-ic");
+      ic.append(icon(a.error ? "CircleAlert" : "Paperclip", 17));
+      const text = el("span", "file-text");
+      text.append(el("span", "file-name", a.name), el("span", "file-kind", a.error ? "Failed" : a.path ? kindOf(a.name) : "Uploading…"));
+      tile.append(ic, text);
+    }
+    tile.title = a.error ?? (a.path ? `${a.name}\n${a.path}` : "Uploading…");
     const x = el("button", "x");
-    x.append(icon("X", 12));
+    (x as HTMLButtonElement).type = "button";
+    x.title = "Remove";
+    x.append(icon("X", 11));
     x.onclick = () => { attachments = attachments.filter((b) => b.id !== a.id); drawAttachments(); };
-    chip.append(x);
-    box.append(chip);
+    tile.append(x);
+    box.append(tile);
   }
   drawSendReady();
+}
+
+/** A file's kind from its name, as the card's second line: "LOG", "PDF". */
+function kindOf(name: string): string {
+  const ext = name.includes(".") ? name.split(".").pop()!.toUpperCase() : "";
+  return ext && ext.length <= 5 ? ext : "File";
 }
 
 /** Files picked up natively (dropped from a file manager, or pasted from the clipboard): the native side has
@@ -1308,16 +1378,44 @@ function toast(text: string) {
 let popAnchor: HTMLElement | null = null;
 
 function closePopover() {
-  $("popover").hidden = true;
+  const pop = $("popover");
+  if (!pop.hidden && !reducedMotion()) {
+    // It shrinks back into its button: a copy plays that out, so the real one is shut (and free) at once.
+    const ghost = pop.cloneNode(true) as HTMLElement;
+    ghost.removeAttribute("id");
+    ghost.classList.remove("bloom");
+    ghost.classList.add("ghost");
+    ghost.style.transformOrigin = pop.style.transformOrigin;
+    document.body.append(ghost);
+    ghost.addEventListener("animationend", () => ghost.remove());
+    setTimeout(() => ghost.remove(), 400);
+  }
+  pop.hidden = true;
+  pop.classList.remove("bloom");
+  popAnchor?.classList.remove("open");
   popAnchor = null;
 }
 
-/** A menu above (or below) the button that opened it. */
-function popover(anchor: HTMLElement, content: HTMLElement, width = 320) {
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** A menu above (or below) the button that opened it, blooming out of that button. */
+function popover(anchor: HTMLElement, content: HTMLElement, width = 320, align: "left" | "right" = "left") {
   const pop = $("popover");
+  if (popAnchor !== anchor) popAnchor?.classList.remove("open");
   popAnchor = anchor;
+  anchor.classList.add("open");
   pop.replaceChildren(content);
-  placeFixed(pop, anchor, { width });
+  pop.scrollTop = 0;
+  pop.classList.remove("bloom");
+  // From the composer's buttons it opens above the composer, not over its top edge.
+  const box = anchor.closest("#composer");
+  const gap = box ? anchor.getBoundingClientRect().top - box.getBoundingClientRect().top + 8 : 8;
+  placeFixed(pop, anchor, { width, align, gap });
+  const k = pop.getBoundingClientRect().width / pop.offsetWidth || 1;
+  const a = anchor.getBoundingClientRect(), b = pop.getBoundingClientRect();
+  pop.style.transformOrigin = `${(a.left + a.width / 2 - b.left) / k}px ${(a.top + a.height / 2 - b.top) / k}px`;
+  void pop.offsetWidth;
+  pop.classList.add("bloom");
 }
 
 /**
@@ -1375,18 +1473,62 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     efforts.append(track);
     show();
   };
-  for (const tab of data.tabs ?? []) {
-    box.append(el("div", "menu-label", tab.tab));
+  // One provider at a time, as on the phone: tabs on top with a marker that slides between them, the shown
+  // provider's models under them, and the popup easing to each list's height. Picking a tab picks no model.
+  const tabs: Json[] = (data.tabs ?? []).filter((t: Json) => t.models?.length);
+  const lists = el("div", "model-lists");
+  const listOf: HTMLElement[] = [];
+  const tabBtns: HTMLElement[] = [];
+  const bar = el("div", "provider-tabs");
+  const marker = el("span", "tab-marker");
+  bar.append(marker);
+  let shown = Math.max(0, tabs.findIndex((t) => t.models.some((m: Json) => m.id === model)));
+  const placeMarker = () => {
+    const b = tabBtns[shown];
+    if (!b) return;
+    marker.style.left = `${b.offsetLeft}px`;
+    marker.style.width = `${b.offsetWidth}px`;
+    b.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  const show = (i: number) => {
+    if (i === shown) return;
+    const from = lists.offsetHeight, dir = i > shown ? "from-right" : "from-left";
+    listOf[shown].hidden = true;
+    tabBtns[shown].classList.remove("on");
+    shown = i;
+    tabBtns[i].classList.add("on");
+    const list = listOf[i];
+    list.hidden = false;
+    list.classList.remove("from-right", "from-left");
+    void list.offsetWidth;
+    list.classList.add(dir);
+    placeMarker();
+    const to = lists.offsetHeight;
+    if (!reducedMotion() && Math.abs(to - from) > 1) {
+      lists.style.height = `${from}px`;
+      void lists.offsetHeight;
+      lists.style.height = `${to}px`;
+      setTimeout(() => { lists.style.height = ""; }, 340);
+    }
+  };
+  tabs.forEach((tab, i) => {
+    const t = el("button", "provider-tab" + (i === shown ? " on" : ""), tab.tab);
+    t.onclick = (ev) => { ev.stopPropagation(); show(i); };
+    bar.append(t);
+    tabBtns.push(t);
+    const list = el("div", "model-list");
+    list.hidden = i !== shown;
     for (const m of tab.models ?? []) {
       const b = el("button", "menu-item model-item" + (m.id === model ? " on" : ""));
       const text = el("span", "menu-text");
       text.append(el("span", "", m.label));
-      if (m.description) b.title = m.description;
-      b.append(text, icon("Check", 14));
+      if (m.description) text.append(el("span", "menu-sub", m.description));
+      b.append(text, icon("Check", 16));
       b.onclick = async (ev) => {
         ev.stopPropagation();
+        if (m.id === model) return;
         model = m.id;
-        box.querySelectorAll(".menu-item").forEach((x) => x.classList.remove("on"));
+        box.querySelectorAll(".model-item").forEach((x) => x.classList.remove("on"));
         b.classList.add("on");
         try {
           const next = await levels(model);
@@ -1396,12 +1538,20 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
         } catch { /* keep the old levels */ }
         apply();
       };
-      box.append(b);
+      list.append(b);
     }
-  }
+    lists.append(list);
+    listOf.push(list);
+  });
+  if (tabs.length > 1) box.append(bar);
+  box.append(lists);
   box.append(efforts);
   drawEfforts(lastEfforts);
-  popover(anchor, box, 340);
+  box.classList.add("model-menu");
+  popover(anchor, box, 360, anchor.id === "model" ? "right" : "left");
+  placeMarker();
+  void marker.offsetWidth;
+  marker.classList.add("ready");
 }
 
 /** The composer's model button: the open chat's model, or the draft's. */
@@ -1428,9 +1578,9 @@ async function openModels() {
   });
 }
 
-async function openFolders(path = "") {
+async function openFolders(path = "", anchor = $("folder")) {
   if (!draft) return;
-  folderMenu($("folder"), draft.workdir, (p, label) => {
+  folderMenu(anchor, draft.workdir, (p, label) => {
     if (draft) { draft.workdir = p; draft.folder = label; }
     drawDock();
     drawWelcome();
@@ -1737,7 +1887,9 @@ function setMode(mode: string) {
  * the reply is spoken. The first message of a new chat is the call's too: the call takes the chat up as it opens. */
 function spokenFlags(chat: string | null, spoken?: boolean): Json {
   if (!call.on() || (call.chat() ?? chat) !== chat) return {};
-  return spoken ? { speak: true, voice: true, talk: true } : { speak: true, talk: true };
+  // Vision's voice muted on the call: the reply is asked for in text only.
+  const speak = !call.silent();
+  return spoken ? { speak, voice: true, talk: true } : { speak, talk: true };
 }
 
 /** Send a message: into the open chat, or open the draft's chat with it first. `spoken`: said on a call. */
@@ -1794,7 +1946,11 @@ function drawShellMode() {
 /** The send button greys out while there's nothing to send. */
 function drawSendReady() {
   const empty = !$<HTMLTextAreaElement>("input").value.trim() && !attachments.length;
-  $("composer").classList.toggle("blank", empty);
+  const composer = $("composer");
+  composer.classList.toggle("blank", empty);
+  // Nothing to send and nothing running: the round button is a call (the phone's), else it sends.
+  const busy = !!(active && !draft && chats.get(active)?.busy);
+  composer.classList.toggle("offers-call", empty && !busy && !call.on() && mic.offered());
 }
 
 function grow(t: HTMLTextAreaElement) {
@@ -1893,7 +2049,10 @@ window.addEventListener("DOMContentLoaded", async () => {
       if (!document.execCommand("insertText", false, "\n")) input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
       grow(input);
     }
-    if (e.key === "Tab" && e.shiftKey && !$("mode").hidden) { e.preventDefault(); $("mode").click(); }
+    if (e.key === "Tab" && e.shiftKey && (draft || (active && chats.get(active)))) {
+      e.preventDefault();
+      if (!$<HTMLButtonElement>("mode").disabled) setMode(planOn() ? "auto" : "plan");
+    }
   });
   input.addEventListener("input", () => { grow(input); drawShellMode(); });
   input.addEventListener("paste", (e) => {
@@ -1914,13 +2073,19 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("stop").onclick = () => act("stop");
   $("model").onclick = (e) => { e.stopPropagation(); openModels(); };
   $("folder").onclick = (e) => { e.stopPropagation(); if (draft) openFolders(); };
-  $("attach").onclick = () => $("file").click();
+  $("plus").onclick = (e) => { e.stopPropagation(); openPlus(); };
   mic.setup({ toast });
   call.setup({
     toast, send,
     chat: () => (view === "agents" || view === "scheduled" ? null : draft ? null : active),
     busy: (chat) => !!chats.get(chat)?.busy,
-    say: (text) => sendText(text, [], true),
+    // What was said takes the files attached meanwhile (the "+" works on a call too).
+    say: (text) => {
+      const images = attachments.filter((a) => a.path).map((a) => a.path!);
+      attachments = attachments.filter((a) => !a.path);
+      drawAttachments();
+      sendText(text, images, true);
+    },
     changed: drawDock,
   });
   $("file").addEventListener("change", () => {
@@ -1928,7 +2093,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (f.files?.length) attach(f.files);
     f.value = "";
   });
-  $("mode").onclick = () => setMode($("mode").classList.contains("on") ? "auto" : "plan");
+  $("mode").onclick = () => setMode("auto");
 
   // ⌘+ / ⌘− / ⌘0 zoom the whole window, and the level is kept between launches.
   let zoom = Number(localStorage.getItem("zoom")) || 1;

@@ -310,6 +310,31 @@
       { wait: 200, check: "the folder menu lists recent folders", fn: () => document.querySelector("#popover .menu-item") !== null },
     ] },
 
+    // A new chat: the folder it will work in under the greeting.
+    welcomefolder: { ...base, steps: [
+      { wait: 300, click: ".side-row[data-action=new_chat]" },
+      { wait: 300, check: "the folder shows under the greeting", fn: () => !gone(document.querySelector("#folder")) && document.querySelector("#folder-text").textContent === "~" },
+    ] },
+    // The composer's "+": attach, paste, the folder and plan mode, blooming out of the button.
+    plusmenu: { ...base, steps: [
+      { wait: 300, click: "#plus" },
+      { wait: 450, check: "the + opens its menu, turning into a ✕", fn: () => !document.querySelector("#popover").hidden && document.querySelector("#plus").classList.contains("open")
+        && [...document.querySelectorAll("#popover .round-item .menu-text > span:first-child")].map((s) => s.textContent).join() === "Attach files,Paste a screenshot,Folder,Plan mode" },
+      { check: "the + turns to a ✕", fn: () => getComputedStyle(document.querySelector("#plus svg")).transform !== "none" },
+      { check: "an open chat's folder shows but can't be changed", fn: () => [...document.querySelectorAll("#popover .round-item")][2].disabled },
+    ] },
+    // Plan from the "+": a green chip by it, the composer glowing green; the chip's ✕ goes back to Auto.
+    planchip: { ...base, steps: [
+      { wait: 300, click: "#plus" },
+      { wait: 200, run: () => document.querySelector("#popover .plan-item").click() },
+      { wait: 100, check: "Plan mode from the + asks the computer", fn: () => sentOf("mode")[0]?.mode === "plan" },
+      { frame: { type: "chat", ...CHATS[0], mode: "plan" } },
+      { wait: 100, check: "Plan shows as a chip and the composer glows green", fn: () => !document.querySelector("#mode").hidden && document.querySelector("#composer").classList.contains("plan") },
+      { type: ["#input", "yes, commit it and push the branch"] },
+      { run: () => window.__emit("tauri://drag-drop", { paths: ["/home/me/Pictures/chart.png", "/home/me/test_upload.log"], position: { x: 600, y: 400 } }) },
+      { wait: 400, check: "with something to send, the round button sends", fn: () => getComputedStyle(document.querySelector("#send")).display !== "none" },
+    ] },
+
     newchats: { ...base, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=chats]" },
@@ -325,7 +350,7 @@
       { run: () => document.querySelector(".set-close").click() },
       { wait: 50, click: ".side-row[data-action=new_chat]" },
       { wait: 200, check: "a new chat then starts in that folder, in Plan", fn: () => document.querySelector("#folder-text").textContent === "~/code/vision"
-        && document.querySelector("#mode-text").textContent === "Plan" },
+        && !document.querySelector("#mode").hidden && document.querySelector("#composer").classList.contains("plan") },
       { type: ["#input", "Look over the docs"] },
       { key: ["#input", "Enter"] },
       { wait: 100, check: "the first message opens it there", fn: () => sentOf("new")[0]?.workdir === "/home/me/code/vision" },
@@ -1076,14 +1101,15 @@
       { wait: 300, run: () => window.__emit("tauri://drag-enter", { paths: ["/home/me/Pictures/chart.png"], position: { x: 600, y: 400 } }) },
       { wait: 50, check: "dragging files over the window says where they'll go", fn: () => !document.querySelector("#drop").hidden },
       { run: () => window.__emit("tauri://drag-drop", { paths: ["/home/me/Pictures/chart.png", "/home/me/notes.txt"], position: { x: 600, y: 400 } }) },
-      { wait: 300, check: "files dropped from the file manager are attached", fn: () => [...document.querySelectorAll(".attachment span")].map((s) => s.textContent).join() === "chart.png,notes.txt" && document.querySelector("#drop").hidden },
-      { check: "a dropped picture shows a preview", fn: () => document.querySelector(".attachment img")?.naturalWidth > 0 },
+      { wait: 300, check: "files dropped from the file manager are attached", fn: () => [...document.querySelectorAll(".attachment")].map((a) => a.dataset.name).join() === "chart.png,notes.txt" && document.querySelector("#drop").hidden },
+      { check: "a dropped picture shows as a thumbnail, a file as a card with its kind", fn: () => document.querySelector(".attachment.thumb img")?.naturalWidth > 0
+        && document.querySelector(".attachment.file .file-kind")?.textContent === "TXT" },
       { run: () => {
         const dt = new DataTransfer();
         dt.setData("image/png", "x");  // a screenshot: a picture on the clipboard, no file the page can read
         document.querySelector("#input").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
       } },
-      { wait: 300, check: "a pasted screenshot is attached", fn: () => [...document.querySelectorAll(".attachment span")].some((s) => s.textContent === "pasted image.png") },
+      { wait: 300, check: "a pasted screenshot is attached", fn: () => [...document.querySelectorAll(".attachment")].some((a) => a.dataset.name === "pasted image.png") },
       { run: () => {
         const dt = new DataTransfer();
         dt.setData("text/plain", "just some words");
@@ -1232,7 +1258,7 @@
     ] },
     // Dictation (mic.ts): hold, let go, the words land in the composer unsent. The scene ends idle with them there.
     mic: { ...base, voiceOn: true, transcribe: true, mic: {}, heard: "remind me to water the plants at six", steps: [
-      { wait: 300, check: "the mic button sits by the paperclip, ready", fn: () => { const b = mic(); return !b.hidden && !b.classList.contains("off") && b.title.includes("Hold to dictate") && b.previousElementSibling?.id === "attach"; } },
+      { wait: 300, check: "the mic button sits by the model, ready", fn: () => { const b = mic(); return !b.hidden && !b.classList.contains("off") && b.title.includes("Hold to dictate") && b.previousElementSibling?.id === "model"; } },
       { type: ["#input", "Note:"] },
       { run: () => micPress() },
       { wait: 900, check: "holding records: a pulsing dot, the level and the time", fn: () => mic().classList.contains("recording") && /^0:0\d$/.test(mic().textContent.trim())
@@ -1258,8 +1284,9 @@
     call: { ...base, voiceOn: true, transcribe: true, mic: {}, heard: "what's left on the upload fix", steps: [
       { wait: 300, check: "the voice mode button sits after the mic", fn: () => { const b = document.querySelector("#talk"); return !b.hidden && !b.classList.contains("off") && b.previousElementSibling?.id === "mic" && document.querySelector("#call").hidden; } },
       { run: () => { window.__micGain = 0; document.querySelector("#talk").click(); } },
-      { wait: 400, check: "a call shows mute, where it is and hang up; the mic and the button step aside", fn: () => !document.querySelector("#call").hidden && mic().hidden && document.querySelector("#talk").hidden
-        && callState() === "Talk or type" && document.querySelector("#input").placeholder === "Talk or type" },
+      { wait: 400, check: "the composer becomes the call: the big mic, Vision's voice and hang up; no text box", fn: () => !document.querySelector("#call").hidden && gone(mic()) && document.querySelector("#talk").hidden
+        && callState() === "" && gone(document.querySelector("#input")) && !document.querySelector("#call-voice").hidden && !document.querySelector("#call-end").hidden
+        && document.querySelector("#composer").classList.contains("incall") },
       { run: () => { window.__micGain = 1; } },
       { wait: 500, check: "it hears you start", fn: () => callState() === "Listening…" },
       { run: () => { window.__micGain = 0; } },
@@ -1289,18 +1316,23 @@
       { wait: 700, frame: { type: "done", chat: "c1", text: "The retry test.", error: "", busy: false } },
       { run: () => { window.__micGain = 0; } },
       { wait: 1400, check: "what you cut in with is sent once you stop", fn: () => { const m = window.__sent.filter((f) => f.type === "message"); return window.__stopped === 1 && m.length === 1 && m[0].voice === true && m[0].text === "no, the other one"; } },
-      { type: ["#input", "and the docs?"] },
-      { key: ["#input", "Enter"] },
-      { wait: 100, check: "typing on a call is answered out loud as well", fn: () => { const m = window.__sent.filter((f) => f.type === "message").pop(); return m.text === "and the docs?" && m.speak === true && m.talk === true && !m.voice; } },
       { frame: { type: "start", chat: "c1", text: "no, the other one", speak: true } },
       { frame: { type: "done", chat: "c1", text: "Got it.", error: "", busy: false } },
+      { click: "#call-voice" },
+      { wait: 100, check: "muting Vision's voice says so", fn: () => document.querySelector("#call-voice").getAttribute("aria-pressed") === "true" },
+      { run: () => { window.__playedBefore = window.__played.length; } },
+      { frame: { type: "start", chat: "c1", text: "and the docs?", speak: true } },
+      { frame: { type: "audio", chat: "c1", seq: 1, wav: "UklGRg==" } },
+      { wait: 150, check: "and its speech is not played", fn: () => window.__played.length === window.__playedBefore },
+      { frame: { type: "done", chat: "c1", text: "Sure.", error: "", busy: false } },
+      { click: "#call-voice" },
       { click: "#call-mute" },
       { wait: 150, check: "mute says so", fn: () => callState() === "Muted" && document.querySelector("#call-mute").getAttribute("aria-pressed") === "true" },
       { run: () => { window.__micGain = 1; } },
       { wait: 600, check: "and hears nothing", fn: () => callState() === "Muted" && window.__transcribed.length === 1 },
       { click: "#call-end" },
-      { wait: 150, check: "hanging up hushes the chat and gives the composer back", fn: () => window.__sent.some((f) => f.type === "hush" && f.chat === "c1") && document.querySelector("#call").hidden
-        && !document.querySelector("#talk").hidden && !mic().hidden && document.querySelector("#input").placeholder !== "Talk or type" },
+      { wait: 600, check: "hanging up hushes the chat and gives the composer back", fn: () => window.__sent.some((f) => f.type === "hush" && f.chat === "c1") && document.querySelector("#call").hidden
+        && !gone(document.querySelector("#input")) && !gone(mic()) && document.querySelector("#call-end").hidden && !document.querySelector("#composer").classList.contains("incall") },
     ] },
     // Settings › Voice picks this window's microphone and speakers; dictation, voice mode and read-aloud use them.
     devices: { ...base, voiceOn: true, transcribe: true, heard: "hello", mic: { devices: [
@@ -1384,6 +1416,7 @@
   function rowOf(label) { return [...document.querySelectorAll(".set-row")].find((r) => r.querySelector(".set-text > div")?.textContent.startsWith(label)); }
   function buttonIn(label, text) { return [...rowOf(label)?.querySelectorAll("button") ?? []].find((b) => b.textContent === text); }
   function mic() { return document.querySelector("#mic"); }
+  function gone(el) { return !el || el.hidden || getComputedStyle(el).display === "none"; }
   function press(init) { window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); }
   /** The key caps on the Shortcuts row for `what`, space-separated (an "or" between two combos shows too). */
   function capsOf(what) {

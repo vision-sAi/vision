@@ -88,7 +88,10 @@ export function open(id?: string) {
   for (const p of pages) {
     const b = el("button", "set-nav-item" + (p.id === current ? " on" : ""));
     b.dataset.page = p.id;
-    b.append(icon(p.icon, 15), el("span", "", p.label));
+    // As on the phone: each page's icon white on a square of its own colour.
+    const ic = el("span", "set-nav-ic");
+    ic.append(icon(p.icon, 15));
+    b.append(ic, el("span", "", p.label));
     b.onclick = () => open(p.id);
     nav.append(b);
   }

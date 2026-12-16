@@ -23,29 +23,41 @@
 .composer .mic.transcribing { background: var(--hover); color: var(--text); padding: 0 10px 0 8px; cursor: progress; }
 .mic.transcribing .mic-icon { animation: pulse 1.2s ease-in-out infinite; }
 
-/* Voice mode (call.ts): the button beside the mic starts a call; during one the two give way to mute, a pill
-   saying where the call is (with how loud the microphone hears you) and ✕ to hang up. */
-.composer .talk.off { opacity: 0.4; cursor: default; }
-.composer .talk.off:hover { background: none; color: var(--dim); }
-.call { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+/* Voice mode (call.ts): the round button starts a call, and the composer turns into the call: what it's doing,
+   a big microphone (click to mute) with a halo that grows with your voice and breathes while Vision talks, and
+   in the bar Vision's voice (mute it and replies come as text) and ✕ to hang up. No typing on a call. */
+.composer .talk.off { opacity: 0.4; cursor: default; box-shadow: none; }
+.composer.incall #input, .composer.incall #mic, .composer.incall #talk, .composer.incall #send,
+.composer.incall #stop, .composer.incall #mode { display: none; }
+.call { display: flex; flex-direction: column; align-items: center; gap: 12px; margin: 0 0 6px -10px; }
 .call[hidden] { display: none; }
-.call-pill {
-  display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 11px 0 10px; border-radius: 15px;
-  background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--text);
-  font-size: 12.5px; white-space: nowrap; line-height: 1;
+.call-state { min-height: 20px; font-size: 13px; color: var(--dim); text-align: center; transition: color 0.2s; }
+.call[data-phase="muted"] .call-state { color: var(--danger); }
+.call-mic { position: relative; width: 64px; height: 64px; }
+.call-halo {
+  position: absolute; inset: 0; border-radius: 50%; background: color-mix(in srgb, var(--accent) 24%, transparent);
+  transform: scale(calc(1 + var(--level, 0) * 0.75)); transition: transform 0.1s linear;
 }
-.call-level { position: relative; width: 8px; height: 8px; flex: none; }
-.call-level::before, .call-level::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--accent); }
-/* The halo grows with your voice. */
-.call-level::after { opacity: 0.3; transform: scale(calc(1 + var(--level, 0) * 2.2)); transition: transform 0.1s linear; }
-.call[data-phase="waiting"] .call-level::before, .call[data-phase="transcribing"] .call-level::before,
-.call[data-phase="starting"] .call-level::before { animation: pulse 1.2s ease-in-out infinite; }
-.call[data-phase="waiting"] .call-level::after, .call[data-phase="transcribing"] .call-level::after,
-.call[data-phase="starting"] .call-level::after, .call[data-phase="speaking"] .call-level::after { transform: none; opacity: 0; }
-.call[data-phase="speaking"] .call-level::before { animation: call-speak 0.9s ease-in-out infinite; }
-.call[data-phase="muted"] .call-pill { background: var(--hover); color: var(--dim); }
-.call[data-phase="muted"] .call-level::before { background: var(--dim); }
-.call[data-phase="muted"] .call-level::after { opacity: 0; }
-.call #call-mute[aria-pressed="true"] { color: var(--danger); }
-.call .call-end:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
-@keyframes call-speak { 50% { transform: scale(1.5); } }
+.call[data-phase="speaking"] .call-halo { animation: breathe 1.9s ease-in-out infinite; }
+.call[data-phase="muted"] .call-halo, .call[data-phase="starting"] .call-halo { transform: none; opacity: 0; }
+@keyframes breathe { 0%, 100% { transform: scale(1.1); } 50% { transform: scale(1.28); } }
+.call-mute {
+  position: relative; display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%; border: 1px solid var(--line-strong);
+  background: var(--group); color: var(--text); transition: background 0.25s, color 0.2s, border-color 0.25s, transform 0.15s;
+}
+.call-mute:active { transform: scale(0.93); }
+.call-mute svg.icon { stroke-width: 1.8; }
+.call-mute[aria-pressed="true"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, var(--group)); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.call-voice { background: var(--group); color: var(--text); transition: background 0.2s, color 0.2s, transform 0.12s; }
+.call-voice[aria-pressed="true"] { background: color-mix(in srgb, var(--danger) 16%, var(--group)); color: var(--danger); }
+.call-end { background: var(--text); color: var(--card); }
+.call-end svg.icon { width: 16px; height: 16px; stroke-width: 2.6; }
+.call-voice[hidden], .call-end[hidden] { display: none; }
+.composer.incall .call-state { animation: rise 0.4s cubic-bezier(0.3, 1.3, 0.6, 1) 0.12s both; }
+.composer.incall .call-mic { animation: pop 0.55s cubic-bezier(0.34, 1.6, 0.64, 1) 0.05s both; }
+.composer.incall .call-voice, .composer.incall .call-end { animation: pop 0.4s cubic-bezier(0.34, 1.6, 0.64, 1) 0.1s both; }
+@keyframes pop { from { opacity: 0; transform: scale(0.4); } }
+@media (prefers-reduced-motion: reduce) {
+  .composer.incall .call-state, .composer.incall .call-mic, .composer.incall .call-voice, .composer.incall .call-end,
+  .call[data-phase="speaking"] .call-halo { animation: none; }
+}
