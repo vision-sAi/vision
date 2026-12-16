@@ -5133,14 +5133,15 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/scouts", dependencies=[Depends(bearer)])
     async def scouts_new(body: dict) -> dict:
-        """A new scout from one sentence {text, workdir?, scout?}: the goal, when it reports and whether it only
+        """A new scout from one sentence {text, workdir?, scout?, settings?}: the goal, when it reports and whether it only
         works when asked come out of the words (POST /scouts/draft shows them first). Answers the project."""
         draft = scout_draft(body)
         if not draft["goal"]:
             raise HTTPException(status_code=400, detail="say what it should do")
         scout = {**draft["scout"], **{k: v for k, v in (body.get("scout") or {}).items() if v not in (None, "")}}
         project = await projects_save({"goal": draft["goal"], "scout": scout,
-                                       **({"workdir": body["workdir"]} if body.get("workdir") else {})})
+                                       **({"workdir": body["workdir"]} if body.get("workdir") else {}),
+                                       **({"settings": body["settings"]} if body.get("settings") else {})})
         return await project_checkins(project["id"], draft["reports"])
 
     @app.get("/needs", dependencies=[Depends(bearer)])

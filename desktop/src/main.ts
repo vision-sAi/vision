@@ -858,15 +858,15 @@ function drawView() {
 function drawScout() {
   const p = view === "scout" ? scouts.project(scouts.current) : undefined;
   $("scout-head").hidden = !p;
-  $("scout-rail").hidden = !p;
   document.querySelector(".title-wrap")!.classList.toggle("hidden-for-scout", !!p);
-  $("app").classList.toggle("with-rail", !!p);
-  if (!p) return;
+  // The rail is there only while it has something to show.
+  const showRail = (on: boolean) => { $("scout-rail").hidden = !on; $("app").classList.toggle("with-rail", on); };
+  if (!p) { showRail(false); return; }
   scouts.drawHead($("scout-head"), p);
   // Redrawing the rail would throw away what's being typed into it.
   const rail = $("scout-rail");
   const typing = rail.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement!.tagName);
-  if (!typing) scouts.drawRail(rail, p);
+  if (!typing) showRail(scouts.drawRail(rail, p));
 }
 
 let asked = false; // the system was asked for permission once (Settings › Notifications can ask again)
@@ -1009,7 +1009,7 @@ function drawTranscript(jump: boolean) {
   if (scout && active && transcripts.has(active) && !list.length) {
     const empty = el("div", "scout-empty");
     empty.append(el("h3", "", `${scouts.nameOf(scout)} is ready`),
-      el("p", "dim", "Tell it what to do first, or just say hello. It keeps working on its goal in the background and reports back here."));
+      el("p", "dim", "It works on its goal in the background and reports back here."));
     box.append(empty);
   }
   const actions = msgActions();

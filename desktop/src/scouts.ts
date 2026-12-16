@@ -1,7 +1,7 @@
 // Scouts: every project is a scout, someone with a name, a buddy avatar (buddy.ts) and a
 // leash, that works on its goal in the background. This module draws the sidebar's Scouts section, a scout's
-// page around its project chat (the header, report cards, and a rail with what needs you, today's activity,
-// the leash and what it remembers) and the New scout sheet. main.ts owns the connection and the chat itself.
+// page around its project chat (the header, report cards, and a rail that shows only when something needs you
+// or happened today) and the New scout and Edit scout sheets (its leash, schedule and memory are in Edit). main.ts owns the connection and the chat itself.
 
 import * as agents from "./agents";
 import { Mood, Scout, TRAITS, buddy } from "./buddy";
@@ -222,7 +222,7 @@ export function drawHead(box: HTMLElement, p: Json) {
   const chat = host.chatOf(p);
   goal.title = [p.goal, p.folder, chat?.model && [chat.model, chat.effort].filter(Boolean).join(" · ")].filter(Boolean).join("\n");
   text.append(name, goal);
-  const more = el("button", "icon-btn bordered");
+  const more = el("button", "icon-btn");
   more.append(icon("Ellipsis", 16));
   more.title = "More";
   more.onclick = (e) => { e.stopPropagation(); menu(more, p); };
@@ -240,28 +240,22 @@ export function drawHead(box: HTMLElement, p: Json) {
     box.append(text, back, del, more);
     return;
   }
-  const running = !!p.checkin?.running;
-  const now = el("button", "chip-btn bordered checkin-now", running ? "Reporting…" : "Status report now") as HTMLButtonElement;
-  now.disabled = running || p.status === "paused";
-  now.title = p.status === "paused" ? "Resume it to get a status report" : "Have it look at everything now and report back";
-  now.onclick = async () => {
-    now.disabled = true;
-    now.textContent = "Reporting…";
-    if (!(await post(`projects/${p.id}/checkin`))) { now.disabled = false; now.textContent = "Status report now"; }
-  };
-  box.append(text, now, more);
+  box.append(text, more);
 }
 
 /** The ⋯ menu; `deleting` opens it straight at the Delete question. */
 function menu(anchor: HTMLElement, p: Json, deleting = false) {
   const pop = document.getElementById("popover")!;
   const box = el("div", "menu");
-  const item = (glyph: "Pencil" | "Pause" | "Play" | "Archive" | "Activity", label: string, run: () => void) => {
+  const item = (glyph: "Pencil" | "Pause" | "Play" | "Archive" | "Activity" | "Clock", label: string, run: () => void) => {
     const b = el("button", "menu-item");
     b.append(icon(glyph, 15), el("span", "menu-text", label));
     b.onclick = (e) => { e.stopPropagation(); pop.hidden = true; run(); };
     box.append(b);
   };
+  if (!isRetired(p) && p.status !== "paused" && !p.checkin?.running) {
+    item("Clock", "Status report now", async () => { if (await post(`projects/${p.id}/checkin`)) host.toast(`${nameOf(p)} is writing a status report`); });
+  }
   item("Pencil", "Edit scout", () => openNew(p));
   item("Activity", "All activity", () => host.showBoard());
   if (isRetired(p)) item("Play", "Bring back", () => post(`projects/${p.id}/resume`));
@@ -314,26 +308,26 @@ async function post(path: string, method = "POST", body?: Json) {
   try { return await host.http(method, path, undefined, body); } catch (e) { host.toast(String(e)); return null; }
 }
 
-/** The rail: an open thread's panel, else what needs you, today's activity, what it does on its own, its schedule and the memory. */
-export function drawRail(box: HTMLElement, p: Json) {
+/** The rail: an open thread's panel, else what needs you and today's activity. False when there is nothing
+ * to show, and the page is then just the chat. */
+export function drawRail(box: HTMLElement, p: Json): boolean {
   box.replaceChildren();
   const open = agents.selectedIn(p.id);
-  if (open) { box.classList.add("with-thread"); box.append(agents.threadPanel(open)); return; }
+  if (open) { box.classList.add("with-thread"); box.append(agents.threadPanel(open)); return true; }
   box.classList.remove("with-thread");
 
   const needs = agents.threadsOf(p.id).filter((t) => ["waiting_on_you", "ready_for_review"].includes(t.state) && !notNow.has(notKey(t)));
   const asks: Json[] = p.approvals ?? [];
-  const s1 = railSection("Needs you", needs.length + asks.length ? String(needs.length + asks.length) : "");
-  if (!needs.length && !asks.length) s1.append(el("p", "rail-empty", "Nothing. It'll ask here when it needs a yes or has work to look at."));
-  for (const a of asks) s1.append(approvalCard(p, a));
-  for (const t of needs) s1.append(needCard(p, t));
-  box.append(s1);
+  if (needs.length || asks.length) {
+    const s = railSection("Needs you", String(needs.length + asks.length));
+    for (const a of asks) s.append(approvalCard(p, a));
+    for (const t of needs) s.append(needCard(p, t));
+    box.append(s);
+  }
 
-  const events = activity.get(p.id);
-  const s2 = railSection("Activity", "");
-  if (!events) s2.append(el("p", "rail-empty", "Loading…"));
-  else if (!events.length) s2.append(el("p", "rail-empty", "Nothing yet today."));
-  else {
+  const events = activity.get(p.id) ?? [];
+  if (events.length) {
+    const s = railSection("Today", "");
     const list = el("ol", "timeline");
     for (const e of events.slice(0, 12)) {
       const li = el("li", `ev ev-${e.kind}`);
@@ -341,64 +335,42 @@ export function drawRail(box: HTMLElement, p: Json) {
       if (e.thread) li.onclick = () => agents.selectThread(p.id, e.thread);
       list.append(li);
     }
-    s2.append(list);
+    s.append(list);
+    box.append(s);
   }
-  box.append(s2);
+  return box.childElementCount > 0;
+}
 
-  const alone = railSection("On its own", "");
-  alone.append(askSwitch(asksFirst(p.leash), (on) => { void post("projects", "POST", { id: p.id, settings: { leash: leashOf(on) } }); }),
-    el("p", "rail-note rules-note", rulesNote(p)));
-  box.append(alone);
-
-  const s3 = railSection("Schedule", "");
-  const sched = p.checkin?.schedule;
-  const row = (label: string, value: HTMLElement | string) => {
-    const r = el("div", "rail-row");
-    r.append(el("span", "dim", label), typeof value === "string" ? el("span", "", value) : value);
-    return r;
-  };
-  const change = el("button", "link-btn", sched ? scheduleWords(sched) : "Off");
-  change.title = "Change when it sends a status report";
-  change.onclick = () => {
-    const editor = scheduleEditor(sched, async (body) => {
-      const r = await post(`projects/${p.id}/checkins`, "POST", body);
-      if (r) { Object.assign(p, r); host.changed(); }
-    });
-    change.replaceWith(editor);
-  };
-  s3.append(row("Status reports", change));
-  if (sched?.next_run && p.leash !== "on_call" && p.status !== "paused") s3.append(row("Next", nextWords(sched.next_run)));
-  if (p.checkin?.last) s3.append(row("Last", `${clock(p.checkin.last.started)} · ${p.checkin.last.needs_you ? `${p.checkin.last.needs_you} needed you` : "nothing needed you"}`));
-  if (p.tokens_out) s3.append(row("Usage", `${tokens(p.tokens_out)} written by its threads`));
-  box.append(s3);
-
-  const facts = memory.get(p.id) ?? [];
-  const s4 = railSection("Remembers", facts.length ? String(facts.length) : "");
+/** What a scout remembers, for Edit scout: each fact with a way to forget it, and a field to add one. */
+function memoryEditor(p: Json): HTMLElement {
+  const box = el("div", "memory-editor");
   const list = el("div", "facts");
-  facts.forEach((line, i) => {
-    const row = el("div", "fact");
-    row.append(el("span", "fact-text", factText(line)));
-    row.title = line.replace(/^- /, "");
-    const x = el("button", "icon-btn");
-    x.append(icon("X", 13));
-    x.title = "Forget this";
-    x.onclick = async () => {
-      const r = await post(`projects/${p.id}/memory/${i + 1}`, "DELETE");
-      if (r) { memory.set(p.id, r.facts ?? []); host.changed(); }
-    };
-    row.append(x);
-    list.append(row);
-  });
-  if (!facts.length) list.append(el("p", "rail-empty", "Nothing yet. Decisions its threads make land here."));
+  const draw = () => {
+    list.replaceChildren(...(memory.get(p.id) ?? []).map((line, i) => {
+      const row = el("div", "fact");
+      row.append(el("span", "fact-text", factText(line)));
+      row.title = line.replace(/^- /, "");
+      const x = el("button", "icon-btn");
+      x.append(icon("X", 13));
+      x.title = "Forget this";
+      x.onclick = async () => {
+        const r = await post(`projects/${p.id}/memory/${i + 1}`, "DELETE");
+        if (r) { memory.set(p.id, r.facts ?? []); draw(); }
+      };
+      row.append(x);
+      return row;
+    }));
+  };
   const add = el("input", "fact-add") as HTMLInputElement;
   add.placeholder = "Tell it something to remember…";
   add.addEventListener("keydown", async (e) => {
     if (e.key !== "Enter" || !add.value.trim()) return;
     const r = await post(`projects/${p.id}/memory`, "POST", { fact: add.value.trim(), source: "from you" });
-    if (r) { memory.set(p.id, r.facts ?? []); add.value = ""; host.changed(); }
+    if (r) { memory.set(p.id, r.facts ?? []); add.value = ""; draw(); }
   });
-  s4.append(list, add);
-  box.append(s4);
+  draw();
+  box.append(list, add);
+  return box;
 }
 
 function railSection(title: string, count: string): HTMLElement {
@@ -452,24 +424,6 @@ function clock(ts: number): string {
 }
 
 // ---------------------------------------------------------------- the leash's rules and approvals
-
-// What each action is called in the one line under the switch (an action the app doesn't know: its own label).
-const RULE_SHORT: Record<string, string> = {
-  land: "landing branches",
-  publish: "pushing and opening pull requests",
-  send: "sending email, messages or comments",
-  destructive: "deleting outside its folder or installing software",
-};
-const RULE_LEADS: [string, string][] = [["does", "On its own"], ["asks", "Asks first"], ["never", "Never"]];
-
-/** What the scout may do alone, in words, from the rules the server enforces (the project's `rules`). */
-function rulesNote(p: Json): string {
-  const rules: Json[] = p.rules ?? [];
-  return RULE_LEADS.map(([choice, lead]) => {
-    const said = rules.filter((r) => r.rule === choice).map((r) => RULE_SHORT[r.action] ?? String(r.label ?? r.action).toLowerCase());
-    return said.length ? `${lead}: ${said.join("; ")}.` : "";
-  }).filter(Boolean).join(" ");
-}
 
 /** A request to run something that asks first: what, who asks and why, with Approve / Edit / Deny. */
 function approvalCard(p: Json, a: Json): HTMLElement {
@@ -540,10 +494,6 @@ function nextWords(ts: number): string {
   if (at.toDateString() === now.toDateString()) return time;
   if (at.toDateString() === new Date(now.getTime() + 86400000).toDateString()) return `${time} tomorrow`;
   return `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
-}
-
-function tokens(n: number): string {
-  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M tokens` : n >= 1000 ? `${Math.round(n / 1000)}k tokens` : `${n} tokens`;
 }
 
 /** Off, every morning at a time, weekdays, one day a week, or every few hours; `save` gets what POST …/checkins takes. */
@@ -674,8 +624,8 @@ export function openNew(edit?: Json) {
 }
 
 /** The full form: a new scout's every choice (`prefill` carries over what the quick sheet had), or editing
- * `edit`'s name, colour, trait, goal and leash. */
-function openForm(edit?: Json, prefill?: { goal?: string; reports?: Json; workdir?: string; folder?: string }) {
+ * `edit`: its goal, schedule, leash, name and look, and what it remembers. A scout stays in its folder. */
+function openForm(edit?: Json, prefill?: { goal?: string; reports?: Json; workdir?: string; folder?: string; leash?: string }) {
   const others = live().filter((p) => p.id !== edit?.id).map((p) => p.scout ?? {});
   const takenNames = new Set(others.map((s) => String(s.name ?? "").toLowerCase()));
   const usedHues = others.map((s) => s.hue).filter((h) => Number.isFinite(h));
@@ -686,7 +636,7 @@ function openForm(edit?: Json, prefill?: { goal?: string; reports?: Json; workdi
     name: edit?.scout?.name ?? NAMES.find((n) => !takenNames.has(n.toLowerCase())) ?? "Scout",
     hue: edit?.scout?.hue ?? [...HUES].sort((a, b) => gap(b) - gap(a))[0],
     trait: edit?.scout?.trait ?? fewest,
-    leash: edit?.leash ?? "checkins",
+    leash: edit?.leash ?? prefill?.leash ?? "checkins",
     workdir: prefill?.workdir ?? "", folder: edit?.folder ?? prefill?.folder ?? "",
   };
   const sheet = document.getElementById("settings")!;
@@ -748,15 +698,9 @@ function openForm(edit?: Json, prefill?: { goal?: string; reports?: Json; workdi
   }
 
   const folder = el("button", "chip-btn bordered folder-pick") as HTMLButtonElement;
-  // Optional: with none it works in the default folder (a news brief needs none). How much it does alone only
-  // matters for a scout working on files, so that choice shows once a folder is picked (or when editing).
-  let leashField: HTMLElement | null = null;
-  const drawFolder = () => {
-    folder.replaceChildren(icon("Folder", 14), el("span", "", state.folder || "None: for code or files, pick one"));
-    if (leashField && !edit) leashField.hidden = !state.workdir;
-  };
-  folder.disabled = !!edit;
-  folder.title = edit ? "A scout stays in the folder it started in" : "Where it works (optional)";
+  // Optional: with none it works in the default folder (a news brief needs none).
+  const drawFolder = () => folder.replaceChildren(icon("Folder", 14), el("span", "", state.folder || "None: for code or files, pick one"));
+  folder.title = "Where it works (optional)";
   folder.onclick = (e) => { e.stopPropagation(); host.pickFolder(folder, (path, label) => { state.workdir = path; state.folder = label; drawFolder(); }); };
 
   const leash = askSwitch(asksFirst(state.leash), (on) => (state.leash = leashOf(on)));
@@ -764,6 +708,7 @@ function openForm(edit?: Json, prefill?: { goal?: string; reports?: Json; workdi
   const start: Json = prefill?.reports ?? { repeat: "daily", time: "08:00" };
   let schedule: Json = edit ? { repeat: "keep" } : start;
   const scheduleBox = scheduleEditor(edit ? edit.checkin?.schedule : start.repeat === "off" ? null : { ...start, enabled: true }, (b) => (schedule = b), true);
+  const before = JSON.stringify(schedule); // an edit sends the schedule only when it was changed here
 
   const field = (label: string, ...controls: HTMLElement[]) => {
     const f = el("div", "scout-field");
@@ -774,9 +719,11 @@ function openForm(edit?: Json, prefill?: { goal?: string; reports?: Json; workdi
   const whoFields = el("div", "scout-who-fields");
   whoFields.append(field("Name", nameInput), field("Colour", hueRow), field("Look", traitRow));
   who.append(preview, whoFields);
-  leashField = field("", leash);
   drawFolder();
-  body.append(field("Goal", goal), field("When it runs", scheduleBox), field(edit ? "Folder" : "Folder (optional)", folder), who, leashField);
+  body.append(field("Goal", goal), field("Status reports", scheduleBox));
+  if (!edit) body.append(field("Folder (optional)", folder));
+  body.append(leash, who);
+  if (edit) body.append(field("Remembers", memoryEditor(edit)));
 
   const foot = el("div", "scout-foot");
   const error = el("p", "error small");
@@ -791,7 +738,7 @@ function openForm(edit?: Json, prefill?: { goal?: string; reports?: Json; workdi
       : { goal: state.goal.trim(), workdir: state.workdir || undefined, scout, settings: { leash: state.leash } };
     try {
       const p = await host.http("POST", "projects", undefined, bodyOut);
-      if (schedule.repeat !== "keep" && (!edit || JSON.stringify(schedule) !== JSON.stringify(edit.checkin?.schedule))) {
+      if (!edit || JSON.stringify(schedule) !== before) {
         Object.assign(p, await host.http("POST", `projects/${p.id}/checkins`, undefined, schedule).catch(() => ({})));
       }
       close();
@@ -833,7 +780,7 @@ function openQuick() {
   card.classList.add("scout-sheet", "quick-sheet");
   const close = () => { sheet.hidden = true; card.classList.remove("scout-sheet", "quick-sheet"); };
   let draft: Json | null = null;
-  let workdir = "", folderLabel = "";
+  let workdir = "", folderLabel = "", leash = "checkins";
 
   const head = el("div", "set-head");
   head.append(el("h2", "", "New scout"));
@@ -874,7 +821,7 @@ function openQuick() {
   folder.onclick = (e) => { e.stopPropagation(); host.pickFolder(folder, (path, label) => { workdir = path; folderLabel = label; drawFolder(); }); };
   drawFolder();
   drawLine();
-  body.append(text, line, folder);
+  body.append(text, line, folder, askSwitch(true, (on) => (leash = leashOf(on))));
 
   const foot = el("div", "scout-foot");
   const error = el("p", "error small");
@@ -882,7 +829,7 @@ function openQuick() {
   const more = el("button", "link", "More options");
   more.onclick = () => {
     close();
-    openForm(undefined, { goal: draft?.goal || text.value.trim(), reports: draft?.reports, workdir, folder: folderLabel });
+    openForm(undefined, { goal: draft?.goal || text.value.trim(), reports: draft?.reports, workdir, folder: folderLabel, leash });
   };
   const go = el("button", "primary", "Send scout") as HTMLButtonElement;
   go.onclick = async () => {
@@ -890,7 +837,7 @@ function openQuick() {
     if (!value) { error.hidden = false; error.textContent = "Say what it should do first."; text.focus(); return; }
     go.disabled = true;
     try {
-      const p = await host.http("POST", "scouts", undefined, { text: value, workdir: workdir || undefined });
+      const p = await host.http("POST", "scouts", undefined, { text: value, workdir: workdir || undefined, settings: { leash } });
       close();
       host.open(p.id, p);
     } catch (e) {
