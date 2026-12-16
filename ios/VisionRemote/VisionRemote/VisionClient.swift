@@ -996,6 +996,18 @@ final class VisionClient: ObservableObject {
         return try await JSONDecoder().decode(ThreadDiff.self, from: perform(request("projects/\(project)/threads/\(id)/diff", query: query)))
     }
 
+    /// What each turn of a chat in `vision serve` has changed in its folder since, newest first (the Changes sheet).
+    /// A 409 says the chat runs in a terminal.
+    func chatChanges(chat: String) async throws -> ChatChanges {
+        try await JSONDecoder().decode(ChatChanges.self, from: perform(request("chats/\(chat)/changes")))
+    }
+
+    /// Put the chat's folder back as it was before a checkpoint's message (`id` from chatChanges). A 409 says why
+    /// not (still replying, or a terminal chat); the folder as it was just before becomes the newest checkpoint.
+    func rewindChat(chat: String, checkpoint: String) async throws {
+        _ = try await perform(request("chats/\(chat)/rewind", method: "POST", json: ["checkpoint": checkpoint]))
+    }
+
     /// A thread's conversation as its provider keeps it, in plain words (empty when it can't be read).
     func threadHistory(project: String, id: String) async throws -> [ThreadMessage] {
         struct Body: Decodable { let messages: [ThreadMessage] }
