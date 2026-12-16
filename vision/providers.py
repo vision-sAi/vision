@@ -186,6 +186,8 @@ def _load(target: str):
 
 # Claude Code's own installer: what to type (in PowerShell on Windows), and the line setup runs for it.
 _CLAUDE_INSTALL = "irm https://claude.ai/install.ps1 | iex" if WINDOWS else "curl -fsSL https://claude.ai/install.sh | bash"
+# xAI's own installer for the Grok CLI: into ~/.grok/bin (GROK_HOME), on the user's PATH, no admin.
+_GROK_INSTALL = "irm https://x.ai/cli/unified/install.ps1 | iex" if WINDOWS else "curl -fsSL https://x.ai/cli/unified/install.sh | bash"
 
 REGISTRY: dict[str, Provider] = {p.name: p for p in (
     Provider(
@@ -236,6 +238,7 @@ REGISTRY: dict[str, Provider] = {p.name: p for p in (
         "vision.grok:GrokBrain", "Grok",
         cli="grok", home_env="GROK_HOME", install_hint="https://x.ai/cli, then run `grok login`", models_args=("models",),
         install_url="https://x.ai/cli", login_cmd=("grok", "login"),
+        install_cmd=f'powershell -NoProfile -Command "{_GROK_INSTALL}"' if WINDOWS else _GROK_INSTALL,
         turn_env=(("GROK_MEMORY", "0"), ("GROK_DISABLE_AUTOUPDATER", "1")),  # Vision's MEMORY.md is the shared store
         has_usage=True, title_scanner="_scan_grok", icon="bolt.fill", tint="#5C6680",
         hooks={

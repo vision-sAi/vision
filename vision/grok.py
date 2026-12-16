@@ -91,9 +91,11 @@ def find_grok() -> str:
             return native
         raise GrokError(wrapper_note(exe))
     home = os.path.expanduser(os.environ.get("GROK_HOME", "~/.grok"))
+    # Its installer's folder is looked in by name too: a server started before it ran has the old PATH.
     for cand in (os.path.join(home, "bin", "grok"), os.path.expanduser("~/.local/bin/grok"), "/usr/local/bin/grok", "/usr/bin/grok"):
-        if os.path.exists(cand):
-            return cand
+        for path in (cand + ".exe", cand) if os.name == "nt" else (cand,):
+            if os.path.exists(path):
+                return path
     raise GrokError("Grok CLI ('grok') not found on PATH. Install it (https://x.ai/cli) and run `grok login` once.")
 
 
