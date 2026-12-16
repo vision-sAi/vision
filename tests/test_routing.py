@@ -166,10 +166,10 @@ class OverrideTests(unittest.TestCase):
         rc = Config().router
         self.assertEqual(routing.agent_model(rc, "opus"), "opus")
         self.assertEqual(routing.agent_model(rc, "codex"), CODEX_MODELS[0].alias)
-        rc.agents = {"opus": "sonnet", "codex": "gpt-5.5", "grok": "grok-4.6"}
+        rc.agents = {"opus": "sonnet", "codex": "gpt-5.5", "grok": "grok-4.7"}
         self.assertEqual(routing.agent_model(rc, "opus"), "sonnet")
         self.assertEqual(routing.agent_model(rc, "codex"), "gpt-5.5")
-        self.assertEqual(routing.agent_for_model(rc, "grok-4.6"), "grok")
+        self.assertEqual(routing.agent_for_model(rc, "grok-4.7"), "grok")
         self.assertEqual(routing.agent_model(rc, "gemini"), "")
         self.assertEqual(routing.agent_names(rc), ["opus", "codex", "grok"])
 

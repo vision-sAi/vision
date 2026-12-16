@@ -38,7 +38,8 @@ EFFORT_DESCRIPTIONS = {
 CODEX_HOME = os.path.expanduser(os.environ.get("CODEX_HOME", "~/.codex"))
 CODEX_MODELS_CACHE = os.path.join(CODEX_HOME, "models_cache.json")
 GROK_HOME = os.path.expanduser(os.environ.get("GROK_HOME", "~/.grok"))
-GROK_MODELS_CACHE = os.path.join(GROK_HOME, "models_cache.json")
+GROK_MODELS_CACHE = os.path.join(GROK_HOME, "models_cache.json")  # Grok CLI 1.x
+GROK_AGENT_MODELS_CACHE = os.path.join(GROK_HOME, "agent-host", "models_cache.json")  # 2.x, Cursor's AvailableModels shape
 # Typed nickname for a provider's own default model (`/model grok` → Grok's newest, `/model claude` → the
 # one Claude Code starts on); see provider_default.
 NICKNAMES = {"grok": "grok", "claude": "claude"}
@@ -240,29 +241,77 @@ _cached = _codex_models_from_cache()
 CODEX_MODELS = _cached or list(_CODEX_FALLBACK)
 LIVE |= {"codex"} if _cached else set()
 
-# Fallback if ~/.grok/models_cache.json is missing; normally the cache overrides this list.
+# Fallback if Grok's models cache is missing; normally the cache overrides this list.
 _GROK_FALLBACK = [
-    ModelInfo("grok", "grok-4.6", "Grok 4.6", "SpaceXAI's latest frontier model", EFFORT_ORDER[:4], None, "high"),
-    ModelInfo("grok", "grok-4.5", "Grok 4.5", "previous-generation Grok", ("low", "medium", "high"), None, "high"),
+    ModelInfo("grok", "grok-4.7", "Grok 4.7", "SpaceXAI's most powerful model", EFFORT_ORDER[:4], None, "medium"),
 ]
+
+
+def _strip_markup(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>|[*_`]", " ", text or "")).strip()
+
+
+def _grok_agent_row(entry: dict) -> tuple[str, dict] | None:
+    """One model of Grok 2.x's cache (Cursor's AvailableModels), as a 1.x-style info dict."""
+    slug = str(entry.get("serverModelName") or entry.get("name") or "")
+    if not slug or entry.get("hidden"):
+        return None
+    efforts: list[str] = []
+    for variant in entry.get("variants") or []:
+        for p in (variant or {}).get("parameterValues") or []:
+            if p.get("id") == "reasoning_effort" and p.get("value") and p["value"] not in efforts:
+                efforts.append(p["value"])
+    if not efforts:
+        for d in entry.get("parameterDefinitions") or []:
+            if (d or {}).get("id") == "reasoning_effort":
+                for v in ((d.get("parameterType") or {}).get("enumParameter") or {}).get("values") or []:
+                    if v.get("value") and v["value"] not in efforts:
+                        efforts.append(v["value"])
+    desc = ""
+    for variant in entry.get("variants") or []:
+        tip = ((variant or {}).get("tooltipData") or {}).get("markdownContent") or ""
+        parts = [_strip_markup(x) for x in re.split(r"<br\s*/?>", tip)]
+        parts = [x for x in parts if x]
+        if len(parts) > 1:
+            desc = parts[1]
+            break
+    default = "high" if "high" in efforts else (efforts[0] if efforts else "")
+    return slug, {"name": entry.get("clientDisplayName") or slug, "description": desc, "reasoning_efforts": efforts,
+                  "reasoning_effort": default, "context_window": entry.get("contextTokenLimit")}
+
+
+def grok_cache_rows() -> list[tuple[str, dict]]:
+    """(id, info) for each model the Grok CLI's own cache lists: 2.x keeps it under agent-host/ in
+    Cursor's shape, 1.x at the top of ~/.grok in its own. info uses the 1.x keys either way."""
+    for path in (GROK_AGENT_MODELS_CACHE, GROK_MODELS_CACHE):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        raw = data.get("models") if isinstance(data, dict) else None
+        rows = []
+        for slug, entry in raw.items() if isinstance(raw, dict) else []:
+            if not isinstance(entry, dict):
+                continue
+            if "serverModelName" in entry or "variants" in entry:
+                row = _grok_agent_row(entry)
+            else:
+                info = entry.get("info") or entry
+                ok = isinstance(info, dict) and not info.get("hidden") and (info.get("id") or slug)
+                row = (str(info.get("id") or slug), info) if ok else None
+            if row:
+                rows.append(row)
+        if rows:
+            return rows
+    return []
 
 
 def _grok_models_from_cache() -> list[ModelInfo] | None:
     """The models Grok itself lists, with their reasoning levels, from its local cache."""
     if not CATALOGUES_ON:
         return None
-    try:
-        with open(GROK_MODELS_CACHE, encoding="utf-8") as f:
-            data = json.load(f)
-        raw = data.get("models") or {}
-        rows = []
-        for slug, entry in raw.items() if isinstance(raw, dict) else []:
-            info = (entry or {}).get("info") or entry or {}
-            if not isinstance(info, dict) or info.get("hidden") or not (info.get("id") or slug):
-                continue
-            rows.append((str(info.get("id") or slug), info))
-    except (OSError, ValueError, AttributeError):
-        return None
+    rows = grok_cache_rows()
     if not rows:
         return None
     rows.sort(key=lambda r: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", r[0])], reverse=True)  # newest first: 4.10 above 4.9
