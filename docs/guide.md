@@ -911,8 +911,8 @@ say so, unless Wait for review is off and the thread's checks passed.
 
 Every project is also a **scout** in the apps: it gets a name (Atlas, Juniper, Wren…), a colour and a
 trait for its avatar, a small creature whose mood shows what the project is doing: asleep, curious
-(a thread is reading), focused (one is editing or running things), proud (work is ready to review, or it landed something in the last hour) or worried (a thread failed). Its page
-lists what its threads did today, from `activity.jsonl` in the project's folder (the last 200 events).
+(a thread is reading), focused (one is editing or running things), proud (work is ready to review, or it landed something in the last hour) or worried (a thread failed).
+Its page is its chat; what its threads did is kept in `activity.jsonl` in the project's folder (the last 200 events).
 The desktop app shows scouts in its sidebar. **Wait for review** says where a scout stops.
 On (the default), it builds and checks the work, opens the pull request and stops at ready for review; you
 merge. Off, it does the same and then merges the work itself once the checks pass (its pull request, or its
@@ -952,10 +952,11 @@ Name and look holds its name, colour and look. The apps list a scout by its task
 small quick model writes that from a long goal, as it does a chat's title (`[remote] titles`), and Edit scout changes it.
 
 **To review** gathers every scout's finished work into one list, newest first (`GET /needs`). Apply lands its
-branch; a row opens its scout. On the desktop the Scouts heading's count opens the list.
+branch; a row opens its scout. On the desktop the Scouts heading's count opens the list, and a scout's own
+"to review" button opens it for that scout; a thread opens beside the chat when you click it.
 
 On the phone, the drawer's **Scouts** page lists them by their buddies, with those that have work to review first. A
-scout's chat shows its scheduled runs and thread reports as cards; the pill at its top opens its sheet: its threads, Library and memory. Its settings
+scout's chat shows a scheduled run and a stopped thread as one quiet line each, with its reply under it; the pill at its top opens its sheet: its threads, Library and memory. Its settings
 hold its task, name, colour and look, Wait for review, and its schedule if it has one. A
 finished thread's notification has Land on it, which works from the Lock Screen without opening the app. The
 Scouts widget shows each scout's buddy and how much it has to review.
@@ -963,8 +964,8 @@ Scouts widget shows each scout's buddy and how much it has to review.
 A scout with a schedule (every morning at 8, weekdays at 9, every two hours) **checks in** on it.
 A check-in is a turn of the project's chat on its own: it's told what
 changed since the last one (what its threads did, new commits in the folder, how long the computer
-slept), works on the goal as its autonomy allows, and ends with a short report, which the apps show as
-a card. One push follows if there's work to review (every time with `notify all`, never with `none`). A
+slept), works on the goal as its autonomy allows, and ends with a short reply in its
+chat. One push follows if there's work to review (every time with `notify all`, never with `none`). A
 check-in is skipped while the project is paused or on call (ask), stops after the project's `length`,
 and one missed while the computer slept runs once when it wakes. Check-ins are kept in
 `checkins.jsonl` beside the project; their schedules are tasks of kind `checkin` in the scheduled list.

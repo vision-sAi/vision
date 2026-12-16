@@ -1,12 +1,13 @@
 // Scouts: every project is a scout, someone with a name, a buddy avatar (buddy.ts) and a
 // leash, that works on its goal in the background. This module draws the sidebar's Scouts section, a scout's
-// page around its project chat (the header, report cards, and a rail that shows only when there's work to review
-// or happened today) and the New scout and Edit scout sheets (its leash, schedule and memory are in Edit). main.ts owns the connection and the chat itself.
+// page around its project chat (the header, with its work to review a click away, and the panel of a thread that
+// was opened) and the New scout and Edit scout sheets (its leash, schedule and memory are in Edit). main.ts owns
+// the connection and the chat itself.
 
 import * as agents from "./agents";
 import { Mood, Scout, TRAITS, buddy } from "./buddy";
 import { icon } from "./icons";
-import { Json, el, markdown, placeFixed } from "./render";
+import { Json, el, placeFixed } from "./render";
 
 export interface ScoutsHost {
   http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
@@ -26,10 +27,8 @@ export interface ScoutsHost {
 
 let host: ScoutsHost;
 export let current: string | null = null; // the scout whose page is on screen
-const activity = new Map<string, Json[]>(); // project → today's events, newest first
 const memory = new Map<string, string[]>(); // project → its memory's lines, oldest first
 const passing = new Map<string, { mood: Mood; until: number }>(); // the short moods the app plays
-let notNow = new Set<string>(JSON.parse(localStorage.getItem("scouts-not-now") ?? "[]"));
 const kept = new Map<string, HTMLElement>(); // where/project → its buddy, reused while it looks the same (redrawing restarts it)
 
 /** A scout's buddy for one place on the page, the same element as last time unless its look changed. */
@@ -119,15 +118,12 @@ export function stateOf(p: Json): [string, string] {
 
 // ---------------------------------------------------------------- events from main.ts
 
-/** A line went into a project's activity log: the rail shows it, and a finish makes the buddy cheer. */
+/** A line went into a project's activity log: a finish makes the buddy cheer. */
 export function onActivity(pid: string, event: Json) {
-  const list = activity.get(pid);
-  if (list) activity.set(pid, [event, ...list.filter((e) => !(e.at === event.at && e.text === event.text))]);
   if (["ready", "finished", "landed"].includes(event.kind)) play(pid, "found_it", 4);
-  else host.changed();
 }
 
-/** A check-in began (the buddy wakes up) or ended (the card comes with the chat's next history). */
+/** A check-in began (the buddy wakes up) or ended. */
 export function onCheckin(ev: Json) {
   const p = project(ev.project);
   if (!p) return;
@@ -142,12 +138,6 @@ export function onSlept() {
 }
 
 async function load(pid: string) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  try {
-    const r = await host.http("GET", `projects/${pid}/activity`, { since: String(today.getTime() / 1000), limit: "60" });
-    activity.set(pid, r.events ?? []);
-  } catch { activity.set(pid, []); }
   try { memory.set(pid, (await host.http("GET", `projects/${pid}/memory`)).facts ?? []); } catch { memory.set(pid, []); }
   host.changed();
 }
@@ -239,7 +229,14 @@ export function drawHead(box: HTMLElement, p: Json) {
     box.append(text, back, del, more);
     return;
   }
-  box.append(text, more);
+  const reviews = reviewCount(p);
+  box.append(text);
+  if (reviews) {
+    const b = el("button", "chip-btn bordered head-review", `${reviews} to review`);
+    b.onclick = () => openInbox(p.id);
+    box.append(b);
+  }
+  box.append(more);
 }
 
 /** The ⋯ menu; `deleting` opens it straight at the Delete question. */
@@ -304,35 +301,12 @@ async function post(path: string, method = "POST", body?: Json) {
   try { return await host.http(method, path, undefined, body); } catch (e) { host.toast(String(e)); return null; }
 }
 
-/** The rail: an open thread's panel, else the work to review and today's activity. False when there is nothing
- * to show, and the page is then just the chat. */
-export function drawRail(box: HTMLElement, p: Json): boolean {
-  box.replaceChildren();
+/** The panel of the thread that was opened (from the review list, a note in the chat or the board), beside the chat.
+ * False when none is, and the page is then just the chat. */
+export function drawThread(box: HTMLElement, p: Json): boolean {
   const open = agents.selectedIn(p.id);
-  if (open) { box.classList.add("with-thread"); box.append(agents.threadPanel(open)); return true; }
-  box.classList.remove("with-thread");
-
-  const ready = agents.threadsOf(p.id).filter((t) => t.state === "ready_for_review" && !notNow.has(notKey(t)));
-  if (ready.length) {
-    const s = railSection("Ready to review", String(ready.length));
-    for (const t of ready) s.append(reviewCard(p, t));
-    box.append(s);
-  }
-
-  const events = activity.get(p.id) ?? [];
-  if (events.length) {
-    const s = railSection("Today", "");
-    const list = el("ol", "timeline");
-    for (const e of events.slice(0, 12)) {
-      const li = el("li", `ev ev-${e.kind}`);
-      li.append(el("span", "ev-dot"), el("span", "ev-text", e.text), el("span", "ev-when", clock(e.at)));
-      if (e.thread) li.onclick = () => agents.selectThread(p.id, e.thread);
-      list.append(li);
-    }
-    s.append(list);
-    box.append(s);
-  }
-  return box.childElementCount > 0;
+  box.replaceChildren(...(open ? [agents.threadPanel(open)] : []));
+  return !!open;
 }
 
 /** What a scout remembers, for Edit scout: each fact with a way to forget it, and a field to add one. */
@@ -367,53 +341,9 @@ function memoryEditor(p: Json): HTMLElement {
   return box;
 }
 
-function railSection(title: string, count: string): HTMLElement {
-  const s = el("section", "rail-section");
-  const h = el("div", "rail-head");
-  h.append(el("h3", "", title));
-  if (count) h.append(el("span", "rail-count", count));
-  s.append(h);
-  return s;
-}
-
-const notKey = (t: Json) => `${t.project}/${t.id}/${t.updated ?? 0}`;
-
-function reviewCard(p: Json, t: Json): HTMLElement {
-  const card = el("div", "need-card ready");
-  card.append(el("div", "need-title", t.title || "A thread"));
-  const line = t.last_result?.summary;
-  if (line) card.append(el("div", "need-line", line));
-  const meta = [t.branch && `branch ${t.branch}`, t.tools ? `${t.tools} tools` : ""].filter(Boolean).join(" · ");
-  if (meta) card.append(el("div", "need-meta", meta));
-  const buttons = el("div", "need-buttons");
-  const button = (label: string, cls: string, run: () => void) => {
-    const b = el("button", cls, label);
-    b.onclick = (e) => { e.stopPropagation(); run(); };
-    buttons.append(b);
-  };
-  if (t.branch) button("Land", "primary land", async () => {
-    const r = await post(`projects/${p.id}/threads/${t.id}/land`);
-    if (r) agents.onThread(p.id, r);
-  });
-  button("Review", t.branch ? "chip-btn bordered" : "primary", () => agents.selectThread(p.id, t.id));
-  button("Not now", "chip-btn bordered", () => {
-    notNow.add(notKey(t));
-    notNow = new Set([...notNow].slice(-200));
-    localStorage.setItem("scouts-not-now", JSON.stringify([...notNow]));
-    host.changed();
-  });
-  card.append(buttons);
-  card.onclick = () => agents.selectThread(p.id, t.id);
-  return card;
-}
-
-/** A memory line as the rail shows it: no leading date, no "(thread …)" source. */
+/** A memory line as Edit scout shows it: no leading date, no "(thread …)" source. */
 function factText(line: string): string {
   return line.replace(/^- (\d{4}-\d{2}-\d{2}: )?/, "").replace(/ \((?:thread|from) [^)]*\)$/, "");
-}
-
-function clock(ts: number): string {
-  return new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 // ---------------------------------------------------------------- check-ins
@@ -490,66 +420,10 @@ function scheduleEditor(current: Json, save: (body: Json) => void): HTMLElement 
   return box;
 }
 
-/** A check-in as a card: when it ran, what it says, how much work there is to review. */
-export function checkinCard(c: Json, p: Json): HTMLElement {
-  const card = el("div", "report-card checkin-card");
-  const head = el("div", "report-head");
-  const reviews = Number(c.needs_you) || 0; // the server's older name for it
-  head.append(buddy(scoutOf(p), c.text ? "proud" : "waking", 22, { still: true }), el("b", "", c.label || "Report"));
-  if (reviews) head.append(el("span", "pill ready", `${reviews} to review`));
-  if (c.started) {
-    const mins = c.ended ? Math.max(1, Math.round((c.ended - c.started) / 60)) : 0;
-    head.append(el("span", "report-when", c.ended ? `${clock(c.started)} – ${clock(c.ended)} · ${mins} min` : clock(c.started)));
-  }
-  card.append(head);
-  if (c.text) {
-    const body = markdown(c.text);
-    body.classList.add("checkin-body");
-    card.append(body);
-    const show = el("button", "chip-btn bordered", "Show what I did");
-    show.onclick = () => host.showBoard();
-    card.append(show);
-  } else {
-    const going = el("div", "checkin-going dim");
-    going.append(el("span", "state running"), el("span", "", "Working…"));
-    card.append(going);
-  }
-  return card;
-}
-
-// ---------------------------------------------------------------- report cards
-
-const REPORT = /^(?:Thread (“.+)|(\d+) threads stopped: (.+))$/s;
-
-/** A thread report (the note a report turn shows in the chat) drawn as a card, or null for any other note. */
-export function reportCard(text: string, p: Json): HTMLElement | null {
-  const m = REPORT.exec(text.trim());
-  if (!m) return null;
-  const lines = m[1] ? [m[1]] : m[3].split(" · ");
-  const reviews = lines.filter((l) => / is ready for review: /.test(l)).length;
-  const failed = lines.some((l) => / stopped: /.test(l));
-  const card = el("div", "report-card");
-  const head = el("div", "report-head");
-  head.append(buddy(scoutOf(p), failed ? "worried" : "proud", 22, { still: true }),
-    el("b", "", lines.length === 1 ? "Report" : `${lines.length} threads reported`));
-  if (reviews) head.append(el("span", "pill ready", `${reviews} to review`));
-  card.append(head);
-  const list = el("ul", "report-list");
-  for (const line of lines) {
-    const q = /^“(.+?)” (.*)$/s.exec(line);
-    const li = el("li", "");
-    if (q) {
-      li.append(el("b", "", q[1]), document.createTextNode(" " + q[2]));
-      const t = agents.threadsOf(p.id).find((x) => x.title === q[1]);
-      if (t) { li.classList.add("linked"); li.onclick = () => agents.selectThread(p.id, t.id); }
-    } else li.textContent = line;
-    list.append(li);
-  }
-  card.append(list);
-  const show = el("button", "chip-btn bordered", "Show what I did");
-  show.onclick = () => host.showBoard();
-  card.append(show);
-  return card;
+/** The thread a report's line in the chat is about, when it names just one: a click on the line opens it. */
+export function threadIn(note: string, p: Json): Json | undefined {
+  const title = /^Thread “(.+?)” /s.exec(note.trim())?.[1];
+  return title ? agents.threadsOf(p.id).find((t) => t.title === title) : undefined;
 }
 
 // ---------------------------------------------------------------- Edit scout, and a scout's name and look
@@ -739,6 +613,7 @@ export function openNew() {
 // ---------------------------------------------------------------- To review: every scout's finished work in one place
 
 let inbox: HTMLElement | null = null; // the sheet's list while it's open
+let inboxOf = ""; // only this scout's work in it ("" for every scout's)
 let inboxTimer = 0;
 
 /** Something changed that might add to or clear the inbox: fetch it again, once things settle. */
@@ -749,8 +624,9 @@ export function inboxChanged() {
 }
 
 /** The To review sheet: every scout's finished work (GET /needs), newest first, a row each with Apply when it
- * has a branch. A row opens its scout. */
-export function openInbox() {
+ * has a branch. A row opens its scout at the thread. `pid`: only that scout's. */
+export function openInbox(pid = "") {
+  inboxOf = pid;
   const sheet = document.getElementById("settings")!;
   const card = document.getElementById("settings-card")!;
   card.classList.remove("set-paged");
@@ -763,7 +639,7 @@ export function openInbox() {
   x.onclick = close;
   head.append(x);
   inbox = el("div", "set-body inbox-list");
-  inbox.append(el("p", "rail-empty", "Loading…"));
+  inbox.append(el("p", "dim small", "Loading…"));
   card.replaceChildren(head, inbox);
   sheet.hidden = false;
   void fillInbox();
@@ -773,7 +649,7 @@ async function fillInbox() {
   const box = inbox;
   if (!box) return;
   let items: Json[];
-  try { items = await host.http("GET", "needs"); } catch (e) { box.replaceChildren(el("p", "error small", String(e))); return; }
+  try { items = (await host.http("GET", "needs")).filter((n: Json) => !inboxOf || n.project === inboxOf); } catch (e) { box.replaceChildren(el("p", "error small", String(e))); return; }
   if (box !== inbox) return;
   box.replaceChildren();
   if (!items.length) {

@@ -15,7 +15,7 @@ from test_projects import _Brain
 
 from vision import projects
 from vision.projects import (ACTIVITY_KEEP, CHECKIN_PREFIX, PROUD_S, SCOUT_NAMES, TRAITS, ProjectStore,
-                             activity, checkin_message, checkin_of, checkins, clean, fold_checkins, log_activity, mood,
+                             activity, checkin_message, checkin_of, checkins, clean, log_activity, mood,
                              record_checkin, suggest_scout, thread_event, unwrap_turn)
 from vision.runs import ProjectThreads
 
@@ -293,32 +293,20 @@ class CheckinTurnTest(unittest.TestCase):
         self.assertIn("- “Tray” finished: fixed", text)
         info = checkin_of(text)
         self.assertEqual((info["started"], info["why"]), (started, "scheduled"))
-        self.assertTrue(info["label"].endswith("report"))
         self.assertIn("This is its first run on the schedule", checkin_message(started, None, []))
         self.assertIsNone(checkin_of("hello"))
-        self.assertEqual(unwrap_turn(text)[0], "checkin")
+        self.assertEqual(unwrap_turn(text), ("note", "Scheduled run"))
 
-    def test_history_folds_a_checkin_and_its_reply_into_one_card(self):
+    def test_a_checkin_is_recorded(self):
         with tempfile.TemporaryDirectory() as d:
-            folder = Path(d)
-            text = checkin_message(500.0, None, [])
-            record_checkin(folder, {"started": 500.0, "ended": 530.0, "needs_you": 2})
-            rows = [{"role": "user", "text": "hi"}, {"role": "assistant", "text": "hello"},
-                    {"role": "checkin", "text": text}, {"role": "assistant", "text": "Fixed the tray.", "duration_ms": 30000},
-                    {"role": "checkin", "text": checkin_message(900.0, 500.0, [])}]
-            folded = fold_checkins(rows, checkins(folder))
-            self.assertEqual([r["role"] for r in folded], ["user", "assistant", "checkin", "checkin"])
-            card = folded[2]
-            self.assertEqual((card["text"], card["started"], card["ended"], card["needs_you"], card["duration_ms"]),
-                             ("Fixed the tray.", 500.0, 530.0, 2, 30000))
-            self.assertEqual(folded[3]["text"], "")  # still running
-            self.assertNotIn("(Report)", projects.recap(rows[:2]))
+            record_checkin(Path(d), {"started": 500.0, "ended": 530.0, "needs_you": 2})
+            self.assertEqual([r["needs_you"] for r in checkins(Path(d))], [2])
 
     def test_turn_entries_mark_the_checkin(self):
         from vision.agentlog import turn_entries
 
         rows = turn_entries(checkin_message(500.0, None, []), "Did it.", "", "Did it.", [], [])
-        self.assertEqual([r["role"] for r in rows], ["checkin", "assistant"])
+        self.assertEqual([(r["role"], r["text"]) for r in rows], [("note", "Scheduled run"), ("assistant", "Did it.")])
 
 
 class _Reporter(_Brain):
@@ -373,7 +361,7 @@ class CheckinServerTest(unittest.TestCase):
                 return ev
         raise AssertionError("never came")
 
-    def test_check_in_now_runs_a_turn_and_makes_a_card(self):
+    def test_check_in_now_runs_a_turn_like_any_other(self):
         from fastapi.testclient import TestClient
 
         with TestClient(self.server.create_app(self.hub)) as tc, tc.websocket_connect("/ws", headers=self.auth) as ws:
@@ -386,18 +374,16 @@ class CheckinServerTest(unittest.TestCase):
             started = self._until(ws, lambda ev: ev["type"] == "checkin")
             self.assertEqual(started["state"], "started")
             begun = self._until(ws, lambda ev: ev["type"] == "start")
-            self.assertTrue(begun["note"].endswith("report"))  # shown as a note, not as the user's words
+            self.assertEqual(begun["note"], "Scheduled run")  # shown as a note, not as the user's words
             done = self._until(ws, lambda ev: ev["type"] == "checkin")
             self.assertEqual((done["state"], done["needs_you"]), ("done", 1))
             self.assertIn("Fixed the tray icon", done["summary"])
             self.assertIn(CHECKIN_PREFIX, _Reporter.prompts[-1])
             self.assertIn("<vision-project>", _Reporter.prompts[-1])  # with the project's status, like any turn
-            # Kept: the history has it as one card, the project knows its last check-in, the activity says so.
+            # The history has a quiet line and an ordinary reply; the project knows its last check-in.
             rows = tc.get("/history", params={"chat": r.json()["chat"]}, headers=self.auth).json()
-            self.assertEqual([(x["role"], x.get("needs_you")) for x in rows], [("checkin", 1)])
+            self.assertEqual([x["role"] for x in rows], ["note", "assistant"])
             self.assertEqual(tc.get(f"/projects/{p['id']}", headers=self.auth).json()["checkin"]["last"]["needs_you"], 1)
-            kinds = [e["kind"] for e in tc.get(f"/projects/{p['id']}/activity", headers=self.auth).json()["events"]]
-            self.assertEqual(kinds[:2], ["checkin_done", "checkin"])
             # One push, because there's work to review (notify is needs_you).
             self.assertEqual(self.pushed, [("Triage issues · 1 to review", "Fixed the tray icon on its branch.")])
 
@@ -468,10 +454,12 @@ class QuickScoutTest(unittest.TestCase):
     def _said(self, project: dict) -> str:
         """The first thing said in a project's chat, once its turn has run."""
         chat = self.hub.chats[project["chat"]]
-        end = time.time() + 5
-        while chat.busy and time.time() < end:
+        end = time.time() + 30
+        while time.time() < end:  # queued before it runs, so an idle chat with nothing in it hasn't got there yet
+            if not chat.busy and (said := [r["text"] for r in chat.history() if r["role"] == "user"]):
+                return said[0]
             time.sleep(0.02)
-        return next(r["text"] for r in chat.history() if r["role"] == "user")
+        self.fail("nothing was said in its chat")
 
     def test_a_long_goal_gets_a_short_title(self):
         from fastapi.testclient import TestClient

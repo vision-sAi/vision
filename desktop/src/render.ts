@@ -31,7 +31,6 @@ export interface Msg {
   shellRunning?: boolean;   // a `!` command: still running,
   shellOutput?: string;     // what it printed (the end of it),
   shellCode?: number | null; // and how it exited (null: stopped)
-  checkin?: Json;           // a scout's check-in, as GET /history has it ({label, started, ended, needs_you, text})
 }
 
 /** What a reply's buttons do (main.ts owns the chat they act on). */

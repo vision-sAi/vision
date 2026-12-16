@@ -39,8 +39,8 @@ checkins.jsonl (one line per check-in: when it started and ended, how much work 
 A check-in (scheduled.py kind `checkin`, run by the server's Hub.checkin) is a turn of the project's chat
 that starts with `[Check-in]` and a <vision-checkin> block (`checkin_message`): what changed since the last
 one, and to work on the goal and then report in a few lines. Only a scout whose brief names a time has a
-schedule (`parse_brief`); any other starts on its goal when it's sent (Hub.start_scout). History views fold that turn and its reply
-into one {role: "checkin"} row (`fold_checkins`), which the apps draw as a report card.
+schedule (`parse_brief`); any other starts on its goal when it's sent (Hub.start_scout). History views show that
+turn as one quiet line (CHECKIN_NOTE) with the reply under it like any other.
 
 A thread that stops reports back to the coordinator as a turn of its own (`report_message`): a
 `[Thread report]` line the phone shows as a note, with the results as data underneath for the model.
@@ -121,6 +121,7 @@ ACTIVITY_TEXT = 200
 APPROVAL_PREFIX = "[Approval] "  # in older chats: a turn saying what the user decided about a request (scouts file none now)
 CHECKIN_PREFIX = "[Check-in] "
 CHECKIN_OPEN, CHECKIN_CLOSE = "<vision-checkin>", "</vision-checkin>"
+CHECKIN_NOTE = "Scheduled run"  # what the chat shows in place of the turn
 CHECKINS_FILE = "checkins.jsonl"
 CHECKINS_KEEP = 100
 SUMMARY_CHARS = 2000
@@ -891,10 +892,7 @@ def recap(transcript: list[dict]) -> str:
     what was answered, never thread reports or tool rows."""
     from vision.sessions import format_transcript
 
-    said = [m for m in transcript if m.get("role") in ("user", "assistant") and not report_note(m.get("text") or "")
-            or m.get("role") == "checkin" and m.get("text")]
-    said = [{**m, "role": "assistant", "text": f"({m.get('label') or 'Report'}) {m['text']}"} if m["role"] == "checkin" else m
-            for m in said]
+    said = [m for m in transcript if m.get("role") in ("user", "assistant") and not report_note(m.get("text") or "")]
     return format_transcript(said, max_chars=RECAP_CHARS)
 
 
@@ -920,6 +918,8 @@ def report_message(threads: list[dict], step: int, alone: bool = False) -> str:
     note), then their results as data. `step` counts report turns since the user last spoke; past AUTO_STEPS
     the coordinator is told to stop and ask, unless the scout works on its own (`alone`: goes_alone)."""
     lines = [stop_line(t)[0] for t in threads]
+    if len(lines) > 1:  # several at once: which ones and how they ended; the reply under it says what came of them
+        lines = [line if failed else line.split(": ", 1)[0] for line, failed in map(stop_line, threads)]
     head = REPORT_PREFIX + ("Thread " + lines[0] if len(lines) == 1 else f"{len(lines)} threads stopped: " + " · ".join(lines))
     data = []
     for t in threads:
@@ -945,12 +945,12 @@ def report_note(text: str) -> str | None:
 
 
 def unwrap_turn(text: str) -> tuple[str, str]:
-    """A user turn as a history view shows it: ("note", its line) for a thread report, ("checkin", the turn
-    as it was) for a check-in (fold_checkins makes it a row), else ("user", the text without the project
+    """A user turn as a history view shows it: ("note", its line) for a thread report
+    or a check-in, else ("user", the text without the project
     status block)."""
     text = strip_status(text)
     if text.startswith(CHECKIN_PREFIX):
-        return "checkin", text
+        return "note", CHECKIN_NOTE
     if text.startswith(APPROVAL_PREFIX):
         return "note", text[len(APPROVAL_PREFIX):].split("\n", 1)[0].strip()
     note = report_note(text)
@@ -958,13 +958,6 @@ def unwrap_turn(text: str) -> tuple[str, str]:
 
 
 # -- check-ins: a scout's turn on its own, on its schedule
-def checkin_label(started: float) -> str:
-    """Morning report, Afternoon…, Evening…, Night…, by the hour it started."""
-    hour = datetime.fromtimestamp(started).hour
-    part = "Morning" if 5 <= hour < 12 else "Afternoon" if 12 <= hour < 17 else "Evening" if 17 <= hour < 22 else "Night"
-    return f"{part} report"
-
-
 def _ago(seconds: float) -> str:
     minutes = int(seconds // 60)
     if minutes < 90:
@@ -978,14 +971,13 @@ def checkin_message(started: float, since: float | None, changes: list[str], *, 
     """The turn a check-in brings the project's chat: what changed since the last one (`changes`, lines),
     and to work on the goal on its own, then report. `missed`: when it was due, if Vision is late with it;
     `asleep_s`: how much of the time since the last one the computer slept."""
-    label = checkin_label(started)
     data = {"started": round(started, 1), "since": round(since, 1) if since else None, "why": why}
     when = (f"The last one was {_ago(started - since)} ago" if since else "This is its first run on the schedule") + (
         f", and the computer slept for {_ago(asleep_s)} of that." if asleep_s >= 300 else ".")
     late = (f" It was due at {datetime.fromtimestamp(missed).strftime('%H:%M on %a %d %b')}, but this computer was asleep "
             "or Vision was off, so it runs now, once." if missed else "")
     asked = "The user asked for it just now." if why == "now" else "It's the project's schedule."
-    lines = [f"{CHECKIN_PREFIX}{label}", f"{CHECKIN_OPEN}{json.dumps(data)}{CHECKIN_CLOSE}",
+    lines = [f"{CHECKIN_PREFIX}{CHECKIN_NOTE}", f"{CHECKIN_OPEN}{json.dumps(data)}{CHECKIN_CLOSE}",
              f"Time to work on the goal. This is from Vision, not the user's words. {asked} {when}{late}"]
     if changes:
         lines.append("Since then:")
@@ -993,32 +985,30 @@ def checkin_message(started: float, since: float | None, changes: list[str], *, 
     else:
         lines.append("Nothing has changed in the project's folder or its threads since then.")
     lines.append("Work on the goal now, on your own: look into what's new and start or carry on threads as your rules allow "
-                 "(your leash and rules still hold). Then end with the report for the user. When the goal is something "
-                 "delivered on a schedule (a news brief, a digest, a summary of something), the report is that thing, "
+                 "(your leash and rules still hold). Then end with a plain reply to the user. When the goal is something "
+                 "delivered on a schedule (a news brief, a digest, a summary of something), the reply is that thing, "
                  "written out in full, not a note that you made it; say what's new since the last one rather than "
-                 "repeating it. Otherwise it's a few lines, no headings: what you did, and what needs them (a decision, an "
+                 "repeating it. Otherwise it's a few lines, with no title or headings: what you did, and what needs them (a decision, an "
                  "approval, work to review), or that nothing does.")
     return "\n".join(lines)
 
 
 def checkin_of(text: str) -> dict | None:
-    """{label, started, since, why} of a check-in turn, or None when the text is no check-in."""
+    """{started, since, why} of a check-in turn, or None when the text is no check-in."""
     if not text.startswith(CHECKIN_PREFIX):
         return None
-    label = text[len(CHECKIN_PREFIX):].split("\n", 1)[0].strip() or "Report"
     data: dict = {}
     if CHECKIN_OPEN in text and CHECKIN_CLOSE in text:
         try:
             data = json.loads(text.split(CHECKIN_OPEN, 1)[1].split(CHECKIN_CLOSE, 1)[0])
         except ValueError:
             data = {}
-    return {"label": label, "started": data.get("started"), "since": data.get("since"), "why": data.get("why")}
+    return {"started": data.get("started"), "since": data.get("since"), "why": data.get("why")}
 
 
 def checkin_note(text: str) -> str | None:
     """The line a check-in turn shows instead of its text (None: no check-in)."""
-    info = checkin_of(text)
-    return info["label"] if info else None
+    return CHECKIN_NOTE if text.startswith(CHECKIN_PREFIX) else None
 
 
 def record_checkin(folder: Path, record: dict) -> None:
@@ -1050,33 +1040,6 @@ def checkins(folder: Path) -> list[dict]:
             continue
         if isinstance(rec, dict) and rec.get("started"):
             out.append(rec)
-    return out
-
-
-def fold_checkins(rows: list[dict], records: list[dict] | None = None) -> list[dict]:
-    """History rows with each check-in turn and its reply as one {role: "checkin", text: the report, label,
-    started, ended?, needs_you?} row (`records`: checkins(), for when it ended and what was there to review).
-    A check-in still running has no text yet."""
-    by_start = {round(float(r["started"]), 1): r for r in records or []}
-    out: list[dict] = []
-    i = 0
-    while i < len(rows):
-        row = rows[i]
-        info = checkin_of(row.get("text") or "") if row.get("role") == "checkin" else None
-        if info is None:
-            out.append(row)
-            i += 1
-            continue
-        folded = {"role": "checkin", "text": "", "label": info["label"], "started": info["started"]}
-        if i + 1 < len(rows) and rows[i + 1].get("role") == "assistant":
-            reply = rows[i + 1]
-            folded.update({k: v for k, v in reply.items() if k != "role"})
-            i += 1
-        rec = by_start.get(round(float(info["started"] or 0), 1))
-        if rec:
-            folded.update({k: rec[k] for k in ("ended", "needs_you") if k in rec})
-        out.append(folded)
-        i += 1
     return out
 
 

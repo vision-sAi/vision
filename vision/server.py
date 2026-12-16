@@ -37,8 +37,8 @@ a phone → machine frame without one goes to the most recently active chat.
                      and `mood` its buddy avatar, sent again when the mood changes; `leash` its autonomy as
                      on_call | checkins | autonomous) · project_removed {project} (archived; …/resume brings it back)
                    activity {project, event: {at, kind, text, thread?}} (a line in the project's activity log)
-                   checkin {project, chat, state: started|done, label, started, ended?, summary?, needs_you?, error?}
-                     (a scout's check-in began or ended; GET /history has a finished one as a {role: "checkin"} row)
+                   checkin {project, chat, state: started|done, started, ended?, summary?, needs_you?, error?}
+                     (a scout's check-in began or ended; its turn is a note and an ordinary reply in GET /history)
                    thread {project, thread: {id, title, objective, state, queued, paused, activity, tools, model, effort,
                      folder, branch, last_result, question, error, note, told, …}} (a project thread changed: runs.py;
                      its run log comes from GET /projects/{id}/threads/{tid}, its conversation from …/history)
@@ -1213,9 +1213,10 @@ class Chat:
                 self.title = _title_from(first)
             rows = list(self._transcript[-max(1, min(limit, 200)):])
         if self.project and any(r.get("role") == "checkin" for r in rows):
-            from vision.projects import checkins, fold_checkins
+            from vision.projects import CHECKIN_NOTE
 
-            rows = fold_checkins(rows, checkins(self.hub.projects.root / self.project))  # one card per check-in
+            # A transcript kept from when a check-in was drawn as a card.
+            rows = [{"role": "note", "text": CHECKIN_NOTE} if r.get("role") == "checkin" else r for r in rows]
         return rows
 
     # -- turn control
@@ -3393,7 +3394,7 @@ class Hub:
         """A check-in turn in the project's chat (opened if it isn't): what changed since the last one, then
         work and a report. None when it doesn't run: no such project, archived or paused, already checking
         in, or (scheduled) a scout on call, which only works when it's given something."""
-        from vision.projects import checkin_label, checkin_message, checkins, log_activity
+        from vision.projects import checkin_message, checkins
         from vision.runs import LENGTHS
 
         project = self.projects.get(pid)
@@ -3420,11 +3421,8 @@ class Hub:
         asleep = sum(max(0.0, min(b, started) - max(a, since or started)) for a, b in self.sleep.gaps) if since else 0.0
         self._checkins[chat.id] = started
         chat.auto_steps += 1  # not the user's word: it counts towards the coordinator's limit, as a report does
-        label = checkin_label(started)
-        self.log(f"project {pid}: {label.lower()} ({why})")
-        event = log_activity(folder, "checkin", f"Woke for its {label.lower()}")
-        self.post({"type": "activity", "project": pid, "event": event})
-        self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "started", "label": label, "started": round(started, 1)})
+        self.log(f"project {pid}: check-in ({why})")
+        self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "started", "started": round(started, 1)})
         self.post_project(project)
         chat.queue(checkin_message(started, since, changes, missed=missed, asleep_s=asleep, why=why), speak=False, voice=False)
         # A check-in runs no longer than one go of a thread may (the project's `length`), then it's stopped.
@@ -3439,7 +3437,7 @@ class Hub:
         from vision.projects import activity
 
         lines = [e["text"] for e in reversed(activity(self.projects.root / project["id"], limit=15, since=since or 0))
-                 if e.get("kind") != "checkin"]
+                 if e.get("kind") not in ("checkin", "checkin_done")]  # lines an older Vision logged
         dirs = project.get("workdirs") or []
         if dirs and since:
             try:
@@ -3463,10 +3461,10 @@ class Hub:
             threading.Thread(target=chat.cancel, daemon=True).start()
 
     def checkin_done(self, chat, text: str, reply: str, error: str) -> None:
-        """A check-in turn ended: kept (checkins.jsonl), a `checkin` frame and a line of activity, and one
+        """A check-in turn ended: kept (checkins.jsonl), a `checkin` frame, and one
         push by the project's notify setting: always with `all`, only when there's work to review (or it failed)
         with `needs_you`."""
-        from vision.projects import SUMMARY_CHARS, checkin_of, log_activity, record_checkin, review_words
+        from vision.projects import SUMMARY_CHARS, checkin_of, record_checkin, review_words
 
         info = checkin_of(text) or {}
         started = float(info.get("started") or self._checkins.get(chat.id) or time.time())
@@ -3487,9 +3485,7 @@ class Hub:
         except OSError as e:
             self.log(f"project {pid}: couldn't keep the check-in: {e}")
         words = review_words(reviews) or "nothing to review"
-        event = log_activity(folder, "checkin_done", f"Reported: {words}" if not error else f"Stopped: {error}")
-        self.post({"type": "activity", "project": pid, "event": event})
-        self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "done", "label": info.get("label") or "Report",
+        self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "done",
                    "started": round(started, 1), "ended": round(ended, 1), "summary": (reply or "")[:SUMMARY_CHARS],
                    "needs_you": reviews, **({"error": error} if error else {})})
         self.post_project(project)

@@ -121,7 +121,7 @@ class CoordinatorTest(unittest.TestCase):
         stuck = {"id": "b2", "title": "Docs", "state": "idle", "error": "Which style?"}
         text = projects.report_message([done, stuck], step=1)
         note = projects.report_note(text)
-        self.assertEqual(note, "2 threads stopped: “Tests” is ready for review: All green. · “Docs” stopped: Which style?")
+        self.assertEqual(note, "2 threads stopped: “Tests” is ready for review · “Docs” stopped: Which style?")
         self.assertIn('"branch": "vision/x/tests-a1"', text)
         self.assertIn('"changes": [', text)
         self.assertNotIn('"question": null', text)  # empty fields stay out
