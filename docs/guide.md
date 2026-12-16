@@ -45,7 +45,7 @@ The chat is a full-screen view in the apps' look: the conversation's title and f
 once it has a title, the conversation scrolls under them, and the composer, a rounded card edged in violet,
 stays pinned to the bottom. Its bottom border carries the mode (`⏵⏵ auto` in amber, `⏸ plan` in green) and
 the folder on the left and the model on the right; the status row under it leads with up to three of your
-scouts, those waiting on you first (`● Atlas needs you`, `● Moss landed something`; asked of the local
+scouts, those with work to review first (`● Atlas 1 to review`, `● Moss landed something`; asked of the local
 `vision serve` every 20 seconds, nothing when none runs). The composer grows as your text wraps (Enter sends, Ctrl-J adds a line,
 Ctrl-V pastes a picture from the clipboard as an attachment, or its text; it needs `wl-paste`, or `xclip` on X11, so on a Mac drag the picture in or paste its path instead;
 a pasted or dragged-in picture path attaches that picture too, shown as `[Image #N]` and a clickable link once sent,
@@ -762,16 +762,16 @@ which sends `hush`; opening another chat hangs up too. Where the web view has no
 half duplex: nothing is heard while Vision talks.
 
 The desktop app notifies when a reply finishes or a chat asks something while its window isn't in front, when
-an agent's thread needs you or is ready for review, when a scout asks before running a command, and when a
+an agent's thread is ready for review, and when a
 scout sends its status report. Settings › Notifications has a switch for each, the system's message sound,
 and quiet hours: every day between two times nothing notifies, while the sidebar and the tray still keep
 count. It also says whether the system lets Vision notify (with a button to ask) and sends a test. Reminders
 are notified by the computer Vision runs on (and a paired phone), not the app. Settings › Shortcuts lists
 every key the app answers to; the menu's are fixed, the dictation keys can be changed there.
 
-The app has Home Screen and Lock Screen widgets. **Projects** shows how many project threads are working, need
-you or are ready, and (medium size) the first few by name, each a tap away from its project; on the Lock Screen
-it is a strip or the line over the clock ("1 needs you · 2 working"). **Usage** shows each subscription's session
+The app has Home Screen and Lock Screen widgets. **Projects** shows how many project threads are working
+or ready to review, and (medium size) the first few by name, each a tap away from its project; on the Lock Screen
+it is a strip or the line over the clock ("1 ready · 2 working"). **Usage** shows each subscription's session
 and week, as the Usage screen does, and on the Lock Screen a ring for the session. **Next Up** shows the next
 reminder or scheduled task (the medium size, the next three; on the Lock Screen too). **Recent Chats** shows the
 chats last spoken in with the opening of each latest reply, a dot on one still replying, each a tap away.
@@ -884,8 +884,8 @@ Projects live in `~/.local/share/vision/projects/<id>/`. Archiving deletes nothi
 
 **Threads** are background workers in a project. Each one runs outside any chat turn and keeps going
 while you're away. A thread that edits gets its own git worktree on its own branch (under
-`~/.local/share/vision/worktrees/`), so threads don't trip over each other. It commits there and
-never pushes. Up to `max_threads` (3) run at once and the rest queue.
+`~/.local/share/vision/worktrees/`), so threads don't trip over each other. It commits there, and
+pushes the branch and opens its pull request where the project has a GitHub remote. Up to `max_threads` (3) run at once and the rest queue.
 
 The project's chat is the **coordinator**. Brief it the way you'd brief a lead: it does quick things
 itself, hands longer or parallel work to threads, sends follow-ups to the thread that owns the work,
@@ -893,9 +893,9 @@ and reviews what comes back. Every turn it gets a hidden view of the threads as 
 project memory. When threads stop, it gets a turn of its own with their results (the chat shows a
 one-line note, not your words), and decides what's next: carry a thread on, start the next piece, or
 tell you. How freely it starts threads is the project's `autonomy` (ask, balanced, free), and how
-much it says after a report is `updates` (all, milestones, needs_you). After 10 reports in a row
-without a word from you, it stops and asks, unless it's left to work on its own (the Autonomous leash):
-then it carries the goal through and ends with its report. Every scout does what its goal says and then
+much it says after a report is `updates` (all, milestones, or needs_you for work to review and failures only). After 10 reports in a row
+without a word from you, an on-call project stops and asks; any other carries the goal through and ends
+with its report. Every scout does what its goal says and then
 stops, uses as few threads as the work needs, has work built and tried before it's pushed, and gets a
 stalled thread going again itself. A thread you stop yourself says "stopped by hand" and stays stopped. On a call, the voice model starts and messages threads by
 name ("tell the tests thread to skip the flaky one"), answers "how's it going?" from the thread table,
@@ -907,34 +907,37 @@ transcripts. Files threads make for you, and what you send in the project's chat
 **Library**. **Landing** merges a finished thread's branch into the project folder's current branch
 (a merge commit) and closes the thread. It refuses when either side has uncommitted changes, and a
 conflict is aborted and reported, so nothing is left half-merged. The coordinator lands only when you
-say so, unless autonomy is `free` and the thread's checks passed.
+say so, unless Wait for review is off and the thread's checks passed.
 
 Every project is also a **scout** in the apps: it gets a name (Atlas, Juniper, Wren…), a colour and a
 trait for its avatar, a small creature whose mood shows what the project is doing: asleep, curious
-(a thread is reading), focused (one is editing or running things), needs you, still waiting (for more
-than three hours), proud (it landed something in the last hour) or worried (a thread failed). Its page
+(a thread is reading), focused (one is editing or running things), proud (work is ready to review, or it landed something in the last hour) or worried (a thread failed). Its page
 lists what its threads did today, from `activity.jsonl` in the project's folder (the last 200 events).
-The desktop app shows scouts in its sidebar. A scout's **leash** says how far it goes on its own: On call
-(it works only when you give it something), Check-ins (the default: it works alone on its schedule, and
-anything with consequences asks first) or Autonomous (it takes those steps itself, within its rules).
-`autonomy` is the leash's older name (ask, balanced, free) and still works.
+The desktop app shows scouts in its sidebar. **Wait for review** says where a scout stops.
+On (the default), it builds and checks the work, opens the pull request and stops at ready for review; you
+merge. Off, it does the same and then merges the work itself once the checks pass (its pull request, or its
+branch where there's no GitHub remote). In settings these are `leash=checkins` and `leash=autonomous`
+(`autonomy`, the older name, has balanced and free). A scout from before this switch starts with it on.
 
-**Rules** say, per action, whether the scout does it, asks first or never does: landing a branch into the
-project folder, pushing or opening a PR, sending anything outside the computer (comments, mail,
-messages), and deleting files outside its own folder or installing software. Each follows the leash
-(landing and pushing differ: Autonomous does them, Check-ins asks) unless you set it yourself. A scout's
-rules also stand in for the ask-first list delegated runs get (`[router.permissions]`) wherever both cover
-a command, so a thread told it may push does; what only that list covers (deploys, posting with curl)
-still asks. Reaching another machine (ssh, scp, rsync) asks too, except for a scout left to work on its
-own, which uses it to build and try work on your other computers. They're enforced,
-not just suggested, for Claude and local models: the coordinator and its threads get them as permission
-rules, and a call that asks first becomes an **approval request** in the scout's Needs you, with the
-command and why it asks. Approve, edit the command and approve it, or deny; the thread carries on with
-other work meanwhile and is told to run it once you approve (that one call, once). Never is refused
-outright. An `rm -r` inside the thread's own worktree doesn't ask. Codex, Grok and ACP agents get the
-rules in their prompt only. Requests are kept in `approvals.json` beside the project. `scout_rules` under
-`[brain]` (Settings › Permissions › Scouts) sets an action for every scout that hasn't set its own, in
-place of the leash's default: `scout_rules = { publish = "asks" }`.
+A scout never stops to ask you; all it ever has for you is work to review. Where something is open the scout makes the sensible choice and says so in
+its report. A thread that asks anyway is told nobody's there; if it still asks, it stops with what it made
+ready to review, or as "Couldn't finish" with why.
+
+**Rules** say, per action, whether the scout does it, leaves it to you or never does: merging work into the main
+branch, pushing or opening a PR, sending anything outside the computer (comments, mail, messages), and
+deleting files outside its own folder or installing software. By default it pushes, merges only with Wait
+for review off, and leaves the other two to you: it skips them and lists them in its report. Set an action
+to `asks` (Leaves it to me, in Settings) and it's skipped the same way, as is a command your own `ask_tools`
+catches. To have one done, say so in the scout's chat: while you're there, it asks and runs it. Never is
+refused outright. A scout's rules also stand in for the ask-first list delegated runs
+get (`[router.permissions]`) wherever both cover a command; what only that list covers (deploys, posting with
+curl other than opening a pull request on GitHub) is skipped. A scout may reach your other machines (ssh, scp,
+rsync) to build and try work there. Rules are enforced for Claude and local models by how a command starts, so
+they catch the usual commands and not every way to write one: protect the main branch on GitHub if nothing may
+merge without you. Codex, Grok and ACP agents get them in their prompt only. An `rm -r` inside the thread's own
+worktree is fine. `scout_rules` under `[brain]`
+(Settings › Permissions › Scouts) sets an action for every scout that hasn't set its own:
+`scout_rules = { publish = "asks" }`.
 
 ```bash
 vision project set <id> leash=autonomous rule.publish=never rule.send=default
@@ -946,24 +949,20 @@ and the schedule is read out of them, with what's left as the goal; a line benea
 and when it'll report before you send it (`POST /scouts/draft`, then `POST /scouts {text, workdir?}`). Nothing
 said about when means every morning at 8. More options opens the full form with all of it filled in.
 
-**Needs you** gathers what every scout is waiting on you for into one list, newest first (`GET /needs`): requests
-to run something (Approve, or Deny; Edit the command first on the desktop, from a long press on the phone),
-questions a thread asked (answer right there) and finished work (Apply lands its branch; on the phone, swipe a
-row for Approve, Deny or Apply). A row opens its scout. On the desktop the Scouts heading's count opens the list;
-on the phone, the "3 waiting on you" row atop the Scouts page.
+**To review** gathers every scout's finished work into one list, newest first (`GET /needs`). Apply lands its
+branch; a row opens its scout. On the desktop the Scouts heading's count opens the list.
 
-On the phone, the drawer's **Scouts** page lists them by their buddies, with what needs you first. A
-scout's chat shows its check-ins and thread reports as cards; the pill at its top opens its sheet: its
-requests to approve (or edit, or deny), its threads, Library and memory, and Check in now. Its settings
+On the phone, the drawer's **Scouts** page lists them by their buddies, with those that have work to review first. A
+scout's chat shows its check-ins and thread reports as cards; the pill at its top opens its sheet: its threads, Library and memory, and Check in now. Its settings
 hold its name, colour and look, and **Leash and check-ins** (the leash, each rule, the schedule). A
-request's notification has Approve and Deny on it, and a finished thread's has Land; they work from the
-Lock Screen without opening the app. The Scouts widget shows each scout's buddy and what needs you.
+finished thread's notification has Land on it, which works from the Lock Screen without opening the app. The
+Scouts widget shows each scout's buddy and how much it has to review.
 
 A scout **checks in** on a schedule you give it (every morning at 8, weekdays at 9, every two hours) or
 when you press Check in now. A check-in is a turn of the project's chat on its own: it's told what
 changed since the last one (what its threads did, new commits in the folder, how long the computer
 slept), works on the goal as its autonomy allows, and ends with a short report, which the apps show as
-a card. One push follows if something needs you (every time with `notify all`, never with `none`). A
+a card. One push follows if there's work to review (every time with `notify all`, never with `none`). A
 check-in is skipped while the project is paused or on call (ask), stops after the project's `length`,
 and one missed while the computer slept runs once when it wakes. Check-ins are kept in
 `checkins.jsonl` beside the project; their schedules are tasks of kind `checkin` in the scheduled list.

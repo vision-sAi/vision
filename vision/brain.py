@@ -765,9 +765,7 @@ class Brain:
             pass
         self.voice_mode = voice_mode
         self.task_mode = False  # a separate worker session, never a typed conversation
-        self.allowed_once: list[str] = []  # calls the user approved once (toolrules.gate), a scout's approvals
-        self.on_allowed_used = None  # told when one of them runs
-        self.on_approval = None  # (tool, input, rule) → an approval id: a call that asks first files one instead of asking now
+        self.unattended = False  # a scout working with the user away: a call that asks first is skipped (toolrules.gate)
         self.session_id = session_id
         self._proc: subprocess.Popen | None = None
         self._cancelled = False  # cancel() was called mid-turn (from another thread: Esc in the chat screen)

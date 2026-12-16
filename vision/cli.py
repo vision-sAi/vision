@@ -1359,7 +1359,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             resumed=bool(brain.session_id),
             version=_own_version(),
             scouts=len(found) or None,
-            needing=sum(scout_needs(p) > 0 for p in found),
+            needing=sum(scout_needs(p) for p in found),
         )
 
     def paint_open():
@@ -2885,7 +2885,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
 
             def made(p: dict):
                 note(f"this chat is now the project “{escape(p['title'])}” [dim]{p['id']}[/dim] · brief it like a lead: it hands "
-                     "work to threads that keep going when you leave, and tells you when one needs you · /threads lists them")
+                     "work to threads that keep going when you leave, and tells you when there's something to review · /threads lists them")
 
             try:
                 if joined():
@@ -5157,7 +5157,7 @@ def project_list(all_: bool = typer.Option(False, "--all", "-a", help="Archived 
 
     t = Table(header_style="table.header", show_edge=False, box=None, padding=(0, 2, 1, 0))  # a blank line under each row
     t.add_column("", min_width=6, max_width=6, no_wrap=True)
-    for col in ("scout", "project", "doing", "next check-in", "leash", "updated"):
+    for col in ("scout", "project", "doing", "next check-in", "mode", "updated"):
         t.add_column(col, no_wrap=col not in ("project", "doing"), overflow="ellipsis")  # those two wrap on a narrow terminal
     for p in projects:
         scout = p.get("scout") or {}
@@ -5175,23 +5175,20 @@ def project_list(all_: bool = typer.Option(False, "--all", "-a", help="Archived 
     console.print(t)
 
 
-_LEASH_WORDS = {"on_call": "on call", "checkins": "check-ins", "autonomous": "autonomous"}
+_LEASH_WORDS = {"on_call": "on call", "checkins": "review", "autonomous": "merge"}
 _MOOD_WORDS = {"worried": ("something failed", "err"), "focused": ("working", "accent"), "curious": ("reading up", "accent"),
                "proud": ("landed something", "ok"), "found_it": ("found it", "ok"), "waking": ("waking up", "accent"),
-               "out_cold": ("paused while asleep", "faint"), "needs_you": ("needs you", "warn"), "still_waiting": ("needs you", "warn")}
+               "out_cold": ("paused while asleep", "faint")}
 
 
 def _scout_doing(p: dict) -> tuple[str, str]:
     """What a project's scout is up to in a few words, and its colour: the desktop's words (scouts.ts stateOf)."""
     if p.get("status") == "archived":
         return "retired", "faint"
-    approvals = p.get("approvals") or []
-    threads = p.get("threads") or {}
-    n = (threads.get("waiting_on_you") or 0) + (threads.get("ready_for_review") or 0) + len(approvals)
-    if n == 1 and approvals:
-        return f"needs you: {approvals[0].get('command') or approvals[0].get('title') or 'an approval'}", "warn"
-    if n:
-        return f"{n} need{'s' if n == 1 else ''} you", "warn"
+    if n := (p.get("threads") or {}).get("ready_for_review") or 0:
+        from vision.projects import review_words
+
+        return review_words(n), "ok"
     if word := _MOOD_WORDS.get(p.get("mood") or ""):
         return word
     if p.get("status") == "paused":
@@ -5329,8 +5326,8 @@ thread_app = typer.Typer(help="A project's threads: work that runs in the backgr
 app.add_typer(thread_app, name="thread")
 _PROJECT = typer.Option("", "--project", "-p", help="The project's id or the start of it (default: the project of the chat "
                                                     "this runs in, else the only one).")
-_STATE_MARKS = {"working": "●", "waiting_on_you": "?", "ready_for_review": "✓", "landing": "↗", "idle": "○", "resolved": "–"}
-_THREAD_COLOURS = {"working": "accent", "waiting_on_you": "warn", "ready_for_review": "ok", "landing": "#5b8cff", "idle": "faint", "resolved": "faint"}
+_STATE_MARKS = {"working": "●", "ready_for_review": "✓", "landing": "↗", "idle": "○", "resolved": "–"}
+_THREAD_COLOURS = {"working": "accent", "ready_for_review": "ok", "landing": "#5b8cff", "idle": "faint", "resolved": "faint"}
 
 
 def _thread_project(ref: str) -> dict:

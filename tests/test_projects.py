@@ -72,14 +72,18 @@ class CoordinatorTest(unittest.TestCase):
         self.assertIn("is set to `When asked`", ask)
         self.assertIn("at most 5 at once", ask)
         self.assertIn("vision thread land", ask)
-        self.assertIn("Land only when the user has said to", ask)
+        self.assertIn("Don't land or merge anything on your own", ask)
         free = prompt_section(clean({"goal": "g", "settings": {"autonomy": "free", "updates": "needs_you"}}))
-        self.assertIn("is set to `On its own`", free)
-        self.assertIn("Land a thread once its checks passed", free)  # left on its own, it lands what passed
-        self.assertIn("Never end a turn by asking whether to go on", free)
-        self.assertIn("Nobody needs to answer for you to go on", free)
-        self.assertNotIn("reports in a row without a word", free)
-        self.assertNotIn("Never end a turn by asking whether to go on", ask)
+        self.assertIn("You're set to `Merge when done`", free)
+        self.assertIn("merge it yourself", free)
+        waits = prompt_section(clean({"goal": "g"}))
+        self.assertIn("You're set to `Wait for review`", waits)
+        self.assertIn("Don't land or merge anything on your own", waits)
+        for text in (free, waits):  # neither stops to ask
+            self.assertIn("Never end a turn with a question", text)
+            self.assertIn("Nobody needs to answer for you to go on", text)
+            self.assertNotIn("reports in a row without a word", text)
+        self.assertNotIn("Never end a turn with a question", ask)
         self.assertIn(f"After {projects.AUTO_STEPS} reports in a row without a word", ask)
         for text in (ask, free):  # what every scout is told, whatever it may do alone
             self.assertIn("Do what the goal says, then stop.", text)
@@ -88,19 +92,19 @@ class CoordinatorTest(unittest.TestCase):
             self.assertIn("stopped by hand stays stopped", text)
             self.assertIn("Use as few threads as the work needs.", text)
         landing = prompt_section(clean({"goal": "g", "settings": {"autonomy": "free", "rules": {"land": "does"}}}))
-        self.assertIn("Land a thread once its checks passed", landing)
+        self.assertIn("merge it yourself", landing)
         self.assertIn("Updates are `needs_you`", free)
 
     def test_the_status_block_lists_threads_memory_and_library(self):
         p = clean({"goal": "g"})
         threads = [{"id": "a1", "title": "Tests", "state": "working", "activity": "running pytest", "branch": "vision/x/tests-a1"},
-                   {"id": "b2", "title": "Docs", "state": "waiting_on_you", "question": "Which style?", "told": "use the old one"},
+                   {"id": "b2", "title": "Docs", "state": "idle", "error": "Which style?", "told": "use the old one"},
                    {"id": "c3", "title": "Old", "state": "resolved"}]
         block = projects.status_block(p, threads, ["- 2026-10-11: SQLite, not Postgres (thread Storage)"],
                                       [{"name": "plan.md", "path": "/w/plan.md"}])
         self.assertTrue(block.startswith(projects.STATUS_OPEN) and block.endswith(projects.STATUS_CLOSE))
         self.assertIn("- a1 · working (running pytest) · Tests · vision/x/tests-a1", block)
-        self.assertIn("b2 · waiting on you · Docs · Which style?", block)
+        self.assertIn("b2 · idle · Docs · Which style?", block)
         self.assertIn("the user told it directly: “use the old one”", block)
         self.assertIn("Closed: 1 (Old)", block)
         self.assertIn("SQLite, not Postgres", block)
@@ -114,10 +118,10 @@ class CoordinatorTest(unittest.TestCase):
     def test_a_report_shows_one_line_and_carries_the_results(self):
         done = {"id": "a1", "title": "Tests", "state": "ready_for_review", "branch": "vision/x/tests-a1",
                 "last_result": {"status": "completed", "summary": "All green.", "changes": ["a.py"], "question": None}}
-        asks = {"id": "b2", "title": "Docs", "state": "waiting_on_you", "question": "Which style?"}
-        text = projects.report_message([done, asks], step=1)
+        stuck = {"id": "b2", "title": "Docs", "state": "idle", "error": "Which style?"}
+        text = projects.report_message([done, stuck], step=1)
         note = projects.report_note(text)
-        self.assertEqual(note, "2 threads stopped: “Tests” is ready for review: All green. · “Docs” needs you: Which style?")
+        self.assertEqual(note, "2 threads stopped: “Tests” is ready for review: All green. · “Docs” stopped: Which style?")
         self.assertIn('"branch": "vision/x/tests-a1"', text)
         self.assertIn('"changes": [', text)
         self.assertNotIn('"question": null', text)  # empty fields stay out
@@ -151,15 +155,15 @@ class CoordinatorTest(unittest.TestCase):
         self.assertIn(warning, projects.status_block(clean({"goal": "g"}), working, [], warning=warning))
 
     def test_the_push_rule(self):
-        self.assertTrue(projects.should_push("needs_you", "needs_you"))
+        self.assertTrue(projects.should_push("needs_you", "review"))
         self.assertTrue(projects.should_push("needs_you", "failed"))
         self.assertFalse(projects.should_push("needs_you", "failed", last="failed"))  # still failing: once is enough
         self.assertTrue(projects.should_push("needs_you", "failed", last="done"))
         self.assertFalse(projects.should_push("needs_you", "done"))
         self.assertTrue(projects.should_push("all", "done"))
-        self.assertFalse(projects.should_push("none", "needs_you"))
+        self.assertFalse(projects.should_push("none", "review"))
         self.assertEqual(projects.push_kind({"state": "idle", "last_result": {"status": "blocked"}}), "failed")
-        self.assertEqual(projects.push_kind({"state": "ready_for_review"}), "done")
+        self.assertEqual(projects.push_kind({"state": "ready_for_review"}), "review")
 
     def test_memory_is_dated_deduped_capped_and_forgettable(self):
         with tempfile.TemporaryDirectory() as d:
@@ -526,12 +530,12 @@ class CliTest(unittest.TestCase):
 
     def test_list_shows_each_scout_and_what_it_is_up_to(self):
         scout = {"id": "cd34", "title": "Ship it", "folder": "/s", "status": "active", "updated": 0, "leash": "on_call",
-                 "scout": {"name": "Atlas", "hue": 210, "trait": "antenna"}, "mood": "needs_you", "threads": {},
-                 "approvals": [{"command": "git push"}], "checkin": {"schedule": None}}
+                 "scout": {"name": "Atlas", "hue": 210, "trait": "antenna"}, "mood": "proud", "threads": {"ready_for_review": 2},
+                 "checkin": {"schedule": None}}
         plain = {"id": "ab12", "title": "Fix it", "folder": "/w", "status": "active", "updated": 0, "mood": "worried"}
         result, _ = self._run("list", answers=[[scout, plain]])
         self.assertEqual(result.exit_code, 0, result.output)
-        for words in ("Atlas", "needs you: git", "on call", "Ship it", "Fix it", "something failed", "ab12"):
+        for words in ("Atlas", "2 to review", "on call", "Ship it", "Fix it", "something failed", "ab12"):
             self.assertIn(words, result.output)
 
 

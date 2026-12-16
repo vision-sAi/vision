@@ -20,8 +20,8 @@ a short handover (its brief, latest result, earlier goes, files touched) instead
 A closed thread isn't reopened: a message to it starts a new thread (`follows` it) with that handover, and
 `sweep()` closes threads that finished without changes and sat CLOSE_IDLE_S.
 
-States: working (a worker is at it, or `queued` for a slot), waiting_on_you (a question or an approval),
-ready_for_review (finished with changes), landing (its branch being merged into the project's folder),
+States: working (a worker is at it, or `queued` for a slot), ready_for_review
+(finished with changes), landing (its branch being merged into the project's folder),
 idle (finished without changes, failed or stopped: it can be continued), resolved (closed by the user,
 landed or swept; a message starts a new thread after it).
 
@@ -58,7 +58,7 @@ from pathlib import Path
 from vision.config import DATA_DIR
 
 WORKTREE_DIR = DATA_DIR / "worktrees"
-STATES = ("working", "waiting_on_you", "ready_for_review", "landing", "idle", "resolved")
+STATES = ("working", "ready_for_review", "landing", "idle", "resolved")
 RUN_LOG = 30
 STEP_TIMEOUT_S = 4 * 3600  # one start or follow-up; a voice agent's 30 minutes is too short for background work
 SUMMARY_CHARS = 300
@@ -88,6 +88,12 @@ WRAP_MESSAGE = ("You are near the limit for this go. Stop starting new work: fin
 STOPPED = {"hand": "stopped by hand", "coordinator": "stopped by its scout"}
 DIFF_FILES = 200
 PATCH_CHARS = 60_000
+# A thread never stops to ask the user: one that asks anyway is sent on with this, at most UNASKED times a go,
+# and then stops with what it has (_record).
+UNASKED = 2
+NOBODY_MESSAGE = ("Nobody is there to answer. If it's a choice, make the sensible one and note it in `decisions`. If it's something you "
+                  "may not run, skip it and list it in `findings`. Finish everything else and return your result; if the task "
+                  "can't be finished without it, return status blocked and say why.")
 
 
 def make_worker(base, workdir: str, model: str | None, effort: str | None, denied: list[str] | None, note: str = ""):
@@ -110,8 +116,6 @@ def thread_state(run) -> str:
     """A thread's state from its supervisor run's."""
     if run.state in ("queued", "starting", "running"):
         return "working"
-    if run.state == "waiting_for_user":
-        return "waiting_on_you"
     if run.state == "completed" and (run.result or {}).get("changes"):
         return "ready_for_review"
     return "idle"
@@ -324,6 +328,22 @@ def thread_history(thread: dict, limit: int = 200) -> list[dict]:
     return out[-limit:]
 
 
+def left_open(result: dict, question: str, made: bool) -> dict:
+    """What a thread that still asked something stops with: its result, the question among its findings, and
+    completed when it `made` something to review, else blocked."""
+    return {**result, "status": "completed" if made else "blocked", "question": None,
+            "findings": [*(result.get("findings") or []), f"Left open: {question}"]}
+
+
+def _left_open(thread: dict) -> dict:
+    """A saved thread that was waiting on an answer, as one that has work to review or couldn't finish."""
+    result = thread.get("last_result") or {}
+    question = thread.get("question") or result.get("question") or "it had a question"
+    made = bool(result.get("changes")) or bool(commits_ahead(thread.get("worktree") or "", thread.get("branch") or ""))
+    return {**thread, "state": "ready_for_review" if made else "idle", "question": "", "error": "" if made else question,
+            "last_result": left_open(result, question, made)}
+
+
 class ThreadStore:
     """One project's threads.json. Safe to call from any thread."""
 
@@ -338,6 +358,8 @@ class ThreadStore:
         for t in data if isinstance(data, list) else []:
             if isinstance(t, dict) and t.get("id") and t.get("state") in STATES:
                 self._threads[t["id"]] = t
+            elif isinstance(t, dict) and t.get("id") and t.get("state") == "waiting_on_you":
+                self._threads[t["id"]] = _left_open(t)  # from before threads stopped asking
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -424,11 +446,8 @@ class ProjectThreads:
         self._over: dict[str, str] = {}  # threads stopped at their limit → which limit, for their record
         self._kept: dict[str, float] = {}  # sweep: thread id → the run (its `at`) it was last found to have commits at
         self.on_activity: Callable[[dict], None] | None = None  # an event went into the project's activity log
-        # A scout's rules (projects.py): (ask, deny) permission rules for its threads, and where a call that asks
-        # first files its approval request: (thread id, tool, input, rule) → the approval's id.
+        # A scout's rules (projects.py): (ask, deny) permission rules for its threads.
         self.rules: Callable[[], tuple[list[str], list[str]]] | None = None
-        self.on_approval: Callable[[str, str, dict, str | None], str | None] | None = None
-        self._allowed: dict[str, list[str]] = {}  # thread id → calls the user approved once, shared with its live worker
         self._states = {t["id"]: t["state"] for t in self.store.list()}  # as last seen, for the activity log
         self._states_lock = threading.Lock()  # its own: _changed is called with self._lock held at times
 
@@ -623,7 +642,7 @@ class ProjectThreads:
                     threading.Thread(target=self._go, args=(t, pending), daemon=True, name=f"thread-{t['id']}").start()
 
     def _note(self, thread: dict) -> str:
-        others = [t["title"] for t in self.store.list() if t["id"] != thread["id"] and t["state"] in ("working", "waiting_on_you")]
+        others = [t["title"] for t in self.store.list() if t["id"] != thread["id"] and t["state"] == "working"]
         lines = [(f'You are the thread "{thread["title"]}" of the user\'s project "{self.project.get("title", "")}". '
                   f"The project's goal: {self.project.get('goal', '').strip()}")]
         if instructions := (self.project.get("instructions") or "").strip():
@@ -677,8 +696,9 @@ class ProjectThreads:
             import dataclasses
 
             cfg = dataclasses.replace(base, mode="auto")  # nobody is there to approve a plan; approval rules still hold
+            note = self._note(thread)
             if self.rules is not None:
-                from vision.projects import goes_alone, owns
+                from vision.projects import curl_rule, effective_rules, goes_alone, owns
 
                 ask, deny = self.rules()
                 cfg = dataclasses.replace(cfg, ask_tools=list(ask), denied_tools=list(deny), allow_tools=[])  # a scout's rules have no exceptions
@@ -686,34 +706,35 @@ class ProjectThreads:
                 # ask-first list every delegated run gets: told it may push, a thread pushes. One left to
                 # work on its own also reaches the user's other machines (a build or a simulator there).
                 denied = [rule for rule in denied or [] if not owns(rule, alone=goes_alone(self.project))]
-            worker = make_worker(cfg, thread["workdir"], model, effort, denied, note=self._note(thread))
-            tid = thread["id"]
-            worker.allowed_once = self._allowed_list(tid)
-            worker.on_allowed_used = lambda call: self.store.update(tid, allowed=list(self._allowed_list(tid)))
-            if self.on_approval is not None:
-                worker.on_approval = lambda tool, args, rule: self.on_approval(tid, tool, args, rule)
+                if effective_rules(self.project)["publish"] == "does":
+                    # Without `gh` a pull request is opened with curl, which that list catches too: here its curl
+                    # rules ask instead (last, so any other rule a command falls under is seen first), and
+                    # toolrules.gate lets the pull request through.
+                    cfg.ask_tools += [r for rule in denied if (r := curl_rule(rule))]
+                    denied = [rule for rule in denied if not curl_rule(rule)]
+                    note += ("\nYou may push your branch and open its pull request without asking. Where there's no `gh`, "
+                             "`curl -X POST https://api.github.com/repos/<owner>/<repo>/pulls` with the JSON in a file "
+                             "(`-d @file`) runs without approval too: do it rather than return needs_input for it. "
+                             "Any other curl that posts something isn't yours to run. Once it's open, wait for its checks and "
+                             "fix what fails. Never merge it: that's decided after your result.")
+                note += ("\nNobody is there to answer a question, so never return needs_input in this thread. Where something "
+                         "is open, make the sensible choice and note it in `decisions`. Skip what you may not run"
+                         + (f" (refused here: {', '.join(denied)})" if denied else "")
+                         + ", finish the rest and list it in `findings`. Return blocked only when the task itself can't be done.")
+            worker = make_worker(cfg, thread["workdir"], model, effort, denied, note=note)
+            if getattr(worker, "cfg", None) is not None:
+                worker.cfg.approval_rules = []  # the note says to skip those, not to come back and ask
+            worker.unattended = True  # so does toolrules.gate, for a call that asks first
             return worker
         return build
-
-    def _allowed_list(self, tid: str) -> list[str]:
-        with self._states_lock:
-            if tid not in self._allowed:
-                self._allowed[tid] = list((self.store.get(tid) or {}).get("allowed") or [])
-            return self._allowed[tid]
-
-    def allow(self, tid: str, call: str) -> None:
-        """Let one call the user approved through, once: in the worker running now, and in the next go's."""
-        allowed = self._allowed_list(tid)
-        allowed.append(call)
-        self.store.update(tid, allowed=list(allowed))
 
     def _task(self, thread: dict) -> dict:
         from vision.delegation import build_task
 
         return build_task(thread["objective"], agent_label=thread["model"], effort=thread["effort"], workdir=thread["workdir"],
                           mode="auto", channel="text", recent=[thread["context"]] if thread.get("context") else None,
-                          constraints=[("This is a project thread: it runs in the background while the user is away. "
-                                        "Return needs_input only for a real decision or an approval you need.")])
+                          constraints=["This is a project thread: it runs in the background while the user is away. "
+                                       "Never return needs_input: decide, or skip it and say so."])
 
     def _hooks(self, thread: dict) -> dict:
         from vision.models import model_label
@@ -780,6 +801,12 @@ class ProjectThreads:
                                              approval=True, factory=self._factory(thread), key=f"thread:{tid}:{run_id}",
                                              channel="thread", session_id=session or None, opening=opening, run_id=run_id,
                                              **self._hooks(thread))
+            for _ in range(UNASKED):
+                with self._lock:
+                    halted = self._suspended or tid in self._held or tid in self._stopping
+                if halted or run.state != "waiting_for_user" or run.output_tokens > self.supervisor.cfg.router.max_output_tokens:
+                    break
+                run = self.supervisor.answer(run.id, NOBODY_MESSAGE, **self._hooks(thread))
         except Exception as e:  # noqa: BLE001  (a thread that can't start says why)
             if self._suspended:
                 return
@@ -840,7 +867,13 @@ class ProjectThreads:
         error = run.error if state == "idle" else ""
         if on_purpose and state == "idle":
             error = self._stopped_by.pop(tid, "") or error  # who stopped it, not just "cancelled"
-        status = run.state
+        status, question = run.state, run.question or ""
+        if run.state == "waiting_for_user" and state != "resolved":
+            # It still asks, with nobody to answer: what it made is there to review, else it couldn't finish.
+            made = bool(r.get("changes")) or bool(commits_ahead(prev.get("worktree") or "", prev.get("branch") or ""))
+            r = left_open(r, question, made)
+            state, error, status = ("ready_for_review", "", "completed") if made else ("idle", question, "blocked")
+            question = ""
         if over:
             # Stopped at its limit: what it committed is there to review; else it waits to be told to carry on.
             ahead = commits_ahead(prev.get("worktree") or "", prev.get("branch") or "")
@@ -857,7 +890,7 @@ class ProjectThreads:
             "findings": [_cut(f, FINDING_CHARS) for f in (r.get("findings") or [])[:5]], "changes": list(r.get("changes") or [])[:20],
             "duration_s": round(time.monotonic() - began, 1), "tokens_out": run.output_tokens},
             state=state, queued=False, pending=None, run_id=run.id, session_id=run.session_id or prev.get("session_id") or "",
-            activity="", last_result=r or None, question=run.question or "", error=error,
+            activity="", last_result=r or None, question=question, error=error,
             context_tokens=int(context[0]) if isinstance(context, tuple) and context else int(prev.get("context_tokens") or 0),
             tokens_out=int(prev.get("tokens_out") or 0) + run.output_tokens, reported=state == "resolved" or on_purpose, told="")
         self._changed(t)
@@ -889,7 +922,7 @@ class ProjectThreads:
 
     # -- talking to a thread
     def tell(self, ref: str, message: str) -> dict:
-        """A message to one thread: steers it while it works, answers it when it asks, gives it more work
+        """A message to one thread: steers it while it works, gives it more work
         when it has stopped, in a fresh session when its own has grown heavy or cold (why_fresh). A closed
         one isn't reopened: a new thread follows it, and that is what's returned."""
         message = message.strip()
@@ -921,7 +954,7 @@ class ProjectThreads:
                            context=thread.get("brief") or "", uses=[thread["id"]], follows=thread["id"])
             self._changed(self.store.update(thread["id"], followed_by=t["id"]))
             return t
-        kind = "answer" if thread["state"] == "waiting_on_you" else "continue"
+        kind = "continue"
         changes: dict = {}
         if not os.path.isdir(thread["workdir"]):
             # Its worktree went: a fresh session in a new one (a session can't move folders), handed what it did.

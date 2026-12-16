@@ -33,7 +33,7 @@ from vision.config import DATA_DIR
 
 TOKENS = DATA_DIR / "live_activity.json"
 ATTRIBUTES_TYPE = "VisionThreadsAttributes"  # the Swift type the app's extension draws
-SHOWN = ("waiting_on_you", "working", "landing", "ready_for_review")  # on the card, in this order
+SHOWN = ("working", "landing", "ready_for_review")  # on the card, in this order
 ROWS = 4  # names on the card; the counts cover the rest
 TITLE_MAX = 60
 LINGER_S = 15 * 60  # the "all done" card stays this long after the last thread stops
@@ -48,13 +48,13 @@ def summary(threads: list[dict]) -> dict:
     shown.sort(key=lambda t: (SHOWN.index(t["state"]), -(t.get("updated") or 0)))
     rows = [{"title": str(t.get("title") or "Thread")[:TITLE_MAX], "state": t["state"]} for t in shown[:ROWS]]
     count = lambda *states: sum(1 for t in threads if t.get("state") in states)  # noqa: E731
-    return {"rows": rows, "working": count("working", "landing"), "needsYou": count("waiting_on_you"),
+    return {"rows": rows, "working": count("working", "landing"), "needsYou": 0,  # the app's type has it
             "ready": count("ready_for_review")}
 
 
 def active(state: dict | None) -> bool:
-    """A card is wanted: something is working or waiting on you."""
-    return bool(state) and (state["working"] > 0 or state["needsYou"] > 0)
+    """A card is wanted: something is working."""
+    return bool(state) and state["working"] > 0
 
 
 def tokens(path: Path | None = None) -> dict:
@@ -128,18 +128,14 @@ def payload(event: str, state: dict, now: float | None = None, key: str = "") ->
         aps["alert"] = {"title": "Vision", "body": headline(state)}
     elif event == "end":
         aps["dismissal-date"] = int(now + LINGER_S)
-    elif state["needsYou"]:
-        aps["alert"] = {"title": "Vision", "body": headline(state)}  # waiting on you: worth lighting the screen
     return {"aps": aps}
 
 
 def headline(state: dict) -> str:
-    """"2 threads working · 1 needs you", "All done · 1 ready to review"."""
+    """"2 threads working · 1 ready to review", "All done · 1 ready to review"."""
     parts = []
     if state["working"]:
         parts.append(f"{state['working']} thread{'s' * (state['working'] != 1)} working")
-    if state["needsYou"]:
-        parts.append(f"{state['needsYou']} need{'s' * (state['needsYou'] == 1)} you")
     if not parts:
         parts.append("All done")
     if state["ready"]:

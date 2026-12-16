@@ -141,7 +141,7 @@ class ServerTest(unittest.TestCase):
             self.assertIn("Bash(sudo:*)", got["deny"])
             self.assertIn("Bash(sudo:*)", got["builtin"])
             self.assertEqual([s["action"] for s in got["scouts"]], ["land", "publish", "send", "destructive"])
-            self.assertEqual(got["scouts"][1]["leash"], {"checkins": "asks", "autonomous": "does"})
+            self.assertEqual(got["scouts"][1]["leash"], {"checkins": "does", "autonomous": "does"})
 
             chat = self.hub.open_chat()
             p = tc.post("/projects", json={"goal": "Ship it", "workdir": self.dir.name, "settings": {"leash": "autonomous"}},

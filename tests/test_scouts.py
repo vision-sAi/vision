@@ -14,7 +14,7 @@ import _nopush  # noqa: F401  (keeps the suite off the real phones)
 from test_projects import _Brain
 
 from vision import projects
-from vision.projects import (ACTIVITY_KEEP, CHECKIN_PREFIX, PROUD_S, SCOUT_NAMES, STILL_WAITING_S, TRAITS, ProjectStore,
+from vision.projects import (ACTIVITY_KEEP, CHECKIN_PREFIX, PROUD_S, SCOUT_NAMES, TRAITS, ProjectStore,
                              activity, checkin_message, checkin_of, checkins, clean, fold_checkins, log_activity, mood,
                              record_checkin, suggest_scout, thread_event, unwrap_turn)
 from vision.runs import ProjectThreads
@@ -115,9 +115,9 @@ class MoodTest(unittest.TestCase):
             ([_t("working", activity="inspecting the workspace", id="a"), _t("working", activity="editing files", id="b")], "focused"),
             ([_t("working", activity="running tests"), _t("resolved", landed=self.NOW)], "focused"),
             ([_t("working", paused=True, activity="paused")], "asleep"),
-            ([_t("ready_for_review", updated=self.NOW - 60), _t("working")], "needs_you"),
-            ([_t("waiting_on_you", updated=self.NOW - STILL_WAITING_S)], "still_waiting"),
-            ([_t("waiting_on_you", updated=self.NOW, id="a"), _t("idle", error="boom", id="b")], "worried"),
+            ([_t("ready_for_review", updated=self.NOW - 60), _t("working")], "focused"),
+            ([_t("ready_for_review", updated=self.NOW - 24 * 3600)], "proud"),  # done, not stuck
+            ([_t("ready_for_review", updated=self.NOW, id="a"), _t("idle", error="boom", id="b")], "worried"),
             ([_t("idle", last_result={"status": "blocked"})], "worried"),
             ([_t("idle", last_result={"status": "done"})], "asleep"),
             ([_t("resolved", error="boom")], "asleep"),  # closed: no longer anyone's worry
@@ -149,8 +149,6 @@ class ActivityTest(unittest.TestCase):
         self.assertIsNone(thread_event("working", _t("working")))
         self.assertIsNone(thread_event("working", _t("landing")))
         self.assertEqual(thread_event("idle", _t("working", title="Tray"))[0], "continued")
-        kind, text = thread_event("working", _t("waiting_on_you", title="Tray", question="Push it?"))
-        self.assertEqual((kind, text), ("needs_you", "“Tray” needs you: Push it?"))
         self.assertEqual(thread_event("working", _t("ready_for_review", last_result={"summary": "fixed"}))[0], "ready")
         self.assertEqual(thread_event("working", _t("idle", error="boom"))[0], "failed")
         self.assertEqual(thread_event("working", _t("idle", last_result={"summary": "looked"}))[0], "finished")
@@ -164,9 +162,9 @@ class ActivityTest(unittest.TestCase):
         log = ProjectThreads._log_change
         log(pt, _t("working", id="new", title="New"))
         log(pt, _t("working", id="new", title="New", activity="editing files"))  # a tool call: no line
-        log(pt, _t("waiting_on_you", id="old", title="Old", question="ok?"))
-        self.assertEqual([e["kind"] for e in seen], ["started", "needs_you"])
-        self.assertEqual([e["kind"] for e in activity(self.folder)], ["needs_you", "started"])
+        log(pt, _t("ready_for_review", id="old", title="Old"))
+        self.assertEqual([e["kind"] for e in seen], ["started", "ready"])
+        self.assertEqual([e["kind"] for e in activity(self.folder)], ["ready", "started"])
         self.assertEqual(seen[1]["thread"], "old")
 
 
@@ -228,27 +226,27 @@ class ServerTest(unittest.TestCase):
             self.assertIn(p["scout"]["name"], SCOUT_NAMES)
             self.assertEqual(tc.post("/projects", json={"id": p["id"], "scout": {"trait": "wings"}}, headers=self.auth).status_code, 400)
 
-            # A thread starts asking: the project goes out again with its new mood.
+            # A thread finishes: the project goes out again with its new mood.
             pid = p["id"]
-            self.hub.threads[pid] = _Threads([_t("waiting_on_you", updated=time.time())])
-            self.hub.thread_changed(pid, _t("waiting_on_you"))
+            self.hub.threads[pid] = _Threads([_t("ready_for_review", updated=time.time())])
+            self.hub.thread_changed(pid, _t("ready_for_review"))
             frame = None
             for _ in range(20):
                 frame = ws.receive_json()
-                if frame["type"] == "project" and frame["project"]["mood"] == "needs_you":
+                if frame["type"] == "project" and frame["project"]["mood"] == "proud":
                     break
-            self.assertEqual(frame["project"]["mood"], "needs_you")
-            # Time alone can change it: hours later it's still waiting.
-            self.hub.threads[pid] = _Threads([_t("waiting_on_you", updated=time.time() - STILL_WAITING_S - 5)])
+            self.assertEqual(frame["project"]["mood"], "proud")
+            # Time alone can change it: an hour after landing, it rests.
+            self.hub.threads[pid] = _Threads([_t("resolved", landed=time.time() - PROUD_S - 5)])
             self.hub.moods_changed()
             for _ in range(20):
                 frame = ws.receive_json()
                 if frame["type"] == "project":
                     break
-            self.assertEqual(frame["project"]["mood"], "still_waiting")
+            self.assertEqual(frame["project"]["mood"], "asleep")
 
             log_activity(self.hub.projects.root / pid, "started", "Started “A”", at=10)
-            log_activity(self.hub.projects.root / pid, "needs_you", "“A” needs you: ok?", at=20)
+            log_activity(self.hub.projects.root / pid, "ready", "“A” is ready for review: ok", at=20)
             events = tc.get(f"/projects/{pid}/activity", headers=self.auth).json()["events"]
             self.assertEqual([e["at"] for e in events], [20, 10])
             self.assertEqual(len(tc.get(f"/projects/{pid}/activity", params={"since": 15}, headers=self.auth).json()["events"]), 1)
@@ -372,8 +370,8 @@ class CheckinServerTest(unittest.TestCase):
             self.assertEqual(tc.get(f"/projects/{p['id']}", headers=self.auth).json()["checkin"]["last"]["needs_you"], 1)
             kinds = [e["kind"] for e in tc.get(f"/projects/{p['id']}/activity", headers=self.auth).json()["events"]]
             self.assertEqual(kinds[:2], ["checkin_done", "checkin"])
-            # One push, because something needs the user (notify is needs_you).
-            self.assertEqual(self.pushed, [("Atlas sent a status report · 1 needs you", "Fixed the tray icon on its branch.")])
+            # One push, because there's work to review (notify is needs_you).
+            self.assertEqual(self.pushed, [("Atlas sent a status report · 1 to review", "Fixed the tray icon on its branch.")])
 
     def test_schedule_skips_and_catch_up(self):
         from fastapi.testclient import TestClient
@@ -458,10 +456,8 @@ class QuickScoutTest(unittest.TestCase):
             self.assertEqual(alone["leash"], "autonomous")
             self.assertEqual(tc.post("/scouts", json={"text": "every morning"}, headers=self.auth).status_code, 400)
 
-    def test_needs_gathers_every_scouts_asks(self):
+    def test_needs_gathers_every_scouts_work_to_review(self):
         from fastapi.testclient import TestClient
-
-        from vision.projects import add_approval
 
         with TestClient(self.server.create_app(self.hub)) as tc:
             a = tc.post("/projects", json={"goal": "Ship it", "workdir": self.dir.name, "scout": {"name": "Atlas"}}, headers=self.auth).json()
@@ -472,14 +468,12 @@ class QuickScoutTest(unittest.TestCase):
                  "workdir": self.dir.name, "last_result": {"summary": "Fixed the tray"}},
                 {"id": "t2", "title": "Icons", "state": "working", "updated": now, "workdir": self.dir.name}]))
             (self.hub.projects.root / b["id"] / "threads.json").write_text(json.dumps([
-                {"id": "t3", "title": "Style", "state": "waiting_on_you", "question": "British or US spelling?",
+                {"id": "t3", "title": "Style", "state": "ready_for_review", "last_result": {"summary": "British spelling"},
                  "updated": now - 30, "workdir": self.dir.name}]))
-            approval, _ = add_approval(self.hub.projects.root / a["id"], target="coordinator", tool="Bash",
-                                       tool_input={"command": "git push"}, rule="Bash(git push:*)", title="Atlas")
             needs = tc.get("/needs", headers=self.auth).json()
             self.assertEqual([(n["kind"], n["name"], n["id"]) for n in needs],
-                             [("approval", "Atlas", approval["id"]), ("question", "Wren", "t3"), ("review", "Atlas", "t1")])
-            self.assertEqual((needs[1]["text"], needs[2]["can_apply"]), ("British or US spelling?", True))
+                             [("review", "Wren", "t3"), ("review", "Atlas", "t1")])
+            self.assertEqual((needs[0]["text"], needs[0]["can_apply"], needs[1]["can_apply"]), ("British spelling", False, True))
 
 
 def asyncio_run(hub, coro):
