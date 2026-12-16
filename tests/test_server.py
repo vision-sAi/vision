@@ -487,7 +487,7 @@ class WidgetTests(unittest.TestCase):
         hub = server.Hub(cfg, _StubBrain(cfg.brain), "tok", log=lambda *_: None, open_initial=False)
         threads = {"p1": [{"id": "a", "title": "Fix the flaky test", "state": "working", "updated": 1},
                           {"id": "b", "title": "Old idea", "state": "idle", "updated": 2}],
-                   "p2": [{"id": "c", "title": "Pick a database", "state": "waiting_on_you", "updated": 3},
+                   "p2": [{"id": "c", "title": "Pick a database", "state": "landing", "updated": 3},
                           {"id": "d", "title": "Land the docs", "state": "ready_for_review", "updated": 4}]}
         hub.projects = SimpleNamespace(list=lambda: [{"id": "p1", "title": "Vision"}, {"id": "p2", "title": "Homelab"}],
                                        root=Path("/nonexistent"))
@@ -512,10 +512,10 @@ class WidgetTests(unittest.TestCase):
                   "enabled": True, "next_run": 1792300000.0, "repeat": "once"},
                  {"id": "t2", "title": "Off", "prompt": "off", "enabled": False, "next_run": None}]
         g = self.hub(tasks).glance()
-        self.assertEqual((g["threads"]["working"], g["threads"]["needsYou"], g["threads"]["ready"]), (1, 1, 1))
+        self.assertEqual((g["threads"]["working"], g["threads"]["needsYou"], g["threads"]["ready"]), (2, 0, 1))
         self.assertEqual([(r["title"], r["project"], r["project_title"]) for r in g["threads"]["rows"]], [
-            ("Pick a database", "p2", "Homelab"),       # waiting on you first, as the Lock Screen card has it
-            ("Fix the flaky test", "p1", "Vision"),
+            ("Fix the flaky test", "p1", "Vision"),     # working first, as the Lock Screen card has it
+            ("Pick a database", "p2", "Homelab"),
             ("Land the docs", "p2", "Homelab"),
         ], "an idle thread is not shown")
         self.assertEqual(g["usage"], [{"provider": "claude", "label": "Claude",
@@ -578,7 +578,7 @@ class WidgetTests(unittest.TestCase):
         with patch.object(server.Hub, "warm_up", lambda self: None), TestClient(server.create_app(hub)) as tc:
             self.assertEqual(tc.get("/widgets").status_code, 401)
             body = tc.get("/widgets", headers={"Authorization": "Bearer tok"}).json()
-            self.assertEqual(body["threads"]["working"], 1)
+            self.assertEqual(body["threads"]["working"], 2)
             hub.projects.list = lambda: []  # hello lists each project in full, which these stand-ins can't
             self.assertTrue(tc.get("/health", headers={"Authorization": "Bearer tok"}).json()["widgets"])
 
