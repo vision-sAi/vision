@@ -901,7 +901,7 @@ struct ChatView: View {
             // (From the top of the content, the insets taken off, which is what `scrollTo(y:)` counts in.)
             .onScrollGeometryChange(for: [CGFloat].self) {
                 [$0.contentOffset.y + $0.contentInsets.top, max(0, $0.contentSize.height - $0.containerSize.height)]
-            } action: { _, at in
+            } action: { was, at in
                 let y = at[0], bottom = at[1]
                 drawerHold.y = y
                 if !showChats && !drawerAway { drawerHold.rest = y }
@@ -924,6 +924,14 @@ struct ChatView: View {
                         proxy.scrollTo("bottom", anchor: .bottom)
                         DispatchQueue.main.async { drawerHold.putting = false }
                     }
+                    return
+                }
+                // The reader has scrolled off while the rest of the thread is still landing above: each batch pushes
+                // everything down by its height, and left alone the page skipped that far back mid-flick. Moved along
+                // with it on the scroll view itself, which takes in this frame and leaves a flick its speed.
+                if drawerHold.landing, pinnedTurn == nil, was.count == 2 {
+                    let grew = bottom - was[1]
+                    if grew > 1, abs(y - (was[0] + grew)) > grew / 2 { shotter.shift(by: grew) }
                     return
                 }
                 if opening { return }
@@ -1154,6 +1162,7 @@ struct ChatView: View {
     /// the old bottom's offset, near the top of the full thread, on screen for a few frames.
     private func stageIn() {
         heldBack = max(0, shown.count - 12)
+        drawerHold.landing = false
         guard heldBack > 0 else { return }
         // The generation, not the chat id: hopping A → B → A quickly must not let A's first timer land early.
         let generation = openGeneration
@@ -1183,9 +1192,12 @@ struct ChatView: View {
         let landed = Perf.begin("Land history")
         var still = Transaction()
         still.disablesAnimations = true
+        drawerHold.landing = true
         withTransaction(still) { heldBack = max(0, heldBack - 16) }
         DispatchQueue.main.async { Perf.end("Land history", landed) }
-        if heldBack > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { land(generation) } }
+        if heldBack > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { land(generation) } } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { if heldBack == 0 { drawerHold.landing = false } }
+        }
     }
 
     /// A user turn that has just landed and is not pinned yet.  Sent from the phone it arrives alone; sent from the
@@ -2499,6 +2511,8 @@ final class DrawerHold {
     var trips = 0
     /// Our own put-back is being applied.
     var putting = false
+    /// Held-back history is landing above (see `land`): the reader's place is kept as it does.
+    var landing = false
 }
 
 // PROBE-TEMP: what the transcript did, to Documents/probe.log.
@@ -2629,6 +2643,17 @@ private struct TranscriptShotter: UIViewRepresentable {
         private let views = NSHashTable<UIView>.weakObjects()
 
         func add(_ view: UIView) { views.add(view) }
+
+        /// The transcript moved down by this much, in place: for content that has just grown above the reader.
+        func shift(by dy: CGFloat) {
+            for view in views.allObjects where view.window != nil {
+                var v = view.superview
+                while let next = v, !(next is UIScrollView) { v = next.superview }
+                guard let scroll = v as? UIScrollView else { continue }
+                scroll.contentOffset.y += dy
+                return
+            }
+        }
 
         func take() -> UIImage? {
             for view in views.allObjects where view.window != nil {
