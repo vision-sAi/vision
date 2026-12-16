@@ -805,6 +805,40 @@ class MultiChatTests(unittest.TestCase):
                 unknown = tc.get("/models", headers=auth, params={"chat": chat, "model": "nope"}).json()
                 self.assertEqual(unknown["efforts"], own["efforts"])
 
+    def test_a_turn_failing_for_want_of_a_login_says_so_and_offers_to_sign_in(self):
+        from fastapi.testclient import TestClient
+
+        def failing(self, text, **kw):
+            turn = _Turn("", "sess-x")
+            turn.error, turn.is_error = "no auth method id provided", True
+            return turn
+
+        hub = self._hub()
+        auth = {"Authorization": "Bearer tok"}
+        logged_in = {"value": False}
+        with tempfile.TemporaryDirectory() as live, patch("vision.link.LIVE_DIR", __import__("pathlib").Path(live)), \
+             patch.object(server.Hub, "warm_up", lambda self: None), \
+             patch("vision.sessions.session_history", lambda provider, sid, limit=0, **kw: []), \
+             patch.object(_StubBrain, "ask", failing), \
+             patch("vision.cli._turn_brain", lambda brain, conv, voice, text="", **kw: brain), \
+             patch("vision.clis.login_status", lambda name, **kw: (logged_in["value"], "")), \
+             patch("vision.clis.sign_in", lambda name: (logged_in.update(value=True) or True, "")):
+            with TestClient(server.create_app(hub)) as tc, tc.websocket_connect("/ws", headers=auth) as ws:
+                chat = ws.receive_json()["chats"][0]["chat"]
+                ws.send_json({"type": "message", "chat": chat, "text": "hi"})
+                done = self._drain(ws, lambda ev, _: ev["type"] == "done")[-1]
+                self.assertEqual((done["error"], done["login"]), ("Claude isn't signed in on this computer.", "claude"))
+                row = tc.get("/history", params={"chat": chat}, headers=auth).json()[-1]
+                self.assertEqual(row.get("login"), "claude")  # the app reloads the transcript: the button survives that
+                ws.send_json({"type": "provider_login", "chat": chat, "provider": "claude"})
+                toasts = self._drain(ws, lambda ev, all_: sum(e["type"] == "toast" for e in all_) == 2)
+                self.assertEqual([e["text"] for e in toasts if e["type"] == "toast"][-1], "Signed in to Claude. Retry the message.")
+                # Signed in, a failure is reported as the CLI said it.
+                ws.send_json({"type": "message", "chat": chat, "text": "again"})
+                done = self._drain(ws, lambda ev, _: ev["type"] == "done")[-1]
+                self.assertEqual(done["error"], "no auth method id provided")
+                self.assertNotIn("login", done)
+
     def test_a_reply_says_how_long_it_took_and_how_long_it_has_been_going(self):
         from fastapi.testclient import TestClient
 

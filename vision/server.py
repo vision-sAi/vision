@@ -1505,6 +1505,11 @@ class Chat:
             reply, session_id, model = turn.text, turn.session_id, turn.model
         except Exception as e:  # noqa: BLE001
             error, reply, session_id, model = str(e), self.partial, self.brain.session_id, None
+        login = ""  # the provider to sign in to, when that is why the turn failed (the apps offer a Sign in button)
+        if error and error != "cancelled":
+            out = await loop.run_in_executor(None, _signed_out, self.brain.provider)
+            if out:
+                error, login = out, self.brain.provider
         if wire:
             try:
                 await loop.run_in_executor(None, wire.finish)  # flush the last sentence
@@ -1525,6 +1530,11 @@ class Chat:
             self.journal.append("done", text=reply, error=error,
                                 session_id=session_id or self.brain.session_id)
         entries = _turn_entries(text, reply, error, self.partial, list(self.agents.values()), self._steers, list(self.tools.values()))
+        if login:
+            for row in reversed(entries):
+                if row.get("role") == "assistant" and row.get("error"):
+                    row["login"] = login
+                    break
         took = int((time.time() - self._started) * 1000)  # the last part: an earlier one's time is in _parts
         _timed(entries, took, self._parts)
         with self._lock:
@@ -1538,6 +1548,7 @@ class Chat:
             "type": "done",
             "text": reply,
             "error": error,
+            **({"login": login} if login else {}),
             "busy": bool(self._pending),
             "session_id": session_id or self.brain.session_id,
             "history_id": self.history_id,
@@ -1575,6 +1586,15 @@ def _split_timer(chat) -> None:
 _assistant_entry = agentlog.assistant_entry
 _turn_entries = agentlog.turn_entries
 _record_agents = agentlog.record_turn
+
+
+def _signed_out(provider: str) -> str:
+    from vision.clis import signed_out
+
+    try:
+        return signed_out(provider)
+    except Exception:  # noqa: BLE001 - the turn's own error stands
+        return ""
 
 
 def _title_from(text: str, limit: int = 60) -> str:
@@ -1941,6 +1961,7 @@ class Hub:
         # has not dialled in yet. "Open on computer" opens one window per chat.
         self.mirrors: dict[str, dict] = {}
         self._opening: dict[str, float] = {}
+        self._signing_in: set[str] = set()  # providers whose login is running here (provider_login)
         self._dedupe_lock = threading.Lock()
         from vision.phoneactions import PhoneActions
 
@@ -3619,6 +3640,31 @@ class Hub:
                 await ws.send_json({"type": "toast", "text": "This chat is open in a terminal: use ! there."})
             elif command:
                 asyncio.ensure_future(chat.run_shell(command))
+        elif kind == "provider_login":
+            # A Sign in button under a "not signed in" error: run that provider's login here (it opens the
+            # browser on this computer) and say how it went.
+            name = str(msg.get("provider") or "")
+            from vision.clis import login_cmd, sign_in
+            from vision.models import provider_label
+
+            if not login_cmd(name):
+                await ws.send_json({"type": "toast", "text": "That provider has no sign-in."})
+                return
+            label = provider_label(name)
+            if name in self._signing_in:
+                await ws.send_json({"type": "toast", "text": f"Already signing in to {label}: finish it in the browser on the computer."})
+                return
+            self._signing_in.add(name)
+            await ws.send_json({"type": "toast", "text": f"Signing in to {label}: finish it in the browser on the computer."})
+            try:
+                ok, why = await asyncio.to_thread(sign_in, name)
+            finally:
+                self._signing_in.discard(name)
+            text = f"Signed in to {label}. Retry the message." if ok else f"{label} sign-in didn't finish: {why}"
+            try:
+                await ws.send_json({"type": "toast", "text": text})
+            except Exception:  # noqa: BLE001 - the app went away meanwhile
+                pass
         elif kind == "shell_stop":
             if isinstance(chat, Chat):
                 await asyncio.to_thread(chat.stop_shell)

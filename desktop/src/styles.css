@@ -752,6 +752,8 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
   background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger);
 }
 .reply-error svg.icon { margin-top: 2px; }
+.reply-error > span { flex: 1; }
+.reply-error .sign-in { flex: none; margin: -4px -4px -4px 0; color: var(--text); }
 .sent-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; margin-bottom: 5px; }
 .file-chip { font-size: 12px; padding: 3px 9px; border-radius: 8px; border: 1px solid var(--line); color: var(--dim); }
 .msg.queued .link { font-size: 12px; }

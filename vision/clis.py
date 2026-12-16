@@ -167,6 +167,48 @@ def login_status(provider: str, *, thorough: bool = False) -> tuple[bool, str]:
         return False, str(e) or type(e).__name__
 
 
+def signed_out(provider: str) -> str:
+    """After a failed turn: a plain line saying the provider's CLI isn't signed in on this computer, or ''
+    when it is (or has no login to check). The CLIs' own words for it vary and say little ("no auth
+    method id provided"), so this asks the CLI rather than reading the error."""
+    p = _registry.get(provider)
+    if p is None or not p.login_cmd:
+        return ""
+    ok, _detail = login_status(provider)
+    return "" if ok else f"{p.label} isn't signed in on this computer."
+
+
+def login_cmd(provider: str) -> list[str]:
+    """The command that signs a provider's CLI in, with the CLI found where it is installed (it may not
+    be on PATH yet); [] for a provider with no login."""
+    from vision.welcome import _exe
+
+    p = _registry.get(provider)
+    if p is None or not p.login_cmd:
+        return []
+    return [_exe(p), *p.login_cmd[1:]]
+
+
+def sign_in(provider: str, timeout: float = 600) -> tuple[bool, str]:
+    """Run a provider's login on this computer (it opens the browser here) and wait for it to finish,
+    then check it took. (ok, detail); never raises."""
+    cmd = login_cmd(provider)
+    if not cmd:
+        return False, "it has no sign-in"
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace",
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return False, "the sign-in wasn't finished in time"
+    except Exception as e:  # noqa: BLE001 - not installed, or it could not be started
+        return False, str(e) or type(e).__name__
+    ok, detail = login_status(provider)
+    if ok:
+        return True, ""
+    said = (r.stderr or r.stdout or "").strip().splitlines()
+    return False, said[-1][:200] if said else detail
+
+
 def works(provider: str) -> tuple[bool, str]:
     """Whether a provider can really take a turn, beyond providers.ready's quick look: a CLI is logged
     in, a server lists its models (a port that merely answers is not one). (ok, detail); never raises."""
