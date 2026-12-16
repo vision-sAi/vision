@@ -6,7 +6,7 @@
   const now = Date.now() / 1000;
   const D = 86400;
   const chat = (id, title, ago, more = {}) => ({
-    type: "chat", chat: id, source: "server", title, model: "Opus 5.5", model_id: "opus", effort: "high",
+    type: "chat", chat: id, source: "server", title, provider: "claude", model: "Opus 5.5", model_id: "opus", effort: "high",
     folder: "~/code/vision", busy: false, waiting: false, questions: [], queued: [], updated: now - ago, mode: "auto", ...more,
   });
   const CHATS = [
@@ -17,6 +17,14 @@
     chat("c5", "Compare NAS drives", 12 * D, { folder: "~", pinned: true }),
     chat("c6", "Homelab backup plan", 50 * D, { folder: "~" }),
     chat("sc1", "Vision desktop app", 120, { project: "p1" }),
+  ];
+  // GET /sessions: every earlier conversation, any provider, newest first (the History sheet).
+  const SESSIONS = [
+    { id: "s-1", title: "Fix the flaky upload test", age: "10m", updated: now - 600, provider: "claude", model: "Opus 5.5", effort: "high", current: true, chat: "c1" },
+    { id: "s-2", title: "Why is the Plex transcoder pinning a core", age: "3h", updated: now - 3 * 3600, provider: "codex", model: "GPT-5.5", effort: "medium", current: false, chat: null },
+    { id: "s-3", title: "Plan the garden beds for spring", age: "1d", updated: now - D - 3600, provider: "claude", model: "Sonnet 5.5", current: false, chat: null },
+    { id: "s-4", title: "Grocery list for the week", age: "4d", updated: now - 4 * D, provider: "grok", model: "Grok 5", current: false, chat: null },
+    { id: "s-5", title: "Rewrite the README intro", age: "40d", updated: now - 40 * D, provider: "claude", model: "Opus 5.5", current: false, chat: null },
   ];
   // Every project is a scout (vision/projects.py): a name, colour and trait, and the mood the server works out.
   const PROJECTS = [
@@ -1005,14 +1013,57 @@
           snippet: "…and a weekly copy of the important shares to the offsite box over Tailscale with restic." },
       ] : [] },
       steps: [
-        { wait: 300, type: ["#search", "restic"] },
-        { wait: 500, check: "search finds what was said in a chat, not just its title", fn: () => document.querySelector(".chat-item.hit .chat-name")?.textContent === "Homelab backup plan" },
-        { check: "the matching words are picked out", fn: () => document.querySelector(".hit-line mark")?.textContent === "restic" },
+        { wait: 300, check: "the sidebar has no search box: History has it", fn: () => !document.querySelector(".sidebar input") },
+        { click: ".side-row[data-action=history]" },
+        { wait: 200, check: "History opens with its search box ready to type", fn: () => document.activeElement === document.querySelector(".history-search input") },
+        { type: [".history-search input", "restic"] },
+        { wait: 500, check: "search finds what was said in a chat, not just its title", fn: () => document.querySelector(".history-group h3")?.textContent === "In open chats" && document.querySelector(".history-row .history-title")?.textContent === "Homelab backup plan" },
+        { check: "the matching words are picked out", fn: () => document.querySelector(".history-snippet mark")?.textContent === "restic" },
         { check: "the server was asked", fn: () => window.__http.some((h) => h.path === "search" && h.query?.q === "restic") },
-        { click: ".chat-item.hit" },
-        { wait: 400, check: "a hit opens its chat at that message", fn: () => document.querySelector("#chat-title").textContent === "Homelab backup plan" && document.querySelector(".msg.found")?.textContent.includes("restic") },
-        { run: () => { const s = document.querySelector("#search"); s.value = "restic"; s.dispatchEvent(new Event("input", { bubbles: true })); } },
+        { click: ".history-row" },
+        { wait: 400, check: "a hit opens its chat at that message", fn: () => document.querySelector("#settings").hidden && document.querySelector("#chat-title").textContent === "Homelab backup plan" && document.querySelector(".msg.found")?.textContent.includes("restic") },
+        { click: ".side-row[data-action=history]" },
+        { wait: 200, type: [".history-search input", "restic"] },
+        { wait: 500 },
       ] },
+
+    // History: every earlier conversation on the computer (GET /sessions), and picking one opens it as a chat.
+    history: { ...base,
+      http: { "GET sessions": () => SESSIONS },
+      onSend: (f, emit) => {
+        if (f.type === "resume" && f.session_id === "s-2") setTimeout(() => emit({ ...CHATS[0], chat: "c9", title: "Why is the Plex transcoder pinning a core", provider: "codex", model: "GPT-5.5", effort: "medium", updated: now, opened: true }), 30);
+      },
+      steps: [
+        { wait: 300, click: ".side-row[data-action=history]" },
+        { wait: 250, check: "History lists every earlier conversation under date headings", fn: () => [...document.querySelectorAll(".history-group h3")].map((h) => h.textContent).join().startsWith("Today,Yesterday,Previous 7 days,") },
+        { check: "a chip per provider, with counts", fn: () => [...document.querySelectorAll(".history-chip")].map((c) => c.textContent).join() === "All5,Claude3,Codex1,Grok1" },
+        { check: "an open one has a green dot", fn: () => document.querySelectorAll(".history-open").length === 1 },
+        { run: () => [...document.querySelectorAll(".history-chip")][2].click() },
+        { wait: 80, check: "a chip keeps only its provider's", fn: () => document.querySelectorAll(".history-row").length === 1 },
+        { run: () => [...document.querySelectorAll(".history-chip")][0].click() },
+        { wait: 80, run: () => [...document.querySelectorAll(".history-row")].find((r) => r.textContent.includes("Plex")).click() },
+        { wait: 200, check: "picking one resumes it on the server", fn: () => sentOf("resume")[0]?.session_id === "s-2" && sentOf("resume")[0]?.provider === "codex" },
+        { check: "and switches to the chat it opens", fn: () => document.querySelector("#settings").hidden && document.querySelector("#chat-title").textContent === "Why is the Plex transcoder pinning a core" },
+      ] },
+    // …and the sheet left open, for its picture.
+    historysheet: { ...base, http: { "GET sessions": () => SESSIONS }, steps: [
+      { wait: 300, click: ".side-row[data-action=history]" },
+      { wait: 400 },
+    ] },
+
+    // The usage ring top right, as on the phone: the chat's own brain's session, and a click opens Usage.
+    usagering: { ...base, http: USAGE_HTTP, steps: [
+      { wait: 400, check: "the ring shows the chat's brain's session percent", fn: () => !document.querySelector("#usage-ring").hidden && document.querySelector("#usage-ring-text").textContent === "34" && document.querySelector("#usage-ring").dataset.level === "ok" },
+      { check: "it sits in the header, the context ring in the composer", fn: () => !!document.querySelector(".chat-head #usage-ring") && !!document.querySelector(".composer #context:not([hidden])") },
+      { check: "the composer's text box has no scrollbar while it fits", fn: () => getComputedStyle(document.querySelector("#input")).overflowY === "hidden" },
+      { click: "#usage-ring" },
+      { wait: 200, check: "a click opens Usage", fn: () => !document.querySelector("#settings").hidden && document.querySelector("#settings-card h2")?.textContent === "Usage" },
+      { run: () => document.querySelector("#settings-card .set-head .icon-btn:last-child").click() },
+      { click: ".side-row[data-action=agents]" },
+      { wait: 150, check: "it's a chat's: other pages don't show it", fn: () => document.querySelector("#usage-ring").hidden },
+      { run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
+      { wait: 200 },
+    ] },
 
     // Find in the open chat: every match marked, stepped through, and marked again when the reply redraws.
     find: { ...base, http: { "GET history": (q) => q.chat === "c1" && window.__replied ? [...HISTORY.c1,
@@ -1207,11 +1258,12 @@
       { check: "a provider that can't say says why", fn: () => document.querySelector(".usage-error")?.textContent.includes("grok login") },
       { check: "banked resets get a row each", fn: () => document.querySelectorAll(".usage-reset").length === 2 },
       { run: () => document.querySelector("#settings-card .set-head .icon-btn:last-child").click() },
-      { wait: 80, click: "[data-action=settings]" },
+      { wait: 80, run: () => { window.__usageReads = window.__http.filter((r) => r.path === "usage").length; } },
+      { click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=accounts]" },
       { wait: 150, check: "Settings has a way into Usage", fn: () => [...document.querySelectorAll(".set-section h3")].some((h) => h.textContent === "Usage") },
       { run: () => [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Subscription usage")).querySelector("button").click() },
-      { wait: 150, check: "which opens it again, refreshed", fn: () => document.querySelector("#settings-card h2")?.textContent === "Usage" && window.__http.filter((r) => r.path === "usage").length === 2 },
+      { wait: 150, check: "which opens it again, refreshed", fn: () => document.querySelector("#settings-card h2")?.textContent === "Usage" && window.__http.filter((r) => r.path === "usage").length === window.__usageReads + 1 },
       { run: () => document.querySelector(".usage-use").click() },
       { wait: 80, check: "Use asks once more first", fn: () => document.querySelector(".usage-use").textContent === "Use now" && !!document.querySelector(".usage-sure") && !window.__http.some((r) => r.path === "usage/reset") },
       { run: () => document.querySelector(".usage-use").click() },

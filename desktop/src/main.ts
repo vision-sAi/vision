@@ -11,6 +11,7 @@ import * as agents from "./agents";
 import * as scouts from "./scouts";
 import * as schedules from "./schedules";
 import * as usage from "./usage";
+import * as history from "./history";
 import * as settings from "./settings";
 import { selfUpdates } from "./settings/about";
 import * as notifications from "./settings/notifications";
@@ -52,6 +53,7 @@ const PROTOCOL = 1;                             // vision/server.py PROTOCOL thi
 let system: Json = {};                          // the system's appearance (lib.rs `appearance`)
 const closing = new Set<string>();             // chats closed here: closing the one on screen moves to the newest
 let wantNew = false;                            // a `new` went out: switch to the chat it opens
+let resuming = false;                            // a `resume` went out (History): switch to the chat it opens
 let pendingSend: { text: string; images: string[]; mode: string; spoken?: boolean } | null = null; // the draft's first message
 let paired: { url: string; name: string } | null = null; // the computer this window talks to
 let repairedLocal = false;                      // the local key was refreshed once after a refusal
@@ -232,6 +234,7 @@ function handle(ev: Json) {
       if (active) loadHistory(active, true);
       drawAll();
       prefetchRecent();
+      usage.refreshRing();
       return;
     }
     case "chat": {
@@ -239,6 +242,7 @@ function handle(ev: Json) {
       if (ev.waiting && ev.questions?.length) questions.set(ev.chat, ev.questions);
       if (ev.opened && branching) { openedBranch(ev.chat); return; }
       if (ev.opened && wantNew) { wantNew = false; opened(ev.chat); return; }
+      if (ev.opened && resuming) { resuming = false; select(ev.chat); return; }
       drawSidebar();
       if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); }
       return;
@@ -307,7 +311,7 @@ function handle(ev: Json) {
       settings.refresh();
       return;
     case "error":
-      branching = null;  // an edit that couldn't open its chat: the next chat that opens isn't it
+      branching = null; resuming = false;  // an edit or History pick that couldn't open its chat: the next chat that opens isn't it
       toast(ev.text ?? "");
       return;
     case "toast":
@@ -398,6 +402,7 @@ function handle(ev: Json) {
         notify(c?.title || "Vision", ev.error ? `Stopped: ${ev.error}` : said.slice(0, 160) || "Replied", "replies");
       }
       if (!ev.busy) loadHistory(chat);  // the server's transcript is the one to keep (it times each part)
+      if (!ev.busy && chat === active) usage.refreshRing();  // the reply spent some: the ring reads again (once a minute at most)
       drawSidebar();
       if (chat === active) { drawQuestion(); drawDock(); }
       break;
@@ -648,14 +653,11 @@ function drawSidebar() {
   redrawingSidebar = true;  // taking the field out mustn't count as leaving it
   nav.replaceChildren();
   redrawingSidebar = false;
-  const query = $<HTMLInputElement>("search").value.trim().toLowerCase();
-
-  scouts.drawSidebar(nav, query, view === "scout");
+  scouts.drawSidebar(nav, "", view === "scout");
   const scoutChats = new Set(projects.map((p) => p.chat).filter(Boolean));
 
   const all = [...chats.values()]
     .filter((c) => !scoutChats.has(c.chat) && !(c.project && projects.some((p) => p.id === c.project)))
-    .filter((c) => !query || `${c.title ?? ""} ${c.folder ?? ""}`.toLowerCase().includes(query))
     .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (b.updated ?? 0) - (a.updated ?? 0));
   let heading = "";
   for (const c of all) {
@@ -687,62 +689,21 @@ function drawSidebar() {
     nav.append(item);
   }
   if (refocus && naming?.input.isConnected) naming.input.focus();
-  const said = query ? messageHits(query, new Set(all.map((c) => c.chat))) : [];
-  if (said.length) {
-    nav.append(el("div", "group", "In messages"));
-    for (const h of said) nav.append(hitRow(h, query));
-  }
-  if (!all.length && !said.length) nav.append(el("div", "empty-list", !query ? "No chats yet." : found.query === query ? "Nothing matches." : "Searching…"));
+  if (!all.length) nav.append(el("div", "empty-list", "No chats yet."));
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=new_chat]")) b.classList.toggle("active", !!draft && view === "chat");
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=agents]")) b.classList.toggle("active", view === "agents");
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=scheduled]")) b.classList.toggle("active", view === "scheduled");
 }
 
-// ---------------------------------------------------------------- search inside chats
+// ---------------------------------------------------------------- History's search hits
 
-let found: { query: string; hits: Json[] } = { query: "", hits: [] }; // the server's answer for the box's words
-let searchTimer = 0;
 let findInChat = "";  // a hit was opened: the words to bring into view once its transcript is drawn
 
-/** The search box changed: titles filter at once, and a moment later the server is asked what was said. */
-function onSearch() {
-  drawSidebar();
-  clearTimeout(searchTimer);
-  const query = $<HTMLInputElement>("search").value.trim().toLowerCase();
-  if (query.length < 2) { found = { query: "", hits: [] }; return; }
-  searchTimer = window.setTimeout(async () => {
-    try {
-      const hits: Json[] = await http("GET", "search", { q: query });
-      if ($<HTMLInputElement>("search").value.trim().toLowerCase() === query) { found = { query, hits }; drawSidebar(); }
-    } catch { /* an older Vision has no /search: titles still filter */ }
-  }, 220);
-}
-
-/** The server's hits for `query` that a title match above doesn't already show. */
-function messageHits(query: string, shown: Set<string>): Json[] {
-  if (found.query !== query) return [];
-  return found.hits.filter((h) => h.role !== "title" && !shown.has(h.chat) && chats.has(h.chat));
-}
-
-/** One hit: the chat's title, and the line that matched with the words picked out. */
-function hitRow(h: Json, query: string): HTMLElement {
-  const c = chats.get(h.chat);
-  const p = projects.find((x) => x.chat === h.chat);
-  const item = el("div", "chat-item hit" + (h.chat === active ? " active" : ""));
-  const text = el("span", "chat-text");
-  text.append(el("span", "chat-name", p ? scouts.nameOf(p) : c?.title || h.title || "Chat"));
-  const line = el("span", "hit-line");
-  const words = query.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const parts = String(h.snippet ?? "").split(new RegExp(`(${words.join("|")})`, "ig"));
-  parts.forEach((part, i) => line.append(i % 2 ? el("mark", "", part) : document.createTextNode(part)));
-  text.append(line);
-  item.append(text);
-  item.title = h.snippet ?? "";
-  item.onclick = () => {
-    findInChat = query;
-    if (p) openScout(p.id); else select(h.chat);
-  };
-  return item;
+/** A History search hit in an open chat: its transcript, with the newest message holding the words in view. */
+function openHit(chat: string, query: string) {
+  findInChat = query;
+  const p = projects.find((x) => x.chat === chat);
+  if (p) openScout(p.id); else select(chat);
 }
 
 /** After a hit is opened: the newest message holding the words scrolls into view and flashes. */
@@ -910,6 +871,8 @@ function drawBadge() {
 
 function drawHeader() {
   $("open-terminal").hidden = true;  // a chat's own button; the scout page and the board have their own header
+  $("usage-ring").hidden = view !== "chat";  // top right in a chat, as on the phone
+  usage.drawRing();  // another chat may run on another brain
   $("chat-title").title = "";
   if (view === "scout") {
     const p = scouts.project(scouts.current);
@@ -1809,10 +1772,8 @@ function act(action: string) {
     case "new_chat": startDraft(); break;
     case "connect": showPairing(); break;
     case "find": openFind(); break;
-    case "search":
-      if (document.documentElement.classList.contains("collapsed")) toggleSidebar();
-      $("search").focus();
-      break;
+    case "search": history.open(); break;
+    case "history": history.open(); break;
     case "toggle_sidebar": toggleSidebar(); break;
     case "model": openModels(); break;
     case "stop": if (active && chats.get(active)?.busy) send({ type: "cancel", chat: active }); break;
@@ -1957,6 +1918,8 @@ function grow(t: HTMLTextAreaElement) {
   drawSendReady();
   t.style.height = "auto";
   t.style.height = Math.min(t.scrollHeight, 240) + "px";
+  // A scrollbar only once the text outgrows the box: below that a pixel of rounding drew Windows' arrows.
+  t.classList.toggle("overflowing", t.scrollHeight > 240);
 }
 
 scouts.setHost({
@@ -1989,7 +1952,15 @@ schedules.setHost({
   changed: () => { if (view === "scheduled") drawHeader(); },
 });
 
-usage.setHost({ http, chat: () => (view === "chat" || view === "scout" ? active : null) });
+usage.setHost({
+  http, chat: () => (view === "chat" || view === "scout" ? active : null),
+  provider: () => (!draft && active ? chats.get(active)?.provider ?? null : null),
+});
+history.setHost({
+  http, openHit, scoutName: (chat) => { const p = projects.find((x) => x.chat === chat); return p ? scouts.nameOf(p) : null; },
+  title: (chat) => (chats.has(chat) ? chats.get(chat)!.title || "New chat" : null),
+  resume: (id, provider) => { resuming = true; send({ type: "resume", session_id: id, ...(provider ? { provider } : {}) }); },
+});
 
 let hasTray = false;
 if ((window as any).SCENES) (window as any).__buddy = buddy; // the screenshot harness draws every mood with it
@@ -2032,12 +2003,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   // Coming to the front: the server looks for a newer Vision now (it does on connect too), so a merge
   // shows up as soon as the window is looked at. Quiet when it can't be sent: nothing is waiting on it.
   window.addEventListener("focus", () => { if (lookingOn) invoke("send", { frame: { type: "looking" } }).catch(() => {}); });
-  $("search").addEventListener("input", onSearch);
-  $("search").addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.preventDefault(); ($("search") as HTMLInputElement).value = ""; onSearch(); $("input").focus(); }
-    if (e.key === "Enter") $("chats").querySelector<HTMLElement>(".chat-item")?.click();
-  });
-  $("chat-title").addEventListener("dblclick", () => { if (view === "chat" && active && !draft) startRename(active, "head"); });
+  $("usage-ring").onclick = () => usage.open();
+  $("chat-title").addEventListener("dblclick",() => { if (view === "chat" && active && !draft) startRename(active, "head"); });
 
   $("composer").onsubmit = (e) => { e.preventDefault(); submit(); };
   const input = $<HTMLTextAreaElement>("input");

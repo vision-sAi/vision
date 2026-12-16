@@ -9,6 +9,8 @@ export interface UsageHost {
   http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
   /** The chat on screen: its brain answers for its own provider. */
   chat: () => string | null;
+  /** The provider of the chat on screen, whose session the header's ring shows. */
+  provider: () => string | null;
 }
 
 let host: UsageHost;
@@ -34,6 +36,41 @@ const ORDER = ["claude", "codex", "grok", "local"];
 const TITLE: Record<string, string> = { claude: "Claude", codex: "Codex", grok: "Grok", local: "Local" };
 
 const tintOf = (p: string) => tints?.[p] || TINT[p] || "#8a8799";
+export const providerTint = tintOf;
+export const providerTitle = (p: string) => TITLE[p] ?? (p ? p[0].toUpperCase() + p.slice(1) : "");
+
+// ---------------------------------------------------------------- the header's ring
+
+/** The percent the ring shows: the chat's own brain's session, else the first provider's; a plan with no
+ * session limit (only a week or a month) shows that one instead. As the phone's top bar. */
+function ringPercent(): number | null {
+  const providers: Json[] = report?.providers ?? [];
+  if (!providers.length) return null;
+  const want = host.provider();
+  const mine = providers.find((p) => p.provider === want) ?? providers.find((p) => (p.windows ?? []).length);
+  const windows: Json[] = (mine?.windows ?? []).filter((w: Json) => typeof w.used_percent === "number");
+  return (windows.find((w) => w.label === "Current session") ?? windows[0])?.used_percent ?? null;
+}
+
+/** The ring: the number inside a ring that fills to it, green under 60, yellow under 85, red past that (the
+ * widgets' colours); a dash until usage has been read. */
+export function drawRing() {
+  const ring = document.getElementById("usage-ring");
+  if (!ring) return;
+  const pct = ringPercent();
+  const shown = pct === null ? null : Math.max(0, Math.min(100, pct));
+  ring.style.setProperty("--fill", String(shown ?? 0));
+  ring.dataset.level = shown === null ? "" : shown < 60 ? "ok" : shown < 85 ? "warn" : "full";
+  document.getElementById("usage-ring-text")!.textContent = shown === null ? "–" : String(Math.round(shown));
+  ring.title = shown === null ? "Usage" : `Usage: ${Math.round(shown)}% of this session used`;
+}
+
+/** Read usage for the ring: when the chat comes online and after each reply, at most once a minute. */
+export function refreshRing() {
+  drawRing();
+  if (refreshing || (fetchedAt && Date.now() - fetchedAt < 60_000)) return;
+  void load();
+}
 
 /** Open the sheet and read usage again. */
 export function open() {
@@ -87,6 +124,7 @@ async function load() {
   }
   refreshing = false;
   draw();
+  drawRing();
 }
 
 function draw() {

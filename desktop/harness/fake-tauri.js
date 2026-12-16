@@ -100,6 +100,7 @@
       if (method === "POST") Object.assign(NEW_CHAT, body);
       return { ...MODELS, current: NEW_CHAT.model, effort: NEW_CHAT.effort, workdir: NEW_CHAT.workdir, folder: NEW_CHAT.workdir.replace("/home/me", "~"), mode: NEW_CHAT.mode };
     }
+    if (path === "usage") return { providers: [{ provider: "claude", label: "Claude", windows: [{ label: "Current session", used_percent: 34 }, { label: "Current week", used_percent: 61 }] }] };
     if (path === "voice/setup") return { state: "ready" };
     if (path === "voice") return { voice: "vision", on: true, voices: [{ id: "vision", note: "the default" }, { id: "calm", note: "designed" }] };
     if (path === "voice/rate") return { rate: 1.1 };
