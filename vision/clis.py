@@ -145,7 +145,24 @@ def codex_login_status(thorough: bool = False, timeout: float = 30) -> tuple[boo
     return r.returncode == 0, _short(r.stdout or r.stderr) or ("authenticated" if r.returncode == 0 else "")
 
 
+def _grok_has_credentials() -> bool:
+    """Whether Grok has anything to sign in with: an API key in the environment or a stored login in
+    GROK_HOME/auth.json. Grok 2.x answers `grok models` from its cache when signed out, and its agent then
+    fails with "no auth method id provided", so the file is the surer sign."""
+    if os.environ.get("XAI_API_KEY"):
+        return True
+    from vision.models import GROK_HOME
+
+    try:
+        with open(os.path.join(GROK_HOME, "auth.json"), encoding="utf-8") as f:
+            return bool(json.load(f))
+    except (OSError, ValueError):
+        return False
+
+
 def grok_login_status(thorough: bool = False, timeout: float = 30) -> tuple[bool, str]:
+    if not _grok_has_credentials():
+        return False, "not logged in (no ~/.grok/auth.json)"
     r = subprocess.run([find_cli("grok"), "models"], capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace")
     if r.returncode == 0:
         return True, (r.stdout.strip().splitlines()[0] if r.stdout.strip() else "authenticated")
