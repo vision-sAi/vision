@@ -5374,7 +5374,8 @@ def thread_open(ref: str = typer.Argument(..., help="The thread's id, or the sta
 @thread_app.command("stop")
 def thread_stop(ref: str = typer.Argument(..., help="The thread's id, or the start of it."), project: str = _PROJECT):
     """Stop a working thread; `vision thread tell` carries it on later."""
-    t = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/stop", {})
+    by = {"by": "coordinator"} if os.environ.get("VISION_CHAT") else {}  # run by a scout's chat, not by hand
+    t = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/stop", by)
     console.print(f"stopping [bold]{escape(t['title'])}[/bold]")
 
 

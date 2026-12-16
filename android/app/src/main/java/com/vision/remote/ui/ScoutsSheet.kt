@@ -279,6 +279,6 @@ private fun NewScout(client: VisionClient, words: TextFieldState, folder: Place?
                 onMade()
             }
         }
-        Note("It asks before big changes. Its name, its schedule and what it may do alone can all be changed once it's off.")
+        Note("It asks before pushing or merging. Its name, its schedule and what it may do alone can all be changed once it's off.")
     }
 }

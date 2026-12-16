@@ -735,7 +735,7 @@ enum ScoutWords {
     static func lively(_ mood: String) -> Bool { ["needs_you", "still_waiting", "worried", "found_it", "waking"].contains(mood) }
 
     /// The one choice of how far a scout goes alone (its leash underneath): ask first, or don't.
-    static let askLabel = "Ask me before big changes"
+    static let askLabel = "Ask before pushing or merging"
     static let askNote = "Off, it pushes, deletes and merges without asking."
     static func asks(_ leash: String) -> Bool { leash != "autonomous" }
     static func leash(asking: Bool) -> String { asking ? "checkins" : "autonomous" }

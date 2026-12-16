@@ -885,7 +885,10 @@ project memory. When threads stop, it gets a turn of its own with their results 
 one-line note, not your words), and decides what's next: carry a thread on, start the next piece, or
 tell you. How freely it starts threads is the project's `autonomy` (ask, balanced, free), and how
 much it says after a report is `updates` (all, milestones, needs_you). After 10 reports in a row
-without a word from you, it stops and asks. On a call, the voice model starts and messages threads by
+without a word from you, it stops and asks, unless it's left to work on its own (the Autonomous leash):
+then it carries the goal through and ends with its report. Every scout does what its goal says and then
+stops, uses as few threads as the work needs, has work built and tried before it's pushed, and gets a
+stalled thread going again itself. A thread you stop yourself says "stopped by hand" and stays stopped. On a call, the voice model starts and messages threads by
 name ("tell the tests thread to skip the flaky one"), answers "how's it going?" from the thread table,
 and says each report in a line.
 
@@ -910,7 +913,11 @@ anything with consequences asks first) or Autonomous (it takes those steps itsel
 **Rules** say, per action, whether the scout does it, asks first or never does: landing a branch into the
 project folder, pushing or opening a PR, sending anything outside the computer (comments, mail,
 messages), and deleting files outside its own folder or installing software. Each follows the leash
-(only pushing differs: Autonomous does it, Check-ins asks) unless you set it yourself. They're enforced,
+(landing and pushing differ: Autonomous does them, Check-ins asks) unless you set it yourself. A scout's
+rules also stand in for the ask-first list delegated runs get (`[router.permissions]`) wherever both cover
+a command, so a thread told it may push does; what only that list covers (deploys, posting with curl)
+still asks. Reaching another machine (ssh, scp, rsync) asks too, except for a scout left to work on its
+own, which uses it to build and try work on your other computers. They're enforced,
 not just suggested, for Claude and local models: the coordinator and its threads get them as permission
 rules, and a call that asks first becomes an **approval request** in the scout's Needs you, with the
 command and why it asks. Approve, edit the command and approve it, or deny; the thread carries on with

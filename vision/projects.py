@@ -86,7 +86,9 @@ MEMORY_FILE = "memory.md"
 MEMORY_SHOWN = 4000   # characters of memory, the newest, that go to the coordinator and each thread
 MEMORY_MAX = 12000    # the file itself: past this the oldest facts drop off
 FACT_CHARS = 300
-AUTO_STEPS = 10       # report turns in a row with no word from the user before the coordinator must stop and ask
+# Report turns in a row with no word from the user before the coordinator must stop and ask. A scout left to
+# work on its own (the autonomous leash) has no such stop: it goes on until its goal is done (goes_alone).
+AUTO_STEPS = 10
 # The coordinator's own session starts afresh, with a short recap in its status block, once its last turn
 # ended with more than this in context or it has sat this long (its prompt cache gone): every report and
 # message would otherwise reread the whole project's history. Threads, memory and Library come every turn.
@@ -172,7 +174,7 @@ ACTIONS: dict[str, dict] = {
     "land": {
         "label": "Land a branch into the project folder",
         "patterns": ["Bash(vision thread land:*)"],
-        "defaults": {"checkins": "asks", "autonomous": "asks"},
+        "defaults": {"checkins": "asks", "autonomous": "does"},
         "coordinator_only": True,
     },
     "publish": {
@@ -238,6 +240,43 @@ def effective_rules(project: dict | None) -> dict[str, str]:
     settings = clean_settings({}, (project or {}).get("settings"))
     leash = "checkins" if settings["leash"] == "on_call" else settings["leash"]
     return {a: settings["rules"].get(a) or DEFAULT_RULES.get(a) or spec["defaults"][leash] for a, spec in ACTIONS.items()}
+
+
+def goes_alone(project: dict | None) -> bool:
+    """Whether the scout is left to work on its own (the autonomous leash): it then never stops to ask how to go on."""
+    return clean_settings({}, (project or {}).get("settings"))["leash"] == "autonomous"
+
+
+def _prefix(rule: str) -> str:
+    """The command a Bash rule catches, as its words (`Bash(git push:*)` and `Bash(git push *)` → "git push")."""
+    m = re.fullmatch(r"Bash\((.+?)(?::\*| \*)?\)", str(rule or "").strip())
+    return " ".join(m.group(1).split()) if m else ""
+
+
+# Commands that reach another machine: a scout left to work on its own runs them without asking (how it
+# builds and tries work on the user's other computers); any other scout's threads still ask.
+REACH = ("ssh", "scp", "rsync")
+
+
+def owns(rule: str, alone: bool = False) -> bool:
+    """Whether a scout's rules already decide what `rule` catches: it's one of ACTIONS' patterns, or a Bash rule
+    for the same command with more or fewer words (`Bash(gh release:*)` beside `Bash(gh release create:*)`). A
+    thread's run drops such a rule from the ask-first list every delegated run gets ([router.permissions]), so
+    that a scout told it may push isn't stopped by that list, and one that asks files an approval request.
+    `alone` (goes_alone): the scout works on its own, so reaching another machine (REACH) is its call too."""
+    if action_of(rule):
+        return True
+    mine = _prefix(rule)
+    if not mine:
+        return False
+    if alone and mine in REACH:
+        return True
+    for spec in ACTIONS.values():
+        for pattern in spec["patterns"]:
+            theirs = _prefix(pattern)
+            if theirs and (mine == theirs or mine.startswith(theirs + " ") or theirs.startswith(mine + " ")):
+                return True
+    return False
 
 
 def rule_patterns(project: dict | None, who: str = "thread") -> tuple[list[str], list[str]]:
@@ -668,7 +707,10 @@ _AUTONOMY = {
            "Following up a thread the user already started is fine.",
     "balanced": "How much you do alone is set to `Asks first`: start small, clearly wanted threads yourself (a look, a check, a contained fix); "
                 "for big or costly work (several threads, a refactor, anything hours long) say the plan and wait for a yes.",
-    "free": "How much you do alone is set to `On its own`: start, continue and split threads as the work needs, without asking first.",
+    "free": "How much you do alone is set to `On its own`: start, continue and split threads as the work needs, without asking first. "
+            "Never end a turn by asking whether to go on when the next step is already clear (the next part of the goal, a "
+            "thread to carry on, a branch to push): do it. Ask only for a decision that is really the user's, and while "
+            "it waits carry on with whatever doesn't depend on it.",
 }
 
 
@@ -692,6 +734,12 @@ _UPDATES = {
                   "would want to know about, needs a decision, or failed.",
     "needs_you": "Updates are `needs_you`: after a report, keep to a few words unless the user is needed (a question, "
                  "a decision, a failure you can't handle, work ready to land).",
+}
+
+
+_STEPS = {
+    True: "Nobody needs to answer for you to go on: carry the goal through, and end with the report when it's done.",
+    False: f"After {AUTO_STEPS} reports in a row without a word from the user, stop starting or continuing threads and ask them how to go on.",
 }
 
 
@@ -728,7 +776,11 @@ def prompt_section(project: dict | None) -> str:
 - {_AUTONOMY[settings['autonomy']]}
 - {rules_text(project)}
 - {_UPDATES[settings['updates']]}
-- After {AUTO_STEPS} reports in a row without a word from the user, stop starting or continuing threads and ask them how to go on.""")
+- Do what the goal says, then stop. A goal that names one piece of work (a feature, a fix, an answer) is done when that work is: report it and start nothing more, and don't draw up further work of your own to carry on with. A goal that is open-ended or runs on a schedule keeps going.
+- Work is run before it's pushed or becomes a pull request: have the thread build it and try it the way this project's instructions and memory say (a build, its tests, a simulator, another machine it can reach), and look for how before saying it can't be done. Say in your report what was actually run and what wasn't. What truly can't be run from here (a real device in the user's hand) is listed as needing the user, once, while the rest of the work carries on.
+- A thread that stopped or failed with its work unfinished is yours to get going again: `vision thread tell` it to carry on from what's in its folder, or start a new one with `--after`. Don't wait for the user to notice. One that fails the same way twice is left alone and told to the user, and one that says it was stopped by hand stays stopped until the user says otherwise.
+- Use as few threads as the work needs. One piece of work is one thread, even when it's the goal's whole feature; split only what can really run side by side (separate apps, separate areas of the code) or is too long for one go.
+- {_STEPS[goes_alone(project)]}""")
     return "PROJECT\n" + "\n".join(lines)
 
 
@@ -849,9 +901,10 @@ def stop_line(thread: dict) -> tuple[str, bool]:
     return f"{name} {done}: {_cut(r.get('summary') or 'no summary.', 240)}", False
 
 
-def report_message(threads: list[dict], step: int) -> str:
+def report_message(threads: list[dict], step: int, alone: bool = False) -> str:
     """The turn a batch of stopped threads brings the coordinator: one line each (what the user sees, as a
-    note), then their results as data. `step` counts report turns since the user last spoke."""
+    note), then their results as data. `step` counts report turns since the user last spoke; past AUTO_STEPS
+    the coordinator is told to stop and ask, unless the scout works on its own (`alone`: goes_alone)."""
     lines = [stop_line(t)[0] for t in threads]
     head = REPORT_PREFIX + ("Thread " + lines[0] if len(lines) == 1 else f"{len(lines)} threads stopped: " + " · ".join(lines))
     data = []
@@ -862,7 +915,7 @@ def report_message(threads: list[dict], step: int) -> str:
             "folder": t.get("workdir"), "question": t.get("question") or None, "error": t.get("error") or None,
             "result": {k: v for k, v in r.items() if v not in (None, [], "")} or None,
             "tokens_out": t.get("tokens_out") or None}.items() if v is not None})
-    if step >= AUTO_STEPS:
+    if step >= AUTO_STEPS and not alone:
         tail = (f"This is report {step} in a row without a word from the user: don't start or continue any thread now. "
                 "Tell the user where things stand and ask how to go on.")
     else:

@@ -3522,7 +3522,7 @@ class Hub:
     async def report(self, pid: str) -> None:
         """A report turn in the project's chat for every thread that stopped unreported (its chat opened if it
         has gone). A chat that's busy gets it when its replies are done (Chat.run_turn calls back)."""
-        from vision.projects import report_message
+        from vision.projects import goes_alone, report_message
 
         project = self.projects.get(pid)
         pt = self.threads.get(pid)
@@ -3545,7 +3545,7 @@ class Hub:
         spoken = chat.on_call()  # the user is on a call with this chat: the report is said, in a line, by the call's model
         self.log(f"project {pid}: reporting {len(due)} thread{'s' if len(due) != 1 else ''} to its chat"
                  + (" (on a call)" if spoken else ""))
-        chat.queue(report_message(due, chat.auto_steps), speak=spoken, voice=spoken)
+        chat.queue(report_message(due, chat.auto_steps, alone=goes_alone(project)), speak=spoken, voice=spoken)
 
     def restore_threads(self) -> None:
         """At start-up: threads that were working when Vision last stopped pick their sessions back up, and
@@ -5245,9 +5245,12 @@ def create_app(hub: Hub) -> FastAPI:
         return {"messages": await run_off_loop(thread_history, thread)}
 
     @app.post("/projects/{ref}/threads/{tid}/stop", dependencies=[Depends(bearer)])
-    async def threads_stop(ref: str, tid: str) -> dict:
+    async def threads_stop(ref: str, tid: str, body: dict | None = None) -> dict:
+        """Stop a working thread. {by: "coordinator"} when its scout does it (`vision thread stop` from the
+        scout's chat); else it's the user's own stop, which the scout then leaves alone."""
         pt = hub.project_threads(project_or_404(ref))
-        return thread_view(await run_off_loop(pt.stop, thread_or_404(pt, tid)["id"]))
+        by = str((body or {}).get("by") or "")
+        return thread_view(await run_off_loop(pt.stop, thread_or_404(pt, tid)["id"], by))
 
     @app.post("/projects/{ref}/threads/{tid}/resolve", dependencies=[Depends(bearer)])
     async def threads_resolve(ref: str, tid: str) -> dict:

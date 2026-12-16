@@ -83,6 +83,9 @@ CLOSE_IDLE_S = 24 * 3600
 HANDOVER_FILES = 12
 WRAP_MESSAGE = ("You are near the limit for this go. Stop starting new work: finish the step you're on, commit what "
                 "works, and return your result now, with anything left undone said plainly.")
+# What a thread stopped on purpose says of itself, by who stopped it: the user (an app's Stop, `vision thread
+# stop` in a terminal) or its scout. The scout carries on threads that stall, never one stopped by hand.
+STOPPED = {"hand": "stopped by hand", "coordinator": "stopped by its scout"}
 DIFF_FILES = 200
 PATCH_CHARS = 60_000
 
@@ -416,6 +419,7 @@ class ProjectThreads:
         self._suspended = False  # a restart is under way: a stopping worker leaves its record as it is
         self._held: set[str] = set()  # threads being paused: their stopping worker leaves them `working`, to resume
         self._stopping: set[str] = set()  # threads stopped on purpose: no report, no push, when their worker stops
+        self._stopped_by: dict[str, str] = {}  # …and who stopped each (STOPPED), for its record
         self._goes: dict[str, dict] = {}  # thread id → this go's {began, tools, wrapped}, for its length limits
         self._over: dict[str, str] = {}  # threads stopped at their limit → which limit, for their record
         self._kept: dict[str, float] = {}  # sweep: thread id → the run (its `at`) it was last found to have commits at
@@ -674,8 +678,14 @@ class ProjectThreads:
 
             cfg = dataclasses.replace(base, mode="auto")  # nobody is there to approve a plan; approval rules still hold
             if self.rules is not None:
+                from vision.projects import goes_alone, owns
+
                 ask, deny = self.rules()
                 cfg = dataclasses.replace(cfg, ask_tools=list(ask), denied_tools=list(deny), allow_tools=[])  # a scout's rules have no exceptions
+                # What the scout's own rules decide (pushing, sending, installing) isn't also stopped by the
+                # ask-first list every delegated run gets: told it may push, a thread pushes. One left to
+                # work on its own also reaches the user's other machines (a build or a simulator there).
+                denied = [rule for rule in denied or [] if not owns(rule, alone=goes_alone(self.project))]
             worker = make_worker(cfg, thread["workdir"], model, effort, denied, note=self._note(thread))
             tid = thread["id"]
             worker.allowed_once = self._allowed_list(tid)
@@ -828,6 +838,8 @@ class ProjectThreads:
             self._goes.pop(tid, None)
             over = self._over.pop(tid, None) if run.state == "cancelled" and not on_purpose else None
         error = run.error if state == "idle" else ""
+        if on_purpose and state == "idle":
+            error = self._stopped_by.pop(tid, "") or error  # who stopped it, not just "cancelled"
         status = run.state
         if over:
             # Stopped at its limit: what it committed is there to review; else it waits to be told to carry on.
@@ -926,20 +938,24 @@ class ProjectThreads:
         self._pump()
         return t
 
-    def stop(self, ref: str) -> dict:
-        """Stop a working thread: it becomes idle and can be continued."""
+    def stop(self, ref: str, by: str = "") -> dict:
+        """Stop a working thread: it becomes idle and can be continued. `by` "coordinator" when its scout
+        stopped it (`vision thread stop` from the scout's chat), else it was stopped by hand: its record says
+        which (STOPPED), so a scout knows to leave alone what the user stopped."""
         thread = self.store.find(ref)
         if thread is None:
             raise KeyError(ref)
         if thread["state"] != "working":
             return thread
+        why = STOPPED["coordinator" if by == "coordinator" else "hand"]
         if thread.get("queued"):
             t = self.store.update(thread["id"], state="idle", queued=False, paused=False, pending=None, activity="",
-                                  error="stopped before it started" if not thread.get("session_id") else "stopped")
+                                  error=why + (" before it started" if not thread.get("session_id") else ""))
             return self._changed(t)
         if thread.get("run_id"):
             with self._lock:
                 self._stopping.add(thread["id"])
+                self._stopped_by[thread["id"]] = why
             self.supervisor.cancel(thread["run_id"])
         return self.store.get(thread["id"]) or thread
 

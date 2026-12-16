@@ -328,7 +328,7 @@ private fun AlonePage(client: VisionClient, project: Project, save: Save) {
     PageBody {
         Group(Modifier.padding(top = 8.dp)) {
             SwitchRow(
-                "Ask me before big changes", if (project.asks) "" else "Off, it pushes, deletes and merges without asking.", project.asks, !doer.busy,
+                "Ask before pushing or merging", if (project.asks) "" else "Off, it pushes, deletes and merges without asking.", project.asks, !doer.busy,
             ) { set("leash" to if (it) "checkins" else "autonomous") }
         }
         if (project.rules.isNotEmpty()) Group {

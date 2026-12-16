@@ -152,7 +152,7 @@
   };
   // Settings › Permissions: the computer's rule lists, changed as the server would (a rule in two lists is refused).
   const PERMISSIONS_HTTP = () => {
-    const ACTS = [["land", "Land a branch into the project folder", "asks", "asks"], ["publish", "Push or open a pull request", "asks", "does"],
+    const ACTS = [["land", "Land a branch into the project folder", "asks", "does"], ["publish", "Push or open a pull request", "asks", "does"],
       ["send", "Send anything outside the computer (email, messages, comments)", "asks", "asks"],
       ["destructive", "Delete files outside its folder, or install software", "asks", "asks"]];
     const state = {
@@ -960,11 +960,11 @@
       { check: "the Scouts heading adds up what each scout's row says", fn: () => document.querySelector(".scouts-head .needs-link")?.textContent === "3 need you" && document.querySelector(".chat-item.scout .scout-line")?.textContent === "3 need you" },
       openAtlas,
       { wait: 300, check: "a scout's page shows its name and goal", fn: () => document.querySelector(".scout-titles .scout-name")?.textContent === "Atlas" && document.querySelector(".scout-leash")?.hidden && !!document.querySelector(".scout-goal")?.textContent },
-      { check: "the rail has its four sections", fn: () => [...document.querySelectorAll(".rail-head h3")].map((h) => h.textContent).join(",") === "Needs you,Activity,Schedule,Remembers" },
+      { check: "the rail has its five sections", fn: () => [...document.querySelectorAll(".rail-head h3")].map((h) => h.textContent).join(",") === "Needs you,Activity,On its own,Schedule,Remembers" },
       { check: "a thread report shows as a card", fn: () => document.querySelectorAll(".report-card .report-list li").length === 3 },
       { check: "what needs you is listed", fn: () => document.querySelectorAll(".need-card:not(.approval-card)").length === 2 },
       { check: "today's activity is listed", fn: () => document.querySelectorAll(".timeline .ev").length === 5 },
-      { check: "it asks before big changes", fn: () => document.querySelector(".ask-row .toggle")?.classList.contains("on") },
+      { check: "it asks before pushing or merging", fn: () => document.querySelector(".ask-row .toggle")?.classList.contains("on") },
       { check: "the composer speaks to the scout", fn: () => document.querySelector("#input").placeholder === "Tell Atlas what to do next…" },
       { frame: { type: "activity", project: "p1", event: { at: now, kind: "finished", text: "“Write the Agents board tests” finished: 12 scenes pass" } } },
       { wait: 100, check: "a finished thread makes the buddy cheer", fn: () => document.querySelector(".scout-head .buddy")?.dataset.mood === "found_it" },
@@ -995,11 +995,7 @@
       openAtlas,
       { wait: 300, check: "a request to run something waits in Needs you", fn: () => document.querySelector(".approval-card .approval-command")?.textContent === "git push -u origin vision/t-review" },
       { check: "and counts towards what needs you", fn: () => document.querySelector(".rail-section .rail-count")?.textContent === "3" },
-      { check: "the rules show what it may do alone", fn: () => document.querySelectorAll(".rule-row:not(.fixed)").length === 4 && document.querySelector(".rule-row.set .rule-seg .on")?.textContent === "Never" },
-      { run: () => [...document.querySelectorAll(".rule-row")][1].querySelectorAll(".rule-seg button")[0].click() },
-      { wait: 80, check: "a rule can be changed", fn: () => window.__http.some((r) => r.path === "projects" && r.body?.settings?.rules?.publish === "does") },
-      { run: () => [...document.querySelectorAll(".rule-row")][2].querySelector(".link-btn").click() },
-      { wait: 80, check: "and put back to the leash's default", fn: () => window.__http.some((r) => r.body?.settings?.rules?.send === "default") },
+      { check: "what it may do alone is one line of words, with no grid", fn: () => !document.querySelector(".rule-row") && /^Asks first: .*pushing.*\. Never: .*\.$/.test(document.querySelector(".rules-note")?.textContent ?? "") },
       { run: () => [...document.querySelectorAll(".approval-card button")].find((b) => b.textContent === "Edit").click() },
       { wait: 80, check: "Edit turns the command into a field", fn: () => document.querySelector(".approval-edit")?.value === "git push -u origin vision/t-review" },
       { run: () => { document.querySelector(".approval-edit").value = "git push origin vision/t-review"; } },
