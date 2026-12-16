@@ -82,6 +82,16 @@ def _quiet(d):
             patch("vision.cli._turn_brain", lambda brain, conv, voice, text="", **kw: brain))
 
 
+class SandboxTests(unittest.TestCase):
+    def test_a_test_server_never_sees_the_real_projects(self):
+        """A live app restores working threads at start-up; on the real store it ran the user's threads on a
+        stub brain and marked them failed."""
+        from vision.config import DATA_DIR, BrainConfig
+
+        root = _hub(_StubBrain(BrainConfig(), delay=0)).projects.root.resolve()
+        self.assertNotIn(DATA_DIR.resolve(), [root, *root.parents])
+
+
 class DescriptorTests(unittest.TestCase):
     def test_serve_descriptor_is_found_while_the_server_lives(self):
         with tempfile.TemporaryDirectory() as d, patch.object(remote, "SERVE_FILE", Path(d, "serve.json")), \
