@@ -213,7 +213,17 @@ final class VisionClient: ObservableObject {
     var audioSink: ((Data) -> Void)?
     /// A live voice call is running in the chat on screen: typed messages go to its model.
     /// A typed turn queued behind another reply stays silent.
-    @Published var inCall = false
+    @Published var inCall = false { didSet { syncVoiceMode() } }
+    /// The computer takes `voice_mode` frames (hello's "voice_mode"), and what this connection last told it.
+    private var canSayVoiceMode = false
+    private var voiceModeSent = false
+
+    /// Tell the computer whether voice mode is open here, so it keeps the voice loaded between the call's turns.
+    private func syncVoiceMode() {
+        guard canSayVoiceMode, socket != nil, inCall != voiceModeSent else { return }  // no socket: hello says it again
+        voiceModeSent = inCall
+        sendFrame(["type": "voice_mode", "on": inCall])
+    }
 
     private let session = URLSession(configuration: .default)
     private var socket: URLSessionWebSocketTask?
@@ -1578,6 +1588,9 @@ final class VisionClient: ObservableObject {
         canSwitchVoice = ev["voice_on"] is Bool
         voiceOn = ev["voice_on"] as? Bool ?? true
         voiceWarm = ev["voice_warm"] as? Bool
+        canSayVoiceMode = ev["voice_mode"] as? Bool ?? false
+        voiceModeSent = false  // a new connection: a call still open says so again
+        syncVoiceMode()
         canSetUpVoice = ev["voice_setup"] as? Bool ?? false
         // A setup we were following may have ended, and the computer restarted, while we were away.
         if voiceSetup != nil { Task { await fetchVoiceSetup() } }

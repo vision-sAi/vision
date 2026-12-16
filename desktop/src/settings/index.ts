@@ -136,7 +136,23 @@ export function open(id?: string) {
 /** Draw the open page again (something it shows changed, e.g. the voice was switched on elsewhere). With
  *  `id`, only if that is the page open. */
 export function refresh(id?: string) {
-  if (isOpen() && (!id || id === current)) open();
+  if (!isOpen() || (id && id !== current)) return;
+  const old = document.querySelector<HTMLElement>("#settings-card .set-body:not([hidden])");
+  const page = PAGES.find((p) => p.id === current);
+  if (!old || !page || old.dataset.page !== current) { open(); return; }
+  // Drawn off to the side and swapped in whole once it has what it shows, at the same scroll: tearing the
+  // page down and waiting on the computer left it blank for a frame (the flicker behind a switch).
+  const fresh = el("div", "set-body");
+  fresh.dataset.page = current;
+  fresh.hidden = true;
+  old.after(fresh);
+  Promise.resolve(page.build(fresh, host)).then(() => {
+    if (!fresh.isConnected) return;
+    const top = old.scrollTop;
+    fresh.parentElement!.querySelectorAll(".set-body").forEach((b) => { if (b !== fresh) b.remove(); });
+    fresh.hidden = false;
+    fresh.scrollTop = top;
+  }).catch((err) => { fresh.remove(); host.toast(String(err)); });
 }
 
 export function isOpen(): boolean {

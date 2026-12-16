@@ -80,6 +80,7 @@ async def set_scene(request: Request) -> dict:
     scene["shell"] = body.get("shell", False)  # hello's "shell": the computer runs shell-mode commands
     scene["voice_on"] = body.get("voice_on")  # hello's "voice_on" (None: a Vision from before the voice switch)
     scene["voice_warm"] = body.get("voice_warm")  # hello's "voice_warm": Keep voice loaded (None: a Vision from before it)
+    scene["voice_mode"] = body.get("voice_mode", True)  # hello's "voice_mode": takes `voice_mode` frames
     scene["voice_setup"] = body.get("voice_setup")  # what GET /voice/setup answers (None: a Vision from before it)
     scene["read_aloud"] = body.get("read_aloud", False)  # hello's "read_aloud": /speak/pieces is there
     scene["transcribe"] = body.get("transcribe")  # hello's "transcribe" (None: a Vision from before it)
@@ -981,6 +982,8 @@ async def ws(websocket: WebSocket) -> None:
             hello["voice_on"] = scene["voice_on"]
         if scene.get("voice_warm") is not None:
             hello["voice_warm"] = scene["voice_warm"]
+        if scene.get("voice_mode"):
+            hello["voice_mode"] = True
         if scene.get("voice_setup"):
             hello["voice_setup"] = True
         if scene.get("transcribe") is not None:

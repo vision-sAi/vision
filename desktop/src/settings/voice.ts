@@ -34,7 +34,7 @@ export const page: Page = {
     // A Vision from before it could set the voice up from here has no such page: show the switch, as ever.
     const setup: Json = await host.http("GET", "voice/setup").catch(() => ({ state: "ready" }));
     if (!body.isConnected) return;  // another page was opened meanwhile
-    if (setup.state === "ready") ready(body, host);
+    if (setup.state === "ready") await ready(body, host);
     else if (setup.state === "installing" || setup.state === "restarting") progress(body, host, setup);
     else offer(body, host, setup);
   },
@@ -100,26 +100,56 @@ function progress(body: HTMLElement, host: SettingsHost, first: Json) {
   const clock = setInterval(() => { if (body.isConnected) draw(); else clearInterval(clock); }, 1000);
 }
 
-/** Set up: the switch, a line to hear, which voice and how fast. */
-function ready(body: HTMLElement, host: SettingsHost) {
-  const voice = section("Voice", setRow("Vision's voice", "Speaks replies and reads them aloud. It runs on the computer's GPU.",
-    toggle(host.voiceOn(), async (on) => {
-      try { host.setVoiceOn((await host.http("POST", "voice/power", undefined, { on })).on); } catch (err) { host.toast(String(err)); }
-      refresh("voice");
-    })));
+/** Set up: the switch, a line to hear, which voice and how fast. Everything it shows is fetched first and drawn at
+ *  once, so a redraw (refresh) swaps in a whole page rather than rows popping in. */
+async function ready(body: HTMLElement, host: SettingsHost) {
+  const power = toggle(host.voiceOn(), async (on) => {
+    host.setVoiceOn(on);  // first, so the voice_power frame this sends back finds nothing changed
+    try { host.setVoiceOn((await host.http("POST", "voice/power", undefined, { on })).on); } catch (err) { host.toast(String(err)); }
+    refresh("voice");  // the rows under it come and go with it
+  });
+  const voice = section("Voice", setRow("Vision's voice", "Speaks replies and reads them aloud. It runs on the computer's GPU.", power));
   if (!host.voiceOn()) { body.append(voice); return; }
+  const [voices, rate] = await Promise.all([
+    host.http("GET", "voice").catch(() => null),
+    host.http("GET", "voice/rate").catch(() => null),
+  ]);
+  if (!body.isConnected) return;
   const warm = host.voiceWarm();
-  if (warm !== null) voice.append(setRow("Keep voice loaded",
-    "Holds the voice and speech recognition in GPU memory so replies start at once. Off: they load when needed and free the VRAM after five minutes unused.",
-    toggle(warm, async (on) => {
-      try { host.setVoiceWarm((await host.http("POST", "voice/warm", undefined, { on })).on); } catch (err) { host.toast(String(err)); }
-      refresh("voice");
-    })));
+  if (warm !== null) {
+    const keep = toggle(warm, async (on) => {
+      host.setVoiceWarm(on);  // the switch has flipped itself: nothing to redraw unless the computer says no
+      try {
+        const now = (await host.http("POST", "voice/warm", undefined, { on })).on;
+        host.setVoiceWarm(now);
+        keep.classList.toggle("on", now);
+      } catch (err) {
+        host.setVoiceWarm(!on);
+        keep.classList.toggle("on", !on);
+        host.toast(String(err));
+      }
+    });
+    voice.append(setRow("Keep voice loaded",
+      "On: the voice and speech recognition stay in GPU memory for a minute after you last use them, so the next turn starts at once. Off: they unload as soon as they're done, freeing the VRAM.",
+      keep));
+  }
   if (justSetUp) body.append(section("Your voice is ready", soundCheck(host)));
   else voice.append(soundCheck(host));
   body.append(voice);
-  pickDevices(body);
-  host.http("GET", "voice").then((data: Json) => {
+  // The devices can wait on a microphone prompt, so they never hold the page up: last time's list is drawn at
+  // once and replaced when the fresh one is in.
+  const slot = el("div");
+  slot.style.display = "contents";
+  body.append(slot);
+  const draw = (found: Found) => slot.replaceChildren(...pickDevices(found));
+  if (knownDevices) draw(knownDevices);
+  devices.list().then((found) => {
+    const changed = JSON.stringify(found) !== JSON.stringify(knownDevices);
+    knownDevices = found;
+    if (changed && slot.isConnected) draw(found);
+  }).catch(() => {});
+  if (voices) {
+    const data: Json = voices;
     const select = el("select", "select") as HTMLSelectElement;
     for (const v of data.voices ?? []) {
       const o = el("option", "", v.note ? `${v.id} · ${v.note}` : v.id) as HTMLOptionElement;
@@ -129,8 +159,9 @@ function ready(body: HTMLElement, host: SettingsHost) {
     }
     select.onchange = () => host.http("POST", "voice", undefined, { voice: select.value }).catch((err) => host.toast(String(err)));
     voice.append(setRow("Voice", "", select));
-  }).catch(() => {});
-  host.http("GET", "voice/rate").then((data: Json) => {
+  }
+  if (rate) {
+    const data: Json = rate;
     const wrap = el("div", "rate");
     const range = el("input") as HTMLInputElement;
     Object.assign(range, { type: "range", min: "0.5", max: "2", step: "0.05", value: String(data.rate ?? 1) });
@@ -139,13 +170,15 @@ function ready(body: HTMLElement, host: SettingsHost) {
     range.onchange = () => host.http("POST", "voice/rate", undefined, { rate: Number(range.value) }).catch((err) => host.toast(String(err)));
     wrap.append(range, shown);
     voice.append(setRow("Speed", "", wrap));
-  }).catch(() => {});
+  }
 }
 
 /** Which microphone and speakers this window uses (devices.ts): for dictation, voice mode and reading aloud. */
-async function pickDevices(body: HTMLElement) {
-  const found = await devices.list().catch(() => ({ mics: [], speakers: [] }));
-  if (!body.isConnected || (!found.mics.length && !found.speakers.length)) return;
+type Found = { mics: devices.Device[]; speakers: devices.Device[] };
+let knownDevices: Found | null = null;
+
+function pickDevices(found: Found): HTMLElement[] {
+  if (!found.mics.length && !found.speakers.length) return [];
   const picker = (id: string, all: devices.Device[], current: string, pick: (id: string) => void) => {
     const select = el("select", "select") as HTMLSelectElement;
     select.id = id;
@@ -165,7 +198,7 @@ async function pickDevices(body: HTMLElement) {
   const box = section("On this computer");
   if (found.mics.length) box.append(setRow("Microphone", "What dictation and voice mode listen through.", picker("pick-mic", found.mics, devices.micId(), devices.setMic)));
   if (found.speakers.length && devices.canPickSpeaker()) box.append(setRow("Speakers", "Where Vision's voice plays.", picker("pick-speaker", found.speakers, devices.speakerId(), devices.setSpeaker)));
-  if (box.children.length > 1) body.append(box);
+  return box.children.length > 1 ? [box] : [];
 }
 
 /** Vision says a line, then asks whether it was heard. */

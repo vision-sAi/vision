@@ -575,8 +575,15 @@
       { wait: 150, check: "the voice picker lists voices", fn: () => document.querySelectorAll("#settings select option").length === 2
         && document.querySelector(".set-nav-item.on")?.dataset.page === "voice" },
       { check: "Keep voice loaded sits under the voice switch, on", fn: () => [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded"))?.querySelector(".toggle.on") },
-      { run: () => [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded")).querySelector(".toggle").click() },
-      { wait: 150, check: "switching it off asks the computer to load the voice on use", fn: () => window.__http.some((c) => c.path === "voice/warm" && c.body?.on === false) },
+      { run: () => { window.__voiceBody = document.querySelector(".set-body"); [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded")).querySelector(".toggle").click(); } },
+      { wait: 150, check: "switching it off asks the computer to unload the voice", fn: () => window.__http.some((c) => c.path === "voice/warm" && c.body?.on === false) },
+      { check: "and the page stays as it is, the switch off, nothing redrawn (no flicker)", fn: () => document.querySelector(".set-body") === window.__voiceBody
+        && ![...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded")).querySelector(".toggle.on") },
+      { run: () => { window.__voiceBody.scrollTop = 40; document.querySelector(".set-row .toggle").click(); } },
+      { wait: 200, check: "the voice switch redraws the page in one swap, never blank", fn: () => document.querySelectorAll(".set-body").length === 1
+        && document.querySelector(".set-body") !== window.__voiceBody && !document.querySelector(".set-row .toggle.on") },
+      { run: () => document.querySelector(".set-row .toggle").click() },
+      { wait: 200, check: "back on, the rows are back at once", fn: () => document.querySelectorAll("#settings select option").length === 2 },
       { run: () => document.querySelector(".set-close").click() },
       { wait: 50, click: "[data-action=settings]" },
       { wait: 150, check: "it opens again where it was left", fn: () => document.querySelector(".set-nav-item.on")?.dataset.page === "voice" },
@@ -1461,6 +1468,7 @@
       { wait: 400, check: "the composer becomes the call: the big mic, Vision's voice and hang up; no text box", fn: () => !document.querySelector("#call").hidden && gone(mic()) && document.querySelector("#talk").hidden
         && callState() === "" && gone(document.querySelector("#input")) && !document.querySelector("#call-voice").hidden && !document.querySelector("#call-end").hidden
         && document.querySelector("#composer").classList.contains("incall") },
+      { check: "and tells the computer voice mode is open, once, so it keeps the voice loaded between turns", fn: () => JSON.stringify(window.__sent.filter((f) => f.type === "voice_mode")) === '[{"type":"voice_mode","on":true}]' },
       { run: () => { window.__micGain = 1; } },
       { wait: 500, check: "it hears you start, without a Listening label", fn: () => callState() === "" },
       { run: () => { window.__micGain = 0; } },
@@ -1507,6 +1515,7 @@
       { click: "#call-end" },
       { wait: 600, check: "hanging up hushes the chat and gives the composer back", fn: () => window.__sent.some((f) => f.type === "hush" && f.chat === "c1") && document.querySelector("#call").hidden
         && !gone(document.querySelector("#input")) && !gone(mic()) && document.querySelector("#call-end").hidden && !document.querySelector("#composer").classList.contains("incall") },
+      { check: "and that voice mode is closed", fn: () => window.__sent.filter((f) => f.type === "voice_mode").map((f) => f.on).join() === "true,false" },
     ] },
     // Settings › Voice picks this window's microphone and speakers; dictation, voice mode and read-aloud use them.
     devices: { ...base, voiceOn: true, transcribe: true, heard: "hello", mic: { devices: [

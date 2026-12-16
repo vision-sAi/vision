@@ -72,6 +72,22 @@ class ConversationTest {
         assertEquals(null, state.voiceWarm)
     }
 
+    @Test fun `voice mode open and closed is told to the computer, and again after a reconnect`() {
+        val modes = { machine.sent.filter { it.string("type") == "voice_mode" }.map { it.bool("on") } }
+        hear("hello", "chats" to listOf(chat("a")))  // a Vision from before voice_mode frames
+        talk.inCall = true
+        assertEquals(emptyList<Boolean?>(), modes())
+        talk.inCall = false
+        hear("hello", "chats" to listOf(chat("a")), "voice_mode" to true)
+        talk.inCall = true
+        talk.inCall = true
+        assertEquals(listOf<Boolean?>(true), modes())
+        hear("hello", "chats" to listOf(chat("a")), "voice_mode" to true)  // reconnected mid-call
+        assertEquals(listOf<Boolean?>(true, true), modes())
+        talk.inCall = false
+        assertEquals(listOf<Boolean?>(true, true, false), modes())
+    }
+
     @Test fun `the first words of a call open its chat`() {
         hear("hello", "chats" to listOf(chat("a")))
         talk.startNewChat()

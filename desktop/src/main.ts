@@ -46,6 +46,8 @@ let machine = "";
 let readAloudOn = false;                        // hello.read_aloud: POST /speak/pieces is there
 let shellOn = false;                            // hello.shell: the computer runs `!` commands
 let lookingOn = false;                          // hello.looking: the server takes `looking` frames
+let voiceModeFrames = false;                    // hello.voice_mode: the server takes `voice_mode` frames
+let voiceModeSent = false;                      // what this connection last told it: voice mode is open
 let voiceOn = false;                            // hello.voice_on, then `voice_power` frames
 let voiceWarm: boolean | null = null;           // hello.voice_warm (null: a Vision without Keep voice loaded), then `voice_warm` frames
 let serverVersion = "";
@@ -213,6 +215,9 @@ function handle(ev: Json) {
       setCompactAvailable(!!ev.compact);
       voiceOn = !!ev.voice_on;
       voiceWarm = typeof ev.voice_warm === "boolean" ? ev.voice_warm : null;
+      voiceModeFrames = !!ev.voice_mode;
+      voiceModeSent = false;  // a new connection: a call still open says so again
+      syncVoiceMode();
       mic.server(voiceOn, ev.transcribe ?? null);
       call.refresh();
       serverVersion = ev.version ?? "";
@@ -308,10 +313,12 @@ function handle(ev: Json) {
       voicePage.onSetup(ev);
       return;
     case "voice_warm":
+      if (voiceWarm === !!ev.on) return;  // this window's own switch: it already shows it
       voiceWarm = !!ev.on;
-      settings.refresh();
+      settings.refresh("voice");
       return;
     case "voice_power":
+      if (voiceOn === !!ev.on) return;
       voiceOn = !!ev.on;
       mic.server(voiceOn);
       call.refresh();
@@ -1864,6 +1871,14 @@ function act(action: string) {
 
 // ---------------------------------------------------------------- settings
 
+/** Tell the computer whether voice mode is open here, so it keeps the voice loaded between the call's turns. */
+function syncVoiceMode() {
+  const open = call.on();
+  if (!voiceModeFrames || open === voiceModeSent) return;
+  voiceModeSent = open;
+  send({ type: "voice_mode", on: open });
+}
+
 settings.setHost({
   http, toast, modelMenu, speak: playLine, modelLabel, showPairing, applyAppearance: () => applyAppearance(),
   paired: () => paired,
@@ -2141,7 +2156,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       drawAttachments();
       sendText(text, images, true);
     },
-    changed: drawDock,
+    changed: () => { drawDock(); syncVoiceMode(); },
   });
   $("file").addEventListener("change", () => {
     const f = $<HTMLInputElement>("file");

@@ -2070,8 +2070,9 @@ private struct ChoiceGlass: ViewModifier {
     }
 }
 
-/// Keep voice loaded ([voice] keep_warm on the computer): on holds the voice and the ears in its GPU memory so a
-/// spoken reply starts at once; off loads them when needed and frees the GPU after five idle minutes.
+/// Keep voice loaded ([voice] keep_warm on the computer): the voice and the ears load on use either way; on keeps
+/// them in its GPU memory a minute after the last use so the next turn starts at once, off frees the GPU as soon as
+/// they are done.
 private struct KeepLoadedRow: View {
     @EnvironmentObject private var client: VisionClient
     @State private var saving = false
@@ -2080,7 +2081,7 @@ private struct KeepLoadedRow: View {
         let on = client.voiceWarm ?? true
         Toggle(isOn: Binding(get: { on }, set: { save($0) })) {
             SettingsLabel("Keep voice loaded",
-                          subtitle: on ? "Held in GPU memory · ready at once" : "Loads on use, unloads when idle",
+                          subtitle: on ? "Stays loaded a minute after use" : "Unloads as soon as it's done",
                           systemImage: "memorychip", tint: .teal)
         }
         .disabled(saving)
