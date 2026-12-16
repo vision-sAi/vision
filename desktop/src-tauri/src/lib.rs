@@ -537,6 +537,47 @@ fn appearance() -> Value {
     json!({"os": std::env::consts::OS, "scheme": scheme, "accent": accent})
 }
 
+/// The window's frame in the page's light or dark. `pinned` is Settings' choice ("light" or "dark"), or
+/// null to follow the system; `dark` is what the page shows either way. On Windows 11 the title bar also
+/// takes the page's backdrop colour, so it reads as part of the window rather than a strip above it.
+#[tauri::command]
+fn title_bar(window: tauri::WebviewWindow, pinned: Option<String>, dark: bool) {
+    let theme = match pinned.as_deref() {
+        Some("dark") => Some(tauri::Theme::Dark),
+        Some("light") => Some(tauri::Theme::Light),
+        _ => None,
+    };
+    let _ = window.set_theme(theme);
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        caption::paint(hwnd.0 as isize, dark);
+    }
+}
+
+#[cfg(windows)]
+mod caption {
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32;
+    }
+    const CAPTION_COLOR: u32 = 35;  // DWMWA_CAPTION_COLOR, Windows 11 only: Windows 10 ignores both
+    const TEXT_COLOR: u32 = 36;     // DWMWA_TEXT_COLOR
+
+    /// COLORREF is 0x00BBGGRR.
+    const fn bgr(rgb: u32) -> u32 {
+        ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff)
+    }
+
+    /// The backdrop's base and the text colour, as in styles.css.
+    pub fn paint(hwnd: isize, dark: bool) {
+        let (fill, text) = if dark { (0x0e0c15, 0xeeeaf8) } else { (0xeeecf6, 0x1d1a2b) };
+        for (attribute, rgb) in [(CAPTION_COLOR, fill), (TEXT_COLOR, text)] {
+            let value = bgr(rgb);
+            unsafe { DwmSetWindowAttribute(hwnd, attribute, &value, 4) };
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod portal {
     use super::*;
@@ -1034,6 +1075,12 @@ pub fn run() {
             let _ = app.emit("menu", event.id().as_ref());
         })
         .setup(|app| {
+            // Off a Mac the menu would be a bar of its own across the top of the window, which the page's
+            // sidebar and Settings already cover. Hidden, it stays attached, so its keys (Ctrl+N, Ctrl+K…) work.
+            #[cfg(not(target_os = "macos"))]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.hide_menu();
+            }
             #[cfg(target_os = "linux")]
             portal::watch(app.handle().clone());
             // No tray on this desktop (stock GNOME, say): the window closes as usual.
@@ -1042,7 +1089,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![saved, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe])
+        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

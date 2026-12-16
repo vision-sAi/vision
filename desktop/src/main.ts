@@ -1812,6 +1812,8 @@ function applyAppearance(a: Json = system) {
   const pinned = localStorage.getItem("appearance");
   const scheme = pinned === "light" || pinned === "dark" ? pinned : a.scheme;
   if (scheme) root.dataset.theme = scheme; else delete root.dataset.theme;
+  const dark = scheme ? scheme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  invoke("title_bar", { pinned: pinned === "light" || pinned === "dark" ? pinned : null, dark }).catch(() => {});
   // Violet is Vision's own colour: the system accent (a.accent) is not taken over it.
 }
 
@@ -2043,6 +2045,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   if (localStorage.getItem("sidebar") === "hidden") document.documentElement.classList.add("collapsed");
   await listen<Json>("appearance", (e) => applyAppearance(e.payload));
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyAppearance());  // repaints the title bar
   await listen<string>("menu", (e) => act(e.payload));
   await listen<Json>("frame", (e) => handle(e.payload));
   await listen<Json>("connection", (e) => {
