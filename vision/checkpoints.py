@@ -131,17 +131,37 @@ def _trim(text: str) -> str:
     return text if len(text) <= TEXT_CHARS else text[: TEXT_CHARS - 1].rstrip() + "…"
 
 
-def diff(cp: Checkpoint) -> tuple[str, str]:
-    """(stat, patch) of the working tree now against the checkpoint; both empty when nothing changed.
-    Raises CheckpointError when the repository is gone."""
+def tree_now(root: str) -> str:
+    """The working tree of the repository at `root` as a tree object, as a checkpoint would record it
+    (without keeping it): handed to diff() and files() to compare several checkpoints with one now."""
+    if not os.path.isdir(root):
+        raise CheckpointError(f"{root} is gone")
+    return _write_tree(root)
+
+
+def diff(cp: Checkpoint, now: str | None = None) -> tuple[str, str]:
+    """(stat, patch) of the working tree now (or the tree `now`, from tree_now) against the checkpoint;
+    both empty when nothing changed. Raises CheckpointError when the repository is gone."""
     if not os.path.isdir(cp.root):
         raise CheckpointError(f"{cp.root} is gone")
-    now = _write_tree(cp.root)
+    now = now or _write_tree(cp.root)
     if now == cp.tree:
         return "", ""
     stat = _git(cp.root, "diff", "--stat", cp.tree, now)
     patch = _git(cp.root, "diff", "--no-color", cp.tree, now)
     return stat, patch
+
+
+def files(cp: Checkpoint, now: str) -> list[tuple[str, int, int]]:
+    """(path, lines added, lines removed) of each file that differs between the checkpoint and the
+    tree `now` (tree_now); a binary file counts 0 and 0."""
+    out = []
+    raw = _git(cp.root, "diff", "--numstat", "-z", "--no-renames", cp.tree, now)
+    for row in raw.split("\0"):
+        parts = row.split("\t", 2)
+        if len(parts) == 3 and parts[2]:
+            out.append((parts[2], int(parts[0]) if parts[0].isdigit() else 0, int(parts[1]) if parts[1].isdigit() else 0))
+    return out
 
 
 def restore(cp: Checkpoint) -> Checkpoint:

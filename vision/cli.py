@@ -2954,7 +2954,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             from vision.ui import diff_grid
 
             if joined():
-                note("[warn]this chat runs under vision serve, which keeps no checkpoints[/warn]")
+                note("[warn]this chat runs under vision serve: its Changes sheet in the desktop app shows and undoes what each reply changed[/warn]")
                 return
             if not cfg.brain.checkpoints:
                 note("[warn]checkpoints are off (checkpoints under [brain] in the config)[/warn]")

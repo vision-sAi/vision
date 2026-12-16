@@ -78,6 +78,11 @@ from another computer (the phone's Continue on…): a new chat showing those row
 over (Hub.continue_chat); it answers with the chat's summary. POST /chats/{id}/note {text} adds a note line to a chat
 ("Continued on Mac mini"). Both only when hello has `continue`. POST /chats/{id}/pin {pinned} and
 POST /chats/{id}/close are the `pin` and `close` frames, for a phone that is using another computer.
+GET /chats/{id}/changes is the Changes sheet: before each turn in a git repository the chat's folder is recorded
+(checkpoints.py, as the terminal's /diff), and this lists them newest first, {folder, repo, enabled, busy,
+checkpoints: [{n, id, at, text, root, files: [{path, added, removed, hunks}], diff, truncated, error}]}, each with
+what changed since. POST /chats/{id}/rewind {checkpoint: id} puts the folder back (409 while replying); the folder
+as it was just before becomes the newest checkpoint, so an Undo can be undone. A terminal's chat: 409.
 GET /search?q=&limit= finds what was said in the open chats: [{chat, title, project, role, snippet}], one per
 chat whose message (or title) holds every word of q, newest chat first, the snippet around the first hit.
 Projects (projects.py, runs.py): /projects (list, make or edit), /projects/adopt (POST {chat} or {session_id,
@@ -738,6 +743,11 @@ class Chat:
         self._sent: list[str] = []
         self._driver = None  # what answers this turn (the brain, or the conversation model on a call)
         self._compact_stopped = False  # Stop pressed while compacting: the chat keeps the session it has
+        # The folder before each turn in a git repository (vision/checkpoints.py), for the Changes sheet and
+        # its Undo, and the (provider, session id) they belong to, as the terminal's /diff and /rewind keep them.
+        self._checkpoints: list = []
+        self._cp_key: tuple | None = None
+        self._cp_lock = threading.RLock()
         self.journal = None
         self._journal_has_base = bool(restored and restored["has_base"])
         if hub.journal_enabled:
@@ -872,6 +882,100 @@ class Chat:
             self._transcript.append({"role": "note", "text": text})
         self.updated = time.time()
         self.post({"type": "note", "text": text})
+
+    # -- checkpoints: what each turn changed in the chat's folder, and putting it back (GET …/changes, POST …/rewind)
+
+    def checkpoint_list(self) -> list:
+        """This chat's checkpoints, oldest first, saved under its provider and session id as the terminal's
+        are (so a conversation resumed in either place has them). The first turn's, taken before the
+        session had an id, stay once the id arrives."""
+        from vision import checkpoints
+
+        with self._cp_lock:
+            key = (self.brain.provider, self.brain.session_id)
+            if self._cp_key != key:
+                carried = (self._cp_key is not None and self._cp_key[1] is None and self._cp_key[0] == key[0]
+                           and bool(key[1]))
+                if not carried:
+                    self._checkpoints = checkpoints.load(*key)
+                self._cp_key = key
+            return self._checkpoints
+
+    def take_checkpoint(self, text: str) -> None:
+        """Record the folder before a turn, when it is in a git repository and checkpoints are on. Never
+        fails the turn: outside git, or when git fails, there is simply no checkpoint."""
+        from vision import checkpoints
+
+        if not getattr(self.brain.cfg, "checkpoints", True):
+            return
+        try:
+            cp = checkpoints.snapshot(self.brain.workdir, text)
+            if cp is None:
+                return
+            with self._cp_lock:
+                cps = self.checkpoint_list()
+                cps.append(cp)
+                del cps[:-checkpoints.PER_SESSION]
+        except Exception as e:  # noqa: BLE001  a checkpoint is a nicety
+            self.log(f"  no checkpoint: {e}")
+
+    def save_checkpoints(self) -> None:
+        from vision import checkpoints
+
+        with self._cp_lock:
+            if self._checkpoints:
+                checkpoints.save(self.brain.provider, self.brain.session_id, self._checkpoints)
+                self.checkpoint_list()  # the key now carries the id
+
+    def changes(self) -> dict:
+        """The Changes sheet: each checkpoint, newest first, with what has changed in the folder since it
+        ({path, added, removed, hunks} per file, and the unified diff). `id` is what …/rewind takes."""
+        from vision import checkpoints
+        from vision.brain import unified_diff_hunks
+
+        workdir = self.brain.workdir
+        enabled = bool(getattr(self.brain.cfg, "checkpoints", True))
+        out = {"folder": workdir, "repo": checkpoints.repo_root(workdir), "enabled": enabled, "busy": self.busy,
+               "checkpoints": []}
+        with self._cp_lock:
+            cps = list(self.checkpoint_list())
+        now: dict[str, str] = {}  # repository → its tree now, written once for every checkpoint in it
+        for n, cp in enumerate(reversed(cps), start=1):
+            row = {"n": n, "id": cp.tree, "at": cp.at, "text": cp.label(), "root": cp.root, "files": [], "diff": "",
+                   "truncated": False, "error": ""}
+            try:
+                if cp.root not in now:
+                    now[cp.root] = checkpoints.tree_now(cp.root)
+                if now[cp.root] != cp.tree:
+                    _stat, patch = checkpoints.diff(cp, now[cp.root])
+                    sections = _patch_sections(patch)
+                    row["files"] = [{"path": path, "added": a, "removed": r, "hunks": unified_diff_hunks(sections.get(path, ""))}
+                                    for path, a, r in checkpoints.files(cp, now[cp.root])]
+                    row["truncated"] = len(patch) > CHANGES_PATCH_CHARS
+                    row["diff"] = patch[:CHANGES_PATCH_CHARS]
+            except checkpoints.CheckpointError as e:
+                row["error"] = str(e)
+            out["checkpoints"].append(row)
+        return out
+
+    def rewind(self, tree: str) -> dict:
+        """Put the folder back as the checkpoint `tree` recorded it. The folder as it was just before becomes
+        the newest checkpoint, so the rewind itself can be undone. KeyError for no such checkpoint."""
+        from vision import checkpoints
+
+        with self._cp_lock:
+            cps = self.checkpoint_list()
+            cp = next((c for c in reversed(cps) if c.tree == tree), None)
+            if cp is None:
+                raise KeyError(tree)
+            before = checkpoints.restore(cp)
+            before.text = f"before Undo to “{cp.label()}”"
+            cps.append(before)
+            del cps[:-checkpoints.PER_SESSION]
+            self.save_checkpoints()
+        self.mark(f"Files put back as they were before “{cp.label()}”")
+        self.log(f"  rewound to {cp.tree[:10]}")
+        return {"ok": True, "undo": before.tree}
 
     def rename(self, title: str) -> None:
         """The user's own title: kept with the chat's journal, so a restart brings it back, and never
@@ -1382,6 +1486,8 @@ class Chat:
         self._note_switch()
         self.post({"type": "start", "text": text, "speak": speak, **({"note": note} if note is not None else {})})
         self.hub.post(self.summary())
+        # The folder as it is before this reply touches it (the Changes sheet's Undo); nothing outside git.
+        await loop.run_in_executor(None, self.take_checkpoint, note if note is not None else text)
 
         wire = None
         if speak:
@@ -1543,6 +1649,11 @@ class Chat:
             self._transcript.extend(entries)
             self._transcript = self._transcript[-200:]
         _record_agents(self.brain.provider, session_id or self.brain.session_id, entries)
+        if self._checkpoints:
+            try:
+                await loop.run_in_executor(None, self.save_checkpoints)  # under the session id the turn ended with
+            except Exception as e:  # noqa: BLE001
+                self.log(f"  checkpoints not saved: {e}")
         self.updated = time.time()
         self.post({
             "type": "done",
@@ -1558,6 +1669,24 @@ class Chat:
         self.log(f"  {'✗ ' + error if error else '✓'} {time.time() - started:.1f} s")
         if self.project and text.startswith(CHECKIN_PREFIX):
             self.hub.checkin_done(self, text, reply, error)
+
+
+CHANGES_PATCH_CHARS = 120_000  # of a checkpoint's unified diff sent by GET /chats/{id}/changes (the file list is whole)
+
+
+def _patch_sections(patch: str) -> dict[str, str]:
+    """A `git diff` split by file: {path (the new one, or the old one for a deletion): its section}."""
+    out: dict[str, str] = {}
+    for section in re.split(r"(?m)^(?=diff --git )", patch or ""):
+        if not section.startswith("diff --git "):
+            continue
+        new = re.search(r"(?m)^\+\+\+ b/(.+)$", section)
+        old = re.search(r"(?m)^--- a/(.+)$", section)
+        head = re.match(r"diff --git a/(.+?) b/(.+)$", section.split("\n", 1)[0])
+        path = (new or old).group(1) if (new or old) else head.group(2) if head else ""
+        if path:
+            out[path.rstrip("\t")] = section
+    return out
 
 
 def _timed(entries: list[dict], duration_ms: int, parts: list[int] = ()) -> None:
@@ -4101,6 +4230,34 @@ def create_app(hub: Hub) -> FastAPI:
     async def chat_close(chat_id: str) -> dict:
         await hub.close_from_app(chat_or_404(chat_id))
         return {"ok": True}
+
+    def checkpointed(chat_id: str) -> Chat:
+        c = chat_or_404(chat_id)
+        if not hasattr(c, "checkpoint_list"):
+            raise HTTPException(status_code=409, detail="that chat runs in a terminal: /diff and /rewind there")
+        return c
+
+    @app.get("/chats/{chat_id}/changes", dependencies=[Depends(bearer)])
+    async def chat_changes(chat_id: str) -> dict:
+        """What each turn's checkpoint says has changed in the chat's folder since (Chat.changes)."""
+        c = checkpointed(chat_id)
+        return await asyncio.get_running_loop().run_in_executor(None, c.changes)
+
+    @app.post("/chats/{chat_id}/rewind", dependencies=[Depends(bearer)])
+    async def chat_rewind(chat_id: str, body: dict) -> dict:
+        """{checkpoint: an `id` from …/changes}: the folder put back as it was then (Chat.rewind). The
+        folder as it was just before becomes the newest checkpoint, so this can be undone the same way."""
+        from vision.checkpoints import CheckpointError
+
+        c = checkpointed(chat_id)
+        if c.busy:
+            raise HTTPException(status_code=409, detail="still replying: undo once it has finished")
+        try:
+            return await asyncio.get_running_loop().run_in_executor(None, c.rewind, str(body.get("checkpoint") or ""))
+        except KeyError:
+            raise HTTPException(status_code=404, detail="no such checkpoint")
+        except CheckpointError as e:
+            raise HTTPException(status_code=409, detail=f"undo failed: {e}")
 
     @app.get("/models", dependencies=[Depends(bearer)])
     async def models(chat: str | None = None, model: str | None = None, effort: str | None = None) -> dict:
