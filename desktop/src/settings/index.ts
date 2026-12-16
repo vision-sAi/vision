@@ -44,6 +44,9 @@ export interface SettingsHost {
   serverVersion(): string;
   voiceOn(): boolean;
   setVoiceOn(on: boolean): void;
+  /** Keep voice loaded ([voice] keep_warm); null when the server predates it. */
+  voiceWarm(): boolean | null;
+  setVoiceWarm(on: boolean): void;
   /** Say a line in Vision's voice through this computer's speakers; resolves when it has been said. */
   speak(text: string): Promise<void>;
   hasTray(): boolean;

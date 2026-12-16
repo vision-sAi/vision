@@ -612,6 +612,9 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     /** Off unloads the voice and speech recognition from the computer's GPU; on loads them again. */
     suspend fun setVoicePower(on: Boolean) = talk.voicePower(answer(post("voice/power", json("on" to on))).bool("on") ?: on)
 
+    /** On keeps the voice and speech recognition in the computer's GPU memory; off loads them on use and frees them when idle. */
+    suspend fun setVoiceWarm(on: Boolean) = talk.voiceWarm(answer(post("voice/warm", json("on" to on))).bool("on") ?: on)
+
     suspend fun speechStatus(): SpeechStatus = SpeechStatus.from(answer(get("health")))
     suspend fun voices(): Voices = Voices.from(answer(get("voice")))
     suspend fun saveVoice(id: String): Voices = Voices.from(answer(post("voice", json("voice" to id))))

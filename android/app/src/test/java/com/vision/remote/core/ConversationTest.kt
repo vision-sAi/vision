@@ -63,6 +63,15 @@ class ConversationTest {
         assertTrue(state.voiceOn && !state.canSwitchVoice && !state.canTranscribe && !state.canReadAloud)
     }
 
+    @Test fun `keep voice loaded follows hello and its frame`() {
+        hear("hello", "chats" to listOf(chat("a")), "voice_on" to true, "voice_warm" to true)
+        assertEquals(true, state.voiceWarm)
+        hear("voice_warm", "on" to false)
+        assertEquals(false, state.voiceWarm)
+        hear("hello", "chats" to listOf(chat("a")), "voice_on" to true)  // a Vision from before the switch
+        assertEquals(null, state.voiceWarm)
+    }
+
     @Test fun `the first words of a call open its chat`() {
         hear("hello", "chats" to listOf(chat("a")))
         talk.startNewChat()

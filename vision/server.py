@@ -126,7 +126,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 # Module-level on purpose: with `from __future__ import annotations` FastAPI resolves the endpoint
@@ -2078,6 +2078,8 @@ class Hub:
         self.events: asyncio.Queue | None = None
         self._speaker: Speaker | None = None
         self._stt = None
+        self._voice_used = time.monotonic()  # the voice or the ears were last asked for (keep_warm off: idle unload)
+        self._voice_busy = 0  # one-off syntheses and transcriptions running now; the idle unload waits for them
         self._clip_lock = threading.Lock()
         self._stt_error = ""  # why speech recognition failed to load, for /health
         self._lock = threading.Lock()
@@ -2751,6 +2753,7 @@ class Hub:
     def speaker(self) -> Speaker:
         if not self.cfg.voice.enabled:
             raise VoiceOff()
+        self._voice_used = time.monotonic()
         with self._lock:
             fresh = self._speaker is None
             if fresh:
@@ -2759,6 +2762,7 @@ class Hub:
         if not self.cfg.voice.enabled:  # switched off while it loaded: let it go again
             self.voice_power(False)
             raise VoiceOff()
+        self._voice_used = time.monotonic()  # a cold load can take longer than the idle unload's wait
         if fresh and self.cfg.voice.filler:
             # Its "Hmm." clips, made once and cached on disk; a turn before they are ready just stays quiet.
             sp, phrases = self._speaker, self.cfg.voice.filler_phrases
@@ -2768,6 +2772,7 @@ class Hub:
     def stt(self):
         if not self.cfg.voice.enabled:
             raise VoiceOff()
+        self._voice_used = time.monotonic()
         with self._lock:
             if self._stt is None:
                 from vision.stt import Transcriber
@@ -2775,6 +2780,7 @@ class Hub:
                 self._stt = Transcriber(self.cfg.listen)
         stt = self._stt
         stt.warm_up()
+        self._voice_used = time.monotonic()
         if not self.cfg.voice.enabled:  # switched off while it loaded
             self.voice_power(False)
             raise VoiceOff()
@@ -2794,18 +2800,79 @@ class Hub:
                 self.log("voice on")
                 self.warm_up(titles=False)
         else:
-            with self._lock:
-                gone = [r for r in (self._stt, self._speaker) if r is not None]  # Whisper first, as a terminal does
-                self._stt = self._speaker = None
-            for resource in gone:
-                try:
-                    resource.close()
-                except Exception as e:  # noqa: BLE001
-                    self.log(f"voice did not unload cleanly: {e}")
+            self._unload_voice()
             if was:
                 self.log("voice off: the voice and speech recognition are unloaded")
         if was != on:
             self.post({"type": "voice_power", "on": on})
+
+    def _unload_voice(self) -> bool:
+        """Let the voice and the ears go, so the GPU is free; the next speaker()/stt() loads them again.
+        Whether anything was loaded."""
+        with self._lock:
+            gone = [r for r in (self._stt, self._speaker) if r is not None]  # Whisper first, as a terminal does
+            self._stt = self._speaker = None
+        for resource in gone:
+            try:
+                resource.close()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"voice did not unload cleanly: {e}")
+        return bool(gone)
+
+    def voice_keep_warm(self, keep: bool, save: bool = False) -> None:
+        """The "Keep voice loaded" switch ([voice] keep_warm): on loads the voice and the ears now and keeps them;
+        off leaves them loaded until idle_unload_s pass without voice use, then lets them go (voice_idle_check)."""
+        if save:
+            from vision.config import save_voice_keep_warm
+
+            save_voice_keep_warm(keep)
+        was, self.cfg.voice.keep_warm = self.cfg.voice.keep_warm, keep
+        self._voice_used = time.monotonic()
+        if keep and not was and self.cfg.voice.enabled:
+            self.warm_up(titles=False)
+        if was != keep:
+            self.log("voice kept loaded" if keep else
+                     f"voice loads on use and unloads after {self.cfg.voice.idle_unload_s / 60:g} min idle")
+            self.post({"type": "voice_warm", "on": keep})
+
+    @contextmanager
+    def _using_voice(self):
+        """Around a one-off synthesis or transcription: the idle unload does not pull the model out from under it."""
+        with self._lock:
+            self._voice_busy += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._voice_busy -= 1
+            self._voice_used = time.monotonic()
+
+    VOICE_IDLE_POLL = 30.0
+
+    def voice_idle_check(self) -> bool:
+        """With keep_warm off: unload the voice and the ears once idle_unload_s passed without any voice use.
+        A spoken reply still being made counts as use. Whether it unloaded."""
+        voice = self.cfg.voice
+        if voice.keep_warm or not voice.enabled or (self._speaker is None and self._stt is None):
+            return False
+        now = time.monotonic()
+        if self._voice_busy or any(getattr(c, "_wire", None) for c in list(self.chats.values())):
+            self._voice_used = now
+            return False
+        if now - self._voice_used < max(0.0, voice.idle_unload_s):
+            return False
+        if self._unload_voice():
+            self.log(f"voice idle for {voice.idle_unload_s / 60:g} min: unloaded the voice and speech recognition")
+            return True
+        return False
+
+    async def _watch_voice_idle(self) -> None:
+        while True:
+            await asyncio.sleep(self.VOICE_IDLE_POLL)
+            try:
+                await asyncio.to_thread(self.voice_idle_check)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"voice idle check failed: {e}")
 
     def voice_setup_begins(self) -> None:
         """An app's voice setup is about to run. Its installer makes the default voice on the GPU, and only one
@@ -2873,7 +2940,9 @@ class Hub:
                 if chat.title:
                     self.post(chat.summary())
 
-        if self.cfg.voice.enabled:
+        if self.cfg.voice.enabled and not self.cfg.voice.keep_warm:
+            self.log("voice loads on first use ([voice] keep_warm = false)")
+        elif self.cfg.voice.enabled:
             threading.Thread(target=ears, daemon=True).start()
             threading.Thread(target=voice, daemon=True).start()
         else:
@@ -2900,6 +2969,7 @@ class Hub:
             "looking": True,  # takes `looking` frames: an app sends one only then (an older Vision calls it unknown)
             "compact": True,  # takes `compact` frames: an app offers Compact only then
             "voice_on": self.cfg.voice.enabled,  # the voice switch; a `voice_power` frame when it changes
+            "voice_warm": self.cfg.voice.keep_warm,  # Keep voice loaded; a `voice_warm` frame when it changes
             "voice_setup": True,  # GET/POST /voice/setup: an app offers Set up voice only then
             "transcribe": whisper_installed(),  # POST /transcribe has a Whisper here (and answers 503 while voice_on is off)
             "workdir": chats[0].workdir if chats else "",
@@ -4081,13 +4151,15 @@ class Hub:
         audio, sr = sf.read(io.BytesIO(data), dtype="float32")
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
-        return self.stt().transcribe(np.ascontiguousarray(audio), sr)
+        with self._using_voice():
+            return self.stt().transcribe(np.ascontiguousarray(audio), sr)
 
     def speak_bytes(self, text: str, spoken: bool = False) -> bytes:
         from vision.tts import speechify
 
-        sp = self.speaker()
-        return wav_bytes(sp.synth(text if spoken else speechify(text)))
+        with self._using_voice():
+            sp = self.speaker()
+            return wav_bytes(sp.synth(text if spoken else speechify(text)))
 
 
 # ---------------------------------------------------------------- app
@@ -4101,6 +4173,7 @@ def create_app(hub: Hub) -> FastAPI:
         asyncio.create_task(hub._watch_schedule())
         asyncio.create_task(hub._watch_sleep())
         asyncio.create_task(hub._watch_moods())
+        asyncio.create_task(hub._watch_voice_idle())
         asyncio.create_task(hub._watch_asks())
         asyncio.create_task(hub._watch_watches())
         for chat, texts in hub._resume:
@@ -4402,6 +4475,19 @@ def create_app(hub: Hub) -> FastAPI:
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=f"could not switch the voice: {e}")
         return {"on": hub.cfg.voice.enabled}
+
+    @app.post("/voice/warm", dependencies=[Depends(bearer)])
+    async def set_voice_warm(body: dict) -> dict:
+        """Keep voice loaded: {"on": true} keeps the voice and speech recognition in GPU memory (and loads them
+        now), {"on": false} loads them on use and unloads them after [voice] idle_unload_s. Saved as keep_warm."""
+        on = body.get("on")
+        if not isinstance(on, bool):
+            raise HTTPException(status_code=400, detail="on must be true or false")
+        try:
+            await asyncio.to_thread(hub.voice_keep_warm, on, True)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"could not save keep_warm: {e}")
+        return {"on": hub.cfg.voice.keep_warm}
 
     @app.get("/voice/setup", dependencies=[Depends(bearer)])
     async def get_voice_setup() -> dict:

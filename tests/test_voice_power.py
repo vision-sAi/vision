@@ -128,5 +128,93 @@ class HubVoicePowerTests(unittest.TestCase):
             self.assertEqual(client.post("/voice/power", json={"on": "yes"}, headers=auth).status_code, 400)
 
 
+class HubKeepWarmTests(HubVoicePowerTests):
+    """[voice] keep_warm off: nothing loads at start, and what a turn loaded goes again after idle_unload_s."""
+
+    test_off_unloads_both_and_refuses_to_load_them_again = None
+    test_on_loads_them_in_the_background_and_saves = None
+    test_starting_with_the_voice_off_loads_nothing = None
+    test_the_endpoint_switches_it_and_speech_answers_503_while_off = None
+
+    def _loaded(self, hub):
+        closed = []
+
+        class Loaded:
+            def __init__(self, name):
+                self.name = name
+
+            def close(self):
+                closed.append(self.name)
+
+        hub._speaker, hub._stt = Loaded("voice"), Loaded("ears")
+        return closed
+
+    def test_starting_cold_loads_nothing(self):
+        hub = self._hub()
+        hub.cfg.voice.keep_warm = False
+        with patch.object(hub, "speaker") as speaker, patch.object(hub, "stt") as stt:
+            hub.warm_up(titles=False)
+            time.sleep(0.1)
+        speaker.assert_not_called()
+        stt.assert_not_called()
+
+    def test_idle_unloads_after_the_wait_and_not_before(self):
+        hub = self._hub()
+        hub.cfg.voice.keep_warm, hub.cfg.voice.idle_unload_s = False, 300
+        closed = self._loaded(hub)
+        hub._voice_used = time.monotonic() - 200
+        self.assertFalse(hub.voice_idle_check())
+        hub._voice_used = time.monotonic() - 301
+        self.assertTrue(hub.voice_idle_check())
+        self.assertEqual(closed, ["ears", "voice"])
+        self.assertIsNone(hub._speaker)
+        self.assertFalse(hub.voice_idle_check(), "nothing left to unload")
+
+    def test_kept_warm_never_unloads(self):
+        hub = self._hub()
+        closed = self._loaded(hub)
+        hub._voice_used = time.monotonic() - 10_000
+        self.assertFalse(hub.voice_idle_check())
+        self.assertEqual(closed, [])
+
+    def test_a_spoken_reply_or_a_synthesis_in_flight_holds_it(self):
+        hub = self._hub()
+        hub.cfg.voice.keep_warm = False
+        closed = self._loaded(hub)
+        hub._voice_used = time.monotonic() - 10_000
+        with hub._using_voice():
+            self.assertFalse(hub.voice_idle_check())
+        hub._voice_used = time.monotonic() - 10_000
+
+        class Speaking:
+            _wire = object()
+
+        hub.chats["x"] = Speaking()
+        self.assertFalse(hub.voice_idle_check())
+        self.assertGreater(hub._voice_used, time.monotonic() - 5, "the wait starts again when the reply ends")
+        self.assertEqual(closed, [])
+
+    def test_the_switch_saves_posts_and_warms_when_turned_on(self):
+        from fastapi.testclient import TestClient
+
+        from vision.server import create_app
+
+        hub = self._hub()
+        warmed, saved = [], []
+        hub.warm_up = lambda titles=True: warmed.append(titles)
+        client = TestClient(create_app(hub))
+        auth = {"Authorization": "Bearer token"}
+        with patch("vision.config.save_voice_keep_warm", saved.append):
+            self.assertEqual(client.post("/voice/warm", json={"on": False}, headers=auth).json(), {"on": False})
+            self.assertFalse(hub.hello()["voice_warm"])
+            self.assertEqual(warmed, [], "off loads nothing")
+            self.assertEqual(client.post("/voice/warm", json={"on": True}, headers=auth).json(), {"on": True})
+            self.assertEqual(client.post("/voice/warm", json={"on": 1}, headers=auth).status_code, 400)
+        self.assertEqual(saved, [False, True])
+        self.assertEqual(warmed, [False])
+        self.assertIn({"type": "voice_warm", "on": False}, self.posted)
+        self.assertIn({"type": "voice_warm", "on": True}, self.posted)
+
+
 if __name__ == "__main__":
     unittest.main()

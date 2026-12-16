@@ -319,6 +319,12 @@ approval = ["Bash(git push:*)", "Bash(pip install:*)", "Bash(uv pip install:*)",
 # dictation and the wake word wait until it is back on. `/voice off|on` in the terminal or the switch in the
 # phone's Settings change it, for the background service and every terminal at once.
 enabled = true
+# true: the background service loads the voice and speech recognition at start and keeps them in GPU memory,
+# so every spoken turn starts at once. false: it loads them on first use (the first spoken turn waits a few
+# seconds) and lets them go after idle_unload_s without voice use, so the VRAM is free the rest of the time.
+# The "Keep voice loaded" switch in the apps' Settings changes it.
+keep_warm = true
+idle_unload_s = 300
 # Speech engine: "qwen3" (Qwen3-TTS 1.7B: cloned or designed voices, the most natural) or
 # "orpheus" (Orpheus 3B via llama.cpp, eight built-in voices).
 engine = "qwen3"
@@ -667,6 +673,8 @@ ROUTER_MODES = ("off", "audit", "on")
 @dataclass
 class VoiceConfig:
     enabled: bool = True  # off: no voice or speech recognition loaded anywhere (/voice off, the phone's Settings)
+    keep_warm: bool = True  # off: the service loads them on use and unloads them after idle_unload_s
+    idle_unload_s: float = 300
     engine: str = "qwen3"
     voice: str = "jarvis"
     language: str = "English"
@@ -1126,6 +1134,11 @@ def voice_enabled() -> bool:
 def save_voice_enabled(enabled: bool) -> None:
     """Persist `[voice] enabled` in config.toml."""
     save_config_value("voice", "enabled", "true" if enabled else "false")
+
+
+def save_voice_keep_warm(keep: bool) -> None:
+    """Persist `[voice] keep_warm` in config.toml."""
+    save_config_value("voice", "keep_warm", "true" if keep else "false")
 
 
 def save_wake_enabled(enabled: bool) -> None:

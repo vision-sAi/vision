@@ -76,6 +76,9 @@ struct SettingsView: View {
                     Section {
                         if client.canSwitchVoice, !voiceMissing {
                             VoiceSwitchRow(status: $serverStatus)
+                            if client.voiceOn, client.voiceWarm != nil {
+                                KeepLoadedRow()
+                            }
                         }
                         if showsServer, !voiceMissing {
                             ServerRows(status: serverStatus, rate: $voiceRate, voices: $voices)
@@ -2063,6 +2066,36 @@ private struct ChoiceGlass: ViewModifier {
             content
                 .background(.regularMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
+        }
+    }
+}
+
+/// Keep voice loaded ([voice] keep_warm on the computer): on holds the voice and the ears in its GPU memory so a
+/// spoken reply starts at once; off loads them when needed and frees the GPU after five idle minutes.
+private struct KeepLoadedRow: View {
+    @EnvironmentObject private var client: VisionClient
+    @State private var saving = false
+
+    var body: some View {
+        let on = client.voiceWarm ?? true
+        Toggle(isOn: Binding(get: { on }, set: { save($0) })) {
+            SettingsLabel("Keep voice loaded",
+                          subtitle: on ? "Held in GPU memory · ready at once" : "Loads on use, unloads when idle",
+                          systemImage: "memorychip", tint: .teal)
+        }
+        .disabled(saving)
+        .accessibilityIdentifier("voiceWarmSwitch")
+    }
+
+    private func save(_ on: Bool) {
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                _ = try await client.setVoiceWarm(on)
+            } catch {
+                client.toast = "Couldn't change Keep voice loaded: \(error.localizedDescription)"
+            }
         }
     }
 }

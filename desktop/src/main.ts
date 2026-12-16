@@ -47,6 +47,7 @@ let readAloudOn = false;                        // hello.read_aloud: POST /speak
 let shellOn = false;                            // hello.shell: the computer runs `!` commands
 let lookingOn = false;                          // hello.looking: the server takes `looking` frames
 let voiceOn = false;                            // hello.voice_on, then `voice_power` frames
+let voiceWarm: boolean | null = null;           // hello.voice_warm (null: a Vision without Keep voice loaded), then `voice_warm` frames
 let serverVersion = "";
 let updateHow: string | null = null;            // hello.update: what to run, when a newer Vision is out
 let serverProtocol: number | null = null;
@@ -211,6 +212,7 @@ function handle(ev: Json) {
       lookingOn = !!ev.looking;
       setCompactAvailable(!!ev.compact);
       voiceOn = !!ev.voice_on;
+      voiceWarm = typeof ev.voice_warm === "boolean" ? ev.voice_warm : null;
       mic.server(voiceOn, ev.transcribe ?? null);
       call.refresh();
       serverVersion = ev.version ?? "";
@@ -304,6 +306,10 @@ function handle(ev: Json) {
       return;
     case "voice_setup":
       voicePage.onSetup(ev);
+      return;
+    case "voice_warm":
+      voiceWarm = !!ev.on;
+      settings.refresh();
       return;
     case "voice_power":
       voiceOn = !!ev.on;
@@ -1880,6 +1886,8 @@ settings.setHost({
   serverVersion: () => serverVersion,
   voiceOn: () => voiceOn,
   setVoiceOn: (on) => { voiceOn = on; mic.server(voiceOn); call.refresh(); },
+  voiceWarm: () => voiceWarm,
+  setVoiceWarm: (on) => { voiceWarm = on; },
   hasTray: () => hasTray,
   defaultsChanged: () => { if (draft && !$<HTMLTextAreaElement>("input").value.trim()) { draft.workdir = ""; startDraft(); } },
   folderMenu: (anchor, current, pick) => folderMenu(anchor, current, pick),
