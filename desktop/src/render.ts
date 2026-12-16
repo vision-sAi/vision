@@ -293,7 +293,7 @@ export function firstLine(text: string): string {
   return line.length > 90 ? line.slice(0, 89) + "…" : line;
 }
 
-function diffView(diff: Hunk[]): HTMLElement {
+export function diffView(diff: Hunk[]): HTMLElement {
   const table = el("div", "diff");
   diff.forEach((h, i) => {
     if (i) table.append(el("div", "diff-gap", "⋯"));

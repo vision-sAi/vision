@@ -53,7 +53,7 @@ class RepoCase(unittest.TestCase):
 
 class SnapshotTests(RepoCase):
     def test_outside_git_is_none(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(checkpoints, "shadowable", lambda f: False):
             self.assertIsNone(checkpoints.snapshot(d, "hi"))
         self.assertIsNone(checkpoints.snapshot("/nonexistent/dir", "hi"))
 

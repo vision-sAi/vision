@@ -831,7 +831,7 @@ HELP_TEXT = (
     "[bold]/instructions[/bold] the folder's own instructions every brain reads: a .vision.md in the working directory or a folder above it "
     "(up to the repository root or home; [brain].folder_instructions names the file) · "
     "[bold]/diff[/bold] what changed in the files since the last reply started (a checkpoint of the working tree is taken before "
-    "each reply in a git repository; /diff 3 compares with the third-last, /diff list shows them) · "
+    "each reply; outside git in a private store of Vision's, for folders within its size caps; /diff 3 compares with the third-last, /diff list shows them) · "
     "[bold]/rewind[/bold] put the files back as they were before the last reply (/rewind 3; a rewind can itself be rewound) · "
     "[bold]/new[/bold] fresh conversation · [bold]/session[/bold] pick an earlier conversation "
     "(Claude, Codex and Grok tabs; same provider resumes that thread, another provider continues it here) "
@@ -2954,15 +2954,15 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             from vision.ui import diff_grid
 
             if joined():
-                note("[warn]this chat runs under vision serve, which keeps no checkpoints[/warn]")
+                note("[warn]this chat runs under vision serve: its Changes sheet in the desktop app shows and undoes what each reply changed[/warn]")
                 return
             if not cfg.brain.checkpoints:
                 note("[warn]checkpoints are off (checkpoints under [brain] in the config)[/warn]")
                 return
-            if checkpoints.repo_root(brain.workdir) is None:
-                note(f"[warn]{short_path(brain.workdir)} is not in a git repository, so there are no checkpoints here[/warn]")
-                return
             cps = checkpoint_list()
+            if not cps and checkpoints.repo_root(brain.workdir) is None and not checkpoints.shadowable(brain.workdir):
+                note(f"[warn]{short_path(brain.workdir)} is outside git and too big (or a home or drive root) to checkpoint[/warn]")
+                return
             if cmd == "diff" and arg.strip().lower() == "list":
                 listed = checkpoints.rows(cps)
                 note("checkpoints, newest first (/diff <n> compares, /rewind <n> restores):\n"
