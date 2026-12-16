@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A project's chat carries its title between the chat's top buttons: the project's name with a status mark,
-/// and under it how many threads are open and whether any needs you. A tap opens the project: its threads by
+/// A project's chat carries its title between the chat's top buttons: what the scout is for, with its buddy, and
+/// under it its name, how many threads are open and whether there's work to review. A tap opens the project: its threads by
 /// state, its Library and memory, its settings; a row opens one thread, and its own field messages it.
 struct ThreadStrip: View {
     @EnvironmentObject private var client: VisionClient
@@ -47,7 +47,7 @@ struct ThreadStrip: View {
     /// threads work, the accent when one needs you, a green tick when work waits for review), and under it,
     /// smaller, how many are open and what stands out. No capsule: it reads as the chat's title.
     private func pill(_ project: ProjectInfo, counts: [String: Int], open: Int, action: @escaping () -> Void) -> some View {
-        let needs = (counts["waiting_on_you"] ?? 0) + project.approvals.count
+        let needs = counts["waiting_on_you"] ?? 0
         let working = counts["working"] ?? 0
         let review = counts["ready_for_review"] ?? 0
         var detail = ""
@@ -62,6 +62,7 @@ struct ThreadStrip: View {
         }
         let label = open > 0 ? "\(open) thread\(open == 1 ? "" : "s")" + (detail.isEmpty ? "" : " · " + detail)
                              : (project.isPaused ? "Paused" : "No open threads")
+        let named = project.scout.name.isEmpty ? label : project.scout.name + " · " + label
         let busy = working > 0 && needs == 0 && !project.isPaused
         return Button(action: action) {
             VStack(spacing: 1) {
@@ -72,7 +73,7 @@ struct ThreadStrip: View {
                     } else {
                         ScoutBuddy(project: project, size: 22)
                     }
-                    Text(project.name)
+                    Text(project.task)
                         .themeFont(.subheadline, weight: .semibold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -82,9 +83,9 @@ struct ThreadStrip: View {
                 }
                 Group {
                     if busy {
-                        ScanText(text: label, scanning: true, live: false).id(label)
+                        ScanText(text: named, scanning: true, live: false).id(named)
                     } else {
-                        Text(label)
+                        Text(named)
                     }
                 }
                 .themeFont(.caption)
@@ -97,7 +98,7 @@ struct ThreadStrip: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Threads")
         .accessibilityValue(label.replacingOccurrences(of: " · ", with: ", "))
-        .accessibilityHint("Opens \(project.name)")
+        .accessibilityHint("Opens \(project.task)")
     }
 
     @ViewBuilder private func mark(needs: Int, busy: Bool, review: Int, paused: Bool) -> some View {
@@ -194,7 +195,7 @@ struct ProjectSheet: View {
                 }
                 .ignoresSafeArea()
             }
-            .navigationTitle(project?.name ?? "Scout")
+            .navigationTitle(project?.task ?? "Scout")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -278,39 +279,28 @@ struct ProjectSheet: View {
         .padding(.bottom, 10)
     }
 
-    /// The scout: its buddy (a tap pokes it), name and goal, its leash and next check-in, and Check in now.
+    /// The scout: its buddy (a tap pokes it), name and goal, and when it runs if it has a schedule.
     private func scoutHeader(_ project: ProjectInfo) -> some View {
         HStack(alignment: .center, spacing: 14) {
             ScoutBuddy(project: project, size: 60, moving: true, pokeable: true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(project.goal).themeFont(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                HStack(spacing: 6) {
-                    if let checkin = project.checkin, checkin.schedule?.enabled == true {
-                        Text(checkin.words).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if !project.scout.name.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(project.scout.name).themeFont(.subheadline, weight: .semibold)
+                        if let checkin = project.checkin, checkin.schedule?.enabled == true {
+                            Text("· \(checkin.words)").themeFont(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                 }
+                Text(project.goal).themeFont(.subheadline).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 0)
-            Button(project.checkin?.running != nil ? "Reporting…" : "Status report") {
-                Task { try? await client.checkInNow(projectID) }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(project.checkin?.running != nil || project.isPaused || client.connection != .online)
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 10)
     }
 
     @ViewBuilder private var threadList: some View {
-        if let project, !project.approvals.isEmpty {
-            // What it asked leave to run, above everything else: it waits on you.
-            VStack(spacing: 8) {
-                ForEach(project.approvals) { ApprovalCardView(project: project, approval: $0) }
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-        }
         if all.isEmpty {
             ProjectEmptyState(icon: "bubble.left.and.bubble.right", text: "No threads yet") {
                 Button("New thread") { starting = true }
@@ -1583,8 +1573,8 @@ struct ProjectSettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    ProjectFormSection("Scout") {
-                        ProjectFormCard { ScoutLookPicker(look: $look, mood: live.mood) }
+                    ProjectFormSection("Task") {
+                        ProjectFormCard { ProjectNameField(title: $title) }
                     }
                     ProjectFormSection("Goal") {
                         ProjectFormCard {
@@ -1595,8 +1585,13 @@ struct ProjectSettingsView: View {
                                 .accessibilityLabel("Goal")
                         }
                     }
-                    ProjectFormSection("Project name") {
-                        ProjectFormCard { ProjectNameField(title: $title) }
+                    ProjectFormCard {
+                        ScoutWaitToggle(leash: $settings.leash)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                    }
+                    ProjectFormSection("Name and look") {
+                        ProjectFormCard { ScoutLookPicker(look: $look, mood: live.mood) }
                     }
                     ProjectFormSection("Instructions (optional)") {
                         ProjectFormCard {
@@ -1616,17 +1611,23 @@ struct ProjectSettingsView: View {
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("Folder, \(live.folder.isEmpty ? "default" : live.folder)")
-                        NavigationLink {
-                            ScoutLeashPage(projectID: project.id)
-                        } label: {
-                            ProjectFormRow(icon: "leaf") {
-                                Text("Schedule")
-                            } trailing: {
-                                ProjectFormChevron()
+                        // Only for one that has a schedule: it's set by the words a scout is sent with.
+                        if live.checkin?.schedule != nil || project.checkin?.schedule != nil {
+                            NavigationLink {
+                                ScoutSchedulePage(projectID: project.id)
+                            } label: {
+                                ProjectFormRow(icon: "calendar.badge.clock") {
+                                    Text("Schedule")
+                                } trailing: {
+                                    HStack(spacing: 8) {
+                                        Text(live.checkin?.words ?? "off").lineLimit(1)
+                                        ProjectFormChevron()
+                                    }
+                                }
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Schedule")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Schedule")
                         NavigationLink {
                             ProjectRunSettingsPage(settings: $settings)
                         } label: {
@@ -1744,22 +1745,20 @@ struct ProjectSettingsSections: View {
 
     var body: some View {
         Section {
-            Toggle(ScoutWords.askLabel, isOn: Binding(get: { ScoutWords.asks(settings.leash) },
-                                                      set: { settings.leash = ScoutWords.leash(asking: $0) }))
-            Picker("Reports in the chat", selection: $settings.updates) {
+            Picker("Updates in the chat", selection: $settings.updates) {
                 Text("Everything").tag("all")
                 Text("Milestones").tag("milestones")
                 Text("Only when needed").tag("needs_you")
             }
             Picker("Notifications", selection: $settings.notify) {
                 Text("Every finished thread").tag("all")
-                Text("When a thread needs me").tag("needs_you")
+                Text("When there's work to review").tag("needs_you")
                 Text("None").tag("none")
             }
         } header: {
             Text("Coordinating")
         } footer: {
-            Text("A thread that asks or fails always notifies you, unless notifications are off.")
+            Text("A thread that fails always notifies you, unless notifications are off.")
         }
         Section {
             Stepper("Up to \(settings.maxThreads) at once", value: $settings.maxThreads, in: 1...8)

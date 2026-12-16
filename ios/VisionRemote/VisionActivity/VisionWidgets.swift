@@ -67,10 +67,10 @@ struct GlanceProvider: TimelineProvider {
         chats: [.init(chat: "", title: "Loop bug", busy: false, last: "The return was inside the loop. Moved it out.", updated: 0),
                 .init(chat: "", title: "Trip plan", busy: true, last: "", updated: 0)],
         computer: .init(name: "computer", cpu: 12, memory: 48, disk: 63, uptime: 3 * 86400, voiceOn: true, update: nil),
-        scouts: [.init(id: "", name: "Atlas", hue: 205, trait: "antenna", mood: "needs_you", needs: 2, line: "2 need you"),
-                 .init(id: "", name: "Juniper", hue: 32, trait: "sprout", mood: "focused", needs: 0, line: "working"),
-                 .init(id: "", name: "Wren", hue: 268, trait: "ears", mood: "asleep", needs: 0, line: "resting"),
-                 .init(id: "", name: "Moss", hue: 140, trait: "curl", mood: "proud", needs: 0, line: "resting")])
+        scouts: [.init(id: "", name: "Atlas", hue: 205, trait: "antenna", mood: "proud", needs: 2, line: "2 to review", title: "Desktop app"),
+                 .init(id: "", name: "Juniper", hue: 32, trait: "sprout", mood: "focused", needs: 0, line: "working", title: "Homelab"),
+                 .init(id: "", name: "Wren", hue: 268, trait: "ears", mood: "asleep", needs: 0, line: "resting", title: "Inbox"),
+                 .init(id: "", name: "Moss", hue: 140, trait: "curl", mood: "proud", needs: 0, line: "resting", title: "Cameras")])
 }
 
 struct ProjectsWidget: Widget {
@@ -80,7 +80,7 @@ struct ProjectsWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Scouts")
-        .description("Your scouts: what they're doing, and what needs you.")
+        .description("Your scouts: what they're doing, and what's ready to review.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline])
     }
 }

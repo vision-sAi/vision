@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Bottom sheet (a Next Up widget's tap): what's set to come back to a chat later, reminders and prompts set
-/// from that chat ("in an hour, check the deploy"). A timed job of its own is a scout, on the scout's page.
-/// Toggle one off to pause it, swipe to delete, tap to edit.
+/// from that chat ("in an hour, check the deploy"), or with + here. A timed job of its own is a scout, on the
+/// scout's page. Toggle one off to pause it, swipe to delete, tap to edit.
 struct ScheduledView: View {
     @EnvironmentObject private var client: VisionClient
     @Environment(\.dismiss) private var dismiss
@@ -16,6 +16,11 @@ struct ScheduledView: View {
                 .navigationTitle("Coming up")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { editing = newReminder } label: { Image(systemName: "plus") }
+                            .accessibilityLabel("New reminder")
+                            .disabled(client.connection != .online)
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { dismiss() } label: { Image(systemName: "xmark") }
                             .accessibilityLabel("Close")
@@ -25,7 +30,7 @@ struct ScheduledView: View {
         .task { await load() }
         .onChange(of: client.scheduledVersion) { _, _ in Task { await load() } }
         .sheet(item: $editing) { task in
-            ScheduledEditor(task: task) { saved in
+            ScheduledEditor(task: task, chat: serverChat) { saved in
                 Task { await save(saved) }
             } onDelete: {
                 Task { await delete(task) }
@@ -38,12 +43,25 @@ struct ScheduledView: View {
         }
     }
 
+    /// The chat on screen, when it's one the computer runs: a prompt set here is sent in it.
+    private var serverChat: ChatInfo? { client.active.flatMap { $0.source == "server" ? $0 : nil } }
+
+    /// What + starts from: a reminder an hour from now.
+    private var newReminder: ScheduledTask {
+        let soon = Date().addingTimeInterval(3600)
+        let at = Calendar.current.dateComponents([.hour, .minute], from: soon)
+        return ScheduledTask(repeatRule: "once", time: String(format: "%02d:%02d", at.hour ?? 9, at.minute ?? 0),
+                             date: ScheduledTask.dayFormat.string(from: soon), kind: "reminder")
+    }
+
     @ViewBuilder private var content: some View {
         if let tasks, tasks.isEmpty {
             ContentUnavailableView {
                 Label("Nothing coming up", systemImage: "clock")
             } description: {
                 Text("Ask in a chat (\"remind me at six\", \"in an hour, check the deploy\") and it shows here. For a job that runs every day or week, send a scout.")
+            } actions: {
+                Button("New reminder") { editing = newReminder }.buttonStyle(.bordered).disabled(client.connection != .online)
             }
         } else if tasks == nil, let error {
             ContentUnavailableView {
@@ -106,7 +124,7 @@ struct ScheduledView: View {
     private func load() async {
         do {
             let fresh = try await client.fetchScheduled()
-            withAnimation(.snappy(duration: 0.25)) { tasks = fresh.filter { !$0.isScoutReport } }  // a scout keeps its own
+            withAnimation(.snappy(duration: 0.25)) { tasks = fresh.filter { !$0.isScoutRun } }  // a scout keeps its own
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -136,6 +154,8 @@ struct ScheduledView: View {
 private struct ScheduledEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var task: ScheduledTask
+    /// Where a new prompt would be sent; nil with no chat open on the computer, when only a reminder can be made.
+    let chat: ChatInfo?
     let onSave: (ScheduledTask) -> Void
     let onDelete: () -> Void
     let onRun: () -> Void
@@ -147,14 +167,24 @@ private struct ScheduledEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+                if isNew, chat != nil {
+                    Picker("Kind", selection: Binding(get: { task.isReminder }, set: { task.kind = $0 ? "reminder" : "task" })) {
+                        Text("Remind me").tag(true)
+                        Text("Ask Vision").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
                 Section {
-                    TextField("Name (optional)", text: $task.title)
-                    TextField("What should Vision do?", text: $task.prompt, axis: .vertical)
-                        .lineLimit(4...10)
+                    if !isNew { TextField("Name (optional)", text: $task.title) }
+                    TextField(task.isReminder ? "Remind me to…" : "What should Vision do?", text: $task.prompt, axis: .vertical)
+                        .lineLimit(isNew ? 2...10 : 4...10)
                         .focused($promptFocused)
+                        .accessibilityIdentifier("scheduled-prompt")
                 } footer: {
-                    Text(task.isReminder ? "Sent back to you as it is: a notification and a note in its chat."
-                         : "Sent as a message in the chat it was set from.")
+                    Text(task.isReminder ? (isNew ? "Comes back to you as a notification." : "Sent back to you as it is: a notification and a note in its chat.")
+                         : isNew ? "Sent as a message in “\(chat?.title ?? "")”." : "Sent as a message in the chat it was set from.")
                 }
                 Section {
                     Picker("Repeat", selection: $task.repeatRule) {
@@ -183,7 +213,7 @@ private struct ScheduledEditor: View {
                     }
                 }
             }
-            .navigationTitle(isNew ? "New task" : "Edit task")
+            .navigationTitle(!isNew ? "Edit" : task.isReminder ? "New reminder" : "New prompt")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -192,6 +222,7 @@ private struct ScheduledEditor: View {
                         var t = task
                         apply(when, to: &t)
                         t.enabled = true
+                        if isNew, !t.isReminder { t.chat = chat?.id }
                         onSave(t)
                         dismiss()
                     }

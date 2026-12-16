@@ -29,7 +29,6 @@ struct Message: Identifiable, Equatable {
     var shellOutput = ""                 // a shell row: what the command printed (the end of it)
     var shellCode: Int?                  // …its exit code; nil while it runs, or when it was stopped
     var shellRunning = false
-    var checkin: CheckinCard?            // a scout's check-in (role note): drawn as a card with `text` as its report
 
     init(id: UUID = UUID(), role: Role, text: String, status: String = "", streaming: Bool = false, isError: Bool = false,
          images: [UIImage] = [], imagePaths: [String] = [], files: [String] = []) {
@@ -690,12 +689,14 @@ struct ProjectInfo: Identifiable, Equatable {
     var mood: String
     /// on_call | checkins | autonomous (its autonomy, from an older Vision).
     var leash: String
-    var rules: [ScoutRule]
-    /// What it asked leave to run, still waiting on you.
-    var approvals: [ScoutApproval]
     var checkin: ScoutCheckins?
 
     var isPaused: Bool { status == "paused" }
+    /// What it's for, in a few words: what the lists call it.
+    var task: String {
+        let said = title.isEmpty ? goal.components(separatedBy: "\n").first ?? "" : title
+        return said.isEmpty ? "Untitled scout" : said
+    }
     /// The scout's name, or the project's title before scouts.
     var name: String { scout.name.isEmpty ? (title.isEmpty ? "Untitled scout" : title) : scout.name }
 
@@ -715,8 +716,6 @@ struct ProjectInfo: Identifiable, Equatable {
         scout = ScoutLook(ev["scout"] as? [String: Any] ?? [:])
         mood = ev["mood"] as? String ?? "asleep"
         leash = ev["leash"] as? String ?? settings.leash
-        rules = (ev["rules"] as? [[String: Any]] ?? []).compactMap(ScoutRule.init)
-        approvals = (ev["approvals"] as? [[String: Any]] ?? []).compactMap(ScoutApproval.init)
         checkin = (ev["checkin"] as? [String: Any]).map(ScoutCheckins.init)
     }
 }
@@ -746,101 +745,44 @@ struct ScoutLook: Equatable {
 /// What one sentence would make as a scout (POST /scouts/draft).
 struct ScoutDraft: Equatable {
     var goal: String
-    /// "Reports every morning at 8:00", "Works only when you ask".
+    /// "Starts now, then every morning at 8:00", "Works only when you ask".
     var words: String
     var look: ScoutLook
-    /// When it reports; nil: only when asked.
-    var reports: ScoutCheckins.Schedule?
-    /// What POST …/checkins takes, as the draft has it.
-    var reportsJSON: [String: Any] {
-        guard let r = reports else { return ["repeat": "off"] }
-        var body: [String: Any] = ["repeat": r.repeatKind]
-        if r.repeatKind == "every" { body["every_minutes"] = r.everyMinutes } else { body["time"] = r.time }
-        if r.repeatKind == "weekly" { body["weekday"] = r.weekday }
-        return body
-    }
 
     init(_ d: [String: Any]) {
         goal = d["goal"] as? String ?? ""
         words = d["words"] as? String ?? ""
         look = ScoutLook(d["scout"] as? [String: Any] ?? [:])
-        if let r = d["reports"] as? [String: Any], let kind = r["repeat"] as? String, kind != "off" {
-            reports = .init(repeatKind: kind, time: r["time"] as? String ?? "08:00", everyMinutes: r["every_minutes"] as? Int ?? 120,
-                            enabled: true, weekday: r["weekday"] as? Int ?? 0)
-        }
     }
 }
 
-/// One thing a scout is waiting on you for (GET /needs): a request to run something, a question, or finished work.
+/// A piece of a scout's finished work (GET /needs), for To review.
 struct NeedItem: Equatable, Identifiable {
-    enum Kind: String { case approval, question, review }
-    let kind: Kind
-    /// The approval's id, or the thread's.
+    /// The thread's id.
     let id: String
     var project: String
+    /// What the scout is for, in a few words ("" from an older Vision).
+    var task: String
     var look: ScoutLook
     var title: String
     var text: String
-    var tool: String
     var canApply: Bool
     var at: Double
 
+    /// nil for anything but finished work: an older Vision also lists requests and questions.
     init?(_ d: [String: Any]) {
-        guard let kind = Kind(rawValue: d["kind"] as? String ?? ""), let id = d["id"] as? String, let project = d["project"] as? String else { return nil }
-        (self.kind, self.id, self.project) = (kind, id, project)
+        guard d["kind"] as? String == "review", let id = d["id"] as? String, let project = d["project"] as? String else { return nil }
+        (self.id, self.project) = (id, project)
+        task = d["task"] as? String ?? ""
         look = ScoutLook(d)
         title = d["title"] as? String ?? ""
         text = d["text"] as? String ?? ""
-        tool = d["tool"] as? String ?? ""
         canApply = d["can_apply"] as? Bool ?? false
         at = (d["at"] as? NSNumber)?.doubleValue ?? 0
     }
 }
 
-/// One action a scout may take, and whether it does it, asks first or never does (projects.py ACTIONS).
-struct ScoutRule: Equatable, Identifiable {
-    let action: String
-    var label: String
-    /// does | asks | never
-    var rule: String
-    /// Set by the user, not the leash's default.
-    var set: Bool
-    var id: String { action }
-
-    init?(_ d: [String: Any]) {
-        guard let action = d["action"] as? String else { return nil }
-        self.action = action
-        label = d["label"] as? String ?? action
-        rule = d["rule"] as? String ?? "asks"
-        set = d["set"] as? Bool ?? false
-    }
-}
-
-/// A scout asking leave to run something a rule says asks first (projects.py approvals).
-struct ScoutApproval: Equatable, Identifiable {
-    let id: String
-    /// The thread that asked, or "coordinator" (the scout itself).
-    var target: String
-    /// Who asks: the thread's title, or the scout's name.
-    var title: String
-    var tool: String
-    var command: String
-    var action: String
-    var created: Double
-
-    init?(_ d: [String: Any]) {
-        guard let id = d["id"] as? String, (d["state"] as? String ?? "pending") == "pending" else { return nil }
-        self.id = id
-        target = d["target"] as? String ?? ""
-        title = d["title"] as? String ?? ""
-        tool = d["tool"] as? String ?? ""
-        command = d["command"] as? String ?? ""
-        action = d["action"] as? String ?? ""
-        created = d["created"] as? Double ?? 0
-    }
-}
-
-/// When a scout checks in: its schedule (nil: none), the last check-in, and when the running one started.
+/// A scout's schedule (nil: none), when it last ran on it, and when the run under way started.
 struct ScoutCheckins: Equatable {
     struct Schedule: Equatable {
         /// daily | weekdays | weekly | every
@@ -854,7 +796,6 @@ struct ScoutCheckins: Equatable {
 
     var schedule: Schedule?
     var lastStarted: Double?
-    var lastNeeds: Int
     var running: Double?
 
     init(_ d: [String: Any]) {
@@ -865,7 +806,6 @@ struct ScoutCheckins: Equatable {
         }
         let last = d["last"] as? [String: Any]
         lastStarted = last?["started"] as? Double
-        lastNeeds = last?["needs_you"] as? Int ?? 0
         running = d["running"] as? Double
     }
 
@@ -1252,18 +1192,6 @@ struct HistoryItem: Decodable {
     let output: String?        // a shell row: what the command printed
     let code: Int?             // …and its exit code (null: stopped)
     let running: Bool?
-    let label: String?         // a check-in row: "Morning check-in"…
-    let started: Double?
-    let ended: Double?
-    let needs_you: Int?
-}
-
-/// A scout's check-in as the chat shows it.
-struct CheckinCard: Equatable {
-    var label: String
-    var started: Double?
-    var ended: Double?
-    var needsYou: Int
 }
 
 /// A tool call as the machine keeps it with a past reply (the same fields as a live `tool` frame).
@@ -1361,6 +1289,10 @@ struct ModelCatalogue: Decodable {
     let efforts: [Entry]
     let current: String
     let effort: String
+    /// GET /defaults only: where new chats start (its path, and as it reads) and their mode, "auto" or "plan".
+    var workdir: String? = nil
+    var folder: String? = nil
+    var mode: String? = nil
 }
 
 /// The voices the machine can speak in now ("designed", "cloned" or nothing as the note) and the one in use.
@@ -1561,13 +1493,14 @@ struct ScheduledTask: Codable, Identifiable, Hashable {
     var lastChat: String? = nil
     var workdir: String? = nil         // the folder a run works in; nil or "" is the machine's default
     var kind: String? = nil            // "reminder": the words come back as they are, no model runs (set from a chat);
-                                       // "checkin": a scout's status report, kept and edited on the scout, not here
+                                       // "checkin": a scout's schedule, kept and edited on the scout, not here
+    var chat: String? = nil            // the chat it was set from: it fires there while that chat is open
 
     var isReminder: Bool { kind == "reminder" }
-    var isScoutReport: Bool { kind == "checkin" }
+    var isScoutRun: Bool { kind == "checkin" }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, prompt, time, date, weekday, enabled, kind, workdir
+        case id, title, prompt, time, date, weekday, enabled, kind, chat, workdir
         case repeatRule = "repeat", lastRun = "last_run", nextRun = "next_run", lastChat = "last_chat"
     }
 
@@ -1575,6 +1508,8 @@ struct ScheduledTask: Codable, Identifiable, Hashable {
         var b: [String: Any] = ["title": title, "prompt": prompt, "repeat": repeatRule, "time": time, "enabled": enabled,
                                 "workdir": workdir ?? ""]
         if !id.isEmpty { b["id"] = id }
+        if id.isEmpty, let kind { b["kind"] = kind }
+        if id.isEmpty, let chat { b["chat"] = chat }
         if let date { b["date"] = date }
         if let weekday { b["weekday"] = weekday }
         return b
@@ -1625,7 +1560,7 @@ enum ClientError: LocalizedError {
     }
 }
 
-/// A queued message taken back to edit: its text and attachments, for the composer.
+/// A message taken back to edit: its text and attachments, for the composer.
 struct EditDraft: Equatable {
     let text: String
     let attachments: [Attachment]

@@ -105,7 +105,19 @@ final class VisionClient: ObservableObject {
     @Published var voiceJustSetUp = false
     private var canSetUpVoice = false
     @Published var providers: [ProviderInfo] = []   // GET /providers, taken on connect; ProviderStyle draws from it
-    @Published var editDraft: EditDraft?   // a queued message taken back to edit: the composer picks it up
+    @Published var editDraft: EditDraft?   // a message taken back to edit: the composer picks it up
+    /// A sent message being reworded (its Edit): the next send goes, with the conversation before it, to a new chat.
+    @Published private(set) var rewriting: Rewrite?
+    struct Rewrite: Equatable {
+        let chat: String
+        let message: Message
+    }
+    /// The reworded message on its way: shown in its new chat as that opens.
+    private var branching: (rewrite: Rewrite, earlier: [Message], message: Message)?
+    /// The computer takes `compact` frames (hello's "compact"): the context gauge offers it only then.
+    @Published private(set) var canCompact = false
+    /// What the computer is loading for voice mode ("Loading speech recognition (turbo)…"), nil when it has it all.
+    @Published private(set) var voiceLoading: String?
     /// The model and effort picked with no chat open: for the next chat alone, sent with its `new`.
     /// The saved default (Settings) is left alone.
     @Published private(set) var nextModel: String?
@@ -455,6 +467,10 @@ final class VisionClient: ObservableObject {
         pendingQuestions = nil
         nextModel = nil
         nextEffort = nil
+        rewriting = nil
+        branching = nil
+        canCompact = false
+        voiceLoading = nil
         usage = nil
         voiceSetup = nil
         voiceSetupSince = nil
@@ -779,6 +795,83 @@ final class VisionClient: ObservableObject {
         if edit { editDraft = EditDraft(text: message.text, attachments: reattach(message, paths: paths)) }
     }
 
+    // MARK: a sent message again
+
+    /// Whether one of your sent messages can be reworded: a chat on the computer, not one on this phone or a scout's.
+    var canRewrite: Bool { connection == .online && active.map { $0.source != "phone" && $0.project.isEmpty } ?? false }
+
+    /// Edit on a sent message: its words go to the composer, and the next send opens a new chat from there.
+    func rewrite(_ message: Message) {
+        guard canRewrite, let chat = active else { return }
+        rewriting = Rewrite(chat: chat.id, message: message)
+        let paths = message.attached.isEmpty ? message.imagePaths + message.files : message.attached
+        editDraft = EditDraft(text: message.text, attachments: reattach(message, paths: paths))
+    }
+
+    func cancelRewrite() { rewriting = nil }
+
+    /// Send the reworded message: a new chat with this one's conversation up to it; this one stays as it was.
+    /// The machine finds the message by its row in its own history and its exact words there, so those are asked for.
+    func resend(_ text: String, images: [String] = [], thumbnails: [UIImage] = []) async {
+        guard let rewrite = rewriting else { return }
+        rewriting = nil
+        var message = Message(role: .user, text: text, images: thumbnails, imagePaths: images.filter(Message.isMedia),
+                              files: images.filter { !Message.isMedia($0) })
+        message.attached = images
+        let list = (transcripts[rewrite.chat] ?? []).filter { !$0.queued }
+        let place = list.firstIndex { $0.id == rewrite.message.id }
+        // How many of your messages from the end it is: the same words may have been sent twice.
+        let after = place.map { list[($0 + 1)...].filter { $0.sameTurn(as: rewrite.message) }.count } ?? 0
+        do {
+            let data = try await perform(request("history", query: ["limit": "200", "chat": rewrite.chat]))
+            let rows = try JSONDecoder().decode([HistoryItem].self, from: data)
+            let same = rows.indices.filter { rows[$0].role == "user" && Message.fromServer(role: .user, text: rows[$0].text).sameTurn(as: rewrite.message) }
+            guard let at = same.dropLast(min(after, max(0, same.count - 1))).last else {
+                toast = "That message is no longer in this chat."
+                rewriting = rewrite
+                editDraft = EditDraft(text: text, attachments: reattach(message, paths: images))
+                return
+            }
+            branching = (rewrite, place.map { Array(list[..<$0]) } ?? [], message)
+            var frame: [String: Any] = ["type": "branch", "at": at, "was": rows[at].text, "text": text]
+            if !images.isEmpty { frame["images"] = images }
+            sendFrame(frame, chat: rewrite.chat)
+        } catch {
+            toast = "Couldn't send it: \(SettingsView.explain(error))"
+            rewriting = rewrite
+            editDraft = EditDraft(text: text, attachments: reattach(message, paths: images))
+        }
+    }
+
+    /// Retry under a reply: the message it answered, sent again in the same chat.
+    func retry(_ reply: Message) {
+        guard canTalk else { return }
+        guard !busy else { toast = "Vision is still replying."; return }
+        let list = messages
+        let end = list.firstIndex { $0.id == reply.id } ?? list.endIndex
+        guard let asked = list[..<end].last(where: { $0.role == .user }) else { return }
+        send(asked.text, images: asked.attached.isEmpty ? asked.imagePaths + asked.files : asked.attached, thumbnails: asked.images)
+    }
+
+    /// The user's own title for a chat, the same on every app; the machine's `chat` frame confirms it.
+    func rename(_ id: String, _ title: String) {
+        let title = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !title.isEmpty, let i = chats.firstIndex(where: { $0.id == id }), chats[i].title != title else { return }
+        chats[i].title = title
+        if let i = phoneRecords.firstIndex(where: { $0.id == id }) {
+            phoneRecords[i].title = title
+            PhoneChatStore.save(phoneRecords)
+            return
+        }
+        sendFrame(["type": "rename", "title": title], chat: id)
+    }
+
+    /// Sum up the open chat's conversation so far, which makes room in its context. Why it couldn't comes back as a toast.
+    func compact() {
+        guard let chat = active, chat.source == "server" else { return }
+        sendFrame(["type": "compact"], chat: chat.id)
+    }
+
     /// A queued message's photos and files as composer attachments again, pointing at the uploads the
     /// machine already has; a photo whose thumbnail isn't here yet gets the cached one or a placeholder.
     private func reattach(_ message: Message, paths: [String]) -> [Attachment] {
@@ -891,23 +984,7 @@ final class VisionClient: ObservableObject {
         sendFrame(["type": "new", "project": project.id])
     }
 
-    /// Make a project on the machine (`folder`: a machine path from the picker; nil for the machine's default)
-    /// and open its chat.
-    func createProject(goal: String, title: String, instructions: String, folder: String?,
-                       settings: [String: Any] = [:], scout: ScoutLook? = nil, checkins: [String: Any]? = nil) async throws {
-        var body: [String: Any] = ["goal": goal, "title": title, "instructions": instructions, "settings": settings]
-        if let folder, !folder.isEmpty { body["workdir"] = folder }
-        if let scout { body["scout"] = scout.json.filter { !($0.key == "name" && ($0.value as? String ?? "").isEmpty) } }
-        let data = try await perform(request("projects", method: "POST", json: body))
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any], let project = ProjectInfo(json) else {
-            throw ClientError.badResponse
-        }
-        upsert(project)   // its `project` frame may still be on the way
-        if let checkins { _ = try? await setCheckins(project.id, checkins) }
-        openProject(project)
-    }
-
-    /// What one sentence would make (POST /scouts/draft): the goal, when it reports, and a name and look. Nothing is saved.
+    /// What one sentence would make (POST /scouts/draft): the goal, when it runs, and a name and look. Nothing is saved.
     func draftScout(_ text: String) async throws -> ScoutDraft {
         let data = try await perform(request("scouts/draft", method: "POST", json: ["text": text]))
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ClientError.badResponse }
@@ -916,8 +993,10 @@ final class VisionClient: ObservableObject {
 
     /// A new scout from one sentence (POST /scouts): the machine reads the goal and schedule out of the words.
     /// Its chat opens once it's made.
-    func createScout(text: String, folder: String?) async throws {
-        var body: [String: Any] = ["text": text]
+    /// `scout`: only what was picked by hand (name, hue, trait); the rest is the machine's suggestion.
+    func createScout(text: String, folder: String?, leash: String, scout: [String: Any] = [:]) async throws {
+        var body: [String: Any] = ["text": text, "settings": ["leash": leash]]
+        if !scout.isEmpty { body["scout"] = scout }
         if let folder, !folder.isEmpty { body["workdir"] = folder }
         let data = try await perform(request("scouts", method: "POST", json: body))
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any], let project = ProjectInfo(json) else {
@@ -927,7 +1006,7 @@ final class VisionClient: ObservableObject {
         openProject(project)
     }
 
-    /// Everything every scout is waiting on you for, newest first (GET /needs).
+    /// Every scout's finished work to review, newest first (GET /needs).
     func fetchNeeds() async throws -> [NeedItem] {
         let data = try await perform(request("needs"))
         guard let list = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { throw ClientError.badResponse }
@@ -938,6 +1017,19 @@ final class VisionClient: ObservableObject {
     func archiveProject(_ id: String) async throws {
         _ = try await perform(request("projects/\(id)", method: "DELETE"))
         projects.removeAll { $0.id == id }
+    }
+
+    /// The retired ones, latest first: GET /projects?all=true has them beside the live ones.
+    func fetchRetired() async throws -> [ProjectInfo] {
+        let data = try await perform(request("projects", query: ["all": "true"]))
+        guard let list = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { throw ClientError.badResponse }
+        return list.compactMap(ProjectInfo.init).filter { $0.status == "archived" }
+    }
+
+    /// Delete a retired scout for good. Answers a line for each worktree left behind, with work that's nowhere else.
+    func deleteProject(_ id: String) async throws -> [String] {
+        let data = try await perform(request("projects/\(id)/delete", method: "POST", json: [:]))
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["kept"] as? [String] ?? []
     }
 
     private func upsert(_ project: ProjectInfo) {
@@ -1046,7 +1138,7 @@ final class VisionClient: ObservableObject {
         return try await projectCall("projects", json: body)
     }
 
-    // MARK: scouts: the leash, rules, check-ins and approvals
+    // MARK: scouts: the look and the schedule
 
     /// The scout's name, colour or look.
     @discardableResult
@@ -1056,46 +1148,12 @@ final class VisionClient: ObservableObject {
         return project
     }
 
-    /// How far it goes on its own: on_call | checkins | autonomous.
-    @discardableResult
-    func setLeash(_ id: String, _ leash: String) async throws -> ProjectInfo {
-        let project = try await projectCall("projects", json: ["id": id, "settings": ["leash": leash]])
-        upsert(project)
-        return project
-    }
-
-    /// One action's rule: does | asks | never, or "default" for the leash's.
-    @discardableResult
-    func setRule(_ id: String, action: String, rule: String) async throws -> ProjectInfo {
-        let project = try await projectCall("projects", json: ["id": id, "settings": ["rules": [action: rule]]])
-        upsert(project)
-        return project
-    }
-
-    /// When it checks in: {repeat: daily|weekdays|every|off, time?, every_minutes?}.
+    /// When it runs on its own: {repeat: daily|weekdays|every|off, time?, every_minutes?}.
     @discardableResult
     func setCheckins(_ id: String, _ schedule: [String: Any]) async throws -> ProjectInfo {
         let project = try await projectCall("projects/\(id)/checkins", json: schedule)
         upsert(project)
         return project
-    }
-
-    /// Have it look at everything now and report back in its chat.
-    func checkInNow(_ id: String) async throws {
-        _ = try await perform(request("projects/\(id)/checkin", method: "POST", json: [:]))
-    }
-
-    /// Approve a request (as asked, or with `command`, an edited shell command) or deny it.
-    func decideApproval(project: String, id: String, approve: Bool, command: String? = nil) async throws {
-        var body: [String: Any] = ["decision": approve ? "approve" : "deny"]
-        if let command, !command.isEmpty { body["command"] = command }
-        _ = try await perform(request("projects/\(project)/approvals/\(id)", method: "POST", json: body))
-        dropApproval(project: project, id: id)
-    }
-
-    private func dropApproval(project: String, id: String) {
-        guard let i = projects.firstIndex(where: { $0.id == project }) else { return }
-        projects[i].approvals.removeAll { $0.id == id }
     }
 
     /// Pause a project (its threads stop where they are, nothing new starts) or resume it.
@@ -1323,6 +1381,13 @@ final class VisionClient: ObservableObject {
             return
         case "error":
             let text = ev["text"] as? String ?? "error"
+            if let failed = branching {
+                // The reworded message's chat couldn't open: the words go back where they were being edited.
+                branching = nil
+                rewriting = failed.rewrite
+                let paths = failed.message.attached
+                editDraft = EditDraft(text: failed.message.text, attachments: reattach(failed.message, paths: paths))
+            }
             // These are the texts of `usable_folder` in vision/server.py: reword them there and this stops matching.
             let folderGone = ["no such folder", "not a folder", "Vision can't open"].contains(where: text.hasPrefix)
             if wantsNewChat && folderGone { pickedFolder = nil; draft?.folder = nil }   // a folder that failed is not remembered
@@ -1348,6 +1413,12 @@ final class VisionClient: ObservableObject {
         case "voice_warm":
             voiceWarm = ev["on"] as? Bool ?? true
             return
+        case "voice_loading":
+            voiceLoading = Self.loadingLine(ev)
+            if ev["stage"] as? String == "failed", inCall {
+                toast = "\(ev["part"] as? String == "ears" ? "Speech recognition" : "The voice") didn't load: \(ev["error"] as? String ?? "unknown error")"
+            }
+            return
         case "voice_setup":
             // Someone is setting the voice up, here or in another app. One that ended says too little: ask.
             if let data = try? JSONSerialization.data(withJSONObject: ev),
@@ -1372,16 +1443,8 @@ final class VisionClient: ObservableObject {
         case "project_removed":
             if let id = ev["project"] as? String { projects.removeAll { $0.id == id } }
             return
-        case "approval":
-            // A scout asked leave to run something, or the request was decided (here, elsewhere, or from a notification).
-            if let pid = ev["project"] as? String, let data = ev["approval"] as? [String: Any], let id = data["id"] as? String,
-               let i = projects.firstIndex(where: { $0.id == pid }) {
-                projects[i].approvals.removeAll { $0.id == id }
-                if let pending = ScoutApproval(data) { projects[i].approvals.append(pending) }
-            }
-            return
         case "checkin":
-            // A check-in began or ended; its card arrives with the chat's history after the turn's `done`.
+            // A scout's scheduled run began or ended; what it says is in its chat like any reply.
             if let pid = ev["project"] as? String, let i = projects.firstIndex(where: { $0.id == pid }) {
                 var checkin = projects[i].checkin ?? ScoutCheckins([:])
                 checkin.running = ev["state"] as? String == "started" ? ev["started"] as? Double : nil
@@ -1582,6 +1645,14 @@ final class VisionClient: ObservableObject {
         staleness = drift
     }
 
+    /// A `voice_loading` frame in words, while something loads; nil once it has, or couldn't.
+    private static func loadingLine(_ ev: [String: Any]) -> String? {
+        guard let stage = ev["stage"] as? String, stage == "loading" || stage == "warming" else { return nil }
+        let what = ev["part"] as? String == "ears" ? "speech recognition" : "voice"
+        let name = ev["name"] as? String ?? ""
+        return "\(stage == "warming" ? "Warming up" : "Loading") \(what)\(name.isEmpty ? "" : " (\(name))")…"
+    }
+
     private func applyHello(_ ev: [String: Any]) {
         WidgetCenter.shared.reloadAllTimelines()   // the app is in use: the widgets catch up (the app going away does it again)
         serverProtocol = ev["protocol"] as? Int
@@ -1600,6 +1671,8 @@ final class VisionClient: ObservableObject {
         voiceModeSent = false  // a new connection: a call still open says so again
         syncVoiceMode()
         canSetUpVoice = ev["voice_setup"] as? Bool ?? false
+        canCompact = ev["compact"] as? Bool ?? false
+        voiceLoading = (ev["voice_loading"] as? [String: Any]).flatMap(Self.loadingLine)
         // A setup we were following may have ended, and the computer restarted, while we were away.
         if voiceSetup != nil { Task { await fetchVoiceSetup() } }
         applyUpdate(ev["update"] as? String)
@@ -1663,6 +1736,16 @@ final class VisionClient: ObservableObject {
         if activeChatID == nil && !wantsNewChat && draft == nil { activeChatID = info.id }
         syncQuestions(for: info, from: ev)
         let opened = ev["opened"] as? Bool ?? false
+        if opened, let sent = branching, !wantsNewChat {
+            // The chat a reworded message opened: shown at once with the turns before it and the message, which the
+            // machine is about to run (its `start` takes this bubble as its own).
+            branching = nil
+            draft = nil
+            player.stop()
+            transcripts[info.id] = sent.earlier + [sent.message]
+            activeChatID = info.id
+            pendingQuestions = nil
+        }
         if opened && wantsNewChat {
             wantsNewChat = false
             newChatInLastFolder = false
@@ -2151,14 +2234,6 @@ final class VisionClient: ObservableObject {
                 row.shellRunning = item.running ?? false
                 return row
             }
-            if item.role == "checkin" {
-                // A scout's check-in: one card with its report (and how many things need you after it).
-                var row = Message(role: .note, text: item.text)
-                row.checkin = CheckinCard(label: item.label ?? "Status report", started: item.started, ended: item.ended,
-                                          needsYou: item.needs_you ?? 0)
-                row.durationMs = item.duration_ms
-                return row
-            }
             var m = Message.fromServer(role: item.role == "user" ? .user : item.role == "note" ? .note : .assistant, text: item.text)
             if let error = item.error, !error.isEmpty {
                 m.text += (m.text.isEmpty ? "" : "\n\n") + "Vision could not answer: \(error)"
@@ -2268,6 +2343,31 @@ final class VisionClient: ObservableObject {
     func saveDefaults(model: String, effort: String) async throws -> ModelCatalogue {
         let req = try request("defaults", method: "POST", json: ["model": model, "effort": effort])
         return try await JSONDecoder().decode(ModelCatalogue.self, from: perform(req))
+    }
+
+    /// Where new chats start and in which mode ("" for the folder: the machine's own), for every app on that computer.
+    /// This phone's own last-picked folder gives way to a folder chosen here.
+    func saveNewChats(folder: String? = nil, mode: String? = nil) async throws -> ModelCatalogue {
+        var body: [String: Any] = [:]
+        if let folder { body["workdir"] = folder }
+        if let mode { body["mode"] = mode }
+        let saved = try await JSONDecoder().decode(ModelCatalogue.self, from: perform(request("defaults", method: "POST", json: body)))
+        if folder != nil {
+            lastFolder = nil
+            machineFolder = saved.folder
+        }
+        return saved
+    }
+
+    // MARK: permissions
+
+    func fetchPermissions() async throws -> Permissions {
+        try await JSONDecoder().decode(Permissions.self, from: perform(request("permissions")))
+    }
+
+    /// Change the rules: each list given replaces that list. Answers with all of them as saved.
+    func savePermissions(_ change: [String: Any]) async throws -> Permissions {
+        try await JSONDecoder().decode(Permissions.self, from: perform(request("permissions", method: "POST", json: change)))
     }
 
     private struct VoiceRate: Decodable { let rate: Double }
@@ -2482,6 +2582,16 @@ final class VisionClient: ObservableObject {
     func fetchMemory(topic: String = "") async throws -> MemoryPage {
         let query = topic.isEmpty ? [:] : ["topic": topic]
         return try await JSONDecoder().decode(MemoryPage.self, from: perform(request("memory", query: query)))
+    }
+
+    /// Every fact, in every file, that holds those words.
+    func searchMemory(_ words: String) async throws -> [MemoryFact] {
+        try await JSONDecoder().decode(MemoryPage.self, from: perform(request("memory", query: ["q": words]))).facts
+    }
+
+    /// Reword one fact in place; it keeps its date.
+    func reword(_ fact: MemoryFact, to text: String, topic: String) async throws {
+        _ = try await perform(request("memory/edit", method: "POST", json: ["line": fact.line, "text": text, "topic": topic]))
     }
 
     func remember(_ fact: String, topic: String = "") async throws {

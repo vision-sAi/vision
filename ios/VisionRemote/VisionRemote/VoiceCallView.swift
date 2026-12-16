@@ -160,6 +160,13 @@ final class VoiceCall: ObservableObject {
 
     /// The voice dock's line over the microphone.
     var dockCaption: String {
+        // The computer is still getting the voice or its ears ready: said, rather than a quiet that looks broken.
+        if let loading = client?.voiceLoading, !onPhone, !engine.muted {
+            switch phase {
+            case .listening, .transcribing, .waiting: return loading
+            default: break
+            }
+        }
         switch phase {
         case .starting: return "Starting…"
         case .listening: return engine.muted ? "Muted" : engine.hearing ? "Listening…" : ""   // quiet until there is something to say

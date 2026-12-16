@@ -43,9 +43,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let machine = info["machine"] as? String   // which paired computer sent it (a newer Vision)
         if !project.isEmpty {
             // A project thread's news: its chat, with that thread open on top.
-            let sheet = info["approval"] != nil   // a scout's request: its sheet, where the request waits
             await MainActor.run {
-                VisionClient.shared?.open(notifiedProject: project, thread: thread, chat: chat, sheet: sheet, machine: machine)
+                VisionClient.shared?.open(notifiedProject: project, thread: thread, chat: chat, machine: machine)
             }
             return
         }

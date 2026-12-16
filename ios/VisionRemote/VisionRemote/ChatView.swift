@@ -182,6 +182,7 @@ struct ChatView: View {
     @State private var showUsage = false
     @State private var changesFor: ChatInfo?   // the chat whose Changes sheet is open
     @State private var contextNote: String?           // the gauge's readout, shown just above the composer
+    @State private var beforeRewrite: String?         // what was typed and not sent when a sent message's Edit took the composer
     /// Live voice mode, inside the chat: the words stream into the transcript and the composer stays live.
     @StateObject private var call = VoiceCall()
     /// The composer's microphone: dictation into the draft.
@@ -303,8 +304,12 @@ struct ChatView: View {
             if open { inputFocused = false }
         }
         .onChange(of: client.editDraft) { _, text in
-            // A queued message taken back to edit (long-press → Edit): into the composer, keyboard up.
+            // A message taken back to edit (long-press → Edit): into the composer, keyboard up.
             guard let edit = text else { return }
+            if client.rewriting != nil {
+                if beforeRewrite == nil { beforeRewrite = draft }
+                attachments = []
+            }
             draft = edit.text
             attachments += edit.attachments
             client.editDraft = nil
@@ -325,6 +330,12 @@ struct ChatView: View {
         }
         // Each chat keeps what was typed in it and not sent: switching away puts it by, switching back brings it back.
         .onChange(of: composerKey) { old, new in
+            if let kept = beforeRewrite {
+                // Left while rewording a sent message: that goes, and what was typed before it stays with its chat.
+                beforeRewrite = nil
+                if client.rewriting != nil { client.cancelRewrite(); attachments = [] }
+                draft = kept
+            }
             stashComposer(for: old)
             draft = ComposerDrafts.take(new)
         }
@@ -1362,6 +1373,10 @@ struct ChatView: View {
                 planBar(plan)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if client.rewriting != nil {
+                rewriteBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             Group {
                 if let attach, attach != .menu, !overKeyboard {
                     // One full-width card in the composer's slot: the camera or the recent-photos grid.
@@ -1507,10 +1522,7 @@ struct ChatView: View {
                 if client.connection == .online, !client.inCall, let ctx = client.context {  // a call needs the room
                     // In the row collapsed too, faded like the model: taken out as the composer folds, it was left
                     // fading where it stood while the row slid away from it.
-                    ContextGauge(tokens: ctx.tokens, window: ctx.window)
-                        .onTapGesture {
-                            contextNote = "\(tokenText(ctx.tokens)) of \(tokenText(ctx.window)) tokens in context"
-                        }
+                    contextButton(tokens: ctx.tokens, window: ctx.window)
                         .drawerSwipeGuard()
                         .animation(compactComposer ? .easeOut(duration: 0.1) : .easeIn(duration: 0.18).delay(0.14)) {
                             $0.opacity(compactComposer ? 0 : 1)
@@ -1957,6 +1969,25 @@ struct ChatView: View {
         .transition(.scale(scale: 0.8, anchor: fromTop ? .topLeading : .bottomLeading).combined(with: .opacity))
     }
 
+    /// The gauge: a tap says the figures, with Compact where the computer can do it for this chat.
+    @ViewBuilder private func contextButton(tokens: Int, window: Int) -> some View {
+        let said = "\(tokenText(tokens)) of \(tokenText(window)) tokens in context"
+        if client.canCompact, client.active?.source == "server" {
+            Menu {
+                Section(said) {
+                    Button("Compact the conversation", systemImage: "arrow.down.right.and.arrow.up.left") { client.compact() }
+                        .disabled(client.busy)
+                }
+            } label: {
+                ContextGauge(tokens: tokens, window: window)
+            }
+            .accessibilityHint("Shows the figures and Compact")
+        } else {
+            ContextGauge(tokens: tokens, window: window)
+                .onTapGesture { contextNote = said }
+        }
+    }
+
     /// How full the chat's context is: a thin ring and the percentage, orange from 70%, red from 90%.
     private struct ContextGauge: View {
         let tokens: Int
@@ -2046,6 +2077,30 @@ struct ChatView: View {
         }
     }
 
+    /// Over the composer while a sent message is being reworded: what sending it does, and a way out.
+    private var rewriteBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "pencil").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text("Sends as a new chat from here")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                client.cancelRewrite()
+                draft = beforeRewrite ?? ""
+                beforeRewrite = nil
+                attachments = []
+            } label: {
+                Image(systemName: "xmark").foregroundStyle(.secondary).frame(width: 34, height: 34).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop editing")
+        }
+        .themeFont(.footnote, weight: .medium)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .background(.regularMaterial, in: Capsule())
+        .accessibilityIdentifier("rewrite-bar")
+    }
+
     /// "Go ahead with this plan?" with Change it / Start, answering the plan in one tap. Change it says no and
     /// opens the keyboard for what should change.
     private func planBar(_ plan: Question) -> some View {
@@ -2116,9 +2171,10 @@ struct ChatView: View {
         let text = draft
         let photos = attachments
         let chatID = client.activeChatID
+        let rewording = client.rewriting != nil
         guard !photos.isEmpty else {
             draft = ""
-            client.send(text, now: now)
+            if rewording { beforeRewrite = nil; Task { await client.resend(text) } } else { client.send(text, now: now) }
             return
         }
         uploading = true
@@ -2149,7 +2205,13 @@ struct ChatView: View {
                     client.toast = "Chat changed or disconnected. Your attachments are still here; tap Send to retry."
                     return
                 }
-                client.send(text, images: paths, thumbnails: photos.filter { $0.file == nil }.map(\.image), now: now)
+                let thumbnails = photos.filter { $0.file == nil }.map(\.image)
+                if rewording {
+                    beforeRewrite = nil
+                    Task { await client.resend(text, images: paths, thumbnails: thumbnails) }
+                } else {
+                    client.send(text, images: paths, thumbnails: thumbnails, now: now)
+                }
                 draft = ""
                 attachments = []
             } catch {

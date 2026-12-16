@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var defaults: ModelCatalogue?
     @State private var voiceRate: Double?
     @State private var voices: VoiceCatalogue?
+    @State private var showingScheduled = false
 
     var body: some View {
         NavigationStack {
@@ -54,6 +55,20 @@ struct SettingsView: View {
                             MemoryView()
                         } label: {
                             SettingsLabel("Memory", systemImage: "brain", tint: .pink)
+                        }
+                        NavigationLink {
+                            PermissionsView()
+                        } label: {
+                            SettingsLabel("Permissions", systemImage: "checkmark.shield", tint: .green)
+                        }
+                        Button { showingScheduled = true } label: {
+                            SettingsLabel("Coming up", systemImage: "clock", tint: .orange)
+                        }
+                        .tint(.primary)
+                        .sheet(isPresented: $showingScheduled) {
+                            ScheduledView()
+                                .presentationDetents([.fraction(0.88), .large])
+                                .presentationDragIndicator(.visible)
                         }
                     }
                 }
@@ -761,6 +776,7 @@ private struct DefaultsRows: View {
     @EnvironmentObject private var client: VisionClient
     @Binding var catalogue: ModelCatalogue?
     @State private var saving = false
+    @State private var pickingFolder = false
 
     var body: some View {
         Group {
@@ -785,9 +801,46 @@ private struct DefaultsRows: View {
                     }
                     .pickerStyle(.menu)
                 }
+                // Missing from a Vision before they could be set from here.
+                if let mode = catalogue.mode {
+                    Picker(selection: Binding(get: { mode }, set: { new in saveNewChats { try await client.saveNewChats(mode: new) } })) {
+                        Text("Auto").tag("auto")
+                        Text("Plan").tag("plan")
+                    } label: {
+                        SettingsLabel("New chats' mode", systemImage: "bolt", tint: .orange)
+                    }
+                    .pickerStyle(.menu)
+                }
+                if let folder = catalogue.folder {
+                    Button { pickingFolder = true } label: {
+                        LabeledContent {
+                            Text(folder).lineLimit(1).truncationMode(.head)
+                        } label: {
+                            SettingsLabel("New chats' folder", systemImage: "folder", tint: .blue)
+                        }
+                    }
+                    .tint(.primary)
+                    .accessibilityIdentifier("default-folder")
+                }
             }
         }
         .disabled(saving)
+        .sheet(isPresented: $pickingFolder) {
+            FolderPickerView(title: "New chats start in", pickLabel: "Use this folder") { path in
+                pickingFolder = false
+                saveNewChats { try await client.saveNewChats(folder: path) }
+            }
+            .presentationDetents([.fraction(0.88), .large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func saveNewChats(_ work: @escaping () async throws -> ModelCatalogue) {
+        saving = true
+        Task {
+            defer { saving = false }
+            do { catalogue = try await work() } catch { client.toast = "Couldn't save the default: \(SettingsView.explain(error))" }
+        }
     }
 
     private func save(model: String, effort: String) {

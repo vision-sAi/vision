@@ -50,7 +50,7 @@ struct Glance: Codable, Equatable {
         var updated: Double
     }
 
-    /// A scout as the Scouts widget draws it: its buddy, how many things need you, one line on where it stands.
+    /// A scout as the Scouts widget draws it: its buddy, its task, how much there is to review, one line on where it stands.
     struct Scout: Codable, Equatable, Hashable {
         var id: String
         var name: String
@@ -60,6 +60,9 @@ struct Glance: Codable, Equatable {
         var needs: Int
         var line: String
         var nextCheckin: Double?
+        /// What it's for, in a few words; nil from an older Vision.
+        var title: String?
+        var task: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? name }
     }
 
     struct Computer: Codable, Equatable {
@@ -191,32 +194,26 @@ enum GlanceFetch {
     }
 }
 
-/// A scout's request decided, or a finished thread landed, from a notification's buttons: straight
+/// A finished thread landed, or a chat's request answered, from a notification's buttons: straight
 /// to the computer with the shared pairing, so it works without the app on screen.
 enum ScoutActions {
-    static let approval = "approval"
     static let land = "land"
-    static let approve = "approve"
-    static let deny = "deny"
     static let landIt = "land_it"
     /// A chat's "Run this?" waiting on you: answered with the computer's word for each button.
     static let permission = "permission"
     static let allow = "allow"
     static let allowTurn = "allow_turn"
     static let refuse = "refuse"
-    static let all: Set<String> = [approve, deny, landIt, allow, allowTurn, refuse]
+    static let all: Set<String> = [landIt, allow, allowTurn, refuse]
 
-    /// The categories the app registers: Approve / Deny on a request, Land on work ready for review, and
+    /// The categories the app registers: Land on work ready for review, and
     /// Allow / Allow for this turn / Deny on a chat asking to run something.
     static var categories: Set<UNNotificationCategory> {
-        let approve = UNNotificationAction(identifier: Self.approve, title: "Approve", options: [.authenticationRequired])
-        let deny = UNNotificationAction(identifier: Self.deny, title: "Deny", options: [.destructive, .authenticationRequired])
         let land = UNNotificationAction(identifier: Self.landIt, title: "Land", options: [.authenticationRequired])
         let allow = UNNotificationAction(identifier: Self.allow, title: "Allow", options: [.authenticationRequired])
         let allowTurn = UNNotificationAction(identifier: Self.allowTurn, title: "Allow for this turn", options: [.authenticationRequired])
         let refuse = UNNotificationAction(identifier: Self.refuse, title: "Deny", options: [.destructive, .authenticationRequired])
-        return [UNNotificationCategory(identifier: Self.approval, actions: [approve, deny], intentIdentifiers: []),
-                UNNotificationCategory(identifier: Self.land, actions: [land], intentIdentifiers: []),
+        return [UNNotificationCategory(identifier: Self.land, actions: [land], intentIdentifiers: []),
                 UNNotificationCategory(identifier: Self.permission, actions: [allow, allowTurn, refuse], intentIdentifiers: [])]
     }
 
@@ -227,10 +224,6 @@ enum ScoutActions {
         let path: String
         var body: [String: Any] = [:]
         switch action {
-        case Self.approve, Self.deny:
-            guard let id = info["approval"] as? String, !project.isEmpty else { return "nothing to decide" }
-            path = "projects/\(project)/approvals/\(id)"
-            body["decision"] = action == Self.approve ? "approve" : "deny"
         case Self.landIt:
             guard let thread = info["thread"] as? String, !project.isEmpty else { return "nothing to land" }
             path = "projects/\(project)/threads/\(thread)/land"
@@ -459,7 +452,7 @@ struct ScoutsGlance: View {
                 Label("Scouts", systemImage: "sparkles").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 if needs > 0 {
-                    Text("\(needs) need\(needs == 1 ? "s" : "") you").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                    Text("\(needs) to review").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
                 }
             }
             if size == .small, let first = scouts.first {
@@ -467,7 +460,7 @@ struct ScoutsGlance: View {
                 HStack(spacing: 8) {
                     BuddyView(hue: first.hue, trait: first.trait, mood: first.mood, size: 56, animated: false)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(first.name).font(.headline).lineLimit(1)
+                        Text(first.task).font(.headline).lineLimit(2)
                         Text(first.line).font(.caption).foregroundStyle(first.needs > 0 ? .orange : .secondary).lineLimit(2)
                     }
                 }
@@ -478,7 +471,7 @@ struct ScoutsGlance: View {
                         Link(destination: GlanceLink.project(scout.id)) {
                             VStack(spacing: 2) {
                                 BuddyView(hue: scout.hue, trait: scout.trait, mood: scout.mood, size: 52, animated: false)
-                                Text(scout.name).font(.caption.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                                Text(scout.task).font(.caption.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                                 Text(scout.line).font(.caption2).foregroundStyle(scout.needs > 0 ? .orange : .secondary).lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
