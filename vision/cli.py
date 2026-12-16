@@ -376,6 +376,19 @@ def _footer(elapsed: float, turn, cancelled: bool = False) -> str:
     return " · ".join(p for p in (f"{elapsed:.1f}s", "cancelled" if cancelled else "", _token_stats(turn.usage if turn else None)) if p)
 
 
+def _signed_out_error(provider: str, error: str) -> str:
+    """A failed turn's error, or, when the reason is that the provider's CLI isn't signed in, a line
+    saying so with the command that signs it in (the CLIs' own words for it say little)."""
+    from vision import clis, providers
+
+    try:
+        out = clis.signed_out(provider)
+    except Exception:  # noqa: BLE001
+        out = ""
+    p = providers.get(provider)
+    return f"{out} Run `{' '.join(p.login_cmd)}` in a terminal, then try again." if out and p else error
+
+
 def _failed_turn_delta(text: str | None, error: str, markdown: bool = True) -> str:
     """Extra line for a failed turn, or '' if the reply already is that error.
 
@@ -448,7 +461,7 @@ def _run_turn(brain, text: str, speaker=None, markdown: bool = True, timing=None
             brain.cancel()
         cancelled = turn is None or turn.error == "cancelled"
         if turn is not None and turn.is_error and not cancelled:
-            extra = _failed_turn_delta(turn.text, turn.error, markdown)
+            extra = _failed_turn_delta(turn.text, _signed_out_error(brain.provider, turn.error), markdown)
             if extra:
                 view.append(extra)
         if ss:
@@ -1587,7 +1600,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             if turn.is_error:
                 error = turn.error
             if turn.is_error and not cancelled:
-                extra = _failed_turn_delta(turn.text, turn.error)
+                error = _signed_out_error(brain.provider, turn.error)
+                extra = _failed_turn_delta(turn.text, error)
                 if extra:
                     screen.update_reply(entry, delta=extra, force=True)
                 if buddy:

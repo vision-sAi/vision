@@ -23,6 +23,7 @@ export interface Msg {
   streaming?: boolean;
   status?: string;
   error?: string;
+  login?: string;           // the error is that this provider isn't signed in: offer to sign in
   durationMs?: number;
   tools: Tool[];
   agents: Agent[];
@@ -36,6 +37,7 @@ export interface Msg {
 /** What a reply's buttons do (main.ts owns the chat they act on). */
 export interface MsgActions {
   retry?: (m: Msg) => void;
+  signIn?: (provider: string) => void;
   readAloud?: (m: Msg) => void;
   stopShell?: () => void;
   editable?: (m: Msg) => boolean;          // a sent message that can be edited and sent again…
@@ -529,6 +531,11 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
   if (m.error) {
     const e = el("div", "reply-error");
     e.append(icon("CircleAlert", 15), el("span", "", m.error));
+    if (m.login && actions.signIn) {
+      const b = el("button", "chip-btn bordered sign-in", "Sign in");
+      b.onclick = () => actions.signIn!(m.login!);
+      e.append(b);
+    }
     box.append(e);
   }
   if (!m.streaming && (m.text || m.error)) {

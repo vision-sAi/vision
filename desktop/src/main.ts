@@ -79,7 +79,7 @@ function row(r: Json): Msg {
   const role = r.role === "user" || r.role === "assistant" ? r.role : "note";
   const sent = role === "user" ? splitAttachments(r.text ?? "") : { text: r.text ?? "", images: [] };
   return {
-    role, text: sent.text, images: sent.images, durationMs: r.duration_ms, error: r.error || undefined,
+    role, text: sent.text, images: sent.images, durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
     tools: Array.isArray(r.tools) ? r.tools.map(toolOf) : [],
     agents: Array.isArray(r.agents) ? r.agents.map(agentOf) : [],
   };
@@ -392,6 +392,7 @@ function handle(ev: Json) {
         m.streaming = false; m.status = "";
         if (!m.text && ev.text) m.text = ev.text;
         m.error = ev.error || undefined;
+        m.login = ev.login || undefined;
         m.durationMs = ev.duration_ms;
       }
       const c = chats.get(chat);
@@ -951,6 +952,8 @@ $("transcript").addEventListener("scroll", (e) => { stuck = nearBottom(e.current
 function msgActions() {
   return {
     retry: retryFrom, readAloud: readAloudOn ? readAloud : undefined,
+    // Runs the provider's login on the computer Vision is on (its browser opens there); a toast says how it went.
+    signIn: (provider: string) => active && send({ type: "provider_login", chat: active, provider }),
     stopShell: () => active && send({ type: "shell_stop", chat: active }),
     // Not in a scout's chat: its check-ins and reports don't make a plain chat.
     editable: (m: Msg) => { const r = rowAt.get(m); return !!r && !chats.get(r.chat)?.project && !projects.some((p) => p.chat === r.chat); },
