@@ -713,8 +713,8 @@ function drawAll() {
 }
 
 /** Which date heading a chat goes under, by when it last changed. */
-/** A sidebar row's corner: how long since it last moved ("now", "12m", "3h", "2d"). A chat that's working or
- *  asking you something shows a dot there instead. */
+/** A sidebar row's corner: how long since it last moved ("now", "12m", "3h", "2d"). A chat that's working
+ *  shows a spinner there instead, one asking you something a dot. */
 function rowStatus(c: Json): string {
   if (!c.updated) return "";
   const s = Date.now() / 1000 - c.updated;
@@ -727,6 +727,13 @@ function groupOf(updated: number, now = new Date()): string {
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((day(now) - day(new Date(updated * 1000))) / 86400000);
   return days <= 0 ? "Today" : days < 7 ? "This week" : "Older";
+}
+
+/** The ring on a busy chat's row. Rows are drawn afresh on every change, so it starts where the last one had got to. */
+function spinner() {
+  const ring = el("span", "spinner chat-busy");
+  ring.style.animationDelay = `-${Math.round(performance.now() % 800)}ms`; // one turn, as in styles.css
+  return ring;
 }
 
 function drawSidebar() {
@@ -764,7 +771,7 @@ function drawSidebar() {
       dot.setAttribute("aria-label", "Unread");
       top.append(dot);
     }
-    if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy ? el("span", "dot busy chat-busy") : el("span", "chat-when", rowStatus(c)));
+    if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy ? spinner() : el("span", "chat-when", rowStatus(c)));
     text.append(top);
     const sub = el("span", "chat-sub");
     if (!(c.chat === active && view === "chat") && drafts.has(placeOf(c.chat))) sub.append(el("span", "chat-draft", "Draft"));

@@ -1740,7 +1740,7 @@
       { wait: 100, check: "one ending in another chat marks it, with its time still there", fn: () => unreadRows() === PLAN && !!rowNamed(PLAN).querySelector(".chat-when")?.textContent },
       { check: "and says so in words", fn: () => rowNamed(PLAN).querySelector(".unread-dot").getAttribute("aria-label") === "Unread" },
       began("c6"), { frame: { type: "chat", ...CHATS[5], busy: true } },
-      { wait: 100, check: "busy again, the busy dot wins", fn: () => unreadRows() === "" && !!rowNamed(PLAN).querySelector(".dot.busy") },
+      { wait: 100, check: "busy again, the spinner wins", fn: () => unreadRows() === "" && !!rowNamed(PLAN).querySelector(".spinner") },
       reply("c6", { busy: true }),
       { wait: 100, check: "also between a reply and the message queued behind it", fn: () => unreadRows() === "" },
       { frame: { type: "question", chat: "c6", questions: [{ question: "Which disk?", options: [] }] } },
@@ -1782,8 +1782,11 @@
       let heights = "";
       return [
         { wait: 300, run: () => { look(true); heights = rowHeights(); openRow(LONG_TITLE); } }, { type: ["#input", "Which one is quietest?"] }, { run: () => openRow(FIRST) },
-        began("c5"), reply("c5"), began("c6"), reply("c6"), { run: () => look(false) }, began("c1"), reply("c1"),
+        began("c5"), reply("c5"), began("c6"), reply("c6"), began("c3"), { frame: { type: "chat", ...CHATS[2], busy: true } }, { run: () => look(false) }, began("c1"), reply("c1"),
         { wait: 200, check: "every row keeps its height", fn: () => new Set([...rowHeights().split(" "), ...heights.split(" ")]).size === 1 },
+        { check: "a running chat has a spinner, not a dot, and not in the unread dot's colour", fn: () => { const ring = document.querySelector("#chats .spinner"), s = getComputedStyle(ring);
+          const violet = getComputedStyle(document.querySelector("#chats .unread-dot")).backgroundColor;
+          return !ring.closest(".chat-item").querySelector(".dot") && s.animationName === "spin" && ![s.borderTopColor, s.borderLeftColor].includes(violet); } },
         { check: "a long title gives way to the dot and the time", fn: () => { const r = rowNamed(LONG_TITLE), name = r.querySelector(".chat-name"), dot = r.querySelector(".unread-dot").getBoundingClientRect();
           return name.scrollWidth > name.clientWidth && name.getBoundingClientRect().right <= dot.left && dot.right < r.querySelector(".chat-when").getBoundingClientRect().left && !!r.querySelector(".chat-draft"); } },
         { check: "the X a hovered row shows stays clear of the dot", fn: () => { const r = rowNamed(PLAN), x = r.querySelector(".close"); x.style.display = "inline-grid";
