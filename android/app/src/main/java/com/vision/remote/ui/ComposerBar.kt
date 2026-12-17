@@ -17,10 +17,16 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -118,13 +124,14 @@ import com.vision.remote.net.VisionClient
 import com.vision.remote.cards.mayShow
 import com.vision.remote.net.VisionClient.Link
 import com.vision.remote.voice.Call
+import com.vision.remote.voice.Call.Phase
 import com.vision.remote.voice.Voice
 import java.io.File
 import kotlin.math.roundToInt
 
 private val ROUND = RoundedCornerShape(26.dp)
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: ChatsState, status: VisionClient.Status, picker: Picker, menu: AttachMenu, typing: FocusRequester) {
     val colours = MaterialTheme.colorScheme
@@ -148,6 +155,15 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
     val startDictating = rememberMicrophone(client, card = false, voice::startDictating)
     BackHandler(shell) { composer.shell = false }
     val touch = LocalHapticFeedback.current
+    // A picture pasted, dropped in or picked on the keyboard goes with the message; words go in the field.
+    val takes by rememberUpdatedState(online && !phone && !shell)
+    val pasted = remember(composer) {
+        ReceiveContentListener { content ->
+            if (!takes || !content.hasMediaType(MediaType.Image)) return@ReceiveContentListener content
+            val pictures = mutableListOf<Uri>()
+            content.consume { item -> item.uri?.let(pictures::add) != null }.also { composer.attach(pictures) }
+        }
+    }
     val plus = @Composable {
         val shown by animateFloatAsState(if (menu.open) 0f else 1f, label = "plus")
         Box(
@@ -159,7 +175,7 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
             Alignment.Center,
         ) { Icon(Icons.Add, "Attach", Modifier.size(29.dp), tint = if (online && !phone) colours.onSurface else colours.onSurfaceVariant.copy(alpha = if (phone) 0.35f else 1f)) }
     }
-    if (call.on) return VoiceDock(call, plus) { ModelButton(picker, state, enabled = online && !busy, Modifier) }
+    if (call.on) return VoiceDock(call, state.voiceLoading.takeUnless { phone }, plus) { ModelButton(picker, state, enabled = online && !busy, Modifier) }
     var focused by remember { mutableStateOf(false) }
     // The keyboard put away (back, or a swipe) leaves the field focused; let it go, so the bar folds up again.
     val keyboard = WindowInsets.isImeVisible
@@ -190,7 +206,7 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
         // The field stays where it is either way, so it keeps the focus: collapsed, the row lies alongside it.
         Box {
             BasicTextField(
-                composer.text, Modifier.fillMaxWidth().focusRequester(typing).onFocusChanged { focused = it.isFocused }.onPreviewKeyEvent {
+                composer.text, Modifier.fillMaxWidth().contentReceiver(pasted).focusRequester(typing).onFocusChanged { focused = it.isFocused }.onPreviewKeyEvent {
                     // Backspace with nothing left to delete takes the "!" back.
                     val leaves = shell && composer.text.text.isEmpty() && it.key == Key.Backspace && it.type == KeyEventType.KeyDown
                     if (leaves) composer.shell = false
@@ -285,14 +301,16 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
  * microphone breathing with your voice (a tap mutes), and under it "+", the model, the speaker and hang up.
  */
 @Composable
-private fun VoiceDock(call: Call, plus: @Composable () -> Unit, model: @Composable () -> Unit) {
+private fun VoiceDock(call: Call, loading: String?, plus: @Composable () -> Unit, model: @Composable () -> Unit) {
     val colours = MaterialTheme.colorScheme
     val panes = LocalPanes.current
     val muted = call.mic.muted
     val heard = call.mic.words
+    // The computer may still be getting its ears or its voice ready when the call starts.
+    val hint = loading.takeIf { !muted && call.phase in listOf(Phase.Listening, Phase.Transcribing, Phase.Waiting) } ?: call.hint
     Column(Modifier.fillMaxWidth().keepScreenOn().padding(bottom = 4.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
         Text(
-            heard.ifEmpty { call.hint }, Modifier.padding(horizontal = 24.dp).heightIn(min = 18.dp), if (heard.isEmpty()) colours.onSurfaceVariant else colours.onSurface,
+            heard.ifEmpty { hint }, Modifier.padding(horizontal = 24.dp).heightIn(min = 18.dp), if (heard.isEmpty()) colours.onSurfaceVariant else colours.onSurface,
             textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall,
         )
         val reach by animateFloatAsState(if (call.mic.hearing && !muted) call.mic.level.toFloat() else 0f, spring(stiffness = 900f), label = "voice")

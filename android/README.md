@@ -3,10 +3,11 @@
 A native app (Kotlin, Compose) that talks to `vision serve` on the machine, as the [iPhone app](../ios/README.md)
 does: chats with streamed replies, question forms, model switching, plan mode, photos and files, commands run on the
 computer (start a message with `!`), a folder to work in, earlier conversations and search, and more than one
-computer. Settings is the iPhone's, row for row, with permissions besides: its computers, the models on the phone, memory, the voice,
-and what new chats start on.
-Scouts are in the drawer: what they are up to, what they need from you, and their projects with every thread. So are
-the Library and usage, and earlier conversations are the clock beside its Chats title.
+computer. Settings is the iPhone's, row for row: its computers, the models on the phone, memory, permissions, what is
+coming up, the voice, and what new chats start on.
+Scouts are in the drawer, listed by their task: what they are up to, finished work to review, and every thread. A new
+one starts as soon as it is sent, and only repeats if you say when. So are the Library and usage, and earlier
+conversations are the clock beside its Chats title.
 It needs Android 9 or newer.
 
 It can also do without the computer: a model on the phone itself answers there (below).
@@ -17,6 +18,11 @@ computer, which carries the conversation over into a folder there, and a new cha
 model button opens a sheet of every model, with the effort under it. The ring at the top shows how much of the
 chat's plan is used. During a call the composer turns into the call's controls: mute, the earpiece or the speaker,
 and hang up. What you type and don't send stays with its chat. The robot on an empty chat likes being stroked.
+
+Hold one of your messages to **edit** it: what you send goes off as a new chat from there. The arrow under a reply sends
+the question again. Photos and videos open full screen; swipe between them, drag down to close. Hold a chat in the
+drawer to see where it left off, or to rename it. While the app is open on the screen, Vision can also use the phone
+itself: set a timer or an alarm, play something, open an app.
 
 Not here yet: notifications.
 

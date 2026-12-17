@@ -56,6 +56,7 @@ class PhoneVisionTest {
         override fun fetchHistory(chat: String, historyId: String) = talk.applyHistory(chat, historyId, phone.history(chat))
         override fun toast(text: String) { toasts += text }
         override fun giveBack(message: Outgoing) = Unit
+        override fun findRow(rewrite: Rewrite, message: Outgoing) = Unit
     }
     private val talk: Conversation = Conversation(machine) { clock }
     private val phone: PhoneVision = made()

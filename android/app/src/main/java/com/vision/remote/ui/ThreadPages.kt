@@ -1,7 +1,6 @@
 package com.vision.remote.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -137,8 +135,8 @@ private fun Made(client: VisionClient, thread: ProjectThread) {
     val made = rememberLoad(client, thread.id, thread.state) {
         client.library(thread.project).filter { it.thread == thread.id && it.source == "thread" && it.kind == "image" }.sortedBy { it.time }
     }.value.orEmpty()
-    if (made.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
-        for (item in made) Box(Modifier.size(150.dp)) { Picture(item.path, "", sent = false, client, Modifier.size(150.dp), ContentScale.Crop) }
+    if (made.isNotEmpty()) Shots(client, made.map { Shot(it.path, sent = false, time = it.time) }) { shot, open ->
+        Box(Modifier.size(150.dp)) { Picture(shot, client, Modifier.size(150.dp), ContentScale.Crop, open) }
     }
 }
 

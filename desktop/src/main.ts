@@ -80,8 +80,7 @@ function row(r: Json): Msg {
   if (r.role === "shell") {
     return { ...blank("shell", r.text ?? ""), shellRunning: !!r.running, shellOutput: r.output ?? "", shellCode: r.running ? undefined : r.code ?? null };
   }
-  if (r.role === "checkin") return { ...blank("note", r.text ?? ""), checkin: r, durationMs: r.duration_ms };
-  const role = r.role === "user" || r.role === "assistant" ? r.role : "note";
+  const role = r.role === "checkin" ? "assistant" : r.role === "user" || r.role === "assistant" ? r.role : "note";  // (checkin: an older server's)
   const sent = role === "user" ? splitAttachments(r.text ?? "") : { text: r.text ?? "", images: [] };
   return {
     role, text: sent.text, images: sent.images, durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
@@ -294,7 +293,7 @@ function handle(ev: Json) {
       scouts.onCheckin(ev);
       if (ev.state === "done" && !document.hasFocus()) {
         const p = scouts.project(ev.project);
-        if (p) notify(`${scouts.nameOf(p)} sent a status report`, ev.needs_you ? `${ev.needs_you} to review` : String(ev.summary ?? "").split("\n")[0].slice(0, 160), "reports");
+        if (p) notify(scouts.taskOf(p), ev.needs_you ? `${ev.needs_you} to review` : String(ev.summary ?? "").split("\n")[0].slice(0, 160), "reports");
       }
       return;
     case "thread":
@@ -749,7 +748,7 @@ function openHit(chat: string, query: string) {
 function bringFoundIntoView() {
   if (!findInChat) return;
   const words = findInChat.split(/\s+/).filter(Boolean);
-  const msgs = [...$("transcript").querySelectorAll<HTMLElement>(".msg, .report-card, .checkin-card")];
+  const msgs = [...$("transcript").querySelectorAll<HTMLElement>(".msg")];
   const hit = msgs.reverse().find((m) => { const t = (m.textContent ?? "").toLowerCase(); return words.every((w) => t.includes(w)); });
   if (!hit) return;
   hit.scrollIntoView({ block: "center" });
@@ -868,19 +867,18 @@ function drawView() {
   if (coming) schedules.draw($("scheduled"));
 }
 
-/** A scout's header and rail, when its page is on screen. */
+/** A scout's header, and the thread opened beside its chat, when its page is on screen. */
 function drawScout() {
   const p = view === "scout" ? scouts.project(scouts.current) : undefined;
   $("scout-head").hidden = !p;
   document.querySelector(".title-wrap")!.classList.toggle("hidden-for-scout", !!p);
-  // The rail is there only while it has something to show.
   const showRail = (on: boolean) => { $("scout-rail").hidden = !on; $("app").classList.toggle("with-rail", on); };
   if (!p) { showRail(false); return; }
   scouts.drawHead($("scout-head"), p);
-  // Redrawing the rail would throw away what's being typed into it.
+  // Redrawing the thread's panel would throw away what's being typed into it.
   const rail = $("scout-rail");
   const typing = rail.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement!.tagName);
-  if (!typing) showRail(scouts.drawRail(rail, p));
+  if (!typing) showRail(scouts.drawThread(rail, p));
 }
 
 let asked = false; // the system was asked for permission once (Settings › Notifications can ask again)
@@ -919,7 +917,7 @@ function drawHeader() {
   $("chat-folder").title = "";
   if (view === "scout") {
     const p = scouts.project(scouts.current);
-    $("chat-title").textContent = p ? scouts.nameOf(p) : "";
+    $("chat-title").textContent = p ? scouts.taskOf(p) : "";
     $("chat-folder").textContent = "";
     return;
   }
@@ -1032,11 +1030,10 @@ function drawTranscript(jump: boolean) {
   list.forEach((m, i) => {
     const live = m.streaming || m.shellRunning;
     let node = live ? undefined : rendered.get(m);
-    const owner = scout ?? (active ? projects.find((p) => p.chat === active) : undefined);
-    if (!node && owner && m.checkin) node = scouts.checkinCard(m.checkin, owner);
-    if (!node && scout && m.role === "note") node = scouts.reportCard(m.text, scout) ?? undefined;
     if (!node) {
       node = drawMsg(m, actions);
+      const about = scout && m.role === "note" ? scouts.threadIn(m.text, scout) : undefined;
+      if (about) { node.classList.add("linked"); node.onclick = () => agents.selectThread(scout!.id, about.id); }
       if (!live) rendered.set(m, node);
     }
     if (before !== undefined && i >= before) {
@@ -2071,7 +2068,7 @@ changesSheet.setHost({
   title: (chat) => chats.get(chat)?.title || "New chat",
 });
 history.setHost({
-  http, openHit, scoutName: (chat) => { const p = projects.find((x) => x.chat === chat); return p ? scouts.nameOf(p) : null; },
+  http, openHit, scoutName: (chat) => { const p = projects.find((x) => x.chat === chat); return p ? scouts.taskOf(p) : null; },
   title: (chat) => (chats.has(chat) ? chats.get(chat)!.title || "New chat" : null),
   resume: (id, provider) => { resuming = true; send({ type: "resume", session_id: id, ...(provider ? { provider } : {}) }); },
 });

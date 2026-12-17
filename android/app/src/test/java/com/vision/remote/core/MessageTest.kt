@@ -1,5 +1,6 @@
 package com.vision.remote.core
 
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -85,5 +86,32 @@ class StalenessTest {
         assertEquals(Staleness.App, Staleness.of(2, "git pull", 1))
         assertEquals(Staleness.Server(null), Staleness.of(1, null, 2))
         assertEquals(Staleness.Update("git pull"), Staleness.of(1, "git pull", 1))
+    }
+
+    @Test fun `an agent keeps its task, its steps and what came of it`() {
+        fun step(tool: String, detail: String) = mapOf("tool" to tool, "detail" to detail)
+        fun AgentRow.hear(vararg fields: Pair<String, Any?>) = apply(mapOf(*fields).toJson() as JsonObject)
+        var row = AgentRow("x", 0).hear("label" to "Read the docs", "model" to "Opus 5.5", "effort" to "high", "prompt" to "Read every page.")
+        row = row.hear("step" to step("Read", "a.md"), "tools" to 1).hear("step" to step("Read", "a.md"), "tools" to 1).hear("step" to step("Grep", "todo"), "tools" to 2)
+        assertEquals(listOf("Read a.md", "Grep todo"), row.steps.map { it.line })
+        assertEquals("Grep todo", row.step)
+        assertEquals("Opus 5.5 high · 2 tools", row.about)
+        row = row.hear("done" to true, "cut_off" to true, "summary" to "Half of it", "details" to listOf("a", "b"), "status" to "2 tools · 4s")
+        assertTrue(row.done && row.failed)
+        assertEquals("Read every page.", row.prompt)
+        assertEquals(listOf("a", "b"), row.details)
+    }
+
+    @Test fun `many agents are summed up in one row`() {
+        val done = AgentRow("a", 0, done = true)
+        assertEquals("4 agents · all done", AgentRow.summary(List(4) { done }))
+        assertEquals("4 agents · 2 running · 1 failed", AgentRow.summary(listOf(done, done.copy(failed = true), AgentRow("b", 0), AgentRow("c", 0))))
+    }
+
+    @Test fun `a proposed plan is a card of its own`() {
+        val plan = "1. Read it\n2. Fix it"
+        val call = ToolRow("t", 6, name = "ExitPlanMode", input = listOf(ToolInput("plan", plan)), done = true)
+        val parts = Message(Role.Assistant, "Right.\n$plan\n\nShall I?", tools = listOf(call)).replyParts()
+        assertEquals(listOf(ReplyPart.Prose("Right."), ReplyPart.Plan(plan), ReplyPart.Prose("Shall I?")), parts)
     }
 }

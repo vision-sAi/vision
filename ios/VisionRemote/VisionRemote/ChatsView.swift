@@ -22,6 +22,8 @@ struct ChatsView: View, Equatable {
     @State private var hits: [SearchHit] = []
     @FocusState private var searchFocused: Bool
     /// A chat being carried on on another computer: that computer's folder picker is up.
+    @State private var renaming: ChatInfo?   // the chat whose new title is being typed
+    @State private var newTitle = ""
     @State private var continuing: Continuing?
     struct Continuing: Identifiable {
         let chat: ChatInfo
@@ -119,7 +121,8 @@ struct ChatsView: View, Equatable {
         .overlay(ChatRowMenu(client: client, chat: chat) {
             flash("chat:" + chat.id) { open(chat) }
         } open: { open(chat) } closing: { fading = chat.id } close: { closeChat(chat.id) }
-          continueOn: { target in continuing = Continuing(chat: chat, target: target) })
+          continueOn: { target in continuing = Continuing(chat: chat, target: target) }
+          rename: { newTitle = chat.title; renaming = chat })
         .opacity(fading == chat.id ? 0 : 1)
         .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
         .listRowBackground(Color.clear)
@@ -222,6 +225,11 @@ struct ChatsView: View, Equatable {
             .presentationDetents(which == .settings ? [.large] : [.fraction(0.88), .large])
             .presentationDragIndicator(which == .settings ? .hidden : .visible)
         }
+        .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { chat in
+            TextField("Title", text: $newTitle)
+            Button("Save") { client.rename(chat.id, newTitle) }
+            Button("Cancel", role: .cancel) {}
+        }
         .sheet(item: $continuing) { job in
             // The folder it works in over there: the paths here mean nothing on the other computer.
             FolderPickerView(title: "Continue on \(job.target.name)", pickLabel: "Continue here",
@@ -258,12 +266,12 @@ struct ChatsView: View, Equatable {
         }
     }
 
-    /// The scouts under their row, each with its buddy and what it's up to: the ones waiting on you first.
+    /// The scouts under their row, each with its buddy, task and what it's up to: the ones with work to review first.
     private var drawerScouts: [ProjectInfo] {
         let live = client.projects.filter { $0.status != "archived" }
         return Array(live.sorted { a, b in
-            let (x, y) = (ScoutWords.needs(a, counts: client.threadCounts(a)), ScoutWords.needs(b, counts: client.threadCounts(b)))
-            return x != y ? x > y : a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            let (x, y) = (ScoutWords.reviews(client.threadCounts(a)), ScoutWords.reviews(client.threadCounts(b)))
+            return x != y ? x > y : a.task.localizedCaseInsensitiveCompare(b.task) == .orderedAscending
         }.prefix(6))
     }
 
@@ -279,22 +287,29 @@ struct ChatsView: View, Equatable {
         } label: {
             HStack(spacing: 10) {
                 ScoutBuddy(project: scout, size: 30)
-                Text(scout.name).themeFont(size: 16, weight: .semibold).lineLimit(1).layoutPriority(1)
-                Text(line).themeFont(size: 13, weight: ScoutWords.needs(scout, counts: counts) > 0 ? .semibold : .regular)
-                    .foregroundStyle(toneColor(scout, counts: counts)).lineLimit(1)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(scout.task).themeFont(size: 16, weight: .medium).lineLimit(1)
+                    HStack(spacing: 5) {
+                        if !scout.scout.name.isEmpty { Text(scout.scout.name + " ·").foregroundStyle(.secondary).layoutPriority(1) }
+                        Text(line).fontWeight(ScoutWords.reviews(counts) > 0 ? .semibold : .regular)
+                            .foregroundStyle(toneColor(scout, counts: counts))
+                    }
+                    .themeFont(size: 13)
+                    .lineLimit(1)
+                }
                 Spacer(minLength: 0)
             }
-            .frame(height: 40)
+            .frame(height: 48)
             .padding(.leading, 6)
         }
         .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "scout:" + scout.id))
-        .accessibilityLabel("\(scout.name), \(line)")
+        .accessibilityLabel([scout.task, scout.scout.name, line].filter { !$0.isEmpty }.joined(separator: ", "))
     }
 
-    /// The colour of a scout's state: amber when it needs you, the accent while it works, green once it has
-    /// landed something, red when something failed; grey otherwise.
+    /// The colour of a scout's state: green when it has work to review or landed something, the accent while it
+    /// works, red when something failed; grey otherwise.
     private func toneColor(_ scout: ProjectInfo, counts: [String: Int]) -> Color {
-        if ScoutWords.needs(scout, counts: counts) > 0 { return .adaptive(light: "#C88400", dark: "#FFC46B") }
+        if ScoutWords.reviews(counts) > 0 { return .adaptive(light: "#1FA86A", dark: "#5BE3A0") }
         switch scout.mood {
         case "focused", "curious", "waking": return theme.accent ?? .accentColor
         case "proud", "found_it": return .adaptive(light: "#1FA86A", dark: "#5BE3A0")
@@ -303,7 +318,7 @@ struct ChatsView: View, Equatable {
         }
     }
 
-    /// `badge`: a count to show small on the right, in the theme's accent (projects' threads that need you).
+    /// `badge`: a count to show small on the right, in the theme's accent (scouts' work to review).
     private func pageRow(_ title: String, icon: String, id: String, selected: Bool = false, badge: Int = 0,
                          action: @escaping () -> Void) -> some View {
         Button { flash(id, then: action) } label: {
@@ -322,7 +337,7 @@ struct ChatsView: View, Equatable {
                         .padding(.horizontal, 6)
                         .frame(minWidth: 18, minHeight: 18)
                         .background(theme.accent ?? Color.accentColor, in: Capsule())
-                        .accessibilityLabel("\(badge) need\(badge == 1 ? "s" : "") you")
+                        .accessibilityLabel("\(badge) to review")
                 }
             }
             .foregroundStyle(.primary)
@@ -334,7 +349,7 @@ struct ChatsView: View, Equatable {
 
     /// Across every scout: threads waiting on an answer or a look from you, and requests to run something.
     private var projectsWaiting: Int {
-        client.projects.reduce(0) { $0 + ScoutWords.needs($1, counts: client.threadCounts($1)) }
+        client.projects.reduce(0) { $0 + ScoutWords.reviews(client.threadCounts($1)) }
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -607,6 +622,8 @@ private struct ChatRowMenu: UIViewRepresentable {
     let close: () -> Void
     /// Continue on another paired computer (the drawer shows that computer's folder picker).
     var continueOn: (SavedConnection) -> Void = { _ in }
+    /// Nil: a chat that can't be renamed from here (another computer's).
+    var rename: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -679,7 +696,10 @@ private struct ChatRowMenu: UIViewRepresentable {
                         }
                     }),
                 ]
-                return UIMenu(children: elsewhere + [
+                let rename: [UIMenuElement] = row.rename.map { rename in
+                    [UIAction(title: "Rename", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.after = rename }]
+                } ?? []
+                return UIMenu(children: elsewhere + rename + [
                     UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in
                         if row.chat.isElsewhere { row.client.setPinned(elsewhere: row.chat, !pinned) }
                         else { row.client.setPinned(row.chat.id, !pinned) }

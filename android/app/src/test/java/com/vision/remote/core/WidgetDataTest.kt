@@ -24,14 +24,15 @@ class WidgetDataTest {
             "upcoming":[{"id":"a","title":"Call","kind":"remind","at":5},{"id":"b","title":"Build","kind":"task","at":6}],
             "chats":[{"chat":"c","title":"Loop","busy":true,"last":"","updated":1}],
             "computer":{"name":"den","cpu":12,"memory":null,"disk":63,"uptime":7200,"voice_on":true,"update":null},
-            "scouts":[{"id":"p1","name":"Pip","hue":32,"trait":"ears","mood":"needs_you","needs":2,"line":"2 need you"}]}""")!!)
+            "scouts":[{"id":"p1","name":"Pip","hue":32,"trait":"ears","mood":"needs_you","needs":2,"line":"2 to review","title":"Shop release"},{"id":"p2","name":"Moss","line":"resting"}]}""")!!)
         assertEquals(ThreadSummary.Row("Pick one", "waiting_on_you", "p1", "Shop"), data.threads.rows.single())
         assertEquals("Session", data.usage.single().windows[0].title)
         assertNull(data.usage.single().windows[1].used)
         assertEquals(listOf(true, false), data.upcoming.map { it.reminder })
         assertTrue(data.chats!!.single().busy)
         assertEquals(WidgetData.Computer("den", 12, null, 63, 7200.0, voiceOn = true, update = false), data.computer)
-        assertEquals(Look("Pip", 32, "ears"), data.scouts.single().look)
+        assertEquals(Look("Pip", 32, "ears"), data.scouts.first().look)
+        assertEquals(listOf("Shop release", "Moss"), data.scouts.map { it.task })  // an older Vision sends no title
     }
 
     @Test fun anOlderVisionLeavesTheNewerPartsOut() {

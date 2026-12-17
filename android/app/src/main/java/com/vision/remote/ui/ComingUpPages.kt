@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vision.remote.core.ChatInfo
 import com.vision.remote.core.ScheduledTask
 import com.vision.remote.core.relative
 import com.vision.remote.net.VisionClient
@@ -55,9 +56,9 @@ fun ComingUpPage(client: VisionClient, onOpen: (ScheduledTask) -> Unit) {
     LaunchedEffect(changes) { if (load.value != null) load.run() }
     val doer = rememberDoer(client)
     Loaded(load) { tasks ->
-        if (tasks.isEmpty()) return@Loaded Nothing("Nothing coming up", "Ask in a chat (“remind me at six”, “in an hour, check the deploy”) and it shows here.")
         PageBody {
-            Group(Modifier.padding(top = 8.dp)) {
+            if (tasks.isEmpty()) Nothing("Nothing coming up", "Ask in a chat (“remind me at six”, “in an hour, check the deploy”) and it shows here.")
+            else Group(Modifier.padding(top = 8.dp)) {
                 tasks.forEachIndexed { i, task ->
                     if (i > 0) Between(inset = false)
                     TaskRow(task, !doer.busy, { onOpen(task) }) { on ->
@@ -68,7 +69,8 @@ fun ComingUpPage(client: VisionClient, onOpen: (ScheduledTask) -> Unit) {
                     }
                 }
             }
-            Note("These run while vision serve is on, by the clock of the computer it runs on.")
+            if (tasks.isNotEmpty()) Note("These run while vision serve is on, by the clock of the computer it runs on.")
+            BigButton("New reminder", Icons.Add) { onOpen(ScheduledTask.fresh(ZonedDateTime.now())) }
         }
     }
 }
@@ -97,25 +99,37 @@ private fun TaskRow(task: ScheduledTask, enabled: Boolean, onOpen: () -> Unit, o
 
 private val REPEATS = listOf("once" to "Once", "daily" to "Every day", "weekdays" to "Weekdays", "weekly" to "Every week")
 
-/** One of them: what it says, and when. */
+/** One of them: what it says, and when. A new one is a reminder, or a prompt for `chat`, the one on screen, when there is one. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TaskPage(client: VisionClient, task: ScheduledTask, onDone: () -> Unit) {
+fun TaskPage(client: VisionClient, task: ScheduledTask, chat: ChatInfo?, chatName: String, onDone: () -> Unit) {
     val title = rememberTextFieldState(task.title)
     val prompt = rememberTextFieldState(task.prompt)
     var repeat by remember { mutableStateOf(task.repeat) }
     var time by remember { mutableStateOf(task.clock) }
     var day by remember { mutableStateOf(task.day ?: LocalDate.now()) }
     var weekday by remember { mutableStateOf(task.weekday ?: 0) }
+    var reminds by remember { mutableStateOf(task.isReminder) }
     var asking by remember { mutableStateOf("") }  // "time", "day", "delete" or nothing
     val doer = rememberDoer(client)
     PageBody(16.dp) {
-        Group(Modifier.padding(top = 8.dp)) {
-            WordsField(title, "Name")
-            Between(inset = false)
-            WordsField(prompt, if (task.isReminder) "What to remind you of" else "What should Vision do?", lines = 3..10)
+        if (task.isNew && chat != null) Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
+            Chip("Remind me", reminds) { reminds = true }
+            Chip("Ask Vision", !reminds) { reminds = false }
         }
-        Note(if (task.isReminder) "Sent back to you as it is, in the chat it was set from." else "Sent as a message in the chat it was set from.")
+        Group(if (task.isNew && chat != null) Modifier else Modifier.padding(top = 8.dp)) {
+            if (!task.isNew) {
+                WordsField(title, "Name")
+                Between(inset = false)
+            }
+            WordsField(prompt, if (reminds) "Remind me to…" else "What should Vision do?", lines = 3..10)
+        }
+        Note(
+            // No notification reaches this phone with the app shut, so one with no chat to land in says where it will show.
+            if (task.isNew && reminds && chat == null) "It shows here if the app is open, and as a notification on the computer and any iPhone."
+            else if (task.isNew) if (reminds) "Sent back to you as it is, in “$chatName”." else "Sent as a message in “$chatName”."
+            else if (reminds) "Sent back to you as it is, in the chat it was set from." else "Sent as a message in the chat it was set from.",
+        )
         // Every so many minutes is only set by asking in a chat, but one that does keeps it here.
         val repeats = if (task.repeat == "every") listOf("every" to task.summary()) + REPEATS else REPEATS
         Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
@@ -131,18 +145,20 @@ fun TaskPage(client: VisionClient, task: ScheduledTask, onDone: () -> Unit) {
             }
             PickRow("Time", time.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))) { asking = "time" }
         }
-        BigButton("Save", enabled = prompt.text.isNotBlank() && !doer.busy) {
+        val set = task.copy(
+            title = title.text.trim().toString(), prompt = prompt.text.trim().toString(), repeat = repeat,
+            time = time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)), date = day.toString(), weekday = weekday, enabled = true,
+            kind = if (reminds) "reminder" else "task", chat = if (task.isNew) chat?.id.orEmpty() else task.chat,
+        )
+        val past = set.isPast(ZonedDateTime.now())
+        if (past) Note("That time has gone. Pick a later one.")
+        BigButton("Save", enabled = prompt.text.isNotBlank() && !past && !doer.busy) {
             doer.run {
-                client.saveScheduled(
-                    task.copy(
-                        title = title.text.trim().toString(), prompt = prompt.text.trim().toString(), repeat = repeat,
-                        time = time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)), date = day.toString(), weekday = weekday, enabled = true,
-                    )
-                )
+                client.saveScheduled(set)
                 onDone()
             }
         }
-        Group {
+        if (!task.isNew) Group {
             ActionRow("Run now", Icons.Play, enabled = !doer.busy) {
                 doer.run {
                     client.runScheduled(task.id)

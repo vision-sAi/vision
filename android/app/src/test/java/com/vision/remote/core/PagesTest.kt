@@ -1,7 +1,9 @@
 package com.vision.remote.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZonedDateTime
 import java.util.Locale
@@ -125,5 +127,23 @@ class PagesTest {
         assertEquals(70.0, ringPercent(cards, "codex")!!, 0.0)
         assertEquals(12.0, ringPercent(cards, "")!!, 0.0)
         assertNull(ringPercent(emptyList(), "claude"))
+    }
+
+    @Test
+    fun aNewReminderIsForTheNextFullHour() {
+        val late = ZonedDateTime.parse("2026-12-10T23:20:00Z")
+        val fresh = ScheduledTask.fresh(late).copy(prompt = "Call")
+        assertEquals("""{"kind":"reminder","prompt":"Call","repeat":"once","enabled":true,"time":"00:00","date":"2026-12-11"}""", fresh.body().toString())
+        val asks = fresh.copy(kind = "task", chat = "c", repeat = "daily")
+        assertEquals("""{"kind":"task","chat":"c","prompt":"Call","repeat":"daily","enabled":true,"time":"00:00"}""", asks.body().toString())
+        assertFalse(fresh.isPast(late))
+        assertTrue(fresh.isPast(late.plusHours(1)))
+        assertFalse(asks.isPast(late.plusDays(3)))
+    }
+
+    @Test
+    fun factsFoundSayWhichFileTheyAreIn() {
+        val page = MemoryPage.from(parseObject("""{"facts":[{"line":"- a","text":"a","topic":"acme"},{"line":"- b","text":"b"}]}""")!!)
+        assertEquals(listOf("acme", ""), page.facts.map { it.file })
     }
 }

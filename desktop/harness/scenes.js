@@ -124,12 +124,13 @@
     { role: "user", text: "why does test_upload fail about one run in five?" },
     { role: "assistant", text: t1 + t2 + t3, duration_ms: 48400, tools: TOOLS, agents: AGENTS },
   ], sc1: [
-    { role: "checkin", label: "Morning check-in", started: now - 3 * 3600, ended: now - 3 * 3600 + 2340, needs_you: 2, duration_ms: 2340000,
+    { role: "note", text: "Scheduled run" },
+    { role: "assistant", duration_ms: 2340000,
       text: "Three new requests came in. One small bug is fixed; two proposals are ready for review:\n\n- The toolbar icon now follows the system theme\n- Image attachments keep their original filenames\n- A request for another platform needs a decision" },
-    { role: "note", text: "3 threads stopped: “Choose a tray icon style” is ready for review: Monochrome, so it follows the panel's colours. · “Add notifications for finished replies” is ready for review: Notifications fire when a reply finishes or Vision asks while the window isn't focused. · “Read the new requests” finished: a small bug is fixed, two proposals are ready for review, and a platform request needs a decision." },
-    { role: "assistant", text: "Two to review on the right: the icon choice and the update workflow are ready for review. The release draft still needs a decision.", duration_ms: 9100 },
+    { role: "note", text: "3 threads stopped: “Choose a tray icon style” is ready for review · “Add notifications for finished replies” is ready for review · “Read the new requests” finished" },
+    { role: "assistant", text: "Two to review: the icon choice and the update workflow are ready for review. The release draft still needs a decision.", duration_ms: 9100 },
     { role: "user", text: "nice. leave the release draft for me to review" },
-    { role: "assistant", text: "Got it, I’ll leave the release draft alone. The icon choice and update workflow are still waiting for you on the right.", duration_ms: 4200 },
+    { role: "assistant", text: "Got it, I’ll leave the release draft alone. The icon choice and update workflow are still waiting for you.", duration_ms: 4200 },
   ] };
   const base = { chats: CHATS, projects: PROJECTS, history: HISTORY };
 
@@ -150,13 +151,6 @@
       thread("t-idle", "Check the backup schedule", "idle", 7200, { folder: "~", branch: null, last_result: { status: "completed", summary: "Backups run nightly at 03:00; the last one finished in 41 min." } }),
     ],
   };
-  const ACTIVITY = [
-    { at: now - 400, kind: "ready", text: "“Choose a tray icon style” is ready for review: monochrome", thread: "t-ask" },
-    { at: now - 1800, kind: "ready", text: "“Add notifications for finished replies” is ready for review: Notifications now fire…", thread: "t-review" },
-    { at: now - 2400, kind: "started", text: "Started “Write the Agents board tests”", thread: "t-work" },
-    { at: now - 3000, kind: "finished", text: "“Review new requests” finished: a small bug is fixed and two proposals are ready for review." },
-    { at: now - 3600, kind: "started", text: "Started “Review new requests”" },
-  ];
   const FACTS = ["- 2026-10-22: The user prefers to review changes before they land (from you)",
     "- 2026-10-23: The user prefers concise commit subjects (from you)"];
   const AGENT_HTTP = {
@@ -203,7 +197,6 @@
   const SCOUT_HTTP = {
     ...AGENT_HTTP,
     "GET projects/p3/threads": [], "GET projects/p4/threads": [],
-    "GET projects/p1/activity": { events: ACTIVITY },
     "GET projects/p1/memory": () => ({ facts }),
     "POST projects/p1/memory": (q, b) => { facts = [...facts, `- 2026-10-24: ${b.fact} (from you)`]; return { added: [], facts }; },
     "DELETE projects/p1/memory/1": () => { facts = facts.slice(1); return { forgot: "", facts }; },
@@ -215,10 +208,10 @@
       scout: { name: b.scout?.name ?? "Pip", hue: b.scout?.hue ?? 205, trait: b.scout?.trait ?? "antenna" }, mood: "asleep", leash: "checkins" }),
   };
   SCOUT_HTTP["POST scouts/draft"] = (q, b) => /^Every weekday at 7, /.test(b.text)
-    ? { goal: "Give me the three tech stories worth reading", reports: { repeat: "weekdays", time: "07:00" }, words: "Reports weekdays at 7:00", scout: { name: "Fern", hue: 175, trait: "curl" } }
+    ? { goal: "Give me the three tech stories worth reading", reports: { repeat: "weekdays", time: "07:00" }, start: true, words: "Starts now, then weekdays at 7:00", scout: { name: "Fern", hue: 175, trait: "curl" } }
     : /every morning/.test(b.text)
-    ? { goal: b.text.replace(/,? check every morning/, ""), reports: { repeat: "daily", time: "08:00" }, words: "Reports every morning at 8:00", scout: { name: "Pip", hue: 340, trait: "ears" } }
-    : { goal: b.text, reports: { repeat: "daily", time: "08:00" }, words: "Reports every morning at 8:00", scout: { name: "Pip", hue: 340, trait: "ears" } };
+    ? { goal: b.text.replace(/,? check every morning/, ""), reports: { repeat: "daily", time: "08:00" }, start: true, words: "Starts now, then every morning at 8:00", scout: { name: "Pip", hue: 340, trait: "ears" } }
+    : { goal: b.text, reports: { repeat: "off" }, start: true, words: "Starts now", scout: { name: "Pip", hue: 340, trait: "ears" } };
   SCOUT_HTTP["POST scouts"] = (q, b) => ({ ...SCOUT_HTTP["POST projects"](q, { goal: SCOUT_HTTP["POST scouts/draft"](q, b).goal, scout: { name: "Pip", hue: 340, trait: "ears" } }),
     checkin: { schedule: { id: "k9", repeat: "daily", time: "08:00", enabled: true, next_run: now + 3600 }, last: null, running: null } });
   let needsDone = new Set();
@@ -229,7 +222,7 @@
   ];
   SCOUT_HTTP["GET needs"] = () => NEEDS.filter((n) => !needsDone.has(n.id));
   SCOUT_HTTP["POST projects/p2/threads/t-disk/land"] = () => { needsDone.add("t-disk"); return { id: "t-disk", project: "p2", title: "Clear old Docker images", state: "resolved" }; };
-  for (const pid of ["p2", "p3", "p4"]) { SCOUT_HTTP[`GET projects/${pid}/activity`] = { events: [] }; SCOUT_HTTP[`GET projects/${pid}/memory`] = { facts: [] }; }
+  for (const pid of ["p2", "p3", "p4"]) { SCOUT_HTTP[`GET projects/${pid}/memory`] = { facts: [] }; }
   const openAtlas = { wait: 300, run: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Atlas")).click() };
   const sentOf = (type) => window.__sent.filter((f) => f.type === type);
   const PROVIDERS = () => [
@@ -263,7 +256,7 @@
       { id: "s2", title: "Call the dentist", prompt: "Call the dentist", kind: "reminder", chat: "", repeat: "once", date: "2026-11-02", time: "18:00", enabled: true, next_run: new Date(2026, 10, 2, 18).getTime() / 1000 },
       { id: "s3", title: "Check the build", prompt: "Check the nightly build", kind: "task", chat: "", repeat: "daily", time: "07:00", enabled: false, next_run: null },
       { id: "s4", title: "Stretch", prompt: "Stretch", kind: "reminder", chat: "", repeat: "every", every_minutes: 120, time: "", enabled: true, next_run: now + 1800 },
-      { id: "k1", title: "Atlas's status report", prompt: "", kind: "checkin", project: "p1", repeat: "daily", time: "08:00", enabled: true, next_run: now + 13 * 3600 },
+      { id: "k1", title: "Vision desktop app", prompt: "", kind: "checkin", project: "p1", repeat: "daily", time: "08:00", enabled: true, next_run: now + 13 * 3600 },
     ];
     return {
       "GET scheduled": () => list.map((t) => ({ ...t })),
@@ -1050,40 +1043,45 @@
     ] },
 
     scouts: { ...base, http: SCOUT_HTTP, steps: [
-      { wait: 300, check: "a scout with work to review says so in green", fn: () => document.querySelector(".chat-item.scout .scout-line")?.classList.contains("tone-done") },
-      { wait: 300, check: "the sidebar lists scouts with what they're doing", fn: () => document.querySelector(".chat-item.scout .scout-line")?.textContent.endsWith("2 to review") },
+      { wait: 300, check: "a scout with work to review says so in green", fn: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Atlas"))?.querySelector(".scout-line").classList.contains("tone-done") },
+      { check: "the sidebar leads with each scout's task, its name beneath", fn: () => { const x = [...document.querySelectorAll(".chat-item.scout")].find((s) => s.querySelector(".scout-who-name").textContent === "Wren"); return x?.querySelector(".chat-name").textContent === "Inbox and calendar"; } },
+      { wait: 300, check: "the sidebar lists scouts with what they're doing", fn: () => [...document.querySelectorAll(".chat-item.scout .scout-line")].some((x) => x.textContent === "2 to review") },
       { check: "a scout's own chat isn't listed with the chats", fn: () => ![...document.querySelectorAll(".chat-item:not(.scout) .chat-name")].some((n) => n.textContent === "Vision desktop app") },
-      { check: "the Scouts heading adds up what each scout's row says", fn: () => document.querySelector(".scouts-head .needs-link")?.textContent === "2 to review" && document.querySelector(".chat-item.scout .scout-line")?.textContent === "2 to review" },
+      { check: "the Scouts heading adds up what each scout's row says", fn: () => document.querySelector(".scouts-head .needs-link")?.textContent === "2 to review" && [...document.querySelectorAll(".chat-item.scout .scout-line")].filter((x) => x.textContent === "2 to review").length === 1 },
       openAtlas,
-      { wait: 300, check: "a scout's page shows its name and goal", fn: () => document.querySelector(".scout-titles .scout-name")?.textContent === "Atlas" && document.querySelector(".scout-leash")?.hidden && !!document.querySelector(".scout-goal")?.textContent },
-      { check: "the rail has only the work to review and today", fn: () => [...document.querySelectorAll(".rail-head h3")].map((h) => h.textContent).join(",") === "Ready to review,Today" },
-      { check: "a thread report shows as a card", fn: () => document.querySelectorAll(".report-card .report-list li").length === 3 },
-      { check: "the work to review is listed", fn: () => document.querySelectorAll(".need-card").length === 2 },
-      { check: "today's activity is listed", fn: () => document.querySelectorAll(".timeline .ev").length === 5 },
+      { wait: 300, check: "a scout's page is headed by its task, with its name and goal beneath", fn: () => document.querySelector(".scout-titles .scout-name")?.textContent === "Vision desktop app" && document.querySelector(".scout-goal").textContent.startsWith("Atlas · Keep") && document.querySelector(".scout-leash")?.hidden && !!document.querySelector(".scout-goal")?.textContent },
+      { check: "the chat has the page to itself", fn: () => document.querySelector("#scout-rail").hidden && !document.querySelector(".app").classList.contains("with-rail") },
+      { check: "a scheduled run is a quiet line and an ordinary reply, with no report card", fn: () => [...document.querySelectorAll("#transcript .note-text")].some((n) => n.textContent === "Scheduled run") && !document.querySelector("[class*=report], [class*=checkin]") },
       { check: "its settings stay off the page", fn: () => !document.querySelector("#scout-rail .ask-row, #scout-rail .fact-add") },
       { check: "the composer speaks to the scout", fn: () => document.querySelector("#input").placeholder === "Tell Atlas what to do next…" },
       { frame: { type: "activity", project: "p1", event: { at: now, kind: "finished", text: "“Write the Agents board tests” finished: 12 scenes pass" } } },
       { wait: 100, check: "a finished thread makes the buddy cheer", fn: () => document.querySelector(".scout-head .buddy")?.dataset.mood === "found_it" },
-      { check: "and lands in the activity", fn: () => document.querySelector(".timeline .ev .ev-text")?.textContent.includes("12 scenes pass") },
+      { check: "the header says how much there is to review", fn: () => document.querySelector(".head-review")?.textContent === "2 to review" },
+      { run: () => document.querySelector(".head-review").click() },
+      { wait: 200, check: "which opens that scout's work alone", fn: () => document.querySelectorAll(".inbox-row").length === 2 && [...document.querySelectorAll(".inbox-lead b")].every((b) => b.textContent.startsWith("Atlas ")) },
+      { run: () => document.querySelectorAll(".inbox-row")[1].click() },
+      { wait: 400, check: "a row opens its thread beside the chat", fn: () => !document.querySelector("#scout-rail").hidden && document.querySelector("#scout-rail .thread-panel")?.textContent.includes("Add notifications for finished replies") },
+      { run: () => document.querySelector("#scout-rail .thread-panel .icon-btn[title=Close], #scout-rail .thread-panel .icon-btn").click() },
+      { wait: 150, check: "closing it gives the chat its page back", fn: () => document.querySelector("#scout-rail").hidden },
     ] },
 
     checkin: { ...base, http: SCOUT_HTTP, steps: [
       openAtlas,
-      { wait: 300, check: "a check-in shows as a card with its time and the work to review", fn: () => {
-        const c = document.querySelector(".checkin-card");
-        return c?.querySelector("b")?.textContent === "Morning check-in" && c.querySelector(".pill")?.textContent === "2 to review" && c.querySelector(".report-when")?.textContent.includes("39 min");
-      } },
       { check: "a resting scout's line says when it's next", fn: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Wren")).querySelector(".scout-line").textContent.includes(":00") },
       { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
       { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
-      { wait: 80, check: "Edit scout says when it reports", fn: () => document.querySelector(".sched-kind").value === "daily" && document.querySelector(".sched-time").value === "08:00" },
+      { wait: 80, check: "Edit scout has the schedule of one that has it", fn: () => document.querySelector(".sched-kind").value === "daily" && document.querySelector(".sched-time").value === "08:00" },
       { run: () => { const k = document.querySelector(".sched-kind"); k.value = "every"; k.dispatchEvent(new Event("change")); document.querySelector(".sched-hours").value = "120"; } },
       { run: () => document.querySelector(".scout-foot .primary").click() },
       { wait: 150, check: "and changes it", fn: () => window.__http.some((r) => r.path === "projects/p1/checkins" && r.body?.every_minutes === 120) },
-      { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
-      { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Status report now").click() },
-      { wait: 80, check: "Status report now asks the server", fn: () => window.__http.some((r) => r.method === "POST" && r.path === "projects/p1/checkin") },
-      { frame: { type: "checkin", project: "p1", chat: "sc1", state: "started", label: "Afternoon check-in", started: now } },
+      { run: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Moss")).click() },
+      { wait: 200, run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+      { wait: 80, check: "there is no Status report now", fn: () => !document.querySelector("#popover").textContent.includes("report") },
+      { run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
+      { wait: 80, check: "and no schedule to edit for a scout without one", fn: () => !document.querySelector(".sched-kind") && document.querySelector(".scout-form .scout-name-input").value === "Frigate cameras" },
+      { run: () => document.querySelector(".scout-foot .link").click() },
+      openAtlas,
+      { frame: { type: "checkin", project: "p1", chat: "sc1", state: "started", started: now } },
       { wait: 80, check: "the buddy wakes up for it", fn: () => document.querySelector(".scout-head .buddy")?.dataset.mood === "waking" },
     ] },
 
@@ -1092,8 +1090,30 @@
     }, steps: [
       { wait: 300, run: () => document.querySelector(".chat-item.new-scout").click() },
       { wait: 150, type: [".quick-input", "Keep the server tests green, check every morning"] },
-      { wait: 450, run: () => document.querySelector(".quick-sheet .scout-foot .primary").click() },
+      { wait: 450, check: "the line says when it works, with nothing else to set", fn: () => document.querySelector(".quick-line").textContent === "Starts now, then every morning at 8:00" && !document.querySelector(".sched-kind") },
+      { run: () => document.querySelector(".quick-sheet .scout-foot .link").click() },
+      { wait: 80, check: "Name and look opens in place with the suggested ones", fn: () => document.querySelector(".quick-sheet .scout-name-input").value === "Pip" && document.querySelectorAll(".quick-sheet .scout-field").length === 3 },
+      { run: () => document.querySelectorAll(".quick-sheet .hue")[2].click() },
+      { wait: 80, run: () => document.querySelector(".quick-sheet .scout-foot .primary").click() },
+      { wait: 80, check: "only what was picked is sent with the words", fn: () => JSON.stringify(window.__http.find((r) => r.method === "POST" && r.path === "scouts").body.scout) === '{"hue":268}' },
       { wait: 400, check: "with nothing to show there is no rail", fn: () => document.querySelector("#scout-rail").hidden && !document.querySelector(".app").classList.contains("with-rail") },
+    ] },
+
+    newscout: { ...base, http: SCOUT_HTTP, steps: [
+      { wait: 300, run: () => document.querySelector(".chat-item.new-scout").click() },
+      { wait: 150, type: [".quick-input", "Find out why the server tests are flaky and fix them"] },
+      { wait: 450, check: "with no time named it just starts", fn: () => document.querySelector(".quick-line").textContent === "Starts now" },
+      { run: () => document.querySelector(".quick-sheet .scout-foot .link").click() },
+    ] },
+
+    editscout: { ...base, http: SCOUT_HTTP, steps: [
+      openAtlas,
+      { wait: 200, run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+      { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
+      { wait: 80, run: () => { const t = document.querySelector(".scout-form .scout-name-input"); t.value = "Desktop app fixes"; document.querySelector(".scout-foot .primary").click(); } },
+      { wait: 150, check: "a task changed here is sent, and a schedule left alone isn't", fn: () => window.__http.some((r) => r.path === "projects" && r.body?.title === "Desktop app fixes") && !window.__http.some((r) => r.path === "projects/p1/checkins") },
+      { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+      { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
     ] },
 
     needsinbox: { ...base, http: SCOUT_HTTP, steps: [
@@ -1468,7 +1488,7 @@
       { wait: 300, click: ".side-row[data-action=scheduled]" },
       { wait: 200, check: "the sidebar opens Coming up", fn: () => !document.querySelector("#scheduled").hidden && document.querySelector("#chat-title").textContent === "Coming up" && document.querySelector(".side-row[data-action=scheduled]").classList.contains("active") },
       { check: "the header counts them", fn: () => document.querySelector("#chat-folder").textContent === "2 reminders · 2 scheduled prompts" },
-      { check: "reminders and prompts are listed apart, scout check-ins left to their scouts", fn: () => [...document.querySelectorAll(".sched-group h3")].map((h) => h.textContent).join() === "Reminders,Scheduled prompts" && !document.body.textContent.includes("Atlas's status report") },
+      { check: "reminders and prompts are listed apart, scout check-ins left to their scouts", fn: () => [...document.querySelectorAll(".sched-group h3")].map((h) => h.textContent).join() === "Reminders,Scheduled prompts" && !document.body.textContent.includes("Vision desktop app") },
       { check: "each says how it repeats and when it's next", fn: () => { const r = document.querySelector(".sched-item[data-id=s2]"); return r.textContent.includes("Reminder · Once, Nov 2 at 6:00 PM") && r.querySelector(".sched-next").textContent.startsWith("Next ")
         && document.querySelector(".sched-item[data-id=s4]").textContent.includes("Every 2 hours"); } },
       { check: "a prompt says which chat it goes to", fn: () => [...document.querySelectorAll(".sched-item")].some((r) => r.textContent.includes("Weekdays at") && r.textContent.includes("in “Fix the flaky upload test”")) },

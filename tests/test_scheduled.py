@@ -105,7 +105,7 @@ class CheckinScheduleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             clean({"kind": "checkin", "repeat": "daily", "time": "08:00"})
         t = clean({"kind": "checkin", "project": "p1", "repeat": "daily", "time": "08:00"})
-        self.assertEqual((t["title"], t["prompt"], t["project"]), ("Status report", "", "p1"))
+        self.assertEqual((t["title"], t["prompt"], t["project"]), ("Scout", "", "p1"))
 
     def test_a_folder_is_optional_and_kept_through_an_edit(self):
         news = clean({"prompt": "USA news brief", "repeat": "daily", "time": "07:00"})

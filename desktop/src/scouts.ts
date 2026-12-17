@@ -1,12 +1,13 @@
 // Scouts: every project is a scout, someone with a name, a buddy avatar (buddy.ts) and a
 // leash, that works on its goal in the background. This module draws the sidebar's Scouts section, a scout's
-// page around its project chat (the header, report cards, and a rail that shows only when there's work to review
-// or happened today) and the New scout and Edit scout sheets (its leash, schedule and memory are in Edit). main.ts owns the connection and the chat itself.
+// page around its project chat (the header, with its work to review a click away, and the panel of a thread that
+// was opened) and the New scout and Edit scout sheets (its leash, schedule and memory are in Edit). main.ts owns
+// the connection and the chat itself.
 
 import * as agents from "./agents";
 import { Mood, Scout, TRAITS, buddy } from "./buddy";
 import { icon } from "./icons";
-import { Json, el, markdown, placeFixed } from "./render";
+import { Json, el, placeFixed } from "./render";
 
 export interface ScoutsHost {
   http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
@@ -26,10 +27,8 @@ export interface ScoutsHost {
 
 let host: ScoutsHost;
 export let current: string | null = null; // the scout whose page is on screen
-const activity = new Map<string, Json[]>(); // project → today's events, newest first
 const memory = new Map<string, string[]>(); // project → its memory's lines, oldest first
 const passing = new Map<string, { mood: Mood; until: number }>(); // the short moods the app plays
-let notNow = new Set<string>(JSON.parse(localStorage.getItem("scouts-not-now") ?? "[]"));
 const kept = new Map<string, HTMLElement>(); // where/project → its buddy, reused while it looks the same (redrawing restarts it)
 
 /** A scout's buddy for one place on the page, the same element as last time unless its look changed. */
@@ -61,6 +60,8 @@ export const isRetired = (p: Json) => p.status === "archived";
 export const project = (pid: string | null) => (pid ? host.projects().find((p) => p.id === pid) : undefined);
 export const scoutOf = (p: Json): Scout => p.scout ?? {};
 export const nameOf = (p: Json): string => p.scout?.name || p.title || "Scout";
+/** What the scout is for, in a few words: what the lists and headings call it by, its name beside it. */
+export const taskOf = (p: Json): string => p.title || nameOf(p);
 
 /** The mood the buddy shows: a short one the app is playing, else the server's. */
 export function moodOf(p: Json): Mood {
@@ -117,15 +118,12 @@ export function stateOf(p: Json): [string, string] {
 
 // ---------------------------------------------------------------- events from main.ts
 
-/** A line went into a project's activity log: the rail shows it, and a finish makes the buddy cheer. */
+/** A line went into a project's activity log: a finish makes the buddy cheer. */
 export function onActivity(pid: string, event: Json) {
-  const list = activity.get(pid);
-  if (list) activity.set(pid, [event, ...list.filter((e) => !(e.at === event.at && e.text === event.text))]);
   if (["ready", "finished", "landed"].includes(event.kind)) play(pid, "found_it", 4);
-  else host.changed();
 }
 
-/** A check-in began (the buddy wakes up) or ended (the card comes with the chat's next history). */
+/** A check-in began (the buddy wakes up) or ended. */
 export function onCheckin(ev: Json) {
   const p = project(ev.project);
   if (!p) return;
@@ -140,12 +138,6 @@ export function onSlept() {
 }
 
 async function load(pid: string) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  try {
-    const r = await host.http("GET", `projects/${pid}/activity`, { since: String(today.getTime() / 1000), limit: "60" });
-    activity.set(pid, r.events ?? []);
-  } catch { activity.set(pid, []); }
   try { memory.set(pid, (await host.http("GET", `projects/${pid}/memory`)).facts ?? []); } catch { memory.set(pid, []); }
   host.changed();
 }
@@ -154,8 +146,8 @@ async function load(pid: string) {
 
 export function drawSidebar(nav: HTMLElement, query: string, onPage: boolean) {
   const matches = (p: Json) => !query || `${nameOf(p)} ${p.title ?? ""} ${p.goal ?? ""}`.toLowerCase().includes(query);
-  const byName = (a: Json, b: Json) => nameOf(a).localeCompare(nameOf(b));
-  const all = [...live().filter(matches).sort(byName), ...retired().filter(matches).sort(byName)];
+  const byTask = (a: Json, b: Json) => taskOf(a).localeCompare(taskOf(b));
+  const all = [...live().filter(matches).sort(byTask), ...retired().filter(matches).sort(byTask)];
   if (query && !all.length) return;  // searching, and no scout matches: no heading over nothing
   const head = el("div", "group scouts-head");
   head.append(el("span", "", "Scouts"));
@@ -185,9 +177,11 @@ export function drawSidebar(nav: HTMLElement, query: string, onPage: boolean) {
     const item = el("div", "chat-item scout" + (on ? " active" : "") + (isRetired(p) ? " retired" : ""));
     const text = el("span", "scout-text");
     const [state, tone] = stateOf(p);
-    text.append(el("span", "chat-name", nameOf(p)), el("span", `scout-line tone-${tone}`, state));
+    const under = el("span", "scout-under");
+    under.append(el("span", "scout-who-name", nameOf(p)), el("span", `scout-line tone-${tone}`, state));
+    text.append(el("span", "chat-name", taskOf(p)), under);
     item.append(keptBuddy("side", p, mood, 26, { still: quiet }), text);
-    item.title = [nameOf(p), p.goal, p.folder].filter(Boolean).join(" · ");
+    item.title = [taskOf(p), p.goal, p.folder].filter(Boolean).join(" · ");
     item.onclick = () => host.open(p.id);
     nav.append(item);
   }
@@ -201,7 +195,7 @@ export function drawSidebar(nav: HTMLElement, query: string, onPage: boolean) {
 
 // ---------------------------------------------------------------- the scout's page
 
-/** The page's header: the buddy, its name and goal, and the chips for its leash, folder and model. */
+/** The page's header: the buddy, its task, its name and goal, and the chips for its leash, folder and model. */
 export function drawHead(box: HTMLElement, p: Json) {
   box.replaceChildren();
   box.append(keptBuddy("head", p, moodOf(p), 40, { pokeable: true }));
@@ -211,9 +205,9 @@ export function drawHead(box: HTMLElement, p: Json) {
   const leash = el("span", "scout-leash" + (p.status === "paused" || gone ? " paused" : ""),
     gone ? "Retired" : p.status === "paused" ? "Paused" : "");
   leash.hidden = !gone && p.status !== "paused";
-  leash.title = gone ? "Retired: it doesn't work or send status reports until it's brought back" : "";
-  name.append(el("span", "scout-name", nameOf(p)), leash);
-  const goal = el("p", "scout-goal", p.goal ?? "");
+  leash.title = gone ? "Retired: it doesn't work until it's brought back" : "";
+  name.append(el("span", "scout-name", taskOf(p)), leash);
+  const goal = el("p", "scout-goal", [nameOf(p), p.goal !== taskOf(p) && p.goal].filter(Boolean).join(" · "));
   const chat = host.chatOf(p);
   goal.title = [p.goal, p.folder, chat?.model && [chat.model, chat.effort].filter(Boolean).join(" · ")].filter(Boolean).join("\n");
   text.append(name, goal);
@@ -223,7 +217,7 @@ export function drawHead(box: HTMLElement, p: Json) {
   more.onclick = (e) => { e.stopPropagation(); menu(more, p); };
   if (gone) {
     const back = el("button", "chip-btn bordered checkin-now", "Bring back") as HTMLButtonElement;
-    back.title = "Make it active again, with its chat, memory and status reports as they were";
+    back.title = "Make it active again, with its chat, memory and schedule as they were";
     back.onclick = async () => {
       back.disabled = true;
       if (await post(`projects/${p.id}/resume`)) host.toast(`${nameOf(p)} is back`);
@@ -235,23 +229,27 @@ export function drawHead(box: HTMLElement, p: Json) {
     box.append(text, back, del, more);
     return;
   }
-  box.append(text, more);
+  const reviews = reviewCount(p);
+  box.append(text);
+  if (reviews) {
+    const b = el("button", "chip-btn bordered head-review", `${reviews} to review`);
+    b.onclick = () => openInbox(p.id);
+    box.append(b);
+  }
+  box.append(more);
 }
 
 /** The ⋯ menu; `deleting` opens it straight at the Delete question. */
 function menu(anchor: HTMLElement, p: Json, deleting = false) {
   const pop = document.getElementById("popover")!;
   const box = el("div", "menu");
-  const item = (glyph: "Pencil" | "Pause" | "Play" | "Archive" | "Activity" | "Clock", label: string, run: () => void) => {
+  const item = (glyph: "Pencil" | "Pause" | "Play" | "Archive" | "Activity", label: string, run: () => void) => {
     const b = el("button", "menu-item");
     b.append(icon(glyph, 15), el("span", "menu-text", label));
     b.onclick = (e) => { e.stopPropagation(); pop.hidden = true; run(); };
     box.append(b);
   };
-  if (!isRetired(p) && p.status !== "paused" && !p.checkin?.running) {
-    item("Clock", "Status report now", async () => { if (await post(`projects/${p.id}/checkin`)) host.toast(`${nameOf(p)} is writing a status report`); });
-  }
-  item("Pencil", "Edit scout", () => openNew(p));
+  item("Pencil", "Edit scout", () => openEdit(p));
   item("Activity", "All activity", () => host.showBoard());
   if (isRetired(p)) item("Play", "Bring back", () => post(`projects/${p.id}/resume`));
   else if (p.status === "paused") item("Play", "Resume", () => post(`projects/${p.id}/resume`));
@@ -282,7 +280,7 @@ function menu(anchor: HTMLElement, p: Json, deleting = false) {
     return b;
   };
   const last = isRetired(p) ? ask("Trash2", "Delete for good", deleteQuestion(p), "Delete", "Deleting…", () => remove(p))
-    : ask("Archive", "Retire scout", `Retire ${nameOf(p)}? It stops working and sending status reports until you bring it back. Nothing is deleted.`,
+    : ask("Archive", "Retire scout", `Retire ${nameOf(p)}? It stops working until you bring it back. Nothing is deleted.`,
     "Retire", "Retiring…", async () => { if (await post(`projects/${p.id}`, "DELETE")) host.toast(`${nameOf(p)} retired`); });
   pop.replaceChildren(box);
   placeFixed(pop, anchor, { width: 220, align: "right", prefer: "below", gap: 6 });
@@ -290,7 +288,7 @@ function menu(anchor: HTMLElement, p: Json, deleting = false) {
 }
 
 const deleteQuestion = (p: Json) =>
-  `Delete ${nameOf(p)} for good? Its chat, threads, memory and status reports go. Files in ${p.folder || "its folder"} stay.`;
+  `Delete ${nameOf(p)} for good? Its chat, threads, memory and reports go. Files in ${p.folder || "its folder"} stay.`;
 
 /** Delete a retired scout for good, saying so (and which worktrees were kept because they hold work). */
 async function remove(p: Json) {
@@ -303,35 +301,12 @@ async function post(path: string, method = "POST", body?: Json) {
   try { return await host.http(method, path, undefined, body); } catch (e) { host.toast(String(e)); return null; }
 }
 
-/** The rail: an open thread's panel, else the work to review and today's activity. False when there is nothing
- * to show, and the page is then just the chat. */
-export function drawRail(box: HTMLElement, p: Json): boolean {
-  box.replaceChildren();
+/** The panel of the thread that was opened (from the review list, a note in the chat or the board), beside the chat.
+ * False when none is, and the page is then just the chat. */
+export function drawThread(box: HTMLElement, p: Json): boolean {
   const open = agents.selectedIn(p.id);
-  if (open) { box.classList.add("with-thread"); box.append(agents.threadPanel(open)); return true; }
-  box.classList.remove("with-thread");
-
-  const ready = agents.threadsOf(p.id).filter((t) => t.state === "ready_for_review" && !notNow.has(notKey(t)));
-  if (ready.length) {
-    const s = railSection("Ready to review", String(ready.length));
-    for (const t of ready) s.append(reviewCard(p, t));
-    box.append(s);
-  }
-
-  const events = activity.get(p.id) ?? [];
-  if (events.length) {
-    const s = railSection("Today", "");
-    const list = el("ol", "timeline");
-    for (const e of events.slice(0, 12)) {
-      const li = el("li", `ev ev-${e.kind}`);
-      li.append(el("span", "ev-dot"), el("span", "ev-text", e.text), el("span", "ev-when", clock(e.at)));
-      if (e.thread) li.onclick = () => agents.selectThread(p.id, e.thread);
-      list.append(li);
-    }
-    s.append(list);
-    box.append(s);
-  }
-  return box.childElementCount > 0;
+  box.replaceChildren(...(open ? [agents.threadPanel(open)] : []));
+  return !!open;
 }
 
 /** What a scout remembers, for Edit scout: each fact with a way to forget it, and a field to add one. */
@@ -366,53 +341,9 @@ function memoryEditor(p: Json): HTMLElement {
   return box;
 }
 
-function railSection(title: string, count: string): HTMLElement {
-  const s = el("section", "rail-section");
-  const h = el("div", "rail-head");
-  h.append(el("h3", "", title));
-  if (count) h.append(el("span", "rail-count", count));
-  s.append(h);
-  return s;
-}
-
-const notKey = (t: Json) => `${t.project}/${t.id}/${t.updated ?? 0}`;
-
-function reviewCard(p: Json, t: Json): HTMLElement {
-  const card = el("div", "need-card ready");
-  card.append(el("div", "need-title", t.title || "A thread"));
-  const line = t.last_result?.summary;
-  if (line) card.append(el("div", "need-line", line));
-  const meta = [t.branch && `branch ${t.branch}`, t.tools ? `${t.tools} tools` : ""].filter(Boolean).join(" · ");
-  if (meta) card.append(el("div", "need-meta", meta));
-  const buttons = el("div", "need-buttons");
-  const button = (label: string, cls: string, run: () => void) => {
-    const b = el("button", cls, label);
-    b.onclick = (e) => { e.stopPropagation(); run(); };
-    buttons.append(b);
-  };
-  if (t.branch) button("Land", "primary land", async () => {
-    const r = await post(`projects/${p.id}/threads/${t.id}/land`);
-    if (r) agents.onThread(p.id, r);
-  });
-  button("Review", t.branch ? "chip-btn bordered" : "primary", () => agents.selectThread(p.id, t.id));
-  button("Not now", "chip-btn bordered", () => {
-    notNow.add(notKey(t));
-    notNow = new Set([...notNow].slice(-200));
-    localStorage.setItem("scouts-not-now", JSON.stringify([...notNow]));
-    host.changed();
-  });
-  card.append(buttons);
-  card.onclick = () => agents.selectThread(p.id, t.id);
-  return card;
-}
-
-/** A memory line as the rail shows it: no leading date, no "(thread …)" source. */
+/** A memory line as Edit scout shows it: no leading date, no "(thread …)" source. */
 function factText(line: string): string {
   return line.replace(/^- (\d{4}-\d{2}-\d{2}: )?/, "").replace(/ \((?:thread|from) [^)]*\)$/, "");
-}
-
-function clock(ts: number): string {
-  return new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 // ---------------------------------------------------------------- check-ins
@@ -448,8 +379,8 @@ function nextWords(ts: number): string {
   return `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
-/** Off, every morning at a time, weekdays, one day a week, or every few hours; `save` gets what POST …/checkins takes. */
-function scheduleEditor(current: Json | null | undefined, save: (body: Json) => void, live = false): HTMLElement {
+/** Off, every morning at a time, weekdays, one day a week, or every few hours; `save` gets what POST …/checkins takes, at each change. */
+function scheduleEditor(current: Json, save: (body: Json) => void): HTMLElement {
   const box = el("div", "sched-editor");
   const kind = el("select", "sched-kind") as HTMLSelectElement;
   for (const [v, label] of [["off", "Off"], ["daily", "Every day at"], ["weekdays", "Weekdays at"], ["weekly", "Every week on"], ["every", "Every"]]) {
@@ -457,24 +388,24 @@ function scheduleEditor(current: Json | null | undefined, save: (body: Json) => 
     o.value = v;
     kind.append(o);
   }
-  kind.value = current && current.enabled !== false ? (current.repeat === "once" ? "daily" : current.repeat) : "off";
+  kind.value = current.enabled !== false ? (current.repeat === "once" ? "daily" : current.repeat) : "off";
   const day = el("select", "sched-day") as HTMLSelectElement;
   DAY.forEach((d, i) => {
     const o = el("option", "", d) as HTMLOptionElement;
     o.value = String(i);
     day.append(o);
   });
-  day.value = String(current?.weekday ?? 0);
+  day.value = String(current.weekday ?? 0);
   const time = el("input", "sched-time") as HTMLInputElement;
   time.type = "time";
-  time.value = current?.time ?? "08:00";
+  time.value = current.time ?? "08:00";
   const hours = el("select", "sched-hours") as HTMLSelectElement;
   for (const h of [1, 2, 3, 4, 6, 8, 12]) {
     const o = el("option", "", h === 1 ? "hour" : `${h} hours`) as HTMLOptionElement;
     o.value = String(h * 60);
     hours.append(o);
   }
-  hours.value = String(current?.every_minutes && [60, 120, 180, 240, 360, 480, 720].includes(current.every_minutes) ? current.every_minutes : 120);
+  hours.value = String(current.every_minutes && [60, 120, 180, 240, 360, 480, 720].includes(current.every_minutes) ? current.every_minutes : 120);
   const body = (): Json => kind.value === "off" ? { repeat: "off" }
     : kind.value === "every" ? { repeat: "every", every_minutes: Number(hours.value) }
     : { repeat: kind.value, time: time.value || "08:00", ...(kind.value === "weekly" ? { weekday: Number(day.value) } : {}) };
@@ -485,269 +416,149 @@ function scheduleEditor(current: Json | null | undefined, save: (body: Json) => 
   };
   shown();
   box.append(kind, day, time, hours);
-  if (live) {
-    for (const c of [kind, day, time, hours]) c.addEventListener("change", () => { shown(); save(body()); });
-    save(body());
-  } else {
-    kind.addEventListener("change", shown);
-    const ok = el("button", "chip-btn bordered", "Save");
-    ok.onclick = () => save(body());
-    box.append(ok);
-  }
+  for (const c of [kind, day, time, hours]) c.addEventListener("change", () => { shown(); save(body()); });
   return box;
 }
 
-/** A check-in as a card: when it ran, what it says, how much work there is to review. */
-export function checkinCard(c: Json, p: Json): HTMLElement {
-  const card = el("div", "report-card checkin-card");
-  const head = el("div", "report-head");
-  const reviews = Number(c.needs_you) || 0; // the server's older name for it
-  head.append(buddy(scoutOf(p), c.text ? "proud" : "waking", 22, { still: true }), el("b", "", c.label || "Status report"));
-  if (reviews) head.append(el("span", "pill ready", `${reviews} to review`));
-  if (c.started) {
-    const mins = c.ended ? Math.max(1, Math.round((c.ended - c.started) / 60)) : 0;
-    head.append(el("span", "report-when", c.ended ? `${clock(c.started)} – ${clock(c.ended)} · ${mins} min` : clock(c.started)));
-  }
-  card.append(head);
-  if (c.text) {
-    const body = markdown(c.text);
-    body.classList.add("checkin-body");
-    card.append(body);
-    const show = el("button", "chip-btn bordered", "Show what I did");
-    show.onclick = () => host.showBoard();
-    card.append(show);
-  } else {
-    const going = el("div", "checkin-going dim");
-    going.append(el("span", "state running"), el("span", "", "Reporting…"));
-    card.append(going);
-  }
-  return card;
+/** The thread a report's line in the chat is about, when it names just one: a click on the line opens it. */
+export function threadIn(note: string, p: Json): Json | undefined {
+  const title = /^Thread “(.+?)” /s.exec(note.trim())?.[1];
+  return title ? agents.threadsOf(p.id).find((t) => t.title === title) : undefined;
 }
 
-// ---------------------------------------------------------------- report cards
-
-const REPORT = /^(?:Thread (“.+)|(\d+) threads stopped: (.+))$/s;
-
-/** A thread report (the note a report turn shows in the chat) drawn as a card, or null for any other note. */
-export function reportCard(text: string, p: Json): HTMLElement | null {
-  const m = REPORT.exec(text.trim());
-  if (!m) return null;
-  const lines = m[1] ? [m[1]] : m[3].split(" · ");
-  const reviews = lines.filter((l) => / is ready for review: /.test(l)).length;
-  const failed = lines.some((l) => / stopped: /.test(l));
-  const card = el("div", "report-card");
-  const head = el("div", "report-head");
-  head.append(buddy(scoutOf(p), failed ? "worried" : "proud", 22, { still: true }),
-    el("b", "", lines.length === 1 ? "Report" : `${lines.length} threads reported`));
-  if (reviews) head.append(el("span", "pill ready", `${reviews} to review`));
-  card.append(head);
-  const list = el("ul", "report-list");
-  for (const line of lines) {
-    const q = /^“(.+?)” (.*)$/s.exec(line);
-    const li = el("li", "");
-    if (q) {
-      li.append(el("b", "", q[1]), document.createTextNode(" " + q[2]));
-      const t = agents.threadsOf(p.id).find((x) => x.title === q[1]);
-      if (t) { li.classList.add("linked"); li.onclick = () => agents.selectThread(p.id, t.id); }
-    } else li.textContent = line;
-    list.append(li);
-  }
-  card.append(list);
-  const show = el("button", "chip-btn bordered", "Show what I did");
-  show.onclick = () => host.showBoard();
-  card.append(show);
-  return card;
-}
-
-// ---------------------------------------------------------------- New scout (and Edit scout)
+// ---------------------------------------------------------------- Edit scout, and a scout's name and look
 
 const HUES = [205, 32, 268, 140, 340, 175, 52, 300];
-const NAMES = ["Atlas", "Juniper", "Wren", "Moss", "Pip", "Fern", "Orion", "Clover", "Basil", "Rowan", "Indigo", "Maple", "Sable", "Tansy", "Echo", "Nova"];
-const EXAMPLES = [
-  "Keep this repo's issues triaged: fix the small ones, draft PRs for the rest",
-  "Watch my homelab and tell me when something looks off",
-  "Keep the dependencies up to date, one tidy PR at a time",
-];
 
-/** A new scout (the one-sentence sheet), or the full form for editing `edit`. */
-export function openNew(edit?: Json) {
-  if (edit) openForm(edit);
-  else openQuick();
+const field = (label: string, ...controls: HTMLElement[]) => {
+  const f = el("div", "scout-field");
+  f.append(el("label", "", label), ...controls);
+  return f;
+};
+
+/** A scout's name, colour and look beside its buddy. `look` is what it has now; `change` gets each edit. `draw`
+ * shows it again, for a look that came from elsewhere. */
+function lookEditor(look: () => Scout, mood: Mood, change: (part: Partial<Scout>) => void) {
+  const box = el("div", "scout-who");
+  const preview = el("div", "scout-preview");
+  const name = el("input", "scout-name-input") as HTMLInputElement;
+  name.maxLength = 24;
+  name.oninput = () => { change({ name: name.value }); preview.querySelector(".preview-name")!.textContent = name.value || "Scout"; };
+  const hueRow = el("div", "hue-row"), traitRow = el("div", "trait-row");
+  const draw = () => {
+    const s = look();
+    if (document.activeElement !== name) name.value = s.name ?? "";
+    preview.replaceChildren(buddy({ hue: s.hue, trait: s.trait }, mood, 96, { pokeable: true }), el("div", "preview-name", s.name || "Scout"));
+    hueRow.replaceChildren(...HUES.map((h) => {
+      const b = el("button", "hue" + (h === s.hue ? " on" : ""));
+      b.style.background = `hsl(${h} 85% 60%)`;
+      b.title = "Colour";
+      b.onclick = () => { change({ hue: h }); draw(); };
+      return b;
+    }));
+    traitRow.replaceChildren(...TRAITS.map((t) => {
+      const b = el("button", "trait" + (t === s.trait ? " on" : ""));
+      b.append(buddy({ hue: s.hue, trait: t }, "asleep", 34, { still: true }), el("span", "", t));
+      b.onclick = () => { change({ trait: t }); draw(); };
+      return b;
+    }));
+  };
+  const fields = el("div", "scout-who-fields");
+  fields.append(field("Name", name), field("Colour", hueRow), field("Look", traitRow));
+  box.append(preview, fields);
+  draw();
+  return { box, draw };
 }
 
-/** The full form: a new scout's every choice (`prefill` carries over what the quick sheet had), or editing
- * `edit`: its goal, schedule, leash, name and look, and what it remembers. A scout stays in its folder. */
-function openForm(edit?: Json, prefill?: { goal?: string; reports?: Json; workdir?: string; folder?: string; leash?: string }) {
-  const others = live().filter((p) => p.id !== edit?.id).map((p) => p.scout ?? {});
-  const takenNames = new Set(others.map((s) => String(s.name ?? "").toLowerCase()));
-  const usedHues = others.map((s) => s.hue).filter((h) => Number.isFinite(h));
-  const gap = (h: number) => Math.min(360, ...usedHues.map((u) => Math.min(Math.abs(h - u), 360 - Math.abs(h - u))));
-  const fewest = TRAITS.map((t) => [t, others.filter((s) => s.trait === t).length] as const).sort((a, b) => a[1] - b[1])[0][0];
-  const state = {
-    goal: edit?.goal ?? prefill?.goal ?? "",
-    name: edit?.scout?.name ?? NAMES.find((n) => !takenNames.has(n.toLowerCase())) ?? "Scout",
-    hue: edit?.scout?.hue ?? [...HUES].sort((a, b) => gap(b) - gap(a))[0],
-    trait: edit?.scout?.trait ?? fewest,
-    leash: edit?.leash ?? prefill?.leash ?? "checkins",
-    workdir: prefill?.workdir ?? "", folder: edit?.folder ?? prefill?.folder ?? "",
-  };
+/** The sheet New scout and Edit scout fill: its card, emptied, with a title and a way out. */
+function openSheet(title: string, ...classes: string[]) {
   const sheet = document.getElementById("settings")!;
   const card = document.getElementById("settings-card")!;
   card.classList.remove("set-paged");
-  card.classList.add("scout-sheet");
-  const close = () => { sheet.hidden = true; card.classList.remove("scout-sheet"); };
-
+  card.classList.add("scout-sheet", ...classes);
+  const close = () => { sheet.hidden = true; card.classList.remove("scout-sheet", ...classes); };
   const head = el("div", "set-head");
-  head.append(el("h2", "", edit ? `Edit ${nameOf(edit)}` : "New scout"));
   const x = el("button", "icon-btn");
   x.append(icon("X", 16));
   x.onclick = close;
-  head.append(x);
-
-  const body = el("div", "set-body scout-form");
-  const preview = el("div", "scout-preview");
-  const drawPreview = () => {
-    preview.replaceChildren(buddy({ hue: state.hue, trait: state.trait }, edit ? "proud" : "curious", 96, { pokeable: true }),
-      el("div", "preview-name", state.name || "Scout"));
-    for (const b of traitRow.querySelectorAll<HTMLElement>("button")) {
-      b.classList.toggle("on", b.dataset.trait === state.trait);
-      b.replaceChildren(buddy({ hue: state.hue, trait: b.dataset.trait }, "asleep", 34, { still: true }), el("span", "", b.dataset.trait!));
-    }
-    for (const b of hueRow.querySelectorAll<HTMLElement>("button")) b.classList.toggle("on", Number(b.dataset.hue) === state.hue);
-  };
-
-  const goal = el("textarea", "scout-goal-input") as HTMLTextAreaElement;
-  goal.rows = 3;
-  // One example from the pool sits in the empty box; Tab takes it.
-  const example = EXAMPLES[Math.floor(Math.random() * EXAMPLES.length)];
-  goal.placeholder = edit ? "What should it work on?" : example;
-  goal.value = state.goal;
-  goal.oninput = () => (state.goal = goal.value);
-  goal.onkeydown = (e) => {
-    if (e.key === "Tab" && !e.shiftKey && !edit && !goal.value) { e.preventDefault(); goal.value = state.goal = example; }
-  };
-
-  const nameInput = el("input", "scout-name-input") as HTMLInputElement;
-  nameInput.value = state.name;
-  nameInput.maxLength = 24;
-  nameInput.oninput = () => { state.name = nameInput.value; preview.querySelector(".preview-name")!.textContent = state.name || "Scout"; };
-
-  const hueRow = el("div", "hue-row");
-  for (const h of HUES) {
-    const b = el("button", "hue");
-    b.dataset.hue = String(h);
-    b.style.background = `hsl(${h} 85% 60%)`;
-    b.title = "Colour";
-    b.onclick = () => { state.hue = h; drawPreview(); };
-    hueRow.append(b);
-  }
-  const traitRow = el("div", "trait-row");
-  for (const t of TRAITS) {
-    const b = el("button", "trait");
-    b.dataset.trait = t;
-    b.onclick = () => { state.trait = t; drawPreview(); };
-    traitRow.append(b);
-  }
-
-  const folder = el("button", "chip-btn bordered folder-pick") as HTMLButtonElement;
-  // Optional: with none it works in the default folder (a news brief needs none).
-  const drawFolder = () => folder.replaceChildren(icon("Folder", 14), el("span", "", state.folder || "None: for code or files, pick one"));
-  folder.title = "Where it works (optional)";
-  folder.onclick = (e) => { e.stopPropagation(); host.pickFolder(folder, (path, label) => { state.workdir = path; state.folder = label; drawFolder(); }); };
-
-  const leash = waitSwitch(waits(state.leash), (on) => (state.leash = leashOf(on)));
-
-  const start: Json = prefill?.reports ?? { repeat: "daily", time: "08:00" };
-  let schedule: Json = edit ? { repeat: "keep" } : start;
-  const scheduleBox = scheduleEditor(edit ? edit.checkin?.schedule : start.repeat === "off" ? null : { ...start, enabled: true }, (b) => (schedule = b), true);
-  const before = JSON.stringify(schedule); // an edit sends the schedule only when it was changed here
-
-  const field = (label: string, ...controls: HTMLElement[]) => {
-    const f = el("div", "scout-field");
-    f.append(el("label", "", label), ...controls);
-    return f;
-  };
-  const who = el("div", "scout-who");
-  const whoFields = el("div", "scout-who-fields");
-  whoFields.append(field("Name", nameInput), field("Colour", hueRow), field("Look", traitRow));
-  who.append(preview, whoFields);
-  drawFolder();
-  body.append(field("Goal", goal), field("Status reports", scheduleBox));
-  if (!edit) body.append(field("Folder (optional)", folder));
-  body.append(leash, who);
-  if (edit) body.append(field("Remembers", memoryEditor(edit)));
-
-  const foot = el("div", "scout-foot");
+  head.append(el("h2", "", title), x);
+  const body = el("div", "set-body scout-form"), foot = el("div", "scout-foot");
   const error = el("p", "error small");
   error.hidden = true;
-  const go = el("button", "primary", edit ? "Save" : "Send scout") as HTMLButtonElement;
+  foot.append(error);
+  card.replaceChildren(head, body, foot);
+  const fail = (text: string) => { error.hidden = false; error.textContent = text; };
+  return { body, foot, close, fail, show: () => { sheet.hidden = false; } };
+}
+
+/** Edit scout: its task, goal, schedule (when it has one), where it stops, name and look, and what it remembers.
+ * A scout stays in its folder. */
+function openEdit(p: Json) {
+  const { body, foot, close, fail, show } = openSheet("Edit scout");
+  let leash: string = p.leash ?? "checkins";
+  const look: Scout = { ...scoutOf(p) };
+
+  const task = el("input", "scout-name-input") as HTMLInputElement;
+  task.value = taskOf(p);
+  task.maxLength = 60;
+  const goal = el("textarea", "scout-goal-input") as HTMLTextAreaElement;
+  goal.rows = 3;
+  goal.placeholder = "What should it work on?";
+  goal.value = p.goal ?? "";
+  body.append(field("Task", task), field("Goal", goal));
+
+  // The schedule came from the words it was sent with ("every morning"); here it's changed or turned off.
+  let schedule: Json | null = null;
+  if (p.checkin?.schedule) body.append(field("Schedule", scheduleEditor(p.checkin.schedule, (b) => (schedule = b))));
+  body.append(waitSwitch(waits(leash), (on) => (leash = leashOf(on))),
+    lookEditor(() => look, "proud", (part) => Object.assign(look, part)).box, field("Remembers", memoryEditor(p)));
+
+  const go = el("button", "primary", "Save") as HTMLButtonElement;
   go.onclick = async () => {
-    if (!state.goal.trim()) { error.hidden = false; error.textContent = "Give it a goal first."; goal.focus(); return; }
+    if (!goal.value.trim()) { fail("Give it a goal first."); goal.focus(); return; }
     go.disabled = true;
-    const scout = { name: state.name.trim() || undefined, hue: state.hue, trait: state.trait };
-    const bodyOut: Json = edit
-      ? { id: edit.id, goal: state.goal.trim(), scout, settings: { leash: state.leash } }
-      : { goal: state.goal.trim(), workdir: state.workdir || undefined, scout, settings: { leash: state.leash } };
+    // The task goes only when it was changed here: one left alone follows the goal.
+    const title = task.value.trim() !== taskOf(p) ? { title: task.value.trim() } : {};
     try {
-      const p = await host.http("POST", "projects", undefined, bodyOut);
-      if (!edit || JSON.stringify(schedule) !== before) {
-        Object.assign(p, await host.http("POST", `projects/${p.id}/checkins`, undefined, schedule).catch(() => ({})));
-      }
+      await host.http("POST", "projects", undefined, { id: p.id, goal: goal.value.trim(), ...title,
+        scout: { name: look.name?.trim() || undefined, hue: look.hue, trait: look.trait }, settings: { leash } });
+      if (schedule) await host.http("POST", `projects/${p.id}/checkins`, undefined, schedule);
       close();
-      if (!edit) host.open(p.id, p);
-    } catch (e) {
-      error.hidden = false;
-      error.textContent = String(e);
-      go.disabled = false;
-    }
+    } catch (e) { fail(String(e)); go.disabled = false; }
   };
   const cancel = el("button", "link", "Cancel");
   cancel.onclick = close;
-  foot.append(error, cancel, go);
-
-  card.replaceChildren(head, body, foot);
-  drawPreview();
-  sheet.hidden = false;
-  if (!edit) goal.focus();
+  foot.append(cancel, go);
+  show();
 }
 
 // ---------------------------------------------------------------- New scout in one sentence
 
 const QUICK_EXAMPLES = [
-  "Keep the server tests green, check every morning",
+  "Find out why the server tests are flaky and fix them",
   "Every weekday at 7, give me the three tech stories worth reading",
   "Watch my homelab and tell me when something looks off, every 2 hours",
-  "Keep the dependencies up to date, one tidy PR at a time, weekly",
+  "Bring the dependencies up to date, one tidy PR at a time",
 ];
 
-/** "Pip · reports every morning at 8:00": the draft's name and its words, as the one line under the box. */
-const draftLine = (d: Json) => `${d.scout?.name || "Scout"} · ${String(d.words || "").replace(/^\w/, (c) => c.toLowerCase())}`;
-
-/** New scout: say what it should do (and when, in the same words); the server reads out the schedule and
- * picks it a name, shown in one line beneath as you type. More options opens the full form with it filled in. */
-function openQuick() {
-  const sheet = document.getElementById("settings")!;
-  const card = document.getElementById("settings-card")!;
-  card.classList.remove("set-paged");
-  card.classList.add("scout-sheet", "quick-sheet");
-  const close = () => { sheet.hidden = true; card.classList.remove("scout-sheet", "quick-sheet"); };
+/** New scout: say what it should do, and it starts. For one that repeats, when goes in the same words; the server
+ * reads the schedule out and says so in the line beneath as you type. Name and look opens in place. */
+export function openNew() {
+  const { body, foot, close, fail, show } = openSheet("New scout", "quick-sheet");
   let draft: Json | null = null;
   let workdir = "", folderLabel = "", leash = "checkins";
+  const look: Partial<Scout> = {}; // what was picked here, over what the server suggests
 
-  const head = el("div", "set-head");
-  head.append(el("h2", "", "New scout"));
-  const x = el("button", "icon-btn");
-  x.append(icon("X", 16));
-  x.onclick = close;
-  head.append(x);
-
-  const body = el("div", "set-body scout-form");
   const text = el("textarea", "scout-goal-input quick-input") as HTMLTextAreaElement;
   text.rows = 3;
   const example = QUICK_EXAMPLES[Math.floor(Math.random() * QUICK_EXAMPLES.length)];
   text.placeholder = `What should it do? e.g. ${example}`;
   const line = el("p", "quick-line");
-  const drawLine = () => { line.textContent = draft && draft.goal ? draftLine(draft) : "Say when in the same words: every morning, weekdays at 9, every 2 hours, only when I ask."; };
+  let editor: ReturnType<typeof lookEditor> | null = null;
+  const drawLine = () => {
+    line.textContent = draft?.goal ? String(draft.words ?? "") : "It starts right away. To repeat it, say when: every morning, weekdays at 9, every 2 hours.";
+    editor?.draw();
+  };
   let timer = 0, asked = 0;
   const refresh = () => {
     clearTimeout(timer);
@@ -775,38 +586,34 @@ function openQuick() {
   drawLine();
   body.append(text, line, folder, waitSwitch(true, (on) => (leash = leashOf(on))));
 
-  const foot = el("div", "scout-foot");
-  const error = el("p", "error small");
-  error.hidden = true;
-  const more = el("button", "link", "More options");
+  const more = el("button", "link", "Name and look");
   more.onclick = () => {
-    close();
-    openForm(undefined, { goal: draft?.goal || text.value.trim(), reports: draft?.reports, workdir, folder: folderLabel, leash });
+    if (editor) { editor.box.remove(); editor = null; return; }
+    editor = lookEditor(() => ({ hue: 205, trait: TRAITS[0], ...draft?.scout, ...look }), "curious", (part) => Object.assign(look, part));
+    body.append(editor.box);
+    editor.box.scrollIntoView({ block: "nearest" });
   };
   const go = el("button", "primary", "Send scout") as HTMLButtonElement;
   go.onclick = async () => {
     const value = text.value.trim();
-    if (!value) { error.hidden = false; error.textContent = "Say what it should do first."; text.focus(); return; }
+    if (!value) { fail("Say what it should do first."); text.focus(); return; }
     go.disabled = true;
     try {
-      const p = await host.http("POST", "scouts", undefined, { text: value, workdir: workdir || undefined, settings: { leash } });
+      const p = await host.http("POST", "scouts", undefined, { text: value, workdir: workdir || undefined, settings: { leash },
+        ...(Object.keys(look).length ? { scout: look } : {}) });
       close();
       host.open(p.id, p);
-    } catch (e) {
-      error.hidden = false;
-      error.textContent = String(e);
-      go.disabled = false;
-    }
+    } catch (e) { fail(String(e)); go.disabled = false; }
   };
-  foot.append(error, more, go);
-  card.replaceChildren(head, body, foot);
-  sheet.hidden = false;
+  foot.append(more, go);
+  show();
   text.focus();
 }
 
 // ---------------------------------------------------------------- To review: every scout's finished work in one place
 
 let inbox: HTMLElement | null = null; // the sheet's list while it's open
+let inboxOf = ""; // only this scout's work in it ("" for every scout's)
 let inboxTimer = 0;
 
 /** Something changed that might add to or clear the inbox: fetch it again, once things settle. */
@@ -817,8 +624,9 @@ export function inboxChanged() {
 }
 
 /** The To review sheet: every scout's finished work (GET /needs), newest first, a row each with Apply when it
- * has a branch. A row opens its scout. */
-export function openInbox() {
+ * has a branch. A row opens its scout at the thread. `pid`: only that scout's. */
+export function openInbox(pid = "") {
+  inboxOf = pid;
   const sheet = document.getElementById("settings")!;
   const card = document.getElementById("settings-card")!;
   card.classList.remove("set-paged");
@@ -831,7 +639,7 @@ export function openInbox() {
   x.onclick = close;
   head.append(x);
   inbox = el("div", "set-body inbox-list");
-  inbox.append(el("p", "rail-empty", "Loading…"));
+  inbox.append(el("p", "dim small", "Loading…"));
   card.replaceChildren(head, inbox);
   sheet.hidden = false;
   void fillInbox();
@@ -841,7 +649,7 @@ async function fillInbox() {
   const box = inbox;
   if (!box) return;
   let items: Json[];
-  try { items = await host.http("GET", "needs"); } catch (e) { box.replaceChildren(el("p", "error small", String(e))); return; }
+  try { items = (await host.http("GET", "needs")).filter((n: Json) => !inboxOf || n.project === inboxOf); } catch (e) { box.replaceChildren(el("p", "error small", String(e))); return; }
   if (box !== inbox) return;
   box.replaceChildren();
   if (!items.length) {

@@ -62,10 +62,9 @@ class SessionInfo:
 def _clean_title(text: str) -> str:
     """One line, capped; a model-handoff prompt is reduced to the user's actual message (and a project
     chat's turn to what the user typed)."""
-    from vision.projects import checkin_note, unwrap_turn
+    from vision.projects import unwrap_turn
 
-    role, text = unwrap_turn(_strip_handoff(text))
-    text = " ".join((checkin_note(text) if role == "checkin" else text).split())
+    text = " ".join(unwrap_turn(_strip_handoff(text))[1].split())
     return text if len(text) <= TITLE_WIDTH else text[: TITLE_WIDTH - 1] + "…"
 
 

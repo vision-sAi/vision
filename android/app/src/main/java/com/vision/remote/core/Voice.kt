@@ -82,3 +82,23 @@ data class SpeechStatus(val rows: List<Row>, val problems: List<String>) {
         }
     }
 }
+
+/** What the computer is getting ready for a call (its `voice_loading` frames): the voice, or speech recognition. */
+data class VoiceLoading(val part: String, val name: String, val stage: String, val error: String) {
+    private val ears: Boolean get() = part == "ears"
+
+    /** "Loading speech recognition (turbo)…"; null once it has it, or couldn't. */
+    val line: String?
+        get() {
+            val doing = when (stage) { "loading" -> "Loading"; "warming" -> "Warming up"; else -> return null }
+            return "$doing ${if (ears) "speech recognition" else "voice"}${if (name.isEmpty()) "" else " ($name)"}…"
+        }
+
+    /** Why it couldn't; null unless it tried and failed. */
+    val problem: String?
+        get() = if (stage != "failed") null else "${if (ears) "Speech recognition" else "The voice"} didn't load: ${error.ifEmpty { "unknown error" }}"
+
+    companion object {
+        fun from(o: JsonObject?): VoiceLoading? = o?.string("stage")?.let { VoiceLoading(o.string("part").orEmpty(), o.string("name").orEmpty(), it, o.string("error").orEmpty()) }
+    }
+}

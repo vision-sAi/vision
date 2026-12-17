@@ -17,7 +17,7 @@ AUTH = {"Authorization": "Bearer tok"}
 class PickTests(unittest.TestCase):
     def test_the_phone_the_chat_is_held_on_is_asked_else_the_last_heard_from(self):
         a = PhoneActions()
-        with self.assertRaisesRegex(PhoneUnavailable, "No iPhone has Vision open"):
+        with self.assertRaisesRegex(PhoneUnavailable, "No phone has Vision open"):
             a.pick("play")
         a.ready("one", ["play"])
         a.ready("two", ["play"])
@@ -88,7 +88,7 @@ class RoundTripTests(unittest.TestCase):
             ws.send_json({"type": "ping"})
             ws.receive_json()
             r = tc.post("/phone/action", json={"action": "timer", "args": {}}, headers=AUTH)
-            self.assertEqual((r.status_code, "No iPhone" in r.json()["detail"]), (409, True))
+            self.assertEqual((r.status_code, "No phone" in r.json()["detail"]), (409, True))
         self.assertEqual(tc.post("/phone/action", json={"action": "timer", "args": {}}).status_code, 401)
         self.assertEqual(tc.post("/phone/result", json={"id": "x"}).status_code, 401)
         self.assertEqual(tc.post("/phone/action", json={"action": "rm", "args": {}}, headers=AUTH).status_code, 400)
@@ -143,7 +143,7 @@ class CommandTests(unittest.TestCase):
         from vision.delegation import worker_prompt
         from vision.config import Config
 
-        self.assertIn("iPhone", conversation_prompt(""))
+        self.assertIn("the user's phone", conversation_prompt(""))
         self.assertIn("vision phone timer", worker_prompt(Config().brain, ".", "claude"))
 
     def test_what_makes_no_sense_never_reaches_the_phone(self):

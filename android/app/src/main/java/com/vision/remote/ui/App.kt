@@ -5,12 +5,12 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -59,6 +59,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.vision.remote.core.folderName
 import kotlin.math.roundToInt
 import com.vision.remote.core.ringPercent
 import androidx.compose.ui.text.font.FontWeight
@@ -68,8 +71,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Size
@@ -96,7 +97,7 @@ import com.vision.remote.core.Message
 import com.vision.remote.core.Project
 import com.vision.remote.core.Role
 import com.vision.remote.core.lastHolding
-import com.vision.remote.core.needs
+import com.vision.remote.core.reviews
 import com.vision.remote.net.Composer
 import com.vision.remote.net.Pairing
 import com.vision.remote.net.VisionClient
@@ -210,13 +211,23 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
             is Destination.Chat -> if (known()) client.talk.select(to.id)
             Destination.Projects -> scouts = true
             is Destination.Project -> client.talk.state.value.projects.firstOrNull { it.id == to.id }?.let(client.talk::openProject) ?: run { scouts = true }
-            Destination.Compose -> if (client.talk.state.value.form.isEmpty() && !voice.call.on) {  // a form has the composer's place
+            Destination.Compose -> if (client.talk.state.value.let { it.form.isEmpty() || it.plan != null } && !voice.call.on) {  // a form has the composer's place
                 withFrameNanos {}
                 typing.requestFocus()
                 keyboard?.show()
             }
         }
         onArrived()
+    }
+    fun type() {
+        typing.requestFocus()
+        keyboard?.show()
+    }
+    val again = remember(state.canRewrite) {
+        Again(if (!state.canRewrite) null else { message ->
+            composer.reword(message)
+            type()
+        }, { client.talk.state.value.asked(it) != null }, client.talk::retry)
     }
     SideDrawer(
         slide, pulls = picker.open == null && !menu.open,
@@ -230,7 +241,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
             val below = with(LocalDensity.current) { foot.toDp() }
             val sides = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             if (state.messages.none { !it.queued }) EmptyChat(client, state, status, picker, sides.padding(bottom = below), onPage)
-            else CompositionLocalProvider(LocalAloud provides voice.aloud.takeIf { (state.canReadAloud || state.onPhone) && !voice.call.on }) { Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" } }
+            else CompositionLocalProvider(LocalAloud provides voice.aloud.takeIf { (state.canReadAloud || state.onPhone) && !voice.call.on }, LocalAgain provides again) { Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" } }
             StatusBarFade()
             // Changes are a chat on the computer in use that runs in `vision serve` (a terminal's has /diff there).
             val changeable = state.active?.takeIf {
@@ -246,13 +257,27 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
                     .padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 6.dp),
                 Arrangement.spacedBy(8.dp),
             ) {
-                state.project?.let { scout -> scout.approvals.firstOrNull()?.let { ApprovalCard(client, scout, it) } }
                 Queued(state.messages.filter { it.queued }, client)
                 val form = state.form
-                if (form.isNotEmpty()) {
+                val plan = state.plan
+                if (form.isNotEmpty() && plan == null) {
                     if (voice.call.on) Row(Modifier.align(Alignment.End)) { CallControls(voice.call) }
                     QuestionCard(form, client.talk::answer)
-                } else ComposerBar(composer, client, voice, state, status, picker, menu, typing)
+                } else {
+                    if (plan != null) PlanBar({
+                        client.talk.answer(mapOf(plan.question to "No"))
+                        if (!voice.call.on) type()
+                    }) { client.talk.answer(mapOf(plan.question to "Yes")) }
+                    if (state.rewriting != null) RewriteBar(composer::leaveAsItWas)
+                    ComposerBar(composer, client, voice, state, status, picker, menu, typing)
+                    val folder = state.active?.folder.orEmpty()
+                    if (state.messages.isNotEmpty() && !state.onPhone && !voice.call.on) folderName(folder)?.let { name ->
+                        Text(
+                            name, Modifier.align(Alignment.CenterHorizontally).semantics { contentDescription = "Working in $folder" }, MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
             }
             AttachCard(menu, composer, client, state)
         }
@@ -274,6 +299,21 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
         val project = state.projects.firstOrNull { it.id == id }
         if (project == null) LaunchedEffect(Unit) { looking = null }
         else ProjectSheet(client, state, status, project, thread) { looking = null }
+    }
+}
+
+/** Over the composer while one of your messages is being reworded: what sending it does, and the way out. */
+@Composable
+private fun RewriteBar(onStop: () -> Unit) {
+    val panes = LocalPanes.current
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier.fillMaxWidth().clip(CircleShape).background(panes.group).border(0.75.dp, panes.glassEdge, CircleShape).padding(start = 16.dp, end = 4.dp),
+        Arrangement.spacedBy(9.dp), Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Edit, null, Modifier.size(15.dp), tint = quiet)
+        Text("Sends as a new chat from here", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+        Box(Modifier.press(onClick = onStop).size(38.dp), Alignment.Center) { Icon(Icons.Close, "Stop editing", Modifier.size(15.dp), tint = quiet) }
     }
 }
 
@@ -317,7 +357,8 @@ private fun TopBar(
 ) {
     val panes = LocalPanes.current
     val others = state.chats.filter { it.id != state.active?.id }
-    val badge = if (others.any { it.waiting } || state.needs > (state.project?.let { it.needs(state.counts(it)) } ?: 0)) panes.waiting else if (others.any { it.busy }) panes.working else null
+    val elsewhere = state.toReview - (state.project?.let { reviews(state.counts(it)) } ?: 0)  // another scout's work to review
+    val badge = if (others.any { it.waiting }) panes.waiting else if (elsewhere > 0) panes.green else if (others.any { it.busy }) panes.working else null
     Column(modifier.statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().height(BAR).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             GlassButton(Icons.Chats, "Chats", badge = badge, onClick = onMenu)

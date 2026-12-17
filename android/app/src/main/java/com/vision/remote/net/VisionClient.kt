@@ -6,6 +6,10 @@ import android.util.Base64
 import android.util.LruCache
 import com.vision.remote.core.Address
 import com.vision.remote.core.Changes
+import com.vision.remote.core.Review
+import com.vision.remote.core.Rewrite
+import com.vision.remote.core.Schedule
+import com.vision.remote.core.ScoutPick
 import com.vision.remote.core.UndoResult
 import com.vision.remote.core.Conversation
 import com.vision.remote.core.FolderListing
@@ -14,14 +18,12 @@ import com.vision.remote.core.MemoryFact
 import com.vision.remote.core.MemoryPage
 import com.vision.remote.core.Message
 import com.vision.remote.core.ModelCatalogue
-import com.vision.remote.core.Need
 import com.vision.remote.core.Outgoing
 import com.vision.remote.core.PairingCode
 import com.vision.remote.core.Permissions
 import com.vision.remote.core.Project
 import com.vision.remote.core.ProjectThread
 import com.vision.remote.core.ChatInfo
-import com.vision.remote.core.Reports
 import com.vision.remote.core.Shelf
 import com.vision.remote.core.SavedChat
 import com.vision.remote.core.ScheduledTask
@@ -38,6 +40,8 @@ import com.vision.remote.core.bool
 import com.vision.remote.core.double
 import com.vision.remote.core.isPhoneChat
 import com.vision.remote.core.int
+import com.vision.remote.core.lastExchanges
+import com.vision.remote.core.leash
 import com.vision.remote.core.obj
 import com.vision.remote.core.objects
 import com.vision.remote.core.parseArray
@@ -46,6 +50,7 @@ import com.vision.remote.core.string
 import com.vision.remote.core.strings
 import com.vision.remote.core.toJson
 import com.vision.remote.phone.Phone
+import com.vision.remote.phone.Remote
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -388,12 +393,14 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
                     if (name.isNotEmpty() && now.name == (Address.host(now.url) ?: now.url)) pairings.rename(now.id, name)
                     publishPairings()
                 }
+                if (frame.bool("phone_actions") == true) send(json("type" to "phone_can", "can" to Remote.CAN))
                 _threads.value = frame.obj("threads_live")?.let(ThreadSummary::from)
                 // One being followed may have ended, and the computer restarted, while we were away.
                 if (_voiceSetup.value != null) scope.launch { refreshVoiceSetup() }
             }
             "threads_live" -> _threads.value = frame.obj("state")?.let(ThreadSummary::from)
             "scheduled" -> _scheduleChanges.value += 1
+            "phone_action" -> doAsAsked(frame)
             "audio" -> if (frame.string("chat") == talk.state.value.active?.id) onSpeech?.let { say ->
                 runCatching { Base64.decode(frame.string("wav"), Base64.DEFAULT) }.getOrNull()?.let(say)
             }
@@ -404,6 +411,17 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
             "update" -> _status.value = _status.value.copy(staleness = Staleness.of(serverProtocol, frame.string("update")))
         }
         draw(frame)
+    }
+
+    /** The computer asked something of the phone. Opening another app puts this one behind it, so the answer goes by a request of its own. */
+    private fun doAsAsked(ask: JsonObject) {
+        val id = ask.string("id") ?: return
+        val (ok, said) = try {
+            true to phone.remote.run(ask.string("action").orEmpty(), ask.obj("args") ?: json())
+        } catch (e: IOException) {
+            false to e.message.orEmpty()
+        }
+        scope.launch { try { http.text(post("phone/result", json("id" to id, "ok" to ok, "text" to said))) } catch (_: IOException) { /* it gives up by itself */ } }
     }
 
     private fun draw(frame: JsonObject) {
@@ -442,6 +460,18 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
 
     override fun giveBack(message: Outgoing) {
         returned.trySend(message)
+    }
+
+    override fun findRow(rewrite: Rewrite, message: Outgoing) {
+        scope.launch {
+            val rows = try {
+                rows(get("history", mapOf("limit" to "200", "chat" to rewrite.chat)))
+            } catch (e: IOException) {
+                toast("Couldn't send it. ${explain(e)}")
+                null
+            }
+            talk.branch(rewrite, message, rows)
+        }
     }
 
     private val fetching = mutableSetOf<String>()
@@ -545,10 +575,34 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         return paths.toSet()
     }
 
+    /** Where a video plays from as it comes, and the headers it is asked for with: one sent from a phone (`sent`), or a Library item. */
+    fun video(path: String, sent: Boolean, project: String? = null): Pair<String, Map<String, String>> {
+        val request = if (sent) get("videos/${Message.baseName(path)}") else get("library/file", mapOf("path" to path, "project" to project))
+        return request.url.toString() to request.headers.toMap()
+    }
+
+    /** A picture or video of a chat's, put at `to` whole. */
+    suspend fun save(path: String, sent: Boolean, to: File) {
+        val name = Message.baseName(path)
+        http.save(if (!sent) get("image", mapOf("path" to path)) else if (Message.isVideo(path)) get("videos/$name") else get("uploads/$name"), to)
+    }
+
+    /** The end of a chat, for a look at it without opening it; another computer's is read from there each time. */
+    suspend fun glance(chat: ChatInfo): List<Message> {
+        talk.state.value.transcripts[chat.id]?.let { return it.lastExchanges() }
+        val query = mapOf("limit" to "20", "chat" to if (chat.isElsewhere) chat.machineChat else chat.id)
+        val found = if (chat.isElsewhere) parseArray(askElsewhere(chat, "history", query) ?: throw IOException("${chat.machineName} can't be reached."))
+            .orEmpty().filterIsInstance<JsonObject>() else rows(get("history", query))
+        return talk.read(found).lastExchanges()
+    }
+
     /** A Library item's file, put at `to`. */
     suspend fun download(path: String, to: File, project: String? = null) = http.save(get("library/file", mapOf("path" to path, "project" to project)), to)
 
     suspend fun memory(file: String): MemoryPage = MemoryPage.from(answer(get("memory", mapOf("topic" to file))))
+
+    /** The facts holding every word of `words`, in any file. */
+    suspend fun searchMemory(words: String): List<MemoryFact> = MemoryPage.from(answer(get("memory", mapOf("q" to words)))).facts
     suspend fun remember(fact: String, file: String) { answer(post("memory", mapOf("fact" to fact, "topic" to file).toJson() as JsonObject)) }
     suspend fun reword(fact: MemoryFact, text: String, file: String) {
         answer(post("memory/edit", mapOf("line" to fact.line, "text" to text, "topic" to file).toJson() as JsonObject))
@@ -660,25 +714,29 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     /** What one sentence would make. Nothing is saved. */
     suspend fun draftScout(text: String): ScoutDraft = ScoutDraft.from(answer(post("scouts/draft", json("text" to text))))
 
-    /** A new scout from one sentence, and its chat. */
-    suspend fun createScout(text: String, folder: String?) = talk.openProject(kept(post("scouts", json("text" to text, "workdir" to folder))))
+    /** A new scout from one sentence, at work from now on, and its chat. `waits`: it stops with its work ready for review. */
+    suspend fun createScout(text: String, folder: String?, waits: Boolean, pick: ScoutPick) = talk.openProject(
+        kept(post("scouts", json("text" to text, "workdir" to folder, "scout" to pick.body(), "settings" to mapOf("leash" to leash(waits)))))
+    )
 
-    suspend fun needs(): List<Need> = rows(get("needs")).mapNotNull(Need::from)
+    /** The scouts' finished work to look at, newest first. */
+    suspend fun reviews(): List<Review> = rows(get("needs")).mapNotNull(Review::from)
+
+    /** The retired scouts; none from a Vision that doesn't list them. */
+    suspend fun retired(): List<Project> = rows(get("projects", mapOf("all" to "true"))).filter { it.string("status") == "archived" }.mapNotNull(Project::from)
+    suspend fun bringBack(id: String): Project = kept(post("projects/$id/resume", json()))
+
+    /** A retired one gone for good; the branches it left that still hold work, in words. */
+    suspend fun deleteForGood(id: String): List<String> = answer(post("projects/$id/delete", json())).strings("kept")
 
     /** Change some of a project: `title`, `goal`, `instructions`, `scout` or `settings`. */
     suspend fun saveProject(id: String, vararg changes: Pair<String, Any?>): Project = kept(post("projects", json("id" to id, *changes)))
     suspend fun pauseProject(id: String, paused: Boolean) { kept(post("projects/$id/${if (paused) "pause" else "resume"}", json())) }
-    suspend fun setReports(id: String, reports: Reports?) { kept(post("projects/$id/checkins", reports?.body() ?: json("repeat" to "off"))) }
-    suspend fun reportNow(id: String) { http.text(post("projects/$id/checkin", json())) }
+    suspend fun setSchedule(id: String, schedule: Schedule?) { kept(post("projects/$id/checkins", schedule?.body() ?: json("repeat" to "off"))) }
 
     suspend fun retire(id: String) {
         http.text(authorized("projects/$id").delete().build())
         talk.drop(id)
-    }
-
-    /** `command`: what to run in place of what was asked for. */
-    suspend fun decide(project: String, approval: String, approve: Boolean, command: String? = null) {
-        http.text(post("projects/$project/approvals/$approval", json("decision" to if (approve) "approve" else "deny", "command" to command)))
     }
 
     suspend fun projectMemory(id: String): List<String> = answer(get("projects/$id/memory")).strings("facts")

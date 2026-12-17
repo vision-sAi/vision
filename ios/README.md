@@ -111,7 +111,7 @@ Pair the phone with each computer you run `vision serve` on (a PC and a Mac, say
 time, with everything (projects, usage, voice, settings) coming from it, but every paired one:
 
 - sends its notifications here. A tap opens the chat on the computer it came from, switching to it,
-  and a scout's Approve, Deny and Land buttons answer that computer.
+  and a scout's Land button and a chat's Allow and Deny answer that computer.
 - lists its open chats in the drawer, beside the one in use. Each row says which computer it is on; a
   computer that isn't answering keeps its rows, dimmed. Tapping another computer's row switches to it.
 - can take a chat over: long-press a chat, then **Continue on ▸** another computer, and pick the folder
@@ -144,8 +144,12 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   older than the app needs, or the app is older than that Vision (either also said once in a toast,
   not every launch), or they fit and an update is out for the computer, with what to run there. An
   update the computer finds while the app is connected shows up straight away.
-- Under a finished reply, beside its time, two small buttons copy the whole reply or hand it to the
-  share sheet (as the machine wrote it, markdown included). A reply still being written has neither.
+- Under a finished reply, beside its time, small buttons copy the whole reply, hand it to the share sheet
+  (as the machine wrote it, markdown included) and send its question again. A reply still being written has none.
+- Hold a message you sent for **Edit**: it goes back in the composer, and sending it carries on from there in a
+  new chat; the one you were in stays as it was. Not in a scout's chat or one on the phone.
+- Hold a chat in the drawer to rename it. The gauge beside the composer says how full the conversation is, with
+  **Compact the conversation** in its menu when the computer can.
 - Tap the mic to dictate: the machine transcribes and the words land in the composer, yours to correct
   and send as an ordinary typed message. Nothing is sent until you send it, and the turn is routed as
   typed text.
@@ -168,8 +172,13 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
 - Menu: new conversation, earlier conversations (for the active provider), model + effort, settings.
 - The app wears Panes, the desktop app's look: violet on a soft glow, the chat floating beside the drawer as a
   card. It follows the phone's light and dark; there is no other theme to pick.
-- The drawer lists the scouts under their row, each with its buddy and what it's up to in that state's colour
-  (amber when it needs you); a tap opens its page.
+- The drawer lists the scouts under their row, each by its task with its name and what it's up to under it (green
+  when it has work to review); a tap opens its chat. A new scout starts as soon as it's sent. It runs again only
+  when the words say when ("every weekday at 9"), and then its settings have a Schedule. The Scouts screen has
+  **To review**, with every scout's finished work, and **Retired**, where one is brought back or deleted for good.
+- Settings has **Permissions** (what Vision may do without asking, as rules in words), **Memory** (searched across
+  its files, each fact edited or forgotten by holding it), **Coming up** (reminders and prompts set for later, with
+  + for a new one), and the folder and mode new chats start with.
 - In the Library's Files, a tap fetches the file from the computer and opens it in the iPhone's preview, whose
   share button saves it to Files or sends it on; a long press has Share… too. Only what the Library lists can be
   fetched (GET /library/file).

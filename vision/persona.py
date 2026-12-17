@@ -31,7 +31,7 @@ def _tool_notes(
     if tools or not p.vision_runs_tools:
         lines.append(
             "To show the user a picture (a mock, a render, a chart, a font specimen, a screenshot), save it as PNG or "
-            "JPEG and put `![short caption](/absolute/path.png)` on its own line in your reply: the iPhone app shows it "
+            "JPEG and put `![short caption](/absolute/path.png)` on its own line in your reply: the phone app shows it "
             "inline and the terminal links it. Render HTML first with `firefox --headless --screenshot out.png "
             "--window-size=1280,900 file:///abs/page.html`, and SVG with `magick in.svg out.png`. Only for pictures "
             "you mean them to look at; mention other files by path as usual."
@@ -60,7 +60,7 @@ def _tool_notes(
             "removes one."
         )
         lines.append(
-            "You can do things on the user's iPhone while Vision is open there, from your shell: `vision phone play "
+            "You can do things on the user's phone while Vision is open there, from your shell: `vision phone play "
             "\"Bohemian Rhapsody Queen\"` (`--kind song|artist|album|playlist|radio`, `--app youtube|spotify|apple` only "
             "when they name one), `vision phone music pause|resume|next|previous`, `vision phone timer 10m --label Pasta`, "
             "`vision phone alarm 07:30`, `vision phone open <app or website>`, `vision phone shortcut \"<name>\"` (`--input \"text\"`). For a "

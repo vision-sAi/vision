@@ -51,8 +51,10 @@ private sealed class Behind(val title: String, val from: Behind? = null) {
     // Not in Settings: opened on their own, from the drawer or a widget.
     data object Library : Behind("Library")
     data object Usage : Behind("Usage")
+
+    // In Settings, and opened on its own from a widget.
     data object ComingUp : Behind("Coming up")
-    class Task(val task: ScheduledTask) : Behind(if (task.isReminder) "Edit reminder" else "Edit task", ComingUp)
+    class Task(val task: ScheduledTask) : Behind(if (task.isNew) "New reminder" else if (task.isReminder) "Edit reminder" else "Edit task", ComingUp)
 
     val depth: Int get() = 1 + (from?.depth ?: 0)
 }
@@ -93,7 +95,11 @@ fun SettingsSheet(client: VisionClient, status: VisionClient.Status, aloud: Alou
                 Behind.Library -> LibraryPage(client)
                 Behind.Usage -> UsagePage(client)
                 Behind.ComingUp -> ComingUpPage(client) { page = Behind.Task(it) }
-                is Behind.Task -> TaskPage(client, at.task) { page = Behind.ComingUp }
+                is Behind.Task -> {
+                    val chats by client.talk.state.collectAsStateWithLifecycle()
+                    val chat = chats.active?.takeIf { !it.onPhone && !it.isElsewhere }
+                    TaskPage(client, at.task, chat, chat?.let(chats::name).orEmpty()) { page = Behind.ComingUp }
+                }
             }
         }
     }
@@ -129,7 +135,9 @@ private fun Main(
         if (online) Group {
             TileRow(Icons.Brain, Tint.Pink.colour, "Memory", onClick = { onOpen(Behind.Memory) }) { Onward() }
             Between()
-            TileRow(Icons.Shield, Tint.Gray.colour, "Permissions", onClick = { onOpen(Behind.Permissions) }) { Onward() }  // the one row the iPhone hasn't
+            TileRow(Icons.Shield, Tint.Gray.colour, "Permissions", onClick = { onOpen(Behind.Permissions) }) { Onward() }
+            Between()
+            TileRow(Icons.Clock, Tint.Orange.colour, "Coming up", onClick = { onOpen(Behind.ComingUp) }) { Onward() }
         }
         // Until the computer has its voice, the way to give it one. It outlasts the computer's restart.
         setup?.takeIf { isNew || it.underway || (online && missing) }?.let {

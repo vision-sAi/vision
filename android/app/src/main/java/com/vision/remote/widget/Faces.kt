@@ -47,8 +47,8 @@ import com.vision.remote.core.ThreadSummary
 import com.vision.remote.core.UsageCard
 import com.vision.remote.core.WidgetData
 import com.vision.remote.core.dayAndTime
-import com.vision.remote.core.needYou
 import com.vision.remote.core.shortTime
+import com.vision.remote.core.toReview
 import com.vision.remote.core.upFor
 import com.vision.remote.ui.Icons
 import com.vision.remote.ui.Mood
@@ -150,18 +150,18 @@ fun ScoutsFace(glimpse: Glimpse) {
         if (data == null) return@Card Trouble("Scouts", Icons.Sparkles, glimpse)
         if (data.scouts.isEmpty()) return@Card Threads(data.threads, glimpse)
         val needs = data.scouts.sumOf { it.needs }
-        Head("Scouts", Icons.Sparkles, glimpse) { if (needs > 0 && glimpse.problem == null) Words(needYou(needs), 11.sp, orange, bold = true) }
+        Head("Scouts", Icons.Sparkles, glimpse) { if (needs > 0 && glimpse.problem == null) Words(toReview(needs), 11.sp, green, bold = true) }
         Gap()
         if (wide()) Row(GlanceModifier.fillMaxWidth()) {
             for (scout in data.scouts.take(4)) Column(GlanceModifier.defaultWeight().opens(Destination.Project(scout.id)), horizontalAlignment = Alignment.CenterHorizontally) {
                 Buddy(scout, if (tall()) 66 else 50)
-                Words(scout.look.name, 12.sp, bold = true, align = TextAlign.Center)
-                Words(scout.line, 11.sp, if (scout.needs > 0) orange else quiet, align = TextAlign.Center)
+                Words(scout.task, 12.sp, bold = true, align = TextAlign.Center)
+                Words(scout.line, 11.sp, if (scout.needs > 0) green else quiet, align = TextAlign.Center)
             }
         } else data.scouts.first().let { scout ->
             Buddy(scout, if (tall()) 84 else 56)
-            Words(scout.look.name, 15.sp, bold = true)
-            Words(scout.line, 12.sp, if (scout.needs > 0) orange else quiet, lines = if (tall()) 2 else 1)
+            Words(scout.task, 15.sp, bold = true)
+            Words(scout.line, 12.sp, if (scout.needs > 0) green else quiet, lines = if (tall()) 2 else 1)
         }
         Gap()
     }
@@ -338,8 +338,10 @@ fun sample(): Glimpse {
     val now = System.currentTimeMillis()
     fun hours(n: Int) = now / 1000.0 + n * 3600
     val scouts = listOf(
-        WidgetData.Scout("", Look("Atlas", 205, "antenna"), "needs_you", 2, "2 need you"), WidgetData.Scout("", Look("Juniper", 32, "sprout"), "focused", 0, "working"),
-        WidgetData.Scout("", Look("Wren", 268, "ears"), "asleep", 0, "resting"), WidgetData.Scout("", Look("Moss", 140, "curl"), "proud", 0, "resting"),
+        WidgetData.Scout("", "Shop release notes", Look("Atlas", 205, "antenna"), "needs_you", 2, "2 to review"),
+        WidgetData.Scout("", "Find the flaky test", Look("Juniper", 32, "sprout"), "focused", 0, "working"),
+        WidgetData.Scout("", "Morning reading", Look("Wren", 268, "ears"), "asleep", 0, "resting"),
+        WidgetData.Scout("", "Homelab watch", Look("Moss", 140, "curl"), "proud", 0, "resting"),
     )
     val usage = WidgetData.Usage("Claude", listOf(UsageCard.Window("Current session", 24.0, hours(3), ""), UsageCard.Window("Current week", 41.0, hours(96), "")))
     return Glimpse(

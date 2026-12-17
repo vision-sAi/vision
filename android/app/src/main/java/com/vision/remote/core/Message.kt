@@ -32,7 +32,6 @@ data class Message(
     val shellOutput: String = "",
     val shellCode: Int? = null,
     val shellRunning: Boolean = false,
-    val report: ReportCard? = null,             // a scout's status report: `text` is what it says
 ) {
     /** Same turn as another, ignoring the attachment lines and the whitespace around it. */
     fun sameTurn(other: Message): Boolean =
@@ -141,32 +140,75 @@ data class AnsweredForm(val at: Int, val declined: Boolean, val rows: List<Row>)
     }
 }
 
+/** One tool call of an agent's. */
+data class AgentStep(val tool: String, val detail: String) {
+    val line: String get() = listOf(tool, detail).filter(String::isNotEmpty).joinToString(" ")
+
+    companion object {
+        fun from(o: JsonObject) = AgentStep(o.string("tool").orEmpty(), o.string("detail").orEmpty())
+    }
+}
+
 /** A subagent's row, rebuilt from the computer's `agent` frames. */
 data class AgentRow(
     val id: String,
     val at: Int,               // how much of the reply had streamed when it started: where its block sits
     val kind: String = "agent",
     val label: String = "",
-    val tools: Int = 0,
-    val step: String = "",     // its newest tool call, "Read vision/brain.py"
+    val model: String = "", val effort: String = "",
+    val tools: Int = 0, val tokens: Int = 0,
+    val steps: List<AgentStep> = emptyList(),
+    val prompt: String = "",   // what it was asked, whole
     val summary: String = "",
+    val details: List<String> = emptyList(),  // …and what came of it beside the summary
     val done: Boolean = false,
     val failed: Boolean = false,
     val status: String = "",   // "3 tools · 17.3s" once done
 ) {
+    /** Its newest tool call, "Read vision/brain.py". */
+    val step: String get() = steps.lastOrNull()?.line.orEmpty()
+
+    /** "Opus 5.5 high · 12 tools · 84k tokens", as far as it is known. */
+    val about: String
+        get() = listOf(
+            listOf(model, effort).filter(String::isNotEmpty).joinToString(" "),
+            if (status.isNotEmpty()) status else if (tools > 0) count(tools, "tool") else "",
+            if (tokens > 0) "${tokens(tokens)} tokens" else "",
+        ).filter(String::isNotEmpty).joinToString(" · ")
+
     fun apply(ev: JsonObject): AgentRow {
-        val newest = ev.obj("step") ?: ev.objects("steps").lastOrNull()
         val finished = ev.bool("done") == true
+        val newest = ev.obj("step")?.let(AgentStep::from)
         return copy(
             kind = ev.string("kind")?.ifEmpty { null } ?: kind,
             label = ev.string("label")?.ifEmpty { null } ?: label,
+            model = ev.string("model")?.ifEmpty { null } ?: model,
+            effort = ev.string("effort")?.ifEmpty { null } ?: effort,
             tools = maxOf(tools, ev.int("tools") ?: 0),
-            step = newest?.let { s -> listOfNotNull(s.string("tool"), s.string("detail")).filter(String::isNotEmpty).joinToString(" ") } ?: step,
+            tokens = maxOf(tokens, ev.int("tokens") ?: 0),
+            // A row is sent whole on joining late; while it runs, a step at a time, the last one sometimes twice.
+            steps = if (ev.array("steps") != null) ev.objects("steps").map(AgentStep::from) else if (newest == null || newest == steps.lastOrNull()) steps else steps + newest,
+            prompt = ev.string("prompt") ?: prompt,
             summary = ev.string("summary") ?: summary,
+            details = if (ev.array("details") != null) ev.strings("details") else details,
             done = done || finished,
-            failed = if (finished) ev.bool("failed") == true else failed,
+            failed = if (finished) ev.bool("failed") == true || ev.bool("cut_off") == true else failed,
             status = if (finished) ev.string("status") ?: status else status,
         )
+    }
+
+    companion object {
+        /** More agents than this are one row until it is opened. */
+        const val FOLD = 3
+
+        /** "5 agents · 2 running · 1 failed", "5 agents · all done". */
+        fun summary(rows: List<AgentRow>): String {
+            val running = rows.count { !it.done }
+            val failed = rows.count(AgentRow::failed)
+            return listOfNotNull(
+                count(rows.size, "agent"), if (running > 0) "$running running" else if (failed == 0) "all done" else null, if (failed > 0) "$failed failed" else null,
+            ).joinToString(" · ")
+        }
     }
 }
 
@@ -269,6 +311,7 @@ sealed interface ReplyPart {
     data class Answered(val form: AnsweredForm) : ReplyPart
     data class Agents(val rows: List<AgentRow>) : ReplyPart
     data class Tools(val rows: List<ToolRow>) : ReplyPart
+    data class Plan(val text: String) : ReplyPart
 }
 
 /** `![caption](/abs/path.png)` (or `~/…`, `C:\…`, `file:///…`): a picture on the computer the reply wants shown. */
@@ -297,7 +340,32 @@ fun Message.replyParts(): List<ReplyPart> {
         parts += part
         start = maxOf(start, end)
     }
-    return parts + proseParts(source.substring(start))
+    return liftPlans(parts + proseParts(source.substring(start)))
+}
+
+/**
+ * A plan the reply proposed comes as prose straight after its call (ExitPlanMode): that prose is the plan's card, and the
+ * call's own row goes, as the card says it. While it is still being written, what there is of it is the card.
+ */
+private fun liftPlans(parts: List<ReplyPart>): List<ReplyPart> {
+    val out = mutableListOf<ReplyPart>()
+    var at = 0
+    while (at < parts.size) {
+        val part = parts[at++]
+        val call = (part as? ReplyPart.Tools)?.rows?.lastOrNull { it.name == "ExitPlanMode" }
+        val plan = call?.input?.firstOrNull { it.key == "plan" }?.value?.trim().orEmpty()
+        val text = (parts.getOrNull(at) as? ReplyPart.Prose)?.text?.trim().orEmpty()
+        if (part !is ReplyPart.Tools || plan.isEmpty() || text.isEmpty() || !(text.startsWith(plan) || plan.startsWith(text))) {
+            out += part
+            continue
+        }
+        val others = part.rows.filter { it !== call }
+        if (others.isNotEmpty()) out += ReplyPart.Tools(others)
+        out += ReplyPart.Plan(text.take(plan.length))
+        text.drop(plan.length).trim().let { if (it.isNotEmpty()) out += ReplyPart.Prose(it) }
+        at++
+    }
+    return out
 }
 
 private fun proseParts(source: String): List<ReplyPart> {

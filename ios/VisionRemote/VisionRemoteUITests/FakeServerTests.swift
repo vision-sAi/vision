@@ -773,7 +773,7 @@ final class FakeServerTests: XCTestCase {
         let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Tax return")).firstMatch
         XCTAssertTrue(pinned.waitForExistence(timeout: 10))
         XCTAssertTrue(text(app, containing: "Pinned").exists)
-        XCTAssertTrue(pinned.label.contains("~/code/vision"), "its row says where it works: \(pinned.label)")
+        XCTAssertTrue(pinned.label.contains("vision"), "its row says the folder it works in: \(pinned.label)")
         XCTAssertLessThan(pinned.frame.minY, other.frame.minY, "pinned first, though the other moved last")
         other.press(forDuration: 1.0)
         let pin = app.buttons["Pin"]
@@ -1023,6 +1023,171 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Copied").waitForExistence(timeout: 3))
     }
 
+    private let talked: [[String: Any]] = [["role": "user", "text": "What is the capital of France?"],
+                                           ["role": "assistant", "text": "Paris.", "duration_ms": 900],
+                                           ["role": "user", "text": "And of Spain?"],
+                                           ["role": "assistant", "text": "Madrid.", "duration_ms": 900]]
+
+    /// Edit on a sent message puts it back in the composer, and sending it carries on from there in a new chat.
+    func testASentMessageIsEditedAndSentAgain() throws {
+        try call("_scene", ["chats": [["chat": "e1", "title": "Capitals", "busy": false, "history_id": "h1"]], "history": ["e1": talked]])
+        let app = launch()
+        let mine = text(app, containing: "And of Spain?")
+        XCTAssertTrue(mine.waitForExistence(timeout: 10))
+        mine.press(forDuration: 1.0)
+        let edit = app.buttons["Edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        XCTAssertTrue(text(app, containing: "Sends as a new chat from here").waitForExistence(timeout: 5))
+        let input = app.textViews["messageInput"]
+        XCTAssertEqual(input.value as? String, "And of Spain?")
+        app.buttons["Stop editing"].tap()
+        XCTAssertTrue(text(app, containing: "Sends as a new chat from here").waitForNonExistence(timeout: 5), "the way out")
+
+        mine.press(forDuration: 1.0)
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        XCTAssertTrue(text(app, containing: "Sends as a new chat from here").waitForExistence(timeout: 5))
+        input.typeText(" And Italy?")
+        app.buttons["Send"].tap()
+        let branch = try frame { $0["type"] as? String == "branch" }
+        XCTAssertEqual(branch?["chat"] as? String, "e1")
+        XCTAssertEqual(branch?["at"] as? Int, 2, "the row it stands at")
+        XCTAssertEqual(branch?["text"] as? String, "And of Spain? And Italy?")
+        XCTAssertTrue(text(app, containing: "Here is the answer to the edited message").waitForExistence(timeout: 8), "the new chat is on screen")
+        XCTAssertFalse(text(app, containing: "Madrid").exists, "with what came after the message left behind")
+        XCTAssertTrue(text(app, containing: "Paris").exists)
+    }
+
+    /// Retry under a reply sends the message it answered again, in the same chat.
+    func testAReplyIsRetried() throws {
+        try call("_scene", ["chats": [["chat": "r1", "title": "Capitals", "busy": false, "history_id": "h1"]], "history": ["r1": talked]])
+        let app = launch()
+        XCTAssertTrue(text(app, containing: "Madrid").waitForExistence(timeout: 10))
+        let retries = app.buttons.matching(NSPredicate(format: "label == %@", "Retry"))
+        XCTAssertEqual(retries.count, 2, "one under each reply")
+        retries.allElementsBoundByIndex.max { $0.frame.minY < $1.frame.minY }?.tap()
+        let again = try frame { $0["text"] as? String == "What is the capital of France?" || $0["text"] as? String == "And of Spain?" }
+        XCTAssertEqual(again?["chat"] as? String, "r1")
+        XCTAssertEqual(again?["text"] as? String, "And of Spain?")
+    }
+
+    func testAChatIsRenamedFromTheDrawer() throws {
+        try call("_scene", ["chats": [["chat": "n1", "title": "Groceries", "busy": false, "history_id": "h1"]], "history": ["n1": []]])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Groceries")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.press(forDuration: 1.0)
+        let rename = app.buttons["Rename"]
+        XCTAssertTrue(rename.waitForExistence(timeout: 5))
+        rename.tap()
+        let field = app.alerts["Rename chat"].textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Groceries")
+        field.typeText(" for Friday")
+        app.alerts.buttons["Save"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "rename" }?["title"] as? String, "Groceries for Friday")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Groceries for Friday")).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// The context gauge's menu compacts the conversation, where the computer says it can.
+    func testTheConversationIsCompactedFromTheGauge() throws {
+        try call("_scene", ["chats": [["chat": "k1", "title": "Long one", "busy": false, "history_id": "h1", "source": "server",
+                                       "context": ["tokens": 160_000, "window": 200_000]]],
+                            "history": ["k1": talked], "compact": true])
+        let app = launch()
+        XCTAssertTrue(text(app, containing: "Madrid").waitForExistence(timeout: 10))
+        app.textViews["messageInput"].tap()   // the gauge is in the composer's row once it's open
+        let gauge = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "context")).firstMatch
+        XCTAssertTrue(gauge.waitForExistence(timeout: 5))
+        gauge.tap()
+        let compact = app.buttons["Compact the conversation"]
+        XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        compact.tap()
+        XCTAssertTrue(text(app, containing: "Summarising the conversation").waitForExistence(timeout: 5), "what it's doing meanwhile")
+        XCTAssertEqual(try frame { $0["type"] as? String == "compact" }?["chat"] as? String, "k1")
+        XCTAssertTrue(text(app, containing: "Compacted the conversation").waitForExistence(timeout: 8), "it says so in the chat")
+    }
+
+    /// Settings › Permissions: the rules in words, a command added to a list, and what scouts do on their own.
+    func testPermissionsAreReadAndChanged() throws {
+        try call("_scene", ["chats": [], "permissions": [
+            "allow": ["Bash(git push:*)"], "ask": [], "deny": ["Read(.env)"], "builtin": ["Read(.env)"],
+            "scouts": [["action": "publish", "label": "Push or open a pull request", "rule": "",
+                        "leash": ["checkins": "asks", "autonomous": "does"]]]]])
+        let app = launch(["--open", "settings"])
+        let row = app.buttons["Permissions"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(text(app, containing: "Run commands starting with git push").waitForExistence(timeout: 5), "a rule in words")
+        let typed = app.textFields["new-rule"]
+        for _ in 0..<4 where !typed.isHittable { app.swipeUp() }
+        typed.tap()
+        typed.typeText("npm publish")
+        app.buttons["Add"].tap()
+        let end = Date().addingTimeInterval(6)
+        var ask: [String] = []
+        repeat {
+            ask = (try call("permissions") as? [String: Any])?["ask"] as? [String] ?? []
+            Thread.sleep(forTimeInterval: 0.3)
+        } while ask.isEmpty && Date() < end
+        XCTAssertEqual(ask, ["Bash(npm publish:*)"], "a command typed plainly becomes a rule")
+    }
+
+    /// Coming up's plus sets a reminder without asking in a chat first.
+    func testAReminderIsSetFromComingUp() throws {
+        try call("_scene", ["chats": [["chat": "c1", "title": "Groceries", "busy": false, "history_id": "h1"]], "history": ["c1": []]])
+        let app = launch(["--open", "settings"])
+        let row = app.buttons["Coming up"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Coming up"].waitForExistence(timeout: 10))
+        app.navigationBars["Coming up"].buttons["New reminder"].tap()
+        let prompt = app.descendants(matching: .any).matching(identifier: "scheduled-prompt").firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.tap()
+        prompt.typeText("Call the dentist")
+        app.buttons["Save"].tap()
+        let saved = try frame { $0["type"] as? String == "_scheduled_save" }
+        XCTAssertEqual(saved?["prompt"] as? String, "Call the dentist")
+        XCTAssertEqual(saved?["kind"] as? String, "reminder")
+        XCTAssertEqual(saved?["repeat"] as? String, "once")
+        XCTAssertTrue(text(app, containing: "Call the dentist").waitForExistence(timeout: 5), "and it's listed")
+    }
+
+    /// Memory is searched across its files, and a fact reworded where it stands.
+    func testMemoryIsSearchedAndAFactEdited() throws {
+        try call("_scene", ["chats": [], "vision_memory": [
+            "": ["about": "", "facts": ["- 2026-10-01: Likes tea"]],
+            "homelab": ["about": "the homelab", "facts": ["- 2026-10-02: The NAS is at home", "- 2026-10-03: Backups run weekly"]]]])
+        let app = launch(["--open", "settings"])
+        let row = app.buttons["Memory"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("NAS")
+        let hit = text(app, containing: "The NAS is at home")
+        XCTAssertTrue(hit.waitForExistence(timeout: 5), "a hit from a topic's file")
+        XCTAssertFalse(text(app, containing: "Backups run weekly").exists)
+        hit.press(forDuration: 1.0)
+        app.buttons["Edit"].tap()
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Fact")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(" office")
+        app.buttons["Save"].tap()
+        let edited = try frame { $0["type"] as? String == "_vision_edit" }
+        XCTAssertEqual(edited?["line"] as? String, "- 2026-10-02: The NAS is at home")
+        XCTAssertEqual(edited?["topic"] as? String, "homelab")
+        XCTAssertTrue((edited?["text"] as? String ?? "").contains("office"))
+    }
+
     /// A new chat is a draft until its first message, and says where it will work. That line opens the
     /// machine's folders: the recent ones, and the rest to walk through. The draft takes the one picked,
     /// and the first message asks the machine for a new chat there.
@@ -1139,13 +1304,13 @@ final class FakeServerTests: XCTestCase {
         // One whose chat isn't open: pushed at once, opening while the machine opens its chat. The fake never does,
         // and back returns to the Projects screen. The drawer lists it too, so the one on screen is tapped.
         onScreen(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Widget"))).tap()
-        let opening = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Opening project")).firstMatch
+        let opening = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Opening scout")).firstMatch
         XCTAssertTrue(opening.waitForExistence(timeout: 5), "pushed before the machine answers")
         let opened = try frame { $0["type"] as? String == "new" }
         XCTAssertEqual(opened?["project"] as? String, "p2")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // New scout is one sentence: when it reports comes out of the words, shown before it's sent.
+        // New scout is one sentence: it starts when it's sent, and any schedule comes out of the words, shown before that.
         let newScout = app.buttons["New scout"]
         XCTAssertTrue(newScout.waitForExistence(timeout: 5))
         newScout.tap()
@@ -1155,7 +1320,7 @@ final class FakeServerTests: XCTestCase {
         ask.typeText("Tidy the docs every weekday at 9")
         let when = app.staticTexts["quick-scout-when"]
         XCTAssertTrue(when.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Atlas · reports weekdays at 9:00"].waitForExistence(timeout: 5), "one line says who and when: \(when.label)")
+        XCTAssertTrue(app.staticTexts["Starts now, then weekdays at 9:00"].waitForExistence(timeout: 5), "one line says when: \(when.label)")
         XCTAssertTrue(app.buttons["Create"].isEnabled, "a sentence is enough: the folder is optional")
         app.buttons["Folder"].tap()
         XCTAssertTrue(app.buttons["code"].waitForExistence(timeout: 5))
@@ -1171,8 +1336,8 @@ final class FakeServerTests: XCTestCase {
         XCTAssertNotNil(openedNew, "the new scout's chat is opened")
     }
 
-    /// More options on the one-sentence sheet opens the full form with the goal, name and schedule carried over.
-    func testMoreOptionsCarriesTheSentenceOver() throws {
+    /// With no time in the words there is no schedule, and Name and look opens in place with what was suggested.
+    func testANewScoutsNameAndLookArePickedInPlace() throws {
         try call("_scene", ["chats": [], "history": [:], "projects": [
             ["id": "p1", "title": "Widget", "goal": "Ship the widget", "folder": "~/code/app", "chat": "", "status": "active",
              "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"]]]])
@@ -1185,125 +1350,136 @@ final class FakeServerTests: XCTestCase {
         let ask = app.textFields["quick-scout-text"]
         XCTAssertTrue(ask.waitForExistence(timeout: 5))
         ask.tap()
-        ask.typeText("Tidy the docs every 2 hours")
-        XCTAssertTrue(app.staticTexts["Pip · reports every 2 hours"].waitForExistence(timeout: 5))
-        app.buttons["More options"].tap()
-        let goal = app.textFields["Goal"]
-        XCTAssertTrue(goal.waitForExistence(timeout: 5))
-        XCTAssertEqual(goal.value as? String, "Tidy the docs", "the goal, without the schedule's words")
-        app.buttons["More options"].tap()
+        ask.typeText("Tidy the docs")
+        XCTAssertTrue(app.staticTexts["Starts now"].waitForExistence(timeout: 5), "no time named, no schedule")
+        XCTAssertFalse(text(app, containing: "report").exists, "nothing about reports")
+        app.buttons["Name and look"].tap()
         let name = app.textFields["Scout's name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
         XCTAssertEqual(name.value as? String, "Pip", "the name the draft suggested, none of the others'")
         name.tap()
         name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "Quill")
         app.buttons["sprout"].tap()
         app.buttons["Create"].tap()
-        let made = try frame { $0["type"] as? String == "_post_projects" }
-        XCTAssertEqual(made?["goal"] as? String, "Tidy the docs")
+        let made = try frame { $0["type"] as? String == "_post_scouts" }
+        XCTAssertEqual(made?["text"] as? String, "Tidy the docs")
         let scout = made?["scout"] as? [String: Any]
         XCTAssertEqual(scout?["name"] as? String, "Quill")
         XCTAssertEqual(scout?["trait"] as? String, "sprout")
-        let scheduled = try frame { $0["type"] as? String == "_checkins" }
-        XCTAssertEqual(scheduled?["repeat"] as? String, "every")
-        XCTAssertEqual(scheduled?["every_minutes"] as? Int, 120)
+        XCTAssertNotNil(try frame { $0["type"] as? String == "new" && $0["project"] as? String == "p2" }, "its chat is opened")
+        XCTAssertTrue(try sent("_checkins").isEmpty, "nothing is scheduled")
     }
 
-    /// Needs you: one list of what every scout waits on you for, each answered right there.
-    func testNeedsYouGathersEveryScoutsAsks() throws {
+    /// To review: one list of every scout's finished work, landed right there. A question isn't in it: that is asked
+    /// in the scout's chat.
+    func testToReviewGathersEveryScoutsFinishedWork() throws {
         let projects: [[String: Any]] = [
             ["id": "p1", "title": "Desktop app", "goal": "Keep the desktop app moving", "folder": "~/code/vision", "chat": "", "status": "active",
-             "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "mood": "needs_you",
-             "approvals": [["id": "ap1", "target": "t1", "title": "Tray fix", "tool": "Bash", "command": "git push origin tray",
-                            "action": "publish", "state": "pending", "created": 30]]],
+             "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "mood": "proud"],
             ["id": "p2", "title": "Homelab", "goal": "Keep the homelab tidy", "folder": "~", "chat": "", "status": "active",
-             "scout": ["name": "Juniper", "hue": 32, "trait": "sprout"], "mood": "needs_you"],
+             "scout": ["name": "Juniper", "hue": 32, "trait": "sprout"], "mood": "asleep"],
         ]
-        let threads: [String: Any] = ["p2": [["id": "t2", "title": "Old images", "objective": "Clear old Docker images", "state": "waiting_on_you",
-                                               "question": "Keep the ones tagged latest?", "updated": 20, "created": 1, "edits": false]]]
+        let threads: [String: Any] = [
+            "p1": [["id": "t1", "title": "Tray fix", "objective": "Fix the tray", "state": "ready_for_review", "branch": "vision/tray-t1",
+                    "last_result": ["status": "completed", "summary": "The tray icon follows the theme"], "updated": 30, "created": 1]],
+            "p2": [["id": "t2", "title": "Old images", "objective": "Clear old Docker images", "state": "waiting_on_you",
+                    "question": "Keep the ones tagged latest?", "updated": 20, "created": 1, "edits": false]]]
         try call("_scene", ["chats": [], "history": [:], "projects": projects, "threads": threads])
         let app = launch()
         app.buttons["Chats"].tap()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scouts")).firstMatch.tap()
         let banner = app.buttons["needs-banner"]
         XCTAssertTrue(banner.waitForExistence(timeout: 10))
+        XCTAssertTrue(banner.label.contains("1 to review"), "finished work is all it counts: \(banner.label)")
         banner.tap()
-        XCTAssertTrue(text(app, containing: "git push origin tray").waitForExistence(timeout: 5), "Atlas's request")
-        XCTAssertTrue(text(app, containing: "Keep the ones tagged latest?").exists, "Juniper's question, in the same list")
-        let answer = app.textFields["Answer…"]
-        answer.tap()
-        answer.typeText("Yes, keep those")
-        app.buttons["Send"].tap()
-        let told = try frame { $0["type"] as? String == "_thread_message" }
-        XCTAssertEqual(told?["thread"] as? String, "t2")
-        XCTAssertEqual(told?["text"] as? String, "Yes, keep those")
-        XCTAssertTrue(text(app, containing: "Keep the ones tagged latest?").waitForNonExistence(timeout: 5), "answered, it leaves")
-        app.buttons["Approve"].tap()
-        let decided = try frame { $0["type"] as? String == "_decide" }
-        XCTAssertEqual(decided?["approval"] as? String, "ap1")
-        XCTAssertTrue(text(app, containing: "Nothing needs you").waitForExistence(timeout: 5))
+        XCTAssertTrue(text(app, containing: "The tray icon follows the theme").waitForExistence(timeout: 5))
+        XCTAssertFalse(text(app, containing: "Keep the ones tagged latest?").exists)
+        app.buttons["Apply"].firstMatch.tap()
+        let landed = try frame { $0["type"] as? String == "_thread_land" }
+        XCTAssertEqual(landed?["thread"] as? String, "t1")
+        XCTAssertTrue(text(app, containing: "Nothing to review").waitForExistence(timeout: 5))
     }
 
-    /// A scout: its buddy and what needs you in the list, a request to run something approved from
-    /// its sheet as edited, a check-in shown as a card in its chat, and its leash and rules changed from settings.
-    func testAScoutsRequestIsApprovedAndItsLeashChanged() throws {
-        let rules: [[String: Any]] = [
-            ["action": "land", "label": "Land a branch into the project folder", "rule": "asks", "set": false],
-            ["action": "publish", "label": "Push or open a pull request", "rule": "asks", "set": false],
-        ]
+    /// A scout's page is its chat: listed by its task with its name under it, a scheduled run a line like any note,
+    /// no report cards. Its settings hold the task, Wait for review and, as it has one, its schedule.
+    func testAScoutIsListedByItsTaskAndItsPageIsItsChat() throws {
         let projects: [[String: Any]] = [
             ["id": "p1", "title": "Desktop app", "goal": "Keep the desktop app moving", "folder": "~/code/vision", "chat": "sc1",
-             "status": "active", "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "mood": "needs_you", "leash": "checkins",
-             "settings": ["leash": "checkins", "autonomy": "balanced"], "rules": rules,
-             "approvals": [["id": "ap1", "target": "t1", "title": "Tray fix", "tool": "Bash", "command": "git push origin tray",
-                            "action": "publish", "state": "pending", "created": 1]],
+             "status": "active", "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "mood": "proud", "leash": "checkins",
+             "settings": ["leash": "checkins", "autonomy": "balanced"],
              "checkin": ["schedule": ["id": "k1", "repeat": "daily", "time": "08:00", "enabled": true], "last": NSNull(), "running": NSNull()]],
         ]
+        let threads: [[String: Any]] = [
+            ["id": "t1", "title": "Tray fix", "objective": "Fix the tray", "state": "ready_for_review", "branch": "vision/tray-t1",
+             "last_result": ["status": "completed", "summary": "The tray icon follows the theme"], "updated": 30, "created": 1]]
         let history: [[String: Any]] = [
-            ["role": "checkin", "label": "Morning check-in", "started": 1_790_000_000, "ended": 1_790_002_340, "needs_you": 1,
-             "text": "Fixed the tray icon on its own branch. The push needs you."],
+            ["role": "note", "text": "Scheduled run"],
+            ["role": "assistant", "text": "Fixed the tray icon on its own branch.", "duration_ms": 900],
         ]
         try call("_scene", ["chats": [["chat": "sc1", "title": "Desktop app", "busy": false, "history_id": "h1", "project": "p1",
                                        "folder": "~/code/vision"],
                                       ["chat": "c9", "title": "Groceries", "busy": false, "history_id": "h9"]],
-                            "history": ["sc1": history, "c9": []], "projects": projects])
+                            "history": ["sc1": history, "c9": []], "projects": projects, "threads": ["p1": threads]])
         let app = launch()
         app.buttons["Chats"].tap()
         let scouts = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scouts")).firstMatch
         XCTAssertTrue(scouts.waitForExistence(timeout: 10))
         // The count arrives with the scout's threads, a moment after the row.
-        XCTAssertTrue(app.buttons["Scouts, 1 needs you"].waitForExistence(timeout: 5), "the drawer counts what waits on you: \(scouts.label)")
-        // The scout is right there in the drawer, its line leading with what needs you; a tap opens its page.
-        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Atlas,")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        XCTAssertTrue(row.label.contains("1 needs you"), "its line leads with what needs you: \(row.label)")
+        XCTAssertTrue(app.buttons["Scouts, 1 to review"].waitForExistence(timeout: 5), "the drawer counts what's to review: \(scouts.label)")
+        let row = app.buttons["Desktop app, Atlas, 1 to review"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "its task leads, its name and what's to review under it")
         row.tap()
 
-        XCTAssertTrue(text(app, containing: "Morning check-in").waitForExistence(timeout: 5), "a check-in is a card in its chat")
-        XCTAssertTrue(text(app, containing: "The push needs you").exists)
+        XCTAssertTrue(text(app, containing: "Scheduled run").waitForExistence(timeout: 5))
+        XCTAssertTrue(text(app, containing: "Fixed the tray icon").exists, "what it said is a plain reply")
         app.buttons["Threads"].tap()
-        XCTAssertTrue(text(app, containing: "git push origin tray").waitForExistence(timeout: 5), "the request waits on its sheet")
-        app.buttons["Edit"].tap()
-        let field = app.alerts.textFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.typeText(" --dry-run")
-        app.alerts.buttons["Approve edited"].tap()
-        let decided = try frame { $0["type"] as? String == "_decide" }
-        XCTAssertEqual(decided?["approval"] as? String, "ap1")
-        XCTAssertEqual(decided?["decision"] as? String, "approve")
-        XCTAssertEqual(decided?["command"] as? String, "git push origin tray --dry-run")
-        XCTAssertTrue(text(app, containing: "git push origin tray").waitForNonExistence(timeout: 5), "decided, the card goes")
+        XCTAssertTrue(app.navigationBars["Desktop app"].waitForExistence(timeout: 5), "its sheet goes by its task")
 
         app.buttons["Project settings"].tap()
-        let leash = app.buttons["Schedule"]
-        XCTAssertTrue(leash.waitForExistence(timeout: 5))
-        leash.tap()
-        app.switches["Ask before pushing or merging"].firstMatch.switches.firstMatch.tap()
+        let task = app.textFields["Task"]
+        XCTAssertTrue(task.waitForExistence(timeout: 5))
+        XCTAssertEqual(task.value as? String, "Desktop app")
+        app.switches["scout-wait"].firstMatch.switches.firstMatch.tap()
+        XCTAssertTrue(text(app, containing: "merges it to the main branch").waitForExistence(timeout: 5), "what the switch means is under it")
+        let schedule = app.buttons["Schedule"]
+        for _ in 0..<3 where !schedule.isHittable { app.swipeUp() }
+        schedule.tap()
+        XCTAssertTrue(app.navigationBars["Schedule"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Status report now"].exists)
+        app.navigationBars["Schedule"].buttons.firstMatch.tap()
+        app.buttons["Save"].tap()
         let changed = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["leash"] as? String == "autonomous" }
-        XCTAssertNotNil(changed, "the leash is saved as it's changed")
-        XCTAssertTrue(text(app, containing: "Asks first:").waitForExistence(timeout: 5), "what it may do alone is said in a line")
-        XCTAssertFalse(app.buttons["Does it"].exists, "with no grid of rules")
-        app.buttons["Status report now"].tap()
-        XCTAssertNotNil(try frame { $0["type"] as? String == "_checkin" })
+        XCTAssertNotNil(changed, "Wait for review, off, is saved as the leash that merges")
+    }
+
+    /// A scout with no schedule has no Schedule row, and a retired one can be brought back or deleted for good.
+    func testARetiredScoutComesBackOrIsDeletedForGood() throws {
+        func retired(_ id: String, _ title: String, _ name: String) -> [String: Any] {
+            ["id": id, "title": title, "goal": title, "folder": "~", "chat": "", "status": "archived",
+             "scout": ["name": name, "hue": 205, "trait": "antenna"]]
+        }
+        try call("_scene", ["chats": [["chat": "c1", "title": "Groceries", "busy": false, "history_id": "h1"]], "history": ["c1": []],
+                            "projects": [["id": "p1", "title": "Widget", "goal": "Ship the widget", "folder": "~", "chat": "", "status": "active",
+                                          "scout": ["name": "Moss", "hue": 32, "trait": "sprout"]],
+                                         retired("p2", "Old site", "Fern"), retired("p3", "Photo sort", "Wren")]])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scouts")).firstMatch.tap()
+        let row = app.buttons["retired-scouts"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertEqual(row.label, "Retired, 2")
+        row.tap()
+        app.buttons["Photo sort options"].tap()
+        app.buttons["Delete for good"].tap()
+        let sure = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(sure.waitForExistence(timeout: 5), "it asks first")
+        sure.tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_project_delete" }?["project"] as? String, "p3")
+        XCTAssertTrue(app.buttons["Photo sort options"].waitForNonExistence(timeout: 5))
+        app.buttons["Old site options"].tap()
+        app.buttons["Bring back"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_project_resume" }?["project"] as? String, "p2")
+        XCTAssertEqual(try frame { $0["type"] as? String == "new" }?["project"] as? String, "p2", "back, its chat opens")
     }
 
     /// A project's chat with open threads shows one small pill saying so; a tap lists them, each with where
@@ -1438,7 +1614,10 @@ final class FakeServerTests: XCTestCase {
         app.buttons["Project settings"].tap()
         XCTAssertTrue(app.textFields["Goal"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["Goal"].value as? String, "Add a calendar", "its goal, in its settings")
-        app.buttons["Pause"].tap()
+        let pause = app.buttons["Pause"]
+        for _ in 0..<3 where !pause.isHittable { app.swipeUp() }
+        XCTAssertFalse(app.buttons["Schedule"].exists, "no schedule, no row for one")
+        pause.tap()
         XCTAssertNotNil(try frame { $0["type"] as? String == "_project_pause" })
         XCTAssertTrue(app.buttons["Resume"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
