@@ -121,6 +121,11 @@ class PhoneVision(
                 save()
                 emit(frame("chat_closed", "chat" to chat.id))
             }
+            "rename" -> {
+                chat.title = ev.string("title").orEmpty().ifEmpty { return }
+                save()
+                tell(chat)
+            }
             "pin" -> {
                 chat.pinned = ev.bool("pinned") ?: false
                 save()

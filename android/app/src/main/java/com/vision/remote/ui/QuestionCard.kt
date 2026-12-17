@@ -148,6 +148,26 @@ fun QuestionCard(form: List<Question>, onAnswer: (Map<String, String>?) -> Unit)
     }
 }
 
+/** A plan waiting for a go-ahead, over the composer: what should change can be typed there instead. The plan itself is in the chat. */
+@Composable
+fun PlanBar(onChange: () -> Unit, onStart: () -> Unit) {
+    val panes = LocalPanes.current
+    val ink = MaterialTheme.colorScheme.onSurface
+    Row(
+        Modifier.fillMaxWidth().dropShadow(CircleShape, Shadow(14.dp, Color.Black, offset = DpOffset(0.dp, 4.dp), alpha = 0.16f))
+            .clip(CircleShape).background(panes.group).border(0.75.dp, panes.glassEdge, CircleShape).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+    ) {
+        Text("Go ahead with this plan?", Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.labelLarge)
+        Box(Modifier.press(onClick = onChange).height(36.dp).clip(CircleShape).background(panes.fill).padding(horizontal = 14.dp), Alignment.Center) {
+            Text("Change it", style = MaterialTheme.typography.labelLarge)
+        }
+        Box(Modifier.press(onClick = onStart).height(36.dp).clip(CircleShape).background(ink).padding(horizontal = 18.dp), Alignment.Center) {
+            Text("Start", color = panes.group, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
 private val ROW = RoundedCornerShape(18.dp)
 
 @Composable

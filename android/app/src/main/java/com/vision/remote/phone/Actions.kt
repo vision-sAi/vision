@@ -25,12 +25,15 @@ class Actions(private val context: Context, private val musicApp: () -> String?)
         throw IOException(otherwise, e)
     }
 
-    /** The music app plays the best match itself, or shows what it found. */
-    fun play(query: String): String {
+    /** The music app plays the best match itself, or shows what it found. `app`: one asked for by name ("spotify"), else the usual one. */
+    fun play(query: String, app: String = ""): String {
+        val named = NAMED[app]
+        val there = players(context).map { it.first }
+        if (named != null && named.first !in there) throw IOException("${named.second} isn't on this phone, or can't be asked to play something.")
         val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).putExtra(SearchManager.QUERY, query)
             .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
-        start(intent.setPackage(musicApp()?.takeIf { wanted -> players(context).any { it.first == wanted } }), "There is no music app on this phone that can be asked to play something.")
-        return "Asked the music app to play $query."
+        start(intent.setPackage(named?.first ?: musicApp()?.takeIf { it in there }), "There is no music app on this phone that can be asked to play something.")
+        return "Asked ${named?.second ?: "the music app"} to play $query."
     }
 
     fun music(action: String): String {
@@ -86,6 +89,11 @@ class Actions(private val context: Context, private val musicApp: () -> String?)
     }
 
     companion object {
+        /** The music apps the computer knows by name. */
+        private val NAMED = mapOf(
+            "spotify" to ("com.spotify.music" to "Spotify"), "youtube" to ("com.google.android.apps.youtube.music" to "YouTube Music"),
+            "apple" to ("com.apple.android.music" to "Apple Music"),
+        )
         private const val NO_CLOCK = "This phone's clock app can't be asked to do that."
 
         /** The apps that can be asked to play something: package and name. */

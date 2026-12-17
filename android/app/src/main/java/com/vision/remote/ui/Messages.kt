@@ -2,6 +2,7 @@ package com.vision.remote.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -31,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,65 +41,41 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import com.vision.remote.core.AgentRow
 import com.vision.remote.core.AnsweredForm
 import com.vision.remote.core.Message
 import com.vision.remote.core.ReplyPart
-import com.vision.remote.core.ReportCard
 import com.vision.remote.core.Role
-import com.vision.remote.core.needYou
-import com.vision.remote.core.relative
 import com.vision.remote.core.replyParts
-import com.vision.remote.core.reportLines
 import com.vision.remote.core.took
 import com.vision.remote.net.VisionClient
-import java.time.ZonedDateTime
 import kotlinx.coroutines.delay
+
+/** What can be asked again in the chat on screen: your words reworded (`edit`, where that can be done), or the question behind a reply as it was. */
+class Again(val edit: ((Message) -> Unit)?, val canRetry: (Message) -> Boolean, val retry: (Message) -> Unit)
+
+val LocalAgain = staticCompositionLocalOf<Again?> { null }
 
 @Composable
 fun MessageRow(message: Message, client: VisionClient) {
-    val threads = remember(message) { if (message.role == Role.Note) reportLines(message.text) else null }
     when (message.role) {
         Role.User -> UserTurn(message, client)
         Role.Assistant -> Reply(message, client)
-        Role.Note -> if (message.report != null) Report(message.report, message.text) else if (threads != null) Stopped(threads) else Text(
+        Role.Note -> Text(
             message.text, Modifier.fillMaxWidth().padding(horizontal = 24.dp), textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Role.Shell -> ShellRow(message)
     }
 }
-
-/** A scout's status report. */
-@Composable
-private fun Report(card: ReportCard, words: String) = Column(
-    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LocalPanes.current.fill).padding(16.dp, 13.dp), Arrangement.spacedBy(8.dp),
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Clock, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(card.label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-        card.started?.let { Text(relative(it, ZonedDateTime.now()), color = LocalPanes.current.faint, maxLines = 1, style = MaterialTheme.typography.bodySmall) }
-    }
-    if (card.needs > 0) Text(needYou(card.needs), color = LocalPanes.current.waiting, style = MaterialTheme.typography.labelMedium)
-    if (words.isNotBlank()) Markdown(words) else if (card.ended == null) ScanText(
-        "Reporting…", true, MaterialTheme.typography.bodyMedium, MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-/** Threads that stopped, and what each came back with. */
-@Composable
-private fun Stopped(lines: List<String>) = Column(
-    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LocalPanes.current.fill).padding(16.dp, 12.dp), Arrangement.spacedBy(6.dp),
-) { for (line in lines) Text(line, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
 
 /** The user's own words in their bubble. `onHold` opens the menu that goes with it. */
 @Composable
@@ -115,12 +93,12 @@ private fun UserTurn(message: Message, client: VisionClient) {
     val copy = rememberCopy()
     val share = rememberShare()
     val touch = LocalHapticFeedback.current
+    val again = LocalAgain.current
     var menu by remember { mutableStateOf(false) }
+    var selecting by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(start = 48.dp), Arrangement.spacedBy(6.dp), Alignment.End) {
-        if (message.imagePaths.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
-            for (path in message.imagePaths) {
-                Picture(path, "", sent = true, client, Modifier.size(if (message.imagePaths.size == 1) 200.dp else 120.dp), ContentScale.Crop)
-            }
+        if (message.imagePaths.isNotEmpty()) Shots(client, message.imagePaths.map { Shot(it, sent = true) }, 6.dp) { shot, open ->
+            Picture(shot, client, Modifier.size(if (message.imagePaths.size == 1) 200.dp else 120.dp), ContentScale.Crop, open)
         }
         for (file in message.files) FileChip(Message.fileName(file))
         if (message.text.isNotBlank()) Box {
@@ -133,11 +111,27 @@ private fun UserTurn(message: Message, client: VisionClient) {
                     menu = false
                     copy(message.text)
                 }
+                again?.edit?.let { edit ->
+                    Choice("Edit", Icons.Edit) {
+                        menu = false
+                        edit(message)
+                    }
+                }
+                Choice("Select text", Icons.Select) {
+                    menu = false
+                    selecting = true
+                }
                 Choice("Share", Icons.Share) {
                     menu = false
                     share(message.text)
                 }
             }
+        }
+    }
+    if (selecting) Sheet("Select text", { selecting = false }) {
+        PageBody {
+            SelectionContainer { Text(message.text.trim(), Modifier.fillMaxWidth().padding(8.dp), style = MaterialTheme.typography.bodyLarge) }
+            Note("Hold a word to start, then drag the ends.")
         }
     }
 }
@@ -179,19 +173,22 @@ fun Queued(messages: List<Message>, client: VisionClient) {
 @Composable
 private fun Reply(message: Message, client: VisionClient) {
     val parts = remember(message) { message.replyParts() }
+    var viewing by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().padding(end = 8.dp), Arrangement.spacedBy(12.dp)) {
         for (part in parts) when (part) {
             is ReplyPart.Prose ->
                 if (message.isError && part === parts.last()) Text(part.text, color = LocalPanes.current.red)
                 else Markdown(part.text)
-            is ReplyPart.Picture -> Picture(
-                part.path, part.caption, sent = false, client, Modifier.fillMaxWidth().heightIn(max = 420.dp), ContentScale.Fit,
-            )
+            is ReplyPart.Picture -> Picture(Shot(part.path, sent = false, part.caption), client, Modifier.fillMaxWidth().heightIn(max = 420.dp), ContentScale.Fit) { viewing = part.path }
             is ReplyPart.Answered -> Answered(part.form)
-            is ReplyPart.Agents -> Agents(part.rows)
+            is ReplyPart.Agents -> Agents(part.rows, client)
+            is ReplyPart.Plan -> PlanCard(part.text)
             is ReplyPart.Tools -> Tools(part.rows)
         }
         if (message.streaming) Working(message) else Footer(message)
+    }
+    viewing?.let { start ->
+        Look(client, parts.filterIsInstance<ReplyPart.Picture>().map { Shot(it.path, sent = false, it.caption) }, start) { viewing = null }
     }
 }
 
@@ -226,6 +223,7 @@ private fun Working(message: Message) {
 private fun Footer(message: Message) {
     if (message.durationMs == null && message.text.isBlank()) return
     val share = rememberShare()
+    val again = LocalAgain.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         message.durationMs?.let {
             Text(took(it), Modifier.padding(end = 10.dp), style = MaterialTheme.typography.bodySmall, color = LocalPanes.current.faint)
@@ -238,6 +236,7 @@ private fun Footer(message: Message) {
                 QuietButton(if (on) Icons.Stop else Icons.Speaker, if (on) "Stop reading aloud" else "Read aloud", if (on) 26.dp else 16.dp) { aloud.read(message.text) }
             }
         }
+        if (again != null && remember(message.id) { again.canRetry(message) }) QuietButton(Icons.Retry, "Send it again") { again.retry(message) }
     }
 }
 
@@ -253,22 +252,6 @@ private fun Answered(form: AnsweredForm) = Column(verticalArrangement = Arrangem
         },
         style = MaterialTheme.typography.bodyMedium,
     )
-}
-
-@Composable
-private fun Agents(rows: List<AgentRow>) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    for (row in rows) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(
-            if (row.failed) Icons.Failed else if (row.done) Icons.Done else Icons.Sparkles, if (row.failed) "Failed" else if (row.done) "Done" else "Working",
-            Modifier.padding(top = 1.dp).size(18.dp), tint = if (row.failed) LocalPanes.current.red else if (row.done) LocalPanes.current.green else quiet,
-        )
-        Column {
-            ScanText(row.label.ifEmpty { row.kind }, !row.done, MaterialTheme.typography.bodyMedium, MaterialTheme.colorScheme.onSurface)
-            val under = if (row.done) row.status else row.step
-            if (under.isNotEmpty()) Text(under, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = quiet)
-        }
-    }
 }
 
 @Composable
@@ -293,38 +276,65 @@ private fun ShellRow(message: Message) = Column(
     Text(end, style = MaterialTheme.typography.labelSmall, color = if (message.shellRunning) MaterialTheme.colorScheme.onSurfaceVariant else LocalPanes.current.red)
 }
 
-/** A picture that lives on the computer: its place held while it comes, full screen on a tap. */
+/** A plan a reply proposed, set apart from the words around it in plan mode's green. */
 @Composable
-fun Picture(path: String, caption: String, sent: Boolean, client: VisionClient, modifier: Modifier, scale: ContentScale) {
-    var full by remember { mutableStateOf(false) }
-    var failed by remember(path) { mutableStateOf(false) }
-    val picture by produceState(client.cachedPicture(path), path) {
-        if (value == null) value = client.picture(path, sent).also { failed = it == null }
+private fun PlanCard(text: String) {
+    val green = LocalPanes.current.green
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(green.copy(alpha = 0.07f)).border(1.dp, green.copy(alpha = 0.35f), shape).padding(14.dp), Arrangement.spacedBy(8.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Plan, null, Modifier.size(16.dp), tint = green)
+            Text("Plan", color = green, style = MaterialTheme.typography.labelLarge)
+        }
+        Markdown(text)
+    }
+}
+
+/** Pictures side by side; a tap on one opens them all full screen, from there. */
+@Composable
+fun Shots(client: VisionClient, shots: List<Shot>, gap: Dp = 10.dp, each: @Composable (Shot, open: () -> Unit) -> Unit) {
+    var viewing by remember { mutableStateOf<String?>(null) }
+    Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(gap)) { for (shot in shots) each(shot) { viewing = shot.path } }
+    viewing?.let { Look(client, shots, it) { viewing = null } }
+}
+
+/** Full screen from a chat, where one can also be given to another app. */
+@Composable
+private fun Look(client: VisionClient, shots: List<Shot>, start: String, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val doer = rememberDoer(client)
+    Viewer(client, shots, start, onClose, { shot ->
+        doer.run { hand(context, kept(context, shot.path, Message.baseName(shot.path)) { client.save(shot.path, shot.sent, it) }, share = true, client) }
+    })
+}
+
+/** A picture that lives on the computer: its place held while it comes. A video is its first frame, with a play button. */
+@Composable
+fun Picture(shot: Shot, client: VisionClient, modifier: Modifier, scale: ContentScale, onOpen: () -> Unit) {
+    var failed by remember(shot.path) { mutableStateOf(false) }
+    val picture by produceState(client.cachedPicture(shot.path), shot.path) {
+        if (value == null) value = client.picture(shot.path, shot.sent).also { failed = it == null }
     }
     val shape = RoundedCornerShape(16.dp)
     val bitmap = picture
+    val play = @Composable { Icon(Icons.Play, null, Modifier.size(40.dp).clip(CircleShape).background(Color(0x99000000)).padding(8.dp), tint = Color.White) }
     if (bitmap == null) {
-        val place = if (sent) modifier else Modifier.fillMaxWidth().aspectRatio(1.6f)
-        Box(place.clip(shape).background(LocalPanes.current.fill), Alignment.Center) {
-            if (failed) Text(caption.ifEmpty { Message.fileName(path) }, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+        val place = if (shot.sent) modifier else Modifier.fillMaxWidth().aspectRatio(1.6f)
+        Box(place.clip(shape).background(LocalPanes.current.fill).clickable(shot.video, "Open", onClick = onOpen), Alignment.Center) {
+            if (shot.video && failed) play()  // no still of it, and it plays all the same
+            else if (failed) Text(shot.caption.ifEmpty { Message.fileName(shot.path) }, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
             else CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         }
         return
     }
     val image = remember(bitmap) { bitmap.asImageBitmap() }
-    val name = caption.ifEmpty { if (Message.isVideo(path)) "Video" else "Picture" }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(contentAlignment = Alignment.Center) {
-            Image(image, name, modifier.clip(shape).clickable { full = true }, contentScale = scale)
-            if (Message.isVideo(path)) Icon(
-                Icons.Play, null, Modifier.size(40.dp).clip(CircleShape).background(Color(0x99000000)).padding(8.dp), tint = Color.White,
-            )
+            Image(image, shot.caption.ifEmpty { if (shot.video) "Video" else "Picture" }, modifier.clip(shape).clickable(onClickLabel = "Open", onClick = onOpen), contentScale = scale)
+            if (shot.video) play()
         }
-        if (caption.isNotEmpty()) Text(caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    if (full) Dialog({ full = false }, DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClickLabel = "Close") { full = false }, Alignment.Center) {
-            Image(image, name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        }
+        if (shot.caption.isNotEmpty()) Text(shot.caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

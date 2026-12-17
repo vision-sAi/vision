@@ -23,45 +23,61 @@ class ProjectsTest {
         val p = project("""{"id":"p","title":"Shop"}""")
         assertEquals("Shop", p.name)
         assertEquals("asleep", p.mood)
-        assertTrue(p.asks)
+        assertTrue(p.waits)
         assertEquals("worktree", p.settings["isolation"])
         assertEquals(3, p.settings.threadsAtOnce)
-        assertNull(p.reports)
+        assertNull(p.schedule)
         assertNull(Project.from(parseObject("""{"title":"no id"}""")!!))
-        assertFalse(project("""{"id":"p","settings":{"leash":"autonomous"}}""").asks)
+        assertFalse(project("""{"id":"p","settings":{"leash":"autonomous"}}""").waits)
     }
 
-    @Test fun `what a scout may do alone is said in one line`() {
-        val p = project("""{"id":"p","rules":[{"action":"land","label":"Land","rule":"does"},{"action":"publish","label":"Push","rule":"does"},
-            {"action":"send","label":"Send","rule":"never"},{"action":"fly","label":"Fly a kite","rule":"asks"}]}""")
-        assertEquals("On its own: landing branches; pushing and opening pull requests. Asks first: fly a kite. " +
-            "Never: sending email, messages or comments.", aloneWords(p.rules))
-        assertEquals("", aloneWords(emptyList()))
+    @Test fun `a scout is listed by its task and called by its name`() {
+        val p = project("""{"id":"p","title":"Shop release","goal":"Ship it\nby Friday","scout":{"name":"Atlas"}}""")
+        assertEquals("Shop release" to "Atlas", p.task to p.name)
+        assertEquals("Ship it", project("""{"id":"p","goal":"Ship it\nby Friday"}""").task)
+        assertEquals("Untitled scout", project("""{"id":"p"}""").name)
+        assertTrue(p.holds("RELEASE") && p.holds("atl") && p.holds("friday"))
+        assertFalse(p.holds("homelab"))
     }
 
-    @Test fun `its line says what needs you before anything else`() {
-        val asking = """{"id":"p","mood":"focused","approvals":[{"id":"a","state":"pending"},{"id":"b","state":"denied"}]}"""
-        assertEquals("1 needs you", line(asking))
-        assertEquals("3 need you", line(asking, mapOf("waiting_on_you" to 1, "ready_for_review" to 1, "working" to 4)))
+    @Test fun `only what was picked of a look is sent`() {
+        val drafted = Look("Pip", 32, "ears")
+        assertNull(ScoutPick(name = " ").body())
+        val pick = ScoutPick().picking(drafted.copy(hue = 140), drafted)
+        assertEquals(mapOf("hue" to 140), pick.body())
+        // The suggestion changes as the words do; what was picked by hand stays.
+        assertEquals(Look("Moss", 140, "curl"), pick.over(Look("Moss", 205, "curl")))
+        assertEquals(mapOf("name" to "Ada", "hue" to 140), pick.copy(name = " Ada ").body())
+    }
+
+    @Test fun `finished work to review is read, and nothing else that needs you`() {
+        val review = Review.from(parseObject("""{"kind":"review","id":"t","project":"p","task":"Shop","name":"Pip","hue":32,"trait":"ears","title":"Fix it","can_apply":true,"at":5}""")!!)!!
+        assertEquals("Shop · Pip", review.whose)
+        assertTrue(review.canApply)
+        assertNull(Review.from(parseObject("""{"kind":"approval","id":"a","project":"p"}""")!!))
+    }
+
+    @Test fun `its line says what there is to review before anything else`() {
+        assertEquals("2 to review", line("""{"id":"p","mood":"focused"}""", mapOf("waiting_on_you" to 1, "ready_for_review" to 2, "working" to 4)))
         assertEquals("Paused", line("""{"id":"p","status":"paused","mood":"focused"}"""))
-        assertEquals("Reporting…", line("""{"id":"p","checkin":{"running":5.0}}"""))
+        assertEquals("Working", line("""{"id":"p","checkin":{"running":5.0}}"""))
         assertEquals("Working", line("""{"id":"p","mood":"focused"}"""))
         assertEquals("Resting", line("""{"id":"p"}"""))
         fun next(seconds: Long) = line("""{"id":"p","checkin":{"schedule":{"repeat":"daily","next_run":${at + seconds}.0}}}""")
-        assertEquals("Next report in 40 min", next(2400))
-        assertEquals("Next report at 14:00", next(5 * 3600))
-        assertEquals("Next report 08:00 tomorrow", next(23 * 3600))
-        assertEquals("Next report Sat 09:00", next(48 * 3600))
+        assertEquals("In 40 min", next(2400))
+        assertEquals("At 14:00", next(5 * 3600))
+        assertEquals("08:00 tomorrow", next(23 * 3600))
+        assertEquals("Sat 09:00", next(48 * 3600))
     }
 
-    @Test fun `when it reports, in words and as it is sent back`() {
-        val weekly = Reports("weekly", "18:30", weekday = 6)
+    @Test fun `when it runs, in words and as it is sent back`() {
+        val weekly = Schedule("weekly", "18:30", weekday = 6)
         assertEquals("Sundays at 18:30", weekly.words(Locale.UK))
         assertEquals("""{"repeat":"weekly","time":"18:30","weekday":6}""", weekly.body().toString())
-        assertEquals("""{"repeat":"every","every_minutes":180}""", Reports("every", everyMinutes = 180).body().toString())
-        assertEquals("Only when asked", (null as Reports?).words())
-        assertEquals("Only when asked", weekly.copy(enabled = false).words())
-        assertNull(Reports.from(parseObject("""{"repeat":"off"}""")))
+        assertEquals("""{"repeat":"every","every_minutes":180}""", Schedule("every", everyMinutes = 180).body().toString())
+        assertEquals("Off", (null as Schedule?).words())
+        assertEquals("Off", weekly.copy(enabled = false).words())
+        assertNull(Schedule.from(parseObject("""{"repeat":"off"}""")))
     }
 
     @Test fun `a thread says where it is`() {
@@ -92,12 +108,6 @@ class ProjectsTest {
         assertEquals(listOf(" one", "-two", "+2", "+3"), hunks[0].lines)
         assertEquals(listOf("-z", "+y"), hunks[1].lines)
         assertEquals("1 commit · +4 −1", ThreadDiff(1, listOf(ThreadDiff.File("a", 4, 1), ThreadDiff.File("b.png", -1, -1)), 0, emptyList(), false).about)
-    }
-
-    @Test fun `a report's note names its threads`() {
-        assertEquals(listOf("“Fix it” finished: done"), reportLines("Thread “Fix it” finished: done"))
-        assertEquals(listOf("“A” finished: x", "“B” needs you: y?"), reportLines("2 threads stopped: “A” finished: x · “B” needs you: y?"))
-        assertNull(reportLines("Model switched to Opus"))
     }
 
     @Test fun `markdown on one line`() {

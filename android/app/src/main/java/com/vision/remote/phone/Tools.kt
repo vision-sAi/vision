@@ -19,7 +19,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * What a model on the phone can use mid-reply: the weather, the web, and the phone itself. Each use is a row in the reply,
  * as the computer's are. `inFront`: the app is on the screen, without which the phone lets it open nothing.
  */
-class Tools(context: Context, asking: Asking, private val inFront: () -> Boolean, musicApp: () -> String?) {
+class Tools(context: Context, asking: Asking, private val actions: Actions, private val inFront: () -> Boolean) {
     /** What a model called a tool with. Small ones get the kinds wrong, so a number may come as words. */
     class Given(private val fields: Map<String, Any?>) {
         fun words(key: String): String = fields[key]?.toString()?.trim()?.trim('"').orEmpty()
@@ -43,7 +43,6 @@ class Tools(context: Context, asking: Asking, private val inFront: () -> Boolean
     }
 
     private val life = Life(context, asking)
-    private val actions = Actions(context, musicApp)
 
     private suspend fun opening(what: suspend () -> String): String =
         if (inFront()) what() else throw IOException("Vision isn't on the screen, and the phone only lets it do that from there.")

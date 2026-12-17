@@ -54,8 +54,8 @@ data class LibraryItem(
     }
 }
 
-/** One remembered fact: its whole line in the file, which is what the computer drops it by, and the words in it. */
-data class MemoryFact(val line: String, val text: String)
+/** One remembered fact: its whole line in the file, which is what the computer drops it by, the words in it and the file it is in. */
+data class MemoryFact(val line: String, val text: String, val file: String = "")
 
 /** One memory file: the core, named "", is in every conversation; the others are read when one touches what they cover. */
 data class MemoryFile(val name: String, val about: String, val updated: Double?) {
@@ -73,7 +73,7 @@ data class MemoryFile(val name: String, val about: String, val updated: Double?)
 data class MemoryPage(val facts: List<MemoryFact>, val files: List<MemoryFile>) {
     companion object {
         fun from(o: JsonObject) = MemoryPage(
-            o.objects("facts").mapNotNull { f -> f.string("line")?.let { MemoryFact(it, f.string("text") ?: it) } },
+            o.objects("facts").mapNotNull { f -> f.string("line")?.let { MemoryFact(it, f.string("text") ?: it, f.string("topic").orEmpty()) } },
             o.objects("topics").mapNotNull { t -> t.string("name")?.let { MemoryFile(it, t.string("about").orEmpty(), t.double("updated")) } },
         )
     }
@@ -89,7 +89,10 @@ data class ScheduledTask(
     val every: Int?,        // minutes, for every
     val enabled: Boolean, val nextRun: Double?,
     val kind: String,       // task | reminder: the words come back as they are, with no model run
+    val chat: String = "",  // where a prompt is sent
 ) {
+    val isNew: Boolean get() = id.isEmpty()
+
     val isReminder: Boolean get() = kind == "reminder"
     val clock: LocalTime get() = runCatching { LocalTime.parse(time) }.getOrDefault(LocalTime.of(9, 0))
     val day: LocalDate? get() = date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
@@ -106,21 +109,33 @@ data class ScheduledTask(
         }
     }
 
-    /** What POST /scheduled is sent. The fields it isn't (the chat it was set from, its folder) stay as they are there. */
+    /** It is set for once, at a time already gone. */
+    fun isPast(now: ZonedDateTime): Boolean = repeat == "once" && day?.atTime(clock)?.isAfter(now.toLocalDateTime()) == false
+
+    /**
+     * What POST /scheduled is sent. For one it has, the fields it isn't (the chat it was set from, its folder) stay as
+     * they are there; a new one says what it is, and the chat it comes back to. A prompt needs one: with none it would be made a scout.
+     */
     fun body(): JsonObject = mapOf(
-        "id" to id, "title" to title, "prompt" to prompt, "repeat" to repeat, "enabled" to enabled, "time" to time.takeIf { repeat != "every" },
+        "id" to id.ifEmpty { null }, "kind" to kind.takeIf { isNew }, "chat" to chat.takeIf { isNew && it.isNotEmpty() },
+        "title" to title.takeUnless { isNew && it.isEmpty() }, "prompt" to prompt, "repeat" to repeat, "enabled" to enabled, "time" to time.takeIf { repeat != "every" },
         "date" to date.takeIf { repeat == "once" }, "weekday" to (weekday ?: 0).takeIf { repeat == "weekly" },
     ).toJson() as JsonObject
 
     companion object {
-        /** Null for a scout's own report, which is set on the scout. */
+        /** A new reminder, for the next full hour. */
+        fun fresh(now: ZonedDateTime): ScheduledTask = now.truncatedTo(ChronoUnit.HOURS).plusHours(1).let {
+            ScheduledTask("", "", "", "once", "%02d:00".format(Locale.ROOT, it.hour), it.toLocalDate().toString(), null, null, true, null, "reminder")
+        }
+
+        /** Null for a scout's schedule, which is set on the scout. */
         fun from(o: JsonObject): ScheduledTask? {
             val id = o.string("id") ?: return null
             val kind = o.string("kind") ?: "task"
             if (kind == "checkin") return null
             return ScheduledTask(
                 id, o.string("title").orEmpty(), o.string("prompt").orEmpty(), o.string("repeat") ?: "once", o.string("time") ?: "09:00",
-                o.string("date")?.ifEmpty { null }, o.int("weekday"), o.int("every_minutes"), o.bool("enabled") ?: true, o.double("next_run"), kind,
+                o.string("date")?.ifEmpty { null }, o.int("weekday"), o.int("every_minutes"), o.bool("enabled") ?: true, o.double("next_run"), kind, o.string("chat").orEmpty(),
             )
         }
     }

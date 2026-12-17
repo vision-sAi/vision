@@ -1,7 +1,5 @@
 package com.vision.remote.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -21,25 +18,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLocale
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vision.remote.core.ChatsState
-import com.vision.remote.core.Look
 import com.vision.remote.core.MemoryFact
 import com.vision.remote.core.Project
 import com.vision.remote.core.ProjectThread
-import com.vision.remote.core.Reports
-import com.vision.remote.core.aloneWords
+import com.vision.remote.core.Schedule
+import com.vision.remote.core.leash
 import com.vision.remote.core.line
 import com.vision.remote.core.oneLine
 import com.vision.remote.core.relative
@@ -62,7 +54,7 @@ private sealed class Within(val title: String, val from: Within?, val key: Strin
     class Talk(val thread: ProjectThread, from: Within) : Within("Conversation", from)
     data object NewThread : Within("New thread", Overview)
     data object Settings : Within("Settings", Overview)
-    data object Schedule : Within("Status reports", Settings)
+    data object Schedule : Within("Schedule", Settings)
     data object Running : Within("How it runs", Settings)
     class Model(val role: String, title: String) : Within(title, Running)
 
@@ -78,7 +70,7 @@ fun ProjectSheet(client: VisionClient, state: ChatsState, status: VisionClient.S
     var tab by remember { mutableStateOf(Tab.Threads) }
     val threads = rememberLoad(client, project.id, status.link == Link.Online) { client.threads(project.id) }
     val save: suspend (Array<out Pair<String, Any?>>) -> Unit = { client.saveProject(project.id, *it) }
-    Sheet(page.title.ifEmpty { project.name }, onClose, onBack = page.from?.let { { page = it } }) { close ->
+    Sheet(page.title.ifEmpty { project.task }, onClose, onBack = page.from?.let { { page = it } }) { close ->
         Slides(page, Within::depth, Within::key) { at ->
             when (at) {
                 Within.Overview -> Column(Modifier.fillMaxSize()) {
@@ -86,7 +78,7 @@ fun ProjectSheet(client: VisionClient, state: ChatsState, status: VisionClient.S
                         for (t in Tab.entries) Chip(t.name, tab == t) { tab = t }
                     }
                     when (tab) {
-                        Tab.Threads -> Overview(client, state, project, threads) { page = it }
+                        Tab.Threads -> Overview(state, project, threads) { page = it }
                         Tab.Library -> LibraryPage(client, project.id)
                         Tab.Memory -> ProjectMemory(client, project)
                     }
@@ -120,27 +112,18 @@ fun ProjectSheet(client: VisionClient, state: ChatsState, status: VisionClient.S
 }
 
 @Composable
-private fun Overview(client: VisionClient, state: ChatsState, project: Project, load: Load<Unit>, onGo: (Within) -> Unit) = PageBody {
-    val doer = rememberDoer(client)
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+private fun Overview(state: ChatsState, project: Project, load: Load<Unit>, onGo: (Within) -> Unit) = PageBody {
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
         Buddy(project.look, Mood.of(project.mood), 116.dp)
-        Text(project.line(state.counts(project), ZonedDateTime.now()), color = quiet, style = MaterialTheme.typography.bodyMedium)
+        ScoutState(project, state, MaterialTheme.typography.bodyMedium)
         if (project.goal.isNotEmpty()) Text(
             project.goal, Modifier.padding(16.dp, 6.dp), textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
         )
         Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(8.dp)) {
             Chip("New thread", true) { onGo(Within.NewThread) }
-            Chip(if (project.reporting) "Reporting…" else "Status report", false, !project.reporting && !doer.busy) {
-                doer.run {
-                    client.reportNow(project.id)
-                    client.toast("${project.name} is looking. Its report comes in the chat.")
-                }
-            }
             Chip("Settings", false) { onGo(Within.Settings) }
         }
     }
-    for (approval in project.approvals) ApprovalCard(client, project.copy(approvals = listOf(approval)), approval)
     val threads = state.threads[project.id].orEmpty()
     if (project.id !in state.listed && threads.isEmpty()) return@PageBody Loaded(load, Modifier.padding(top = 20.dp)) {}
     if (threads.isEmpty()) return@PageBody Nothing("No threads yet", "Talk to ${project.name} in the chat and it starts them, or start one yourself.")
@@ -202,6 +185,7 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
     val title = rememberTextFieldState(project.title)
     val instructions = rememberTextFieldState(project.instructions)
     var retiring by remember { mutableStateOf(false) }
+    val scheduled by rememberSaveable { mutableStateOf(project.schedule != null) }  // turned off just now, it can be turned on again
     val changed = listOfNotNull(
         ("scout" to mapOf("name" to name.text.trim().toString())).takeIf { name.text.trim().toString() != project.look.name && name.text.isNotBlank() },
         ("goal" to goal.text.trim().toString()).takeIf { goal.text.trim().toString() != project.goal && goal.text.isNotBlank() },
@@ -209,14 +193,19 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
         ("instructions" to instructions.text.trim().toString()).takeIf { instructions.text.trim().toString() != project.instructions },
     )
     PageBody {
-        LookPicker(project.look, Mood.of(project.mood), !doer.busy) { look -> doer.run { save(arrayOf("scout" to mapOf("hue" to look.hue, "trait" to look.trait))) } }
         Column {
-            Heading("Scout's name")
-            Group { WordsField(name, "Name") }
+            Heading("Task")
+            Group { WordsField(title, "What it is listed by") }
             Heading("Goal")
             Group { WordsField(goal, "What's the end result?", lines = 2..8) }
-            Heading("Project name")
-            Group { WordsField(title, "Project name") }
+            Heading("Name and look")
+            Group {
+                LookPicker(project.look, Mood.of(project.mood), !doer.busy, Modifier.padding(vertical = 10.dp)) { look ->
+                    doer.run { save(arrayOf("scout" to mapOf("hue" to look.hue, "trait" to look.trait))) }
+                }
+                Between(inset = false)
+                WordsField(name, "Name")
+            }
             Heading("Instructions (optional)")
             Group { WordsField(instructions, "How to work, what to avoid", lines = 2..10) }
         }
@@ -227,12 +216,13 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
             }
         }
         Group {
-            PickRow("Status reports", project.reports.words(LocalLocale.current.platformLocale), way = Icons.Right) { onGo(Within.Schedule) }
+            WaitRow(project.waits, !doer.busy) { doer.run { save(arrayOf("settings" to mapOf("leash" to leash(it)))) } }
             Between(inset = false)
-            SwitchRow("Ask before pushing or merging", aloneWords(project.rules), project.asks, !doer.busy) {
-                doer.run { save(arrayOf("settings" to mapOf("leash" to if (it) "checkins" else "autonomous"))) }
+            // Its words named a time; one that only works when asked has nothing to set here.
+            if (scheduled || project.schedule != null) {
+                PickRow("Schedule", project.schedule.words(LocalLocale.current.platformLocale), way = Icons.Right) { onGo(Within.Schedule) }
+                Between(inset = false)
             }
-            Between(inset = false)
             PickRow("How it runs", "", way = Icons.Right) { onGo(Within.Running) }
         }
         val about = listOf(if (project.folder.isEmpty()) "" else "Works in ${project.folder}", if (project.tokens > 0) "${tokens(project.tokens)} tokens written" else "")
@@ -240,11 +230,11 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
         if (about.isNotEmpty()) Note(about.joinToString(" · "))
         Group {
             if (project.paused) ActionRow("Resume", Icons.Play, enabled = !doer.busy) { doer.run { client.pauseProject(project.id, false) } }
-            else ActionRow("Pause", Icons.Stop, enabled = !doer.busy) { doer.run { client.pauseProject(project.id, true) } }
+            else ActionRow("Pause", Icons.Pause, enabled = !doer.busy) { doer.run { client.pauseProject(project.id, true) } }
             Between(inset = false)
             ActionRow("Retire scout", Icons.Trash, danger = true, enabled = !doer.busy) { retiring = true }
         }
-        Note(if (project.paused) "Paused: nothing new starts." else "Paused, nothing new starts until you resume it.")
+        Note(if (project.paused) "Paused: nothing new starts." else "While it's paused, nothing new starts.")
     }
     if (retiring) Confirm(
         "Retire ${project.name}?", "It leaves Scouts and its chat carries on as an ordinary one. Nothing is deleted.", "Retire", onClose = { retiring = false },
@@ -256,47 +246,20 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
     }
 }
 
-@Composable
-private fun LookPicker(look: Look, mood: Mood, enabled: Boolean, onPick: (Look) -> Unit) = Column(
-    Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally,
-) {
-    Buddy(look, mood, 116.dp)
-    Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
-        for (hue in Look.HUES) Box(
-            Modifier.press(enabled) { onPick(look.copy(hue = hue)) }.size(36.dp)
-                .then(if (hue == look.hue) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier).padding(5.dp)
-                .clip(CircleShape).background(Color.hsl(hue.toFloat(), 0.56f, 0.62f)).semantics {
-                    contentDescription = "Colour $hue"
-                    selected = hue == look.hue
-                },
-        )
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        for (trait in Look.TRAITS) Box(
-            Modifier.press(enabled) { onPick(look.copy(trait = trait)) }.clip(CircleShape)
-                .background(if (trait == look.trait) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f) else LocalPanes.current.fill).padding(8.dp)
-                .semantics {
-                    contentDescription = trait
-                    selected = trait == look.trait
-                },
-        ) { Buddy(look.copy(trait = trait), Mood.Curious, 40.dp, moving = false) }
-    }
-}
+private val REPEATS = listOf("off" to "Off", "daily" to "Every day", "weekdays" to "Weekdays", "weekly" to "Every week", "every" to "Every few hours")
 
-private val REPEATS = listOf("off" to "Only when asked", "daily" to "Every day", "weekdays" to "Weekdays", "weekly" to "Every week", "every" to "Every few hours")
-
-/** When it looks over its project and reports by itself. Each change is saved as it is made. */
+/** When it runs by itself. Each change is saved as it is made. */
 @Composable
 private fun SchedulePage(client: VisionClient, project: Project) {
     val doer = rememberDoer(client)
     var asking by remember { mutableStateOf(false) }
     val locale = LocalLocale.current.platformLocale
-    val now = project.reports?.takeIf(Reports::enabled)
-    fun set(to: Reports?) = doer.run { client.setReports(project.id, to) }
+    val now = project.schedule?.takeIf(Schedule::enabled)
+    fun set(to: Schedule?) = doer.run { client.setSchedule(project.id, to) }
     PageBody {
         Group(Modifier.padding(top = 8.dp)) {
-            DropRow("Reports", REPEATS, now?.repeat ?: "off", enabled = !doer.busy) { repeat ->
-                set(if (repeat == "off") null else (project.reports ?: Reports(repeat, weekday = ZonedDateTime.now().dayOfWeek.ordinal)).copy(repeat = repeat))
+            DropRow("Runs", REPEATS, now?.repeat ?: "off", enabled = !doer.busy) { repeat ->
+                set(if (repeat == "off") null else (project.schedule ?: Schedule(repeat, weekday = ZonedDateTime.now().dayOfWeek.ordinal)).copy(repeat = repeat))
             }
             if (now?.repeat == "weekly") {
                 Between(inset = false)
@@ -313,14 +276,11 @@ private fun SchedulePage(client: VisionClient, project: Project) {
                 PickRow("At", now.clock.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)), enabled = !doer.busy) { asking = true }
             }
         }
-        Note("It looks at what changed, works on its goal and reports in its chat.")
-        project.lastReport?.let { Note("Last one ${relative(it, ZonedDateTime.now())}.") }
+        Note("Each time, it looks at what changed and works on its task.")
+        project.lastRun?.let { Note("Last ran ${relative(it, ZonedDateTime.now())}.") }
     }
     if (asking && now != null) TimeDialog(now.clock, { asking = false }) { set(now.copy(time = it.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)))) }
 }
-
-/** What a rule about a scout can say. */
-val RULES = listOf("does" to "Does it", "asks" to "Asks first", "never" to "Never does it")
 
 @Composable
 private fun RunningPage(client: VisionClient, project: Project, save: Save, onModel: (String, String) -> Unit) {
@@ -330,7 +290,7 @@ private fun RunningPage(client: VisionClient, project: Project, save: Save, onMo
         Heading("Coordinating")
         Group {
             DropRow(
-                "Reports in the chat", listOf("all" to "Everything", "milestones" to "Milestones", "needs_you" to "Only when needed"), project.settings["updates"],
+                "Updates in the chat", listOf("all" to "Everything", "milestones" to "Milestones", "needs_you" to "Only when needed"), project.settings["updates"],
                 enabled = !doer.busy,
             ) { set("updates", it) }
             Between(inset = false)

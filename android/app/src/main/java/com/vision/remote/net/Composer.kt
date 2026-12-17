@@ -59,15 +59,19 @@ class Composer(
     init {
         text.setTextAndPlaceCursorAtEnd(drafts?.getString(owner, null).orEmpty())
         // Written as it changes, so a send (which empties it) or the app being closed leaves the store right.
-        scope.launch { snapshotFlow { text.text.toString() to shell }.collect { (words, inShell) -> keep(owner, if (inShell) "" else words) } }
+        scope.launch { snapshotFlow { text.text.toString() to shell }.collect { (words, inShell) -> keep(owner, aside ?: if (inShell) "" else words) } }
     }
+
+    /** What was typed and not sent when a sent message's Edit took the composer: it comes back when that is over. */
+    private var aside: String? = null
 
     private fun keep(chat: String, words: String) = drafts?.edit { if (words.isBlank()) remove(chat) else putString(chat, words) }
 
     /** Another chat on screen: what was typed here is put by for it, and what was put by for that one comes back. */
     fun follow(chat: String) {
         if (chat == owner) return
-        keep(owner, if (shell) "" else text.text.toString())
+        keep(owner, aside ?: if (shell) "" else text.text.toString())
+        if (aside != null) clear()  // a message being reworded stays as it was
         owner = chat
         shell = false
         text.setTextAndPlaceCursorAtEnd(drafts?.getString(chat, null).orEmpty())
@@ -87,10 +91,39 @@ class Composer(
             shell = false
             return
         }
-        if (client.talk.send(Outgoing(text.text.toString(), attachments.mapNotNull(Attachment::path)))) clear()
+        val typed = aside.orEmpty()
+        if (!client.talk.send(Outgoing(text.text.toString(), attachments.mapNotNull(Attachment::path)))) return
+        clear()
+        if (typed.isNotEmpty()) text.setTextAndPlaceCursorAtEnd(typed)
     }
 
+    /** A sent message's words and attachments to change; what is sent next takes its place, in a new chat. */
+    fun reword(message: Message) {
+        client.talk.rewrite(message)
+        if (client.talk.state.value.rewriting?.message == message) hold(Outgoing(message.text, message.attachments))
+    }
+
+    /** …after all not: what was being typed before it comes back. */
+    fun leaveAsItWas() {
+        client.talk.keepAsItWas()
+        val typed = aside.orEmpty()
+        clear()
+        text.setTextAndPlaceCursorAtEnd(typed)
+    }
+
+    private fun hold(message: Outgoing) {
+        val typed = aside ?: if (shell) "" else text.text.toString()
+        clear()
+        aside = typed
+        text.setTextAndPlaceCursorAtEnd(message.text)
+        attachments.addAll(message.attachments.map(::uploaded))
+    }
+
+    /** An attachment the computer has already. */
+    private fun uploaded(path: String) = Attachment(ids.incrementAndGet(), Message.fileName(path), Message.isMedia(path), client.cachedPicture(path), path)
+
     fun clear() {
+        aside = null
         uploads.values.forEach(Job::cancel)
         uploads.clear()
         attachments.clear()
@@ -106,12 +139,11 @@ class Composer(
 
     /** A message that comes back (taken out of the queue, or never sent) goes above whatever has been typed since. */
     fun takeBack(message: Outgoing) {
+        if (client.talk.state.value.rewriting != null) return hold(message)
         shell = false
         val typed = text.text.toString()
         text.setTextAndPlaceCursorAtEnd(listOf(message.text, typed).filter(String::isNotBlank).joinToString("\n"))
-        attachments.addAll(0, message.attachments.map {
-            Attachment(ids.incrementAndGet(), Message.fileName(it), Message.isMedia(it), client.cachedPicture(it), it)
-        })
+        attachments.addAll(0, message.attachments.map(::uploaded))
     }
 
     fun remove(attachment: Attachment) {

@@ -17,9 +17,10 @@ class SentenceCutter {
     }
 
     companion object {
-        /** Markdown as it would be read out: no code, addresses, stars or list marks. */
+        /** Markdown as it would be read out: no code, pictures, addresses, stars or list marks. */
         fun plain(text: String): String = text
             .replace(Regex("```[\\s\\S]*?(```|$)"), " ")
+            .replace(Regex("!\\[[^\\]]*]\\([^)]+\\)"), "")
             .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
             .replace(Regex("https?://\\S+"), "")
             .replace(Regex("(?m)^\\s*(#+|[-*•]|\\d+\\.)\\s+"), "")

@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -26,6 +28,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,12 +36,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -56,13 +61,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vision.remote.core.ChatInfo
 import com.vision.remote.core.ChatsState
+import com.vision.remote.core.Message
 import com.vision.remote.core.Project
+import com.vision.remote.core.Role
 import com.vision.remote.core.SearchHit
-import com.vision.remote.core.needYou
-import com.vision.remote.core.needs
+import com.vision.remote.core.folderName
+import com.vision.remote.core.SentenceCutter
+import com.vision.remote.core.toReview
+import com.vision.remote.core.holds
 import com.vision.remote.net.Pairing
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
+import java.io.IOException
 import kotlinx.coroutines.delay
 
 /** Every chat open on the computer: pinned ones first, then those at work, then the latest spoken in. */
@@ -85,8 +95,7 @@ fun ChatsDrawer(
     // The other paired computers' chats join in, each labelled with its computer.
     val chats = (state.chats.filter { it.project !in theirs } + links.chats).sortedWith(compareByDescending(ChatInfo::busy).thenByDescending(ChatInfo::updated))
         .filter { words.isEmpty() || state.name(it).contains(words, ignoreCase = true) || it.folder.contains(words, ignoreCase = true) }
-    val scouts = state.projects.sortedWith(compareByDescending<Project> { it.needs(state.counts(it)) }.thenBy(String.CASE_INSENSITIVE_ORDER, Project::name))
-        .filter { words.isEmpty() || it.name.contains(words, ignoreCase = true) || it.title.contains(words, ignoreCase = true) || it.goal.contains(words, ignoreCase = true) }
+    val scouts = state.scouts.filter { it.holds(words) }
     val (pinned, rest) = chats.partition(ChatInfo::pinned)
     // What was said inside them is the computer's to search: asked once the typing pauses.
     var hits by remember { mutableStateOf(emptyList<SearchHit>()) }
@@ -104,7 +113,7 @@ fun ChatsDrawer(
                 Text("Vision", Modifier.padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             }
             item("search") { SearchField(search, "Search chats") }
-            if ((words.isEmpty() && status.current != null) || scouts.isNotEmpty()) item("scouts") { ScoutsRow(state.needs, onScouts) }
+            if ((words.isEmpty() && status.current != null) || scouts.isNotEmpty()) item("scouts") { ScoutsRow(state.toReview, onScouts) }
             items(if (words.isEmpty()) scouts.take(FEW) else scouts, key = { "scout ${it.id}" }) { scout ->
                 ScoutRow(scout, state, Modifier.animateItem()) {
                     client.talk.openProject(scout)
@@ -169,7 +178,7 @@ fun ChatsDrawer(
 private const val FEW = 6
 
 @Composable
-private fun ScoutsRow(needs: Int, onClick: () -> Unit) = Box(Modifier.padding(top = 14.dp)) { PlaceRow(Icons.Stars, "Scouts", badge = needs, onClick = onClick) }
+private fun ScoutsRow(reviews: Int, onClick: () -> Unit) = Box(Modifier.padding(top = 14.dp)) { PlaceRow(Icons.Stars, "Scouts", badge = reviews, onClick = onClick) }
 
 /** A way to one of the computer's pages. */
 @Composable
@@ -191,10 +200,10 @@ private fun ChatsTitle(online: Boolean, onSaved: () -> Unit) = Row(Modifier.padd
     }
 }
 
-/** How many things wait for an answer. */
+/** How much finished work waits to be looked at. */
 @Composable
 fun Badge(count: Int) = Text(
-    "$count", Modifier.clip(CircleShape).background(LocalPanes.current.waiting).padding(horizontal = 8.dp, vertical = 1.dp).semantics { contentDescription = needYou(count) },
+    "$count", Modifier.clip(CircleShape).background(LocalPanes.current.green).padding(horizontal = 8.dp, vertical = 1.dp).semantics { contentDescription = toReview(count) },
     Color.White, style = MaterialTheme.typography.labelSmall,
 )
 
@@ -248,6 +257,8 @@ private fun ChatRow(
     modifier: Modifier, onOpen: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    if (renaming) WordsDialog("Rename chat", "", chat.title, "Its name", "Save", lines = 1..3, onClose = { renaming = false }) { client.talk.rename(chat.id, it) }
     val here = state.active?.id == chat.id
     val accent = MaterialTheme.colorScheme.primary
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -257,7 +268,7 @@ private fun ChatRow(
         Row(
             Modifier.fillMaxWidth().clip(shape)
                 .then(if (here) Modifier.background(accent.copy(alpha = 0.16f)).border(1.dp, accent.copy(alpha = 0.35f), shape) else Modifier)
-                .combinedClickable(onLongClickLabel = "Pin or close", onLongClick = { menu = true }, onClick = onOpen)
+                .combinedClickable(onLongClickLabel = "Look at it, rename, pin or close", onLongClick = { menu = true }, onClick = onOpen)
                 .semantics {
                     selected = here
                     if (chat.isElsewhere) stateDescription = if (chat.machine in away) "${chat.machineName} isn't answering" else "on ${chat.machineName}"
@@ -279,8 +290,8 @@ private fun ChatRow(
                     if (chat.onPhone) Icon(Icons.Phone, "On this phone", Modifier.size(14.dp), tint = quiet)
                     else if (chat.source == "terminal") Icon(Icons.Terminal, "In a terminal", Modifier.size(14.dp), tint = quiet)
                     else if (several) Icon(Icons.Computer, null, Modifier.size(14.dp), tint = quiet)
-                    // With more than one computer paired, every row says which one it is on first; the model follows and
-                    // gives way first when the line runs short.
+                    // With more than one computer paired, every row says which one it is on first; the model follows,
+                    // then the folder it works in, which gives way first when the line runs short.
                     val computer = when {
                         !several -> ""
                         chat.onPhone -> "Phone"
@@ -288,15 +299,19 @@ private fun ChatRow(
                         else -> status.current?.name.orEmpty()
                     }
                     val model = listOf(chat.model, if (chat.waiting || chat.effort.isEmpty()) "" else Picker.title(chat.effort)).filter(String::isNotEmpty).joinToString(" ")
-                    if (computer.isNotEmpty()) Text(computer, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                    if (model.isNotEmpty()) Text(
-                        if (computer.isEmpty()) model else "· $model", Modifier.weight(1f, fill = false), quiet, maxLines = 1,
+                    Text(
+                        listOf(computer, model, folderName(chat.folder).orEmpty()).filter(String::isNotEmpty).joinToString(" · "), color = quiet, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
         }
         Choices(menu, { menu = false }) {
+            Glance(chat, client)
+            if (!chat.isElsewhere) Choice("Rename", Icons.Edit) {
+                menu = false
+                renaming = true
+            }
             // Carried on on another computer: offered when this one can send it and there is somewhere to go.
             if (!chat.isElsewhere && !chat.onPhone && status.canContinue) for (target in status.others.filter { it.id !in away }) {
                 Choice("Continue on ${target.name}", Icons.Computer) {
@@ -314,6 +329,26 @@ private fun ChatRow(
             }
         }
     }
+}
+
+/** The end of a chat, over its menu: the last two things you said and what came back. */
+@Composable
+private fun Glance(chat: ChatInfo, client: VisionClient) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    var failed by remember { mutableStateOf(false) }
+    val said by produceState<List<Message>?>(null, chat.id) {
+        try { value = client.glance(chat) } catch (_: IOException) { failed = true }
+    }
+    Column(Modifier.width(272.dp).padding(horizontal = 14.dp, vertical = 8.dp).heightIn(max = 300.dp).clipToBounds(), Arrangement.spacedBy(8.dp)) {
+        val turns = said
+        if (turns.isNullOrEmpty()) Text(
+            if (failed) "Its messages can't be read right now." else if (turns == null) "Reading…" else "No messages yet", color = quiet, style = MaterialTheme.typography.bodySmall,
+        ) else for (turn in turns) if (turn.role == Role.User) Text(
+            turn.text.trim(), Modifier.align(Alignment.End).padding(start = 32.dp).clip(RoundedCornerShape(14.dp)).background(LocalPanes.current.fill).padding(11.dp, 7.dp),
+            maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+        ) else Text(SentenceCutter.plain(turn.text).replace(Regex("\\n{2,}"), "\n"), maxLines = 5, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+    }
+    HorizontalDivider(Modifier.padding(vertical = 4.dp), 0.75.dp, LocalPanes.current.line)
 }
 
 @Composable
