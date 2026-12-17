@@ -3356,7 +3356,7 @@ class Hub:
         records = checkins(self.projects.root / project["id"])
         schedule = None
         if task is not None:
-            schedule = {k: task.get(k) for k in ("id", "repeat", "time", "weekday", "every_minutes", "from", "until", "enabled", "next_run")}
+            schedule = {k: task.get(k) for k in ("id", "repeat", "date", "time", "weekday", "every_minutes", "from", "until", "enabled", "next_run")}
         running = next((started for cid, started in self._checkins.items() if project.get("chat") == cid), None)
         return {"schedule": schedule, "last": records[-1] if records else None, "running": running}
 
@@ -4996,7 +4996,10 @@ def create_app(hub: Hub) -> FastAPI:
             try:
                 if body.get("workdir"):
                     body["workdir"] = usable_folder(str(body["workdir"]))
-                project = hub.scout_from_task(scheduled_clean(body))
+                task = scheduled_clean(body)
+                if task["repeat"] == "once" and body.get("enabled", True) and not task["next_run"]:
+                    raise ValueError("that time has already passed")
+                project = hub.scout_from_task(task)
             except (TypeError, ValueError) as e:
                 raise HTTPException(status_code=400, detail=str(e))
             hub.log(f"scheduled job made scout {project['id']}: {project['title']!r}")
@@ -5088,15 +5091,26 @@ def create_app(hub: Hub) -> FastAPI:
         """One project, by its id or the start of one."""
         return hub.view_project(project_or_404(ref))
 
+    def scout_brief(text: str) -> dict:
+        from vision.projects import parse_brief
+        from vision.scheduled import next_run
+
+        try:
+            brief = parse_brief(text)
+            reports = brief["reports"]
+            if reports["repeat"] == "once" and next_run(reports, time.time()) is None:
+                raise ValueError("that time has already passed")
+            return brief
+        except (ValueError, OverflowError, OSError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+
     @app.post("/projects", dependencies=[Depends(bearer)])
     async def projects_save(body: dict) -> dict:
         """Make a project, or edit one (`id` set): {goal, title?, instructions?, workdir? | workdirs?,
         status?, settings?}. A new project with no folder works in the server's default one. Creation and edits may send
         `brief` in place of `goal`: the schedule is read out of its words too, and one that names no time has none."""
-        from vision.projects import parse_brief
-
         body = {k: v for k, v in body.items() if k != "chat"}  # the chat is the server's to set
-        brief = parse_brief(str(body.pop("brief") or "")) if "brief" in body else None
+        brief = scout_brief(str(body.pop("brief") or "")) if "brief" in body else None
         if brief is not None:
             if not brief["goal"]:
                 raise HTTPException(status_code=400, detail="say what it should do")
@@ -5126,9 +5140,9 @@ def create_app(hub: Hub) -> FastAPI:
         return hub.view_project(project)
 
     def scout_draft(body: dict) -> dict:
-        from vision.projects import brief_words, parse_brief, suggest_scout
+        from vision.projects import brief_words, suggest_scout
 
-        brief = parse_brief(str(body.get("text") or ""))
+        brief = scout_brief(str(body.get("text") or ""))
         others = [p.get("scout") or {} for p in hub.projects.list()]
         return {**brief, "words": brief_words(brief), "scout": suggest_scout(brief["goal"], others)}
 
@@ -5261,7 +5275,7 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/projects/{ref}/checkins", dependencies=[Depends(bearer)])
     async def project_checkins(ref: str, body: dict) -> dict:
-        """Set a scout's check-in schedule: {repeat: daily|weekdays|weekly|every|off, time?, weekday?,
+        """Set a scout's check-in schedule: {repeat: once|daily|weekdays|weekly|every|off, date?, time?, weekday?,
         every_minutes?, from?, until?, enabled?}; `off` removes it. Answers the project, with its `checkin`."""
         project = project_or_404(ref)
         old = hub.schedule.for_project(project["id"])
@@ -5269,7 +5283,7 @@ def create_app(hub: Hub) -> FastAPI:
             if old is not None:
                 hub.schedule.delete(old["id"])
         else:
-            fields = {k: body[k] for k in ("repeat", "time", "weekday", "every_minutes", "from", "until", "enabled") if k in body}
+            fields = {k: body[k] for k in ("repeat", "date", "time", "weekday", "every_minutes", "from", "until", "enabled") if k in body}
             try:
                 hub.schedule.upsert({**({"id": old["id"]} if old else {}), "kind": "checkin", "project": project["id"],
                                      "title": project["title"], "prompt": "", **fields})
