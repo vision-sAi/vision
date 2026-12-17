@@ -1661,6 +1661,46 @@
       { wait: 200, run: () => { window.__micGain = 1; } },
       { wait: 900, check: "sound over Vision's voice changes nothing", fn: () => (document.querySelector("#call").dataset.phase === "speaking" && callState() === "") && window.__stopped === 0 && !window.__sent.some((f) => f.type === "cancel") },
     ] },
+    // Unsent messages stay with their chat: through a switch, a new chat opening, and a chat going away.
+    unsent: { ...base, steps: [
+      { wait: 300, run: () => openRow("Fix the flaky upload test") },
+      { wait: 100, type: ["#input", "Also check the CI log"] },
+      { run: () => window.__emit("tauri://drag-drop", { paths: ["/home/me/trace.log"] }) },
+      { wait: 200, run: () => openRow("Compare NAS drives") },
+      { wait: 100, check: "another chat opens with an empty composer", fn: () => box().value === "" && document.querySelector("#attachments").hidden },
+      { check: "and the one left behind says Draft", fn: () => drafted().join() === "Fix the flaky upload test" },
+      { type: ["#input", "Which one is quietest?"] },
+      { run: () => openRow("Fix the flaky upload test") },
+      { wait: 100, check: "going back finds the words and the file", fn: () => box().value === "Also check the CI log" && document.querySelector("#attachments").textContent.includes("trace.log") },
+      { check: "and Draft moves to the other chat", fn: () => drafted().join() === "Compare NAS drives" },
+      { wait: 400, check: "both are kept for the next launch", fn: () => { const s = localStorage.getItem("unsent") ?? ""; return s.includes("Also check the CI log") && s.includes("x-trace.log") && s.includes("quietest"); } },
+      { key: ["#input", "Enter"] },
+      { wait: 400, check: "sending takes only this chat's, to this chat", fn: () => { const m = window.__sent.filter((f) => f.type === "message"); const s = localStorage.getItem("unsent");
+        return m.length === 1 && m[0].chat === "c1" && m[0].text === "Also check the CI log" && m[0].images.length === 1 && !s.includes("CI log") && s.includes("quietest"); } },
+      { click: ".side-row[data-action=new_chat]" },
+      { wait: 100, type: ["#input", "Plan a trip"] },
+      { key: ["#input", "Enter"] },
+      { type: ["#input", "and somewhere warm"] },
+      { frame: { ...CHATS[0], chat: "n1", title: "", opened: true } },
+      { wait: 100, check: "words typed while a new chat opens go along into it", fn: () => box().value === "and somewhere warm" && window.__sent.some((f) => f.type === "message" && f.chat === "n1" && f.text === "Plan a trip") },
+      { frame: { type: "chat_closed", chat: "n1" } },
+      { wait: 100, check: "a chat closed elsewhere leaves them on the new-chat page", fn: () => box().value === "and somewhere warm" && box().placeholder.startsWith("What should") },
+      { run: () => openRow("Fix the flaky upload test") },
+      { wait: 100, check: "and its own composer is empty again", fn: () => box().value === "" },
+      { frame: { ...CHATS[4], chat: "c5b" } },
+      { frame: { type: "chat_closed", chat: "c5", moved_to: "c5b" } },
+      { run: () => openRow("Compare NAS drives") },
+      { wait: 100, check: "a chat that moves takes its unsent message along", fn: () => box().value === "Which one is quietest?" },
+    ] },
+    // The app was closed with words unsent: they're back, with the picture that went with them; a month-old one isn't.
+    unsentkept: { ...base, stored: { unsent: JSON.stringify({
+      "http://127.0.0.1:8765\nc1": { text: "Also check the CI log", files: [{ name: "shot.png", path: "/up/shot.png" }], at: Date.now() - 3600e3 },
+      "http://127.0.0.1:8765\nc5": { text: "Which one is quietest?", files: [], at: Date.now() - 3600e3 },
+      "http://127.0.0.1:8765\nc6": { text: "stale", files: [], at: Date.now() - 40 * 864e5 } }) }, steps: [
+      { wait: 300, run: () => openRow("Fix the flaky upload test") },
+      { wait: 200, check: "the words and the picture are back", fn: () => box().value === "Also check the CI log" && !!document.querySelector("#attachments img") },
+      { check: "the other chat says Draft, the month-old one doesn't", fn: () => drafted().join() === "Compare NAS drives" },
+    ] },
     // The voice off: the button is greyed and says why.
     calloff: { ...base, voiceOn: false, transcribe: true, mic: {}, steps: [
       { wait: 300, click: "#talk" },
@@ -1708,6 +1748,10 @@
 
   function rowOf(label) { return [...document.querySelectorAll(".set-row")].find((r) => r.querySelector(".set-text > div")?.textContent.startsWith(label)); }
   function buttonIn(label, text) { return [...rowOf(label)?.querySelectorAll("button") ?? []].find((b) => b.textContent === text); }
+  function box() { return document.querySelector("#input"); }
+  function openRow(title) { [...document.querySelectorAll("#chats .chat-item")].find((r) => r.querySelector(".chat-name")?.textContent === title).click(); }
+  /** The sidebar rows marked Draft. */
+  function drafted() { return [...document.querySelectorAll("#chats .chat-item:has(.chat-draft) .chat-name")].map((n) => n.textContent); }
   function mic() { return document.querySelector("#mic"); }
   function gone(el) { return !el || el.hidden || getComputedStyle(el).display === "none"; }
   function press(init) { window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); }
