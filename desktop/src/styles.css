@@ -835,9 +835,15 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .picture:not([src]) { width: 240px; height: 140px; }
 .picture.missing { display: none; }
 .sent-picture { width: 120px; height: 90px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in; background: var(--panel); }
+.sent-video { position: relative; display: grid; place-items: center; padding: 0; overflow: hidden; cursor: pointer; }
+.sent-video img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.play-mark { position: relative; display: grid; place-items: center; padding: 8px; border-radius: 50%; background: rgba(0, 0, 0, 0.55); color: #fff; pointer-events: none; }
+.play-mark svg.icon { fill: currentColor; transform: translateX(1px); }
+.attachment .play-mark { padding: 6px; }
 .file-chip { display: inline-flex; align-items: center; gap: 5px; }
 .viewer { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.82); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; cursor: zoom-out; }
 .viewer img { max-width: calc(92 * var(--vw)); max-height: calc(86 * var(--vh)); border-radius: 8px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
+.viewer video { max-width: calc(92 * var(--vw)); max-height: calc(86 * var(--vh)); border-radius: 8px; outline: none; cursor: default; background: #000; }
 .viewer-caption { color: #ddd; font-size: 13px; }
 
 /* ---------------------------------------------------------------- shell commands */

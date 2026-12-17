@@ -83,6 +83,10 @@
     { role: "user", text: "nice. leave the release draft for me to review" },
     { role: "assistant", text: "Got it, I’ll leave the release draft alone. The icon choice and update workflow are still waiting for you.", duration_ms: 4200 },
   ] };
+  const VIDEO_CHAT = { ...HISTORY, c1: [
+    { role: "user", text: "why does it jump here?\n\n[Attached video: C:\\Users\\me\\.local\\share\\vision\\uploads\\20261024-101500-a1b2c3.mp4]\n[Video length 0:02; 1 frames in time order, open them to watch it]\n[Frame 0:00: C:\\Users\\me\\.local\\share\\vision\\uploads\\20261024-101500-a1b2c3-frames\\001.jpg]\n[Attached file: C:\\Users\\me\\.local\\share\\vision\\uploads\\20261024-101500-d4e5f6-sales.csv]" },
+    { role: "assistant", text: "The list redraws while the row is still sliding, so it lands twice.", duration_ms: 8200 },
+  ] };
   const base = { chats: CHATS, projects: PROJECTS, history: HISTORY };
 
   const thread = (id, title, state, ago, more = {}) => ({
@@ -556,6 +560,31 @@
       { check: "a sent file shows as a chip without its stamp", fn: () => document.querySelector(".file-chip")?.textContent === "sales.csv" },
       { check: "the attachment lines leave the bubble", fn: () => document.querySelector(".msg.user .bubble")?.textContent === "what's wrong with this chart?" },
       { check: "a reply's local picture loads and draws", fn: () => { const img = document.querySelector(".md .picture"); return img?.src.startsWith("blob:") && img.complete && img.naturalWidth > 0; } },
+    ] },
+
+    // Sent from a Windows computer, so its paths have backslashes.
+    video: { ...base, history: VIDEO_CHAT, steps: [
+      { wait: 400, check: "a sent video shows its first frame with a play mark", fn: () => document.querySelector(".sent-video img")?.naturalWidth > 0 && !!document.querySelector(".sent-video .play-mark svg") },
+      { check: "the frame is asked for by file name", fn: () => window.__fetched.includes("uploads/20261024-101500-a1b2c3.mp4") },
+      { check: "the video's lines for the model leave the bubble", fn: () => document.querySelector(".msg.user .bubble")?.textContent === "why does it jump here?" },
+      { check: "a Windows path shows as the file's name alone", fn: () => document.querySelector(".file-chip")?.textContent === "sales.csv" },
+      { check: "the clip itself isn't fetched until it's played", fn: () => !window.__fetched.some((p) => p.startsWith("videos/")) },
+      { click: ".sent-video" },
+      { real: 8000, check: "a click plays it full size, with controls", fn: () => { const v = document.querySelector("#viewer video"); return !document.querySelector("#viewer").hidden && v?.controls && v.videoWidth === 160; } },
+      { run: () => document.querySelector("#viewer video").click() },
+      { check: "a click on the video leaves it open", fn: () => !document.querySelector("#viewer").hidden },
+      { run: () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) },
+      { check: "Escape closes it and lets the video go", fn: () => document.querySelector("#viewer").hidden && !document.querySelector("#viewer video") },
+      { click: ".sent-video" },
+      { real: 8000, check: "it opens again", fn: () => document.querySelector("#viewer video")?.readyState >= 2 },
+    ] },
+    "video-converted": { ...base, badVideo: true, history: VIDEO_CHAT, steps: [
+      { wait: 400, click: ".sent-video" },
+      { real: 8000, check: "a format this computer can't play is converted and plays", fn: () => window.__fetched.includes("videos/20261024-101500-a1b2c3.mp4?h264") && document.querySelector("#viewer video")?.videoWidth === 160 },
+    ] },
+    "video-unplayable": { ...base, badVideo: "always", history: VIDEO_CHAT, steps: [
+      { wait: 400, click: ".sent-video" },
+      { real: 8000, check: "a format this computer can't play says so", fn: () => document.querySelector("#viewer .viewer-caption")?.textContent.includes("can't play") },
     ] },
 
     shell: { ...base, history: { ...HISTORY, c1: [...HISTORY.c1,
