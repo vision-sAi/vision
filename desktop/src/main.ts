@@ -1108,6 +1108,7 @@ function drawTranscript(jump: boolean) {
     box.append(node);
   });
   drawQueued();
+  drawRunning();
   stuck = pinned;
   if (pinned) box.scrollTop = box.scrollHeight;
   follow.disconnect();
@@ -1116,6 +1117,43 @@ function drawTranscript(jump: boolean) {
   if (typing?.isConnected) typing.focus({ preventScroll: true });  // its drawn bubble was put back: so is the caret
   bringFoundIntoView();
   refreshFind();
+}
+
+const runningRows = new Map<string, HTMLElement>(); // "<scout>/<thread>" → its row, kept so an update only changes its words
+
+/** A scout's running threads, a line each under its latest reply: what each is doing now, and a click opens it. */
+function drawRunning() {
+  const box = $("transcript");
+  const p = view === "scout" ? scouts.project(scouts.current) : undefined;
+  const list = p && p.chat === active && transcripts.has(p.chat) ? agents.runningIn(p.id) : [];
+  let wrap = box.querySelector<HTMLElement>(":scope > .running-threads");
+  const keys = new Set(list.map((t) => `${p!.id}/${t.id}`));
+  for (const k of runningRows.keys()) if (!keys.has(k)) runningRows.delete(k);
+  if (!list.length) { wrap?.remove(); return; }
+  if (!wrap) {
+    wrap = el("div", "running-threads");
+    // A streaming reply redraws the transcript every frame: the spinners carry on from where they were.
+    wrap.style.setProperty("--spun", `-${Math.round(performance.now() % 800)}ms`);
+    box.insertBefore(wrap, box.querySelector(":scope > .queued-wrap"));
+    follow.observe(wrap);
+  }
+  const open = agents.selectedIn(p!.id)?.id;
+  const rows = list.map((t) => {
+    const k = `${p!.id}/${t.id}`;
+    let row = runningRows.get(k);
+    if (!row) {
+      row = el("button", "running-row");
+      row.append(el("span", "state"), el("span", "running-title"), el("span", "running-doing"), icon("ChevronRight", 14));
+      row.onclick = () => agents.selectThread(p!.id, agents.selectedIn(p!.id)?.id === t.id ? null : t.id);
+      runningRows.set(k, row);
+    }
+    row.classList.toggle("selected", open === t.id);
+    row.querySelector(".state")!.className = "state " + (t.queued ? "waiting" : "running");
+    row.querySelector(".running-title")!.textContent = t.title || "Thread";
+    row.querySelector(".running-doing")!.textContent = agents.doing(t);
+    return row;
+  });
+  if (rows.length !== wrap.children.length || rows.some((r, i) => wrap!.children[i] !== r)) wrap.replaceChildren(...rows);
 }
 
 /** Messages waiting for the running reply to finish, as the server lists them. */
@@ -2123,7 +2161,7 @@ scouts.setHost({
   showBoard: () => act("agents"),
   changed: () => { drawSidebar(); drawScout(); },
 });
-agents.onRedraw(() => { if (view === "scout") drawScout(); });
+agents.onRedraw(() => { if (view === "scout") { drawScout(); drawRunning(); } });
 
 agents.setHost({
   http, toast, projectName, projects: () => projects,
