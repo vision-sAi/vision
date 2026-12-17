@@ -510,7 +510,8 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         path, body, _ = calls[0]
         self.assertEqual(path, "/projects")
-        self.assertEqual((body["goal"], body["title"], body["workdir"]), ("Fix it", "Fix it", os.getcwd()))
+        self.assertEqual((body["brief"], body["title"], body["workdir"]), ("Fix it", "Fix it", os.getcwd()))
+        self.assertIn("vision project run ab12", result.output)
         self.assertIn("vision project open ab12", result.output)
 
     def test_list_edit_and_archive(self):

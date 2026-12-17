@@ -56,6 +56,8 @@ class BriefTest(unittest.TestCase):
             "Every hour from 9am to 11pm, check the site": ("Check the site", {"repeat": "every", "every_minutes": 60, "from": "09:00", "until": "23:00"}),
             "Triage issues hourly between 9 and 5": ("Triage issues", {"repeat": "every", "every_minutes": 60, "from": "09:00", "until": "17:00"}),
             "Every 2 hours from 3 sites gather prices": ("From 3 sites gather prices", {"repeat": "every", "every_minutes": 120}),
+            "Read the news weekday mornings": ("Read the news", {"repeat": "weekdays", "time": "08:00"}),
+            "Review changes at 9": ("Review changes", {"repeat": "daily", "time": "09:00"}),
             "Summarise HN every weekday at 7:30": ("Summarise HN", {"repeat": "weekdays", "time": "07:30"}),
             "Digest new Rust crates every friday at 5pm": ("Digest new Rust crates", {"repeat": "weekly", "weekday": 4, "time": "17:00"}),
             "Ping me every evening at 6 with what changed": ("Ping me with what changed", {"repeat": "daily", "time": "18:00"}),
@@ -65,6 +67,13 @@ class BriefTest(unittest.TestCase):
         }
         for text, (goal, reports) in cases.items():
             self.assertEqual(projects.parse_brief(text), {"goal": goal, "reports": reports}, text)
+
+    def test_numbers_and_descriptions_in_the_goal_are_not_schedules(self):
+        for text in ("Look at 3 sites for bugs", "Look at 10 open issues", "Review the daily build", "Fix the weekly report",
+                     "Read daily news", "Check the weekday report", "Compare hourly rates", "Fix everyday bugs"):
+            self.assertEqual(projects.parse_brief(text), {"goal": text, "reports": {"repeat": "off"}})
+        self.assertEqual(projects.parse_brief("Review the weekly report every day at 8pm"),
+                         {"goal": "Review the weekly report", "reports": {"repeat": "daily", "time": "20:00"}})
 
     def test_the_words_the_apps_show(self):
         w = lambda text: projects.brief_words(projects.parse_brief(text))  # noqa: E731
@@ -85,7 +94,7 @@ class BriefTest(unittest.TestCase):
             brief = projects.parse_brief(text)
             again = projects.brief_text(brief["goal"], brief["reports"])
             self.assertEqual(projects.parse_brief(again)["reports"], brief["reports"], again)
-            self.assertEqual(projects.parse_brief(again)["goal"].rstrip("."), brief["goal"].rstrip("."), again)
+            self.assertEqual(projects.parse_brief(again)["goal"], brief["goal"], again)
         self.assertEqual(projects.brief_text("Add a feature", {"repeat": "daily", "time": "20:00"}), "Add a feature, every evening at 8 PM")
 
     def test_the_title_is_the_goals_until_one_is_written_or_given(self):
@@ -399,6 +408,51 @@ class CheckinServerTest(unittest.TestCase):
                 self.hub.threads[p["id"]] = _Threads([_t(state, updated=time.time())])
                 self.assertEqual(tc.post(f"/projects/{p['id']}/checkin", headers=self.auth).status_code, 409, state)
 
+    def test_a_scheduled_run_leaves_a_busy_chat_alone(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/scouts", json={"text": "Triage issues hourly", "workdir": self.dir.name}, headers=self.auth).json()
+            chat = asyncio_run(self.hub, self.hub.open_project_chat(p))
+            with patch.object(chat, "busy", True), patch.object(chat, "queue") as queue:
+                self.assertIsNone(asyncio_run(self.hub, self.hub.checkin(p["id"], why="scheduled")))
+                queue.assert_not_called()
+                self.assertEqual(tc.get(f"/projects/{p['id']}", headers=self.auth).json()["mood"], "focused")
+                self.assertEqual(self.hub._glance_scouts()[0]["line"], "working")
+            self.assertEqual(tc.get(f"/projects/{p['id']}", headers=self.auth).json()["mood"], "asleep")
+            self.assertIsNone(self.hub.checkin_view(self.hub.projects.get(p["id"]))["running"])
+
+    def test_a_run_reserves_the_scout_and_rechecks_it_after_reading_changes(self):
+        import asyncio
+
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/scouts", json={"text": "Triage issues hourly", "workdir": self.dir.name}, headers=self.auth).json()
+            pid = p["id"]
+            chat = asyncio_run(self.hub, self.hub.open_project_chat(p))
+            reading, release = threading.Event(), threading.Event()
+
+            def changes(*args):
+                if not reading.is_set():
+                    reading.set()
+                    release.wait(5)
+                return []
+
+            with patch.object(self.hub, "checkin_changes", changes), patch.object(chat, "queue") as queue:
+                first = asyncio.run_coroutine_threadsafe(self.hub.checkin(pid, why="scheduled"), self.hub.loop)
+                try:
+                    self.assertTrue(reading.wait(5))
+                    self.assertEqual(tc.post(f"/projects/{pid}/checkin", headers=self.auth).status_code, 409)
+                    tc.post(f"/projects/{pid}/pause", headers=self.auth)
+                finally:
+                    release.set()
+                self.assertIsNone(first.result(5))
+                queue.assert_not_called()
+            tc.post(f"/projects/{pid}/resume", headers=self.auth)
+            self.assertEqual(tc.post(f"/projects/{pid}/checkin", headers=self.auth).status_code, 200)
+            self._idle(chat.id)
+
     def test_a_scheduled_run_is_skipped_while_the_last_ones_threads_work(self):
         from fastapi.testclient import TestClient
 
@@ -529,6 +583,38 @@ class QuickScoutTest(unittest.TestCase):
                 return said[0]
             time.sleep(0.02)
         self.fail("nothing was said in its chat")
+
+    def test_cli_creates_edits_and_runs_the_same_scout_as_desktop(self):
+        from fastapi.testclient import TestClient
+        from typer.testing import CliRunner
+
+        from vision import cli
+
+        def serve(path, body=None, method="", **kwargs):
+            response = tc.request(method or ("GET" if body is None else "POST"), path, json=body, headers=self.auth)
+            response.raise_for_status()
+            return response.json()
+
+        def run(*args):
+            result = CliRunner().invoke(cli.app, ["project", *args])
+            self.assertEqual(result.exit_code, 0, (result.output, result.exception))
+            return result.output
+
+        with TestClient(self.server.create_app(self.hub)) as tc, patch.object(cli, "_serve_call", serve):
+            run("new", "Triage issues every day at 8pm", "--dir", self.dir.name, "--instructions", "Only read")
+            p, = self.hub.projects.list()
+            pid = p["id"]
+            self.assertEqual((p["goal"], p["instructions"], p["chat"]), ("Triage issues", "Only read", ""))
+            self.assertIn("every evening at 8 PM", run("show", pid))
+            run("edit", pid, "--title", "Triage")
+            self.assertEqual(self.hub.schedule.for_project(pid)["time"], "20:00")
+            run("edit", pid, "--goal", "Triage issues every hour")
+            due = self.hub.schedule.for_project(pid)["next_run"]
+            run("run", pid[:5])
+            self.assertEqual(self._said(p), "Triage issues")
+            self.assertEqual(self.hub.schedule.for_project(pid)["next_run"], due)
+            run("edit", pid, "--goal", "Triage issues")
+            self.assertIsNone(self.hub.schedule.for_project(pid))
 
     def test_a_long_goal_gets_a_short_title(self):
         from fastapi.testclient import TestClient

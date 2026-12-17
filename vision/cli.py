@@ -5151,7 +5151,7 @@ def _ago(ts: float) -> str:
 def _show_project(p: dict) -> None:
     status = "" if p.get("status") in (None, "active") else f"  {p['status']}"
     console.print(f"[bold]{escape(p['title'])}[/bold] [dim]{p['id']}{status}[/dim]")
-    rows = [("goal", p["goal"])]
+    rows = [("goal", p.get("brief") or p["goal"])]
     rows += [("folder", short_path(d)) for d in p.get("workdirs") or []] or [("folder", "the server's default")]
     if p.get("instructions"):
         rows.append(("instructions", p["instructions"]))
@@ -5179,12 +5179,12 @@ def project_new(goal: list[str] = typer.Argument(..., help="What the project is 
                 directory: str = typer.Option("", "--dir", "-d", help="The folder it works in (default: this one)."),
                 title: str = typer.Option("", "--title", "-t", help="A short name (default: from the goal)."),
                 instructions: str = typer.Option("", "--instructions", "-i", help="Standing instructions for every turn in it.")):
-    """Start a project: its chat is told the goal and instructions on every turn."""
-    body = {"goal": " ".join(goal), "title": title, "instructions": instructions,
+    """Create a scout. Include when it should run in the goal, or start it with project run."""
+    body = {"brief": " ".join(goal), "title": title, "instructions": instructions,
             "workdir": os.path.abspath(os.path.expanduser(directory or os.getcwd()))}
     p = _project_call("", body)
     _show_project(p)
-    console.print(f"[dim]open its chat with[/dim] vision project open {p['id']}")
+    console.print(f"[dim]run now[/dim] vision project run {p['id']}   [dim]open chat[/dim] vision project open {p['id']}")
 
 
 @project_app.command("list")
@@ -5263,18 +5263,25 @@ def project_show(ref: str = typer.Argument(..., help="The project's id, or the s
 
 @project_app.command("edit")
 def project_edit(ref: str = typer.Argument(..., help="The project's id, or the start of it."),
-                 goal: str = typer.Option(None, "--goal", "-g", help="A new goal."),
+                 goal: str = typer.Option(None, "--goal", "-g", help="The whole goal, including when to run. Omit the time to clear the schedule."),
                  title: str = typer.Option(None, "--title", "-t", help="A new name."),
                  instructions: str = typer.Option(None, "--instructions", "-i", help="New standing instructions (\"\" clears them)."),
                  directory: str = typer.Option(None, "--dir", "-d", help="A new folder.")):
     """Change a project; its chat takes the change from its next turn."""
-    body = {k: v for k, v in (("goal", goal), ("title", title), ("instructions", instructions)) if v is not None}
+    body = {k: v for k, v in (("brief", goal), ("title", title), ("instructions", instructions)) if v is not None}
     if directory is not None:
         body["workdir"] = os.path.abspath(os.path.expanduser(directory))
     if not body:
         raise SystemExit("nothing to change: give --goal, --title, --instructions or --dir")
     body["id"] = _project_call(ref)["id"]
     _show_project(_project_call("", body))
+
+
+@project_app.command("run")
+def project_run(ref: str = typer.Argument(..., help="The project's id, or the start of it.")):
+    """Run an idle scout now, without changing its schedule."""
+    _project_call(f"{ref}/checkin", {})
+    console.print(f"started [dim]{escape(ref)}[/dim]")
 
 
 @project_app.command("open")
@@ -5287,7 +5294,7 @@ def project_open(ref: str = typer.Argument(..., help="The project's id, or the s
 
 @project_app.command("archive")
 def project_archive(ref: str = typer.Argument(..., help="The project's id, or the start of it.")):
-    """Put a project away: it leaves the lists and its chat becomes an ordinary one. Nothing is deleted."""
+    """Retire a scout. Its chat and schedule are kept for when you resume it."""
     p = _project_call(ref, method="DELETE")
     console.print(f"archived {escape(p['title'])} [dim]({p['id']})[/dim]")
 

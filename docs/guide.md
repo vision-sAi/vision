@@ -863,12 +863,18 @@ a terminal:
 
 ```bash
 vision project new "fix the flaky server tests" --dir ~/code/vision --instructions "never push"
+vision project run <id>        # Run now, without changing the schedule
 vision project list            # --all includes archived ones
 vision project show <id>       # ids can be shortened to their first letters
 vision project edit <id> --instructions "…"   # the chat takes it from its next turn
 vision project open <id>       # joins the project's chat in this terminal
-vision project archive <id>    # off the lists; its chat carries on as an ordinary one
+vision project archive <id>    # keeps the chat and schedule for when you resume it
 ```
+
+Creating a scout leaves it idle. As on desktop, include the schedule in the goal, for example
+`vision project new "Triage new issues every weekday at 9 AM"`. Use `vision project show <id>` to see
+the full goal. Replacing it with `vision project edit <id> --goal "Triage new issues"` removes the schedule.
+Editing only the title, instructions or folder keeps the schedule.
 
 The quicker way in is from the chat you're already in. `/project` in a `vision` chat makes that chat a
 project's, as it is: the conversation carries on, in the same folder, and from its next turn it's the
@@ -968,7 +974,7 @@ A check-in is a turn of the project's chat on its own: it's told what
 changed since the last one (what its threads did, new commits in the folder, how long the computer
 slept), works on the goal as its autonomy allows, and ends with a short reply in its
 chat. One push follows if there's work to review (every time with `notify all`, never with `none`). A
-check-in is skipped while the project is paused or on call (ask) or the last run's threads are still working, stops after the project's `length`,
+check-in is skipped while the project is paused or on call (ask) or its chat or threads are working, stops after the project's `length`,
 and one missed while the computer slept runs once when it wakes. Check-ins are kept in
 `checkins.jsonl` beside the project; their schedules are tasks of kind `checkin` in the scheduled list.
 

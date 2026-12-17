@@ -460,17 +460,24 @@ def suggest_scout(goal: str, others: list[dict], scout: dict | None = None) -> d
 _TIME = r"(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?|noon|midnight)"
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _PARTS = {"morning": "08:00", "afternoon": "14:00", "evening": "18:00", "night": "21:00", "day": "09:00"}
-_LEAD = r"(?:[,;:]?\s*(?:and\s+|then\s+)?(?:(?:check(?:\s+in)?|report(?:\s+back)?|look|run|ping\s+me|tell\s+me|update\s+me)\s+)?)"
+# Only strip a lead verb after a separator. In "review the report every day", report is part of the goal.
+_LEAD = (r"(?:\s*(?:[,;:]\s*(?:(?:and|then)\s+)?|\b(?:and|then)\s+)"
+         r"(?:(?:check(?:\s+in)?|report(?:\s+back)?|look|run|ping\s+me|tell\s+me|update\s+me)\s+)?)?")
+# "weekly report" and "daily build" describe the job. A frequency on its own should
+# end a phrase or lead into a time or qualifier. "Look at 3 sites" counts sites.
+_AFTER_FREQUENCY = r"(?=$|[,.;:!?]|\s+(?:at|from|between|starting|beginning|and|then|for|with|to|on|in|until|if|when)\b)"
+_AT = r"(?:\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)|\d{1,2}[:.]\d{2}|noon|midnight|\d{1,2}(?=\s*(?:$|[,;!?]|\.(?!\d))))"
 _WHEN = [
     ("on_call", re.compile(_LEAD + r"\b(?:only\s+)?(?:when(?:ever)?\s+i\s+ask(?:\s+(?:it|you))?|on\s+call)\b", re.I)),
     ("every", re.compile(_LEAD + r"\bevery\s+(\d+|an?|one|two|three|four|five|six|eight|ten|twelve)\s+(hours?|hrs?|minutes?|mins?)\b", re.I)),
-    ("hourly", re.compile(_LEAD + r"\b(?:every\s+hour|hourly)\b", re.I)),
-    ("weekdays", re.compile(_LEAD + r"\b(?:every\s+|on\s+)?weekdays?(?:\s+(morning|afternoon|evening|night)s?)?(?:\s+at\s+" + _TIME + r")?", re.I)),
+    ("hourly", re.compile(_LEAD + r"\b(?:every\s+hour|hourly" + _AFTER_FREQUENCY + r")\b", re.I)),
+    ("weekdays", re.compile(_LEAD + r"\b(?:(?:every|on|each)\s+weekdays?|weekdays|weekday(?=\s+(?:morning|afternoon|evening|night))"
+                            r"|weekday" + _AFTER_FREQUENCY + r")\b(?:\s+(morning|afternoon|evening|night)s?)?(?:\s+at\s+" + _TIME + r")?", re.I)),
     ("weekly", re.compile(_LEAD + r"\b(?:every|on|each)\s+(" + "|".join(_DAYS) + r")s?(?:\s+(morning|afternoon|evening|night))?(?:\s+at\s+" + _TIME + r")?", re.I)),
-    ("weekly", re.compile(_LEAD + r"\b(?:weekly|every\s+week|once\s+a\s+week)(?:\s+at\s+" + _TIME + r")?", re.I)),
-    ("daily", re.compile(_LEAD + r"\b(?:every|each)\s+(morning|afternoon|evening|night|day)(?:\s+at\s+" + _TIME + r")?", re.I)),
-    ("daily", re.compile(_LEAD + r"\b(?:daily|once\s+a\s+day)(?:\s+at\s+" + _TIME + r")?", re.I)),
-    ("daily", re.compile(_LEAD + r"\b(?:tonight|in\s+the\s+(morning|afternoon|evening))?\s*at\s+" + _TIME + r"\b", re.I)),
+    ("weekly", re.compile(_LEAD + r"\b(?:weekly" + _AFTER_FREQUENCY + r"|every\s+week|once\s+a\s+week)\b(?:\s+at\s+" + _TIME + r")?", re.I)),
+    ("daily", re.compile(_LEAD + r"\b(?:every|each)\s+(morning|afternoon|evening|night|day)\b(?:\s+at\s+" + _TIME + r")?", re.I)),
+    ("daily", re.compile(_LEAD + r"\b(?:daily" + _AFTER_FREQUENCY + r"|once\s+a\s+day)\b(?:\s+at\s+" + _TIME + r")?", re.I)),
+    ("daily", re.compile(_LEAD + r"\b(?:tonight|in\s+the\s+(morning|afternoon|evening))?\s*at\s+(" + _AT + r")\b", re.I)),
 ]
 _NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "eight": 8, "ten": 10, "twelve": 12}
 # After "every 2 hours": the hours it keeps to ("from 9am to 11pm", "between 9 and 5"), or just when it starts
@@ -554,9 +561,9 @@ def parse_brief(text: str) -> dict:
     goal = text
     if found is not None:
         cut = found.start()
-        if cut == 0:  # "Ping me every evening…": the lead verb is the sentence's own, so it stays
-            cut = re.match(_LEAD, found.group(0), re.I).end()
-        goal = text[:cut] + text[end:]
+        if text[:cut].rstrip().endswith((".", "!", "?")) and text[end:].startswith("."):
+            end += 1  # brief_text put the schedule in a sentence of its own
+        goal = text[:cut] + " " + text[end:]
     goal = re.sub(r"\s+([,.;:!?])", r"\1", goal)
     goal = re.sub(r"\s{2,}", " ", goal).strip(" ,;:-")
     goal = re.sub(r"\s+(?:and|then)$", "", goal, flags=re.I).strip(" ,;:-")
@@ -617,8 +624,8 @@ def _working_mood(activity: str) -> str:
     return "curious" if re.search(r"inspecting|searching|reading|delegating", activity or "") else "focused"
 
 
-def mood(project: dict, threads: list[dict], now: float | None = None) -> str:
-    """How the project's scout looks right now, from its threads (the buddy's moods), by
+def mood(project: dict, threads: list[dict], now: float | None = None, *, chat_busy: bool = False) -> str:
+    """How the project's scout looks right now, from its chat and threads, by
     precedence: worried (a thread failed and is still open) > focused / curious (working) > proud (work
     ready to review, or landed in the last PROUD_S) > asleep."""
     now = time.time() if now is None else now
@@ -631,6 +638,8 @@ def mood(project: dict, threads: list[dict], now: float | None = None) -> str:
         if working:
             moods = {_working_mood(t.get("activity") or "") for t in working}
             return "focused" if "focused" in moods else "curious"
+        if chat_busy:
+            return "focused"
     if any(t.get("state") == "ready_for_review" or now - float(t.get("landed") or 0) < PROUD_S for t in threads):
         return "proud"
     return "asleep"
