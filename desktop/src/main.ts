@@ -434,7 +434,8 @@ function handle(ev: Json) {
         notify(c?.title || "Vision", ev.error ? `Stopped: ${ev.error}` : said.slice(0, 160) || "Replied", "replies");
       }
       if (!ev.busy) loadHistory(chat);  // the server's transcript is the one to keep (it times each part)
-      if (!ev.busy && chat === active) usage.refreshRing();  // the reply spent some: the ring reads again (once a minute at most)
+      // What the reply said of its limits moves the ring at once; one that said nothing has them read again.
+      if (!usage.seen(ev.usage) && !ev.busy && chat === active) usage.refreshRing();
       drawSidebar();
       if (chat === active) { drawQuestion(); drawDock(); }
       break;
@@ -942,12 +943,12 @@ function drawBadge() {
 }
 
 function drawHeader() {
-  $("usage-ring").hidden = view !== "chat";  // top right in a chat, as on the phone
+  $("usage-ring").hidden = view !== "chat" && view !== "scout";  // top right in a chat, a scout's too, as on the phone
   { // Changes (and Undo) for a chat the server runs; a terminal's chat has /diff and /rewind there.
     const c = view === "chat" && !draft && active ? chats.get(active) : undefined;
     $("changes-btn").hidden = !c || c.source === "terminal";
   }
-  usage.drawRing();  // another chat may run on another brain
+  usage.followChat();  // another chat may run on another brain
   $("chat-title").title = "";
   $("chat-folder").classList.remove("head-folder");
   $("chat-folder").title = "";
@@ -1792,6 +1793,7 @@ async function forgetComputer(url?: string) {
 
 /** What one computer showed goes, before another's comes in. */
 function forgetAll() {
+  usage.forget();
   chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; machine = ""; lastDefaults = { modelLabel: "" };
 }
 

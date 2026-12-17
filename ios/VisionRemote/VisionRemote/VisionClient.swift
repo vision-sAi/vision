@@ -76,6 +76,7 @@ final class VisionClient: ObservableObject {
     /// so the Usage sheet opens on it straight away.
     @Published private(set) var usage: UsageReport?
     @Published private(set) var usageFetchedAt: Date?
+    private var usageSeenAt: Date?   // when a reply last said its own limits, so the ring needn't have them read
     @Published private(set) var usageRefreshing = false
     @Published private(set) var usageError: String?
     static let usageInterval: TimeInterval = 5 * 60
@@ -477,6 +478,7 @@ final class VisionClient: ObservableObject {
         voiceJustSetUp = false
         canSetUpVoice = false
         usageFetchedAt = nil
+        usageSeenAt = nil
         usageError = nil
         providers = []
         for cache in [uploadCache, replyImageCache, thumbCache] { cache.removeAllObjects() }
@@ -1591,6 +1593,7 @@ final class VisionClient: ObservableObject {
             splitAt[chat] = 0
             finishStreaming(chat, text: text, error: ev["error"] as? String ?? "", durationMs: ev["duration_ms"] as? Int)
             let stillBusy = ev["busy"] as? Bool ?? false
+            if let seen = ev["usage"] as? [String: Any] { takeUsage(seen) }
             setBusy(chat, stillBusy)
             questionsByChat[chat] = nil
             if onScreen { pendingQuestions = nil }
@@ -2477,20 +2480,56 @@ final class VisionClient: ObservableObject {
         try await JSONDecoder().decode([SessionRow].self, from: perform(request("sessions")))
     }
 
-    /// Subscription usage for every provider (each is a CLI call on the machine; a few seconds).
-    func fetchUsage() async throws -> UsageReport {
-        var query: [String: String] = ["provider": "all"]
+    /// Subscription usage for every provider, or one (each is a CLI call on the machine; a few seconds).
+    func fetchUsage(_ provider: String = "all") async throws -> UsageReport {
+        var query: [String: String] = ["provider": provider]
         if let id = activeChatID { query["chat"] = id }
         return try await JSONDecoder().decode(UsageReport.self, from: perform(request("usage", query: query)))
     }
 
-    /// Fetch usage now; a failure keeps the last report on screen.
+    /// What a reply said of its own provider's limits as it ended: the ring and the sheet move at once.
+    private func takeUsage(_ seen: [String: Any]) {
+        let windows = (seen["windows"] as? [[String: Any]] ?? []).compactMap { w in
+            (w["label"] as? String).map {
+                UsageReport.Window(label: $0, usedPercent: (w["used_percent"] as? NSNumber)?.doubleValue,
+                                   resetsAt: (w["resets_at"] as? NSNumber)?.doubleValue, resets: w["resets"] as? String)
+            }
+        }
+        if usage?.take(seen: windows, of: seen["provider"] as? String ?? "") == true { usageSeenAt = Date() }
+    }
+
+    /// For the ring, as a chat comes online and after a reply that didn't say its limits itself: at most once a
+    /// minute. One asked for sooner waits for the minute to end (the caller's next task cancels the wait).
+    func refreshUsageForRing() async {
+        if usage != nil, let at = usageSeenAt, -at.timeIntervalSinceNow < 5 { return }
+        if let at = usageFetchedAt {
+            let wait = 60 + at.timeIntervalSinceNow
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            if Task.isCancelled { return }
+        }
+        await Task { await self.refreshUsage() }.value   // its own task: a reply starting doesn't cut it off
+    }
+
+    /// Fetch usage now; a failure keeps the last report on screen. Once the providers are known each is asked on
+    /// its own and shown as it answers, so a slow one holds up nobody.
     func refreshUsage() async {
         guard !usageRefreshing else { return }
         usageRefreshing = true
         defer { usageRefreshing = false }
         do {
-            usage = try await fetchUsage()
+            let known = usage?.providers.map(\.provider) ?? []
+            if known.isEmpty {
+                usage = try await fetchUsage()
+            } else {
+                try await withThrowingTaskGroup(of: UsageReport.self) { group in
+                    for provider in known { group.addTask { try await self.fetchUsage(provider) } }
+                    for try await part in group {
+                        for row in part.providers {
+                            if let i = usage?.providers.firstIndex(where: { $0.provider == row.provider }) { usage?.providers[i] = row }
+                        }
+                    }
+                }
+            }
             usageFetchedAt = Date()
             usageError = nil
         } catch {

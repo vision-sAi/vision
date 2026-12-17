@@ -496,9 +496,36 @@ def use_codex_reset(credit_id: str | None = None) -> dict:
 
 
 def _claude_data(brain) -> dict:
-    data = _claude_windows(brain)
-    data["banked"] = claude_banked()
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:  # two slow reads, side by side
+        banked = pool.submit(claude_banked)
+        data = _claude_windows(brain)
+        data["banked"] = banked.result()
     return data
+
+
+def _claude_seen_windows(usage: dict | None) -> list[dict]:
+    """The windows in the rate-limit event Claude sends with a reply (brain.last_usage)."""
+    labels = {"five_hour": "Current session", "seven_day": "Current week", "seven_day_overage_included": "Current week (incl. extra usage)"}
+    wins = ((usage or {}).get("info") or {}).get("unifiedWindows") or {}
+    return [_window(labels.get(k, k), float(w.get("utilization") or 0) * 100, w.get("resetsAt")) for k, w in wins.items()]
+
+
+def usage_seen(brain, since: float = 0) -> dict | None:
+    """What the reply that just ended said of its provider's limits: {"provider", "windows", "at"}, or None
+    when it said nothing since `since`. Reads memory or a local file only, so the apps' rings can move as a
+    reply ends instead of waiting on a CLI. Only the windows it names: a model's own week isn't among them."""
+    provider = getattr(brain, "provider", "")
+    if provider == "claude":
+        usage = getattr(brain, "last_usage", None) or {}
+        at, windows = usage.get("at") or 0, _claude_seen_windows(usage)
+    elif provider == "codex" and hasattr(brain, "_rollout_rate_limits"):
+        found = brain._rollout_rate_limits() or {}
+        at, windows = found.get("at") or 0, _codex_windows(found.get("rate_limits") or {})
+    else:
+        return None
+    return {"provider": provider, "windows": windows, "at": at} if windows and at >= since else None
 
 
 def _claude_windows(brain) -> dict:
@@ -517,10 +544,8 @@ def _claude_windows(brain) -> dict:
     usage = brain.last_usage or brain.cached_usage()
     if not usage:
         return {"windows": [], "error": "No usage data yet. Ask Vision something first."}
-    labels = {"five_hour": "Current session", "seven_day": "Current week", "seven_day_overage_included": "Current week (incl. extra usage)"}
-    wins = (usage.get("info") or {}).get("unifiedWindows") or {}
     return {
-        "windows": [_window(labels.get(k, k), float(w.get("utilization") or 0) * 100, w.get("resetsAt")) for k, w in wins.items()],
+        "windows": _claude_seen_windows(usage),
         "source": "snapshot",
         "at": usage.get("at") or None,
         "notes": ["from the last reply's rate-limit event"],
@@ -538,11 +563,7 @@ def _codex_window_label(mins: int) -> str:
     return "Current window"
 
 
-def _codex_data(brain) -> dict:
-    limits = brain.rate_limits()
-    if not limits:
-        return {"windows": [], "error": "No Codex usage yet: ask something first, or run `codex login`."}
-    rl = limits["rate_limits"]
+def _codex_windows(rl: dict) -> list[dict]:
     windows = []
     for key, default in (("primary", "Current session"), ("secondary", "Current week")):
         w = rl.get(key) or {}
@@ -551,6 +572,15 @@ def _codex_data(brain) -> dict:
         mins = w.get("window_minutes") or 0
         label = default if not mins else _codex_window_label(mins)
         windows.append(_window(label, w.get("used_percent"), w.get("resets_at")))
+    return windows
+
+
+def _codex_data(brain) -> dict:
+    limits = brain.rate_limits()
+    if not limits:
+        return {"windows": [], "error": "No Codex usage yet: ask something first, or run `codex login`."}
+    rl = limits["rate_limits"]
+    windows = _codex_windows(rl)
     notes = []
     credits = rl.get("credits") or {}
     if credits.get("unlimited"):

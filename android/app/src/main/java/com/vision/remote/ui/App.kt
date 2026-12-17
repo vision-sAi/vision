@@ -398,8 +398,8 @@ private val greeting = listOf("What are we on?", "What's next?", "Where were we?
 
 /**
  * The top bar's usage ring: the percent used inside a ring that fills to it, green under 60, yellow under 85 and red past
- * that, as the widgets have it. A dash until the computer's usage has been read; read again as the chat comes online and
- * after each reply, at most once a minute.
+ * that, as the widgets have it. A dash until the computer's usage has been read; it moves as a reply ends when
+ * the reply says its limits, else is read again, at most once a minute.
  */
 @Composable
 private fun UsageRing(client: VisionClient, state: ChatsState, status: VisionClient.Status, onClick: () -> Unit) {

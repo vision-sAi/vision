@@ -130,6 +130,14 @@ class PagesTest {
     }
 
     @Test
+    fun aReplyMovesOnlyTheWindowsItSpeaksOf() {
+        val card = UsageCard.from(parseObject("""{"provider":"claude","source":"snapshot","at":5,"windows":[{"label":"Current session","used_percent":5},{"label":"Fable","used_percent":40}]}""")!!)!!
+        val seen = card.seen(parseObject("""{"provider":"claude","windows":[{"label":"Current session","used_percent":9},{"label":"Current week","used_percent":28}]}""")!!)
+        assertEquals(listOf("Current session" to 9.0, "Fable" to 40.0, "Current week" to 28.0), seen.windows.map { it.label to it.used })
+        assertNull(seen.asOf)
+    }
+
+    @Test
     fun aNewReminderIsForTheNextFullHour() {
         val late = ZonedDateTime.parse("2026-12-10T23:20:00Z")
         val fresh = ScheduledTask.fresh(late).copy(prompt = "Call")

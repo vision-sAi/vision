@@ -1801,6 +1801,13 @@ class Chat:
                 await loop.run_in_executor(None, self.save_checkpoints)  # under the session id the turn ended with
             except Exception as e:  # noqa: BLE001
                 self.log(f"  checkpoints not saved: {e}")
+        try:
+            from vision.usage import usage_seen
+
+            seen = await loop.run_in_executor(None, usage_seen, self.brain, started)
+        except Exception as e:  # noqa: BLE001  (a figure in a ring must never hold a reply back)
+            self.log(f"  usage not read: {e}")
+            seen = None
         self.updated = time.time()
         self.post({
             "type": "done",
@@ -1812,6 +1819,7 @@ class Chat:
             "history_id": self.history_id,
             "model": model,
             "duration_ms": took,
+            **({"usage": seen} if seen else {}),
         })
         self.log(f"  {'✗ ' + error if error else '✓'} {time.time() - started:.1f} s")
         if self.project and text.startswith(CHECKIN_PREFIX):

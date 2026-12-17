@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vision.remote.core.UsageCard
 import com.vision.remote.core.relative
 import com.vision.remote.net.VisionClient
@@ -41,7 +42,9 @@ import kotlin.math.roundToInt
 /** How much of each subscription is used, when it resets, and the resets saved up. */
 @Composable
 fun UsagePage(client: VisionClient) {
-    val load = rememberLoad(client) { client.usage() }
+    val load = rememberLoad(client) { client.readUsage(); client.usageSeen.value.orEmpty() }
+    val seen by client.usageSeen.collectAsStateWithLifecycle()
+    LaunchedEffect(seen) { seen?.let { load.value = it } }  // what's known shows at once, and each provider as it answers
     val doer = rememberDoer(client)
     var said by remember { mutableStateOf(emptyMap<String, Pair<Boolean, String>>()) }  // what came of a reset, by provider
     Loaded(load) { cards ->
