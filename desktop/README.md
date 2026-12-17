@@ -18,6 +18,9 @@ The address and key are kept in the app's config folder (`~/.config/com.vision.d
 - `!command` runs a command on the computer, in the chat's folder.
 - A message you haven't sent stays with its chat, files too, when you switch chats or close the app; the chat's
   row says **Draft** until you send or clear it.
+- A reply that ends in a chat you aren't looking at leaves a violet dot by the time in its row until you open it,
+  through a restart too. One that was under way when the app closed or lost its connection is marked once it's back;
+  one that began and ended in between isn't (the server doesn't say).
 - Esc stops the reply (or closes whatever is open).
 - Ctrl/Cmd-N new chat, Ctrl/Cmd-K search, Ctrl/Cmd-B sidebar, Ctrl/Cmd-Shift-M model, Ctrl/Cmd-, settings.
 

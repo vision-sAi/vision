@@ -18,6 +18,10 @@
     chat("c6", "Homelab backup plan", 50 * D, { folder: "~" }),
     chat("sc1", "Vision desktop app", 120, { project: "p1" }),
   ];
+  const FIRST = "Fix the flaky upload test", TRIP = "Weekend plans in Austin", PLAN = "Homelab backup plan", BEDS = "Plan the garden beds";
+  const began = (chat, more = {}) => ({ frame: { type: "start", chat, text: "go on", ...more } });
+  const reply = (chat, more = {}) => ({ frame: { type: "done", chat, text: "All done.", error: "", busy: false, duration_ms: 900, ...more } });
+  const LONG_TITLE = "Compare NAS drives for the rack by noise, price and power draw";
   // GET /sessions: every earlier conversation, any provider, newest first (the History sheet).
   const SESSIONS = [
     { id: "s-1", title: "Fix the flaky upload test", age: "10m", updated: now - 600, provider: "claude", model: "Opus 5.5", effort: "high", current: true, chat: "c1" },
@@ -1723,6 +1727,90 @@
       { wait: 200, check: "the words and the picture are back", fn: () => box().value === "Also check the CI log" && !!document.querySelector("#attachments img") },
       { check: "the other chat says Draft, the month-old one doesn't", fn: () => drafted().join() === "Compare NAS drives" },
     ] },
+    // A reply ending where nobody is looking marks its chat until it's looked at.
+    unread: { ...base, chats: [...CHATS, chat("c7", BEDS, 5000)], steps: [
+      { wait: 300, run: () => { look(true); openRow(FIRST); } },
+      { wait: 100, check: "nothing is unread to begin with", fn: () => unreadRows() === "" },
+      { run: () => { window.__flashed = 0; new MutationObserver(() => { if (unreadRows().includes(FIRST)) window.__flashed++; }).observe(document.querySelector("#chats"), { childList: true, subtree: true }); } },
+      began("c1"), reply("c1"),
+      { wait: 200, check: "a reply ending in front of you never marks its chat", fn: () => unreadRows() === "" && !window.__flashed },
+      began("c6"),
+      { wait: 100, check: "nor does one still being written", fn: () => unreadRows() === "" },
+      reply("c6"),
+      { wait: 100, check: "one ending in another chat marks it, with its time still there", fn: () => unreadRows() === PLAN && !!rowNamed(PLAN).querySelector(".chat-when")?.textContent },
+      { check: "and says so in words", fn: () => rowNamed(PLAN).querySelector(".unread-dot").getAttribute("aria-label") === "Unread" },
+      began("c6"), { frame: { type: "chat", ...CHATS[5], busy: true } },
+      { wait: 100, check: "busy again, the spinner wins", fn: () => unreadRows() === "" && !!rowNamed(PLAN).querySelector(".spinner") },
+      reply("c6", { busy: true }),
+      { wait: 100, check: "also between a reply and the message queued behind it", fn: () => unreadRows() === "" },
+      { frame: { type: "question", chat: "c6", questions: [{ question: "Which disk?", options: [] }] } },
+      { frame: { type: "chat", ...CHATS[5], busy: true, waiting: true } },
+      { wait: 100, check: "a question's dot wins too", fn: () => unreadRows() === "" && !!rowNamed(PLAN).querySelector(".dot.ask") },
+      { frame: { type: "answered", chat: "c6" } }, reply("c6", { error: "Out of tokens" }), { frame: { type: "chat", ...CHATS[5] } },
+      { wait: 100, check: "a reply that ends in an error counts", fn: () => unreadRows() === PLAN },
+      { run: () => openRow(PLAN) },
+      { check: "opening the chat clears it at once", fn: () => unreadRows() === "" },
+      { run: () => look(false) }, began("c6"), reply("c6"),
+      { wait: 100, check: "the open chat is marked when the window isn't in use", fn: () => unreadRows() === PLAN },
+      { run: () => look(true) },
+      { check: "and cleared when it is again", fn: () => unreadRows() === "" },
+      { click: ".side-row[data-action=agents]" }, began("c6"), reply("c6"),
+      { wait: 100, check: "the chat behind another page isn't being looked at", fn: () => unreadRows() === PLAN },
+      { run: () => openRow(FIRST) },
+      began("c7", { text: "", note: "Compacting the conversation" }), reply("c7", { text: "", compacted: true }),
+      { frame: { type: "shell", chat: "c7", text: "ls", running: true } }, { frame: { type: "shell", chat: "c7", text: "ls", output: "a", code: 0 } },
+      began("c7", { text: "", note: "Compacting the conversation" }), reply("c7", { text: "", error: "Stopped", compacted: false }),
+      { wait: 100, check: "compacting and ! commands aren't replies", fn: () => unreadRows() === PLAN },
+      began("sc1"), reply("sc1"),
+      { wait: 100, check: "a scout's chat is left to its own signals", fn: () => unreadRows() === PLAN && !(localStorage.getItem("unread") ?? "").includes("sc1") },
+    ] },
+    // Away and back: c2's reply was under way, c7 only moved up, and the unread c6 isn't in the list yet.
+    unreadaway: { ...base, chats: [...CHATS, chat("c7", BEDS, 5000)], steps: [
+      { wait: 300, run: () => { look(true); openRow(FIRST); } }, began("c6"), reply("c6"), began("c2"),
+      { run: () => window.__emit("connection", { state: "offline", detail: "" }) },
+      { frame: { type: "hello", name: "studio", projects: PROJECTS, protocol: 1, chats: [CHATS[0], chat("c2", TRIP, 60), chat("c7", BEDS, 30)] } },
+      { wait: 100, check: "a reply that ended while disconnected is marked, a chat that merely moved isn't", fn: () => unreadRows() === TRIP },
+      { frame: { type: "hello", name: "studio", projects: PROJECTS, protocol: 1, chats: [...CHATS.filter((c) => c.chat !== "c2"), chat("c2", TRIP, 60), chat("c7", BEDS, 30)] } },
+      { wait: 100, check: "a list that was short a chat didn't lose its mark", fn: () => unreadRows() === [TRIP, PLAN].join() },
+      began("c7"), reply("c7"),
+      { frame: chat("c7b", BEDS, 20, { source: "terminal" }) }, { frame: { type: "chat_closed", chat: "c7", moved_to: "c7b" } },
+      { wait: 100, check: "a chat that moved, or closed, leaves no mark behind", fn: () => unreadRows() === [TRIP, PLAN].join() && !localStorage.getItem("unread").includes("c7") },
+      { check: "what's kept for the next launch", fn: () => { const m = JSON.parse(localStorage.getItem("unread"))["http://127.0.0.1:8765\nc6"]; return m.unread === true && m.replying === false; } },
+    ] },
+    // How it sits: beside Draft, a long title, the active row and a name being edited.
+    unreadrows: { ...base, chats: CHATS.map((c) => c.chat === "c5" ? { ...c, title: LONG_TITLE } : c), steps: (() => {
+      let heights = "";
+      return [
+        { wait: 300, run: () => { look(true); heights = rowHeights(); openRow(LONG_TITLE); } }, { type: ["#input", "Which one is quietest?"] }, { run: () => openRow(FIRST) },
+        began("c5"), reply("c5"), began("c6"), reply("c6"), began("c3"), { frame: { type: "chat", ...CHATS[2], busy: true } }, { run: () => look(false) }, began("c1"), reply("c1"),
+        { wait: 200, check: "every row keeps its height", fn: () => new Set([...rowHeights().split(" "), ...heights.split(" ")]).size === 1 },
+        { check: "a running chat has a spinner, not a dot, and not in the unread dot's colour", fn: () => { const ring = document.querySelector("#chats .spinner"), s = getComputedStyle(ring);
+          const violet = getComputedStyle(document.querySelector("#chats .unread-dot")).backgroundColor;
+          return !ring.closest(".chat-item").querySelector(".dot") && s.animationName === "spin" && ![s.borderTopColor, s.borderLeftColor].includes(violet); } },
+        { check: "a long title gives way to the dot and the time", fn: () => { const r = rowNamed(LONG_TITLE), name = r.querySelector(".chat-name"), dot = r.querySelector(".unread-dot").getBoundingClientRect();
+          return name.scrollWidth > name.clientWidth && name.getBoundingClientRect().right <= dot.left && dot.right < r.querySelector(".chat-when").getBoundingClientRect().left && !!r.querySelector(".chat-draft"); } },
+        { check: "the X a hovered row shows stays clear of the dot", fn: () => { const r = rowNamed(PLAN), x = r.querySelector(".close"); x.style.display = "inline-grid";
+          const clear = r.querySelector(".unread-dot").getBoundingClientRect().right <= x.getBoundingClientRect().left; x.style.display = ""; return clear; } },
+        { run: () => rowNamed(PLAN).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })) },
+        { wait: 100, check: "a name being edited has the row to itself", fn: () => { const r = document.querySelector("#chats .chat-item.renaming"); return !!r && !r.querySelector(".unread-dot") && r.offsetHeight === 44; } },
+        { key: [".rename-input", "Escape"] },
+        { wait: 100, check: "and is still unread after", fn: () => unreadRows().includes(PLAN) },
+      ];
+    })() },
+    // The app was closed: an unread chat still is; a reply under way then has ended since; one still going isn't
+    // marked; nor is a month-old mark, or one of another computer's.
+    unreadkept: { ...base, chats: CHATS.map((c) => c.chat === "c2" ? { ...c, user_text: "go on" } : c), stored: { unread: JSON.stringify({
+      "http://127.0.0.1:8765\nc5": { unread: true, replying: false, at: Date.now() - 3600e3 },
+      "http://127.0.0.1:8765\nc3": { unread: false, replying: true, at: Date.now() - 3600e3 },
+      "http://127.0.0.1:8765\nc2": { unread: false, replying: true, at: Date.now() - 3600e3 },
+      "http://127.0.0.1:8765\nc6": { unread: true, replying: false, at: Date.now() - 40 * 864e5 },
+      "https://tank.example.ts.net\nc1": { unread: true, replying: false, at: Date.now() - 3600e3 } }) }, steps: [
+      { wait: 300, run: () => look(true) },
+      { wait: 100, check: "unread ones are back, with the reply that ended meanwhile", fn: () => unreadRows() === "Frigate camera dropouts,Compare NAS drives" },
+      { check: "another computer's are kept for it", fn: () => localStorage.getItem("unread").includes("tank.example") },
+      { run: () => openRow("Compare NAS drives") },
+      { check: "opening one clears it for good", fn: () => unreadRows() === "Frigate camera dropouts" && !localStorage.getItem("unread").includes("8765\\nc5") },
+    ] },
     // The voice off: the button is greyed and says why.
     calloff: { ...base, voiceOn: false, transcribe: true, mic: {}, steps: [
       { wait: 300, click: "#talk" },
@@ -1774,6 +1862,12 @@
   function openRow(title) { [...document.querySelectorAll("#chats .chat-item")].find((r) => r.querySelector(".chat-name")?.textContent === title).click(); }
   /** The sidebar rows marked Draft. */
   function drafted() { return [...document.querySelectorAll("#chats .chat-item:has(.chat-draft) .chat-name")].map((n) => n.textContent); }
+  function rowNamed(title) { return [...document.querySelectorAll("#chats .chat-item")].find((r) => r.querySelector(".chat-name")?.textContent === title); }
+  /** The names of the sidebar rows marked unread. */
+  function unreadRows() { return [...document.querySelectorAll("#chats .chat-item:has(.unread-dot) .chat-name")].map((n) => n.textContent).join(); }
+  function rowHeights() { return [...document.querySelectorAll("#chats .chat-item:has(.chat-sub)")].map((r) => r.offsetHeight).join(" "); }
+  /** The window in use, or not: headless, it never has the focus for real. */
+  function look(on) { document.hasFocus = () => on; window.dispatchEvent(new Event(on ? "focus" : "blur")); }
   function mic() { return document.querySelector("#mic"); }
   function gone(el) { return !el || el.hidden || getComputedStyle(el).display === "none"; }
   function press(init) { window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); }

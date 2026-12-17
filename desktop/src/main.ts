@@ -19,6 +19,7 @@ import * as notifications from "./settings/notifications";
 import * as voicePage from "./settings/voice";
 import * as drafts from "./drafts";
 import type { Attachment } from "./drafts";
+import * as unread from "./unread";
 import * as mic from "./mic";
 import * as call from "./call";
 import * as devices from "./devices";
@@ -252,6 +253,7 @@ function handle(ev: Json) {
       for (const c of ev.chats ?? []) {
         if (c.waiting && c.questions?.length) questions.set(c.chat, c.questions); else questions.delete(c.chat);
       }
+      for (const c of ev.chats ?? []) if (!ofScout(c)) unread.caughtUp(placeOf(c.chat), !!c.busy, !!c.busy && !!c.user_text); // (a compaction is busy with no words of yours)
       agents.setAsleep(ev.asleep ?? []);
       agents.loadAll();
       if (view === "scout" && !scouts.project(scouts.current)) view = "chat";
@@ -284,6 +286,7 @@ function handle(ev: Json) {
         if (next) { active = next; loadHistory(next); } else { active = null; startDraft(closing.has(ev.chat) ? undefined : placeOf(ev.chat)); }
       }
       drafts.drop(placeOf(ev.chat));
+      unread.drop(placeOf(ev.chat)); // moved too: it was opened in a terminal, and seen there
       closing.delete(ev.chat);
       drawAll();
       return;
@@ -356,6 +359,7 @@ function handle(ev: Json) {
     case "start": {
       const c = chats.get(chat);
       if (c) { c.busy = true; }
+      if (c && !ofScout(c) && (ev.text || ev.note === undefined)) unread.began(placeOf(chat)); // a note alone: compacting, not a reply
       if (chat === active) { drawDock(); drawScout(); }
       if (!list) break;
       let from = list.length;
@@ -428,6 +432,7 @@ function handle(ev: Json) {
       }
       const c = chats.get(chat);
       if (c) c.busy = !!ev.busy;
+      if (c && !ofScout(c) && !ev.busy && ev.compacted === undefined) unread.ended(placeOf(chat), inFront(chat));
       questions.delete(chat);
       if (!document.hasFocus() && !ev.busy && !ev.compacted) {
         const said = String(ev.text ?? "").replace(/[#*`>_\[\]]/g, "").split("\n").find((l) => l.trim()) ?? "";
@@ -519,10 +524,17 @@ function carryUnsent(from: string, to: string) {
   if (unsentAt === from) unsentAt = ""; // the next redraw takes it up again
 }
 
+/** A scout's own chat, or one of its threads': those say what needs you their own way (scouts.ts). */
+const ofScout = (c: Json) => !!c.project || projects.some((p) => p.chat === c.chat);
+
+/** The user is looking at this chat: it's on screen, in the window they're using. */
+const inFront = (chat: string) => chat === active && !draft && (view === "chat" || view === "scout") && document.hasFocus();
+
 function select(chat: string) {
   active = chat;
   draft = null;
   view = "chat";
+  unread.read(placeOf(chat), !!chats.get(chat)?.busy);
   scouts.setCurrent(null);
   drawAll();
   loadHistory(chat);
@@ -701,8 +713,8 @@ function drawAll() {
 }
 
 /** Which date heading a chat goes under, by when it last changed. */
-/** A sidebar row's corner: how long since it last moved ("now", "12m", "3h", "2d"). A chat that's working or
- *  asking you something shows a dot there instead. */
+/** A sidebar row's corner: how long since it last moved ("now", "12m", "3h", "2d"). A chat that's working
+ *  shows a spinner there instead, one asking you something a dot. */
 function rowStatus(c: Json): string {
   if (!c.updated) return "";
   const s = Date.now() / 1000 - c.updated;
@@ -717,7 +729,15 @@ function groupOf(updated: number, now = new Date()): string {
   return days <= 0 ? "Today" : days < 7 ? "This week" : "Older";
 }
 
+/** The ring on a busy chat's row. Rows are drawn afresh on every change, so it starts where the last one had got to. */
+function spinner() {
+  const ring = el("span", "spinner chat-busy");
+  ring.style.animationDelay = `-${Math.round(performance.now() % 800)}ms`; // one turn, as in styles.css
+  return ring;
+}
+
 function drawSidebar() {
+  if (active && inFront(active)) unread.read(placeOf(active), !!chats.get(active)?.busy); // however it came on screen
   $("machine").textContent = computerName() || "Vision";
   const nav = $("chats");
   const naming = renaming?.where === "side" ? renaming : null; // a row's name being edited keeps its field, and the caret in it
@@ -736,14 +756,22 @@ function drawSidebar() {
     const group = groupOf(c.updated ?? 0);
     if (group !== heading) { nav.append(el("div", "group", group)); heading = group; }
     const editing = naming && naming.chat === c.chat ? naming.input : null;
-    const item = el("div", "chat-item" + (c.chat === active && view === "chat" ? " active" : "") + (editing ? " renaming" : ""));
+    const fresh = !c.waiting && !c.busy && unread.has(placeOf(c.chat)); // a reply nobody has looked at yet
+    const item = el("div", "chat-item" + (c.chat === active && view === "chat" ? " active" : "") + (editing ? " renaming" : "") + (fresh ? " unread" : ""));
     item.title = [c.title, c.folder].filter(Boolean).join(" · ");
     // As on the phone: the title with the time (or what it's doing) up beside it, and under it the computer
     // it's on and its model and effort.
     const text = el("span", "chat-text");
     const top = el("span", "chat-top");
     top.append(editing ?? el("span", "chat-name", c.title || "New chat"));
-    if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy ? el("span", "dot busy chat-busy") : el("span", "chat-when", rowStatus(c)));
+    if (fresh && !editing) {
+      const dot = el("span", "dot unread-dot");
+      dot.title = "Unread";
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", "Unread");
+      top.append(dot);
+    }
+    if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy ? spinner() : el("span", "chat-when", rowStatus(c)));
     text.append(top);
     const sub = el("span", "chat-sub");
     if (!(c.chat === active && view === "chat") && drafts.has(placeOf(c.chat))) sub.append(el("span", "chat-draft", "Draft"));
@@ -1779,7 +1807,7 @@ async function forgetComputer(url?: string) {
   const wasCurrent = !url || url === paired?.url;
   const gone = url ?? paired?.url;
   await invoke("forget", { url: url ?? null });
-  if (gone) drafts.dropComputer(gone);
+  if (gone) { drafts.dropComputer(gone); unread.dropComputer(gone); }
   if (wasCurrent) unsentAt = ""; // what the composer holds went with it
   if (!wasCurrent) { drawComputers(); return; }
   const next = (await invoke<Computer[]>("computers"))[0];
@@ -2171,6 +2199,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   // Coming to the front: the server looks for a newer Vision now (it does on connect too), so a merge
   // shows up as soon as the window is looked at. Quiet when it can't be sent: nothing is waiting on it.
   window.addEventListener("focus", () => { if (lookingOn) invoke("send", { frame: { type: "looking" } }).catch(() => {}); });
+  window.addEventListener("focus", () => { if (active && unread.has(placeOf(active))) drawSidebar(); }); // back to the chat that replied meanwhile
   $("usage-ring").onclick = () => usage.open();
   $("changes-btn").onclick = () => { if (active && !draft) changesSheet.show(active); };
   $("chat-title").addEventListener("dblclick",() => { if (view === "chat" && active && !draft) startRename(active, "head"); });

@@ -28,7 +28,7 @@
   window.__sent = [];
   window.__notified = [];
   // Every scene shares one browser profile: Settings choices one scene makes mustn't reach the next.
-  for (const key of ["notifications", "dictation-keys", "mic-device", "speaker-device", "unsent"]) localStorage.removeItem(key);
+  for (const key of ["notifications", "dictation-keys", "mic-device", "speaker-device", "unsent", "unread"]) localStorage.removeItem(key);
   for (const [key, value] of Object.entries(scene.stored ?? {})) localStorage.setItem(key, value);  // kept from an earlier run
   window.Notification = function (title, options) { window.__notified.push({ title, body: options?.body, sound: options?.sound }); };
   window.Notification.permission = scene.notifyPermission ?? "granted";  // "default": not asked yet

@@ -162,9 +162,17 @@ svg.icon { width: 16px; height: 16px; stroke-width: 1.8; flex: none; }
 .chat-model { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .chat-busy { align-self: center; margin: 0 8px 0 7px; }  /* the same 22 px slot as the time */
-.dot.busy { background: var(--accent); box-shadow: 0 0 8px var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+/* A reply being written: a ring in the sidebar's own grey, so it's never taken for the violet dot of an unread one. */
+.chat-busy.spinner {
+  box-sizing: border-box; flex: none; width: 11px; height: 11px; margin: 0 6px 0 5px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--side-dim) 35%, transparent); border-top-color: var(--side-text); animation: spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .chat-busy.spinner { animation: none; } }
 .dot.ask { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
-/* Hovering a row floats its X over the time (or busy dot) in a slot that's always kept, so nothing shifts. */
+/* A reply nobody has looked at yet: a still dot beside the time, which stays, and a slightly heavier title. */
+.unread-dot { align-self: center; position: relative; top: 1px; margin-right: -3px; background: var(--accent); }
+.chat-item.unread .chat-name { font-weight: 600; }
+/* Hovering a row floats its X over the time (or spinner) in a slot that's always kept, so nothing shifts. */
 .chat-item { position: relative; }
 .chat-item .close { display: none; width: 22px; height: 22px; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); }
 .chat-item:hover .close { display: inline-grid; }
