@@ -777,7 +777,7 @@ class Chat:
         self.id = chat_id or secrets.token_hex(6)
         self.cfg = cfg
         self.project = ""  # the id of the project this chat is the chat of (projects.py), "" for none
-        self._alone_text = ""  # a scout's goal, sent as its first turn (Hub.run_scout): nobody is there to ask
+        self._alone_text = ""  # a scout's goal, sent as its first turn (Hub.checkin): nobody is there to ask
         self._project_prompt = ""  # …and what its brain is told about it every turn
         self.auto_steps = 0  # thread reports run here since the user last said anything (projects.AUTO_STEPS)
         self._call_until = 0.0  # a call is taken to be on until then: a while after the last thing said on one
@@ -1453,6 +1453,8 @@ class Chat:
     async def run_turn(self, text: str, speak: bool, voice: bool, talk: bool = False, push_title: str = "") -> None:
         """Run this turn and every follow-up queued while it is active, in arrival order."""
         try:
+            if self.project:
+                self.hub.refresh_mood(self.project)
             while True:
                 result = await self._run_one_turn(text, speak, voice, talk)
                 if push_title:
@@ -1466,6 +1468,8 @@ class Chat:
                 self._turn_task = None
             if not self.closed:  # a snapshot of a closed chat would put it back on every phone
                 self.hub.post(self.summary())
+                if self.project:
+                    self.hub.refresh_mood(self.project)
             self.hub.maybe_restart()
             if self._switch_after and not self.closed and not self.hub.restarting:
                 (model, effort), self._switch_after = self._switch_after, None
@@ -2200,6 +2204,7 @@ class Hub:
         self.threads: dict = {}  # project id → its ProjectThreads (runs.py), made when first needed
         self._moods: dict[str, str] = {}  # project id → the mood its scout was last shown in
         self._titled: set[tuple[str, str]] = set()  # (project, goal) a title was asked for (title_soon)
+        self._starting_scouts: set[str] = set()  # project ids reserved while opening a chat or reading changes
         self._checkins: dict[str, float] = {}  # chat id → when the check-in it's running started
         self._own_rules = (list(cfg.brain.ask_tools or []), list(cfg.brain.denied_tools or []))  # [brain]'s, for threads
         from vision.projects import set_default_rules
@@ -3211,12 +3216,13 @@ class Hub:
             needs = states.count("ready_for_review")
             leash = clean_settings({}, project.get("settings"))["leash"]
             task = self.schedule.for_project(project["id"]) if hasattr(self.schedule, "for_project") else None
+            busy = self.project_chat_busy(project)
             line = (review_words(needs) if needs else "paused" if project.get("status") == "paused"
-                    else "working" if "working" in states else "when asked" if leash == "on_call" else "resting")
+                    else "working" if busy or "working" in states or "landing" in states else "when asked" if leash == "on_call" else "resting")
             scout = project.get("scout") or {}
             out.append({"id": project["id"], "title": project["title"], "name": scout.get("name") or project.get("title") or "Scout",
                         "hue": scout.get("hue", 205), "trait": scout.get("trait") or "antenna",
-                        "mood": mood(project, threads), "needs": needs, "line": line,
+                        "mood": mood(project, threads, chat_busy=busy), "needs": needs, "line": line,
                         "next_checkin": (task or {}).get("next_run") if leash != "on_call" else None})
         return sorted(out, key=lambda x: (-x["needs"], x["title"].casefold()))
 
@@ -3298,7 +3304,13 @@ class Hub:
         from vision.projects import mood
 
         pt = pt if pt is not None else self.threads.get(project["id"])
-        return mood(project, pt.list() if pt is not None else [])
+        return mood(project, pt.list() if pt is not None else [], chat_busy=self.project_chat_busy(project))
+
+    def refresh_mood(self, pid: str) -> None:
+        """Send a new scout status when its chat starts or stops, even if it used no threads."""
+        project = self.projects.get(pid)
+        if project and self._moods.get(pid) != self.mood_of(project):
+            self.post_project(project)
 
     # -- a scout's rules (projects.py)
     def thread_rules(self, pid: str) -> tuple[list[str], list[str]]:
@@ -3352,47 +3364,61 @@ class Hub:
     CHECKIN_GRACE_S = 5 * 60  # added to the project's `length` before a check-in that runs on is stopped
 
     async def checkin(self, pid: str, why: str = "now", missed: float | None = None):
-        """A check-in turn in the project's chat (opened if it isn't): what changed since the last one, then
-        work and a report. None when it doesn't run: no such project, archived or paused, already checking
-        in, or (scheduled) a scout on call, which only works when it's given something, or one whose threads
-        are still at work from the last run."""
-        from vision.projects import checkin_message, checkins
+        """Run now and the scheduler share one reservation, even before a scout has a chat."""
+        if pid in self._starting_scouts:
+            return None
+        self._starting_scouts.add(pid)
+        try:
+            return await self._start_scout(pid, why, missed)
+        finally:
+            self._starting_scouts.discard(pid)
+
+    async def _start_scout(self, pid: str, why: str, missed: float | None):
+        from vision.projects import checkin_message, checkins, goes_alone
         from vision.runs import LENGTHS
 
-        project = self.projects.get(pid)
-        if project is None or project.get("status") in ("archived", "paused"):
-            self.log(f"project {pid}: check-in skipped ({'gone' if project is None else project['status']})")
-            return None
-        if why == "scheduled" and (project.get("settings") or {}).get("leash", (project.get("settings") or {}).get("autonomy")) in ("on_call", "ask"):
-            self.log(f"project {pid}: check-in skipped (on call)")
-            return None
-        if why == "scheduled" and (pt := self.threads.get(pid)) is not None:
-            counts = pt.counts()
-            if counts.get("working") or counts.get("landing"):
-                self.log(f"project {pid}: check-in skipped (the last run's threads are still working)")
+        def idle_project():
+            project = self.projects.get(pid)
+            if not project or project.get("status") != "active" or self.scout_running(project):
                 return None
-        chat = self.project_chat(project)
-        if chat is None:
-            try:
-                chat = await self.open_project_chat(project)
-            except Exception as e:  # noqa: BLE001
-                self.log(f"project {pid}: couldn't open its chat for a check-in: {e}")
+            if why == "scheduled" and not goes_alone(project):
                 return None
-        if time.time() - self._checkins.get(chat.id, 0.0) < 3 * 3600:
-            return chat  # one at a time (one that never got to run stops counting after a while)
-        folder = self.projects.root / pid
-        records = checkins(folder)
-        since = float(records[-1]["started"]) if records else float(project.get("created") or 0) or None
-        started = time.time()
-        changes = await asyncio.get_running_loop().run_in_executor(None, self.checkin_changes, project, since)
+            return project
+
+        project = idle_project()
+        if project is None:
+            self.log(f"project {pid}: run skipped (unavailable or already working)")
+            return None
+        try:
+            chat = await self.open_project_chat(project)
+            first = why == "now" and not await asyncio.to_thread(chat.history, 1)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"project {pid}: couldn't open its chat to start: {e}")
+            return None
+        if not first:
+            records = checkins(self.projects.root / pid)
+            since = float(records[-1]["started"]) if records else float(project.get("created") or 0) or None
+            started = time.time()
+            changes = await asyncio.to_thread(self.checkin_changes, project, since)
+
+        # Opening the chat can assign its id. While we waited the user could also have paused the
+        # scout or sent a message. Queue without yielding so this can't steer an unrelated turn.
+        project = idle_project()
+        if project is None or self.project_chat(project) is not chat:
+            return None
+        if first:
+            chat._alone_text = project["goal"]
+            chat.queue(project["goal"], speak=False, voice=False)
+            return chat
         asleep = sum(max(0.0, min(b, started) - max(a, since or started)) for a, b in self.sleep.gaps) if since else 0.0
         self._checkins[chat.id] = started
         chat.auto_steps += 1  # not the user's word: it counts towards the coordinator's limit, as a report does
         self.log(f"project {pid}: check-in ({why})")
         self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "started", "started": round(started, 1)})
-        self.post_project(project)
+        schedule = self.schedule.for_project(pid)
         chat.queue(checkin_message(started, since, changes, missed=missed, asleep_s=asleep, why=why,
-                                   repeats=self.schedule.for_project(pid) is not None), speak=False, voice=False)
+                                   repeats=bool(schedule and schedule.get("enabled"))), speak=False, voice=False)
+        self.post_project(project)
         # A check-in runs no longer than one go of a thread may (the project's `length`), then it's stopped.
         limit = LENGTHS.get((project.get("settings") or {}).get("length") or "normal", LENGTHS["normal"])[1][0] * 60
         if self.loop is not None:
@@ -3492,9 +3518,7 @@ class Hub:
 
     def thread_changed(self, pid: str, thread: dict) -> None:
         self.post({"type": "thread", "project": pid, "thread": thread_view(thread, full=False)})
-        if (project := self.projects.get(pid)) is not None and (pt := self.threads.get(pid)) is not None:
-            if self._moods.get(pid) != self.mood_of(project, pt):
-                self.post_project(project)
+        self.refresh_mood(pid)
         # The Lock Screen card (liveactivity.py): to the phones when what it shows changed, and to Apple.
         state = self.live and self.live.changed([t for pt in list(self.threads.values()) for t in pt.list()])
         if state is not None:
@@ -3690,32 +3714,17 @@ class Hub:
             self.post_project(named)
         threading.Thread(target=write, daemon=True).start()
 
+    def project_chat_busy(self, project: dict) -> bool:
+        chat = self.project_chat(project)
+        return chat is not None and bool(chat.busy or chat._pending)
+
     def scout_running(self, project: dict) -> bool:
         """Whether a scout is at work: its chat is replying (or about to), or one of its threads is going."""
-        chat = self.project_chat(project)
-        if chat is not None and (chat.busy or chat._pending):
+        if self.project_chat_busy(project):
             return True
         pt = self.threads.get(project["id"])
         counts = pt.counts() if pt is not None else {}
         return bool(counts.get("working") or counts.get("landing"))
-
-    async def run_scout(self, project: dict):
-        """Run now: set an idle scout off, as a turn with nobody there to ask. The first time, its goal is the
-        first message in its chat; after that it's a check-in, told what changed. Answers its chat, None when it
-        couldn't start."""
-        try:
-            chat = await self.open_project_chat(project)
-            said = await asyncio.get_running_loop().run_in_executor(None, chat.history, 1)
-        except Exception as e:  # noqa: BLE001
-            self.log(f"project {project['id']}: couldn't open its chat to start: {e}")
-            return None
-        if self.scout_running(project):
-            return chat  # two taps at once: one run
-        if said:
-            return await self.checkin(project["id"], why="now")
-        chat._alone_text = project["goal"]
-        chat.queue(project["goal"], speak=False, voice=False)
-        return chat
 
     def delete_project(self, project: dict) -> list[str]:
         """A retired project gone for good: its threads stopped and their worktrees removed (one with work
@@ -5082,12 +5091,12 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/projects", dependencies=[Depends(bearer)])
     async def projects_save(body: dict) -> dict:
         """Make a project, or edit one (`id` set): {goal, title?, instructions?, workdir? | workdirs?,
-        status?, settings?}. A new project with no folder works in the server's default one. An edit may send
+        status?, settings?}. A new project with no folder works in the server's default one. Creation and edits may send
         `brief` in place of `goal`: the schedule is read out of its words too, and one that names no time has none."""
         from vision.projects import parse_brief
 
         body = {k: v for k, v in body.items() if k != "chat"}  # the chat is the server's to set
-        brief = parse_brief(str(body.pop("brief"))) if body.get("id") and "brief" in body else None
+        brief = parse_brief(str(body.pop("brief") or "")) if "brief" in body else None
         if brief is not None:
             if not brief["goal"]:
                 raise HTTPException(status_code=400, detail="say what it should do")
@@ -5112,7 +5121,7 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(e)) from None
         hub.log(f"project saved: {project['id']} {project['title']!r}")
         hub.project_saved(project, before)
-        if brief is not None:
+        if brief is not None and (before or brief["reports"]["repeat"] != "off"):
             return await project_checkins(project["id"], {"from": "", "until": "", "enabled": True, **brief["reports"]})
         return hub.view_project(project)
 
@@ -5134,17 +5143,11 @@ def create_app(hub: Hub) -> FastAPI:
         """A new scout from one sentence {text, title?, workdir?, scout?, settings?}: the goal and any schedule
         come out of the words (POST /scouts/draft shows them first). Nothing runs yet: it waits for its schedule or
         for Run now (POST /projects/{id}/checkin). Answers the project."""
-        draft = scout_draft(body)
-        if not draft["goal"]:
-            raise HTTPException(status_code=400, detail="say what it should do")
-        scout = {**draft["scout"], **{k: v for k, v in (body.get("scout") or {}).items() if v not in (None, "")}}
-        project = await projects_save({"goal": draft["goal"], "scout": scout,
-                                       **({"title": body["title"]} if str(body.get("title") or "").strip() else {}),
-                                       **({"workdir": body["workdir"]} if body.get("workdir") else {}),
-                                       **({"settings": body["settings"]} if body.get("settings") else {})})
-        if draft["reports"]["repeat"] != "off":
-            project = await project_checkins(project["id"], draft["reports"])
-        return project
+        scout = body.get("scout") or {}
+        if not isinstance(scout, dict):
+            raise HTTPException(status_code=400, detail="scout must be {name, hue, trait}")
+        return await projects_save({"brief": body.get("text"), "scout": {k: v for k, v in scout.items() if v not in (None, "")},
+                                    **{k: body[k] for k in ("title", "workdir", "settings") if body.get(k)}})
 
     @app.get("/needs", dependencies=[Depends(bearer)])
     async def needs_list() -> list[dict]:
@@ -5245,13 +5248,13 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/projects/{ref}/checkin", dependencies=[Depends(bearer)])
     async def project_checkin(ref: str) -> dict:
-        """Run now: set an idle scout off (Hub.run_scout). 409 while it's working or paused. Answers {chat}."""
+        """Run now: set an idle scout off (Hub.checkin). 409 while it's working or paused. Answers {chat}."""
         project = project_or_404(ref)
         if project.get("status") in ("archived", "paused"):
             raise HTTPException(status_code=409, detail=f"that project is {project['status']}")
-        if hub.scout_running(project):
+        if project["id"] in hub._starting_scouts or hub.scout_running(project):
             raise HTTPException(status_code=409, detail="it's already working")
-        chat = await hub.run_scout(project)
+        chat = await hub.checkin(project["id"])
         if chat is None:
             raise HTTPException(status_code=409, detail="it couldn't start now")
         return {"chat": chat.id}
