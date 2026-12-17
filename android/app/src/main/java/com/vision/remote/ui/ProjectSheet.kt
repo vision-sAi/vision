@@ -78,7 +78,7 @@ fun ProjectSheet(client: VisionClient, state: ChatsState, status: VisionClient.S
                         for (t in Tab.entries) Chip(t.name, tab == t) { tab = t }
                     }
                     when (tab) {
-                        Tab.Threads -> Overview(state, project, threads) { page = it }
+                        Tab.Threads -> Overview(client, state, project, threads, close) { page = it }
                         Tab.Library -> LibraryPage(client, project.id)
                         Tab.Memory -> ProjectMemory(client, project)
                     }
@@ -112,7 +112,8 @@ fun ProjectSheet(client: VisionClient, state: ChatsState, status: VisionClient.S
 }
 
 @Composable
-private fun Overview(state: ChatsState, project: Project, load: Load<Unit>, onGo: (Within) -> Unit) = PageBody {
+private fun Overview(client: VisionClient, state: ChatsState, project: Project, load: Load<Unit>, onRun: () -> Unit, onGo: (Within) -> Unit) = PageBody {
+    val doer = rememberDoer(client)
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
         Buddy(project.look, Mood.of(project.mood), 116.dp)
         ScoutState(project, state, MaterialTheme.typography.bodyMedium)
@@ -120,7 +121,13 @@ private fun Overview(state: ChatsState, project: Project, load: Load<Unit>, onGo
             project.goal, Modifier.padding(16.dp, 6.dp), textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
         )
         Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(8.dp)) {
-            Chip("New thread", true) { onGo(Within.NewThread) }
+            if (state.canRun(project)) Chip("Run now", true, enabled = !doer.busy) {
+                doer.run {
+                    client.runScout(project.id)
+                    onRun()  // its chat, under this, is where the run shows
+                }
+            }
+            Chip("New thread", !state.canRun(project)) { onGo(Within.NewThread) }
             Chip("Settings", false) { onGo(Within.Settings) }
         }
     }

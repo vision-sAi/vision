@@ -943,11 +943,12 @@ worktree is fine. `scout_rules` under `[brain]`
 vision project set <id> leash=autonomous rule.publish=never rule.send=default
 ```
 
-**New scout** in the apps asks one thing: what should it do? It starts on that as soon as you send it. For one
+**New scout** in the apps asks one thing: what should it do? Making it starts nothing: **Run now** on its page
+sets it off whenever it isn't already working. For one
 that repeats, say when in the same words ("keep the tests green, check every morning", "every weekday at 7, give
 me three tech stories"): the schedule is read out of them, with what's left as the goal, and a line beneath says
-so before you send it ("Starts now, then every morning at 8:00"). With no time named there's no schedule, and "when I
-ask" leaves it waiting for you (`POST /scouts/draft`, then `POST /scouts {text, title?, workdir?, scout?}`).
+so before you send it ("Runs every morning at 8:00"). With no time named there's no schedule and it
+waits for you (`POST /scouts/draft`, then `POST /scouts {text, title?, workdir?, scout?}`).
 Name and look holds its name, colour and look. The apps list a scout by its task ("Fix the tray icon"), with its name beneath: a
 small quick model writes that from a long goal, as it does a chat's title (`[remote] titles`), and Edit scout changes it.
 

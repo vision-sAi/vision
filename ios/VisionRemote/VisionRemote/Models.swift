@@ -745,7 +745,7 @@ struct ScoutLook: Equatable {
 /// What one sentence would make as a scout (POST /scouts/draft).
 struct ScoutDraft: Equatable {
     var goal: String
-    /// "Starts now, then every morning at 8:00", "Works only when you ask".
+    /// "Runs every morning at 8:00", "Runs when you start it".
     var words: String
     var look: ScoutLook
 

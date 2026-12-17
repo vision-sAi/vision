@@ -113,4 +113,15 @@ class ProjectsTest {
     @Test fun `markdown on one line`() {
         assertEquals("Done A token fix_it 2 * 3", oneLine("## Done\n\n- **A token** `fix_it`\n 2 * 3"))
     }
+
+    @Test fun runNowIsForAnIdleScout() {
+        val idle = project("""{"id":"p1","chat":"c1","threads":{"ready_for_review":1}}""")
+        assertTrue(ChatsState(projects = listOf(idle)).canRun(idle))
+        for (other in listOf(
+            """{"id":"p1","status":"paused"}""", """{"id":"p1","threads":{"working":1}}""", """{"id":"p1","threads":{"landing":1}}""",
+            """{"id":"p1","checkin":{"running":5.0}}""",
+        )) assertFalse(other, ChatsState().canRun(project(other)))
+        val chat = ChatInfo.from(parseObject("""{"chat":"c1","busy":true}""")!!)!!
+        assertFalse(ChatsState(chats = listOf(chat)).canRun(idle))
+    }
 }

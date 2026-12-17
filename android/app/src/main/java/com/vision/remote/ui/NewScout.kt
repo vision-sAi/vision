@@ -57,7 +57,7 @@ private val EXAMPLES = listOf(
     "Every weekday at 7, give me the three tech stories worth reading", "Watch my homelab and tell me when something looks off, every 2 hours",
 )
 
-/** Say what it should do, and it starts. Under the words, what the computer makes of them, schedule and all. */
+/** Say what it should do; it waits for Run now or its schedule. Under the words, what the computer makes of them, schedule and all. */
 @Composable
 fun NewScout(client: VisionClient, form: NewScoutForm, onFolder: () -> Unit, onMade: () -> Unit) {
     val doer = rememberDoer(client)
@@ -77,7 +77,7 @@ fun NewScout(client: VisionClient, form: NewScoutForm, onFolder: () -> Unit, onM
         Group(Modifier.padding(top = 8.dp)) { WordsField(form.words, "What should it do? e.g. ${form.example}", lines = 4..10) }
         Note(
             draft?.takeIf { text.isNotEmpty() && it.goal.isNotEmpty() }?.words?.ifEmpty { null }
-                ?: "It starts right away. To repeat it, say when: every morning, weekdays at 9, every 2 hours.",
+                ?: "It runs when you start it. To repeat it, say when: every morning, weekdays at 9, every 2 hours.",
         )
         Group {
             PageRow(Icons.Folder, Color(0xFF1793FF), "Folder", form.folder?.label ?: "Pick one for code or files", onClick = onFolder)
@@ -99,7 +99,7 @@ fun NewScout(client: VisionClient, form: NewScoutForm, onFolder: () -> Unit, onM
                 WordsField(form.name, shown.name.ifEmpty { "Name" })
             }
         }
-        BigButton("Send scout", enabled = text.isNotEmpty() && !doer.busy) {
+        BigButton("Create scout", enabled = text.isNotEmpty() && !doer.busy) {
             doer.run {
                 client.createScout(text, form.folder?.path, form.waits, form.pick.copy(name = form.name.text.toString()))
                 onMade()

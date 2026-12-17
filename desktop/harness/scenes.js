@@ -208,10 +208,10 @@
       scout: { name: b.scout?.name ?? "Pip", hue: b.scout?.hue ?? 205, trait: b.scout?.trait ?? "antenna" }, mood: "asleep", leash: "checkins" }),
   };
   SCOUT_HTTP["POST scouts/draft"] = (q, b) => /^Every weekday at 7, /.test(b.text)
-    ? { goal: "Give me the three tech stories worth reading", reports: { repeat: "weekdays", time: "07:00" }, start: true, words: "Starts now, then weekdays at 7:00", scout: { name: "Fern", hue: 175, trait: "curl" } }
+    ? { goal: "Give me the three tech stories worth reading", reports: { repeat: "weekdays", time: "07:00" }, words: "Runs weekdays at 7:00", scout: { name: "Fern", hue: 175, trait: "curl" } }
     : /every morning/.test(b.text)
-    ? { goal: b.text.replace(/,? check every morning/, ""), reports: { repeat: "daily", time: "08:00" }, start: true, words: "Starts now, then every morning at 8:00", scout: { name: "Pip", hue: 340, trait: "ears" } }
-    : { goal: b.text, reports: { repeat: "off" }, start: true, words: "Starts now", scout: { name: "Pip", hue: 340, trait: "ears" } };
+    ? { goal: b.text.replace(/,? check every morning/, ""), reports: { repeat: "daily", time: "08:00" }, words: "Runs every morning at 8:00", scout: { name: "Pip", hue: 340, trait: "ears" } }
+    : { goal: b.text, reports: { repeat: "off" }, words: "Runs when you start it", scout: { name: "Pip", hue: 340, trait: "ears" } };
   SCOUT_HTTP["POST scouts"] = (q, b) => ({ ...SCOUT_HTTP["POST projects"](q, { goal: SCOUT_HTTP["POST scouts/draft"](q, b).goal, scout: { name: "Pip", hue: 340, trait: "ears" } }),
     checkin: { schedule: { id: "k9", repeat: "daily", time: "08:00", enabled: true, next_run: now + 3600 }, last: null, running: null } });
   let needsDone = new Set();
@@ -1067,6 +1067,7 @@
 
     checkin: { ...base, http: SCOUT_HTTP, steps: [
       openAtlas,
+      { check: "a scout whose thread is working has no Run now", fn: () => !document.querySelector(".scout-head .run-now") },
       { check: "a resting scout's line says when it's next", fn: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Wren")).querySelector(".scout-line").textContent.includes(":00") },
       { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
       { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
@@ -1075,7 +1076,10 @@
       { run: () => document.querySelector(".scout-foot .primary").click() },
       { wait: 150, check: "and changes it", fn: () => window.__http.some((r) => r.path === "projects/p1/checkins" && r.body?.every_minutes === 120) },
       { run: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Moss")).click() },
-      { wait: 200, run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+      { wait: 200, check: "an idle one has it", fn: () => !!document.querySelector(".scout-head .run-now") },
+      { run: () => document.querySelector(".scout-head .run-now").click() },
+      { wait: 80, check: "and it sets the scout off", fn: () => window.__http.some((r) => r.method === "POST" && /^projects\/p\d\/checkin$/.test(r.path)) },
+      { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
       { wait: 80, check: "there is no Status report now", fn: () => !document.querySelector("#popover").textContent.includes("report") },
       { run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
       { wait: 80, check: "and no schedule to edit for a scout without one", fn: () => !document.querySelector(".sched-kind") && document.querySelector(".scout-form .scout-name-input").value === "Frigate cameras" },
@@ -1090,7 +1094,7 @@
     }, steps: [
       { wait: 300, run: () => document.querySelector(".chat-item.new-scout").click() },
       { wait: 150, type: [".quick-input", "Keep the server tests green, check every morning"] },
-      { wait: 450, check: "the line says when it works, with nothing else to set", fn: () => document.querySelector(".quick-line").textContent === "Starts now, then every morning at 8:00" && !document.querySelector(".sched-kind") },
+      { wait: 450, check: "the line says when it works, with nothing else to set", fn: () => document.querySelector(".quick-line").textContent === "Runs every morning at 8:00" && !document.querySelector(".sched-kind") },
       { run: () => document.querySelector(".quick-sheet .scout-foot .link").click() },
       { wait: 80, check: "Name and look opens in place with the suggested ones", fn: () => document.querySelector(".quick-sheet .scout-name-input").value === "Pip" && document.querySelectorAll(".quick-sheet .scout-field").length === 3 },
       { run: () => document.querySelectorAll(".quick-sheet .hue")[2].click() },
@@ -1102,7 +1106,7 @@
     newscout: { ...base, http: SCOUT_HTTP, steps: [
       { wait: 300, run: () => document.querySelector(".chat-item.new-scout").click() },
       { wait: 150, type: [".quick-input", "Find out why the server tests are flaky and fix them"] },
-      { wait: 450, check: "with no time named it just starts", fn: () => document.querySelector(".quick-line").textContent === "Starts now" },
+      { wait: 450, check: "with no time named it waits to be started", fn: () => document.querySelector(".quick-line").textContent === "Runs when you start it" },
       { run: () => document.querySelector(".quick-sheet .scout-foot .link").click() },
     ] },
 

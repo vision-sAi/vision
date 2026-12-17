@@ -1164,6 +1164,19 @@ final class VisionClient: ObservableObject {
         return project
     }
 
+    /// Whether Run now has something to do: the scout is neither working (its chat or a thread) nor paused.
+    func canRun(_ project: ProjectInfo) -> Bool {
+        let counts = threadCounts(project)
+        return !project.isPaused && project.checkin?.running == nil
+            && counts["working", default: 0] + counts["landing", default: 0] == 0
+            && !chats.contains { $0.id == project.chat && $0.busy }
+    }
+
+    /// Run now: set an idle scout to work on its goal. What it does shows in its chat.
+    func runScout(_ id: String) async throws {
+        _ = try await perform(request("projects/\(id)/checkin", method: "POST", json: [:]))
+    }
+
     /// Pause a project (its threads stop where they are, nothing new starts) or resume it.
     @discardableResult
     func setProjectPaused(_ id: String, _ paused: Bool) async throws -> ProjectInfo {

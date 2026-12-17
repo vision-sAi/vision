@@ -95,7 +95,7 @@ private fun AllScouts(state: ChatsState, retired: Int, onOpen: (Project) -> Unit
     val search = rememberTextFieldState()
     val words = search.text.trim()
     val scouts = state.scouts.filter { it.holds(words) }
-    if (state.projects.isEmpty()) Nothing("Send your first scout", "Say what it should do. It starts right away and works in the background.")
+    if (state.projects.isEmpty()) Nothing("Send your first scout", "Say what it should do. Run it now or on a schedule; it works in the background.")
     else {
         SearchField(search, "Search scouts")
         if (state.toReview > 0 && words.isEmpty()) Group { PageRow(Icons.Done, LocalPanes.current.green, toReview(state.toReview)) { onGo(Scouting.Reviews) } }
