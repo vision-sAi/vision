@@ -1444,12 +1444,27 @@ struct UsageReport: Decodable {
         let provider: String
         let label: String
         let plan: String?
-        let windows: [Window]
+        var windows: [Window]
         var banked: Banked? = nil  // absent from older machines
         let notes: [String]
-        let source: String?
+        var source: String?
         let at: Double?
-        let error: String?
+        var error: String?
+    }
+
+    /// Windows a reply said the fill of (a "done" frame's usage), in place of the ones read before; the rest stay.
+    mutating func take(seen windows: [Window], of provider: String) -> Bool {
+        guard !windows.isEmpty, let i = providers.firstIndex(where: { $0.provider == provider }) else { return false }
+        for window in windows {
+            if let j = providers[i].windows.firstIndex(where: { $0.label == window.label }) {
+                providers[i].windows[j] = window
+            } else {
+                providers[i].windows.append(window)
+            }
+        }
+        providers[i].source = "live"
+        providers[i].error = nil
+        return true
     }
 
     var providers: [Provider]

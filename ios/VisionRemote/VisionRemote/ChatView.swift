@@ -759,7 +759,7 @@ struct ChatView: View {
     }
 
     /// The usage ring: how much of this brain's tightest window is spent, as a number in a ring the colour of the
-    /// widgets' (green, yellow, red); a tap opens Usage. Read again when the chat comes online and after each reply,
+    /// widgets' (green, yellow, red); a tap opens Usage. Moves as a reply ends when the reply says its limits, else read again,
     /// at most once a minute.
     @ViewBuilder private func usageButton(glass: Bool) -> some View {
         let button = Button { showUsage = true } label: {
@@ -769,8 +769,7 @@ struct ChatView: View {
         .accessibilityLabel(usagePercent.map { "Usage, \(Int($0.rounded())) percent used" } ?? "Usage")
         .task(id: "\(client.connection == .online)-\(client.busy)") {
             guard client.connection == .online, !client.busy else { return }
-            if let at = client.usageFetchedAt, Date().timeIntervalSince(at) < 60 { return }
-            await client.refreshUsage()
+            await client.refreshUsageForRing()
         }
         if glass { button.chromeButton() } else { button }
     }

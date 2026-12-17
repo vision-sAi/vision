@@ -237,14 +237,15 @@
     windows: [win("Current session", 34, 2.5 * 3600 + 30), win("Current week", 78, 3 * D + 4 * 3600), win("Fable", 93, 3 * D + 4 * 3600)],
       banked: { count: 2, expires_at: now + 20 * D, label: null, items: [{ id: "g1", kind: "Full Reset", expires_at: now + 2 * D }, { id: "g2", kind: "Session Reset", expires_at: now + 20 * D }] } };
   const USAGE_HTTP = {
-    "GET providers": { providers: [{ name: "claude", tint: "#d97857" }, { name: "codex", tint: "#0f997a" }, { name: "grok", tint: "#5c6680" }] },
-    "GET usage": () => ({ at: now, providers: [
+    "GET providers": { providers: [{ name: "claude", tint: "#d97857", has_usage: true }, { name: "codex", tint: "#0f997a", has_usage: true },
+      { name: "grok", tint: "#5c6680", has_usage: true }, { name: "local", tint: "#6161ed", has_usage: false }] },
+    "GET usage": (q) => ({ at: now, providers: [
       { provider: "grok", label: "Grok", plan: null, windows: [], banked: null, notes: [], source: null, at: null,
         error: "Grok usage unavailable: needs a live grok.com login (run `grok login`)." },
       CLAUDE_USAGE,
       { provider: "codex", label: "Codex", plan: "Pro", source: "snapshot", at: now - 1500, error: null, banked: null,
         windows: [win("Current session", 8, 4 * 3600), win("Current week", 41, 5 * D)], notes: ["from the last reply's rate-limit snapshot"] },
-    ] }),
+    ].filter((p) => q.provider === "all" || p.provider === q.provider) }),
     "POST usage/reset": (q, b) => ({ ok: true, outcome: "reset", message: "Session cleared: your Claude session and weekly limits are back to zero.",
       provider: { ...CLAUDE_USAGE, windows: [win("Current session", 0, 5 * 3600), win("Current week", 0, 7 * D), win("Fable", 93, 3 * D)],
         banked: { count: 1, expires_at: now + 20 * D, items: [{ id: "g2", kind: "Session Reset", expires_at: now + 20 * D }] } } }),
@@ -1260,6 +1261,9 @@
     // The usage ring top right, as on the phone: the chat's own brain's session, and a click opens Usage.
     usagering: { ...base, http: USAGE_HTTP, steps: [
       { wait: 400, check: "the ring shows the chat's brain's session percent", fn: () => !document.querySelector("#usage-ring").hidden && document.querySelector("#usage-ring-text").textContent === "34" && document.querySelector("#usage-ring").dataset.level === "ok" },
+      { check: "only the chat's own provider is read for it", fn: () => window.__http.filter((r) => r.path === "usage").map((r) => r.query.provider).join() === "claude" },
+      { frame: { type: "done", chat: "c1", text: "Done.", error: "", busy: false, usage: { provider: "claude", at: now, windows: [win("Current session", 61, 2 * 3600)] } } },
+      { wait: 100, check: "a reply that says its usage moves the ring at once, with nothing read", fn: () => document.querySelector("#usage-ring-text").textContent === "61" && document.querySelector("#usage-ring").dataset.level === "warn" && window.__http.filter((r) => r.path === "usage").length === 1 },
       { check: "it sits in the header, the context ring in the composer", fn: () => !!document.querySelector(".chat-head #usage-ring") && !!document.querySelector(".composer #context:not([hidden])") },
       { check: "the composer's text box has no scrollbar while it fits", fn: () => getComputedStyle(document.querySelector("#input")).overflowY === "hidden" },
       { click: "#usage-ring" },
@@ -1269,6 +1273,16 @@
       { wait: 150, check: "it's a chat's: other pages don't show it", fn: () => document.querySelector("#usage-ring").hidden },
       { run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
       { wait: 200 },
+    ] },
+
+    // A scout's page has the ring too, for its own chat's brain.
+    scoutusage: { ...base, http: { ...SCOUT_HTTP, ...USAGE_HTTP }, steps: [
+      openAtlas,
+      { wait: 400, check: "a scout's page shows the ring", fn: () => !document.querySelector("#scout-head").hidden && !document.querySelector("#usage-ring").hidden && /^\d+$/.test(document.querySelector("#usage-ring-text").textContent) },
+      { click: "#usage-ring" },
+      { wait: 200, check: "a click opens Usage", fn: () => document.querySelector("#settings-card h2")?.textContent === "Usage" },
+      { run: () => document.querySelector("#settings-card .set-head .icon-btn:last-child").click() },
+      { wait: 100 },
     ] },
 
     // Find in the open chat: every match marked, stepped through, and marked again when the reply redraws.
@@ -1462,7 +1476,7 @@
       { wait: 300, click: "#context" },
       { wait: 100, click: ".context-usage" },
       { wait: 200, check: "the context ring's popover opens Usage", fn: () => !document.querySelector("#settings").hidden && document.querySelector("#settings-card h2")?.textContent === "Usage" },
-      { check: "it asks for every provider, as the chat on screen", fn: () => window.__http.some((r) => r.path === "usage" && r.query?.provider === "all" && r.query?.chat === "c1") },
+      { check: "it asks for each provider on its own, as the chat on screen", fn: () => ["claude", "codex", "grok"].every((p) => window.__http.some((r) => r.path === "usage" && r.query?.provider === p && r.query?.chat === "c1")) },
       { check: "a card per provider, in the house order", fn: () => [...document.querySelectorAll(".usage-head b")].map((b) => b.textContent).join() === "Claude,Codex,Grok" },
       { check: "a window's name is short, with its percent", fn: () => { const b = document.querySelector(".usage-bar"); return b.querySelector(".usage-bar-title").textContent === "Session" && b.querySelector(".usage-pct").textContent === "34%"; } },
       { check: "when it resets sits beneath the bar", fn: () => document.querySelector(".usage-bar .usage-resets").textContent.startsWith("Resets in 2h") },
@@ -1476,7 +1490,7 @@
       { wait: 100, click: ".set-nav-item[data-page=accounts]" },
       { wait: 150, check: "Settings has a way into Usage", fn: () => [...document.querySelectorAll(".set-section h3")].some((h) => h.textContent === "Usage") },
       { run: () => [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Subscription usage")).querySelector("button").click() },
-      { wait: 150, check: "which opens it again, refreshed", fn: () => document.querySelector("#settings-card h2")?.textContent === "Usage" && window.__http.filter((r) => r.path === "usage").length === window.__usageReads + 1 },
+      { wait: 150, check: "which opens it again, refreshed", fn: () => document.querySelector("#settings-card h2")?.textContent === "Usage" && window.__http.filter((r) => r.path === "usage").length === window.__usageReads + 3 },
       { run: () => document.querySelector(".usage-use").click() },
       { wait: 80, check: "Use asks once more first", fn: () => document.querySelector(".usage-use").textContent === "Use now" && !!document.querySelector(".usage-sure") && !window.__http.some((r) => r.path === "usage/reset") },
       { run: () => document.querySelector(".usage-use").click() },

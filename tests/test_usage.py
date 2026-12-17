@@ -370,6 +370,37 @@ class UsageQuestionTests(unittest.TestCase):
         data.assert_not_called()
 
 
+class UsageSeenTests(unittest.TestCase):
+    """What a reply itself says of its limits, sent with its "done" frame."""
+
+    class Claude:
+        provider = "claude"
+        last_usage = {"at": 100.0, "info": {"unifiedWindows": {"five_hour": {"utilization": 0.05, "resetsAt": 500},
+                                                              "seven_day": {"utilization": 0.28, "resetsAt": 900}}}}
+
+    def test_claude_reply(self):
+        seen = usage_ui.usage_seen(self.Claude(), since=90)
+        self.assertEqual((seen["provider"], seen["at"]), ("claude", 100.0))
+        self.assertEqual([(w["label"], round(w["used_percent"]), w["resets_at"]) for w in seen["windows"]],
+                         [("Current session", 5, 500), ("Current week", 28, 900)])
+
+    def test_an_earlier_replys_figures_are_not_passed_off_as_this_ones(self):
+        self.assertIsNone(usage_ui.usage_seen(self.Claude(), since=101))
+
+    def test_codex_reply_reads_its_rollout(self):
+        class Codex:
+            provider = "codex"
+
+            def _rollout_rate_limits(self):
+                return {"at": 100.0, "rate_limits": {"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 5}}}
+
+        self.assertEqual([w["used_percent"] for w in usage_ui.usage_seen(Codex(), since=90)["windows"]], [12.0])
+
+    def test_nothing_said(self):
+        self.assertIsNone(usage_ui.usage_seen(type("B", (), {"provider": "claude", "last_usage": None})()))
+        self.assertIsNone(usage_ui.usage_seen(type("B", (), {"provider": "grok"})()))
+
+
 class ClaudeUsageReportTests(unittest.TestCase):
     def test_extra_segments_before_the_reset_keep_every_window(self):
         class Brain:

@@ -185,6 +185,13 @@ data class UsageCard(
         }
     }
 
+    /** With the windows a reply said the fill of as it ended (a "done" frame's usage) in place of the ones read before; the rest stay. */
+    fun seen(row: JsonObject): UsageCard {
+        val fresh = windows(row)
+        val kept = windows.map { old -> fresh.firstOrNull { it.label == old.label } ?: old }
+        return copy(windows = kept + fresh.filter { new -> windows.none { it.label == new.label } }, error = null, asOf = null)
+    }
+
     /** A saved reset that clears a limit early. `id` spends exactly it; null lets the provider pick. */
     data class Reset(val id: String?, val kind: String, val expiresAt: Double?) {
         val title: String get() = kind.ifEmpty { "Usage reset" }
@@ -209,11 +216,14 @@ data class UsageCard(
         fun from(o: JsonObject): UsageCard? = o.string("provider")?.let { provider ->
             UsageCard(
                 provider, o.string("label") ?: provider.replaceFirstChar(Char::uppercase), o.string("plan").orEmpty(),
-                o.objects("windows").map { Window(it.string("label").orEmpty(), it.double("used_percent"), it.double("resets_at"), it.string("resets").orEmpty()) },
+                windows(o),
                 o.strings("notes"), o.string("error"), o.obj("banked")?.let(::resets).orEmpty(),
                 o.double("at").takeIf { o.string("source") in listOf("snapshot", "rollout") },
             )
         }
+
+        private fun windows(o: JsonObject) =
+            o.objects("windows").map { Window(it.string("label").orEmpty(), it.double("used_percent"), it.double("resets_at"), it.string("resets").orEmpty()) }
 
         /** One by one, as newer computers list them; an older one tells how many share a date, or only the soonest. */
         private fun resets(banked: JsonObject): List<Reset> {

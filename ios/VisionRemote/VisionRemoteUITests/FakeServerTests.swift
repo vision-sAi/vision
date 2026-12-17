@@ -707,6 +707,27 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Nothing scheduled").exists)
     }
 
+    /// A reply that says its own limits as it ends moves the usage ring at once, in a scout's chat too; the windows it
+    /// didn't speak of stay, and nothing is read again for it.
+    func testAReplyMovesTheUsageRing() throws {
+        try call("_scene", [
+            "chats": [["chat": "pc1", "title": "Ship the app", "busy": false, "history_id": "h1", "project": "p1", "provider": "claude"]],
+            "projects": [["id": "p1", "title": "Ship the app", "goal": "Ship the app", "chat": "pc1", "status": "active"]],
+            "usage": [["provider": "claude", "label": "Claude", "plan": "Max", "notes": [], "windows": [
+                ["label": "Current session", "used_percent": 12.0], ["label": "Fable", "used_percent": 40.0]]]],
+        ])
+        let app = launch(["--no-push", "-activeChatID", "pc1"])
+        XCTAssertTrue(app.buttons["Usage, 12 percent used"].waitForExistence(timeout: 15))
+        try call("_push", ["type": "start", "chat": "pc1", "text": "go"])
+        try call("_push", ["type": "done", "chat": "pc1", "text": "Done.", "error": "", "busy": false,
+                           "usage": ["provider": "claude", "at": 1, "windows": [["label": "Current session", "used_percent": 63.0]]]])
+        let ring = app.buttons["Usage, 63 percent used"]
+        XCTAssertTrue(ring.waitForExistence(timeout: 3))
+        shoot(app, "usage-ring")
+        ring.tap()
+        XCTAssertTrue(text(app, containing: "40%").waitForExistence(timeout: 5), "the window the reply didn't name is still there")
+    }
+
     /// `vision phone …` on the computer: the app does it and says how it went, even when that puts another app in front
     /// (which closes its socket).
     func testTheComputerOpensSomethingOnThePhone() throws {

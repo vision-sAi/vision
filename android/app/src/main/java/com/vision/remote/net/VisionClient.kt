@@ -57,14 +57,18 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import okhttp3.MediaType.Companion.toMediaType
@@ -253,6 +257,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         _status.value = _status.value.copy(staleness = null, canContinue = false)
         _usage.value = null
         usageAt = 0L
+        usageSeenAt = 0L
         publishPairings()
         connect()
     }
@@ -400,6 +405,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
             }
             "threads_live" -> _threads.value = frame.obj("state")?.let(ThreadSummary::from)
             "scheduled" -> _scheduleChanges.value += 1
+            "done" -> frame.obj("usage")?.let(::takeUsage)
             "phone_action" -> doAsAsked(frame)
             "audio" -> if (frame.string("chat") == talk.state.value.active?.id) onSpeech?.let { say ->
                 runCatching { Base64.decode(frame.string("wav"), Base64.DEFAULT) }.getOrNull()?.let(say)
@@ -621,17 +627,55 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     /** The computer's usage as last read, for the top bar's ring; null until read. */
     val usageSeen: StateFlow<List<UsageCard>?> = _usage.asStateFlow()
     private var usageAt = 0L
+    private var usageSeenAt = 0L  // when a reply last said its own limits, so the ring needn't have them read
 
-    /** Read again for the ring, at most once a minute. */
-    suspend fun refreshUsage() {
-        if (System.currentTimeMillis() - usageAt < 60_000 && _usage.value != null) return
-        val from = pairings.current?.id
-        usageAt = System.currentTimeMillis()
-        val cards = try { usage() } catch (_: IOException) { return }
-        if (pairings.current?.id == from) _usage.value = cards
+    /** What a reply said of its own provider's limits as it ended: the ring and the page move at once. */
+    private fun takeUsage(row: JsonObject) {
+        val provider = row.string("provider")
+        if (_usage.value.orEmpty().none { it.provider == provider } || row.objects("windows").isEmpty()) return
+        usageSeenAt = System.currentTimeMillis()
+        _usage.update { cards -> cards?.map { if (it.provider == provider) it.seen(row) else it } }
     }
 
-    suspend fun usage(): List<UsageCard> = answer(get("usage", mapOf("chat" to talk.state.value.active?.id))).objects("providers").mapNotNull(UsageCard::from)
+    /**
+     * Read again for the ring, at most once a minute, unless the reply that just ended said its limits itself. Asked for
+     * sooner, it waits for the minute to end; the caller's next ask cancels the wait.
+     */
+    suspend fun refreshUsage() {
+        if (_usage.value != null) {
+            val now = System.currentTimeMillis()
+            if (now - usageSeenAt < 5_000) return
+            delay(usageAt + 60_000 - now)
+        }
+        scope.launch { try { readUsage() } catch (_: IOException) { /* the last figure stays */ } }.join()  // a reply starting doesn't cut it off
+    }
+
+    /** Read it all now. Once the providers are known each is asked on its own and shown as it answers, so a slow one holds up nobody. */
+    suspend fun readUsage() {
+        val from = pairings.current?.id
+        usageAt = System.currentTimeMillis()
+        val known = _usage.value.orEmpty().map { it.provider }
+        if (known.isEmpty()) {
+            val cards = usage("all")
+            if (pairings.current?.id == from) _usage.value = cards
+            return
+        }
+        val trouble = supervisorScope {
+            known.map { provider ->
+                async {
+                    try {
+                        val card = usage(provider).firstOrNull()
+                        if (card != null && pairings.current?.id == from) _usage.update { cards -> cards?.map { if (it.provider == provider) card else it } }
+                        null
+                    } catch (e: IOException) { e }
+                }
+            }.awaitAll()
+        }
+        trouble.firstNotNullOfOrNull { it }?.let { throw it }
+    }
+
+    private suspend fun usage(provider: String): List<UsageCard> =
+        answer(get("usage", mapOf("provider" to provider, "chat" to talk.state.value.active?.id))).objects("providers").mapNotNull(UsageCard::from)
 
     /** Spend a saved reset, for good; whether it worked, and the computer's words for it. */
     suspend fun useReset(provider: String, id: String?): Pair<Boolean, String> {
