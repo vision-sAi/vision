@@ -3317,6 +3317,9 @@ class Hub:
                 "voice_on": self.cfg.voice.enabled, "update": self.update_how}
 
     def view_project(self, project: dict) -> dict:
+        """A project as the apps show it; `brief` is its goal with its schedule in words, to edit as one sentence."""
+        from vision.projects import brief_text
+
         pt = self.threads.get(project["id"])
         if pt is None and (self.projects.root / project["id"] / "threads.json").exists():
             pt = self.project_threads(project)
@@ -3324,6 +3327,8 @@ class Hub:
         view["tokens_out"] = pt.tokens_out() if pt is not None else 0
         view["mood"] = self._moods[project["id"]] = self.mood_of(project, pt)
         view["checkin"] = self.checkin_view(project)
+        schedule = view["checkin"]["schedule"] or {}
+        view["brief"] = brief_text(project["goal"], schedule if schedule.get("enabled") else {"repeat": "off"})
         return view
 
     def needs(self) -> list[dict]:
@@ -5176,8 +5181,16 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/projects", dependencies=[Depends(bearer)])
     async def projects_save(body: dict) -> dict:
         """Make a project, or edit one (`id` set): {goal, title?, instructions?, workdir? | workdirs?,
-        status?, settings?}. A new project with no folder works in the server's default one."""
+        status?, settings?}. A new project with no folder works in the server's default one. An edit may send
+        `brief` in place of `goal`: the schedule is read out of its words too, and one that names no time has none."""
+        from vision.projects import parse_brief
+
         body = {k: v for k, v in body.items() if k != "chat"}  # the chat is the server's to set
+        brief = parse_brief(str(body.pop("brief"))) if body.get("id") and "brief" in body else None
+        if brief is not None:
+            if not brief["goal"]:
+                raise HTTPException(status_code=400, detail="say what it should do")
+            body["goal"] = brief["goal"]
         dirs = [body["workdir"]] if body.get("workdir") else body.get("workdirs")
         if dirs is None and not body.get("id"):
             dirs = [os.path.abspath(os.path.expanduser(hub.cfg.brain.workdir)) if hub.cfg.brain.workdir else os.getcwd()]
@@ -5198,6 +5211,8 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(e)) from None
         hub.log(f"project saved: {project['id']} {project['title']!r}")
         hub.project_saved(project, before)
+        if brief is not None:
+            return await project_checkins(project["id"], {"from": "", "until": "", "enabled": True, **brief["reports"]})
         return hub.view_project(project)
 
     def scout_draft(body: dict) -> dict:

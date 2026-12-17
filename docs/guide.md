@@ -950,7 +950,8 @@ me three tech stories"): the schedule is read out of them, with what's left as t
 so before you send it ("Runs every morning at 8 AM and does this each time"). An interval can start at a time or keep to part of the
 day ("every 6 hours starting at 8pm", "every hour from 9am to 11pm"). With no time named there's no schedule and it
 waits for you (`POST /scouts/draft`, then `POST /scouts {text, title?, workdir?, scout?}`).
-Name and look holds its name, colour and look. The apps list a scout by its task ("Fix the tray icon"), with its name beneath: a
+To change when a scout runs, edit its goal: Edit scout shows the schedule in the goal's words, and one that names
+no time has none. Name and look holds its name, colour and look. The apps list a scout by its task ("Fix the tray icon"), with its name beneath: a
 small quick model writes that from a long goal, as it does a chat's title (`[remote] titles`), and Edit scout changes it.
 
 **To review** gathers every scout's finished work into one list, newest first (`GET /needs`). Apply lands its
@@ -959,7 +960,7 @@ branch; a row opens its scout. On the desktop the Scouts heading's count opens t
 
 On the phone, the drawer's **Scouts** page lists them by their buddies, with those that have work to review first. A
 scout's chat shows a scheduled run and a stopped thread as one quiet line each, with its reply under it; the pill at its top opens its sheet: its threads, Library and memory. Its settings
-hold its task, name, colour and look, Wait for review, and its schedule if it has one. A
+hold its task, goal, name, colour and look, and Wait for review. A
 finished thread's notification has Land on it, which works from the Lock Screen without opening the app. The
 Scouts widget shows each scout's buddy and how much it has to review.
 

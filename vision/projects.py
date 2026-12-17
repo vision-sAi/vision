@@ -589,6 +589,16 @@ def schedule_words(reports: dict) -> str:
     return f"every {part} at {at}"
 
 
+def brief_text(goal: str, reports: dict) -> str:
+    """The sentence parse_brief reads back as this goal and schedule ("Add a feature, every evening at 8 PM"): what
+    the apps show to edit, so that when a scout runs is only ever said in its goal's words."""
+    words = schedule_words(reports)
+    if not words:
+        return goal
+    goal = goal.rstrip()
+    return f"{goal} {words[0].upper()}{words[1:]}." if goal.endswith((".", "!", "?")) else f"{goal}, {words}"
+
+
 def brief_words(brief: dict) -> str:
     """When a scout from this brief (parse_brief) works, and that a schedule means the whole goal again each time:
     "Runs every morning at 8 AM and does this each time", "Runs when you start it"."""

@@ -363,8 +363,6 @@ function factText(line: string): string {
 
 // ---------------------------------------------------------------- check-ins
 
-const DAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
 /** When the next check-in is: "in 40 min", "2:00 PM", "8:00 AM tomorrow", "Mon 9:00 AM". */
 function nextWords(ts: number): string {
   const at = new Date(ts * 1000), now = new Date();
@@ -374,64 +372,6 @@ function nextWords(ts: number): string {
   if (at.toDateString() === now.toDateString()) return time;
   if (at.toDateString() === new Date(now.getTime() + 86400000).toDateString()) return `${time} tomorrow`;
   return `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
-}
-
-/** Off, every morning at a time, weekdays, one day a week, or every few hours (all day, or between two times); `save` gets what POST …/checkins takes, at each change. */
-function scheduleEditor(current: Json, save: (body: Json) => void): HTMLElement {
-  const box = el("div", "sched-editor");
-  const kind = el("select", "sched-kind") as HTMLSelectElement;
-  for (const [v, label] of [["off", "Off"], ["daily", "Every day at"], ["weekdays", "Weekdays at"], ["weekly", "Every week on"], ["every", "Every"]]) {
-    const o = el("option", "", label) as HTMLOptionElement;
-    o.value = v;
-    kind.append(o);
-  }
-  kind.value = current.enabled !== false ? (current.repeat === "once" ? "daily" : current.repeat) : "off";
-  const day = el("select", "sched-day") as HTMLSelectElement;
-  DAY.forEach((d, i) => {
-    const o = el("option", "", d) as HTMLOptionElement;
-    o.value = String(i);
-    day.append(o);
-  });
-  day.value = String(current.weekday ?? 0);
-  const time = el("input", "sched-time") as HTMLInputElement;
-  time.type = "time";
-  time.value = current.time ?? "08:00";
-  const hours = el("select", "sched-hours") as HTMLSelectElement;
-  const every = [60, 120, 180, 240, 360, 480, 720];
-  const now = Number(current.every_minutes) || 120;
-  if (!every.includes(now)) every.unshift(now); // one set in words may be any number of minutes
-  for (const m of every) {
-    const o = el("option", "", m === 60 ? "hour" : m % 60 ? `${m} minutes` : `${m / 60} hours`) as HTMLOptionElement;
-    o.value = String(m);
-    hours.append(o);
-  }
-  hours.value = String(now);
-  // Empty: from any time, until any time (all day, counted from the start time when there is one).
-  const clock = (value: string, title: string) => {
-    const c = el("input", "sched-time") as HTMLInputElement;
-    c.type = "time";
-    c.value = value;
-    c.title = title;
-    return c;
-  };
-  const from = clock(current.from ?? "", "When it starts each day (optional)");
-  const until = clock(current.until ?? "", "When it stops each day (optional)");
-  from.classList.add("sched-from");
-  until.classList.add("sched-until");
-  const between = el("span", "sched-between");
-  between.append(el("span", "dim small", "from"), from, el("span", "dim small", "until"), until);
-  const body = (): Json => kind.value === "off" ? { repeat: "off" }
-    : kind.value === "every" ? { repeat: "every", every_minutes: Number(hours.value), from: from.value, until: until.value }
-    : { repeat: kind.value, time: time.value || "08:00", ...(kind.value === "weekly" ? { weekday: Number(day.value) } : {}) };
-  const shown = () => {
-    time.hidden = !["daily", "weekdays", "weekly"].includes(kind.value);
-    day.hidden = kind.value !== "weekly";
-    hours.hidden = between.hidden = kind.value !== "every";
-  };
-  shown();
-  box.append(kind, day, time, hours, between);
-  for (const c of [kind, day, time, hours, from, until]) c.addEventListener("change", () => { shown(); save(body()); });
-  return box;
 }
 
 /** The thread a report's line in the chat is about, when it names just one: a click on the line opens it. */
@@ -505,7 +445,7 @@ function openSheet(title: string, ...classes: string[]) {
   return { body, foot, close, fail, show: () => { sheet.hidden = false; } };
 }
 
-/** Edit scout: its task, goal, schedule (when it has one), where it stops, name and look, and what it remembers.
+/** Edit scout: its task, goal (with when it runs), where it stops, name and look, and what it remembers.
  * A scout stays in its folder. */
 function openEdit(p: Json) {
   const { body, foot, close, fail, show } = openSheet("Edit scout");
@@ -518,12 +458,18 @@ function openEdit(p: Json) {
   const goal = el("textarea", "scout-goal-input") as HTMLTextAreaElement;
   goal.rows = 3;
   goal.placeholder = "What should it work on?";
-  goal.value = p.goal ?? "";
+  goal.value = p.brief ?? p.goal ?? "";
   body.append(field("Task", task), field("Goal", goal));
 
-  // The schedule came from the words it was sent with ("every morning"); here it's changed or turned off.
-  let schedule: Json | null = null;
-  if (p.checkin?.schedule) body.append(field("Schedule", scheduleEditor(p.checkin.schedule, (b) => (schedule = b))));
+  // When it runs is in the goal's own words, read as they're typed; an older server keeps the two apart.
+  const said: string = p.brief ?? p.goal ?? "";
+  if (p.brief != null) {
+    const line = el("p", "quick-line");
+    const refresh = readsWhen(goal, (d) => { line.textContent = d?.goal ? String(d.words ?? "") : ""; });
+    goal.oninput = refresh;
+    goal.after(line);
+    refresh();
+  }
   body.append(waitSwitch(waits(leash), (on) => (leash = leashOf(on))),
     lookEditor(() => look, "proud", (part) => Object.assign(look, part)).box, field("Remembers", memoryEditor(p)));
 
@@ -533,10 +479,10 @@ function openEdit(p: Json) {
     go.disabled = true;
     // The task goes only when it was changed here: one left alone follows the goal.
     const title = task.value.trim() !== taskOf(p) ? { title: task.value.trim() } : {};
+    const words = goal.value.trim() === said.trim() ? {} : { [p.brief != null ? "brief" : "goal"]: goal.value.trim() };
     try {
-      await host.http("POST", "projects", undefined, { id: p.id, goal: goal.value.trim(), ...title,
+      await host.http("POST", "projects", undefined, { id: p.id, ...words, ...title,
         scout: { name: look.name?.trim() || undefined, hue: look.hue, trait: look.trait }, settings: { leash } });
-      if (schedule) await host.http("POST", `projects/${p.id}/checkins`, undefined, schedule);
       close();
     } catch (e) { fail(String(e)); go.disabled = false; }
   };
@@ -554,6 +500,22 @@ const QUICK_EXAMPLES = [
   "Watch my homelab and tell me when something looks off, every 2 hours",
   "Bring the dependencies up to date, one tidy PR at a time",
 ];
+
+/** Asks the server what it makes of the words in `text`, a moment after each change, schedule and all (null: empty). */
+function readsWhen(text: HTMLTextAreaElement, show: (draft: Json | null) => void): () => void {
+  let timer = 0, asked = 0;
+  return () => {
+    clearTimeout(timer);
+    const value = text.value.trim(), n = ++asked;
+    if (!value) { show(null); return; }
+    timer = window.setTimeout(async () => {
+      try {
+        const d = await host.http("POST", "scouts/draft", undefined, { text: value });
+        if (n === asked) show(d);
+      } catch { /* an older server: the button still sends it */ }
+    }, 220);
+  };
+}
 
 /** New scout: say what it should do. It waits for Run now; for one that repeats, when goes in the same words: the
  * server reads the schedule out and says so in the line beneath as you type. Name and look opens in place. */
@@ -573,19 +535,7 @@ export function openNew() {
     line.textContent = draft?.goal ? String(draft.words ?? "") : "It runs when you start it. To repeat it, say when: every morning, weekdays at 9, every 2 hours.";
     editor?.draw();
   };
-  let timer = 0, asked = 0;
-  const refresh = () => {
-    clearTimeout(timer);
-    const value = text.value.trim();
-    if (!value) { draft = null; drawLine(); return; }
-    timer = window.setTimeout(async () => {
-      const n = ++asked;
-      try {
-        const d = await host.http("POST", "scouts/draft", undefined, { text: value });
-        if (n === asked) { draft = d; drawLine(); }
-      } catch { /* an older server: the button still sends it */ }
-    }, 220);
-  };
+  const refresh = readsWhen(text, (d) => { draft = d; drawLine(); });
   text.oninput = refresh;
   text.onkeydown = (e) => {
     if (e.key === "Tab" && !e.shiftKey && !text.value) { e.preventDefault(); text.value = example; refresh(); }

@@ -1443,10 +1443,11 @@ final class FakeServerTests: XCTestCase {
     }
 
     /// A scout's page is its chat: listed by its task with its name under it, a scheduled run a line like any note,
-    /// no report cards. Its settings hold the task, Wait for review and, as it has one, its schedule.
+    /// no report cards. Its settings hold the task, Wait for review and the goal, whose words say when it runs.
     func testAScoutIsListedByItsTaskAndItsPageIsItsChat() throws {
         let projects: [[String: Any]] = [
             ["id": "p1", "title": "Desktop app", "goal": "Keep the desktop app moving", "folder": "~/code/vision", "chat": "sc1",
+             "brief": "Keep the desktop app moving, every 6 hours from 9 AM to 9 PM",
              "status": "active", "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "mood": "proud", "leash": "checkins",
              "settings": ["leash": "checkins", "autonomy": "balanced"],
              "checkin": ["schedule": ["id": "k1", "repeat": "every", "every_minutes": 360, "from": "09:00", "until": "21:00", "enabled": true], "last": NSNull(), "running": NSNull()]],
@@ -1483,28 +1484,28 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(task.value as? String, "Desktop app")
         app.switches["scout-wait"].firstMatch.switches.firstMatch.tap()
         XCTAssertTrue(text(app, containing: "merges it to the main branch").waitForExistence(timeout: 5), "what the switch means is under it")
-        let schedule = app.buttons["Schedule"]
-        for _ in 0..<3 where !schedule.isHittable { app.swipeUp() }
-        schedule.tap()
-        XCTAssertTrue(app.navigationBars["Schedule"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Status report now"].exists)
-        // Every few hours can keep to part of the day; turned off, it runs all day.
-        XCTAssertTrue(app.staticTexts["Every 6 hours"].exists)
-        XCTAssertTrue(app.staticTexts["Until"].exists)
+        // When it runs is in the goal's words, and changes with them.
+        let goal = app.textFields["Goal"]
+        XCTAssertEqual(goal.value as? String, "Keep the desktop app moving, every 6 hours from 9 AM to 9 PM")
+        let when = app.staticTexts["scout-when"]
+        XCTAssertTrue(when.waitForExistence(timeout: 5))
+        XCTAssertTrue(when.label.hasPrefix("Runs every 6 hours from 9 AM to 9 PM"), when.label)
+        goal.tap()
+        goal.press(forDuration: 1.2)
+        app.menuItems["Select All"].tap()
+        goal.typeText("Keep the desktop app moving every day at 8pm")
+        XCTAssertTrue(app.staticTexts["Runs every evening at 8 PM and does this each time"].waitForExistence(timeout: 5))
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.lifetime = .keepAlways
         add(shot)
-        app.switches["Only part of the day"].firstMatch.tap()
-        let allDay = try frame { $0["type"] as? String == "_checkins" }
-        XCTAssertEqual(allDay?["until"] as? String, "")
-        XCTAssertTrue(app.staticTexts["Until"].waitForNonExistence(timeout: 5))
-        app.navigationBars["Schedule"].buttons.firstMatch.tap()
+        XCTAssertFalse(app.buttons["Schedule"].exists, "nothing else sets it")
         app.buttons["Save"].tap()
         let changed = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["leash"] as? String == "autonomous" }
         XCTAssertNotNil(changed, "Wait for review, off, is saved as the leash that merges")
+        XCTAssertEqual(changed?["brief"] as? String, "Keep the desktop app moving every day at 8pm")
     }
 
-    /// A scout with no schedule has no Schedule row, and a retired one can be brought back or deleted for good.
+    /// A retired one can be brought back or deleted for good.
     func testARetiredScoutComesBackOrIsDeletedForGood() throws {
         func retired(_ id: String, _ title: String, _ name: String) -> [String: Any] {
             ["id": id, "title": title, "goal": title, "folder": "~", "chat": "", "status": "archived",
@@ -1668,7 +1669,6 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(app.textFields["Goal"].value as? String, "Add a calendar", "its goal, in its settings")
         let pause = app.buttons["Pause"]
         for _ in 0..<3 where !pause.isHittable { app.swipeUp() }
-        XCTAssertFalse(app.buttons["Schedule"].exists, "no schedule, no row for one")
         pause.tap()
         XCTAssertNotNil(try frame { $0["type"] as? String == "_project_pause" })
         XCTAssertTrue(app.buttons["Resume"].waitForExistence(timeout: 5))

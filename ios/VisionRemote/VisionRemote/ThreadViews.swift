@@ -1572,6 +1572,8 @@ struct ProjectSettingsView: View {
     var onArchived: () -> Void = {}
     @State private var title: String
     @State private var goal: String
+    /// What the machine makes of the goal as typed: its line says when the scout runs.
+    @State private var draft: ScoutDraft?
     @State private var instructions: String
     @State private var settings: ProjectSettings
     @State private var look: ScoutLook
@@ -1583,7 +1585,7 @@ struct ProjectSettingsView: View {
         self.project = project
         self.onArchived = onArchived
         _title = State(initialValue: project.title)
-        _goal = State(initialValue: project.goal)
+        _goal = State(initialValue: project.brief ?? project.goal)
         _instructions = State(initialValue: project.instructions)
         _settings = State(initialValue: project.settings)
         _look = State(initialValue: project.scout)
@@ -1592,6 +1594,7 @@ struct ProjectSettingsView: View {
     /// As the list has it now: Pause lands while the sheet is up.
     private var live: ProjectInfo { client.projects.first { $0.id == project.id } ?? project }
     private var online: Bool { client.connection == .online }
+    private var goalWords: String { goal.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
@@ -1607,6 +1610,14 @@ struct ProjectSettingsView: View {
                                 .lineLimit(3...8)
                                 .padding(18)
                                 .accessibilityLabel("Goal")
+                        }
+                        // When it runs is in the goal's words.
+                        if let draft, !draft.goal.isEmpty {
+                            Text(draft.words)
+                                .themeFont(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 18)
+                                .accessibilityIdentifier("scout-when")
                         }
                     }
                     ProjectFormCard {
@@ -1635,23 +1646,6 @@ struct ProjectSettingsView: View {
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("Folder, \(live.folder.isEmpty ? "default" : live.folder)")
-                        // Only for one that has a schedule: it's set by the words a scout is sent with.
-                        if live.checkin?.schedule != nil || project.checkin?.schedule != nil {
-                            NavigationLink {
-                                ScoutSchedulePage(projectID: project.id)
-                            } label: {
-                                ProjectFormRow(icon: "calendar.badge.clock") {
-                                    Text("Schedule")
-                                } trailing: {
-                                    HStack(spacing: 8) {
-                                        Text(live.checkin?.words ?? "off").lineLimit(1)
-                                        ProjectFormChevron()
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Schedule")
-                        }
                         NavigationLink {
                             ProjectRunSettingsPage(settings: $settings)
                         } label: {
@@ -1702,6 +1696,12 @@ struct ProjectSettingsView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(theme.backgroundColor.ignoresSafeArea())
+            .task(id: goalWords) {
+                guard project.brief != nil, !goalWords.isEmpty else { draft = nil; return }
+                if draft != nil { try? await Task.sleep(for: .milliseconds(250)) }
+                guard !Task.isCancelled, let d = try? await client.draftScout(goalWords), !Task.isCancelled else { return }
+                draft = d
+            }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1749,7 +1749,9 @@ struct ProjectSettingsView: View {
         error = nil
         Task {
             do {
-                try await client.saveProject(project.id, goal: goal.trimmingCharacters(in: .whitespacesAndNewlines),
+                // Left alone, the goal and when it runs stay as they are.
+                let words = goalWords == project.brief ?? project.goal ? nil : goalWords
+                try await client.saveProject(project.id, goal: project.brief == nil ? words : nil, brief: project.brief == nil ? nil : words,
                                              title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                                              instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines),
                                              settings: settings.json)

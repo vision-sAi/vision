@@ -77,6 +77,17 @@ class BriefTest(unittest.TestCase):
         self.assertEqual(w("Digest crates every friday at 5pm"), "Runs every Friday at 5 PM and does this each time")
         self.assertEqual(w("Fix the tests when I ask"), "Runs when you start it")
 
+    def test_the_sentence_to_edit_reads_back_the_same(self):
+        for text in ("Add a feature every day at 8pm", "Tidy up every weekday at 7:30", "Digest crates every friday at noon",
+                     "Triage issues hourly", "Check it every 45 minutes", "Add one every 6 hours from 8pm",
+                     "Watch the site every 2 hours from 9am to 11:30pm", "Back it up every night at 2am", "Fix the tray icon",
+                     "Every morning, read the news. Give me three stories."):
+            brief = projects.parse_brief(text)
+            again = projects.brief_text(brief["goal"], brief["reports"])
+            self.assertEqual(projects.parse_brief(again)["reports"], brief["reports"], again)
+            self.assertEqual(projects.parse_brief(again)["goal"].rstrip("."), brief["goal"].rstrip("."), again)
+        self.assertEqual(projects.brief_text("Add a feature", {"repeat": "daily", "time": "20:00"}), "Add a feature, every evening at 8 PM")
+
     def test_the_title_is_the_goals_until_one_is_written_or_given(self):
         p = clean({"goal": "Look into why the tray icon goes missing after the computer sleeps, and fix it"})
         self.assertEqual(p["title_by"], "goal")
@@ -543,6 +554,23 @@ class QuickScoutTest(unittest.TestCase):
             alone = tc.post("/scouts", json={"text": "Fix the flaky test", "settings": {"leash": "autonomous"}}, headers=self.auth).json()
             self.assertEqual(alone["leash"], "autonomous")
             self.assertEqual(tc.post("/scouts", json={"text": "every morning"}, headers=self.auth).status_code, 400)
+
+    def test_the_schedule_is_changed_in_the_goals_words(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            post = lambda path, body: tc.post(path, json=body, headers=self.auth)  # noqa: E731
+            p = post("/scouts", {"text": "Add 1 feature every day at 8pm", "workdir": self.dir.name}).json()
+            self.assertEqual((p["goal"], p["brief"]), ("Add 1 feature", "Add 1 feature, every evening at 8 PM"))
+            p = post("/projects", {"id": p["id"], "brief": "Add 1 feature, every 6 hours from 9am to 11pm"}).json()
+            self.assertEqual((p["goal"], p["brief"]), ("Add 1 feature", "Add 1 feature, every 6 hours from 9 AM to 11 PM"))
+            p = post("/projects", {"id": p["id"], "brief": "Add 1 feature every 2 hours"}).json()
+            self.assertEqual(p["checkin"]["schedule"]["from"], "")  # the hours went with the words
+            p = post("/projects", {"id": p["id"], "goal": "Add 2 features"}).json()  # an older app: the schedule stays
+            self.assertEqual(p["brief"], "Add 2 features, every 2 hours")
+            p = post("/projects", {"id": p["id"], "brief": "Add 1 feature"}).json()
+            self.assertEqual((p["brief"], p["checkin"]["schedule"]), ("Add 1 feature", None))
+            self.assertEqual(post("/projects", {"id": p["id"], "brief": "every morning"}).status_code, 400)
 
     def test_needs_gathers_every_scouts_work_to_review(self):
         from fastapi.testclient import TestClient

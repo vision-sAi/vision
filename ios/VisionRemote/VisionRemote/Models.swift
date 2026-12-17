@@ -690,6 +690,8 @@ struct ProjectInfo: Identifiable, Equatable {
     /// on_call | checkins | autonomous (its autonomy, from an older Vision).
     var leash: String
     var checkin: ScoutCheckins?
+    /// The goal with when it runs, as one sentence to edit; nil from a Vision that keeps them apart.
+    var brief: String?
 
     var isPaused: Bool { status == "paused" }
     /// What it's for, in a few words: what the lists call it.
@@ -717,6 +719,7 @@ struct ProjectInfo: Identifiable, Equatable {
         mood = ev["mood"] as? String ?? "asleep"
         leash = ev["leash"] as? String ?? settings.leash
         checkin = (ev["checkin"] as? [String: Any]).map(ScoutCheckins.init)
+        brief = ev["brief"] as? String
     }
 }
 
@@ -798,13 +801,9 @@ struct ScoutCheckins: Equatable {
 
         /// "20:00" as this phone writes times: "8:00 PM".
         static func clock(_ hhmm: String) -> String {
-            date(hhmm).formatted(date: .omitted, time: .shortened)
-        }
-
-        /// Today at "HH:MM".
-        static func date(_ hhmm: String) -> Date {
             let parts = hhmm.split(separator: ":").compactMap { Int($0) }
-            return Calendar.current.date(bySettingHour: parts.first ?? 8, minute: parts.count > 1 ? parts[1] : 0, second: 0, of: Date()) ?? Date()
+            let at = Calendar.current.date(bySettingHour: parts.first ?? 8, minute: parts.count > 1 ? parts[1] : 0, second: 0, of: Date())
+            return (at ?? Date()).formatted(date: .omitted, time: .shortened)
         }
     }
 
