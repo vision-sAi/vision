@@ -106,6 +106,8 @@
       thread("t-idle", "Check the backup schedule", "idle", 7200, { folder: "~", branch: null, last_result: { status: "completed", summary: "Backups run nightly at 03:00; the last one finished in 41 min." } }),
     ],
   };
+  // The same finished work with a pull request open, as a scout leaves it.
+  const PULL = { ...THREADS.p1[1], last_result: { ...THREADS.p1[1].last_result, findings: ["Draft PR https://github.com/vision-sAi/vision/pull/176 targets master."] } };
   const FACTS = ["- 2026-10-22: The user prefers to review changes before they land (from you)",
     "- 2026-10-23: The user prefers concise commit subjects (from you)"];
   const AGENT_HTTP = {
@@ -156,6 +158,7 @@
     "POST projects/p1/memory": (q, b) => { facts = [...facts, `- 2026-10-24: ${b.fact} (from you)`]; return { added: [], facts }; },
     "DELETE projects/p1/memory/1": () => { facts = facts.slice(1); return { forgot: "", facts }; },
     "POST projects/p1/threads/t-review/land": { ...THREADS.p1[1], state: "resolved", landed: now },
+    "POST projects/p1/threads/t-work/stop": THREADS.p1[2],
     "POST projects/p1/checkin": { chat: "sc1" },
     "POST projects/p1/checkins": (q, b) => ({ ...PROJECTS[0], checkin: { ...PROJECTS[0].checkin, schedule: { id: "k1", enabled: true, next_run: now + 7200, ...b } } }),
     "POST projects/p9/checkins": (q, b) => ({ checkin: { schedule: { id: "k9", enabled: true, ...b }, last: null, running: null } }),
@@ -921,7 +924,7 @@
       { wait: 200, run: () => document.querySelectorAll(".thread-card")[1].click() },
       { wait: 200, check: "a card opens the thread beside the board", fn: () => !!document.querySelector(".thread-panel .panel-titles h2") },
       { check: "its conversation loads", fn: () => document.querySelectorAll(".convo").length === 2 },
-      { check: "a finished thread offers Land", fn: () => [...document.querySelectorAll(".panel-buttons button")].some((b) => b.textContent === "Land") },
+      { check: "a finished thread offers Merge", fn: () => [...document.querySelectorAll(".panel-buttons button")].some((b) => b.textContent === "Merge") },
       { run: () => [...document.querySelectorAll(".panel-tabs button")][1].click() },
       { wait: 150, run: () => { const f = document.querySelector(".change-file"); f.open = true; f.dispatchEvent(new Event("toggle")); } },
       { wait: 150, check: "a changed file opens as a patch", fn: () => !!document.querySelector(".patch .diff-row.add") },
@@ -1061,19 +1064,32 @@
       { check: "the Scouts heading adds up what each scout's row says", fn: () => document.querySelector(".scouts-head .needs-link")?.textContent === "2 to review" && [...document.querySelectorAll(".chat-item.scout .scout-line")].filter((x) => x.textContent === "2 to review").length === 1 },
       openAtlas,
       { wait: 300, check: "a scout's page is headed by its task, with its name and goal beneath", fn: () => document.querySelector(".scout-titles .scout-name")?.textContent === "Vision desktop app" && document.querySelector(".scout-goal").textContent.startsWith("Atlas · Keep") && document.querySelector(".scout-leash")?.hidden && !!document.querySelector(".scout-goal")?.textContent },
-      { check: "the chat has the page to itself", fn: () => document.querySelector("#scout-rail").hidden && !document.querySelector(".app").classList.contains("with-rail") },
+      { check: "the chat has the page to itself", fn: () => !document.querySelector("#main ~ aside, .thread-panel") },
       { check: "a scheduled run is a quiet line and an ordinary reply, with no report card", fn: () => [...document.querySelectorAll("#transcript .note-text")].some((n) => n.textContent === "Scheduled run") && !document.querySelector("[class*=report], [class*=checkin]") },
-      { check: "its settings stay off the page", fn: () => !document.querySelector("#scout-rail .ask-row, #scout-rail .fact-add") },
-      { check: "the composer speaks to the scout", fn: () => document.querySelector("#input").placeholder === "Tell Atlas what to do next…" },
+      { check: "its settings stay off the page", fn: () => !document.querySelector("#main .ask-row, #main .fact-add") },
+      { check: "the composer speaks to the scout", fn: () => document.querySelector("#input").placeholder === "Ask about it, or say what to change…" },
       { frame: { type: "activity", project: "p1", event: { at: now, kind: "finished", text: "“Write the Agents board tests” finished: 12 scenes pass" } } },
       { wait: 100, check: "a finished thread makes the buddy cheer", fn: () => document.querySelector(".scout-head .buddy")?.dataset.mood === "found_it" },
-      { check: "the header says how much there is to review", fn: () => document.querySelector(".head-review")?.textContent === "2 to review" },
-      { run: () => document.querySelector(".head-review").click() },
-      { wait: 200, check: "which opens that scout's work alone", fn: () => document.querySelectorAll(".inbox-row").length === 2 && [...document.querySelectorAll(".inbox-lead b")].every((b) => b.textContent.startsWith("Atlas ")) },
-      { run: () => document.querySelectorAll(".inbox-row")[1].click() },
-      { wait: 400, check: "a row opens its thread beside the chat", fn: () => !document.querySelector("#scout-rail").hidden && document.querySelector("#scout-rail .thread-panel")?.textContent.includes("Add notifications for finished replies") },
-      { run: () => document.querySelector("#scout-rail .thread-panel .icon-btn[title=Close], #scout-rail .thread-panel .icon-btn").click() },
-      { wait: 150, check: "closing it gives the chat its page back", fn: () => document.querySelector("#scout-rail").hidden },
+    ] },
+
+    review: { ...base, http: { ...SCOUT_HTTP, "GET projects/p1/threads": [THREADS.p1[0], PULL, THREADS.p1[2]],
+      "POST projects/p1/threads/t-review/land": () => { if (!window.__tried) { window.__tried = true; throw "not landed: it conflicts with master: tell the thread to merge master into its branch and resolve them"; } return { ...PULL, state: "resolved", landed: now }; } }, steps: [
+      openAtlas,
+      { wait: 300, check: "finished work waits in the chat, over what's still running", fn: () => [...document.querySelectorAll("#transcript > .review-cards .review-title")].map((x) => x.textContent).join("|") === "Add notifications for finished replies|Choose a tray icon style" && document.querySelector(".review-cards + .running-threads") === document.querySelector("#transcript").lastElementChild },
+      { check: "only work with a branch can be merged", fn: () => [...document.querySelectorAll(".review-card")].map((c) => c.querySelector(".land")?.textContent ?? "").join("|") === "Merge|" },
+      { check: "it links its pull request", fn: () => document.querySelector(".review-actions a").textContent === "PR #176" && document.querySelector(".review-actions a").href.endsWith("/vision/pull/176") },
+      { check: "the composer invites a question or a change", fn: () => document.querySelector("#input").placeholder === "Ask about it, or say what to change…" },
+      { type: ["#input", "Does this also cover questions?"] },
+      { run: () => document.querySelector(".review-toggle").click() },
+      { wait: 100, check: "its details open in the card, and what's being typed stays", fn: () => document.querySelector(".review-more")?.textContent.includes("Only notify when") && document.querySelector("#input").value === "Does this also cover questions?" },
+      { run: () => document.querySelector(".review-card .land").click() },
+      { wait: 150, check: "a merge that didn't go through says why, and can be tried again", fn: () => document.querySelector(".review-error")?.textContent.includes("conflicts with master") && !document.querySelector(".review-card .land").disabled },
+      { run: () => document.querySelector(".review-card .land").click() },
+      { wait: 150, check: "Merge sends it and the card leaves", fn: () => window.__http.filter((r) => r.path === "projects/p1/threads/t-review/land").length === 2 && document.querySelectorAll(".review-card").length === 1 },
+      { frame: { type: "thread", project: "p1", thread: PULL } },
+      { frame: { type: "thread", project: "p1", thread: { ...PULL, state: "working", activity: "" } } },
+      { wait: 100, check: "told to change something, it goes back to running", fn: () => document.querySelectorAll(".review-card").length === 1 && document.querySelectorAll(".running-row").length === 2 },
+      { frame: { type: "thread", project: "p1", thread: PULL } },
     ] },
 
     running: { ...base, http: SCOUT_HTTP, steps: [
@@ -1083,10 +1099,8 @@
       { run: () => { window.__row = document.querySelector(".running-row"); } },
       { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], activity: "reading scenes.js" } } },
       { wait: 100, check: "news changes its words in place", fn: () => document.querySelector(".running-row") === window.__row && window.__row.textContent.includes("Reading scenes.js") },
-      { run: () => document.querySelector(".running-row").click() },
-      { wait: 200, check: "a click opens the thread beside the chat", fn: () => document.querySelector("#scout-rail .thread-panel")?.textContent.includes("Write the Agents board tests") },
-      { run: () => document.querySelector(".running-row").click() },
-      { wait: 150, check: "and another closes it", fn: () => document.querySelector("#scout-rail").hidden },
+      { run: () => document.querySelector(".running-stop").click() },
+      { wait: 80, check: "it can be stopped from there", fn: () => window.__http.some((r) => r.path === "projects/p1/threads/t-work/stop") },
       { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], state: "ready_for_review", activity: "" } } },
       { wait: 100, check: "a finished thread's line goes", fn: () => !document.querySelector(".running-threads") },
       { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], activity: "running npm run shots" } } },
@@ -1130,7 +1144,7 @@
       { run: () => document.querySelectorAll(".quick-sheet .hue")[2].click() },
       { wait: 80, run: () => document.querySelector(".quick-sheet .scout-foot .primary").click() },
       { wait: 80, check: "only what was picked is sent with the words", fn: () => JSON.stringify(window.__http.find((r) => r.method === "POST" && r.path === "scouts").body.scout) === '{"hue":268}' },
-      { wait: 400, check: "with nothing to show there is no rail", fn: () => document.querySelector("#scout-rail").hidden && !document.querySelector(".app").classList.contains("with-rail") },
+      { wait: 400, check: "with nothing to show it's just the chat", fn: () => !document.querySelector("#main ~ aside, .review-cards, .running-threads") },
     ] },
 
     newscout: { ...base, http: SCOUT_HTTP, steps: [
@@ -1154,9 +1168,9 @@
       { wait: 300, run: () => document.querySelector(".scouts-head .needs-link").click() },
       { wait: 200, check: "To review gathers every scout's finished work, newest first", fn: () => document.querySelector(".inbox-sheet h2").textContent === "To review" && document.querySelectorAll(".inbox-row").length === 3 },
       { check: "each row says who finished what", fn: () => [...document.querySelectorAll(".inbox-lead b")].map((b) => b.textContent).join("|") === "Atlas finished “Choose a tray icon style”|Juniper finished “Clear old Docker images”|Atlas finished “Add notifications for finished replies”" },
-      { check: "only work with a branch offers Apply", fn: () => [...document.querySelectorAll(".inbox-row")].map((r) => r.querySelector(".link-btn")?.textContent ?? "").join("|") === "|Apply|Apply" },
+      { check: "only work with a branch offers Merge", fn: () => [...document.querySelectorAll(".inbox-row")].map((r) => r.querySelector(".link-btn")?.textContent ?? "").join("|") === "|Merge|Merge" },
       { run: () => document.querySelectorAll(".inbox-row")[1].querySelector(".link-btn").click() },
-      { wait: 500, check: "Apply lands it and the row leaves", fn: () => window.__http.some((r) => r.path === "projects/p2/threads/t-disk/land") && document.querySelectorAll(".inbox-row").length === 2 },
+      { wait: 500, check: "Merge lands it and the row leaves", fn: () => window.__http.some((r) => r.path === "projects/p2/threads/t-disk/land") && document.querySelectorAll(".inbox-row").length === 2 },
     ] },
 
     noscouts: { ...base, projects: [], steps: [

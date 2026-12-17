@@ -5491,7 +5491,7 @@ def thread_tell(ref: str = typer.Argument(..., help="The thread's id, or the sta
 
 @thread_app.command("land")
 def thread_land(ref: str = typer.Argument(..., help="The thread's id, or the start of it."), project: str = _PROJECT):
-    """Merge a finished thread's branch into the project folder's current branch, and close the thread."""
+    """Merge a finished thread's pull request, or its branch into the project folder's current branch, and close it."""
     t = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/land", {})
     console.print(f"landed [bold]{escape(t['title'])}[/bold]" + (f" [dim]({escape(t['note'])})[/dim]" if t.get("note") else ""))
 

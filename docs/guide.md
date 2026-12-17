@@ -909,8 +909,10 @@ and says each report in a line.
 Threads add what they decide to the **project memory** (`memory.md`), which the coordinator and every
 later thread see. A thread can build on earlier ones (`--after`). It gets their results, never their
 transcripts. Files threads make for you, and what you send in the project's chat, go to the project's
-**Library**. **Landing** merges a finished thread's branch into the project folder's current branch
-(a merge commit) and closes the thread. It refuses when either side has uncommitted changes, and a
+**Library**. **Merging** (`vision thread land`) finishes a thread's work and closes it. With a pull request open
+for its branch, that is merged on GitHub, a draft too, and the project's folder is left as it is; a conflict, a
+failed check or commits it hasn't pushed stop it. With none, the branch is merged into the project folder's
+current branch (a merge commit). It refuses when either side has uncommitted changes, and a
 conflict is aborted and reported, so nothing is left half-merged. The coordinator lands only when you
 say so, unless Wait for review is off and the thread's checks passed.
 
@@ -959,9 +961,10 @@ To change when a scout runs, edit its goal: Edit scout shows the schedule in the
 no time has none. Name and look holds its name, colour and look. The apps list a scout by its task ("Fix the tray icon"), with its name beneath: a
 small quick model writes that from a long goal, as it does a chat's title (`[remote] titles`), and Edit scout changes it.
 
-**To review** gathers every scout's finished work into one list, newest first (`GET /needs`). Apply lands its
-branch; a row opens its scout. On the desktop the Scouts heading's count opens the list, and a scout's own
-"to review" button opens it for that scout; a thread opens beside the chat when you click it.
+**To review** gathers every scout's finished work into one list, newest first (`GET /needs`). Merge merges it;
+a row opens its scout. On the desktop the Scouts heading's count opens the list, and a scout's chat shows its
+threads under its latest reply: a line for each one running (Stop is at its end), and a card for finished work with
+Merge, its pull request, and what it found and decided under Details. To ask about it or have something changed, say so in the chat.
 
 On the phone, the drawer's **Scouts** page lists them by their buddies, with those that have work to review first. A
 scout's chat shows a scheduled run and a stopped thread as one quiet line each, with its reply under it; the pill at its top opens its sheet: its threads, Library and memory. Its settings
@@ -988,7 +991,7 @@ vision thread new "add the events endpoint"   # --read-only: no worktree · --af
 vision thread list                            # --project <id> outside a project chat
 vision thread show <id>                       # its result, branch and recent runs · --history: its conversation
 vision thread tell <id> "use SQLite"          # answers it, steers it or gives it more to do (a closed one: a new thread after it)
-vision thread land <id>                       # merge its branch into the project's folder and close it
+vision thread land <id>                       # merge its pull request, or its branch here, and close it
 vision thread open <id>                       # its own session in its provider's CLI (when it isn't working)
 vision thread stop <id>
 vision thread close <id>                      # its worktree goes unless it holds unmerged work
