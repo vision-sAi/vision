@@ -1073,6 +1073,24 @@
       { wait: 150, check: "closing it gives the chat its page back", fn: () => document.querySelector("#scout-rail").hidden },
     ] },
 
+    running: { ...base, http: SCOUT_HTTP, steps: [
+      openAtlas,
+      { wait: 300, check: "a running thread has a line under the latest reply, and finished ones don't", fn: () => [...document.querySelectorAll(".running-row")].map((r) => r.querySelector(".running-title").textContent).join() === "Write the Agents board tests" && document.querySelector("#transcript").lastElementChild.matches(".running-threads") },
+      { check: "it says what the thread is doing", fn: () => document.querySelector(".running-doing").textContent === "Running npm run shots…" },
+      { run: () => { window.__row = document.querySelector(".running-row"); } },
+      { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], activity: "reading scenes.js" } } },
+      { wait: 100, check: "news changes its words in place", fn: () => document.querySelector(".running-row") === window.__row && window.__row.textContent.includes("Reading scenes.js") },
+      { run: () => document.querySelector(".running-row").click() },
+      { wait: 200, check: "a click opens the thread beside the chat", fn: () => document.querySelector("#scout-rail .thread-panel")?.textContent.includes("Write the Agents board tests") },
+      { run: () => document.querySelector(".running-row").click() },
+      { wait: 150, check: "and another closes it", fn: () => document.querySelector("#scout-rail").hidden },
+      { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], state: "ready_for_review", activity: "" } } },
+      { wait: 100, check: "a finished thread's line goes", fn: () => !document.querySelector(".running-threads") },
+      { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], activity: "running npm run shots" } } },
+      { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], id: "t-next", title: "Check the light theme", state: "working", queued: true, activity: "" } } },
+      { wait: 100, check: "one that hasn't begun says it's waiting", fn: () => document.querySelectorAll(".running-row").length === 2 && document.querySelector(".running-threads").textContent.includes("Waiting to start") },
+    ] },
+
     checkin: { ...base, http: SCOUT_HTTP, steps: [
       openAtlas,
       { check: "a scout whose thread is working has no Run now", fn: () => !document.querySelector(".scout-head .run-now") },

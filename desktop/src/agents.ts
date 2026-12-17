@@ -150,6 +150,20 @@ export function threadsOf(pid: string): Json[] {
   return [...threads.values()].filter((t) => t.project === pid).sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
 }
 
+/** A project's threads that are running or waiting their turn, in the order they were started. */
+export function runningIn(pid: string): Json[] {
+  return threadsOf(pid).filter((t) => WORKING.includes(t.state) || (t.queued && !REVIEW.includes(t.state)))
+    .sort((a, b) => (a.created ?? 0) - (b.created ?? 0) || String(a.id).localeCompare(String(b.id)));
+}
+
+/** What a running thread is doing, in a few words. */
+export function doing(t: Json): string {
+  if (t.paused) return "Paused";
+  if (t.queued) return "Waiting to start";
+  const now = String(t.activity || "working");
+  return now[0].toUpperCase() + now.slice(1);
+}
+
 /** Open a thread's panel (or close it: tid null), wherever it is shown. */
 export function selectThread(pid: string, tid: string | null) {
   selected = tid ? key(pid, tid) : null;
