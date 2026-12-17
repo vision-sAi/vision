@@ -467,7 +467,12 @@ _LEAD = (r"(?:\s*(?:[,;:]\s*(?:(?:and|then)\s+)?|\b(?:and|then)\s+)"
 # end a phrase or lead into a time or qualifier. "Look at 3 sites" counts sites.
 _AFTER_FREQUENCY = r"(?=$|[,.;:!?]|\s+(?:at|from|between|starting|beginning|and|then|for|with|to|on|in|until|if|when)\b)"
 _AT = r"(?:\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)|\d{1,2}[:.]\d{2}|noon|midnight|\d{1,2}(?=\s*(?:$|[,;!?]|\.(?!\d))))"
+_DATE = r"\d{4}-\d{2}-\d{2}"
+_ONCE_DAY = r"(?:on\s+)?(?P<day>today|tomorrow|tonight|" + _DATE + r")(?:\s+(?P<part>morning|afternoon|evening|night))?"
+_ONCE_TIME = r"at\s+(?P<clock>" + _TIME + r")\b(?!\.\d)"
 _WHEN = [
+    # A saved one-off can have any prompt, even one containing other time words.
+    ("once", re.compile(_LEAD + r"\bonce\s+on\s+(?P<day>" + _DATE + r")\s+" + _ONCE_TIME + r"\.?$", re.I)),
     ("on_call", re.compile(_LEAD + r"\b(?:only\s+)?(?:when(?:ever)?\s+i\s+ask(?:\s+(?:it|you))?|on\s+call)\b", re.I)),
     ("every", re.compile(_LEAD + r"\bevery\s+(\d+|an?|one|two|three|four|five|six|eight|ten|twelve)\s+(hours?|hrs?|minutes?|mins?)\b", re.I)),
     ("hourly", re.compile(_LEAD + r"\b(?:every\s+hour|hourly" + _AFTER_FREQUENCY + r")\b", re.I)),
@@ -477,7 +482,10 @@ _WHEN = [
     ("weekly", re.compile(_LEAD + r"\b(?:weekly" + _AFTER_FREQUENCY + r"|every\s+week|once\s+a\s+week)\b(?:\s+at\s+" + _TIME + r")?", re.I)),
     ("daily", re.compile(_LEAD + r"\b(?:every|each)\s+(morning|afternoon|evening|night|day)\b(?:\s+at\s+" + _TIME + r")?", re.I)),
     ("daily", re.compile(_LEAD + r"\b(?:daily" + _AFTER_FREQUENCY + r"|once\s+a\s+day)\b(?:\s+at\s+" + _TIME + r")?", re.I)),
-    ("daily", re.compile(_LEAD + r"\b(?:tonight|in\s+the\s+(morning|afternoon|evening))?\s*at\s+(" + _AT + r")\b", re.I)),
+    ("once", re.compile(_LEAD + r"\b(?:once\s+)?" + _ONCE_DAY + r"\s+" + _ONCE_TIME, re.I)),
+    ("once", re.compile(_LEAD + r"\b(?:once\s+)?" + _ONCE_TIME + r"\s+" + _ONCE_DAY + r"\b", re.I)),
+    ("once", re.compile(_LEAD + r"\bonce\s+at\s+(?P<clock>" + _AT + r")\b(?!\.\d)", re.I)),
+    ("daily", re.compile(_LEAD + r"\b(?:in\s+the\s+(morning|afternoon|evening))?\s*at\s+(" + _AT + r")\b(?!\.\d)", re.I)),
 ]
 _NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "eight": 8, "ten": 10, "twelve": 12}
 # After "every 2 hours": the hours it keeps to ("from 9am to 11pm", "between 9 and 5"), or just when it starts
@@ -494,10 +502,7 @@ def _brief_time(text: str | None, part: str | None = None) -> str:
         t = text.strip().lower()
         if t in ("noon", "midnight"):
             return "12:00" if t == "noon" else "00:00"
-        try:
-            hhmm = parse_clock(t)
-        except ValueError:
-            return _PARTS.get((part or "").lower(), "08:00")
+        hhmm = parse_clock(t)
         hh = int(hhmm[:2])
         # "every evening at 6" means 18:00; a bare small hour with no am/pm in the evening or afternoon is pm.
         if not re.search(r"am|pm", t) and (part or "").lower() in ("afternoon", "evening", "night") and hh < 12:
@@ -526,7 +531,8 @@ def _brief_hours(rest: str) -> tuple[dict, int]:
 
 def parse_brief(text: str) -> dict:
     """One sentence → {goal, reports}: `reports` is what POST …/checkins takes ({repeat: off} when the words name
-    no time, or say "when I ask"). The schedule's words are taken out of the goal."""
+    no time, or say "when I ask"). The schedule's words are taken out of the goal.
+    An invalid date or clock time raises ValueError."""
     text = " ".join(str(text or "").split())
     reports, found, end = {"repeat": "off"}, None, 0
     for kind, pattern in _WHEN:
@@ -536,6 +542,15 @@ def parse_brief(text: str) -> dict:
         g = m.groups()
         if kind == "on_call":
             pass  # no schedule: it waits to be started
+        elif kind == "once":
+            from vision.scheduled import when
+
+            fields = m.groupdict()
+            day, part = fields.get("day", ""), fields.get("part")
+            if day.lower() == "tonight":
+                day, part = "today", "night"
+            date, at = when(clock=_brief_time(fields["clock"], part), day=day)
+            reports = {"repeat": "once", "date": date, "time": at}
         elif kind == "every":
             n = int(g[0]) if g[0].isdigit() else _NUMBERS[g[0].lower()]
             minutes = n * 60 if g[1].lower().startswith("h") else n
@@ -567,6 +582,8 @@ def parse_brief(text: str) -> dict:
     goal = re.sub(r"\s+([,.;:!?])", r"\1", goal)
     goal = re.sub(r"\s{2,}", " ", goal).strip(" ,;:-")
     goal = re.sub(r"\s+(?:and|then)$", "", goal, flags=re.I).strip(" ,;:-")
+    if found and not goal.strip(" .!?"):
+        goal = ""
     if goal:
         goal = goal[0].upper() + goal[1:]
     return {"goal": goal, "reports": reports}
@@ -587,6 +604,8 @@ def schedule_words(reports: dict) -> str:
         start = clock_words(reports["from"])
         return f"{often} from {start} to {clock_words(reports['until'])}" if reports.get("until") else f"{often}, starting at {start}"
     at = clock_words(reports.get("time") or "08:00")
+    if repeat == "once":
+        return f"once on {reports['date']} at {at}"
     if repeat == "weekdays":
         return f"weekdays at {at}"
     if repeat == "weekly":
@@ -615,6 +634,8 @@ def brief_words(brief: dict) -> str:
     words = schedule_words(reports)
     if not words:
         return "Runs when you start it"
+    if reports["repeat"] == "once":
+        return f"Runs {words}"
     times = runs_a_day(reports) if reports["repeat"] == "every" else 1
     return f"Runs {words}{f' (up to {times} times a day)' if times > 1 else ''} and does this each time"
 

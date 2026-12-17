@@ -70,10 +70,27 @@ class BriefTest(unittest.TestCase):
 
     def test_numbers_and_descriptions_in_the_goal_are_not_schedules(self):
         for text in ("Look at 3 sites for bugs", "Look at 10 open issues", "Review the daily build", "Fix the weekly report",
-                     "Read daily news", "Check the weekday report", "Compare hourly rates", "Fix everyday bugs"):
+                     "Check the service at 10.10.10.1", "Read daily news", "Check the weekday report", "Compare hourly rates", "Fix everyday bugs"):
             self.assertEqual(projects.parse_brief(text), {"goal": text, "reports": {"repeat": "off"}})
         self.assertEqual(projects.parse_brief("Review the weekly report every day at 8pm"),
                          {"goal": "Review the weekly report", "reports": {"repeat": "daily", "time": "20:00"}})
+
+    def test_one_off_times_stay_on_the_requested_day(self):
+        from datetime import datetime
+
+        with patch("time.time", return_value=datetime(2026, 12, 31, 12).timestamp()):
+            for words, day, clock in (("tonight at 9", "2026-12-31", "21:00"),
+                                      ("today at 4 PM", "2026-12-31", "16:00"),
+                                      ("tomorrow at 8 AM", "2027-01-01", "08:00"),
+                                      ("tomorrow evening at 6", "2027-01-01", "18:00"),
+                                      ("once at 9 AM", "2027-01-01", "09:00"),
+                                      ("at 7:30 tomorrow", "2027-01-01", "07:30"),
+                                      ("on 2027-01-03 at noon", "2027-01-03", "12:00")):
+                with self.subTest(words=words):
+                    brief = projects.parse_brief("Check the build " + words)
+                    self.assertEqual(brief, {"goal": "Check the build",
+                                             "reports": {"repeat": "once", "date": day, "time": clock}})
+                    self.assertEqual(projects.parse_brief(projects.brief_text(**brief)), brief)
 
     def test_the_words_the_apps_show(self):
         w = lambda text: projects.brief_words(projects.parse_brief(text))  # noqa: E731
@@ -694,6 +711,50 @@ class QuickScoutTest(unittest.TestCase):
             alone = tc.post("/scouts", json={"text": "Fix the flaky test", "settings": {"leash": "autonomous"}}, headers=self.auth).json()
             self.assertEqual(alone["leash"], "autonomous")
             self.assertEqual(tc.post("/scouts", json={"text": "every morning"}, headers=self.auth).status_code, 400)
+
+    def test_editing_a_one_off_keeps_it_a_one_off(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            job = tc.post("/scheduled", json={"prompt": "Check the build that runs every Friday.", "repeat": "once", "date": "2099-01-02",
+                                              "time": "20:30"}, headers=self.auth).json()
+            pid = job["project"]
+            brief = tc.get(f"/projects/{pid}", headers=self.auth).json()["brief"]
+            changed = brief.replace("the build", "the release")
+            draft = tc.post("/scouts/draft", json={"text": changed}, headers=self.auth).json()
+            edit = tc.post("/projects", json={"id": pid, "brief": changed}, headers=self.auth).json()
+            task = self.hub.schedule.for_project(pid)
+            self.assertEqual(task["repeat"], "once", brief)
+            self.assertEqual(task["next_run"], job["next_run"])
+            self.assertEqual(edit["goal"], "Check the release that runs every Friday.")
+            self.assertEqual(edit["checkin"]["schedule"]["date"], "2099-01-02")
+            self.assertEqual(draft["words"], "Runs once on 2099-01-02 at 8:30 PM")
+            self.assertEqual(len(self.hub.schedule.due(job["next_run"])), 1)
+            self.assertEqual(self.hub.schedule.due(job["next_run"] + 86400), [])
+
+    def test_past_task_creates_no_scout(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            job = {"prompt": "Check the build", "repeat": "once", "date": "2000-01-01", "time": "08:00"}
+            res = tc.post("/scheduled", json=job, headers=self.auth)
+            self.assertEqual(res.status_code, 400)
+            self.assertEqual(self.hub.projects.list(), [])
+            self.assertEqual(self.hub.schedule.list(), [])
+
+    def test_invalid_schedule_does_not_change_the_project(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/scouts", json={"text": "Check the build hourly"}, headers=self.auth).json()
+            original = self.hub.schedule.for_project(p["id"])
+            for text in ("Every morning.", "Run checks on 2099-02-30 at noon", "Run checks on 2000-01-01 at 9 AM",
+                         "Run checks every day at 9:99 AM"):
+                with self.subTest(text=text):
+                    r = tc.post("/projects", json={"id": p["id"], "brief": text}, headers=self.auth)
+                    self.assertEqual(r.status_code, 400)
+                    self.assertEqual(self.hub.projects.get(p["id"])["goal"], p["goal"])
+                    self.assertEqual(self.hub.schedule.for_project(p["id"]), original)
 
     def test_the_schedule_is_changed_in_the_goals_words(self):
         from fastapi.testclient import TestClient

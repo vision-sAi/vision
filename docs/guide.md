@@ -873,7 +873,8 @@ vision project archive <id>    # keeps the chat and schedule for when you resume
 
 Creating a scout leaves it idle. As on desktop, include the schedule in the goal, for example
 `vision project new "Triage new issues every weekday at 9 AM"`. Use `vision project show <id>` to see
-the full goal. Replacing it with `vision project edit <id> --goal "Triage new issues"` removes the schedule.
+the full goal. For a single run, use "Check the build tomorrow at 8 AM". Vision shows the date
+when you edit it so it stays on that day. Replacing the goal with `vision project edit <id> --goal "Triage new issues"` removes the schedule.
 Editing only the title, instructions or folder keeps the schedule.
 
 The quicker way in is from the chat you're already in. `/project` in a `vision` chat makes that chat a
