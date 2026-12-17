@@ -5427,8 +5427,8 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/projects/{ref}/threads/{tid}/land", dependencies=[Depends(bearer)])
     async def threads_land(ref: str, tid: str) -> dict:
-        """Merge a finished thread's branch into the project folder's current branch and close it. 409 with
-        why when it can't (uncommitted changes, a conflict: everything is left as it was)."""
+        """Merge a finished thread's pull request, or with none its branch into the project folder's current branch,
+        and close it. 409 with why when it can't (uncommitted changes, a conflict, failed checks: everything is left as it was)."""
         project = project_or_404(ref)
         pt = hub.project_threads(project)
         thread = thread_or_404(pt, tid)

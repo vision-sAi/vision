@@ -574,6 +574,70 @@ class WorktreeTest(ThreadsTestBase):
         with self.assertRaises(ValueError):
             pt.land(pt.start("Look", edits=False)["id"])  # no branch of its own
 
+    def _pushed(self, pt, name="Add b", **pull):
+        """A committed thread whose branch is on "GitHub" with a pull request open, and what was asked of GitHub."""
+        from vision import pulls
+
+        t = self._committed(pt, name, "b.txt", "b")
+        self.git("remote", "add", "origin", "https://github.com/me/app.git")
+        tip = self.git("rev-parse", t["branch"]).stdout.strip()
+        self.git("update-ref", f"refs/remotes/origin/{t['branch']}", tip)
+        pr = {"number": 7, "state": "open", "draft": True, "node_id": "PR_7", "mergeable": True, "base": {"ref": "main"},
+              "head": {"sha": tip}, "merged_at": None, **pull}
+        asked, checks = [], []
+
+        def call(_token, method, path, body=None):
+            asked.append((method, path.split("?")[0], body))
+            if path.endswith("/pulls/7"):
+                return pr
+            if "/check-runs" in path:
+                return {"check_runs": checks}
+            return [pr] if "/pulls?" in path else {"allow_squash_merge": True}
+
+        for name_, value in (("_call", call), ("_token", lambda _dir: "t")):
+            p = patch.object(pulls, name_, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return t, asked, checks
+
+    def test_landing_merges_an_open_pull_request_and_leaves_the_folder_alone(self):
+        pt = self.threads(isolation="worktree")
+        t, asked, _ = self._pushed(pt)
+        head = self.git("rev-parse", "HEAD").stdout
+        out = pt.land(t["id"])
+        self.assertEqual((out["state"], out["note"]), ("resolved", "merged pull request #7"))
+        self.assertIn("/graphql", [path for _, path, _ in asked])  # the draft was made ready first
+        self.assertEqual(asked[-1][:2], ("PUT", "/repos/me/app/pulls/7/merge"))
+        self.assertEqual(asked[-1][2]["merge_method"], "squash")
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout, head)
+        self.assertFalse(os.path.exists(t["worktree"]))
+
+    def test_a_pull_request_that_cant_be_merged_says_why_and_nothing_is_merged(self):
+        for pull, failing, why in (({"mergeable": False}, [], "conflicts with main"),
+                                   ({}, [{"name": "tests", "conclusion": "failure"}], "checks failed"),
+                                   ({"head": {"sha": "0" * 40}}, [], "tell it to push")):
+            with self.subTest(why):
+                pt = self.threads(isolation="worktree")
+                t, asked, checks = self._pushed(pt, **pull)
+                checks.extend(failing)
+                head = self.git("rev-parse", "HEAD").stdout
+                from vision import pulls
+                real = pulls._git  # the fetch that looks for newer commits stays off the network
+                with patch.object(pulls, "_git", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "") if a[0] == "fetch" else real(*a, **k)), \
+                        self.assertRaises(ValueError) as e:
+                    pt.land(t["id"])
+                self.assertIn(why, str(e.exception))
+                self.assertEqual(pt.find(t["id"])["state"], "ready_for_review")
+                self.assertEqual([m for m, path, _ in asked if m != "GET"], [])
+                self.assertEqual(self.git("rev-parse", "HEAD").stdout, head)
+                self.git("remote", "remove", "origin")
+
+    def test_one_already_merged_on_github_just_closes(self):
+        pt = self.threads(isolation="worktree")
+        t, asked, _ = self._pushed(pt, state="closed", merged_at="2026-12-17T05:00:00Z")
+        self.assertEqual(pt.land(t["id"])["note"], "merged pull request #7")
+        self.assertEqual([m for m, _, _ in asked], ["GET"])
+
     def test_a_conflict_or_a_dirty_folder_leaves_everything_as_it_was(self):
         pt = self.threads(isolation="worktree")
         t = self._committed(pt, "Change a", "a.txt", "theirs")

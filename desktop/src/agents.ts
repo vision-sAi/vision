@@ -52,6 +52,7 @@ export function onThread(pid: string, thread: Json) {
   const before = threads.get(k);
   const now: Json = { ...before, ...thread, project: pid };
   threads.set(k, now);
+  if (!REVIEW.includes(now.state)) { refused.delete(k); opened.delete(k); cards.delete(k); }
   // Finishing with something to look at is worth a notification.
   if (before && before.state !== now.state && REVIEW.includes(now.state)) {
     const project = host.projects().find((p) => p.id === pid);
@@ -81,7 +82,7 @@ export function onSlept(gap: { from: number; to: number }) {
 const REVIEW = ["ready_for_review", "landing"];
 const WORKING = ["working"];
 
-/** One count everywhere (the sidebar, a scout's row and rail, this badge, the tray): work to review, and what's running. */
+/** One count everywhere (the sidebar, a scout's row, this badge, the tray): work to review, and what's running. */
 export function counts(): { working: number; review: number } {
   let working = 0, review = 0;
   for (const t of threads.values()) {
@@ -116,7 +117,7 @@ function span(seconds: number): string {
 }
 
 const STATE: Record<string, [string, string]> = {
-  ready_for_review: ["Ready for review", "ready"], landing: ["Landing", "ready"],
+  ready_for_review: ["Ready for review", "ready"], landing: ["Merging", "ready"],
   working: ["Working", "busy"], idle: ["Idle", "idle"], resolved: ["Done", "idle"],
 };
 
@@ -133,7 +134,7 @@ function lineOf(t: Json): string {
   return t.activity || t.last_result?.summary || t.objective || "";
 }
 
-let redrawn: (() => void) | null = null; // the scout page, which shows threads and this panel too
+let redrawn: (() => void) | null = null; // the scout page, which shows threads in its chat
 
 /** Something else that draws threads: told whenever the board would redraw. */
 export function onRedraw(fn: () => void) {
@@ -164,27 +165,101 @@ export function doing(t: Json): string {
   return now[0].toUpperCase() + now.slice(1);
 }
 
-/** Open a thread's panel (or close it: tid null), wherever it is shown. */
-export function selectThread(pid: string, tid: string | null) {
-  selected = tid ? key(pid, tid) : null;
-  tab = "conversation";
-  redraw();
+/** Stop a running thread; telling its scout to carry on starts it again. */
+export async function stop(t: Json) {
+  try { onThread(t.project, await host.http("POST", `projects/${t.project}/threads/${t.id}/stop`)); } catch (e) { host.toast(String(e)); }
 }
 
-/** The thread open in the panel, if it belongs to this project. */
-export function selectedIn(pid: string): Json | null {
-  const t = selected ? threads.get(selected) : undefined;
-  return t && t.project === pid ? t : null;
+// ---------------------------------------------------------------- finished work, in its scout's chat
+
+/** A project's finished threads waiting for the user, the newest last (nearest the composer). */
+export function reviewsIn(pid: string): Json[] {
+  return threadsOf(pid).filter((t) => REVIEW.includes(t.state)).reverse();
 }
 
-/** The panel for the open thread, to show beside something other than the board. */
-export function threadPanel(t: Json): HTMLElement {
-  return panel(t);
+const opened = new Set<string>();              // the cards whose details are showing
+const refused = new Map<string, string>();     // thread → why its merge didn't go through
+const merging = new Set<string>();             // asked to merge, not answered yet
+const cards = new Map<string, HTMLElement>();  // thread → its card, reused while nothing on it changed
+
+/** The pull request a thread's result names. */
+function pullOf(t: Json): { url: string; number: string } | null {
+  const r = t.last_result ?? {};
+  const said = [r.summary, ...(r.changes ?? []), ...(r.findings ?? []), ...(r.decisions ?? [])].join("\n");
+  const m = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)/.exec(said);
+  return m && { url: m[0], number: m[1] };
 }
 
-/** Whether the board is what's on screen (the scout page shows the panel otherwise). */
-export function boardShown(): boolean {
-  return !!root?.isConnected && !!root.offsetParent;
+/** Finished work as the chat shows it: what was done, Merge, and the rest of its result a click away. Questions and
+ * changes go in the chat's own composer. */
+export function reviewCard(t: Json): HTMLElement {
+  const k = key(t.project, t.id);
+  const busy = merging.has(k) || t.state === "landing";
+  const look = JSON.stringify([t.title, t.last_result, t.branch, busy, opened.has(k), refused.get(k)]);
+  const old = cards.get(k);
+  if (old?.dataset.look === look) return old;
+  const r = t.last_result ?? {};
+  const card = el("div", "review-card" + (opened.has(k) ? " open" : ""));
+  card.dataset.look = look;
+  const head = el("div", "review-head");
+  head.append(icon("Check", 15), el("span", "review-title", t.title || "Thread"));
+  const said = markdown(r.summary || "Finished; ready to look at.");
+  said.classList.add("review-said");
+  card.append(head, said);
+
+  const more = (["changes", "findings", "decisions"] as const).filter((f) => r[f]?.length)
+    .map((f) => `**${f[0].toUpperCase() + f.slice(1)}**\n${r[f].map((x: string) => `- ${x}`).join("\n")}`).join("\n\n");
+  if (more && opened.has(k)) {
+    const details = markdown(more);
+    details.classList.add("review-more");
+    card.append(details);
+  }
+  if (refused.has(k)) card.append(el("p", "error small review-error", refused.get(k)));
+
+  const base = `projects/${t.project}/threads/${t.id}`;
+  const row = el("div", "review-actions");
+  if (t.branch) {
+    const merge = el("button", "primary land", busy ? "Merging…" : "Merge") as HTMLButtonElement;
+    merge.disabled = busy;
+    merge.onclick = async () => {
+      merging.add(k);
+      refused.delete(k);
+      redraw();
+      try {
+        const now = await host.http("POST", `${base}/land`);
+        merging.delete(k);
+        host.toast(`Merged “${t.title || "Thread"}”`);
+        onThread(t.project, now);
+      } catch (e) {
+        merging.delete(k);
+        refused.set(k, String(e));
+        redraw();
+      }
+    };
+    row.append(merge);
+  }
+  const pull = pullOf(t);
+  if (pull) {
+    const a = el("a", "chip-btn bordered", `PR #${pull.number}`) as HTMLAnchorElement;
+    a.href = pull.url;
+    row.append(a);
+  }
+  if (more) {
+    const b = el("button", "chip-btn review-toggle", opened.has(k) ? "Less" : "Details");
+    b.onclick = () => { if (!opened.delete(k)) opened.add(k); redraw(); };
+    row.append(b);
+  }
+  const close = el("button", "chip-btn review-close", "Close") as HTMLButtonElement;
+  close.title = t.branch ? "Put it away without merging. Its branch is kept" : "Put it away";
+  close.disabled = busy;
+  close.onclick = async () => {
+    close.disabled = true;
+    try { onThread(t.project, await host.http("POST", `${base}/resolve`)); } catch (e) { host.toast(String(e)); close.disabled = false; }
+  };
+  row.append(close);
+  card.append(row);
+  cards.set(k, card);
+  return card;
 }
 
 export function draw(box: HTMLElement) {
@@ -214,7 +289,7 @@ export function draw(box: HTMLElement) {
   if (all.length) {
     lane("Ready for review", "ready", all.filter((t) => REVIEW.includes(t.state)), "Nothing to look at yet.");
     lane("Working", "busy", all.filter((t) => WORKING.includes(t.state) || (t.queued && !REVIEW.includes(t.state))), "Nothing running.");
-    lane("Idle", "idle", all.filter((t) => t.state === "idle" && !t.queued), "Finished, with nothing to land.");
+    lane("Idle", "idle", all.filter((t) => t.state === "idle" && !t.queued), "Finished, with nothing to merge.");
   }
 
   if (!all.length) {
@@ -322,7 +397,7 @@ function whenOf(task: Json): string {
 // ---------------------------------------------------------------- one thread, beside the board
 
 const conversations = new Map<string, Json[]>(); // thread → its history, once fetched
-const diffs = new Map<string, Json>();           // thread → what landing it would bring in
+const diffs = new Map<string, Json>();           // thread → what merging it would bring in
 
 function panel(t: Json): HTMLElement {
   const k = key(t.project, t.id);
@@ -396,7 +471,7 @@ function panel(t: Json): HTMLElement {
     buttons.append(b);
   };
   if (t.state === "working") action("Stop", "stop");
-  if (REVIEW.includes(t.state) && t.branch) action("Land", "land", "primary land");
+  if (REVIEW.includes(t.state) && t.branch) action("Merge", "land", "primary land");
   if (t.state !== "resolved") action("Close", "resolve");
   const send = el("button", "primary", "Send");
   send.onclick = sendIt;

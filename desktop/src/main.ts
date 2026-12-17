@@ -581,7 +581,7 @@ function modelLabel(data: Json, model: string, effort: string): string {
   return [model, effort].filter(Boolean).join(" · ");
 }
 
-/** A scout's page: its project's chat (opened on the server first if it isn't), with its header and rail. */
+/** A scout's page: its project's chat (opened on the server first if it isn't), with its header. */
 function openScout(pid: string) {
   const p = scouts.project(pid);
   if (!p) return;
@@ -934,18 +934,12 @@ function drawView() {
   if (coming) schedules.draw($("scheduled"));
 }
 
-/** A scout's header, and the thread opened beside its chat, when its page is on screen. */
+/** A scout's header, when its page is on screen. */
 function drawScout() {
   const p = view === "scout" ? scouts.project(scouts.current) : undefined;
   $("scout-head").hidden = !p;
   document.querySelector(".title-wrap")!.classList.toggle("hidden-for-scout", !!p);
-  const showRail = (on: boolean) => { $("scout-rail").hidden = !on; $("app").classList.toggle("with-rail", on); };
-  if (!p) { showRail(false); return; }
-  scouts.drawHead($("scout-head"), p);
-  // Redrawing the thread's panel would throw away what's being typed into it.
-  const rail = $("scout-rail");
-  const typing = rail.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement!.tagName);
-  if (!typing) showRail(scouts.drawThread(rail, p));
+  if (p) scouts.drawHead($("scout-head"), p);
 }
 
 let asked = false; // the system was asked for permission once (Settings › Notifications can ask again)
@@ -1095,8 +1089,6 @@ function drawTranscript(jump: boolean) {
     let node = live ? undefined : rendered.get(m);
     if (!node) {
       node = drawMsg(m, actions);
-      const about = scout && m.role === "note" ? scouts.threadIn(m.text, scout) : undefined;
-      if (about) { node.classList.add("linked"); node.onclick = () => agents.selectThread(scout!.id, about.id); }
       if (!live) rendered.set(m, node);
     }
     if (before !== undefined && i >= before) {
@@ -1106,7 +1098,7 @@ function drawTranscript(jump: boolean) {
     box.append(node);
   });
   drawQueued();
-  drawRunning();
+  drawThreads();
   stuck = pinned;
   if (pinned) box.scrollTop = box.scrollHeight;
   follow.disconnect();
@@ -1119,11 +1111,31 @@ function drawTranscript(jump: boolean) {
 
 const runningRows = new Map<string, HTMLElement>(); // "<scout>/<thread>" → its row, kept so an update only changes its words
 
-/** A scout's running threads, a line each under its latest reply: what each is doing now, and a click opens it. */
-function drawRunning() {
-  const box = $("transcript");
+/** A scout's threads, under its latest reply: finished work with its Merge button, then a line for each one still
+ * running with what it's doing now. */
+function drawThreads() {
   const p = view === "scout" ? scouts.project(scouts.current) : undefined;
-  const list = p && p.chat === active && transcripts.has(p.chat) ? agents.runningIn(p.id) : [];
+  const here = p && p.chat === active && transcripts.has(p.chat) ? p : undefined;
+  drawReviews(here ? agents.reviewsIn(here.id) : []);
+  drawRunning(here);
+}
+
+function drawReviews(list: Json[]) {
+  const box = $("transcript");
+  let wrap = box.querySelector<HTMLElement>(":scope > .review-cards");
+  if (!list.length) { wrap?.remove(); return; }
+  if (!wrap) {
+    wrap = el("div", "review-cards");
+    box.insertBefore(wrap, box.querySelector(":scope > .running-threads, :scope > .queued-wrap"));
+    follow.observe(wrap);
+  }
+  const cards = list.map(agents.reviewCard);
+  if (cards.length !== wrap.children.length || cards.some((c, i) => wrap!.children[i] !== c)) wrap.replaceChildren(...cards);
+}
+
+function drawRunning(p?: Json) {
+  const box = $("transcript");
+  const list = p ? agents.runningIn(p.id) : [];
   let wrap = box.querySelector<HTMLElement>(":scope > .running-threads");
   const keys = new Set(list.map((t) => `${p!.id}/${t.id}`));
   for (const k of runningRows.keys()) if (!keys.has(k)) runningRows.delete(k);
@@ -1135,17 +1147,18 @@ function drawRunning() {
     box.insertBefore(wrap, box.querySelector(":scope > .queued-wrap"));
     follow.observe(wrap);
   }
-  const open = agents.selectedIn(p!.id)?.id;
   const rows = list.map((t) => {
     const k = `${p!.id}/${t.id}`;
     let row = runningRows.get(k);
     if (!row) {
-      row = el("button", "running-row");
-      row.append(el("span", "state"), el("span", "running-title"), el("span", "running-doing"), icon("ChevronRight", 14));
-      row.onclick = () => agents.selectThread(p!.id, agents.selectedIn(p!.id)?.id === t.id ? null : t.id);
+      row = el("div", "running-row");
+      const stop = el("button", "icon-btn running-stop");
+      stop.append(icon("Square", 12));
+      stop.title = "Stop it";
+      stop.onclick = () => agents.stop(t);
+      row.append(el("span", "state"), el("span", "running-title"), el("span", "running-doing"), stop);
       runningRows.set(k, row);
     }
-    row.classList.toggle("selected", open === t.id);
     row.querySelector(".state")!.className = "state " + (t.queued ? "waiting" : "running");
     row.querySelector(".running-title")!.textContent = t.title || "Thread";
     row.querySelector(".running-doing")!.textContent = agents.doing(t);
@@ -1297,7 +1310,7 @@ function drawDock() {
   $("composer").classList.toggle("busy", busy);
   const scout = view === "scout" ? scouts.project(scouts.current) : undefined;
   $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : busy ? "Queue a message"
-    : scout ? `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
+    : scout ? agents.reviewsIn(scout.id).length ? "Ask about it, or say what to change…" : `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
   // A new chat's folder is a chip in the composer's bar ("Home" for ~, else the folder's own name; the full path
   // on hover); an open chat's shows in the header and the + menu.
   $("folder-text").textContent = draft ? folderChip(draft.folder) : "";
@@ -2234,7 +2247,7 @@ scouts.setHost({
   showBoard: () => act("agents"),
   changed: () => { drawSidebar(); drawScout(); },
 });
-agents.onRedraw(() => { if (view === "scout") { drawScout(); drawRunning(); } });
+agents.onRedraw(() => { if (view === "scout") { drawScout(); drawThreads(); drawDock(); } });
 
 agents.setHost({
   http, toast, projectName, projects: () => projects,

@@ -1,8 +1,7 @@
 // Scouts: every project is a scout, someone with a name, a buddy avatar (buddy.ts) and a
 // leash, that works on its goal in the background. This module draws the sidebar's Scouts section, a scout's
-// page around its project chat (the header, with its work to review a click away, and the panel of a thread that
-// was opened) and the New scout and Edit scout sheets (its leash, schedule and memory are in Edit). main.ts owns
-// the connection and the chat itself.
+// header and the New scout and Edit scout sheets (its leash, schedule and memory are in Edit). main.ts owns the
+// connection and the chat itself, with the scout's threads in it.
 
 import * as agents from "./agents";
 import { Mood, Scout, TRAITS, buddy } from "./buddy";
@@ -21,7 +20,7 @@ export interface ScoutsHost {
   pickFolder: (anchor: HTMLElement, pick: (path: string, label: string) => void) => void;
   /** The All activity board. */
   showBoard: () => void;
-  /** Something the page shows changed (draw the header, the rail and the sidebar again). */
+  /** Something the page shows changed (draw the header and the sidebar again). */
   changed: () => void;
 }
 
@@ -235,13 +234,7 @@ export function drawHead(box: HTMLElement, p: Json) {
     box.append(text, back, del, more);
     return;
   }
-  const reviews = reviewCount(p);
   box.append(text);
-  if (reviews) {
-    const b = el("button", "chip-btn bordered head-review", `${reviews} to review`);
-    b.onclick = () => openInbox(p.id);
-    box.append(b);
-  }
   if (canRun(p)) {
     const run = el("button", "chip-btn bordered run-now", "Run now") as HTMLButtonElement;
     run.title = "Set it to work on its goal now";
@@ -316,14 +309,6 @@ async function post(path: string, method = "POST", body?: Json) {
   try { return await host.http(method, path, undefined, body); } catch (e) { host.toast(String(e)); return null; }
 }
 
-/** The panel of the thread that was opened (from the review list, a note in the chat or the board), beside the chat.
- * False when none is, and the page is then just the chat. */
-export function drawThread(box: HTMLElement, p: Json): boolean {
-  const open = agents.selectedIn(p.id);
-  box.replaceChildren(...(open ? [agents.threadPanel(open)] : []));
-  return !!open;
-}
-
 /** What a scout remembers, for Edit scout: each fact with a way to forget it, and a field to add one. */
 function memoryEditor(p: Json): HTMLElement {
   const box = el("div", "memory-editor");
@@ -372,12 +357,6 @@ function nextWords(ts: number): string {
   if (at.toDateString() === now.toDateString()) return time;
   if (at.toDateString() === new Date(now.getTime() + 86400000).toDateString()) return `${time} tomorrow`;
   return `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
-}
-
-/** The thread a report's line in the chat is about, when it names just one: a click on the line opens it. */
-export function threadIn(note: string, p: Json): Json | undefined {
-  const title = /^Thread “(.+?)” /s.exec(note.trim())?.[1];
-  return title ? agents.threadsOf(p.id).find((t) => t.title === title) : undefined;
 }
 
 // ---------------------------------------------------------------- Edit scout, and a scout's name and look
@@ -577,7 +556,6 @@ export function openNew() {
 // ---------------------------------------------------------------- To review: every scout's finished work in one place
 
 let inbox: HTMLElement | null = null; // the sheet's list while it's open
-let inboxOf = ""; // only this scout's work in it ("" for every scout's)
 let inboxTimer = 0;
 
 /** Something changed that might add to or clear the inbox: fetch it again, once things settle. */
@@ -587,10 +565,9 @@ export function inboxChanged() {
   inboxTimer = window.setTimeout(() => void fillInbox(), 300);
 }
 
-/** The To review sheet: every scout's finished work (GET /needs), newest first, a row each with Apply when it
- * has a branch. A row opens its scout at the thread. `pid`: only that scout's. */
-export function openInbox(pid = "") {
-  inboxOf = pid;
+/** The To review sheet: every scout's finished work (GET /needs), newest first, a row each with Merge when it
+ * has a branch. A row opens its scout, where the same work waits in the chat. */
+export function openInbox() {
   const sheet = document.getElementById("settings")!;
   const card = document.getElementById("settings-card")!;
   card.classList.remove("set-paged");
@@ -613,7 +590,7 @@ async function fillInbox() {
   const box = inbox;
   if (!box) return;
   let items: Json[];
-  try { items = (await host.http("GET", "needs")).filter((n: Json) => !inboxOf || n.project === inboxOf); } catch (e) { box.replaceChildren(el("p", "error small", String(e))); return; }
+  try { items = await host.http("GET", "needs"); } catch (e) { box.replaceChildren(el("p", "error small", String(e))); return; }
   if (box !== inbox) return;
   box.replaceChildren();
   if (!items.length) {
@@ -638,7 +615,6 @@ function inboxRow(n: Json): HTMLElement {
     document.getElementById("settings")!.hidden = true;
     inbox = null;
     host.open(n.project);
-    setTimeout(() => agents.selectThread(n.project, n.id), 200);
   };
   row.onclick = open;
   row.append(buddy({ hue: n.hue, trait: n.trait }, "proud", 24, { still: true }));
@@ -650,7 +626,7 @@ function inboxRow(n: Json): HTMLElement {
   const error = el("p", "error small");
   error.hidden = true;
   if (n.can_apply) {
-    const apply = el("button", "link-btn", "Apply") as HTMLButtonElement;
+    const apply = el("button", "link-btn", "Merge") as HTMLButtonElement;
     apply.onclick = async (e) => {
       e.stopPropagation();
       apply.disabled = true;

@@ -170,9 +170,9 @@ def add_worktree(workdir: str, dest: Path, branch: str) -> tuple[str, str]:
     return (str(dest) if rel == "." else str(dest / rel)), branch
 
 
-def remove_worktree(worktree: str, branch: str) -> str:
+def remove_worktree(worktree: str, branch: str, merged: bool = False) -> str:
     """Remove a thread's worktree and branch when nothing in them would be lost: no uncommitted changes
-    and no commits that no other branch has. Returns "" when removed, else why it was kept."""
+    and no commits that no other branch has (`merged`: they're in a merged pull request, so there are none). Returns "" when removed, else why it was kept."""
     if not worktree or not os.path.isdir(worktree):
         return ""
     try:
@@ -181,7 +181,7 @@ def remove_worktree(worktree: str, branch: str) -> str:
             return "git couldn't read it"
         if dirty.stdout.strip():
             return "it has uncommitted changes"
-        if commits_ahead(worktree, branch):
+        if not merged and commits_ahead(worktree, branch):
             return f"{branch} has commits that aren't merged anywhere"
         root = _git("rev-parse", "--git-common-dir", cwd=worktree).stdout.strip()
         main = str(Path(worktree, root).resolve().parent) if root else ""
@@ -194,6 +194,15 @@ def remove_worktree(worktree: str, branch: str) -> str:
     return ""
 
 
+def uncommitted(worktree: str) -> str:
+    """Why a thread's work can't be merged yet: changes in its worktree it hasn't committed ("" when there are none)."""
+    if worktree and os.path.isdir(worktree):
+        mine = _git("status", "--porcelain", "--untracked-files=no", cwd=worktree)
+        if mine.returncode == 0 and mine.stdout.strip():
+            return "the thread has uncommitted changes in its worktree: tell it to commit them first"
+    return ""
+
+
 def merge_branch(workdir: str, branch: str, worktree: str = "") -> str:
     """Merge `branch` into whatever `workdir`'s repo has checked out (a merge commit, so it can be undone
     in one step). Refuses when either side has uncommitted changes; a conflict is aborted, leaving
@@ -201,10 +210,8 @@ def merge_branch(workdir: str, branch: str, worktree: str = "") -> str:
     root = git_root(workdir)
     if not root:
         raise RuntimeError("the project's folder isn't a git repo")
-    if worktree and os.path.isdir(worktree):
-        mine = _git("status", "--porcelain", "--untracked-files=no", cwd=worktree)
-        if mine.returncode == 0 and mine.stdout.strip():
-            return "the thread has uncommitted changes in its worktree: tell it to commit them first"
+    if why := uncommitted(worktree):
+        return why
     dirty = _git("status", "--porcelain", "--untracked-files=no", cwd=root)
     if dirty.returncode != 0:
         return "git couldn't read the project's folder"
@@ -1030,9 +1037,12 @@ class ProjectThreads:
         return closed
 
     def land(self, ref: str) -> dict:
-        """Merge a finished thread's branch into the project folder's checked-out branch, then close it
-        (its worktree goes, as the branch is merged now). A refusal or a conflict leaves everything as it
-        was and the thread back where it stood, with why in its note. Runs git: call it off the loop."""
+        """Merge a finished thread's work, then close it (its worktree goes, as the branch is merged now): its pull
+        request on GitHub when it has one, and the project folder is left alone; else its branch into the
+        project folder's checked-out branch. A refusal or a conflict leaves everything as it
+        was and the thread back where it stood, with why in its note. Runs git and may call GitHub: call it off the loop."""
+        from vision import pulls
+
         thread = self.store.find(ref)
         if thread is None:
             raise KeyError(ref)
@@ -1044,9 +1054,14 @@ class ProjectThreads:
         workdir = dirs[0] if dirs else ""
         before = thread["state"]
         self._changed(self.store.update(thread["id"], state="landing", activity="merging"))
+        pull = None
         try:
-            why = merge_branch(workdir, thread["branch"], thread.get("worktree") or "")
-        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            why = uncommitted(thread.get("worktree") or "")
+            if not why and git_root(workdir):
+                pull = pulls.merge(workdir, thread)
+            if not why and pull is None:
+                why = merge_branch(workdir, thread["branch"], thread.get("worktree") or "")
+        except (pulls.Refused, RuntimeError, OSError, subprocess.SubprocessError) as e:
             why = str(e)
         if why:
             t = self.store.update(thread["id"], state=before if before != "resolved" else "ready_for_review", activity="",
@@ -1060,10 +1075,10 @@ class ProjectThreads:
                 relocate_project(self.folder, thread["worktree"], root)  # its Library files live in the project's folder now
             except OSError:
                 pass
-        kept = remove_worktree(thread.get("worktree") or "", thread["branch"]) if thread.get("worktree") else ""
+        kept = remove_worktree(thread.get("worktree") or "", thread["branch"], merged=pull is not None) if thread.get("worktree") else ""
         t = self.store.update(thread["id"], state="resolved", activity="", reported=True, landed=round(time.time(), 1),
                               worktree="" if not kept else thread.get("worktree"),
-                              note=f"landed {thread['branch']}" + (f" (worktree kept: {kept})" if kept else ""))
+                              note=(f"merged pull request #{pull}" if pull else f"landed {thread['branch']}") + (f" (worktree kept: {kept})" if kept else ""))
         return self._changed(t)
 
     # -- pausing the whole project
