@@ -17,6 +17,8 @@ import * as settings from "./settings";
 import { selfUpdates } from "./settings/about";
 import * as notifications from "./settings/notifications";
 import * as voicePage from "./settings/voice";
+import * as drafts from "./drafts";
+import type { Attachment } from "./drafts";
 import * as mic from "./mic";
 import * as call from "./call";
 import * as devices from "./devices";
@@ -33,7 +35,6 @@ import {
 interface Question { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }
 /** A new chat not yet on the server: it is opened there when its first message goes. */
 interface Draft { workdir: string; folder: string; model?: string; effort?: string; modelLabel: string; mode: string }
-interface Attachment { id: number; name: string; path?: string; error?: string; preview?: string }
 
 const chats = new Map<string, Json>();          // chat id → its latest summary (`chat` frame)
 const transcripts = new Map<string, Msg[]>();   // chat id → what the window shows
@@ -62,8 +63,9 @@ let resuming = false;                            // a `resume` went out (History
 let pendingSend: { text: string; images: string[]; mode: string; spoken?: boolean } | null = null; // the draft's first message
 let paired: { url: string; name: string } | null = null; // the computer this window talks to
 let repairedLocal = false;                      // the local key was refreshed once after a refusal
-let attachments: Attachment[] = [];
-let nextAttachment = 1;
+const EARLY = "early";                           // where typing goes until the first chat is on screen
+let unsentAt = EARLY;                           // whose unsent message the composer holds (drafts.ts `place`)
+let unsent = drafts.at(EARLY);                  // that message
 let renaming: { chat: string; where: "side" | "head"; input: HTMLInputElement } | null = null; // a chat's name being edited
 let branching: { text: string; images: string[]; earlier: Msg[] } | null = null; // an edited message went out: switch to the chat it opens
 let redrawingSidebar = false;
@@ -253,7 +255,7 @@ function handle(ev: Json) {
       agents.setAsleep(ev.asleep ?? []);
       agents.loadAll();
       if (view === "scout" && !scouts.project(scouts.current)) view = "chat";
-      if (active && !chats.has(active)) { active = null; if (view !== "scout") startDraft(); } // gone while away: never another chat in its place
+      if (active && !chats.has(active)) { const was = placeOf(active); active = null; if (view === "scout") carryUnsent(was, placeOf(null)); else startDraft(was); } // gone while away: never another chat in its place
       if (view === "scout" && scouts.current && !active) { openScout(scouts.current); return; }
       if (!active && !draft) { active = newestChat(); if (!active) startDraft(); }
       if (active) loadHistory(active, true);
@@ -274,12 +276,14 @@ function handle(ev: Json) {
     }
     case "chat_closed":
       chats.delete(ev.chat); transcripts.delete(ev.chat); fetched.delete(ev.chat); liveStart.delete(ev.chat); questions.delete(ev.chat);
+      if (ev.moved_to && chats.has(ev.moved_to)) carryUnsent(placeOf(ev.chat), placeOf(ev.moved_to));
       // The chat on screen: closed here, the newest takes its place; moved (its conversation opened in a
       // terminal), follow it; gone any other way, a new chat rather than someone else's.
       if (active === ev.chat) {
         const next = ev.moved_to && chats.has(ev.moved_to) ? ev.moved_to : closing.has(ev.chat) ? newestChat() : null;
-        if (next) { active = next; loadHistory(next); } else { active = null; startDraft(); }
+        if (next) { active = next; loadHistory(next); } else { active = null; startDraft(closing.has(ev.chat) ? undefined : placeOf(ev.chat)); }
       }
+      drafts.drop(placeOf(ev.chat));
       closing.delete(ev.chat);
       drawAll();
       return;
@@ -486,6 +490,34 @@ function newestChat(): string | null {
   return all[0]?.chat ?? null;
 }
 
+// ---------------------------------------------------------------- unsent messages
+
+/** Where this window's unsent message for `chat` is kept; null: the new-chat page, or a scout's chat not open yet. */
+const placeOf = (chat: string | null) =>
+  drafts.place(paired?.url ?? "", chat ?? (view === "scout" ? `scout:${scouts.current}` : ""));
+
+/** The composer shows the unsent message of the chat on screen: called by every redraw, it acts on a change of chat. */
+function syncComposer() {
+  if (!active && !draft && view !== "scout") return; // not connected yet
+  const here = placeOf(active);
+  if (here === unsentAt) return;
+  if (unsentAt === EARLY) drafts.move(EARLY, here);
+  unsentAt = here;
+  unsent = drafts.at(here);
+  const input = $<HTMLTextAreaElement>("input");
+  if (input.value !== unsent.text) input.value = unsent.text;
+  grow(input);
+  drawShellMode();
+  for (const a of unsent.files) loadPreview(a);
+  drawAttachments();
+}
+
+/** One place's unsent message goes on at another (the new chat it was typed for opened, or its chat moved). */
+function carryUnsent(from: string, to: string) {
+  drafts.move(from, to);
+  if (unsentAt === from) unsentAt = ""; // the next redraw takes it up again
+}
+
 function select(chat: string) {
   active = chat;
   draft = null;
@@ -500,8 +532,9 @@ function select(chat: string) {
 
 /** A new chat, kept here until its first message: the folder and model are picked first, as in the phone app. */
 let lastDefaults: Partial<Draft> & { modelLabel: string } = { modelLabel: "" };  // the server's newest new-chat defaults
-async function startDraft() {
+async function startDraft(unsentFrom?: string) {
   view = "chat";
+  if (unsentFrom) carryUnsent(unsentFrom, placeOf(null)); // its chat is gone: what was typed there isn't
   const keepFolder = draft?.workdir ? draft : null;
   // The last defaults show straight away, so the model pill doesn't flash "Model" while the server answers.
   draft = { workdir: keepFolder?.workdir ?? "", folder: keepFolder?.folder ?? "", mode: "auto", ...lastDefaults };
@@ -549,6 +582,7 @@ function openScout(pid: string) {
 
 /** The server opened the draft's chat (or a scout's): switch to it and send what was typed. */
 function opened(chat: string) {
+  carryUnsent(placeOf(null), placeOf(chat)); // typed while it was opening
   active = chat;
   draft = null;
   if (view === "scout") { drawAll(); loadHistory(chat); return; }
@@ -653,6 +687,7 @@ function fadeIfNew() {
 }
 
 function drawAll() {
+  syncComposer();
   fadeIfNew();
   drawSidebar();
   drawHeader();
@@ -710,6 +745,7 @@ function drawSidebar() {
     if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy ? el("span", "dot busy chat-busy") : el("span", "chat-when", rowStatus(c)));
     text.append(top);
     const sub = el("span", "chat-sub");
+    if (!(c.chat === active && view === "chat") && drafts.has(placeOf(c.chat))) sub.append(el("span", "chat-draft", "Draft"));
     if (c.source === "terminal") sub.append(icon("Terminal", 11));
     const model = c.model ? c.model + (c.effort ? " " + effortTitle(c.effort) : "") : "";
     sub.append(el("span", "chat-machine", c.machine || computerName() || "This computer"));
@@ -1189,6 +1225,7 @@ function drawContext(ctx: { tokens: number; window: number } | null | undefined)
 
 /** The composer's buttons, as the chat (or draft) stands. */
 function drawDock() {
+  syncComposer();
   const c = active ? chats.get(active) : undefined;
   const busy = !!c?.busy;
   $("stop").hidden = !busy;
@@ -1263,9 +1300,9 @@ function openPlus() {
  * card with their name and kind, each with a round ✕ on its corner. */
 function drawAttachments() {
   const box = $("attachments");
-  box.hidden = !attachments.length;
+  box.hidden = !unsent.files.length;
   box.replaceChildren();
-  for (const a of attachments) {
+  for (const a of unsent.files) {
     const picture = !!a.preview || PICTURE.test(a.name);
     const tile = el("div", "attachment" + (picture ? " thumb" : " file") + (a.error ? " failed" : a.path ? "" : " uploading"));
     tile.dataset.name = a.name;
@@ -1283,7 +1320,7 @@ function drawAttachments() {
     (x as HTMLButtonElement).type = "button";
     x.title = "Remove";
     x.append(icon("X", 11));
-    x.onclick = () => { attachments = attachments.filter((b) => b.id !== a.id); drawAttachments(); };
+    x.onclick = () => { unsent.files = unsent.files.filter((b) => b.id !== a.id); drawAttachments(); };
     tile.append(x);
     box.append(tile);
   }
@@ -1299,25 +1336,31 @@ function kindOf(name: string): string {
 /** Files picked up natively (dropped from a file manager, or pasted from the clipboard): the native side has
  * already uploaded them; a picture's preview comes back from the Vision computer. */
 async function attachUploaded(pending: Promise<Json[]>, names: string[]) {
-  const shown: Attachment[] = names.map((name) => ({ id: nextAttachment++, name }));
-  attachments.push(...shown);
+  const into = unsent; // the chat it was dropped in, if another is on screen by the time it's uploaded
+  const shown: Attachment[] = names.map((name) => ({ id: drafts.newId(), name }));
+  into.files.push(...shown);
+  into.at = Date.now();
   drawAttachments();
   try {
     const done = await pending;
-    attachments = attachments.filter((a) => !shown.includes(a));
+    into.files = into.files.filter((a) => !shown.includes(a));
     for (const f of done) {
-      const a: Attachment = { id: nextAttachment++, name: f.name, path: f.path };
-      if (PICTURE.test(f.name)) {
-        invoke<ArrayBuffer>("fetch_bytes", { path: "image", query: { path: f.path } })
-          .then((bytes) => { a.preview = URL.createObjectURL(new Blob([bytes])); drawAttachments(); }).catch(() => {});
-      }
-      attachments.push(a);
+      const a: Attachment = { id: drafts.newId(), name: f.name, path: f.path };
+      loadPreview(a);
+      into.files.push(a);
     }
   } catch (e) {
     for (const a of shown) a.error = String(e);
     toast(String(e));
   }
   drawAttachments();
+}
+
+/** A picture that came without its bytes (uploaded natively, or kept from an earlier run): fetched back to show. */
+function loadPreview(a: Attachment) {
+  if (a.preview || !a.path || !PICTURE.test(a.name)) return;
+  invoke<ArrayBuffer>("fetch_bytes", { path: "image", query: { path: a.path } })
+    .then((bytes) => { a.preview = URL.createObjectURL(new Blob([bytes])); drawAttachments(); }).catch(() => {});
 }
 
 const PICTURE = /\.(png|jpe?g|gif|webp|heic|bmp|tiff?)$/i;
@@ -1658,10 +1701,12 @@ setPictureViewer((src, caption) => {
 // ---------------------------------------------------------------- attachments
 
 async function attach(files: FileList | File[]) {
+  const into = unsent;
   for (const file of Array.from(files)) {
-    const a: Attachment = { id: nextAttachment++, name: file.name || "pasted image.png" };
+    const a: Attachment = { id: drafts.newId(), name: file.name || "pasted image.png" };
     if (file.type.startsWith("image/")) a.preview = URL.createObjectURL(file);
-    attachments.push(a);
+    into.files.push(a);
+    into.at = Date.now();
     drawAttachments();
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -1731,7 +1776,10 @@ async function switchComputer(url: string) {
  *  else asks for one. */
 async function forgetComputer(url?: string) {
   const wasCurrent = !url || url === paired?.url;
+  const gone = url ?? paired?.url;
   await invoke("forget", { url: url ?? null });
+  if (gone) drafts.dropComputer(gone);
+  if (wasCurrent) unsentAt = ""; // what the composer holds went with it
   if (!wasCurrent) { drawComputers(); return; }
   const next = (await invoke<Computer[]>("computers"))[0];
   if (next) { await invoke("switch_computer", { url: next.url }); await cameOnline(); return; }
@@ -1751,6 +1799,7 @@ function forgetAll() {
 async function cameOnline() {
   forgetAll();
   paired = await invoke<{ url: string; name: string } | null>("saved");
+  syncComposer(); // its chats may have come in before its address did
   $("pair").hidden = true;
   showApp();
   drawComputers();
@@ -1994,12 +2043,12 @@ function submit() {
     drawShellMode();
     return;
   }
-  if (attachments.some((a) => !a.path && !a.error)) { toast("Still uploading…"); return; }
-  const images = attachments.filter((a) => a.path).map((a) => a.path!);
+  if (unsent.files.some((a) => !a.path && !a.error)) { toast("Still uploading…"); return; }
+  const images = unsent.files.filter((a) => a.path).map((a) => a.path!);
   if (!text && !images.length) return;
   sendText(text, images);
   input.value = "";
-  attachments = [];
+  unsent.files = [];
   grow(input);
   drawAttachments();
 }
@@ -2011,9 +2060,13 @@ function drawShellMode() {
   $("send").title = on ? "Run on the computer (Return)" : "Send (Return)";
 }
 
-/** The send button greys out while there's nothing to send. */
+/** The send button greys out while there's nothing to send. Every change to the composer ends here, so it's also
+ *  where the unsent message is kept. */
 function drawSendReady() {
-  const empty = !$<HTMLTextAreaElement>("input").value.trim() && !attachments.length;
+  const text = $<HTMLTextAreaElement>("input").value;
+  if (text !== unsent.text) { unsent.text = text; unsent.at = Date.now(); }
+  drafts.save();
+  const empty = !text.trim() && !unsent.files.length;
   const composer = $("composer");
   composer.classList.toggle("blank", empty);
   // Nothing to send and nothing running: the round button is a call (the phone's), else it sends.
@@ -2163,8 +2216,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     busy: (chat) => !!chats.get(chat)?.busy,
     // What was said takes the files attached meanwhile (the "+" works on a call too).
     say: (text) => {
-      const images = attachments.filter((a) => a.path).map((a) => a.path!);
-      attachments = attachments.filter((a) => !a.path);
+      const images = unsent.files.filter((a) => a.path).map((a) => a.path!);
+      unsent.files = unsent.files.filter((a) => !a.path);
       drawAttachments();
       sendText(text, images, true);
     },

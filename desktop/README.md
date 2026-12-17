@@ -16,6 +16,8 @@ The address and key are kept in the app's config folder (`~/.config/com.vision.d
 
 - Return sends; Shift-Return starts a new line. While Vision replies, a message waits its turn.
 - `!command` runs a command on the computer, in the chat's folder.
+- A message you haven't sent stays with its chat, files too, when you switch chats or close the app; the chat's
+  row says **Draft** until you send or clear it.
 - Esc stops the reply (or closes whatever is open).
 - Ctrl/Cmd-N new chat, Ctrl/Cmd-K search, Ctrl/Cmd-B sidebar, Ctrl/Cmd-Shift-M model, Ctrl/Cmd-, settings.
 
