@@ -27,6 +27,7 @@ export interface Msg {
   durationMs?: number;
   tools: Tool[];
   agents: Agent[];
+  from?: number;            // the part of a running reply after a message sent into it: how many characters came before
   images?: string[];
   shellRunning?: boolean;   // a `!` command: still running,
   shellOutput?: string;     // what it printed (the end of it),
