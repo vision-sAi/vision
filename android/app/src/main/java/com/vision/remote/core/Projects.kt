@@ -21,25 +21,10 @@ data class Look(val name: String = "", val hue: Int = 205, val trait: String = "
     }
 }
 
-/** When a scout runs on its own. */
-data class Schedule(
-    val repeat: String,  // daily | weekdays | weekly | every
-    val time: String = "08:00", val weekday: Int = 0, val everyMinutes: Int = 120, val enabled: Boolean = true, val nextRun: Double? = null,
-) {
-    val clock: LocalTime get() = runCatching { LocalTime.parse(time) }.getOrDefault(LocalTime.of(8, 0))
-
-    /** What POST /projects/{id}/checkins is sent. */
-    fun body(): JsonObject = mapOf(
-        "repeat" to repeat, "time" to time.takeIf { repeat != "every" }, "weekday" to weekday.takeIf { repeat == "weekly" },
-        "every_minutes" to everyMinutes.takeIf { repeat == "every" },
-    ).toJson() as JsonObject
-
+/** When a scout next runs on its own. When that is comes out of its goal's words (Project.brief). */
+data class Schedule(val enabled: Boolean, val nextRun: Double?) {
     companion object {
-        fun from(o: JsonObject?): Schedule? = o?.string("repeat")?.takeIf { it != "off" }?.let { repeat ->
-            Schedule(
-                repeat, o.string("time") ?: "08:00", o.int("weekday") ?: 0, o.int("every_minutes") ?: 120, o.bool("enabled") ?: true, o.double("next_run"),
-            )
-        }
+        fun from(o: JsonObject?): Schedule? = o?.takeIf { (it.string("repeat") ?: "off") != "off" }?.let { Schedule(it.bool("enabled") ?: true, it.double("next_run")) }
     }
 }
 
@@ -63,7 +48,8 @@ data class Project(
     val settings: ProjectSettings, val look: Look, val mood: String,
     val waits: Boolean,        // stops with its work ready for review, rather than merging it itself
     val onCall: Boolean,       // works only when asked to
-    val schedule: Schedule?, val lastRun: Double?, val running: Boolean,
+    val schedule: Schedule?, val running: Boolean,
+    val brief: String?,        // the goal with when it runs, as one sentence to edit; null from a Vision that keeps them apart
 ) {
     /** What it is listed by. */
     val task: String get() = title.ifEmpty { goal.lineSequence().first() }.ifEmpty { "Untitled scout" }
@@ -82,7 +68,7 @@ data class Project(
                 o.string("chat").orEmpty(), o.string("status") == "paused", threads?.keys?.associateWith { threads.int(it) ?: 0 }.orEmpty(),
                 o.int("tokens_out") ?: 0, ProjectSettings(settings), Look.from(o.obj("scout")), o.string("mood") ?: "asleep",
                 leash != "autonomous", leash == "on_call",
-                Schedule.from(checkin?.obj("schedule")), checkin?.obj("last")?.double("started"), checkin?.double("running") != null,
+                Schedule.from(checkin?.obj("schedule")), checkin?.double("running") != null, o.string("brief"),
             )
         }
     }
@@ -248,7 +234,7 @@ data class Review(
     }
 }
 
-/** What one sentence would make (POST /scouts/draft). `words`: "Runs every morning at 8:00". */
+/** What one sentence would make (POST /scouts/draft). `words`: "Runs every morning at 8 AM and does this each time". */
 data class ScoutDraft(val goal: String, val words: String, val look: Look) {
     companion object {
         fun from(o: JsonObject) = ScoutDraft(o.string("goal").orEmpty(), o.string("words").orEmpty(), Look.from(o.obj("scout")))
@@ -329,8 +315,3 @@ private fun soon(seconds: Double, now: ZonedDateTime, locale: Locale): String {
         else -> "${at.dayOfWeek.getDisplayName(TextStyle.SHORT, locale)} $time"
     }
 }
-
-/** "Every day at 8:00 AM", "Every 2 hours", "Off". */
-fun Schedule?.words(locale: Locale = Locale.getDefault()): String =
-    if (this == null || !enabled) "Off"
-    else ScheduledTask("", "", "", repeat, time, null, weekday, everyMinutes, true, null, "").summary(locale)

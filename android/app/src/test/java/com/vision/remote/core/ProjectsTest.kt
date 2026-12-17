@@ -70,16 +70,6 @@ class ProjectsTest {
         assertEquals("Sat 09:00", next(48 * 3600))
     }
 
-    @Test fun `when it runs, in words and as it is sent back`() {
-        val weekly = Schedule("weekly", "18:30", weekday = 6)
-        assertEquals("Sundays at 18:30", weekly.words(Locale.UK))
-        assertEquals("""{"repeat":"weekly","time":"18:30","weekday":6}""", weekly.body().toString())
-        assertEquals("""{"repeat":"every","every_minutes":180}""", Schedule("every", everyMinutes = 180).body().toString())
-        assertEquals("Off", (null as Schedule?).words())
-        assertEquals("Off", weekly.copy(enabled = false).words())
-        assertNull(Schedule.from(parseObject("""{"repeat":"off"}""")))
-    }
-
     @Test fun `a thread says where it is`() {
         assertEquals("Running tests", thread("""{"id":"t","state":"working","activity":"running tests"}""").line)
         assertEquals("Waiting for a free place", thread("""{"id":"t","state":"working","queued":true}""").line)

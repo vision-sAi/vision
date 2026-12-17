@@ -8,7 +8,6 @@ import com.vision.remote.core.Address
 import com.vision.remote.core.Changes
 import com.vision.remote.core.Review
 import com.vision.remote.core.Rewrite
-import com.vision.remote.core.Schedule
 import com.vision.remote.core.ScoutPick
 import com.vision.remote.core.UndoResult
 import com.vision.remote.core.Conversation
@@ -778,7 +777,6 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     suspend fun pauseProject(id: String, paused: Boolean) { kept(post("projects/$id/${if (paused) "pause" else "resume"}", json())) }
     /** Set an idle scout to work on its goal now; what it does shows in its chat. */
     suspend fun runScout(id: String) { answer(post("projects/$id/checkin", json())) }
-    suspend fun setSchedule(id: String, schedule: Schedule?) { kept(post("projects/$id/checkins", schedule?.body() ?: json("repeat" to "off"))) }
 
     suspend fun retire(id: String) {
         http.text(authorized("projects/$id").delete().build())

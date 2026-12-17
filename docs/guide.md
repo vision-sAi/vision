@@ -947,9 +947,11 @@ vision project set <id> leash=autonomous rule.publish=never rule.send=default
 sets it off whenever it isn't already working. For one
 that repeats, say when in the same words ("keep the tests green, check every morning", "every weekday at 7, give
 me three tech stories"): the schedule is read out of them, with what's left as the goal, and a line beneath says
-so before you send it ("Runs every morning at 8:00"). With no time named there's no schedule and it
+so before you send it ("Runs every morning at 8 AM and does this each time"). An interval can start at a time or keep to part of the
+day ("every 6 hours starting at 8pm", "every hour from 9am to 11pm"). With no time named there's no schedule and it
 waits for you (`POST /scouts/draft`, then `POST /scouts {text, title?, workdir?, scout?}`).
-Name and look holds its name, colour and look. The apps list a scout by its task ("Fix the tray icon"), with its name beneath: a
+To change when a scout runs, edit its goal: Edit scout shows the schedule in the goal's words, and one that names
+no time has none. Name and look holds its name, colour and look. The apps list a scout by its task ("Fix the tray icon"), with its name beneath: a
 small quick model writes that from a long goal, as it does a chat's title (`[remote] titles`), and Edit scout changes it.
 
 **To review** gathers every scout's finished work into one list, newest first (`GET /needs`). Apply lands its
@@ -958,16 +960,17 @@ branch; a row opens its scout. On the desktop the Scouts heading's count opens t
 
 On the phone, the drawer's **Scouts** page lists them by their buddies, with those that have work to review first. A
 scout's chat shows a scheduled run and a stopped thread as one quiet line each, with its reply under it; the pill at its top opens its sheet: its threads, Library and memory. Its settings
-hold its task, name, colour and look, Wait for review, and its schedule if it has one. A
+hold its task, goal, name, colour and look, and Wait for review. A
 finished thread's notification has Land on it, which works from the Lock Screen without opening the app. The
 Scouts widget shows each scout's buddy and how much it has to review.
 
-A scout with a schedule (every morning at 8, weekdays at 9, every two hours) **checks in** on it.
+A scout with a schedule (every morning at 8, weekdays at 9, every two hours) **checks in** on it. The goal is for
+each run: "add a feature" every evening means a new one each evening.
 A check-in is a turn of the project's chat on its own: it's told what
 changed since the last one (what its threads did, new commits in the folder, how long the computer
 slept), works on the goal as its autonomy allows, and ends with a short reply in its
 chat. One push follows if there's work to review (every time with `notify all`, never with `none`). A
-check-in is skipped while the project is paused or on call (ask), stops after the project's `length`,
+check-in is skipped while the project is paused or on call (ask) or the last run's threads are still working, stops after the project's `length`,
 and one missed while the computer slept runs once when it wakes. Check-ins are kept in
 `checkins.jsonl` beside the project; their schedules are tasks of kind `checkin` in the scheduled list.
 

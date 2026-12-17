@@ -1138,30 +1138,23 @@ final class VisionClient: ObservableObject {
 
     /// Change a project: any of goal, title, instructions, and settings (only the keys given change).
     @discardableResult
-    func saveProject(_ id: String, goal: String? = nil, title: String? = nil, instructions: String? = nil,
+    func saveProject(_ id: String, goal: String? = nil, brief: String? = nil, title: String? = nil, instructions: String? = nil,
                      settings: [String: Any]? = nil) async throws -> ProjectInfo {
         var body: [String: Any] = ["id": id]
         if let goal { body["goal"] = goal }
+        if let brief { body["brief"] = brief }
         if let title { body["title"] = title }
         if let instructions { body["instructions"] = instructions }
         if let settings { body["settings"] = settings }
         return try await projectCall("projects", json: body)
     }
 
-    // MARK: scouts: the look and the schedule
+    // MARK: scouts
 
     /// The scout's name, colour or look.
     @discardableResult
     func saveScout(_ id: String, _ look: ScoutLook) async throws -> ProjectInfo {
         let project = try await projectCall("projects", json: ["id": id, "scout": look.json])
-        upsert(project)
-        return project
-    }
-
-    /// When it runs on its own: {repeat: daily|weekdays|every|off, time?, every_minutes?}.
-    @discardableResult
-    func setCheckins(_ id: String, _ schedule: [String: Any]) async throws -> ProjectInfo {
-        let project = try await projectCall("projects/\(id)/checkins", json: schedule)
         upsert(project)
         return project
     }

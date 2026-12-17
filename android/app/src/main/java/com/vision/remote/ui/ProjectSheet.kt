@@ -18,11 +18,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,21 +28,14 @@ import com.vision.remote.core.ChatsState
 import com.vision.remote.core.MemoryFact
 import com.vision.remote.core.Project
 import com.vision.remote.core.ProjectThread
-import com.vision.remote.core.Schedule
 import com.vision.remote.core.leash
 import com.vision.remote.core.line
 import com.vision.remote.core.oneLine
 import com.vision.remote.core.relative
 import com.vision.remote.core.tokens
-import com.vision.remote.core.words
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
-import java.time.DayOfWeek
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
-import java.time.format.TextStyle
-import java.util.Locale
 
 /** A page of a project's, and the one it was opened from. */
 private sealed class Within(val title: String, val from: Within?, val key: String = title) {
@@ -54,7 +45,6 @@ private sealed class Within(val title: String, val from: Within?, val key: Strin
     class Talk(val thread: ProjectThread, from: Within) : Within("Conversation", from)
     data object NewThread : Within("New thread", Overview)
     data object Settings : Within("Settings", Overview)
-    data object Schedule : Within("Schedule", Settings)
     data object Running : Within("How it runs", Settings)
     class Model(val role: String, title: String) : Within(title, Running)
 
@@ -91,7 +81,6 @@ fun ProjectSheet(client: VisionClient, state: ChatsState, status: VisionClient.S
                 is Within.Talk -> ThreadTalk(client, at.thread)
                 Within.NewThread -> NewThread(client, project) { page = Within.Thread(it) }
                 Within.Settings -> ProjectSettingsPage(client, project, save, { page = it }, close)
-                Within.Schedule -> SchedulePage(client, project)
                 Within.Running -> RunningPage(client, project, save) { role, title -> page = Within.Model(role, title) }
                 is Within.Model -> {
                     val list = rememberLoad(client) { client.catalogue(project.settings["${at.role}_model"]) }
@@ -188,14 +177,15 @@ private typealias Save = suspend (Array<out Pair<String, Any?>>) -> Unit
 private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Save, onGo: (Within) -> Unit, onRetired: () -> Unit) {
     val doer = rememberDoer(client)
     val name = rememberTextFieldState(project.look.name)
-    val goal = rememberTextFieldState(project.goal)
+    val goal = rememberTextFieldState(project.brief ?: project.goal)
+    val words = goal.text.trim().toString()
+    val runs = if (project.brief == null) null else rememberDraft(client, words)?.takeIf { it.goal.isNotEmpty() }?.words
     val title = rememberTextFieldState(project.title)
     val instructions = rememberTextFieldState(project.instructions)
     var retiring by remember { mutableStateOf(false) }
-    val scheduled by rememberSaveable { mutableStateOf(project.schedule != null) }  // turned off just now, it can be turned on again
     val changed = listOfNotNull(
         ("scout" to mapOf("name" to name.text.trim().toString())).takeIf { name.text.trim().toString() != project.look.name && name.text.isNotBlank() },
-        ("goal" to goal.text.trim().toString()).takeIf { goal.text.trim().toString() != project.goal && goal.text.isNotBlank() },
+        ((if (project.brief == null) "goal" else "brief") to words).takeIf { words != (project.brief ?: project.goal) && words.isNotEmpty() },
         ("title" to title.text.trim().toString()).takeIf { title.text.trim().toString() != project.title && title.text.isNotBlank() },
         ("instructions" to instructions.text.trim().toString()).takeIf { instructions.text.trim().toString() != project.instructions },
     )
@@ -205,6 +195,7 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
             Group { WordsField(title, "What it is listed by") }
             Heading("Goal")
             Group { WordsField(goal, "What's the end result?", lines = 2..8) }
+            if (!runs.isNullOrEmpty()) Note(runs)
             Heading("Name and look")
             Group {
                 LookPicker(project.look, Mood.of(project.mood), !doer.busy, Modifier.padding(vertical = 10.dp)) { look ->
@@ -225,11 +216,6 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
         Group {
             WaitRow(project.waits, !doer.busy) { doer.run { save(arrayOf("settings" to mapOf("leash" to leash(it)))) } }
             Between(inset = false)
-            // Its words named a time; one that only works when asked has nothing to set here.
-            if (scheduled || project.schedule != null) {
-                PickRow("Schedule", project.schedule.words(LocalLocale.current.platformLocale), way = Icons.Right) { onGo(Within.Schedule) }
-                Between(inset = false)
-            }
             PickRow("How it runs", "", way = Icons.Right) { onGo(Within.Running) }
         }
         val about = listOf(if (project.folder.isEmpty()) "" else "Works in ${project.folder}", if (project.tokens > 0) "${tokens(project.tokens)} tokens written" else "")
@@ -251,42 +237,6 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
             onRetired()
         }
     }
-}
-
-private val REPEATS = listOf("off" to "Off", "daily" to "Every day", "weekdays" to "Weekdays", "weekly" to "Every week", "every" to "Every few hours")
-
-/** When it runs by itself. Each change is saved as it is made. */
-@Composable
-private fun SchedulePage(client: VisionClient, project: Project) {
-    val doer = rememberDoer(client)
-    var asking by remember { mutableStateOf(false) }
-    val locale = LocalLocale.current.platformLocale
-    val now = project.schedule?.takeIf(Schedule::enabled)
-    fun set(to: Schedule?) = doer.run { client.setSchedule(project.id, to) }
-    PageBody {
-        Group(Modifier.padding(top = 8.dp)) {
-            DropRow("Runs", REPEATS, now?.repeat ?: "off", enabled = !doer.busy) { repeat ->
-                set(if (repeat == "off") null else (project.schedule ?: Schedule(repeat, weekday = ZonedDateTime.now().dayOfWeek.ordinal)).copy(repeat = repeat))
-            }
-            if (now?.repeat == "weekly") {
-                Between(inset = false)
-                DropRow("On", DayOfWeek.entries.map { "${it.ordinal}" to it.getDisplayName(TextStyle.FULL, locale) }, "${now.weekday}", enabled = !doer.busy) { set(now.copy(weekday = it.toInt())) }
-            }
-            if (now?.repeat == "every") {
-                Between(inset = false)
-                // One set by asking in the chat may be any number of minutes.
-                val hours = listOf(60, 120, 180, 240, 360, 480, 720).map { "$it" to if (it == 60) "Hour" else "${it / 60} hours" }
-                val odd = if (hours.none { it.first == "${now.everyMinutes}" }) listOf("${now.everyMinutes}" to "${now.everyMinutes} min") else emptyList()
-                DropRow("Every", odd + hours, "${now.everyMinutes}", enabled = !doer.busy) { set(now.copy(everyMinutes = it.toInt())) }
-            } else if (now != null) {
-                Between(inset = false)
-                PickRow("At", now.clock.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)), enabled = !doer.busy) { asking = true }
-            }
-        }
-        Note("Each time, it looks at what changed and works on its task.")
-        project.lastRun?.let { Note("Last ran ${relative(it, ZonedDateTime.now())}.") }
-    }
-    if (asking && now != null) TimeDialog(now.clock, { asking = false }) { set(now.copy(time = it.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)))) }
 }
 
 @Composable

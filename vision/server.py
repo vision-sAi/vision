@@ -3317,6 +3317,9 @@ class Hub:
                 "voice_on": self.cfg.voice.enabled, "update": self.update_how}
 
     def view_project(self, project: dict) -> dict:
+        """A project as the apps show it; `brief` is its goal with its schedule in words, to edit as one sentence."""
+        from vision.projects import brief_text
+
         pt = self.threads.get(project["id"])
         if pt is None and (self.projects.root / project["id"] / "threads.json").exists():
             pt = self.project_threads(project)
@@ -3324,6 +3327,8 @@ class Hub:
         view["tokens_out"] = pt.tokens_out() if pt is not None else 0
         view["mood"] = self._moods[project["id"]] = self.mood_of(project, pt)
         view["checkin"] = self.checkin_view(project)
+        schedule = view["checkin"]["schedule"] or {}
+        view["brief"] = brief_text(project["goal"], schedule if schedule.get("enabled") else {"repeat": "off"})
         return view
 
     def needs(self) -> list[dict]:
@@ -3394,7 +3399,7 @@ class Hub:
         records = checkins(self.projects.root / project["id"])
         schedule = None
         if task is not None:
-            schedule = {k: task.get(k) for k in ("id", "repeat", "time", "weekday", "every_minutes", "enabled", "next_run")}
+            schedule = {k: task.get(k) for k in ("id", "repeat", "time", "weekday", "every_minutes", "from", "until", "enabled", "next_run")}
         running = next((started for cid, started in self._checkins.items() if project.get("chat") == cid), None)
         return {"schedule": schedule, "last": records[-1] if records else None, "running": running}
 
@@ -3404,7 +3409,8 @@ class Hub:
     async def checkin(self, pid: str, why: str = "now", missed: float | None = None):
         """A check-in turn in the project's chat (opened if it isn't): what changed since the last one, then
         work and a report. None when it doesn't run: no such project, archived or paused, already checking
-        in, or (scheduled) a scout on call, which only works when it's given something."""
+        in, or (scheduled) a scout on call, which only works when it's given something, or one whose threads
+        are still at work from the last run."""
         from vision.projects import checkin_message, checkins
         from vision.runs import LENGTHS
 
@@ -3415,6 +3421,11 @@ class Hub:
         if why == "scheduled" and (project.get("settings") or {}).get("leash", (project.get("settings") or {}).get("autonomy")) in ("on_call", "ask"):
             self.log(f"project {pid}: check-in skipped (on call)")
             return None
+        if why == "scheduled" and (pt := self.threads.get(pid)) is not None:
+            counts = pt.counts()
+            if counts.get("working") or counts.get("landing"):
+                self.log(f"project {pid}: check-in skipped (the last run's threads are still working)")
+                return None
         chat = self.project_chat(project)
         if chat is None:
             try:
@@ -3435,7 +3446,8 @@ class Hub:
         self.log(f"project {pid}: check-in ({why})")
         self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "started", "started": round(started, 1)})
         self.post_project(project)
-        chat.queue(checkin_message(started, since, changes, missed=missed, asleep_s=asleep, why=why), speak=False, voice=False)
+        chat.queue(checkin_message(started, since, changes, missed=missed, asleep_s=asleep, why=why,
+                                   repeats=self.schedule.for_project(pid) is not None), speak=False, voice=False)
         # A check-in runs no longer than one go of a thread may (the project's `length`), then it's stopped.
         limit = LENGTHS.get((project.get("settings") or {}).get("length") or "normal", LENGTHS["normal"])[1][0] * 60
         if self.loop is not None:
@@ -5093,7 +5105,10 @@ def create_app(hub: Hub) -> FastAPI:
             # Set from a chat: that chat says so, as it has no list of its own to show it in.
             from datetime import datetime
 
-            when = datetime.fromtimestamp(task["next_run"]).strftime("%a %H:%M")
+            from vision.scheduled import clock_words
+
+            due = datetime.fromtimestamp(task["next_run"])
+            when = f"{due:%a} {clock_words(f'{due:%H:%M}')}"
             what = "Reminder" if task["kind"] == "reminder" else "Scheduled"
             home.post({"type": "note", "text": f"{what} for {when}{'' if task['repeat'] == 'once' else ', ' + task['repeat']}: {task['title']}"})
         return task
@@ -5166,8 +5181,16 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/projects", dependencies=[Depends(bearer)])
     async def projects_save(body: dict) -> dict:
         """Make a project, or edit one (`id` set): {goal, title?, instructions?, workdir? | workdirs?,
-        status?, settings?}. A new project with no folder works in the server's default one."""
+        status?, settings?}. A new project with no folder works in the server's default one. An edit may send
+        `brief` in place of `goal`: the schedule is read out of its words too, and one that names no time has none."""
+        from vision.projects import parse_brief
+
         body = {k: v for k, v in body.items() if k != "chat"}  # the chat is the server's to set
+        brief = parse_brief(str(body.pop("brief"))) if body.get("id") and "brief" in body else None
+        if brief is not None:
+            if not brief["goal"]:
+                raise HTTPException(status_code=400, detail="say what it should do")
+            body["goal"] = brief["goal"]
         dirs = [body["workdir"]] if body.get("workdir") else body.get("workdirs")
         if dirs is None and not body.get("id"):
             dirs = [os.path.abspath(os.path.expanduser(hub.cfg.brain.workdir)) if hub.cfg.brain.workdir else os.getcwd()]
@@ -5188,6 +5211,8 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(e)) from None
         hub.log(f"project saved: {project['id']} {project['title']!r}")
         hub.project_saved(project, before)
+        if brief is not None:
+            return await project_checkins(project["id"], {"from": "", "until": "", "enabled": True, **brief["reports"]})
         return hub.view_project(project)
 
     def scout_draft(body: dict) -> dict:
@@ -5199,7 +5224,7 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/scouts/draft", dependencies=[Depends(bearer)])
     async def scouts_draft(body: dict) -> dict:
-        """What one sentence {text} would make: {goal, reports, words ("Runs every morning at 8:00"),
+        """What one sentence {text} would make: {goal, reports, words ("Runs every morning at 8 AM and does this each time"),
         scout: {name, hue, trait}}. Nothing is saved; the apps show it as you type."""
         return scout_draft(body)
 
@@ -5333,14 +5358,14 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/projects/{ref}/checkins", dependencies=[Depends(bearer)])
     async def project_checkins(ref: str, body: dict) -> dict:
         """Set a scout's check-in schedule: {repeat: daily|weekdays|weekly|every|off, time?, weekday?,
-        every_minutes?, enabled?}; `off` removes it. Answers the project, with its `checkin`."""
+        every_minutes?, from?, until?, enabled?}; `off` removes it. Answers the project, with its `checkin`."""
         project = project_or_404(ref)
         old = hub.schedule.for_project(project["id"])
         if str(body.get("repeat") or "") == "off":
             if old is not None:
                 hub.schedule.delete(old["id"])
         else:
-            fields = {k: body[k] for k in ("repeat", "time", "weekday", "every_minutes", "enabled") if k in body}
+            fields = {k: body[k] for k in ("repeat", "time", "weekday", "every_minutes", "from", "until", "enabled") if k in body}
             try:
                 hub.schedule.upsert({**({"id": old["id"]} if old else {}), "kind": "checkin", "project": project["id"],
                                      "title": project["title"], "prompt": "", **fields})

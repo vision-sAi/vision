@@ -6,7 +6,7 @@ to its next time (a one-off is switched off). Times are local wall-clock times.
 
 A task: {id, title, prompt, repeat: once|daily|weekdays|weekly, time: "HH:MM", date: "YYYY-MM-DD"
 (once), weekday: 0-6 (weekly, Monday = 0), enabled, created, last_run, next_run, last_chat,
-kind: task|reminder|checkin, chat, project, every_minutes, anchor}.
+kind: task|reminder|checkin, chat, project, every_minutes, anchor, from, until}.
 
 `kind` "reminder" runs no model: the prompt is the words handed back to the user (a push to the
 phone, a note in the chat). `chat` is the chat a task was set from (`vision remind`, `vision
@@ -17,7 +17,9 @@ turn itself (Hub.checkin), so the prompt may be empty. Each project has at most 
 A check-in missed while the computer slept or Vision was down runs once when it's back, however late,
 rather than being skipped (or piling up): `due` hands it back with `missed`, when it was due.
 
-`repeat` "every" runs every `every_minutes`, counted from `anchor` (when the interval was set).
+`repeat` "every" runs every `every_minutes`, counted from `anchor` (when the interval was set). With `from`
+("HH:MM") it counts from that time each day instead, and with `until` too it runs only between the two (past
+midnight when `until` is the earlier one).
 """
 from __future__ import annotations
 
@@ -80,6 +82,30 @@ def when(delay: str = "", clock: str = "", day: str = "", now: float | None = No
     return date.isoformat(), hhmm
 
 
+def clock_words(hhmm: str) -> str:
+    """"20:00" → "8 PM", "07:30" → "7:30 AM"."""
+    hh, mm = _clock(hhmm)
+    return f"{hh % 12 or 12}{f':{mm:02d}' if mm else ''} {'AM' if hh < 12 else 'PM'}"
+
+
+def slots(task: dict) -> list[int]:
+    """The times of day an "every" task with a `from` runs, in minutes after that day's midnight (past 1440: the
+    small hours of the next day). Empty without a `from`."""
+    if not task.get("from"):
+        return []
+    (fh, fm), step = _clock(task["from"]), int(task.get("every_minutes") or 60)
+    start, span = fh * 60 + fm, 24 * 60 - 1
+    if task.get("until"):
+        uh, um = _clock(task["until"])
+        span = (uh * 60 + um - start) % (24 * 60) or span
+    return list(range(start, start + span + 1, step))
+
+
+def runs_a_day(task: dict) -> int:
+    """The most an "every" task runs in a day."""
+    return len(slots(task)) or 24 * 60 // int(task.get("every_minutes") or 60)
+
+
 def _clock(text: str) -> tuple[int, int]:
     hh, mm = (int(x) for x in str(text).split(":")[:2])
     if not (0 <= hh < 24 and 0 <= mm < 60):
@@ -90,6 +116,10 @@ def _clock(text: str) -> tuple[int, int]:
 def next_run(task: dict, after: float) -> float | None:
     """The first time strictly after `after` this task is due, or None (a one-off already past)."""
     repeat = task.get("repeat") or "once"
+    if repeat == "every" and (times := slots(task)):
+        midnight = dt.datetime.combine(dt.datetime.fromtimestamp(after).date(), dt.time())
+        return next(at for day in range(-1, 3) for m in times
+                    if (at := (midnight + dt.timedelta(days=day, minutes=m)).timestamp()) > after)
     if repeat == "every":
         step = int(task.get("every_minutes") or 60) * 60
         anchor = float(task.get("anchor") or after)
@@ -115,7 +145,7 @@ def clean(body: dict, old: dict | None = None) -> dict:
     """A task from the phone's form, checked; `old` supplies what the edit leaves out. Raises ValueError."""
     task = dict(old or {})
     interval_was = (task.get("repeat"), task.get("every_minutes"))
-    for key in ("title", "prompt", "repeat", "time", "date", "weekday", "enabled", "kind", "chat", "project", "every_minutes", "workdir"):
+    for key in ("title", "prompt", "repeat", "time", "date", "weekday", "enabled", "kind", "chat", "project", "every_minutes", "from", "until", "workdir"):
         if key in body:
             task[key] = body[key]
     task["kind"] = task.get("kind") or "task"
@@ -143,9 +173,16 @@ def clean(body: dict, old: dict | None = None) -> dict:
             raise ValueError(f"every_minutes must be between {EVERY_MIN} and {EVERY_MAX}")
         if (task["repeat"], task["every_minutes"]) != interval_was or not task.get("anchor"):
             task["anchor"] = time.time()  # counted from when it was set
+        for key in ("from", "until"):
+            task[key] = parse_clock(task[key]) if task.get(key) else ""
+        if task["until"] and not task["from"]:
+            task["from"] = "00:00"
+        if task["from"] and task["every_minutes"] >= 24 * 60:
+            raise ValueError("a start time or hours need it to run more than once a day")
     else:
         task.pop("every_minutes", None)
-        task.pop("anchor", None)
+        for key in ("anchor", "from", "until"):
+            task.pop(key, None)
         _clock(task.get("time") or "")
     if task["repeat"] == "once":
         dt.date.fromisoformat(str(task.get("date") or ""))

@@ -605,118 +605,6 @@ struct ScoutLookPicker: View {
     }
 }
 
-/// When a scout runs on its own: Off, every day or weekdays at a time, or every few hours. `onChange` gets what
-/// POST …/checkins takes.
-struct ScoutScheduleEditor: View {
-    @State private var kind: String
-    @State private var time: Date
-    @State private var hours: Int
-    @State private var weekday: Int
-    let onChange: ([String: Any]) -> Void
-
-    init(schedule: ScoutCheckins.Schedule?, onChange: @escaping ([String: Any]) -> Void) {
-        let on = schedule?.enabled ?? false
-        let kinds = ["every", "weekdays", "weekly"]
-        _kind = State(initialValue: on ? (kinds.first { $0 == schedule?.repeatKind } ?? "daily") : "off")
-        _weekday = State(initialValue: schedule?.weekday ?? 0)
-        let parts = (schedule?.time ?? "08:00").split(separator: ":").compactMap { Int($0) }
-        _time = State(initialValue: Calendar.current.date(bySettingHour: parts.first ?? 8, minute: parts.count > 1 ? parts[1] : 0,
-                                                          second: 0, of: Date()) ?? Date())
-        _hours = State(initialValue: max(1, (schedule?.everyMinutes ?? 120) / 60))
-        self.onChange = onChange
-    }
-
-    // Each row lays out its own label, so it reads the same in a Form and on a project form's card.
-    var body: some View {
-        row("Runs") {
-            Picker("Runs", selection: $kind) {
-                Text("Off").tag("off")
-                Text("Every day").tag("daily")
-                Text("Weekdays").tag("weekdays")
-                Text("Every week").tag("weekly")
-                Text("Every few hours").tag("every")
-            }
-            .pickerStyle(.menu)
-        }
-        .onChange(of: kind) { send() }
-        if kind == "weekly" {
-            row("On") {
-                Picker("On", selection: $weekday) {
-                    ForEach(0..<7, id: \.self) { i in Text(Calendar.current.standaloneWeekdaySymbols[(i + 1) % 7]).tag(i) }
-                }
-                .pickerStyle(.menu)
-            }
-            .onChange(of: weekday) { send() }
-        }
-        if kind == "daily" || kind == "weekdays" || kind == "weekly" {
-            row("At") { DatePicker("At", selection: $time, displayedComponents: .hourAndMinute) }
-                .onChange(of: time) { send() }
-        } else if kind == "every" {
-            row("Every \(hours) hour\(hours == 1 ? "" : "s")") { Stepper("Hours", value: $hours, in: 1...12) }
-                .onChange(of: hours) { send() }
-        }
-    }
-
-    private func row<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
-        HStack {
-            Text(label)
-            Spacer(minLength: 8)
-            control().labelsHidden().fixedSize()
-        }
-    }
-
-    var payload: [String: Any] {
-        switch kind {
-        case "off": return ["repeat": "off"]
-        case "every": return ["repeat": "every", "every_minutes": hours * 60]
-        default:
-            let c = Calendar.current.dateComponents([.hour, .minute], from: time)
-            var body: [String: Any] = ["repeat": kind, "time": String(format: "%02d:%02d", c.hour ?? 8, c.minute ?? 0)]
-            if kind == "weekly" { body["weekday"] = weekday }
-            return body
-        }
-    }
-
-    private func send() { onChange(payload) }
-}
-
-/// When a scout with a schedule runs, saved as it's changed. Opened from its settings, which only has the row for one
-/// that has a schedule (its words named a time).
-struct ScoutSchedulePage: View {
-    @EnvironmentObject private var client: VisionClient
-    let projectID: String
-    @State private var error: String?
-
-    private var project: ProjectInfo? { client.projects.first { $0.id == projectID } }
-
-    var body: some View {
-        Form {
-            if let project {
-                Section {
-                    ScoutScheduleEditor(schedule: project.checkin?.schedule) { body in save(body) }
-                    if let last = project.checkin?.lastStarted {
-                        LabeledContent("Last ran", value: Date(timeIntervalSince1970: last).formatted(date: .abbreviated, time: .shortened))
-                    }
-                } footer: {
-                    Text("Each time, it looks at what changed and works on its task.")
-                }
-                if let error {
-                    Section { Text(error).foregroundStyle(.red) }
-                }
-            }
-        }
-        .navigationTitle("Schedule")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func save(_ body: [String: Any]) {
-        error = nil
-        Task {
-            do { try await client.setCheckins(projectID, body) } catch { self.error = SettingsView.explain(error) }
-        }
-    }
-}
-
 /// The Wait for review switch with what it means, as it's set, under it.
 struct ScoutWaitToggle: View {
     @Binding var leash: String
@@ -768,7 +656,7 @@ struct NewScoutSheet: View {
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var ready: Bool { !trimmed.isEmpty && client.connection == .online }
 
-    /// "Runs every morning at 8:00", or how to say when while the box is empty.
+    /// "Runs every morning at 8 AM and does this each time", or how to say when while the box is empty.
     private var line: String {
         guard !trimmed.isEmpty, let draft, !draft.goal.isEmpty else {
             return "It runs when you start it. To repeat it, say when: every morning, weekdays at 9, every 2 hours."

@@ -30,6 +30,7 @@
   const PROJECTS = [
     { id: "p1", title: "Vision desktop app", status: "active", folder: "~/code/vision", chat: "sc1", threads: { ready_for_review: 2, working: 1 },
       goal: "Keep the Vision desktop app moving: triage new issues, fix what's small, and draft PRs for the rest.",
+      brief: "Keep the Vision desktop app moving: triage new issues, fix what's small, and draft PRs for the rest. Every morning at 8 AM.",
       scout: { name: "Atlas", hue: 205, trait: "antenna" }, mood: "proud", leash: "checkins", settings: { autonomy: "balanced", leash: "checkins" }, tokens_out: 48210,
       rules: [{ action: "land", label: "Land a branch into the project folder", rule: "asks", set: false },
         { action: "publish", label: "Push or open a pull request", rule: "asks", set: false },
@@ -208,9 +209,11 @@
       scout: { name: b.scout?.name ?? "Pip", hue: b.scout?.hue ?? 205, trait: b.scout?.trait ?? "antenna" }, mood: "asleep", leash: "checkins" }),
   };
   SCOUT_HTTP["POST scouts/draft"] = (q, b) => /^Every weekday at 7, /.test(b.text)
-    ? { goal: "Give me the three tech stories worth reading", reports: { repeat: "weekdays", time: "07:00" }, words: "Runs weekdays at 7:00", scout: { name: "Fern", hue: 175, trait: "curl" } }
-    : /every morning/.test(b.text)
-    ? { goal: b.text.replace(/,? check every morning/, ""), reports: { repeat: "daily", time: "08:00" }, words: "Runs every morning at 8:00", scout: { name: "Pip", hue: 340, trait: "ears" } }
+    ? { goal: "Give me the three tech stories worth reading", reports: { repeat: "weekdays", time: "07:00" }, words: "Runs weekdays at 7 AM and does this each time", scout: { name: "Fern", hue: 175, trait: "curl" } }
+    : /every 6 hours/.test(b.text)
+    ? { goal: "Triage new issues", reports: { repeat: "every", every_minutes: 360, from: "09:00", until: "23:00" }, words: "Runs every 6 hours from 9 AM to 11 PM (up to 3 times a day) and does this each time", scout: { name: "Pip", hue: 340, trait: "ears" } }
+    : /every morning/i.test(b.text)
+    ? { goal: b.text.replace(/,? check every morning/, ""), reports: { repeat: "daily", time: "08:00" }, words: "Runs every morning at 8 AM and does this each time", scout: { name: "Pip", hue: 340, trait: "ears" } }
     : { goal: b.text, reports: { repeat: "off" }, words: "Runs when you start it", scout: { name: "Pip", hue: 340, trait: "ears" } };
   SCOUT_HTTP["POST scouts"] = (q, b) => ({ ...SCOUT_HTTP["POST projects"](q, { goal: SCOUT_HTTP["POST scouts/draft"](q, b).goal, scout: { name: "Pip", hue: 340, trait: "ears" } }),
     checkin: { schedule: { id: "k9", repeat: "daily", time: "08:00", enabled: true, next_run: now + 3600 }, last: null, running: null } });
@@ -1072,10 +1075,11 @@
       { check: "a resting scout's line says when it's next", fn: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Wren")).querySelector(".scout-line").textContent.includes(":00") },
       { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
       { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
-      { wait: 80, check: "Edit scout has the schedule of one that has it", fn: () => document.querySelector(".sched-kind").value === "daily" && document.querySelector(".sched-time").value === "08:00" },
-      { run: () => { const k = document.querySelector(".sched-kind"); k.value = "every"; k.dispatchEvent(new Event("change")); document.querySelector(".sched-hours").value = "120"; } },
+      { wait: 450, check: "Edit scout says when it runs in the goal's words, and nowhere else", fn: () => document.querySelector(".scout-form .scout-goal-input").value.endsWith("Every morning at 8 AM.") && document.querySelector(".scout-form .quick-line").textContent.startsWith("Runs every morning at 8 AM") && !document.querySelector(".scout-form select") },
+      { run: () => { const g = document.querySelector(".scout-form .scout-goal-input"); g.value = "Triage new issues every 6 hours from 9am to 11pm"; g.dispatchEvent(new Event("input")); } },
+      { wait: 450, check: "the line follows what's typed", fn: () => document.querySelector(".scout-form .quick-line").textContent.startsWith("Runs every 6 hours from 9 AM") },
       { run: () => document.querySelector(".scout-foot .primary").click() },
-      { wait: 150, check: "and changes it", fn: () => window.__http.some((r) => r.path === "projects/p1/checkins" && r.body?.every_minutes === 120) },
+      { wait: 150, check: "and the words are what's saved", fn: () => window.__http.some((r) => r.method === "POST" && r.path === "projects" && r.body?.brief === "Triage new issues every 6 hours from 9am to 11pm" && !("goal" in r.body)) },
       { run: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Moss")).click() },
       { wait: 200, check: "an idle one has it", fn: () => !!document.querySelector(".scout-head .run-now") },
       { run: () => document.querySelector(".scout-head .run-now").click() },
@@ -1083,7 +1087,7 @@
       { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
       { wait: 80, check: "there is no Status report now", fn: () => !document.querySelector("#popover").textContent.includes("report") },
       { run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
-      { wait: 80, check: "and no schedule to edit for a scout without one", fn: () => !document.querySelector(".sched-kind") && document.querySelector(".scout-form .scout-name-input").value === "Frigate cameras" },
+      { wait: 80, check: "one without a schedule opens the same way", fn: () => document.querySelector(".scout-form .scout-name-input").value === "Frigate cameras" },
       { run: () => document.querySelector(".scout-foot .link").click() },
       openAtlas,
       { frame: { type: "checkin", project: "p1", chat: "sc1", state: "started", started: now } },
@@ -1095,7 +1099,7 @@
     }, steps: [
       { wait: 300, run: () => document.querySelector(".chat-item.new-scout").click() },
       { wait: 150, type: [".quick-input", "Keep the server tests green, check every morning"] },
-      { wait: 450, check: "the line says when it works, with nothing else to set", fn: () => document.querySelector(".quick-line").textContent === "Runs every morning at 8:00" && !document.querySelector(".sched-kind") },
+      { wait: 450, check: "the line says when it works, with nothing else to set", fn: () => document.querySelector(".quick-line").textContent === "Runs every morning at 8 AM and does this each time" },
       { run: () => document.querySelector(".quick-sheet .scout-foot .link").click() },
       { wait: 80, check: "Name and look opens in place with the suggested ones", fn: () => document.querySelector(".quick-sheet .scout-name-input").value === "Pip" && document.querySelectorAll(".quick-sheet .scout-field").length === 3 },
       { run: () => document.querySelectorAll(".quick-sheet .hue")[2].click() },

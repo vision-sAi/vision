@@ -16,9 +16,11 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +45,7 @@ import kotlinx.coroutines.delay
 class NewScoutForm {
     val words = TextFieldState()
     val name = TextFieldState()  // left empty, it takes the one suggested
-    var draft by mutableStateOf<ScoutDraft?>(null)
+    val draft = mutableStateOf<ScoutDraft?>(null)
     var pick by mutableStateOf(ScoutPick())
     var folder by mutableStateOf<Place?>(null)
     var waits by mutableStateOf(true)
@@ -57,21 +59,28 @@ private val EXAMPLES = listOf(
     "Every weekday at 7, give me the three tech stories worth reading", "Watch my homelab and tell me when something looks off, every 2 hours",
 )
 
+/** What the computer makes of a scout's words, schedule and all, asked for a moment after each change; null for none yet. */
+@Composable
+fun rememberDraft(client: VisionClient, words: String, kept: MutableState<ScoutDraft?> = remember { mutableStateOf(null) }): ScoutDraft? {
+    var draft by kept
+    LaunchedEffect(words) {
+        if (words.isEmpty()) draft = null
+        else {
+            delay(250)
+            // It only shows what would come of it: without it the words can still be sent.
+            try { draft = client.draftScout(words) } catch (_: IOException) {}
+        }
+    }
+    return draft
+}
+
 /** Say what it should do; it waits for Run now or its schedule. Under the words, what the computer makes of them, schedule and all. */
 @Composable
 fun NewScout(client: VisionClient, form: NewScoutForm, onFolder: () -> Unit, onMade: () -> Unit) {
     val doer = rememberDoer(client)
     val focus = LocalFocusManager.current
     val text = form.words.text.trim().toString()
-    LaunchedEffect(text) {
-        if (text.isEmpty()) form.draft = null
-        else {
-            delay(250)
-            // It only shows what would come of it: without it the scout can still be sent.
-            try { form.draft = client.draftScout(text) } catch (_: IOException) {}
-        }
-    }
-    val draft = form.draft
+    val draft = rememberDraft(client, text, form.draft)
     val shown = form.pick.over(draft?.look ?: Look())
     PageBody {
         Group(Modifier.padding(top = 8.dp)) { WordsField(form.words, "What should it do? e.g. ${form.example}", lines = 4..10) }

@@ -114,6 +114,23 @@ class CheckinScheduleTest(unittest.TestCase):
         self.assertEqual(clean({"time": "09:00"}, t)["workdir"], "/tmp/repo")
         self.assertEqual(clean({"workdir": ""}, t)["workdir"], "")
 
+    def test_an_interval_can_start_at_a_time_and_keep_to_hours(self):
+        import datetime as dt
+
+        at = lambda d, h, m=0: dt.datetime(2026, 12, d, h, m).timestamp()  # noqa: E731
+        body = {"kind": "checkin", "project": "p", "repeat": "every"}
+        six = clean({**body, "every_minutes": 360, "from": "8pm"})
+        self.assertEqual([next_run(six, at(16, h, 1)) for h in (1, 2, 13, 20)], [at(16, 2), at(16, 8), at(16, 14), at(17, 2)])
+        day = clean({**body, "every_minutes": 60, "from": "09:00", "until": "23:00"})
+        self.assertEqual([next_run(day, at(16, h)) for h in (3, 9, 22, 23)], [at(16, 9), at(16, 10), at(16, 23), at(17, 9)])
+        night = clean({**body, "every_minutes": 120, "from": "22:00", "until": "04:00"})
+        self.assertEqual([next_run(night, at(16, h)) for h in (1, 4, 22)], [at(16, 2), at(16, 22), at(17, 0)])
+        self.assertEqual(clean({"every_minutes": 120}, day)["until"], "23:00")  # an edit that leaves the hours out keeps them
+        self.assertEqual(clean({"from": "", "until": ""}, day)["from"], "")
+        self.assertNotIn("from", clean({"repeat": "daily", "time": "08:00"}, day))
+        with self.assertRaises(ValueError):
+            clean({**body, "every_minutes": 2880, "from": "09:00"})
+
     def test_every_n_minutes_counts_from_when_it_was_set(self):
         with self.assertRaises(ValueError):
             clean({"kind": "checkin", "project": "p", "repeat": "every", "every_minutes": 5})
