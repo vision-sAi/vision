@@ -496,6 +496,46 @@ class CheckinServerTest(unittest.TestCase):
                                      headers=self.auth).status_code, 400)
             self.assertEqual(len(self.hub.projects.list()), 2)  # the bad one left no scout behind
 
+    def test_conversion_keeps_an_overdue_one_off(self):
+        from datetime import datetime
+
+        due = datetime(2026, 10, 5, 9).timestamp()
+        with patch("time.time", return_value=due - 3600):
+            self.hub.schedule.upsert({"prompt": "Check build", "repeat": "once", "date": "2026-10-05", "time": "09:00"})
+        with patch("time.time", return_value=due + 60):
+            self.hub.fold_tasks_into_scouts()
+            self.hub.fold_tasks_into_scouts()
+            self.assertEqual([t["kind"] for t in self.hub.schedule.due()], ["checkin"])
+            self.assertEqual(self.hub.schedule.due(), [])
+
+    def test_conversion_respects_the_catch_up_cutoff_and_disabled_tasks(self):
+        from datetime import datetime
+
+        due = datetime(2026, 10, 5, 9).timestamp()
+        with patch("time.time", return_value=due - 3600):
+            for minute, enabled in (("08:59", True), ("09:00", True), ("09:01", False)):
+                self.hub.schedule.upsert({"prompt": "Run at " + minute, "repeat": "daily", "time": minute, "enabled": enabled})
+        with patch("time.time", return_value=due + 1800):
+            self.hub.fold_tasks_into_scouts()
+            self.assertEqual([t["time"] for t in self.hub.schedule.due()], ["09:00"])
+        tasks = {t["time"]: t for t in self.hub.schedule.list()}
+        self.assertGreater(tasks["08:59"]["next_run"], due + 1800)
+        self.assertFalse(tasks["09:01"]["enabled"])
+
+    def test_conversion_keeps_the_interval_anchor(self):
+        from vision.scheduled import Schedule
+
+        with patch("time.time", return_value=1000000):
+            old = self.hub.schedule.upsert({"prompt": "Check build", "repeat": "every", "every_minutes": 60})
+        with patch("time.time", return_value=1000900):
+            self.hub.fold_tasks_into_scouts()
+        schedule = Schedule(self.hub.schedule.path)
+        task, = schedule.list()
+        self.assertEqual(task["kind"], "checkin")
+        self.assertEqual(task["next_run"], old["next_run"])
+        self.assertEqual(len(schedule.due(old["next_run"])), 1)
+        self.assertEqual(schedule.get(task["id"])["next_run"], old["next_run"] + 3600)
+
     def test_a_job_made_into_a_scout_keeps_its_hours(self):
         from fastapi.testclient import TestClient
 

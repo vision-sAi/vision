@@ -237,6 +237,30 @@ class Schedule:
             self._save()
             return dict(task)
 
+    def add_checkin(self, task: dict, project: dict) -> None:
+        """Turn a new or saved standalone task into a scout schedule. Replace a saved task
+        in one write so a restart can't leave both schedules on disk."""
+        fields = {k: task[k] for k in ("repeat", "time", "date", "weekday", "every_minutes", "from", "until", "enabled")
+                  if k in task}
+        with self._lock:
+            checkin = clean({"kind": "checkin", "project": project["id"], "title": project["title"], **fields})
+            # Cleaning a new schedule counts intervals from now and skips runs already due.
+            # Keep the original cadence and allow the same catch-up the task had before conversion.
+            if task.get("repeat") == "every" and task.get("anchor"):
+                checkin["anchor"] = task["anchor"]
+            if task.get("enabled") and (at := task.get("next_run")):
+                cutoff = time.time() - CATCH_UP
+                if at < cutoff:
+                    at = next_run(checkin, math.nextafter(cutoff, -math.inf))
+                checkin.update(next_run=at, enabled=at is not None)
+            for i, old in enumerate(self._tasks):
+                if old["id"] == task["id"]:
+                    self._tasks[i] = checkin
+                    break
+            else:
+                self._tasks.append(checkin)
+            self._save()
+
     def delete(self, tid: str) -> bool:
         with self._lock:
             before = len(self._tasks)

@@ -2551,11 +2551,8 @@ class Hub:
             workdir = os.path.abspath(os.path.expanduser(self.cfg.brain.workdir)) if self.cfg.brain.workdir else os.getcwd()
         project = self.projects.upsert({"goal": str(task.get("prompt") or ""), "title": str(task.get("title") or ""),
                                         "workdirs": [workdir]})
-        fields = {k: task[k] for k in ("repeat", "time", "date", "weekday", "every_minutes", "from", "until", "enabled")
-                  if k in task}
         try:
-            self.schedule.upsert({"kind": "checkin", "project": project["id"], "prompt": "",
-                                  "title": project["title"], **fields})
+            self.schedule.add_checkin(task, project)
         except (TypeError, ValueError):
             self.projects.delete(project["id"])
             raise
@@ -2805,7 +2802,6 @@ class Hub:
             if task.get("kind") == "task" and not task.get("chat"):
                 try:
                     project = self.scout_from_task(task)
-                    self.schedule.delete(task["id"])
                     self.log(f"scheduled task {task['id']} is now scout {project['id']}")
                 except (TypeError, ValueError, KeyError) as e:
                     self.log(f"scheduled task {task['id']} stays a task: {e}")
