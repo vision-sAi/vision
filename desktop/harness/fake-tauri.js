@@ -93,7 +93,8 @@
     const key = `${method} ${path}`;
     if (key in routes) return typeof routes[key] === "function" ? routes[key](query, body) : routes[key];
     if (path === "history") return (scene.history ?? {})[query?.chat] ?? [];
-    if (path === "models") return { ...MODELS, current: query?.model || "opus", effort: query?.effort || "high", ...(query?.chat ? {} : { mode: NEW_CHAT.mode }) };
+    // As the server does: asked about no chat and no pick, it answers for the latest chat, not for a new one.
+    if (path === "models") return { ...MODELS, current: query?.model || "opus", effort: query?.effort || "high", ...(query?.model || query?.effort ? { mode: NEW_CHAT.mode } : {}) };
     if (path === "folders") return query?.path ? FOLDERS : { ...FOLDERS, path: NEW_CHAT.workdir, label: NEW_CHAT.workdir.replace("/home/me", "~") };
     if (path === "speak/pieces") return { pieces: [] };
     if (path === "defaults") {

@@ -521,6 +521,8 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         if (there) return ModelCatalogue(listOf(own), emptyList(), chat?.modelId ?: s.nextModel.orEmpty(), "")
         // A chat is the computer's or the phone's for good, so only a new one has both to pick from.
         if (chat == null && s.onPhone) return ModelCatalogue.from(answer(get("models"))).let { it.copy(tabs = it.tabs + own, efforts = emptyList(), current = s.nextModel.orEmpty(), effort = "") }
+        // Asked about no chat and no pick, "models" answers for the latest chat, not for a new one.
+        if (chat == null && looking == null && s.nextModel == null && s.nextEffort == null) return defaults().let { it.copy(tabs = it.tabs + own) }
         val query = if (chat != null) mapOf("chat" to chat.id, "model" to looking)
         else mapOf("model" to (looking ?: s.nextModel), "effort" to s.nextEffort)
         val list = ModelCatalogue.from(parseObject(http.text(get("models", query))) ?: throw IOException("no list of models"))

@@ -938,13 +938,21 @@ final class VisionClient: ObservableObject {
         pendingSend = nil
         pendingQuestions = nil
         landing = nil
+        // A model picked for a new chat that was never sent goes with it: a fresh one starts on the default.
+        // Only a folder picked for the new chat already on screen keeps its pick.
+        if folder == nil || active != nil { dropNextPick() }
         draft = Draft(folder: folder.flatMap { $0.isEmpty ? nil : $0 } ?? draft?.folder)
         // Away from the machine (or never paired), a new chat is one on the phone, if it has a model ready.
         if connection != .online { phoneDraftModel = PhoneModels.shared.defaultModel?.id }
-        else if folder != nil { phoneDraftModel = nil }
+        else { phoneDraftModel = nil }
         if machineFolder == nil {
             Task { if let listing = try? await fetchFolders() { machineFolder = listing.label } }
         }
+    }
+
+    private func dropNextPick() {
+        nextModel = nil
+        nextEffort = nil
     }
 
     /// Open a fresh chat on the machine, for the message waiting in `pendingSend`; the reply (`opened`) makes it
@@ -2321,7 +2329,9 @@ final class VisionClient: ObservableObject {
         if let id = active?.id {
             query["chat"] = id
         } else {
-            // No chat open: the catalogue for the pick held for the next one, with that model's levels.
+            // No chat open: the catalogue for the pick held for the next one, with that model's levels. With none,
+            // the defaults: asked about no chat and no pick, "models" answers for the latest chat instead.
+            if nextModel == nil && nextEffort == nil { return try await fetchDefaults() }
             if let nextModel { query["model"] = nextModel }
             if let nextEffort { query["effort"] = nextEffort }
         }
@@ -3136,6 +3146,7 @@ extension VisionClient {
     func startNewChat(on saved: SavedConnection, in folder: String? = nil) {
         switchTo(saved)
         startNewChat(in: folder)
+        dropNextPick()   // one kept from when that computer was last in use
         // It is still saying hello, which startNewChat reads as away: this chat is for that computer, not the phone.
         phoneDraftModel = nil
     }

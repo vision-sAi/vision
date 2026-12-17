@@ -1200,21 +1200,21 @@ final class FakeServerTests: XCTestCase {
         try call("_scene", ["chats": [["chat": "f1", "title": "Here", "busy": false, "history_id": "h1", "folder": "~/code/vision"]],
                             "history": ["f1": []], "folders": ["": home, "/home/me/code": code]])
         let app = launch()
-        XCTAssertTrue(element(app, label: "Working in ~/code/vision").waitForExistence(timeout: 10), "an empty chat says where it works")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "working in ~/code/vision")).firstMatch.waitForExistence(timeout: 10), "an empty chat says where it works")
 
         app.buttons["Chats"].tap()
         let newChat = app.buttons["New chat"]
         XCTAssertTrue(newChat.waitForExistence(timeout: 5))
         newChat.tap()
         // The draft starts in the folder last picked on this phone, whatever that was: its line opens the picker.
-        let line = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Working in")).firstMatch
+        let line = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "working in")).firstMatch
         XCTAssertTrue(line.waitForExistence(timeout: 5), "a draft says where it will work")
         line.tap()
         XCTAssertTrue(app.buttons["~/code/vision"].waitForExistence(timeout: 5), "the recent folder")
         app.buttons["code"].tap()
         XCTAssertTrue(app.buttons["vision"].waitForExistence(timeout: 5), "inside the folder that was tapped")
         app.buttons["Start chat here"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Working in", "code")).firstMatch
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND label ENDSWITH %@", "working in", "code")).firstMatch
             .waitForExistence(timeout: 5), "the draft takes the folder")
         XCTAssertTrue(try sent("new").isEmpty, "nothing is opened on the machine until there is a message")
 
@@ -1224,6 +1224,49 @@ final class FakeServerTests: XCTestCase {
         app.buttons["Send"].tap()
         let opened = try frame { $0["type"] as? String == "new" }
         XCTAssertEqual(opened?["workdir"] as? String, "/home/me/code")
+    }
+
+    /// A new chat starts on the saved default, whatever the chat before it runs on or an unsent new chat had picked;
+    /// a folder picked for the new chat on screen leaves its model alone.
+    func testANewChatStartsOnTheDefaultModel() throws {
+        let home: [String: Any] = ["path": "/home/me", "label": "~", "parent": "/home", "folders": [], "recent": [], "more": 0]
+        try call("_scene", ["chats": [["chat": "m1", "title": "Earlier", "busy": false, "history_id": "h1", "folder": "~",
+                                       "model": "Opus 5.5", "model_id": "opus", "effort": "high"]],
+                            "history": ["m1": []], "folders": ["": home]])
+        try call("defaults", ["model": "sonnet", "effort": "low"])   // after the scene, which puts the defaults back
+        let app = launch()
+        let pill = app.buttons["Choose model and provider"]
+        func shows(_ name: String, _ why: String) {
+            let is_ = NSPredicate(format: "value CONTAINS %@", name)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: is_, evaluatedWith: pill)], timeout: 8), .completed,
+                           "\(why): \(String(describing: pill.value))")
+        }
+        func newChat() {
+            onScreen(app.buttons.matching(identifier: "Chats"), timeout: 10).tap()
+            onScreen(app.buttons.matching(identifier: "New chat")).tap()
+            Thread.sleep(forTimeInterval: 1)
+            app.textViews["messageInput"].tap()
+        }
+        newChat()
+        shows("Sonnet", "the default, not the last chat's model")
+
+        pill.tap()
+        onScreen(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Opus 5.5"))).tap()
+        onScreen(app.buttons.matching(identifier: "Close")).tap()
+        shows("Opus", "a pick shows on the new chat")
+        Thread.sleep(forTimeInterval: 1.5)   // the sheet gone and the keyboard back up: the folder line has stopped moving
+        onScreen(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "working in"))).tap()
+        XCTAssertTrue(app.buttons["Start chat here"].waitForExistence(timeout: 5))
+        app.buttons["Start chat here"].tap()
+        shows("Opus", "a folder for the same new chat keeps the pick")
+
+        newChat()
+        shows("Sonnet", "the pick went with the chat that was never sent")
+        app.textViews["messageInput"].typeText("hello")
+        app.buttons["Send"].tap()
+        let opened = try XCTUnwrap(try frame { $0["type"] as? String == "new" })
+        XCTAssertNil(opened["model"], "the computer opens it on the default")
+        XCTAssertNil(opened["effort"])
     }
 
     /// Scouts (every project is one) is a screen of its own, picked in the drawer, and a scout's chat isn't listed

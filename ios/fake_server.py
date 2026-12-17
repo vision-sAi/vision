@@ -372,7 +372,9 @@ MODELS = {"tabs": [{"tab": "Claude", "models": [{"id": "opus", "label": "Opus 5.
 
 @app.get("/models")
 async def models(chat: str = "", model: str = "", effort: str = "") -> dict:
-    """The model picker's list (the desktop app asks it; the phone's UI tests don't)."""
+    """The model picker's list. As the real server does, asked about no chat and no pick it answers for the latest chat."""
+    if not (chat or model or effort) and scene["chats"]:
+        chat = scene["chats"][-1].get("chat")
     current = model or next((c.get("model_id") for c in scene["chats"] if c.get("chat") == chat), None) or "opus"
     return {**MODELS, "current": current, "effort": effort or "high", **({} if chat else _new_chat())}
 

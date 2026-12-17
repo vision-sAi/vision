@@ -404,7 +404,8 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
   max-width: 260px; background: var(--group); color: var(--text); font-size: 13px; white-space: nowrap; line-height: 1; transition: background 0.2s;
 }
 .model-pill[hidden] { display: none; }
-#model-text { overflow: hidden; text-overflow: ellipsis; }
+/* Its own line height: at the pill's 1 the clipping that makes the ellipsis also cuts the tail off a g. */
+#model-text { overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
 #model-text b { font-weight: 600; }
 .model-effort { color: var(--dim); }
 .model-pill [data-icon] { display: grid; place-items: center; flex: none; }
@@ -423,7 +424,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .folder-chip [data-icon] { display: grid; place-items: center; flex: none; }
 .folder-chip svg.icon { width: 15px; height: 15px; }
 .folder-chip [data-icon="ChevronDown"] svg.icon { width: 13px; height: 13px; }
-.folder-chip #folder-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-chip #folder-text { min-width: 0; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-chip:hover { background: var(--hover); color: var(--text); }
 @keyframes chip-in { from { opacity: 0; transform: scale(0.7); } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
@@ -464,7 +465,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .context-usage { align-self: flex-start; background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
 .context-usage:hover { text-decoration: underline; }
 .chip-btn:disabled { opacity: 0.4; cursor: default; }
-.chip-btn span:not([data-icon]) { overflow: hidden; text-overflow: ellipsis; }
+.chip-btn span:not([data-icon]) { overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
 .chip-btn svg.icon { width: 14px; height: 14px; }
 /* The icon's own box, not a line of text, so it centres instead of sitting on the baseline. */
 .chip-btn [data-icon] { display: grid; place-items: center; flex: none; }

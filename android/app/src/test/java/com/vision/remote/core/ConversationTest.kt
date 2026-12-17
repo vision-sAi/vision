@@ -468,6 +468,22 @@ class ConversationTest {
         assertNull(state.nextFolder)
     }
 
+    @Test fun `a model picked for a new chat that was never sent goes with it`() {
+        hello(chat("a"))
+        talk.startNewChat()
+        talk.switchModel("sonnet", "high")
+        talk.moveTo(Place("/src", "~/src"))  // the same new chat, in another folder
+        assertEquals(listOf("sonnet", "high"), listOf(state.nextModel, state.nextEffort))
+        talk.startNewChat()
+        assertEquals(listOf(null, null), listOf(state.nextModel, state.nextEffort))
+        talk.switchModel("sonnet", "high")
+        talk.select("a")
+        talk.moveTo(Place("/src", "~/src"))  // from a chat, so a new one
+        assertTrue(talk.send(Outgoing("go")))
+        val opening = machine.sent.last()
+        assertEquals(listOf("new", null, null), listOf("type", "model", "effort").map(opening::string))
+    }
+
     @Test fun `a folder picked over a terminal's chat leaves the terminal alone`() {
         hello(chat("a", "source" to "terminal"))
         talk.moveTo(Place("/src", "~/src"))

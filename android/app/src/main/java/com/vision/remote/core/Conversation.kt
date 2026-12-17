@@ -295,10 +295,19 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         s.active?.takeIf { it.source != "terminal" }?.let { machine.send(frame("open_terminal", "chat" to it.id)) }
     }
 
-    /** Away from the computer it is one on the phone, if a model is there; `computer`: never, as for one just switched to. */
+    /**
+     * Away from the computer it is one on the phone, if a model is there; `computer`: never, as for one just switched to.
+     * A model picked for a new chat that was never sent goes with it: a fresh one starts on the default. Only a folder
+     * picked for the new chat already on screen keeps its pick.
+     */
     fun startNewChat(folder: Place? = null, computer: Boolean = false) {
         val phone = s.phoneModels.firstOrNull()?.id.takeIf { machine.away && folder == null && !computer }
-        s = s.copy(drafting = true, landing = null, rewriting = null, nextFolder = folder, nextModel = phone ?: s.nextModel.takeUnless { next -> s.phoneModels.any { it.id == next } })
+        val same = folder != null && !computer && s.active == null
+        s = s.copy(
+            drafting = true, landing = null, rewriting = null, nextFolder = folder,
+            nextModel = phone ?: s.nextModel.takeIf { next -> same && s.phoneModels.none { it.id == next } },
+            nextEffort = s.nextEffort.takeIf { same },
+        )
     }
 
     /** …or wherever the computer is. */

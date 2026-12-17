@@ -495,7 +495,7 @@ async function startDraft() {
   drawAll();
   $("input").focus();
   try {
-    const [folders, defaults] = await Promise.all([http("GET", "folders"), http("GET", "models")]);
+    const [folders, defaults] = await Promise.all([http("GET", "folders"), http("GET", "defaults")]);  // not "models": with no chat named that is the latest chat's
     if (draft && !draft.workdir) { draft.workdir = folders.path; draft.folder = folders.label; }
     // mode: Settings > New chats (an older server: auto)
     lastDefaults = { model: defaults.current, effort: defaults.effort, modelLabel: modelLabel(defaults, defaults.current, defaults.effort), ...(defaults.mode ? { mode: defaults.mode } : {}) };

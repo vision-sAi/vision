@@ -316,6 +316,7 @@
   window.SCENES = {
     chat: { ...base, steps: [
       { wait: 300, check: "the composer shows how full the chat's context is", fn: () => !document.querySelector("#context").hidden && document.querySelector("#context-text").textContent === "42%" },
+      { check: "the model pill leaves room for the tail of a g", fn: () => { const t = document.querySelector("#model-text"); return t.textContent.endsWith("High") && t.scrollHeight <= t.clientHeight; } },
       { run: () => {
         const i = document.querySelector("#input");
         i.focus(); i.value = "first line"; i.setSelectionRange(10, 10);
@@ -350,6 +351,20 @@
       { run: () => document.querySelector(".side-row[data-action=new_chat]").click() },
       { wait: 100, run: () => document.querySelector("#input").value = "" },
     ], onSend: (f, emit) => { if (f.type === "new") { /* stay on the welcome page for the shot */ } } },
+
+    // A new chat starts on the saved default, whatever the latest chat runs on or an unsent new chat had picked.
+    newchatmodel: { ...base, newChat: { model: "sonnet", effort: "medium" }, steps: [
+      { wait: 300, click: ".side-row[data-action=new_chat]" },
+      { wait: 200, check: "a new chat shows the default model, not the latest chat's", fn: () => /sonnet/i.test(document.querySelector("#model").textContent) },
+      { click: "#model" },
+      { wait: 200, run: () => [...document.querySelectorAll("#popover .model-item")].find((b) => /opus/i.test(b.textContent)).click() },
+      { wait: 100, check: "a pick shows on the new chat", fn: () => /opus/i.test(document.querySelector("#model").textContent) },
+      { run: () => document.querySelector(".side-row[data-action=new_chat]").click() },
+      { wait: 200, check: "the next new chat is back on the default", fn: () => /sonnet/i.test(document.querySelector("#model").textContent) },
+      { type: ["#input", "Tidy up the README"] },
+      { key: ["#input", "Enter"] },
+      { wait: 50, check: "and opens on it", fn: () => sentOf("new")[0]?.model === "sonnet" && sentOf("new")[0]?.effort === "medium" },
+    ], onSend: () => {} },
 
     // Stroking Vision's face on the home page: it goes happy, hearts rise, and it leans toward the pointer.
     welcomepet: { ...base, steps: [
