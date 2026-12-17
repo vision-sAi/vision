@@ -758,7 +758,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     /** What one sentence would make. Nothing is saved. */
     suspend fun draftScout(text: String): ScoutDraft = ScoutDraft.from(answer(post("scouts/draft", json("text" to text))))
 
-    /** A new scout from one sentence, at work from now on, and its chat. `waits`: it stops with its work ready for review. */
+    /** A new scout from one sentence, and its chat. It waits for its schedule or for [runScout]. `waits`: it stops with its work ready for review. */
     suspend fun createScout(text: String, folder: String?, waits: Boolean, pick: ScoutPick) = talk.openProject(
         kept(post("scouts", json("text" to text, "workdir" to folder, "scout" to pick.body(), "settings" to mapOf("leash" to leash(waits)))))
     )
@@ -776,6 +776,8 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     /** Change some of a project: `title`, `goal`, `instructions`, `scout` or `settings`. */
     suspend fun saveProject(id: String, vararg changes: Pair<String, Any?>): Project = kept(post("projects", json("id" to id, *changes)))
     suspend fun pauseProject(id: String, paused: Boolean) { kept(post("projects/$id/${if (paused) "pause" else "resume"}", json())) }
+    /** Set an idle scout to work on its goal now; what it does shows in its chat. */
+    suspend fun runScout(id: String) { answer(post("projects/$id/checkin", json())) }
     suspend fun setSchedule(id: String, schedule: Schedule?) { kept(post("projects/$id/checkins", schedule?.body() ?: json("repeat" to "off"))) }
 
     suspend fun retire(id: String) {

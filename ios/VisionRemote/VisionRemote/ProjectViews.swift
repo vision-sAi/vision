@@ -31,7 +31,7 @@ struct ProjectsHome: View {
                 VStack(spacing: 12) {
                     BuddyView(hue: 205, trait: "sprout", mood: "asleep", size: 96)
                     Text("Send your first scout").themeFont(.headline)
-                    Text("Say what it should do. It starts right away and works in the background.")
+                    Text("Say what it should do. Run it now or on a schedule; it works in the background.")
                         .themeFont(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     if !retired.isEmpty { retiredRow.fixedSize() }
                 }
@@ -737,9 +737,9 @@ struct ScoutWaitToggle: View {
 
 // MARK: - a new scout in one sentence
 
-/// New scout: say what it should do, and it starts. For one that repeats, when goes in the same words; the machine
+/// New scout: say what it should do. It waits for Run now; for one that repeats, when goes in the same words. The machine
 /// reads the schedule out and says so in the line beneath as you type (POST /scouts/draft). Name and look opens in
-/// place. Send scout makes it in one call (POST /scouts).
+/// place. Create scout makes it in one call (POST /scouts).
 struct NewScoutSheet: View {
     @EnvironmentObject private var client: VisionClient
     @Environment(\.theme) private var theme
@@ -768,10 +768,10 @@ struct NewScoutSheet: View {
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var ready: Bool { !trimmed.isEmpty && client.connection == .online }
 
-    /// "Starts now, then every morning at 8:00", or how to say when while the box is empty.
+    /// "Runs every morning at 8:00", or how to say when while the box is empty.
     private var line: String {
         guard !trimmed.isEmpty, let draft, !draft.goal.isEmpty else {
-            return "It starts right away. To repeat it, say when: every morning, weekdays at 9, every 2 hours."
+            return "It runs when you start it. To repeat it, say when: every morning, weekdays at 9, every 2 hours."
         }
         return draft.words
     }
@@ -901,7 +901,7 @@ struct NewScoutSheet: View {
                 if saving {
                     ProgressView().tint(.white)
                 } else {
-                    Text("Send scout").font(.body.weight(.semibold)).foregroundStyle(.white)
+                    Text("Create scout").font(.body.weight(.semibold)).foregroundStyle(.white)
                 }
             }
             .frame(maxWidth: .infinity)

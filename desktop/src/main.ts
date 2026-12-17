@@ -271,7 +271,7 @@ function handle(ev: Json) {
       if (ev.opened && wantNew) { wantNew = false; opened(ev.chat); return; }
       if (ev.opened && resuming) { resuming = false; select(ev.chat); return; }
       drawSidebar();
-      if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); }
+      if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); drawScout(); }
       return;
     }
     case "chat_closed":
@@ -356,7 +356,7 @@ function handle(ev: Json) {
     case "start": {
       const c = chats.get(chat);
       if (c) { c.busy = true; }
-      if (chat === active) drawDock();
+      if (chat === active) { drawDock(); drawScout(); }
       if (!list) break;
       let from = list.length;
       if (ev.note) list.push(blank("note", ev.note));
@@ -437,7 +437,7 @@ function handle(ev: Json) {
       // What the reply said of its limits moves the ring at once; one that said nothing has them read again.
       if (!usage.seen(ev.usage) && !ev.busy && chat === active) usage.refreshRing();
       drawSidebar();
-      if (chat === active) { drawQuestion(); drawDock(); }
+      if (chat === active) { drawQuestion(); drawDock(); drawScout(); }
       break;
     }
     case "note":

@@ -61,6 +61,13 @@ data class ChatsState(
     fun counts(project: Project): Map<String, Int> =
         if (project.id in listed) threads[project.id].orEmpty().groupingBy(ProjectThread::state).eachCount() else project.counts
 
+    /** Whether Run now has something to do: the scout is neither working (its chat or a thread) nor paused. */
+    fun canRun(project: Project): Boolean {
+        val counts = counts(project)
+        return !project.paused && !project.running && (counts["working"] ?: 0) + (counts["landing"] ?: 0) == 0 &&
+            chats.none { it.id == project.chat && it.busy }
+    }
+
     /** The scouts as they are listed: the ones with work to review first, then by task. */
     val scouts: List<Project>
         get() = projects.sortedWith(compareByDescending<Project> { reviews(counts(it)) }.thenBy(String.CASE_INSENSITIVE_ORDER, Project::task))

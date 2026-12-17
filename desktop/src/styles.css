@@ -1153,6 +1153,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .scout-empty h3 { margin: 0 0 4px; font-size: 17px; }
 .scout-empty p { margin: 0 auto; max-width: 440px; font-size: 13.5px; }
 
+.run-now { flex: none; height: 28px; }
 .head-review { flex: none; height: 28px; color: var(--ok); }
 .msg.linked { cursor: pointer; }
 .msg.linked:hover { text-decoration: underline; }

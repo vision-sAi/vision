@@ -116,6 +116,12 @@ export function stateOf(p: Json): [string, string] {
     : p.checkin?.schedule?.next_run ? nextWords(p.checkin.schedule.next_run) : "resting", "quiet"];
 }
 
+/** Whether Run now has something to do: it's neither working (its chat or a thread), paused nor retired. */
+export function canRun(p: Json): boolean {
+  return !isRetired(p) && p.status !== "paused" && !host.chatOf(p)?.busy && !p.checkin?.running
+    && !p.threads?.working && !p.threads?.landing;
+}
+
 // ---------------------------------------------------------------- events from main.ts
 
 /** A line went into a project's activity log: a finish makes the buddy cheer. */
@@ -235,6 +241,15 @@ export function drawHead(box: HTMLElement, p: Json) {
     const b = el("button", "chip-btn bordered head-review", `${reviews} to review`);
     b.onclick = () => openInbox(p.id);
     box.append(b);
+  }
+  if (canRun(p)) {
+    const run = el("button", "chip-btn bordered run-now", "Run now") as HTMLButtonElement;
+    run.title = "Set it to work on its goal now";
+    run.onclick = async () => {
+      run.disabled = true;
+      if (!(await post(`projects/${p.id}/checkin`))) run.disabled = false;
+    };
+    box.append(run);
   }
   box.append(more);
 }
@@ -541,8 +556,8 @@ const QUICK_EXAMPLES = [
   "Bring the dependencies up to date, one tidy PR at a time",
 ];
 
-/** New scout: say what it should do, and it starts. For one that repeats, when goes in the same words; the server
- * reads the schedule out and says so in the line beneath as you type. Name and look opens in place. */
+/** New scout: say what it should do. It waits for Run now; for one that repeats, when goes in the same words: the
+ * server reads the schedule out and says so in the line beneath as you type. Name and look opens in place. */
 export function openNew() {
   const { body, foot, close, fail, show } = openSheet("New scout", "quick-sheet");
   let draft: Json | null = null;
@@ -556,7 +571,7 @@ export function openNew() {
   const line = el("p", "quick-line");
   let editor: ReturnType<typeof lookEditor> | null = null;
   const drawLine = () => {
-    line.textContent = draft?.goal ? String(draft.words ?? "") : "It starts right away. To repeat it, say when: every morning, weekdays at 9, every 2 hours.";
+    line.textContent = draft?.goal ? String(draft.words ?? "") : "It runs when you start it. To repeat it, say when: every morning, weekdays at 9, every 2 hours.";
     editor?.draw();
   };
   let timer = 0, asked = 0;
@@ -593,7 +608,7 @@ export function openNew() {
     body.append(editor.box);
     editor.box.scrollIntoView({ block: "nearest" });
   };
-  const go = el("button", "primary", "Send scout") as HTMLButtonElement;
+  const go = el("button", "primary", "Create scout") as HTMLButtonElement;
   go.onclick = async () => {
     const value = text.value.trim();
     if (!value) { fail("Say what it should do first."); text.focus(); return; }

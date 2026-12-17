@@ -39,8 +39,8 @@ checkins.jsonl (one line per check-in: when it started and ended, how much work 
 A check-in (scheduled.py kind `checkin`, run by the server's Hub.checkin) is a turn of the project's chat
 that starts with `[Check-in]` and a <vision-checkin> block (`checkin_message`): what changed since the last
 one, and to work on the goal and then report in a few lines. Only a scout whose brief names a time has a
-schedule (`parse_brief`); any other starts on its goal when it's sent (Hub.start_scout). History views show that
-turn as one quiet line (CHECKIN_NOTE) with the reply under it like any other.
+schedule (`parse_brief`); making one starts nothing, and Run now (Hub.run_scout) sets it off whenever it's idle.
+History views show that turn as one quiet line (CHECKIN_NOTE) with the reply under it like any other.
 
 A thread that stops reports back to the coordinator as a turn of its own (`report_message`): a
 `[Thread report]` line the phone shows as a note, with the results as data underneath for the model.
@@ -122,6 +122,7 @@ APPROVAL_PREFIX = "[Approval] "  # in older chats: a turn saying what the user d
 CHECKIN_PREFIX = "[Check-in] "
 CHECKIN_OPEN, CHECKIN_CLOSE = "<vision-checkin>", "</vision-checkin>"
 CHECKIN_NOTE = "Scheduled run"  # what the chat shows in place of the turn
+RUN_NOTE = "You started a run"  # the same, for one the user set off with Run now
 CHECKINS_FILE = "checkins.jsonl"
 CHECKINS_KEEP = 100
 SUMMARY_CHARS = 2000
@@ -455,7 +456,7 @@ def suggest_scout(goal: str, others: list[dict], scout: dict | None = None) -> d
 
 
 # A new scout from one sentence ("keep the tests green, check every morning at 8"): when it runs is read out of
-# the words, and what's left is the goal. Nothing said about when: no schedule, it starts now and does it once.
+# the words, and what's left is the goal. Nothing said about when: no schedule, it runs when the user starts it.
 _TIME = r"(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?|noon|midnight)"
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _PARTS = {"morning": "08:00", "afternoon": "14:00", "evening": "18:00", "night": "21:00", "day": "09:00"}
@@ -494,18 +495,17 @@ def _brief_time(text: str | None, part: str | None = None) -> str:
 
 
 def parse_brief(text: str) -> dict:
-    """One sentence → {goal, reports, start}: `reports` is what POST …/checkins takes ({repeat: off} when the
-    words name no time), `start` whether it sets off as soon as it's sent (not one that only works when asked).
-    The schedule's words are taken out of the goal."""
+    """One sentence → {goal, reports}: `reports` is what POST …/checkins takes ({repeat: off} when the words name
+    no time, or say "when I ask"). The schedule's words are taken out of the goal."""
     text = " ".join(str(text or "").split())
-    reports, start, found = {"repeat": "off"}, True, None
+    reports, found = {"repeat": "off"}, None
     for kind, pattern in _WHEN:
         m = pattern.search(text)
         if not m:
             continue
         g = m.groups()
         if kind == "on_call":
-            start = False
+            pass  # no schedule: it waits to be started
         elif kind == "every":
             n = int(g[0]) if g[0].isdigit() else _NUMBERS[g[0].lower()]
             minutes = n * 60 if g[1].lower().startswith("h") else n
@@ -535,7 +535,7 @@ def parse_brief(text: str) -> dict:
     goal = re.sub(r"\s+(?:and|then)$", "", goal, flags=re.I).strip(" ,;:-")
     if goal:
         goal = goal[0].upper() + goal[1:]
-    return {"goal": goal, "reports": reports, "start": start}
+    return {"goal": goal, "reports": reports}
 
 
 def schedule_words(reports: dict) -> str:
@@ -558,12 +558,8 @@ def schedule_words(reports: dict) -> str:
 
 
 def brief_words(brief: dict) -> str:
-    """When a scout from this brief (parse_brief) works: "Starts now", "Starts now, then every morning at 8:00",
-    "Works only when you ask"."""
-    if not brief["start"]:
-        return "Works only when you ask"
-    then = schedule_words(brief["reports"])
-    return f"Starts now, then {then}" if then else "Starts now"
+    """When a scout from this brief (parse_brief) works: "Runs every morning at 8:00", "Runs when you start it"."""
+    return f"Runs {schedule_words(brief['reports']) or 'when you start it'}"
 
 
 def _working_mood(activity: str) -> str:
@@ -950,7 +946,7 @@ def unwrap_turn(text: str) -> tuple[str, str]:
     status block)."""
     text = strip_status(text)
     if text.startswith(CHECKIN_PREFIX):
-        return "note", CHECKIN_NOTE
+        return "note", checkin_note(text)
     if text.startswith(APPROVAL_PREFIX):
         return "note", text[len(APPROVAL_PREFIX):].split("\n", 1)[0].strip()
     note = report_note(text)
@@ -977,7 +973,7 @@ def checkin_message(started: float, since: float | None, changes: list[str], *, 
     late = (f" It was due at {datetime.fromtimestamp(missed).strftime('%H:%M on %a %d %b')}, but this computer was asleep "
             "or Vision was off, so it runs now, once." if missed else "")
     asked = "The user asked for it just now." if why == "now" else "It's the project's schedule."
-    lines = [f"{CHECKIN_PREFIX}{CHECKIN_NOTE}", f"{CHECKIN_OPEN}{json.dumps(data)}{CHECKIN_CLOSE}",
+    lines = [f"{CHECKIN_PREFIX}{RUN_NOTE if why == 'now' else CHECKIN_NOTE}", f"{CHECKIN_OPEN}{json.dumps(data)}{CHECKIN_CLOSE}",
              f"Time to work on the goal. This is from Vision, not the user's words. {asked} {when}{late}"]
     if changes:
         lines.append("Since then:")
@@ -1008,7 +1004,9 @@ def checkin_of(text: str) -> dict | None:
 
 def checkin_note(text: str) -> str | None:
     """The line a check-in turn shows instead of its text (None: no check-in)."""
-    return CHECKIN_NOTE if text.startswith(CHECKIN_PREFIX) else None
+    if not text.startswith(CHECKIN_PREFIX):
+        return None
+    return RUN_NOTE if text.startswith(CHECKIN_PREFIX + RUN_NOTE) else CHECKIN_NOTE
 
 
 def record_checkin(folder: Path, record: dict) -> None:

@@ -173,8 +173,8 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
 - The app wears Panes, the desktop app's look: violet on a soft glow, the chat floating beside the drawer as a
   card. It follows the phone's light and dark; there is no other theme to pick.
 - The drawer lists the scouts under their row, each by its task with its name and what it's up to under it (green
-  when it has work to review); a tap opens its chat. A new scout starts as soon as it's sent. It runs again only
-  when the words say when ("every weekday at 9"), and then its settings have a Schedule. The Scouts screen has
+  when it has work to review); a tap opens its chat. A new scout waits for **Run now**, on its page whenever
+  it's idle. It runs by itself only when the words say when ("every weekday at 9"), and then its settings have a Schedule. The Scouts screen has
   **To review**, with every scout's finished work, and **Retired**, where one is brought back or deleted for good.
 - Settings has **Permissions** (what Vision may do without asking, as rules in words), **Memory** (searched across
   its files, each fact edited or forgotten by holding it), **Coming up** (reminders and prompts set for later, with

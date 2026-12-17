@@ -1331,7 +1331,7 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(opened?["project"] as? String, "p2")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // New scout is one sentence: it starts when it's sent, and any schedule comes out of the words, shown before that.
+        // New scout is one sentence: nothing runs when it's made, and any schedule comes out of the words, shown before that.
         let newScout = app.buttons["New scout"]
         XCTAssertTrue(newScout.waitForExistence(timeout: 5))
         newScout.tap()
@@ -1341,7 +1341,7 @@ final class FakeServerTests: XCTestCase {
         ask.typeText("Tidy the docs every weekday at 9")
         let when = app.staticTexts["quick-scout-when"]
         XCTAssertTrue(when.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Starts now, then weekdays at 9:00"].waitForExistence(timeout: 5), "one line says when: \(when.label)")
+        XCTAssertTrue(app.staticTexts["Runs weekdays at 9:00"].waitForExistence(timeout: 5), "one line says when: \(when.label)")
         XCTAssertTrue(app.buttons["Create"].isEnabled, "a sentence is enough: the folder is optional")
         app.buttons["Folder"].tap()
         XCTAssertTrue(app.buttons["code"].waitForExistence(timeout: 5))
@@ -1355,6 +1355,27 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(scheduled?["repeat"] as? String, "weekdays")
         let openedNew = try frame { $0["type"] as? String == "new" && $0["project"] as? String == "p3" }
         XCTAssertNotNil(openedNew, "the new scout's chat is opened")
+    }
+
+    /// An idle scout has Run now on its page, which sets it off and shows its chat; one at work has none.
+    func testRunNowSetsAnIdleScoutOff() throws {
+        try call("_scene", ["chats": [["chat": "pj1", "title": "Widget", "busy": false, "history_id": "h1", "project": "p1", "folder": "~/code/app"]],
+                            "history": ["pj1": []], "projects": [
+            ["id": "p1", "title": "Widget", "goal": "Ship the widget", "folder": "~/code/app", "chat": "pj1", "status": "active",
+             "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"]]]])
+        let app = launch()
+        let strip = app.buttons["Threads"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 10))
+        strip.tap()
+        let run = app.buttons["Run now"]
+        XCTAssertTrue(run.waitForExistence(timeout: 5))
+        run.tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_checkin" }?["project"] as? String, "p1")
+        XCTAssertTrue(run.waitForNonExistence(timeout: 5), "back on its chat")
+        try call("_push", ["type": "start", "chat": "pj1", "text": "Ship the widget", "speak": false])
+        strip.tap()
+        XCTAssertTrue(app.buttons["New thread"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(run.exists, "it's working")
     }
 
     /// With no time in the words there is no schedule, and Name and look opens in place with what was suggested.
@@ -1372,7 +1393,7 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(ask.waitForExistence(timeout: 5))
         ask.tap()
         ask.typeText("Tidy the docs")
-        XCTAssertTrue(app.staticTexts["Starts now"].waitForExistence(timeout: 5), "no time named, no schedule")
+        XCTAssertTrue(app.staticTexts["Runs when you start it"].waitForExistence(timeout: 5), "no time named, no schedule")
         XCTAssertFalse(text(app, containing: "report").exists, "nothing about reports")
         app.buttons["Name and look"].tap()
         let name = app.textFields["Scout's name"]

@@ -248,7 +248,7 @@ data class Review(
     }
 }
 
-/** What one sentence would make (POST /scouts/draft). `words`: "Starts now, then every morning at 8:00". */
+/** What one sentence would make (POST /scouts/draft). `words`: "Runs every morning at 8:00". */
 data class ScoutDraft(val goal: String, val words: String, val look: Look) {
     companion object {
         fun from(o: JsonObject) = ScoutDraft(o.string("goal").orEmpty(), o.string("words").orEmpty(), Look.from(o.obj("scout")))

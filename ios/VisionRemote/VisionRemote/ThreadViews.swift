@@ -128,6 +128,8 @@ struct ProjectSheet: View {
     @State private var path: [String]
     @State private var tab: Tab = .threads
     @State private var starting = false
+    @State private var runAsked = false   // Run now was tapped and the machine hasn't answered
+    @State private var runError: String?
     @State private var editing = false
     @Namespace private var tabPill
     /// The project's Library, for the pictures shown on rows that wait for review.
@@ -293,11 +295,33 @@ struct ProjectSheet: View {
                     }
                 }
                 Text(project.goal).themeFont(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                if let runError { Text(runError).themeFont(.caption).foregroundStyle(.red) }
             }
             Spacer(minLength: 0)
+            if client.canRun(project) {
+                Button("Run now") { run(project) }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .disabled(runAsked || client.connection != .online)
+            }
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 10)
+    }
+
+    /// Set the scout off, and show its chat, where the run appears.
+    private func run(_ project: ProjectInfo) {
+        runAsked = true
+        runError = nil
+        Task {
+            do {
+                try await client.runScout(project.id)
+                dismiss()
+            } catch {
+                runError = ThreadWords.explain(error)
+            }
+            runAsked = false
+        }
     }
 
     @ViewBuilder private var threadList: some View {
