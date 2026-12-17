@@ -329,6 +329,9 @@ function handle(ev: Json) {
     case "voice_setup":
       voicePage.onSetup(ev);
       return;
+    case "voice_model":
+      voicePage.onModel(ev);
+      return;
     case "voice_loading":
       call.voiceLoading(ev);
       return;

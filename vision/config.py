@@ -60,6 +60,9 @@ VOICES_DIR = DATA_DIR / "voices"
 # invents a voice from a text description. Both come from the Hugging Face hub into its cache.
 QWEN_TTS_BASE = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 QWEN_TTS_DESIGN = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+# The sizes of the voice model to choose from ([voice] model), largest first. Every saved voice works with each:
+# a voice is a clip, and the model takes its likeness from that as it loads.
+VOICE_MODELS = {"1.7b": QWEN_TTS_BASE, "0.6b": "Qwen/Qwen3-TTS-12Hz-0.6B-Base"}
 # The same models converted for MLX, used on Apple Silicon (the voice-mac build). Best first: `vision setup`
 # times each on the Mac and keeps the first that runs comfortably faster than real time.
 MLX_TTS_TIERS = (
@@ -325,9 +328,13 @@ enabled = true
 # The "Keep voice loaded" switch in the apps' Settings changes it.
 keep_warm = true
 idle_unload_s = 60
-# Speech engine: "qwen3" (Qwen3-TTS 1.7B: cloned or designed voices, the most natural) or
+# Speech engine: "qwen3" (Qwen3-TTS: cloned or designed voices, the most natural) or
 # "orpheus" (Orpheus 3B via llama.cpp, eight built-in voices).
 engine = "qwen3"
+# qwen3: the size of the voice model, "1.7b" (the most natural) or "0.6b" (quicker and about 2 GB less VRAM,
+# for a smaller or busier GPU). Every saved voice works with both. `vision voice model 0.6b` or the apps'
+# Settings switch it, downloading it first if need be.
+model = "1.7b"
 # qwen3: the name of a voice under ~/.local/share/vision/voices (make one with `vision voice design jarvis`
 # or `vision voice add <name> --from clip.wav`), or a path to a WAV clip to imitate.
 # orpheus: a preset ("friday") or one of tara, leah, jess, leo, dan, mia, zac, zoe.
@@ -676,6 +683,7 @@ class VoiceConfig:
     keep_warm: bool = True  # on: loaded voice stays idle_unload_s after use; off: unloaded as soon as unused
     idle_unload_s: float = 60
     engine: str = "qwen3"
+    model: str = "1.7b"  # a key of VOICE_MODELS
     voice: str = "jarvis"
     language: str = "English"
     clone_mode: str = "embedding"

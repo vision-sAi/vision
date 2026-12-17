@@ -35,10 +35,10 @@ from vision.config import (
     MODELS_DIR,
     MODES,
     ORPHEUS_MODEL_URL,
-    QWEN_TTS_BASE,
     QWEN_TTS_DESIGN,
     SNAC_MODEL_URL,
     VOICE_DESIGNS,
+    VOICE_MODELS,
     VOICES_DIR,
     BrainConfig,
     Config,
@@ -4442,6 +4442,47 @@ def voice_use(name: str = typer.Argument(..., help="A saved voice (qwen3) or an 
     console.print(f"[ok]✓[/ok] default voice → {name}")
 
 
+@voice_app.command("model")
+def voice_model(
+    size: str = typer.Argument("", help="1.7b (the most natural) or 0.6b (quicker, about 2 GB less GPU memory). None shows which is in use."),
+    fetch: bool = typer.Option(False, "--fetch", hidden=True, help="Only download it (the apps' Settings runs this)."),
+):
+    """Show or switch the size of the voice model. Every saved voice works with both."""
+    from vision.config import save_config_value
+    from vision.voicemodel import ABOUT, sized, switchable
+
+    cfg = load_config()
+    size = size.strip().lower()
+    if size and size not in VOICE_MODELS:
+        raise typer.BadParameter(f"the voice model is {' or '.join(VOICE_MODELS)}")
+    if voice_backend() is None:
+        console.print("[warn]Voice isn't installed here.[/warn] `vision voice setup` adds it.")
+        raise typer.Exit(1)
+    if not switchable(cfg.voice):
+        console.print("[warn]![/warn] \\[voice] engine or mlx_model in the config decides the voice model here.")
+        raise typer.Exit(1)
+    from vision.tts import mlx_fetch, models_present, uses_mlx, voice_repo, voice_size
+
+    if not size:
+        for s in VOICE_MODELS:
+            name, note, _ = ABOUT[s]
+            here = "in use" if s == voice_size(cfg.voice) else "" if models_present(sized(cfg.voice, s)) else "not downloaded yet"
+            console.print(f"{'[ok]●[/ok]' if here == 'in use' else ' '} {s}  {note}" + (f" [dim]· {here}[/dim]" if here else ""))
+        console.print("[dim]Switch with `vision voice model 0.6b`.[/dim]")
+        return
+    wanted = sized(cfg.voice, size)
+    if not models_present(wanted):
+        (mlx_fetch if uses_mlx(wanted) else _fetch_hf)(voice_repo(wanted))
+    if fetch:
+        return
+    from vision.servicevoice import set_service_model
+
+    told = set_service_model(size)
+    save_config_value("voice", "model", f'"{size}"')
+    console.print(f"[ok]✓[/ok] voice model → {ABOUT[size][0]}"
+                  + (" [dim]· the background service takes it up when it next restarts[/dim]" if told is False else ""))
+
+
 @voice_app.command("rm")
 def voice_rm(name: str = typer.Argument(..., help="A saved voice to delete.")):
     """Delete a saved voice."""
@@ -5527,7 +5568,8 @@ def _fetch_hf(repo: str) -> None:
     from vision.stt import thread_only_tqdm
 
     thread_only_tqdm()
-    with console.status(f"[dim]downloading {repo} (about 4.5 GB)…[/dim]"):
+    size = "2.5" if "-0.6B-" in repo else "4.5"
+    with console.status(f"[dim]downloading {repo} (about {size} GB)…[/dim]"):
         snapshot_download(repo)
 
 
@@ -5540,16 +5582,19 @@ def _setup_mlx(cfg, retime: bool) -> None:
         mac_chip,
         mlx_choice,
         mlx_fetch,
+        mlx_model,
         mlx_present,
         save_mlx_choice,
         time_mlx,
+        voice_size,
     )
 
-    if cfg.voice.mlx_model:
-        if not mlx_present(cfg.voice.mlx_model):
-            with console.status(f"[dim]downloading {cfg.voice.mlx_model}…[/dim]"):
-                mlx_fetch(cfg.voice.mlx_model)
-        console.print(f"[ok]✓[/ok] MLX voice model {cfg.voice.mlx_model} (set as [voice] mlx_model)")
+    if cfg.voice.mlx_model or voice_size(cfg.voice) == "0.6b":
+        repo = mlx_model(cfg.voice)
+        if not mlx_present(repo):
+            with console.status(f"[dim]downloading {repo}…[/dim]"):
+                mlx_fetch(repo)
+        console.print(f"[ok]✓[/ok] MLX voice model {repo} (set as \\[voice] {'mlx_model' if cfg.voice.mlx_model else 'model'})")
         return
     prev = mlx_choice()
     if not retime and prev.get("chip") == mac_chip() and prev.get("model") and mlx_present(prev["model"]):
@@ -5594,15 +5639,16 @@ def setup(
     retime: bool = typer.Option(False, "--retime", help="Apple Silicon: time the MLX voice models again and re-pick."),
 ):
     """Download voice and speech models (idempotent) and make the default voice if it does not exist yet."""
-    from vision.tts import llama_server_bin, model_files, qwen_present, uses_mlx
+    from vision.tts import llama_server_bin, model_files, qwen_present, uses_mlx, voice_repo
 
     cfg = load_config()
     if cfg.voice.engine == "qwen3" or not orpheus:
         mlx = uses_mlx(dataclasses.replace(cfg.voice, engine="qwen3"))
         if not mlx:
-            if not qwen_present():
-                _fetch_hf(QWEN_TTS_BASE)
-            console.print(f"[ok]✓[/ok] Qwen3-TTS voice model ({QWEN_TTS_BASE})")
+            repo = voice_repo(cfg.voice)
+            if not qwen_present(repo):
+                _fetch_hf(repo)
+            console.print(f"[ok]✓[/ok] Qwen3-TTS voice model ({repo})")
         if cfg.voice.voice in VOICE_DESIGNS and cfg.voice.voice not in saved_voices():
             console.print(f"[dim]no voice named {cfg.voice.voice!r} yet: designing it (first take, no audition)[/dim]")
             voice_design(cfg.voice.voice, None, None, takes=1, keep=1, use=False)
@@ -5763,7 +5809,7 @@ def doctor(
         return
 
     # models
-    from vision.tts import mac_chip, mlx_choice, mlx_model, models_present, uses_mlx
+    from vision.tts import mac_chip, mlx_choice, mlx_model, models_present, uses_mlx, voice_repo
 
     have = models_present(cfg.voice)
     mlx = uses_mlx(cfg.voice)
@@ -5772,7 +5818,7 @@ def doctor(
     elif mlx:
         what = f"Qwen3-TTS voice model on MLX ({mlx_model(cfg.voice)})"
     else:
-        what = f"Qwen3-TTS voice model ({QWEN_TTS_BASE})"
+        what = f"Qwen3-TTS voice model ({voice_repo(cfg.voice)})"
     if not have and repair("fetch the speech models (`vision setup`)", lambda: setup(whisper=False, orpheus=False, retime=False)):
         have = models_present(cfg.voice)
     console.print(f"{ok if have else bad} {what}" + ("" if have else "  → run `vision setup`"))

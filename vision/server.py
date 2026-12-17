@@ -140,6 +140,7 @@ from vision.config import CONFIG_DIR, MODES, STATE_DIR, Config, machine_id, save
 from vision.sessions import claude_history
 from vision.planvoice import plan_answer, plan_question, plan_summary
 from vision.procs import WINDOWS, hidden
+from vision.voicemodel import VoiceModels
 from vision.voicesetup import VoiceSetup
 from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX, goes_alone
 from vision.reply import status_label
@@ -2304,6 +2305,7 @@ class Hub:
         self._lock = threading.Lock()
         self.chats: dict[str, Chat | LinkedChat] = {}
         self.links: dict[int, LinkedChat] = {}  # terminal chats by pid (see link.py)
+        self.voice_models = VoiceModels(cfg.voice, self.post, self.log, self.voice_model_changed)
         self.voice_setup = VoiceSetup(self.post, self.log, self.voice_setup_done, self.voice_setup_begins)
         self._voice_before_setup = False  # the voice was on when a setup took it off; put back if that fails
         self.restart_wanted = ""  # who asked for a graceful restart (see request_restart); "" = none
@@ -3080,6 +3082,26 @@ class Hub:
             except Exception as e:  # noqa: BLE001
                 self.log(f"voice did not unload cleanly: {e}")
         return bool(gone)
+
+    def voice_model_changed(self) -> None:
+        """[voice] model is another size: let the loaded voice go once it has finished what it is saying, so the next
+        use loads the new one. With voice mode open that is at once, while it is quiet."""
+        def swap():
+            while self._voice_busy or any(getattr(c, "_wire", None) for c in list(self.chats.values())):
+                time.sleep(0.3)
+            with self._lock:
+                old, self._speaker = self._speaker, None
+            if old is None:
+                return
+            try:
+                old.close()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"voice did not unload cleanly: {e}")
+            for ws in self.in_call & self.clients:
+                self.preload_voice(ws, False)
+                break
+
+        threading.Thread(target=swap, daemon=True, name="voice-swap").start()
 
     def voice_keep_warm(self, keep: bool, save: bool = False) -> None:
         """The "Keep voice loaded" switch ([voice] keep_warm). Either way the voice and the ears load on use. On, they
@@ -4823,16 +4845,32 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=500, detail=f"could not save keep_warm: {e}")
         return {"on": hub.cfg.voice.keep_warm}
 
+    @app.get("/voice/model", dependencies=[Depends(bearer)])
+    async def get_voice_model() -> dict:
+        """The size of the voice model and the ones to choose from (voicemodel.VoiceModels.payload)."""
+        return await asyncio.to_thread(hub.voice_models.payload)
+
+    @app.post("/voice/model", dependencies=[Depends(bearer)])
+    async def set_voice_model(body: dict) -> dict:
+        """Use another size: {"model": "0.6b"}. One that isn't here is downloaded first (`voice_model` frames say how
+        far it is) and then switched to; choosing the one in use stops that. Saved as [voice] model."""
+        try:
+            return await asyncio.to_thread(hub.voice_models.choose, str(body.get("model") or ""))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"could not switch the voice model: {e}")
+
     @app.get("/voice/setup", dependencies=[Depends(bearer)])
     async def get_voice_setup() -> dict:
         """Whether the voice is set up here, can be, or is being (voicesetup.VoiceSetup.status)."""
         return await asyncio.to_thread(hub.voice_setup.status, hub.cfg.voice)
 
     @app.post("/voice/setup", dependencies=[Depends(bearer)])
-    async def start_voice_setup() -> dict:
-        """Set the voice up, as `vision voice setup` does. `voice_setup` frames say how far it is, and the server
+    async def start_voice_setup(body: dict | None = None) -> dict:
+        """Set the voice up, as `vision voice setup` does, with the size of voice model asked for ({model?}). `voice_setup` frames say how far it is, and the server
         restarts by itself when it's in. 409 where it can't be set up."""
-        state = await asyncio.to_thread(hub.voice_setup.start, hub.cfg.voice)
+        state = await asyncio.to_thread(hub.voice_setup.start, hub.cfg.voice, str((body or {}).get("model") or ""))
         if state["state"] == "unavailable":
             raise HTTPException(status_code=409, detail=state["reason"])
         return state

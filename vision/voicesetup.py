@@ -6,6 +6,7 @@ for how far it is, and restarts itself once the voice is in and every reply has 
 just installed belong to the Python it is running on. Standard library only until the voice is there."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -108,6 +109,11 @@ class VoiceSetup:
         if install.voice_install_cmd(backend) is None:  # a bare pip install: no checkout to install from
             return {"state": "unavailable", "reason": f"Set it up on the computer itself: {install.setup_hint(backend)}"}
         offer = {"hardware": what, "download": install.VOICE_DOWNLOAD[backend], "warnings": install.voice_warnings(what)}
+        if backend == "nvidia" and voice.engine == "qwen3":  # a Mac is timed by its setup, and given what suits it
+            from vision.voicemodel import choices
+
+            offer["models"] = [{**c, "download": install.voice_download(backend, c["id"])} for c in choices()]
+            offer["model"] = install.suggested_model(what)
         if self.state == "failed":
             return {"state": "failed", "error": self._error, **offer}
         return {"state": "offered", **offer}
@@ -118,11 +124,17 @@ class VoiceSetup:
         return {"state": self.state, "step": self._step, "detail": self._detail, "error": self._error,
                 "elapsed_s": int(time.time() - self._started), "fetched": self._fetched}
 
-    def start(self, voice) -> dict:
-        """Begin, unless it is running already or there is nothing to set up. Returns the status."""
+    def start(self, voice, model: str = "") -> dict:
+        """Begin, unless it is running already or there is nothing to set up. `model`: the size of voice model to set
+        up with, saved first because the installer reads it from the config. Returns the status."""
         now = self.status(voice)
         if now["state"] not in ("offered", "failed"):
             return now
+        if model and model != voice.model and model in [m["id"] for m in now.get("models", [])]:
+            from vision.config import save_config_value
+
+            save_config_value("voice", "model", json.dumps(model))
+            voice.model = model
         cmd = install.voice_install_cmd(self.hardware()[0])
         with self._lock:
             if self.running:
