@@ -170,26 +170,49 @@ def add_worktree(workdir: str, dest: Path, branch: str) -> tuple[str, str]:
     return (str(dest) if rel == "." else str(dest / rel)), branch
 
 
-def remove_worktree(worktree: str, branch: str, merged: bool = False) -> str:
+def branch_tip(workdir: str, branch: str, worktree: str = "") -> str:
+    """Read the local branch (never a same-named tag) and check that this is still its worktree."""
+    ref = f"refs/heads/{branch}"
+    args = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    local = _git(*args, "--verify", ref, cwd=workdir)
+    if local.returncode or len(local.stdout.splitlines()) != 2:
+        raise RuntimeError(f"couldn't find the local branch {branch}")
+    common, tip = local.stdout.splitlines()
+    if worktree:
+        if not os.path.isdir(worktree):
+            raise RuntimeError("the thread's worktree is missing")
+        here = _git(*args, "--show-toplevel", "--symbolic-full-name", "--verify", "HEAD", cwd=worktree)
+        paths = here.stdout.splitlines()
+        if (here.returncode or len(paths) != 3 or paths[2] != ref or not os.path.samefile(paths[0], common)
+                or not os.path.samefile(paths[1], worktree)):
+            raise RuntimeError(f"the thread's worktree changed or is no longer on {branch}")
+    return tip
+
+
+def remove_worktree(worktree: str, branch: str, *, merged_tip: str = "", workdir: str = "") -> str:
     """Remove a thread's worktree and branch when nothing in them would be lost: no uncommitted changes
-    and no commits that no other branch has (`merged`: they're in a merged pull request, so there are none). Returns "" when removed, else why it was kept."""
+    and no commits that no other branch has. A confirmed merge covers only `merged_tip`."""
     if not worktree or not os.path.isdir(worktree):
-        return ""
+        return "the thread's worktree is missing" if merged_tip else ""
     try:
         dirty = _git("status", "--porcelain", cwd=worktree)
         if dirty.returncode != 0:
             return "git couldn't read it"
         if dirty.stdout.strip():
             return "it has uncommitted changes"
-        if not merged and commits_ahead(worktree, branch):
-            return f"{branch} has commits that aren't merged anywhere"
         root = _git("rev-parse", "--git-common-dir", cwd=worktree).stdout.strip()
         main = str(Path(worktree, root).resolve().parent) if root else ""
+        tip = branch_tip(workdir or main, branch, worktree)
+        if merged_tip and tip != merged_tip:
+            return f"{branch} changed during merge"
+        if not merged_tip and commits_ahead(worktree, branch):
+            return f"{branch} has commits that aren't merged anywhere"
         if _git("worktree", "remove", worktree, cwd=main or worktree).returncode != 0:
             return "git wouldn't remove it"
-        if branch and main:
-            _git("branch", "-D", branch, cwd=main)
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        # Even after removal a writer can advance the branch. Delete only the commit we checked.
+        if _git("update-ref", "-d", f"refs/heads/{branch}", tip, cwd=main).returncode:
+            return f"couldn't remove {branch} safely, check its latest commits"
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
         return str(e)
     return ""
 
@@ -198,12 +221,14 @@ def uncommitted(worktree: str) -> str:
     """Why a thread's work can't be merged yet: changes in its worktree it hasn't committed ("" when there are none)."""
     if worktree and os.path.isdir(worktree):
         mine = _git("status", "--porcelain", "--untracked-files=no", cwd=worktree)
-        if mine.returncode == 0 and mine.stdout.strip():
+        if mine.returncode:
+            return "git couldn't read the thread's worktree"
+        if mine.stdout.strip():
             return "the thread has uncommitted changes in its worktree: tell it to commit them first"
     return ""
 
 
-def merge_branch(workdir: str, branch: str, worktree: str = "") -> str:
+def merge_branch(workdir: str, branch: str, worktree: str = "", *, tip: str = "") -> str:
     """Merge `branch` into whatever `workdir`'s repo has checked out (a merge commit, so it can be undone
     in one step). Refuses when either side has uncommitted changes; a conflict is aborted, leaving
     everything as it was. Returns "" when merged, else why not. Raises RuntimeError for no repo."""
@@ -217,13 +242,14 @@ def merge_branch(workdir: str, branch: str, worktree: str = "") -> str:
         return "git couldn't read the project's folder"
     if dirty.stdout.strip():
         return "the project's folder has uncommitted changes: commit or stash them first"
-    if _git("rev-parse", "--verify", branch, cwd=root).returncode != 0:
-        return f"there's no branch {branch}"
+    current = branch_tip(root, branch, worktree)
+    if tip and current != tip:
+        return f"{branch} changed during merge"
     base = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=root).stdout.strip() or "HEAD"
-    ahead = _git("rev-list", "--count", f"HEAD..{branch}", cwd=root)
+    ahead = _git("rev-list", "--count", f"HEAD..{current}", cwd=root)
     if ahead.returncode == 0 and int(ahead.stdout.strip() or 0) == 0:
         return f"{branch} has nothing that isn't on {base} already"
-    done = _git("merge", "--no-ff", "--no-edit", "-m", f"Merge {branch}", branch, cwd=root)
+    done = _git("merge", "--no-ff", "--no-edit", "-m", f"Merge {branch}", current, cwd=root)
     if done.returncode != 0:
         conflicts = _git("diff", "--name-only", "--diff-filter=U", cwd=root).stdout.split()
         _git("merge", "--abort", cwd=root)
@@ -1004,6 +1030,8 @@ class ProjectThreads:
         thread = self.store.find(ref)
         if thread is None:
             raise KeyError(ref)
+        if thread["state"] == "landing":
+            raise ValueError("it's already landing")
         if thread["state"] == "working":
             self.stop(thread["id"])
         kept = remove_worktree(thread.get("worktree") or "", thread.get("branch") or "") if thread.get("worktree") else ""
@@ -1052,33 +1080,46 @@ class ProjectThreads:
             raise ValueError("it has no branch of its own (it worked in the project's folder): nothing to land")
         dirs = self.project.get("workdirs") or []
         workdir = dirs[0] if dirs else ""
+        worktree, branch = thread.get("worktree") or "", thread["branch"]
+        if not os.path.isdir(worktree):
+            worktree = ""  # its folder was deleted by hand: what it committed is still on its branch
         before = thread["state"]
         self._changed(self.store.update(thread["id"], state="landing", activity="merging"))
         pull = None
         try:
-            why = uncommitted(thread.get("worktree") or "")
-            if not why and git_root(workdir):
-                pull = pulls.merge(workdir, thread)
+            tip = branch_tip(workdir, branch, worktree)
+            why = uncommitted(worktree)
+            if not why:
+                pull = pulls.merge(workdir, {**thread, "worktree": worktree}, tip=tip)
             if not why and pull is None:
-                why = merge_branch(workdir, thread["branch"], thread.get("worktree") or "")
-        except (pulls.Refused, RuntimeError, OSError, subprocess.SubprocessError) as e:
-            why = str(e)
+                why = merge_branch(workdir, branch, worktree, tip=tip)
+        except (pulls.Refused, RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+            why = str(e) or "couldn't verify the merge"
         if why:
             t = self.store.update(thread["id"], state=before if before != "resolved" else "ready_for_review", activity="",
                                   note=f"not landed: {why}")
             self._changed(t)
             raise ValueError(f"not landed: {why}")
-        if thread.get("worktree") and (root := git_root(workdir)):
+        note = f"merged pull request #{pull}" if pull else f"landed {branch}"
+        if worktree:
+            try:  # work added while it was merging isn't in the merge: the thread stays open for it
+                new = f"{branch} changed during merge" if branch_tip(workdir, branch, worktree) != tip else uncommitted(worktree)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+                new = str(e)
+            if new:
+                note += f", but {new}. Review the local work before closing this thread."
+                self._changed(self.store.update(thread["id"], state="ready_for_review", activity="", note=note))
+                raise ValueError(note)
+        if worktree and (root := git_root(workdir)):
             try:
                 from vision.library import relocate_project
 
-                relocate_project(self.folder, thread["worktree"], root)  # its Library files live in the project's folder now
+                relocate_project(self.folder, worktree, root)  # its Library files live in the project's folder now
             except OSError:
                 pass
-        kept = remove_worktree(thread.get("worktree") or "", thread["branch"], merged=pull is not None) if thread.get("worktree") else ""
+        kept = remove_worktree(worktree, branch, merged_tip=tip, workdir=workdir) if worktree else ""
         t = self.store.update(thread["id"], state="resolved", activity="", reported=True, landed=round(time.time(), 1),
-                              worktree="" if not kept else thread.get("worktree"),
-                              note=(f"merged pull request #{pull}" if pull else f"landed {thread['branch']}") + (f" (worktree kept: {kept})" if kept else ""))
+                              worktree=worktree if kept else "", note=note + (f" (worktree kept: {kept})" if kept else ""))
         return self._changed(t)
 
     # -- pausing the whole project
@@ -1115,8 +1156,12 @@ class ProjectThreads:
                 pass
 
     def restore(self) -> None:
-        """After a restart: every thread that was working goes back in the queue, to resume its session."""
+        """After a restart: every thread that was working goes back in the queue, to resume its session, and one
+        that was being merged goes back to review (merging again finds out whether it went through)."""
         for t in self.store.list():
+            if t["state"] == "landing":
+                self._changed(self.store.update(t["id"], state="ready_for_review", activity="",
+                                                note="not landed: Vision restarted while merging, try again"))
             if t["state"] == "working" and not t.get("queued"):
                 t = self.store.update(t["id"], queued=True, activity="resuming after a restart", pending={"kind": "resume"})
                 self._changed(t)

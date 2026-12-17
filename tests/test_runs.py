@@ -574,7 +574,7 @@ class WorktreeTest(ThreadsTestBase):
         with self.assertRaises(ValueError):
             pt.land(pt.start("Look", edits=False)["id"])  # no branch of its own
 
-    def _pushed(self, pt, name="Add b", **pull):
+    def _pushed(self, pt, name="Add b", respond=None, **pull):
         """A committed thread whose branch is on "GitHub" with a pull request open, and what was asked of GitHub."""
         from vision import pulls
 
@@ -583,18 +583,36 @@ class WorktreeTest(ThreadsTestBase):
         tip = self.git("rev-parse", t["branch"]).stdout.strip()
         self.git("update-ref", f"refs/remotes/origin/{t['branch']}", tip)
         pr = {"number": 7, "state": "open", "draft": True, "node_id": "PR_7", "mergeable": True, "base": {"ref": "main"},
-              "head": {"sha": tip}, "merged_at": None, **pull}
+              "head": {"sha": tip, "ref": t["branch"], "repo": {"full_name": "me/app"}}, "merged_at": None, **pull}
         asked, checks = [], []
 
         def call(_token, method, path, body=None):
             asked.append((method, path.split("?")[0], body))
-            if path.endswith("/pulls/7"):
-                return pr
-            if "/check-runs" in path:
-                return {"check_runs": checks}
-            return [pr] if "/pulls?" in path else {"allow_squash_merge": True}
+            if "/pulls?" in path:
+                result = [pr]
+            elif path.endswith("/pulls/7"):
+                result = pr
+            elif "/check-runs" in path:
+                result = {"check_runs": checks}
+            elif method == "PUT":
+                result = {"merged": True}
+            elif path == "/graphql":
+                result = {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}}
+            else:
+                result = {"allow_squash_merge": True}
+            return respond(method, path, result) if respond else result
 
-        for name_, value in (("_call", call), ("_token", lambda _dir: "t")):
+        # No network. A concurrent fetch can leave FETCH_HEAD pointing at the local tip,
+        # even when the pull request itself no longer includes it.
+        (self.tmp / "work" / ".git" / "FETCH_HEAD").write_text(tip + "\n")
+        real = pulls._git
+
+        def git(*args, **kw):
+            if args[0] == "fetch":
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return real(*args, **kw)
+
+        for name_, value in (("_call", call), ("_token", lambda _dir: "t"), ("_git", git)):
             p = patch.object(pulls, name_, value)
             p.start()
             self.addCleanup(p.stop)
@@ -621,16 +639,164 @@ class WorktreeTest(ThreadsTestBase):
                 t, asked, checks = self._pushed(pt, **pull)
                 checks.extend(failing)
                 head = self.git("rev-parse", "HEAD").stdout
-                from vision import pulls
-                real = pulls._git  # the fetch that looks for newer commits stays off the network
-                with patch.object(pulls, "_git", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "") if a[0] == "fetch" else real(*a, **k)), \
-                        self.assertRaises(ValueError) as e:
+                with self.assertRaises(ValueError) as e:
                     pt.land(t["id"])
                 self.assertIn(why, str(e.exception))
                 self.assertEqual(pt.find(t["id"])["state"], "ready_for_review")
                 self.assertEqual([m for m, path, _ in asked if m != "GET"], [])
                 self.assertEqual(self.git("rev-parse", "HEAD").stdout, head)
                 self.git("remote", "remove", "origin")
+
+    def _refused(self, pt, t, asked, why):
+        base = self.git("rev-parse", "HEAD").stdout
+        with self.assertRaisesRegex(ValueError, why):
+            pt.land(t["id"])
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout, base)
+        self.assertTrue(os.path.isdir(t["worktree"]))
+        self.git("rev-parse", "--verify", f"refs/heads/{t['branch']}")
+        now = pt.find(t["id"])
+        self.assertEqual(now["state"], "ready_for_review")
+        self.assertFalse(now.get("landed"))
+        self.assertRegex(now["note"], why)
+        self.assertFalse(any(m != "GET" for m, _, _ in asked))
+
+    def test_landing_checks_the_final_head_even_if_the_list_and_fetch_head_match(self):
+        pt = self.threads(isolation="worktree")
+        other = self.git("rev-parse", "HEAD").stdout.strip()
+
+        def changed(method, path, result):
+            return {**result, "head": {"sha": other}} if path.endswith("/pulls/7") else result
+
+        t, asked, _ = self._pushed(pt, respond=changed)
+        self._refused(pt, t, asked, "tell it to push")
+
+    def test_landing_allows_a_newer_head_that_contains_the_local_tip(self):
+        pt = self.threads(isolation="worktree")
+
+        def changed(method, path, result):
+            return {**result, "head": {"sha": newer}} if path.endswith("/pulls/7") else result
+
+        t, asked, _ = self._pushed(pt, respond=changed)
+        newer = self.git("commit-tree", "HEAD^{tree}", "-p", t["branch"], "-m", "added online").stdout.strip()
+        self.assertEqual(pt.land(t["id"])["state"], "resolved")
+        self.assertIn(("GET", f"/repos/me/app/commits/{newer}/check-runs", None), asked)
+        self.assertEqual(asked[-1][2]["sha"], newer)
+
+    def test_a_closed_unmerged_pull_request_never_lands_locally(self):
+        pt = self.threads(isolation="worktree")
+        t, asked, _ = self._pushed(pt, state="closed")
+        self._refused(pt, t, asked, "closed")
+
+    def test_two_open_pull_requests_for_the_branch_are_left_to_the_user(self):
+        pt = self.threads(isolation="worktree")
+        t, asked, _ = self._pushed(pt, respond=lambda m, path, r: [r[0], dict(r[0], number=8)] if "/pulls?" in path else r)
+        self._refused(pt, t, asked, "2 pull requests open")
+
+    def test_an_earlier_closed_pull_request_does_not_block_the_open_one(self):
+        pt = self.threads(isolation="worktree")
+        t, asked, _ = self._pushed(pt, respond=lambda m, path, r: [dict(r[0], number=3, state="closed"), r[0]] if "/pulls?" in path else r)
+        pt.store.update(t["id"], last_result={"findings": ["https://github.com/me/app/pull/3 and https://github.com/me/app/pull/7"]})
+        self.assertEqual(pt.land(t["id"])["note"], "merged pull request #7")
+
+    def test_work_pushed_under_another_branch_name_does_not_land_locally(self):
+        pt = self.threads(isolation="worktree")
+        t, asked, _ = self._pushed(pt, respond=lambda m, path, r: [] if "/pulls?" in path else r)
+        pt.store.update(t["id"], last_result={"findings": ["Draft https://github.com/me/app/pull/7"]})
+        self._refused(pt, t, asked, "in pull request #7, from another branch")
+
+    def test_a_pull_request_the_result_only_mentions_does_not_block_a_local_merge(self):
+        pt = self.threads(isolation="worktree")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        t, asked, _ = self._pushed(pt, respond=lambda m, path, r: [] if "/pulls?" in path else r, head={"sha": base})
+        pt.store.update(t["id"], last_result={"findings": ["Like https://github.com/me/app/pull/7 and https://github.com/o/x/pull/1"]})
+        self.assertEqual(pt.land(t["id"])["state"], "resolved")
+        self.assertEqual((self.tmp / "work" / "b.txt").read_text(), "b")
+
+    def test_a_stray_file_keeps_the_folder_but_the_merged_thread_still_closes(self):
+        pt = self.threads(isolation="worktree")
+        t, _, _ = self._pushed(pt)
+        (Path(t["worktree"]) / "notes.tmp").write_text("scratch")
+        done = pt.land(t["id"])
+        self.assertEqual(done["state"], "resolved")
+        self.assertIn("merged pull request #7 (worktree kept:", done["note"])
+        self.assertTrue((Path(t["worktree"]) / "notes.tmp").exists())
+
+    def test_a_thread_whose_folder_was_deleted_still_lands_what_it_committed(self):
+        pt = self.threads(isolation="worktree")
+        t, _, _ = self._pushed(pt)
+        shutil.rmtree(t["worktree"])
+        self.assertEqual(pt.land(t["id"])["note"], "merged pull request #7")
+
+    def test_a_restart_in_the_middle_of_a_merge_puts_the_thread_back(self):
+        pt = self.threads(isolation="worktree")
+        t, _, _ = self._pushed(pt)
+        pt.store.update(t["id"], state="landing", activity="merging")
+        pt.restore()
+        self.assertEqual(pt.find(t["id"])["state"], "ready_for_review")
+        self.assertEqual(pt.land(t["id"])["state"], "resolved")
+
+    def test_a_pushed_branch_without_any_pull_request_can_land_locally(self):
+        pt = self.threads(isolation="worktree")
+        t, asked, _ = self._pushed(pt, respond=lambda *args: [])
+        self.assertEqual(pt.land(t["id"])["state"], "resolved")
+        self.assertEqual([m for m, _, _ in asked], ["GET"])
+        self.assertEqual((self.tmp / "work" / "b.txt").read_text(), "b")
+
+    def test_landing_requires_github_to_confirm_the_merge(self):
+        pt = self.threads(isolation="worktree")
+
+        def unconfirmed(method, path, result):
+            return response if method == "PUT" else result
+
+        t, asked, _ = self._pushed(pt, respond=unconfirmed)
+        for response in ({"merged": False}, {}, None):
+            with self.subTest(response=response):
+                with self.assertRaisesRegex(ValueError, "merge"):
+                    pt.land(t["id"])
+                self.assertEqual(asked[-1][0], "PUT")
+                self.assertEqual(pt.find(t["id"])["state"], "ready_for_review")
+                self.assertTrue(os.path.isdir(t["worktree"]))
+                self.assertFalse((self.tmp / "work" / "b.txt").exists())
+
+    def test_a_new_local_commit_during_checks_stops_the_merge(self):
+        pt = self.threads(isolation="worktree")
+
+        def commit(method, path, result):
+            if "/check-runs" in path:
+                self.git("commit", "--allow-empty", "-qm", "new work", cwd=t["worktree"])
+            return result
+
+        t, asked, _ = self._pushed(pt, respond=commit)
+        self._refused(pt, t, asked, "changed")
+
+    def test_a_new_commit_during_the_merge_keeps_the_thread_and_worktree(self):
+        pt = self.threads(isolation="worktree")
+
+        def commit(method, path, result):
+            if method == "PUT":
+                self.git("commit", "--allow-empty", "-qm", "new work", cwd=t["worktree"])
+            return result
+
+        t, _, _ = self._pushed(pt, respond=commit)
+        with self.assertRaisesRegex(ValueError, "merged pull request #7.*changed"):
+            pt.land(t["id"])
+        self.assertEqual(pt.find(t["id"])["state"], "ready_for_review")
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=t["worktree"]).stdout.strip(), "new work")
+        self.assertTrue(self.git("rev-parse", "--verify", t["branch"]).stdout)
+
+    def test_a_switched_worktree_during_the_merge_is_left_alone(self):
+        pt = self.threads(isolation="worktree")
+
+        def switch(method, path, result):
+            if method == "PUT":
+                self.git("switch", "-qc", "other", cwd=t["worktree"])
+            return result
+
+        t, _, _ = self._pushed(pt, respond=switch)
+        with self.assertRaisesRegex(ValueError, "merged pull request #7.*worktree"):
+            pt.land(t["id"])
+        self.assertEqual(self.git("branch", "--show-current", cwd=t["worktree"]).stdout.strip(), "other")
+        self.assertTrue(self.git("rev-parse", "--verify", t["branch"]).stdout)
 
     def test_one_already_merged_on_github_just_closes(self):
         pt = self.threads(isolation="worktree")
