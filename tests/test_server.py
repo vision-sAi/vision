@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -283,6 +284,19 @@ class UploadTests(unittest.TestCase):
             self.assertEqual((part.status_code, len(part.content)), (206, 100))
             self.assertEqual(client.get(f"/videos/{Path(path).name}").status_code, 401)
             self.assertEqual(client.get(f"/videos/{Path(path).with_suffix('.json').name}", headers=auth).status_code, 404)
+
+            # A phone's HEVC clip, for a computer without that codec: an H.264 copy, made once.
+            hevc = Path(directory) / "hevc.mov"
+            subprocess.run([server.ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=360x640:d=1:r=10",
+                            "-c:v", "libx265", "-tag:v", "hvc1", "-x265-params", "log-level=error", str(hevc)], check=True)
+            copy = client.get("/videos/hevc.mov?h264=1", headers=auth)
+            self.assertEqual((copy.status_code, copy.headers["content-type"]), (200, "video/mp4"))
+            self.assertIn(b"avc1", copy.content)
+            with patch.object(server, "ffmpeg_exe", side_effect=AssertionError("converted twice")):
+                self.assertEqual(client.get("/videos/hevc.mov?h264=1", headers=auth).content, copy.content)
+            self.assertEqual([p.name for p in (Path(directory) / "hevc-frames").iterdir()], ["h264.mp4"])
+            hevc.unlink()
+            shutil.rmtree(Path(directory) / "hevc-frames")
 
             broken = client.post("/upload", files={"file": ("video.mp4", b"not a video", "video/mp4")},
                                  headers={"Authorization": "Bearer upload-test"})

@@ -454,6 +454,31 @@ def digest_video(path: Path, transcribe=None) -> dict:
     path.with_suffix(".json").write_text(json.dumps(digest), encoding="utf-8")
     return digest
 
+
+def playable_copy(path: Path) -> Path:
+    """An H.264 copy of an uploaded clip, for a computer that can't play the original (phone cameras record
+    HEVC). Made the first time it is asked for and kept with the clip's frames, so it is deleted with them."""
+    frames_dir = path.with_name(path.stem + "-frames")
+    copy = frames_dir / "h264.mp4"
+    if copy.is_file():
+        return copy
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    part = frames_dir / f"h264-{secrets.token_hex(3)}.part.mp4"
+    try:
+        run = subprocess.run(
+            [ffmpeg_exe(), "-hide_banner", "-nostdin", "-y", "-v", "error", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0?",
+             "-vf", "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))',crop=trunc(iw/2)*2:trunc(ih/2)*2",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac",
+             "-movflags", "+faststart", str(part)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if run.returncode != 0:
+            raise RuntimeError(run.stderr.strip().splitlines()[-1] if run.stderr.strip() else f"ffmpeg exited {run.returncode}")
+        part.replace(copy)
+    finally:
+        part.unlink(missing_ok=True)
+    return copy
+
+
 TOKEN_FILE = CONFIG_DIR / "remote_token"
 QUESTION_TIMEOUT_S = 900  # how long a turn waits for the phone to answer an AskUserQuestion form
 
@@ -5593,11 +5618,17 @@ def create_app(hub: Hub) -> FastAPI:
         return FileResponse(real, media_type=IMAGE_TYPES[real.suffix.lower()])
 
     @app.get("/videos/{name}", dependencies=[Depends(bearer)])
-    async def uploaded_video(name: str) -> FileResponse:
-        """A video sent earlier, for the phone to play back; byte ranges supported, as AVPlayer asks for them."""
+    async def uploaded_video(name: str, h264: bool = False) -> FileResponse:
+        """A video sent earlier, to play back; byte ranges supported, as AVPlayer asks for them. `h264`: a copy
+        any computer can play, for one that couldn't play the original."""
         path = UPLOAD_DIR / os.path.basename(name)
         if path.parent != UPLOAD_DIR or path.suffix.lower() not in VIDEO_TYPES or not path.is_file():
             raise HTTPException(status_code=404, detail="no such video")
+        if h264:
+            try:
+                return FileResponse(await asyncio.to_thread(playable_copy, path), media_type="video/mp4")
+            except (OSError, RuntimeError) as e:
+                raise HTTPException(status_code=422, detail=f"could not convert that video: {e}")
         return FileResponse(path, media_type="video/quicktime" if path.suffix.lower() == ".mov" else "video/mp4")
 
     @app.post("/speak", dependencies=[Depends(bearer)])

@@ -126,6 +126,37 @@ let showPicture: (src: string, caption: string) => void = () => {};
 export function setPictureViewer(show: (src: string, caption: string) => void) {
   showPicture = show;
 }
+/** A sent video's first frame as a blob URL ("" when there is none), and playing it full size. */
+let loadPoster: (path: string) => Promise<string> = async () => "";
+let playVideo: (path: string) => void = () => {};
+export function setVideoPlayer(poster: (path: string) => Promise<string>, play: (path: string) => void) {
+  loadPoster = poster;
+  playVideo = play;
+}
+
+/** The play mark over a video's first frame. */
+export function playMark(size: number): HTMLElement {
+  const mark = el("span", "play-mark");
+  mark.append(icon("Play", size));
+  return mark;
+}
+
+/** A sent video: its first frame with a play mark; a click plays it. */
+function sentVideo(path: string): HTMLElement {
+  const tile = el("button", "sent-picture sent-video") as HTMLButtonElement;
+  tile.type = "button";
+  tile.title = "Play video";
+  tile.append(playMark(16));
+  loadPoster(path).then((src) => {
+    if (!src) return;
+    const img = el("img") as HTMLImageElement;
+    img.src = src;
+    img.alt = "";
+    tile.prepend(img);
+  });
+  tile.onclick = () => playVideo(path);
+  return tile;
+}
 
 function picture(path: string, caption = "", cls = "picture"): HTMLElement {
   const img = el("img", cls) as HTMLImageElement;
@@ -174,6 +205,8 @@ export function splitAttachments(text: string): { text: string; images: string[]
 }
 
 const PICTURE_TYPES = /\.(png|jpe?g|gif|webp|heic|bmp)$/i;
+/** The clips the server takes as videos (vision/server.py VIDEO_TYPES). */
+export const VIDEO_TYPES = /\.(mp4|mov|m4v)$/i;
 
 /** A code block: its language and a copy button above it, and its syntax coloured. */
 function decorateCode(pre: HTMLElement) {
@@ -487,9 +520,10 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
       const files = el("div", "sent-files");
       for (const p of m.images) {
         if (PICTURE_TYPES.test(p)) files.append(picture(p, "", "sent-picture"));
+        else if (VIDEO_TYPES.test(p)) files.append(sentVideo(p));
         else {
           const chip = el("span", "file-chip");
-          chip.append(icon("Paperclip", 13), document.createTextNode(p.split("/").pop()?.replace(/^\d{8}-\d{6}-[0-9a-f]{6}-/, "") ?? p));
+          chip.append(icon("Paperclip", 13), document.createTextNode(p.split(/[\\/]/).pop()?.replace(/^\d{8}-\d{6}-[0-9a-f]{6}-/, "") ?? p));
           files.append(chip);
         }
       }

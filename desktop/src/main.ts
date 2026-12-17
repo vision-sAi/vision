@@ -28,7 +28,7 @@ import { closeSetup, firstRun, setupInit, step } from "./setup";
 import { initFind, openFind, refreshFind } from "./find";
 import { initCompact, setCompactAvailable } from "./compact";
 import {
-  Json, Msg, agentOf, drawMsg, el, markdown, planOf, setPictureLoader, setPictureViewer, splitAttachments, toolOf,
+  Json, Msg, agentOf, drawMsg, el, markdown, planOf, playMark, setPictureLoader, setPictureViewer, setVideoPlayer, splitAttachments, toolOf, VIDEO_TYPES,
   placeFixed, updateAgent, updateTool,
 } from "./render";
 
@@ -1368,11 +1368,12 @@ function drawAttachments() {
   box.hidden = !unsent.files.length;
   box.replaceChildren();
   for (const a of unsent.files) {
-    const picture = !!a.preview || PICTURE.test(a.name);
+    const video = VIDEO_TYPES.test(a.name);
+    const picture = !!a.preview || PICTURE.test(a.name) || (video && !!a.path);
     const tile = el("div", "attachment" + (picture ? " thumb" : " file") + (a.error ? " failed" : a.path ? "" : " uploading"));
     tile.dataset.name = a.name;
     if (a.preview) { const img = el("img") as HTMLImageElement; img.src = a.preview; img.alt = a.name; tile.append(img); }
-    else if (picture) tile.append(icon("Image", 22));
+    else if (picture && !video) tile.append(icon("Image", 22));
     else {
       const ic = el("span", "file-ic");
       ic.append(icon(a.error ? "CircleAlert" : "Paperclip", 17));
@@ -1380,6 +1381,7 @@ function drawAttachments() {
       text.append(el("span", "file-name", a.name), el("span", "file-kind", a.error ? "Failed" : a.path ? kindOf(a.name) : "Uploading…"));
       tile.append(ic, text);
     }
+    if (picture && video) tile.append(playMark(12));
     tile.title = a.error ?? (a.path ? `${a.name}\n${a.path}` : "Uploading…");
     const x = el("button", "x");
     (x as HTMLButtonElement).type = "button";
@@ -1421,8 +1423,13 @@ async function attachUploaded(pending: Promise<Json[]>, names: string[]) {
   drawAttachments();
 }
 
-/** A picture that came without its bytes (uploaded natively, or kept from an earlier run): fetched back to show. */
+/** A picture that came without its bytes (uploaded natively, or kept from an earlier run): fetched back to show.
+ * A video shows its first frame. */
 function loadPreview(a: Attachment) {
+  if (!a.preview && a.path && VIDEO_TYPES.test(a.name)) {
+    poster(a.path).then((src) => { if (src) { a.preview = src; drawAttachments(); } });
+    return;
+  }
   if (a.preview || !a.path || !PICTURE.test(a.name)) return;
   invoke<ArrayBuffer>("fetch_bytes", { path: "image", query: { path: a.path } })
     .then((bytes) => { a.preview = URL.createObjectURL(new Blob([bytes])); drawAttachments(); }).catch(() => {});
@@ -1753,9 +1760,76 @@ setPictureLoader((path) => {
   return pictures.get(path)!;
 });
 
-setPictureViewer((src, caption) => {
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+/** A sent video's first frame, which the server cut when it was uploaded. */
+function poster(path: string): Promise<string> {
+  const key = `poster:${path}`;
+  if (!pictures.has(key)) {
+    pictures.set(key, invoke<ArrayBuffer>("fetch_bytes", { path: `uploads/${encodeURIComponent(fileName(path))}` })
+      .then((bytes) => URL.createObjectURL(new Blob([bytes])))
+      .catch(() => { pictures.delete(key); return ""; }));
+  }
+  return pictures.get(key)!;
+}
+
+let playing = ""; // the open video's blob URL: let go when the viewer closes, as a clip can be 100 MB
+let viewing = 0; // which opening of the viewer this is, for a video that arrives after it was closed
+
+function closeViewer() {
   const view = $("viewer");
+  viewing++;
+  view.hidden = true;
+  view.querySelector("video")?.pause();
   view.replaceChildren();
+  if (playing) URL.revokeObjectURL(playing);
+  playing = "";
+}
+
+setVideoPlayer(poster, async (path) => {
+  closeViewer();
+  const view = $("viewer");
+  const mine = viewing;
+  const failed = (words: string) => { if (mine === viewing) view.replaceChildren(el("div", "viewer-caption", words)); };
+  view.append(el("div", "viewer-caption", "Loading video…"));
+  view.hidden = false;
+  const open = async (converted: boolean) => {
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await invoke<ArrayBuffer>("fetch_bytes", { path: `videos/${encodeURIComponent(fileName(path))}`, query: converted ? { h264: "1" } : {} });
+    } catch (e) {
+      failed(converted ? `Couldn't convert this video: ${e}` : `Couldn't load this video: ${e}`);
+      return;
+    }
+    if (mine !== viewing) return;
+    if (playing) URL.revokeObjectURL(playing);
+    // Called MP4 whatever its name: Chromium turns down "video/quicktime" unread, though it plays what is inside.
+    playing = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
+    const video = el("video") as HTMLVideoElement;
+    video.controls = true;
+    video.autoplay = true;
+    video.onclick = (e) => e.stopPropagation(); // its own controls, not the click that closes the viewer
+    // A phone camera's HEVC, on a computer without that codec: the Vision computer makes a copy that plays.
+    const unplayable = () => {
+      video.onerror = video.onloadedmetadata = null;
+      if (mine !== viewing) return;
+      if (converted) return failed("This computer can't play this video's format.");
+      video.pause();
+      view.replaceChildren(el("div", "viewer-caption", "Converting video…"));
+      open(true);
+    };
+    video.onerror = unplayable;
+    video.onloadedmetadata = () => { if (!video.videoWidth) unplayable(); }; // only its sound would play
+    video.src = playing;
+    view.replaceChildren(video);
+    video.focus();
+  };
+  open(false);
+});
+
+setPictureViewer((src, caption) => {
+  closeViewer();
+  const view = $("viewer");
   const img = el("img") as HTMLImageElement;
   img.src = src;
   view.append(img);
@@ -1776,6 +1850,7 @@ async function attach(files: FileList | File[]) {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       a.path = await invoke<string>("upload", bytes, { headers: { "x-name": encodeURIComponent(a.name) } });
+      loadPreview(a);
     } catch (e) {
       a.error = String(e);
       toast(`${a.name}: ${e}`);
@@ -2220,7 +2295,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initFind({ chat: () => active, scrolled: () => { stuck = nearBottom($("transcript")); } });
   initCompact({ chat: () => (active && !draft ? chats.get(active) : undefined), send, popover, closePopover });
   $("computer").onclick = () => computerMenu($("computer"));
-  $("viewer").onclick = () => ($("viewer").hidden = true);
+  $("viewer").onclick = closeViewer;
   $("settings").onclick = (e) => { if (e.target === $("settings")) $("settings").hidden = true; };
   $("pair-close").onclick = hidePairing;
   $("pair").onclick = (e) => { if (e.target === $("pair") && !$("pair-close").hidden) hidePairing(); };
@@ -2354,7 +2429,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   window.addEventListener("resize", closePopover);
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented) return;
-    if (!$("viewer").hidden) $("viewer").hidden = true;
+    if (!$("viewer").hidden) closeViewer();
     else if (!$("pair").hidden && paired) hidePairing();  // over Settings when adding a computer: it goes first
     else if (!$("settings").hidden && $("popover").hidden) $("settings").hidden = true;
     else if (!$("popover").hidden) closePopover();
