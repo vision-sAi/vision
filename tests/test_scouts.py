@@ -231,6 +231,9 @@ class _Threads:
     def tokens_out(self):
         return 0
 
+    def unreported(self):
+        return []
+
     def sweep(self):
         return False
 
@@ -492,6 +495,17 @@ class CheckinServerTest(unittest.TestCase):
             self.assertEqual(tc.post("/scheduled", json={"prompt": "x", "repeat": "daily", "time": "7"},
                                      headers=self.auth).status_code, 400)
             self.assertEqual(len(self.hub.projects.list()), 2)  # the bad one left no scout behind
+
+    def test_a_job_made_into_a_scout_keeps_its_hours(self):
+        from fastapi.testclient import TestClient
+
+        body = {"prompt": "Check overnight", "repeat": "every", "every_minutes": 120,
+                "from": "22:00", "until": "04:00"}
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            r = tc.post("/scheduled", json=body, headers=self.auth)
+            self.assertEqual(r.status_code, 200, r.text)
+            task = self.hub.schedule.for_project(r.json()["project"])
+            self.assertEqual((task["from"], task["until"]), ("22:00", "04:00"))
 
     def test_on_call_becomes_its_schedule_off(self):
         from fastapi.testclient import TestClient

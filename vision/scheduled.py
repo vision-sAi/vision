@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import re
 import secrets
@@ -250,7 +251,7 @@ class Schedule:
 
     def due(self, now: float | None = None) -> list[dict]:
         """Tasks to run now. Each is moved on to its next time (and saved) before it is handed back, so a
-        crash mid-run never fires it twice; one missed by more than CATCH_UP is skipped."""
+        crash mid-run never fires it twice. Catch up at most once per task, even after a long sleep."""
         now = time.time() if now is None else now
         out = []
         with self._lock:
@@ -260,12 +261,19 @@ class Schedule:
                 if not t.get("enabled") or not at or at > now:
                     continue
                 t["next_run"] = next_run(t, now)
+                changed = True
                 if t["next_run"] is None:
                     t["enabled"] = False
-                changed = True
-                if now - at <= CATCH_UP or t.get("kind") == "checkin":
-                    t["last_run"] = now
-                    out.append({**t, **({"missed": at} if now - at > CATCH_UP else {})})
+                missed = now - at > CATCH_UP
+                if missed and t.get("kind") != "checkin":
+                    # The saved time may be days old even though another occurrence just fell due.
+                    # next_run is strictly after its argument, so include the cutoff itself.
+                    recent = next_run(t, math.nextafter(now - CATCH_UP, -math.inf))
+                    if recent is None or recent > now:
+                        continue
+                    missed = False
+                t["last_run"] = now
+                out.append({**t, **({"missed": at} if missed else {})})
             if changed:
                 self._save()
         return out

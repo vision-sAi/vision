@@ -64,12 +64,36 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(s.due(task["next_run"] + CATCH_UP + 60), [])
         self.assertGreater(s.get(task["id"])["next_run"], task["next_run"])
 
+    def test_sleeping_through_yesterday_does_not_skip_today(self):
+        s = Schedule(self.path)
+        task = s.upsert({"kind": "reminder", "prompt": "tea", "repeat": "daily", "time": "08:00"})
+        today = next_run(task, task["next_run"])
+        now = today + CATCH_UP
+        self.assertEqual([t["id"] for t in s.due(now)], [task["id"]])
+        self.assertEqual(Schedule(self.path).due(now + 1), [])
+        self.assertEqual(s.get(task["id"])["next_run"], next_run(task, now))
+
+    def test_interval_catches_up_once_and_only_inside_the_window(self):
+        s = Schedule(self.path)
+        task = s.upsert({"prompt": "check", "chat": "c1", "repeat": "every", "every_minutes": 60})
+        recent = task["next_run"] + 3 * 3600
+        self.assertEqual(s.due(recent + CATCH_UP + 1), [])
+        self.assertEqual([t["id"] for t in s.due(recent + 7200 + 60)], [task["id"]])
+        self.assertEqual(s.get(task["id"])["next_run"], recent + 10800)
+
     def test_once_switches_off_after_running(self):
         s = Schedule(self.path)
         tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
         task = s.upsert({"prompt": "x", "repeat": "once", "time": "08:00", "date": tomorrow})
         self.assertEqual(len(s.due(task["next_run"])), 1)
         self.assertFalse(s.get(task["id"])["enabled"])
+
+    def test_stale_one_off_stays_skipped(self):
+        s = Schedule(self.path)
+        tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+        task = s.upsert({"prompt": "x", "repeat": "once", "time": "08:00", "date": tomorrow})
+        self.assertEqual(s.due(task["next_run"] + CATCH_UP + 1), [])
+        self.assertFalse(Schedule(self.path).get(task["id"])["enabled"])
 
     def test_edit_and_delete(self):
         s = Schedule(self.path)
@@ -200,6 +224,25 @@ class FiringTest(unittest.TestCase):
         hub.pushed = []
         hub.push = lambda title, body, chat="", **kw: hub.pushed.append((title, body, chat))
         return hub
+
+    def test_one_failed_task_does_not_drop_the_rest_of_the_batch(self):
+        import asyncio
+        from unittest.mock import Mock, patch
+
+        with tempfile.TemporaryDirectory() as d, patch("vision.server.shutil.which", return_value=None):
+            hub = self._hub(d)
+            chat = Mock(id="c1", closed=False)
+            chat.remind.side_effect = OSError("chat disconnected")
+            hub.chats = {"c1": chat}
+            reminder = {"kind": "reminder", "repeat": "daily", "time": "08:00"}
+            hub.schedule.upsert({**reminder, "prompt": "one", "chat": "c1"})
+            second = hub.schedule.upsert({**reminder, "prompt": "two"})
+            batch = hub.schedule.due(second["next_run"])
+            with patch.object(hub.schedule, "due", return_value=batch), \
+                    patch("asyncio.sleep", side_effect=asyncio.CancelledError), self.assertRaises(asyncio.CancelledError):
+                asyncio.run(hub._watch_schedule())
+            chat.remind.assert_called_once()
+            self.assertEqual(hub.pushed, [("Reminder", "two", "")])
 
     def test_a_task_runs_in_its_chat_and_pushes_that_reply(self):
         from unittest.mock import Mock, patch

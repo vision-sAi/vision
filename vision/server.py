@@ -2531,7 +2531,8 @@ class Hub:
             workdir = os.path.abspath(os.path.expanduser(self.cfg.brain.workdir)) if self.cfg.brain.workdir else os.getcwd()
         project = self.projects.upsert({"goal": str(task.get("prompt") or ""), "title": str(task.get("title") or ""),
                                         "workdirs": [workdir]})
-        fields = {k: task[k] for k in ("repeat", "time", "date", "weekday", "every_minutes", "enabled") if k in task}
+        fields = {k: task[k] for k in ("repeat", "time", "date", "weekday", "every_minutes", "from", "until", "enabled")
+                  if k in task}
         try:
             self.schedule.upsert({"kind": "checkin", "project": project["id"], "prompt": "",
                                   "title": project["title"], **fields})
@@ -2798,10 +2799,16 @@ class Hub:
             self.title_soon(project)  # one from before titles were written, or whose model wasn't there
         while True:
             try:
-                for task in self.schedule.due():
-                    await self.run_task_off_loop(task)
+                tasks = self.schedule.due()
             except Exception as e:  # noqa: BLE001
                 self.log(f"scheduled tasks failed: {e}")
+            else:
+                # due() has already advanced the whole batch, so each task gets its own attempt.
+                for task in tasks:
+                    try:
+                        await self.run_task_off_loop(task)
+                    except Exception as e:  # noqa: BLE001
+                        self.log(f"scheduled task {task['id']} failed: {e}")
             await asyncio.sleep(self.SCHEDULE_POLL)
 
     def chat(self, cid: str | None) -> Chat | None:
