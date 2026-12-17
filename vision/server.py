@@ -2136,6 +2136,10 @@ class LinkedChat:
 PROTOCOL = 1
 
 
+class ProjectGone(LookupError):
+    """The project was deleted while its chat was opening."""
+
+
 class Hub:
     """Owns the chats, the speech models and the connected sockets."""
 
@@ -2201,6 +2205,7 @@ class Hub:
         self.projects = ProjectStore()
         self.pinned: set[str] = load_pinned()
         self._project_opening: dict[str, asyncio.Future] = {}  # project id → its chat on the way (one per project)
+        self._project_chat_lock = threading.Lock()  # publishing a new chat vs deleting its project off the loop
         self.threads: dict = {}  # project id → its ProjectThreads (runs.py), made when first needed
         self._moods: dict[str, str] = {}  # project id → the mood its scout was last shown in
         self._titled: set[tuple[str, str]] = set()  # (project, goal) a title was asked for (title_soon)
@@ -2282,7 +2287,7 @@ class Hub:
         return create_brain(cfg.brain, voice_mode=False, continue_session=False), cfg, retired
 
     def open_chat(self, brain=None, cfg: Config | None = None, title: str = "",
-                  chat_id: str | None = None, restored: dict | None = None, note: str = "") -> Chat:
+                  chat_id: str | None = None, restored: dict | None = None, note: str = "", *, warm: bool = True) -> Chat:
         """A chat on `brain`, or on one made here (see _prepare_chat; the async callers run that part
         in the executor first, so a phone's new chat never stalls every phone's stream)."""
         if brain is None:
@@ -2293,7 +2298,7 @@ class Hub:
         self.chats[chat.id] = chat
         if note:
             chat.post({"type": "note", "text": note})
-        if restored is None:
+        if restored is None and warm:
             # A chat someone just opened gets its first message within seconds: the provider's
             # process boots meanwhile (Brain.warm). Not the chats a restart brings back: many at
             # once, most never spoken to again.
@@ -3748,12 +3753,14 @@ class Hub:
         if (task := self.schedule.for_project(pid)) is not None:
             self.schedule.delete(task["id"])
             self.post({"type": "scheduled"})
-        if (chat := self.project_chat(project)) is not None:
+        # A chat may have opened since the delete request, while we were removing worktrees.
+        with self._project_chat_lock:
+            deleted = self.projects.delete(pid)
+        if deleted is not None and (chat := self.project_chat(deleted)) is not None:
             chat.shut()
             chat.cancel()
             self.close_chat(chat, already_cancelled=True)
             self.post({"type": "chat_closed", "chat": chat.id})
-        self.projects.delete(pid)
         self.log(f"project deleted: {pid} {project.get('title')!r}" + "".join(f"; {k}" for k in kept))
         self.post({"type": "project_removed", "project": pid})
         return kept
@@ -3761,32 +3768,59 @@ class Hub:
     async def open_project_chat(self, project: dict) -> Chat:
         """The project's chat: the open one, or a new one in the project's folder (the first; the server's
         own when it has gone), remembered on the project. Two phones asking at once get the same chat."""
-        project = self.projects.get(project["id"]) or project  # as it is now: its chat may have changed since it was read
-        if (chat := self.project_chat(project)) is not None:
-            return chat
-        pending = self._project_opening.get(project["id"])
-        if pending is not None:
-            return await asyncio.shield(pending)
-        fut = asyncio.get_running_loop().create_future()
-        self._project_opening[project["id"]] = fut
-        try:
+        pid = project["id"]
+
+        def inputs(p):
+            settings = p.get("settings") or {}
+            return p.get("workdirs") or [], settings.get("coordinator_model"), settings.get("coordinator_effort")
+
+        def prepare(folders, model, effort):
             workdir, note = "", ""
-            for folder in project.get("workdirs") or []:
+            for folder in folders:
                 try:
                     workdir = usable_folder(folder)
                     break
                 except ValueError as e:
                     note = f"{e}; this chat works in the default folder instead."
-            settings = project.get("settings") or {}
-            # The coordinator's own model when the project names one; else a new chat's.
-            picked = self.picked_cfg(settings.get("coordinator_model"), settings.get("coordinator_effort"))
-            brain, cfg, retired = await asyncio.get_running_loop().run_in_executor(None, lambda: self._prepare_chat(picked, workdir))
-            chat = self.open_chat(brain, cfg, title=project["title"], note=" ".join(x for x in (retired, note) if x))
-            chat.set_project(project)
-            saved = self.projects.set_chat(project["id"], chat.id) or project
-            self.log(f"project {project['id']} → chat {chat.id[:4]}")
-            self.post(chat.summary())
-            self.post_project(saved)
+            brain, cfg, retired = self._prepare_chat(self.picked_cfg(model, effort), workdir)
+            return brain, cfg, " ".join(x for x in (retired, note) if x)
+
+        project = self.projects.get(pid)
+        if project is None:
+            raise ProjectGone("That project is gone.")
+        if (chat := self.project_chat(project)) is not None:
+            return chat
+        pending = self._project_opening.get(pid)
+        if pending is not None:
+            return await asyncio.shield(pending)
+        fut = asyncio.get_running_loop().create_future()
+        self._project_opening[pid] = fut
+        try:
+            while True:
+                requested = inputs(project)
+                brain, cfg, note = await asyncio.to_thread(prepare, *requested)
+                # Edits while the provider was starting belong to this chat. Only changes to
+                # the brain's inputs need another preparation, shared by the same waiters.
+                with self._project_chat_lock:
+                    project = self.projects.get(pid)
+                    if project is None or inputs(project) != requested:
+                        if close := getattr(brain, "close", None):
+                            close()
+                        if project is None:
+                            raise ProjectGone("That project is gone.")
+                        continue
+                    chat = self.open_chat(brain, cfg, title=project["title"], note=note, warm=False)
+                    saved = self.projects.set_chat(pid, chat.id)
+                    if saved is None:
+                        self.close_chat(chat)
+                        raise ProjectGone("That project is gone.")
+                    chat.title = saved["title"]
+                    chat.set_project(saved)
+                    warm_soon(brain)  # the process starts with the project's prompt and rules
+                    self.log(f"project {pid} → chat {chat.id[:4]}")
+                    self.post(chat.summary())
+                    self.post_project(saved)
+                    break
             fut.set_result(chat)
             return chat
         except Exception as e:
@@ -3796,7 +3830,7 @@ class Hub:
         finally:
             if not fut.done():
                 fut.cancel()
-            self._project_opening.pop(project["id"], None)
+            self._project_opening.pop(pid, None)
 
     def watch_updates(self) -> None:
         """Ask the git remote now, every few minutes and whenever an app comes into view whether a newer
@@ -5283,7 +5317,10 @@ def create_app(hub: Hub) -> FastAPI:
     async def projects_open(ref: str) -> dict:
         """The project's chat, opened if it isn't (`vision project open` joins it next)."""
         project = project_or_404(ref)
-        chat = await hub.open_project_chat(project)
+        try:
+            chat = await hub.open_project_chat(project)
+        except ProjectGone as e:
+            raise HTTPException(status_code=404, detail=str(e)) from None
         return chat.summary()
 
     @app.post("/projects/{ref}/delete", dependencies=[Depends(bearer)])
