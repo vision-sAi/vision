@@ -464,6 +464,84 @@ class ServerTest(unittest.TestCase):
         self.assertIs(a, b)
         self.assertEqual(len(self.hub.chats), 1)
 
+    def _open_while_editing(self, project, *edits):
+        """One edit just before each preparation returns. The last edit needs no retry."""
+        import asyncio
+
+        prepare = self.hub._prepare_chat
+        changes = iter(edits)
+
+        def edited(*args):
+            ready = prepare(*args)
+            if change := next(changes, None):
+                self.hub.projects.upsert({"id": project["id"], **change})
+            return ready
+
+        async def go():
+            return await asyncio.gather(self.hub.open_project_chat(project), self.hub.open_project_chat(project))
+
+        warmed = []
+        with patch.object(self.hub, "_prepare_chat", side_effect=edited) as preparing, \
+                patch("vision.providers.settle", return_value=""), \
+                patch("vision.server.warm_soon", lambda brain: warmed.append((brain, brain.project_prompt))):
+            a, b = asyncio.run(go())
+        self.assertIs(a, b)
+        self.assertEqual(list(self.hub.chats), [a.id])
+        saved = self.hub.projects.get(project["id"])
+        self.assertEqual((a.id, a.title), (saved["chat"], saved["title"]))
+        self.assertEqual(preparing.call_count, len(edits))
+        self.assertEqual(warmed, [(a.brain, prompt_section(saved))])
+        return a
+
+    def test_opening_chat_takes_edits_to_the_title_prompt_and_rules(self):
+        p = self.hub.projects.upsert({"title": "Old", "goal": "Old goal", "instructions": "Old instructions"})
+        chat = self._open_while_editing(p, {"title": "New", "goal": "New goal", "instructions": "New instructions",
+                                            "settings": {"rules": {"land": "never"}}})
+        self.assertEqual(chat.brain.project_prompt, prompt_section(self.hub.projects.get(p["id"])))
+        self.assertIn(projects.LAND_RULE, chat.brain.cfg.denied_tools)
+        self.assertNotIn(projects.LAND_RULE, chat.brain.cfg.ask_tools)
+
+    def test_opening_chat_retries_for_folder_model_and_effort_edits(self):
+        p = self.hub.projects.upsert({"goal": "g", "workdir": str(self.tmp),
+                                      "settings": {"coordinator_model": "opus", "coordinator_effort": "low"}})
+        work = str(self.tmp / "work")
+        chat = self._open_while_editing(p, {"workdir": work}, {"settings": {"coordinator_model": "sonnet"}},
+                                        {"settings": {"coordinator_effort": "high"}}, {"title": "Ready"})
+        self.assertEqual((chat.workdir, chat.brain.cfg.model, chat.brain.cfg.effort, chat.title),
+                         (work, "sonnet", "high", "Ready"))
+
+    def test_deleted_while_opening_leaves_no_chat(self):
+        import asyncio
+
+        from fastapi.testclient import TestClient
+
+        p = self.hub.projects.upsert({"goal": "g", "status": "archived"})
+        prepare = self.hub._prepare_chat
+
+        def deleted(*args):
+            ready = prepare(*args)
+            self.hub.delete_project(p)
+            return ready
+
+        with TestClient(self.server.create_app(self.hub)) as tc, patch.object(self.hub, "_prepare_chat", deleted), \
+                patch("vision.server.warm_soon") as warm:
+            response = tc.post(f"/projects/{p['id']}/open", headers=self.auth)
+            self.assertEqual(response.status_code, 404, response.text)
+            warm.assert_not_called()
+        with self.assertRaises(LookupError):
+            asyncio.run(self.hub.open_project_chat(p))
+        self.assertFalse(self.hub.chats)
+        self.assertFalse(self.hub._project_opening)
+
+    def test_delete_closes_a_chat_opened_since_the_delete_request(self):
+        import asyncio
+
+        p = self.hub.projects.upsert({"goal": "g", "status": "archived"})
+        chat = asyncio.run(self.hub.open_project_chat(p))
+        self.hub.delete_project(p)
+        self.assertTrue(chat.closed)
+        self.assertFalse(self.hub.chats)
+
 
 class RestoreTest(unittest.TestCase):
     def test_a_restored_chat_is_its_project_chat_again(self):
