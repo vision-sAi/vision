@@ -180,7 +180,6 @@ struct ChatView: View {
     @State private var showGlances = false     // `--open widgets`: the widgets' faces, with what the computer says
     #endif
     @State private var showUsage = false
-    @State private var changesFor: ChatInfo?   // the chat whose Changes sheet is open
     @State private var contextNote: String?           // the gauge's readout, shown just above the composer
     @State private var beforeRewrite: String?         // what was typed and not sent when a sent message's Edit took the composer
     /// Live voice mode, inside the chat: the words stream into the transcript and the composer stays live.
@@ -634,9 +633,6 @@ struct ChatView: View {
             if pushed {
                 // A project's chat: its name and threads as the title; a tap opens the project.
                 ToolbarItem(placement: .principal) { ThreadStrip() }
-                if let chat = changesChat {
-                    ToolbarItem(placement: .topBarTrailing) { changesButton(chat, glass: false) }
-                }
                 ToolbarItem(placement: .topBarTrailing) { usageButton(glass: false) }
             }
         }
@@ -663,11 +659,6 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showUsage) {
             UsageView()
-                .presentationDetents([.fraction(0.88), .large])
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(item: $changesFor) { chat in
-            ChangesView(chatID: chat.id, title: chat.title)
                 .presentationDetents([.fraction(0.88), .large])
                 .presentationDragIndicator(.visible)
         }
@@ -711,13 +702,8 @@ struct ChatView: View {
                 .accessibilityLabel("Settings")
                 .transition(.opacity.combined(with: .scale(scale: 0.8)))
             } else {
-                HStack(spacing: 12) {
-                    if let chat = changesChat {
-                        changesButton(chat, glass: true)
-                    }
-                    usageButton(glass: true)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                usageButton(glass: true)
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
         }
     }
@@ -738,24 +724,6 @@ struct ChatView: View {
         Button { withAnimation(SideDrawerMotion.animation) { showChats = true } } label: { ChromeGlyph { chatsButtonLabel }.chromeButtonLabel() }
             .chromeButton()
             .accessibilityLabel("Chats")
-    }
-
-    /// A chat run by `vision serve` in a folder on the computer in use: the one whose Changes (what each reply changed
-    /// in its folder, with Undo) the top bar offers. A terminal chat has /diff and /rewind of its own.
-    private var changesChat: ChatInfo? {
-        guard client.connection == .online, let chat = client.active, chat.source == "server", !chat.isElsewhere,
-              !chat.folder.isEmpty else { return nil }
-        return chat
-    }
-
-    /// Changes: opens the sheet of what each of the chat's replies changed in its folder, with Undo per message.
-    @ViewBuilder private func changesButton(_ chat: ChatInfo, glass: Bool) -> some View {
-        let button = Button { changesFor = chat } label: {
-            ChromeGlyph { Image(systemName: "plus.forwardslash.minus") }
-                .modifier(ChromeLabel(sized: glass))
-        }
-        .accessibilityLabel("Changes")
-        if glass { button.chromeButton() } else { button }
     }
 
     /// The usage ring: how much of this brain's tightest window is spent, as a number in a ring the colour of the

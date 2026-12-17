@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -180,7 +179,6 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
     var find by remember { mutableStateOf("") }
     var saved by rememberSaveable { mutableStateOf(false) }
     var scouts by rememberSaveable { mutableStateOf(false) }
-    var changes by rememberSaveable { mutableStateOf<String?>(null) }  // the chat whose Changes sheet is up
     var continuing by remember { mutableStateOf<Pair<ChatInfo, Pairing>?>(null) }  // a chat, and the computer it goes on on
     val scope = rememberCoroutineScope()  // outlives the sheet that starts the carrying over
     var looking by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }  // a project's page, and the thread in it
@@ -196,7 +194,6 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
         onPage(null)
         saved = false
         scouts = false
-        changes = null
         looking = null
         picker.open = null
         menu.open = false
@@ -243,11 +240,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
             if (state.messages.none { !it.queued }) EmptyChat(client, state, status, picker, sides.padding(bottom = below), onPage)
             else CompositionLocalProvider(LocalAloud provides voice.aloud.takeIf { (state.canReadAloud || state.onPhone) && !voice.call.on }, LocalAgain provides again) { Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" } }
             StatusBarFade()
-            // Changes are a chat on the computer in use that runs in `vision serve` (a terminal's has /diff there).
-            val changeable = state.active?.takeIf {
-                !state.drafting && !state.onPhone && !it.onPhone && !it.isElsewhere && it.source != "terminal" && status.link == Link.Online
-            }
-            TopBar(client, state, status, voice.call.on, sides, { looking = it.id to null }, { onPage(it) }, changeable?.let { { changes = it.id } }) {
+            TopBar(client, state, status, voice.call.on, sides, { looking = it.id to null }, { onPage(it) }) {
                 focus.clearFocus()
                 slide.settle(true)
             }
@@ -291,7 +284,6 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
             }
         }, { continuing = null }, on = target)
     }
-    changes?.let { id -> ChangesSheet(client, id, state.chats.firstOrNull { it.id == id }?.let(state::name).orEmpty()) { changes = null } }
     ModelSheet(picker, state)
     if (saved) SavedChatsSheet(client, onOpen = { slide.settle(false) }) { saved = false }
     if (scouts) ScoutsSheet(client, state, onOpen = { slide.settle(false) }, onThread = { project, thread -> looking = project to thread }) { scouts = false }
@@ -353,7 +345,7 @@ private fun BoxScope.FootFade(height: Dp) {
 @Composable
 private fun TopBar(
     client: VisionClient, state: ChatsState, status: VisionClient.Status, inCall: Boolean, modifier: Modifier, onProject: (Project) -> Unit, onPage: (Page) -> Unit,
-    onChanges: (() -> Unit)?, onMenu: () -> Unit,
+    onMenu: () -> Unit,
 ) {
     val panes = LocalPanes.current
     val others = state.chats.filter { it.id != state.active?.id }
@@ -375,11 +367,6 @@ private fun TopBar(
             }
             // How much of the brain's limits is spent, a tap away from Usage; mid-call the corner is the voice's settings.
             if (status.current != null) {
-                // A computer chat's Changes: what its replies changed in its folder, and Undo.
-                if (onChanges != null && !inCall) {
-                    GlassButton(Icons.Changes, "Changes", onClick = onChanges)
-                    Spacer(Modifier.width(8.dp))
-                }
                 if (inCall) GlassButton(Icons.Settings, "Settings") { onPage(Page.Settings) }
                 else UsageRing(client, state, status) { onPage(Page.Usage) }
             }
