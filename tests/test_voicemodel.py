@@ -24,6 +24,13 @@ class RepoTests(unittest.TestCase):
             self.assertIn("-0.6B-", tts.voice_repo(VoiceConfig(model="0.6b")))
             self.assertEqual(tts.voice_repo(VoiceConfig(model="0.6b", mlx_model="some/model")), "some/model")
 
+    def test_a_download_cut_short_is_not_a_model_to_use(self):
+        there = set(tts._VOICE_FILES)
+        with patch("huggingface_hub.try_to_load_from_cache", side_effect=lambda _repo, f: f if f in there else None):
+            self.assertTrue(tts.qwen_present(VOICE_MODELS["0.6b"]))
+            there.remove("config.json")  # the weights came, the config didn't
+            self.assertFalse(tts.qwen_present(VOICE_MODELS["0.6b"]))
+
     def test_a_card_that_would_be_filled_is_suggested_the_small_one(self):
         self.assertEqual([install.suggested_model(c) for c in ("RTX 5050 · 8 GB", "RTX 4070 · 12 GB", "Some card")], ["0.6b", "1.7b", "1.7b"])
         self.assertIn("8 GB of speech", install.voice_download("nvidia", "0.6b"))

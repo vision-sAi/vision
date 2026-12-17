@@ -78,7 +78,14 @@ def orpheus_present() -> bool:
 
 def qwen_present(repo: str = QWEN_TTS_BASE) -> bool:
     """True when the Hugging Face cache already holds the model (no network involved)."""
-    return mlx_present(repo) if repo in VOICE_MODELS.values() else _cached(repo, "model.safetensors")
+    return _cached(repo, *(_VOICE_FILES if repo in VOICE_MODELS.values() else ("model.safetensors",)))
+
+
+# Everything the voice loads. The weights alone don't say it is all here: a download cut short can have them and
+# lack its config, and the voice then fails to load with nothing offering to fetch the rest.
+_VOICE_FILES = ("config.json", "generation_config.json", "preprocessor_config.json", "tokenizer_config.json", "vocab.json",
+                "merges.txt", "model.safetensors", "speech_tokenizer/config.json", "speech_tokenizer/preprocessor_config.json",
+                "speech_tokenizer/model.safetensors")
 
 
 def _cached(repo: str, *files: str) -> bool:
