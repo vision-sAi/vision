@@ -399,7 +399,7 @@ This uses your Claude subscription and performs fresh weather searches. It repor
 and ten warm requests per category, with median and slowest answer times. It does not record the
 microphone or play audio, and excludes transcription, synthesis and speaker latency.
 
-The voice is [Qwen3-TTS 1.7B](https://github.com/QwenLM/Qwen3-TTS) (Apache 2.0): it imitates a short
+The voice is [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) (Apache 2.0): it imitates a short
 reference clip, so Vision's voice is whatever you give it. Two ways to make one, both saved under
 `~/.local/share/vision/voices/<name>/` (`ref.wav` + `ref.txt`, plus `design.txt` for designed voices):
 
@@ -416,6 +416,11 @@ how the clip is imitated: `embedding` (default) keeps its timbre and lets the mo
 `context` continues the clip's own audio for its exact pacing and tone (and any roughness in it).
 `rate` stretches the pace after synthesis without changing the pitch (1.13 is brisk), `language` sets
 what it speaks.
+
+The voice model comes in two sizes, and every saved voice works with both: `1.7b` (the default) is the
+most natural, `0.6b` is quicker and takes about 2 GB less GPU memory, for a smaller or busier card.
+Settings › Voice in the desktop app switches between them, as does `vision voice model 0.6b`
+(`[voice] model` in the config); the one you don't have yet is downloaded first. A new setup asks which.
 
 A **styled voice** is three clones of the same speaker named `<name>-conversational`,
 `<name>-expressive` and `<name>-reassuring`. Set `voice = "<name>-conversational"` and every reply is

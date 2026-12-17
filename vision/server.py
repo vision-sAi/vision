@@ -140,6 +140,7 @@ from vision.config import CONFIG_DIR, MODES, STATE_DIR, Config, machine_id, save
 from vision.sessions import claude_history
 from vision.planvoice import plan_answer, plan_question, plan_summary
 from vision.procs import WINDOWS, hidden
+from vision.voicemodel import VoiceModels
 from vision.voicesetup import VoiceSetup
 from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX, goes_alone
 from vision.reply import status_label
@@ -624,12 +625,34 @@ class WireSpeaker(StreamingSpeaker):
     # (the reply's opening, or after a pause) PREBUFFER_S is gathered first. The opening used to be one
     # 0.32 s piece with a full second behind it, which took ~0.65 s to make: the phone went quiet after
     # the first word. A whole second up front instead held the first sound back by most of a second.
+    #
+    # That is enough only while the voice is made faster than it plays. A laptop GPU manages about 1.25x on
+    # its own and drops under 1x when anything else wants it, and then every piece landed late and the
+    # sentence stuttered to its end. So each chunk is held back until what is in hand covers the shortfall
+    # to come (_needed), going by the pace measured so far: the wait falls between sentences, never in one.
     MIN_PIECE_S = 1.0
     PREBUFFER_S = 0.6
     LOW_LEAD_S = 1.0
     GAP_LOG_S = 0.03  # a mid-sentence wait longer than this is logged to voice.log as a phone gap
     _until = 0.0  # when (monotonic) the phone runs out of what it has been sent, going by send times
     _midway = False  # the last piece sent was not its chunk's last: the next one carries on mid-sentence
+    PACE = 1.1  # seconds of speech made per second, until it has been measured (then kept on the speaker)
+    PACE_STALE_S = 60.0  # a measure older than this is checked against the chunk's own before it starts
+    PACE_MARGIN = 0.9  # plan on a little less than was measured
+    LENGTH_MARGIN = 1.1  # and on the chunk running a little longer than its text suggests
+    LUMP_S = 0.64  # the voice comes in lumps this long (Qwen3Engine.CHUNK_FRAMES)
+    MEASURE_S = 0.6  # speech to see made before this chunk's own pace is believed: one lump
+    SLOW_CHUNK_CHARS = 100  # chunk size while the voice can't keep up: short chunks, short waits
+
+    def _pace(self) -> float:
+        return getattr(self.speaker, "pace", self.PACE)
+
+    def _needed(self, raw: int, made: float, pace: float) -> float:
+        """Seconds of speech to have in hand before a chunk may start, so that it never runs dry: `raw` source
+        characters long, `made` seconds of it made so far, at `pace` seconds of speech a second."""
+        pace = max(0.05, pace * self.PACE_MARGIN)
+        left = max(0.0, raw / getattr(self, "_cps", self.CPS) * self.LENGTH_MARGIN - made)
+        return self.LUMP_S / pace + left * max(0.0, 1 / pace - 1)
 
     def _min_piece_s(self, first: bool, spoken: int) -> float:
         lead = self._until - time.monotonic()
@@ -659,22 +682,64 @@ class WireSpeaker(StreamingSpeaker):
             super().flush(tail)
 
     def _play_loop(self) -> None:  # runs on its own thread, in sentence order
+        waiting: list = []  # pieces of the chunk being held back
+        flowing = False  # this chunk has enough in hand: its pieces go as they come
+        made = since = 0.0  # seconds of this chunk made, and made since its first piece came...
+        began = None  # ...at this time
         while True:
             item = self._audio_q.get()
             if item is None:
                 return
-            audio, _raw, last = item
-            if audio is None or self.hushed or self.speaker._stop.is_set():
-                self._midway = self._midway and not last
-                continue
+            audio, raw, last = item
             now = time.monotonic()
-            if self._midway and now - self._until > self.GAP_LOG_S:
-                # The phone's counterpart of the local speaker's `underflow` timing event: the phone reports none.
-                log_voice_line("phone-gap", f"~{(now - self._until) * 1000:.0f} ms mid-sentence before piece {self.seq + 1}")
-            self._until = max(self._until, now) + audio.size / SAMPLE_RATE
-            self._midway = not last
-            self.seq += 1
-            self.sink(self.seq, wav_bytes(audio))
+            if audio is None or self.hushed or self.speaker._stop.is_set():
+                waiting.clear()
+                self._midway = self._midway and not last
+                if last:
+                    flowing, made, since, began = False, 0.0, 0.0, None
+                continue
+            seconds = audio.size / SAMPLE_RATE
+            made += seconds
+            pace = self._pace()
+            if began is None:
+                began = now
+            elif not last:  # the last piece ends in added silence, which took no making
+                since += seconds
+                if since >= self.MEASURE_S:
+                    seen = since / max(now - began, 1e-3)
+                    pace = min(pace, seen)
+            waiting.append(audio)
+            lead = self._until - now
+            if lead <= 0:
+                flowing = False  # ran dry after all: one wait for enough, not a stutter at every piece
+            if not flowing and not last:
+                known = since >= self.MEASURE_S or now - getattr(self.speaker, "paced_at", -1e9) < self.PACE_STALE_S
+                flowing = known and max(0.0, lead) + sum(a.size for a in waiting) / SAMPLE_RATE >= self._needed(raw, made, pace)
+            if flowing or last:
+                for i, piece in enumerate(waiting):
+                    self._send(piece, last and i == len(waiting) - 1)
+                waiting.clear()
+            if last:
+                if since >= self.MEASURE_S:
+                    # Slower is believed at once, faster by halves: a busy GPU comes and goes.
+                    old = self._pace()
+                    self.speaker.pace = seen if seen < old else (old + seen) / 2
+                    self.speaker.paced_at = now
+                    if seen < 1:
+                        log_voice_line("voice-slow", f"made at {seen:.2f}x the speed it plays")
+                    keeps_up = self.speaker.pace * self.PACE_MARGIN >= 1
+                    self.MAX_CHUNK_CHARS = StreamingSpeaker.MAX_CHUNK_CHARS if keeps_up else self.SLOW_CHUNK_CHARS
+                flowing, made, since, began = False, 0.0, 0.0, None
+
+    def _send(self, audio, last: bool) -> None:
+        now = time.monotonic()
+        if self._midway and now - self._until > self.GAP_LOG_S:
+            # The phone's counterpart of the local speaker's `underflow` timing event: the phone reports none.
+            log_voice_line("phone-gap", f"~{(now - self._until) * 1000:.0f} ms mid-sentence before piece {self.seq + 1}")
+        self._until = max(self._until, now) + audio.size / SAMPLE_RATE
+        self._midway = not last
+        self.seq += 1
+        self.sink(self.seq, wav_bytes(audio))
 
 
 # ---------------------------------------------------------------- chats
@@ -2240,6 +2305,7 @@ class Hub:
         self._lock = threading.Lock()
         self.chats: dict[str, Chat | LinkedChat] = {}
         self.links: dict[int, LinkedChat] = {}  # terminal chats by pid (see link.py)
+        self.voice_models = VoiceModels(cfg.voice, self.post, self.log, self.voice_model_changed)
         self.voice_setup = VoiceSetup(self.post, self.log, self.voice_setup_done, self.voice_setup_begins)
         self._voice_before_setup = False  # the voice was on when a setup took it off; put back if that fails
         self.restart_wanted = ""  # who asked for a graceful restart (see request_restart); "" = none
@@ -3016,6 +3082,26 @@ class Hub:
             except Exception as e:  # noqa: BLE001
                 self.log(f"voice did not unload cleanly: {e}")
         return bool(gone)
+
+    def voice_model_changed(self) -> None:
+        """[voice] model is another size: let the loaded voice go once it has finished what it is saying, so the next
+        use loads the new one. With voice mode open that is at once, while it is quiet."""
+        def swap():
+            while self._voice_busy or any(getattr(c, "_wire", None) for c in list(self.chats.values())):
+                time.sleep(0.3)
+            with self._lock:
+                old, self._speaker = self._speaker, None
+            if old is None:
+                return
+            try:
+                old.close()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"voice did not unload cleanly: {e}")
+            for ws in self.in_call & self.clients:
+                self.preload_voice(ws, False)
+                break
+
+        threading.Thread(target=swap, daemon=True, name="voice-swap").start()
 
     def voice_keep_warm(self, keep: bool, save: bool = False) -> None:
         """The "Keep voice loaded" switch ([voice] keep_warm). Either way the voice and the ears load on use. On, they
@@ -4759,16 +4845,32 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=500, detail=f"could not save keep_warm: {e}")
         return {"on": hub.cfg.voice.keep_warm}
 
+    @app.get("/voice/model", dependencies=[Depends(bearer)])
+    async def get_voice_model() -> dict:
+        """The size of the voice model and the ones to choose from (voicemodel.VoiceModels.payload)."""
+        return await asyncio.to_thread(hub.voice_models.payload)
+
+    @app.post("/voice/model", dependencies=[Depends(bearer)])
+    async def set_voice_model(body: dict) -> dict:
+        """Use another size: {"model": "0.6b"}. One that isn't here is downloaded first (`voice_model` frames say how
+        far it is) and then switched to; choosing the one in use stops that. Saved as [voice] model."""
+        try:
+            return await asyncio.to_thread(hub.voice_models.choose, str(body.get("model") or ""))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"could not switch the voice model: {e}")
+
     @app.get("/voice/setup", dependencies=[Depends(bearer)])
     async def get_voice_setup() -> dict:
         """Whether the voice is set up here, can be, or is being (voicesetup.VoiceSetup.status)."""
         return await asyncio.to_thread(hub.voice_setup.status, hub.cfg.voice)
 
     @app.post("/voice/setup", dependencies=[Depends(bearer)])
-    async def start_voice_setup() -> dict:
-        """Set the voice up, as `vision voice setup` does. `voice_setup` frames say how far it is, and the server
+    async def start_voice_setup(body: dict | None = None) -> dict:
+        """Set the voice up, as `vision voice setup` does, with the size of voice model asked for ({model?}). `voice_setup` frames say how far it is, and the server
         restarts by itself when it's in. 409 where it can't be set up."""
-        state = await asyncio.to_thread(hub.voice_setup.start, hub.cfg.voice)
+        state = await asyncio.to_thread(hub.voice_setup.start, hub.cfg.voice, str((body or {}).get("model") or ""))
         if state["state"] == "unavailable":
             raise HTTPException(status_code=409, detail=state["reason"])
         return state

@@ -220,6 +220,18 @@ def transcriber(cfg: ListenConfig):
     return ServiceTranscriber(cfg, server) if server else Transcriber(cfg)
 
 
+def set_service_model(size: str) -> bool | None:
+    """Have the service speak with another size of voice model (POST /voice/model). As set_service_voice answers."""
+    server = service()
+    if server is None:
+        return None
+    try:
+        _call(server, "POST", "/voice/model", json.dumps({"model": size}).encode(), "application/json", timeout=60)
+    except Exception:  # noqa: BLE001 - an older Vision has no such route
+        return False
+    return True
+
+
 def set_service_voice(on: bool) -> bool | None:
     """Switch the service's voice on or off (POST /voice/power): off unloads its voice and ears. True when it
     did, False when it didn't answer, None when no service is running here."""

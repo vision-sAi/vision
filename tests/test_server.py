@@ -1556,6 +1556,7 @@ class WirePieceTests(unittest.TestCase):
         import numpy as np
 
         wire = self._wire()
+        wire.speaker.paced_at = time.monotonic()  # the pace is known: nothing waits to be timed
         second = np.zeros(server.SAMPLE_RATE, dtype="float32")
         wire._audio_q.put((second, 0, False))
         wire._audio_q.put(None)
@@ -1574,6 +1575,57 @@ class WirePieceTests(unittest.TestCase):
             wire._play_loop()
             log.assert_called_once()
         self.assertEqual(wire.sink.call_count, 3)
+
+
+    def _reply(self, pace: float, chunks: int = 3, seconds: float = 8.0, known: float | None = None):
+        """Play a reply made at `pace` seconds of speech a second on a pretend clock. Returns the waits
+        heard mid-sentence, when the first sound went out, and the wire."""
+        from unittest.mock import patch
+
+        import numpy as np
+
+        wire = self._wire()
+        clock = [1000.0]
+        if known is not None:  # measured on the reply just before
+            wire.speaker.pace, wire.speaker.paced_at = known, 990.0
+        pieces = []
+        for _ in range(chunks):
+            n = round(seconds / 0.64)
+            for i in range(n):
+                pieces.append((np.zeros(int(server.SAMPLE_RATE * 0.64), dtype="float32"), int(seconds * wire.CPS), i == n - 1))
+
+        def get():
+            if not pieces:
+                return None
+            clock[0] += 0.64 / pace
+            return pieces.pop(0)
+
+        wire._audio_q.get = get
+        sent = []
+        wire.sink = lambda _seq, _wav: sent.append(clock[0] - 1000.0)
+        with patch.object(server.time, "monotonic", lambda: clock[0]), patch.object(server, "log_voice_line") as log:
+            wire._play_loop()
+        gaps = [c for c in log.call_args_list if c[0][0] == "phone-gap"]
+        self.assertEqual(len(sent), chunks * round(seconds / 0.64))  # nothing is lost to the wait
+        return gaps, sent[0], wire
+
+    def test_a_voice_made_slower_than_it_plays_waits_between_sentences_never_in_one(self):
+        for pace in (0.3, 0.5, 0.7, 0.9, 1.0, 1.25, 2.0):
+            with self.subTest(pace=pace):
+                gaps, _, _ = self._reply(pace)
+                self.assertEqual(gaps, [])
+
+    def test_a_voice_that_keeps_up_still_starts_early(self):
+        _, started, wire = self._reply(1.25)
+        self.assertLess(started, 1.1)  # one lump more than it needs, to time it
+        _, started, _ = self._reply(1.25, known=1.25)
+        self.assertLess(started, 0.6)  # and with the pace known, the first lump goes at once
+        self.assertEqual(wire.MAX_CHUNK_CHARS, server.StreamingSpeaker.MAX_CHUNK_CHARS)
+
+    def test_a_slow_voice_is_remembered_and_takes_shorter_chunks(self):
+        _, _, wire = self._reply(0.6)
+        self.assertAlmostEqual(wire.speaker.pace, 0.6, delta=0.05)
+        self.assertEqual(wire.MAX_CHUNK_CHARS, wire.SLOW_CHUNK_CHARS)
 
 
 class HushTests(unittest.TestCase):

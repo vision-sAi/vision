@@ -15,6 +15,7 @@ const STEPS: [string, string][] = [
 ];
 const LINE = "Hello. This is Vision. If you can hear me, the voice is working.";
 
+let drawModel: ((s: Json) => void) | null = null;  // the open page's voice model row
 let drawProgress: ((s: Json) => void) | null = null;  // the open page's, while a setup runs
 let justSetUp = false;  // a setup this window watched has finished: the page leads with the sound check
 
@@ -25,12 +26,15 @@ export function onSetup(s: Json) {
   else refresh("voice");
 }
 
+/** A `voice_model` frame: the size of the voice model changed, or one is on its way. The row redraws itself. */
+export function onModel(s: Json) { drawModel?.(s); }
+
 export const page: Page = {
   id: "voice",
   label: "Voice",
   icon: "Volume2",
   async build(body, host) {
-    drawProgress = null;
+    drawProgress = drawModel = null;
     // A Vision from before it could set the voice up from here has no such page: show the switch, as ever.
     const setup: Json = await host.http("GET", "voice/setup").catch(() => ({ state: "ready" }));
     if (!body.isConnected) return;  // another page was opened meanwhile
@@ -51,10 +55,22 @@ function offer(body: HTMLElement, host: SettingsHost, s: Json) {
   const box = section("Voice", row);
   if (s.state === "failed") box.append(el("div", "set-note bad", `The voice didn't finish installing: ${s.error}`));
   for (const warning of s.warnings ?? []) box.append(el("div", "set-note", warning));
+  // Which voice model to set up with, the one that suits the card picked already (an older Vision offers no choice).
+  let model = "";
+  if (s.state !== "unavailable" && s.models?.length) {
+    model = s.model;
+    const select = modelPicker(s.models, model, (id) => {
+      model = id;
+      const picked = s.models.find((m: Json) => m.id === id);
+      row.querySelector(".set-text .dim")!.textContent = `Speech runs on ${computer(host)}: ${s.hardware}. Setting it up downloads ${picked?.download ?? s.download}.`;
+    });
+    box.append(setRow("Voice model", "You can switch later.", select));
+    select.onchange!(new Event("change"));
+  }
   button.onclick = async () => {
     button.disabled = true;
     try {
-      const now = await host.http("POST", "voice/setup");
+      const now = await host.http("POST", "voice/setup", undefined, model ? { model } : undefined);
       if (body.isConnected) { body.replaceChildren(); progress(body, host, now); }
     } catch (err) {
       button.disabled = false;
@@ -62,6 +78,46 @@ function offer(body: HTMLElement, host: SettingsHost, s: Json) {
     }
   };
   body.append(box);
+}
+
+const modelPicker = (models: Json[], current: string, pick: (id: string) => void) => {
+  const select = el("select", "select") as HTMLSelectElement;
+  select.id = "pick-voice-model";
+  for (const m of models) {
+    const o = el("option", "", `${m.name} · ${m.note}`) as HTMLOptionElement;
+    o.value = m.id;
+    o.selected = m.id === current;
+    select.append(o);
+  }
+  select.onchange = () => pick(select.value);
+  return select;
+};
+
+/** The size of the voice model. One that isn't on the computer is downloaded first, while the other carries on. */
+function modelRow(host: SettingsHost, first: Json): HTMLElement {
+  const right = el("div", "voice-model");
+  const row = setRow("Voice model", "The smaller one is faster and uses about 2 GB less GPU memory. Your voices work with both.", right);
+  const hint = row.querySelector(".set-text .dim")!;
+  const about = hint.textContent;
+  const gb = (n: number) => (n / 1e9).toFixed(1);
+  const ask = (id: string) => host.http("POST", "voice/model", undefined, { model: id }).then(draw, (err) => { host.toast(String(err)); draw(now); });
+  let now = first;
+  function draw(s: Json) {
+    now = s;
+    const coming = (s.models ?? []).find((m: Json) => m.id === s.fetching);
+    const select = modelPicker(s.models ?? [], s.fetching || s.model, ask);
+    select.disabled = !!coming;
+    right.replaceChildren(select);
+    if (coming) {
+      const stop = el("button", "chip-btn bordered", "Stop");
+      stop.onclick = () => ask(s.model);
+      right.prepend(stop);
+      hint.textContent = `Downloading ${coming.name}: ${gb(s.fetched)} ${s.total ? `of ${gb(s.total)} ` : ""}GB. Vision switches to it when it's in.`;
+    } else hint.textContent = s.error ? `It didn't download: ${s.error}` : about;
+  }
+  draw(first);
+  drawModel = draw;
+  return row;
 }
 
 /** Being set up: its steps, the one running with what it is on and how long it has been. */
@@ -116,9 +172,10 @@ async function ready(body: HTMLElement, host: SettingsHost) {
   });
   const voice = section("Voice", setRow("Vision's voice", "Speaks replies and reads them aloud. It runs on the computer's GPU.", power));
   if (!host.voiceOn()) { body.append(voice); return; }
-  const [voices, rate] = await Promise.all([
+  const [voices, rate, model] = await Promise.all([
     host.http("GET", "voice").catch(() => null),
     host.http("GET", "voice/rate").catch(() => null),
+    host.http("GET", "voice/model").catch(() => null),  // a Vision from before there was a choice has none
   ]);
   if (!body.isConnected) return;
   const warm = host.voiceWarm();
@@ -166,6 +223,7 @@ async function ready(body: HTMLElement, host: SettingsHost) {
     select.onchange = () => host.http("POST", "voice", undefined, { voice: select.value }).catch((err) => host.toast(String(err)));
     voice.append(setRow("Voice", "", select));
   }
+  if (model?.models?.length) voice.append(modelRow(host, model));
   if (rate) {
     const data: Json = rate;
     const wrap = el("div", "rate");

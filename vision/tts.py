@@ -28,6 +28,7 @@ from vision.config import (
     QWEN_TTS_DESIGN,
     SNAC_MODEL_FILE,
     STATE_DIR,
+    VOICE_MODELS,
     VOICE_PRESETS,
     VOICES,
     AudioDevice,
@@ -77,16 +78,38 @@ def orpheus_present() -> bool:
 
 def qwen_present(repo: str = QWEN_TTS_BASE) -> bool:
     """True when the Hugging Face cache already holds the model (no network involved)."""
+    return _cached(repo, *(_VOICE_FILES if repo in VOICE_MODELS.values() else ("model.safetensors",)))
+
+
+# Everything the voice loads. The weights alone don't say it is all here: a download cut short can have them and
+# lack its config, and the voice then fails to load with nothing offering to fetch the rest.
+_VOICE_FILES = ("config.json", "generation_config.json", "preprocessor_config.json", "tokenizer_config.json", "vocab.json",
+                "merges.txt", "model.safetensors", "speech_tokenizer/config.json", "speech_tokenizer/preprocessor_config.json",
+                "speech_tokenizer/model.safetensors")
+
+
+def _cached(repo: str, *files: str) -> bool:
     from huggingface_hub import try_to_load_from_cache
 
-    return isinstance(try_to_load_from_cache(repo, "model.safetensors"), str)
+    return all(isinstance(try_to_load_from_cache(repo, f), str) for f in files)
+
+
+def voice_size(cfg: VoiceConfig) -> str:
+    """[voice] model as a key of VOICE_MODELS; anything else is the full-size one."""
+    size = str(cfg.model).strip().lower()
+    return size if size in VOICE_MODELS else next(iter(VOICE_MODELS))
+
+
+def voice_repo(cfg: VoiceConfig) -> str:
+    """The Hugging Face model the qwen3 engine runs for `cfg` on this machine."""
+    return mlx_model(cfg) if uses_mlx(cfg) else VOICE_MODELS[voice_size(cfg)]
 
 
 def models_present(cfg: VoiceConfig | None = None) -> bool:
     cfg = cfg or VoiceConfig()
     if cfg.engine == "orpheus":
         return orpheus_present()
-    return mlx_present(mlx_model(cfg)) if uses_mlx(cfg) else qwen_present()
+    return mlx_present(mlx_model(cfg)) if uses_mlx(cfg) else qwen_present(voice_repo(cfg))
 
 
 def uses_mlx(cfg: VoiceConfig) -> bool:
@@ -650,7 +673,7 @@ def _lean_code_predictor(model) -> None:
 
 
 class Qwen3Engine:
-    """Qwen3-TTS 1.7B Base, imitating the reference clip of a saved voice (or any WAV).
+    """Qwen3-TTS Base (1.7B or 0.6B, [voice] model), imitating the reference clip of a saved voice (or any WAV).
 
     The talker writes one 16-code frame per 80 ms of speech. On CUDA the decode loop in vision/talker.py
     (CUDA graphs) hands each frame over as it is made; on CPU a forward hook lifts it out of the library's
@@ -682,6 +705,7 @@ class Qwen3Engine:
     def __init__(self, cfg: VoiceConfig, stop: threading.Event):
         self.cfg = cfg
         self._stop = stop
+        self.repo = voice_repo(cfg)
         self._model = None
         self._voice = ""
         self._ref: tuple[Path, str | None] | None = None
@@ -705,7 +729,7 @@ class Qwen3Engine:
     # -- loading
     def load(self):
         self.gpu_error = ""
-        if not qwen_present():
+        if not qwen_present(self.repo):
             raise TTSError("Qwen3-TTS model missing. Run `vision setup`.")
         os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
         if not WINDOWS:  # PyTorch has no expandable segments there, and warns
@@ -746,7 +770,7 @@ class Qwen3Engine:
                         from vision.int8 import move_stray_tensors, quantize_talker
 
                         self._model = Qwen3TTSModel.from_pretrained(
-                            QWEN_TTS_BASE, device_map="cpu", dtype=torch.bfloat16,
+                            self.repo, device_map="cpu", dtype=torch.bfloat16,
                             attn_implementation=self._ATTN, local_files_only=True,
                         )
                         quantize_talker(self._model.model)
@@ -762,7 +786,7 @@ class Qwen3Engine:
                         self._model.device = dev0
                     else:
                         self._model = Qwen3TTSModel.from_pretrained(
-                            QWEN_TTS_BASE,
+                            self.repo,
                             device_map="cuda:0" if dev == "cuda" else "cpu",
                             dtype=torch.bfloat16 if dev == "cuda" else torch.float32,
                             attn_implementation=self._ATTN,
@@ -1049,15 +1073,16 @@ def mlx_choice() -> dict:
 
 
 def mlx_model(cfg: VoiceConfig) -> str:
-    """The MLX voice model to run: the config's, else the one setup timed and picked, else the best tier."""
+    """The MLX voice model to run: the config's, else the small one if that is the size asked for, else the one
+    setup timed and picked, else the best tier."""
+    if not cfg.mlx_model.strip() and voice_size(cfg) == "0.6b":
+        return next(r for r in MLX_TTS_TIERS if "-0.6B-" in r)
     return cfg.mlx_model.strip() or mlx_choice().get("model") or MLX_TTS_TIERS[0]
 
 
 def mlx_present(repo: str) -> bool:
     """True when the Hugging Face cache holds the MLX model and its codec (no network involved)."""
-    from huggingface_hub import try_to_load_from_cache
-
-    return all(isinstance(try_to_load_from_cache(repo, f), str) for f in ("model.safetensors", "speech_tokenizer/model.safetensors"))
+    return _cached(repo, "model.safetensors", "speech_tokenizer/model.safetensors")
 
 
 def _mlx_path(repo: str) -> str:
@@ -1497,7 +1522,9 @@ class Speaker:
         return self.cfg.voice.strip() if _STYLED_VOICE.fullmatch(self.cfg.voice.strip()) else self.voice
 
     def _filler_key(self, phrase: str) -> str:
-        parts = (self.cfg.engine, self._filler_voice(), self.cfg.language, self.cfg.clone_mode, f"{self._voice_rate():.3f}", phrase)
+        size = voice_size(self.cfg)
+        engine = self.cfg.engine + ("" if size == "1.7b" else f"-{size}")  # the full size's clips keep their old names
+        parts = (engine, self._filler_voice(), self.cfg.language, self.cfg.clone_mode, f"{self._voice_rate():.3f}", phrase)
         return hashlib.sha1("|".join(parts).encode()).hexdigest()
 
     def prepare_fillers(self, phrases: list[str]) -> list[tuple[str, np.ndarray]]:

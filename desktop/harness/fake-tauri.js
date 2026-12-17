@@ -105,6 +105,8 @@
     if (path === "usage") return { providers: [{ provider: "claude", label: "Claude", windows: [{ label: "Current session", used_percent: 34 }, { label: "Current week", used_percent: 61 }] }] };
     if (path === "voice/setup") return { state: "ready" };
     if (path === "voice") return { voice: "vision", on: true, voices: [{ id: "vision", note: "the default" }, { id: "calm", note: "designed" }] };
+    if (path === "voice/model") return { model: "1.7b", fetching: "", fetched: 0, total: 0, error: "", models: [
+      { id: "1.7b", name: "1.7B", note: "most natural", here: true, bytes: 4.5e9 }, { id: "0.6b", name: "0.6B", note: "faster, less GPU memory", here: false, bytes: 2.5e9 }] };
     if (path === "voice/rate") return { rate: 1.1 };
     if (path === "voice/power") return { on: !!body?.on };
     if (path === "voice/warm") return { on: !!body?.on };

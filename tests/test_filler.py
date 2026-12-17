@@ -113,7 +113,7 @@ class FillerTimingTests(unittest.TestCase):
 class FillerCacheTests(unittest.TestCase):
     def make_speaker(self, synth):
         sp = Speaker.__new__(Speaker)
-        sp.cfg = types.SimpleNamespace(engine="qwen3", voice="jarvis", language="English", clone_mode="embedding", rate=1.0)
+        sp.cfg = types.SimpleNamespace(engine="qwen3", model="1.7b", voice="jarvis", language="English", clone_mode="embedding", rate=1.0)
         sp.engine = types.SimpleNamespace(voice="jarvis")
         sp._filler_cache = {}
         sp.last_filler = ""

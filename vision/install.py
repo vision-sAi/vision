@@ -80,6 +80,20 @@ def voice_hardware() -> tuple[str, str] | None:
 VOICE_MIN_VRAM_GB = 8  # under this the voice and Whisper don't both fit on the card
 VOICE_DOWNLOAD = {"mac": "about 1 GB of packages and up to 10 GB of speech models",
                   "nvidia": "about 6 GB of packages and 10 GB of speech models"}
+VOICE_ROOMY_GB = 12  # under this the small voice model is the one suggested: the full one fills an 8 GB card
+
+
+def voice_download(backend: str, model: str) -> str:
+    """VOICE_DOWNLOAD with the voice model of that size ([voice] model)."""
+    return VOICE_DOWNLOAD[backend].replace("10 GB", "8 GB") if backend == "nvidia" and model == "0.6b" else VOICE_DOWNLOAD[backend]
+
+
+def suggested_model(what: str) -> str:
+    """The size of voice model for the card `what` describes (voice_hardware's description)."""
+    import re
+
+    gb = re.search(r"· (\d+) GB", what)
+    return "0.6b" if gb and int(gb.group(1)) < VOICE_ROOMY_GB else "1.7b"
 
 
 def voice_warnings(what: str) -> list[str]:

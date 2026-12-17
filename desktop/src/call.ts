@@ -73,7 +73,13 @@ let overVision = false;            // it began over Vision's voice and isn't tak
 let onset = 0, voiced = 0, quiet = 0, heardFor = 0;
 
 // Vision's voice.
-let playUntil = 0;                 // on ctx's clock
+// It plays through a context of its own at the rate it is made at. In the microphone's context (the sound card's
+// rate) each piece was resampled by itself, and the ends of neighbours didn't meet: a tick at every join. Here the
+// pieces are laid end to end sample for sample, and the one stream is resampled on its way out.
+const VOICE_RATE = 24000;
+const CUSHION_S = 0.15;            // kept in hand when starting from silence, so a late frame isn't heard
+let out: AudioContext | null = null;
+let playUntil = 0;                 // on out's clock
 let played = false;
 let generation = 0;                // stopping bumps it: a sentence still being decoded is dropped
 let decoding = Promise.resolve();
@@ -87,7 +93,7 @@ export const silent = () => on() && silenced;
 /** The chat a typed message is answered out loud in. */
 export const chat = () => (on() ? bound : null);
 
-const speakingFor = (tail: number) => !!ctx && played && ctx.currentTime < playUntil + tail;
+const speakingFor = (tail: number) => !!out && played && out.currentTime < playUntil + tail;
 
 function label(): string {
   if (caption) return caption;
@@ -225,8 +231,12 @@ export async function start() {
     if (phase !== "starting") { stream.getTracks().forEach((t) => t.stop()); stream = null; return; } // hung up meanwhile
     fullDuplex = stream.getAudioTracks?.()[0]?.getSettings?.().echoCancellation === true;
     ctx = new AudioContext();
-    await devices.route(ctx);
     await ctx.resume().catch(() => {});
+    if (phase !== "starting") return; // hung up meanwhile: end() has closed everything
+    const voice = out = new AudioContext({ sampleRate: VOICE_RATE });
+    await devices.route(voice);
+    await voice.resume().catch(() => {});
+    if (phase !== "starting") return;
     source = ctx.createMediaStreamSource(stream);
     // ScriptProcessor rather than an AudioWorklet, as mic.ts: in every WebKit, and no module file.
     tap = ctx.createScriptProcessor(2048, 1, 1);
@@ -267,7 +277,8 @@ export function end() {
   source?.disconnect();
   stream?.getTracks().forEach((t) => t.stop());
   ctx?.close().catch(() => {});
-  tap = source = stream = ctx = null;
+  out?.close().catch(() => {});
+  tap = source = stream = ctx = out = null;
   if (bound) host.send({ type: "hush", chat: bound });
   phase = "off";
   bound = null;
@@ -381,13 +392,14 @@ function play(b64: string) {
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   decoding = decoding.then(async () => {
-    if (!ctx || mine !== generation) return;
-    const buffer = await ctx.decodeAudioData(bytes.buffer);
-    if (!ctx || mine !== generation) return;
-    const node = ctx.createBufferSource();
+    if (!out || mine !== generation) return;
+    const buffer = await out.decodeAudioData(bytes.buffer);
+    if (!out || mine !== generation) return;
+    const node = out.createBufferSource();
     node.buffer = buffer;
-    node.connect(ctx.destination);
-    const at = Math.max(ctx.currentTime + 0.02, playUntil);
+    node.connect(out.destination);
+    // Exactly where the last piece ends; only once that has played out is there anything to start afresh.
+    const at = playUntil > out.currentTime + 0.005 ? playUntil : out.currentTime + CUSHION_S;
     node.start(at);
     playUntil = at + buffer.duration;
     played = true;
@@ -427,7 +439,7 @@ export function setup(h: Host) {
   // Settings › Voice picked other devices mid-call: the speakers change under it, a microphone needs the call reopened.
   window.addEventListener("audio-devices", (e) => {
     if (!on()) return;
-    if ((e as CustomEvent).detail === "speaker") { if (ctx) devices.route(ctx); }
+    if ((e as CustomEvent).detail === "speaker") { if (out) devices.route(out); }
     else { end(); start(); }
   });
   draw();

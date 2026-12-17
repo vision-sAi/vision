@@ -633,7 +633,7 @@
       { click: ".set-nav-item[data-page=chats]" },
       { wait: 150, check: "the default model shows", fn: () => document.querySelector(".set-section .chip-btn")?.textContent.includes("Opus 5.5") },
       { click: ".set-nav-item[data-page=voice]" },
-      { wait: 150, check: "the voice picker lists voices", fn: () => document.querySelectorAll("#settings select option").length === 2
+      { wait: 150, check: "the voice picker lists voices", fn: () => document.querySelectorAll("#settings select:not(#pick-voice-model) option").length === 2
         && document.querySelector(".set-nav-item.on")?.dataset.page === "voice" },
       { check: "Keep voice loaded sits under the voice switch, on", fn: () => [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded"))?.querySelector(".toggle.on") },
       { run: () => { window.__voiceBody = document.querySelector(".set-body"); [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded")).querySelector(".toggle").click(); } },
@@ -644,15 +644,40 @@
       { wait: 200, check: "the voice switch redraws the page in one swap, never blank", fn: () => document.querySelectorAll(".set-body").length === 1
         && document.querySelector(".set-body") !== window.__voiceBody && !document.querySelector(".set-row .toggle.on") },
       { run: () => document.querySelector(".set-row .toggle").click() },
-      { wait: 200, check: "back on, the rows are back at once", fn: () => document.querySelectorAll("#settings select option").length === 2 },
+      { wait: 200, check: "back on, the rows are back at once", fn: () => document.querySelectorAll("#settings select:not(#pick-voice-model) option").length === 2 },
       { run: () => document.querySelector(".set-close").click() },
       { wait: 50, click: "[data-action=settings]" },
       { wait: 150, check: "it opens again where it was left", fn: () => document.querySelector(".set-nav-item.on")?.dataset.page === "voice" },
     ] },
 
+    // Settings › Voice: the other size of the voice model is downloaded, then used, without the page redrawing.
+    voicemodel: { ...base, voiceOn: true, http: {
+      "GET voice/model": () => window.__model("1.7b", ""),
+      "POST voice/model": (_q, body) => window.__model("1.7b", body.model === "0.6b" ? "0.6b" : ""),
+    }, steps: [
+      { run: () => { window.__model = (model, fetching, fetched = 0, error = "") => ({ model, fetching, fetched, total: fetching ? 2.5e9 : 0, error, models: [
+        { id: "1.7b", name: "1.7B", note: "most natural", here: true, bytes: 4.5e9 }, { id: "0.6b", name: "0.6B", note: "faster, less GPU memory", here: model === "0.6b", bytes: 2.5e9 }] }); } },
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=voice]" },
+      { wait: 200, check: "the size in use is picked", fn: () => document.querySelector("#pick-voice-model")?.value === "1.7b" },
+      { run: () => { window.__voiceBody = document.querySelector(".set-body"); const s = document.querySelector("#pick-voice-model"); s.value = "0.6b"; s.dispatchEvent(new Event("change")); } },
+      { wait: 150, check: "picking the other asks for it and says it is downloading", fn: () => window.__http.some((c) => c.path === "voice/model" && c.body?.model === "0.6b")
+        && document.querySelector(".voice-model .chip-btn")?.textContent === "Stop" },
+      { run: () => window.__emit("frame", { type: "voice_model", ...window.__model("1.7b", "0.6b", 1.2e9) }) },
+      { wait: 100, check: "a frame says how far it is", fn: () => document.querySelector(".set-body").textContent.includes("1.2 of 2.5 GB") },
+      { run: () => window.__emit("frame", { type: "voice_model", ...window.__model("0.6b", "") }) },
+      { wait: 100, check: "then it is the one in use, on the same page", fn: () => document.querySelector("#pick-voice-model").value === "0.6b" && !document.querySelector(".voice-model .chip-btn")
+        && document.querySelector(".set-body") === window.__voiceBody },
+      { run: () => window.__emit("frame", { type: "voice_model", ...window.__model("1.7b", "", 0, "no space left") }) },
+      { wait: 100, check: "a failed download says why", fn: () => document.querySelector(".set-body").textContent.includes("no space left") },
+      { run: () => window.__emit("frame", { type: "voice_model", ...window.__model("1.7b", "0.6b", 1.2e9) }) },
+    ] },
+
     // Settings › Voice on a computer without it: offered, set up step by step, then heard.
     voicesetup: { ...base, voiceOn: true, http: {
-      "GET voice/setup": () => (window.__voiceState ??= { state: "offered", hardware: "RTX 4070 · 12 GB", download: "about 6 GB of packages and 10 GB of speech models", warnings: ["Only 15 GB of disk is free; the voice needs most of that."] }),
+      "GET voice/setup": () => (window.__voiceState ??= { state: "offered", hardware: "RTX 4070 · 12 GB", download: "about 6 GB of packages and 10 GB of speech models", warnings: ["Only 15 GB of disk is free; the voice needs most of that."], model: "1.7b", models: [
+        { id: "1.7b", name: "1.7B", note: "most natural", download: "about 6 GB of packages and 10 GB of speech models" },
+        { id: "0.6b", name: "0.6B", note: "faster, less GPU memory", download: "about 6 GB of packages and 8 GB of speech models" }] }),
       "POST voice/setup": () => (window.__voiceState = { state: "installing", step: "packages", detail: "", elapsed_s: 0, fetched: 0, error: "" }),
     }, steps: [
       { wait: 300, click: "[data-action=settings]" },
@@ -661,8 +686,11 @@
         const text = document.querySelector(".set-body").textContent;
         return text.includes("RTX 4070") && text.includes("about 6 GB") && text.includes("15 GB of disk") && !document.querySelector(".set-body .toggle");
       } },
+      { run: () => { const s = document.querySelector("#pick-voice-model"); s.value = "0.6b"; s.dispatchEvent(new Event("change")); } },
+      { check: "the smaller voice model is a smaller download", fn: () => document.querySelector(".set-body").textContent.includes("8 GB of speech models") },
       { run: () => document.querySelector(".set-body .primary").click() },
-      { wait: 150, check: "the first step runs, with a way to stop", fn: () => document.querySelector(".voice-steps li.now")?.dataset.step === "packages"
+      { wait: 100, check: "and is what the setup is asked for", fn: () => window.__http.some((c) => c.path === "voice/setup" && c.body?.model === "0.6b") },
+      { wait: 50, check: "the first step runs, with a way to stop", fn: () => document.querySelector(".voice-steps li.now")?.dataset.step === "packages"
         && document.querySelector(".set-row .chip-btn").textContent === "Stop" },
       { run: () => { window.__voiceState = { state: "installing", step: "models", detail: "", elapsed_s: 200, fetched: 3.2e9, error: "" }; window.__emit("frame", { type: "voice_setup", ...window.__voiceState }); } },
       { wait: 100, check: "a frame moves it on, with how much has arrived", fn: () => document.querySelector(".voice-steps li.now").textContent.includes("3.2 GB")
@@ -692,10 +720,10 @@
       { wait: 100, click: ".set-nav-item[data-page=voice]" },
       { wait: 200, check: "a computer that can't says why, with no button", fn: () => document.querySelector(".set-body").textContent.includes("has neither") && !document.querySelector(".set-body button") },
     ] },
-    voicesetupold: { ...base, voiceOn: true, http: { "GET voice/setup": () => { throw "HTTP 404"; } }, steps: [
+    voicesetupold: { ...base, voiceOn: true, http: { "GET voice/setup": () => { throw "HTTP 404"; }, "GET voice/model": () => { throw "HTTP 404"; } }, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=voice]" },
-      { wait: 200, check: "an older Vision still gets its switch and voices", fn: () => !!document.querySelector(".set-body .toggle") && document.querySelectorAll("#settings select option").length === 2 },
+      { wait: 200, check: "an older Vision still gets its switch and voices, and no model to pick", fn: () => !document.querySelector("#pick-voice-model") && !!document.querySelector(".set-body .toggle") && document.querySelectorAll("#settings select:not(#pick-voice-model) option").length === 2 },
     ] },
 
     // Settings › Notifications: a muted kind and quiet hours hold notifications back; the board still moves.
