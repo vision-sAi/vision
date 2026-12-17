@@ -798,7 +798,7 @@ class Chat:
         self.created = time.time()
         self.updated = self.created
         self.busy = False
-        self._pending: deque[tuple[str, bool, bool, bool]] = deque()
+        self._pending: deque[tuple[str, bool, bool, bool, str]] = deque()
         self.closed = False   # closed on a phone: what was queued behind the reply never runs
         self._turn_task: asyncio.Task | None = None
         self.partial = ""
@@ -1142,34 +1142,34 @@ class Chat:
         return rows
 
     # -- turn control
-    def queue(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
+    def queue(self, text: str, speak: bool, voice: bool, talk: bool = False, push_title: str = "") -> None:
         """`voice`: spoken; `talk`: typed during a call. Both go to the conversation model, so one
         model answers the whole call."""
         if self.closed:
             return
         if (voice or talk) and not text.startswith(REPORT_PREFIX):  # said by the user, not a spoken thread report
             self._call_until = time.time() + self.CALL_GRACE_S
-        if (self.busy and not (voice or talk or speak) and hasattr(self._driver, "take_untaken_steers")
+        # A scheduled prompt needs a reply of its own, even on a model that accepts mid-turn input.
+        if (self.busy and not (voice or talk or speak or push_title) and hasattr(self._driver, "take_untaken_steers")
                 and not self.hub.restarting and self.steer(text)):
             return  # Claude at work: into its own queue, taken at its next step (as Claude Code does)
         if self.journal:
             self.journal.append("queued", text=text)
         if self.busy or self.hub.restarting:
             # A restart already under way: the journal carries it over and the new process runs it.
-            self._pending.append((text, speak, voice, talk))
+            self._pending.append((text, speak, voice, talk, push_title))
             self.hub.post(self.summary())  # every phone shows the queue as it stands, not just the sender
             return
         self.busy = True  # reserve the turn before yielding to a scheduled task
-        self._turn_task = asyncio.create_task(self.run_turn(text, speak=speak, voice=voice, talk=talk))
+        self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk, push_title))
 
     def resume_queued(self, texts: list[str]) -> None:
         """Run messages that were queued when a graceful restart took the last process down (their
         `queued` records are already in the journal, so they are not journalled again)."""
-        self._pending.extend((text, False, False, False) for text in texts if text)
+        self._pending.extend((text, False, False, False, "") for text in texts if text)
         if not self.busy and self._pending:
-            text, speak, voice, talk = self._pending.popleft()
             self.busy = True
-            self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk))
+            self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
 
     def answer(self, answers) -> None:
         fut = self._question
@@ -1327,9 +1327,8 @@ class Chat:
             self.hub.post(self.summary())
             # A message may have arrived during the handoff. It belongs after the switch, on the new brain.
             if self._pending and not self.hub.restarting:
-                text, speak, voice, talk = self._pending.popleft()
                 self.busy = True
-                self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk))
+                self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
             elif self.project and not self.closed:
                 self.hub.report_soon(self.project, delay=0.5)
             self.hub.maybe_restart()
@@ -1444,19 +1443,20 @@ class Chat:
         self.hub.post(self.summary())
         # Messages sent while it ran go to the fresh session, as after a model switch.
         if self._pending and not self.hub.restarting:
-            text, speak, voice, talk = self._pending.popleft()
             self.busy = True
-            self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk))
+            self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
         self.hub.maybe_restart()
 
-    async def run_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
+    async def run_turn(self, text: str, speak: bool, voice: bool, talk: bool = False, push_title: str = "") -> None:
         """Run this turn and every follow-up queued while it is active, in arrival order."""
         try:
             while True:
-                await self._run_one_turn(text, speak, voice, talk)
+                result = await self._run_one_turn(text, speak, voice, talk)
+                if push_title:
+                    self.hub.push(push_title, result or "Done.", self.id)
                 if not self._pending or self.hub.restarting or self.closed:
                     return
-                text, speak, voice, talk = self._pending.popleft()
+                text, speak, voice, talk, push_title = self._pending.popleft()
         finally:
             self.busy = False
             if self._turn_task is asyncio.current_task():
@@ -1522,7 +1522,7 @@ class Chat:
         finally:
             self._titling = False
 
-    async def _run_one_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
+    async def _run_one_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> str:
         from vision.projects import checkin_note, report_note
 
         loop = asyncio.get_running_loop()
@@ -1698,7 +1698,7 @@ class Chat:
             if self.journal:
                 self.journal.append("steer_failed", text=t)
                 self.journal.append("queued", text=t)
-            self._pending.appendleft((t, False, False, False))
+            self._pending.appendleft((t, False, False, False, ""))
         if self.journal:
             self.journal.append("done", text=reply, error=error,
                                 session_id=session_id or self.brain.session_id)
@@ -1746,6 +1746,7 @@ class Chat:
         self.log(f"  {'✗ ' + error if error else '✓'} {time.time() - started:.1f} s")
         if self.project and text.startswith(CHECKIN_PREFIX):
             self.hub.checkin_done(self, text, reply, error)
+        return error or reply
 
 
 def _timed(entries: list[dict], duration_ms: int, parts: list[int] = ()) -> None:
@@ -1844,7 +1845,8 @@ class LinkedChat:
         self._transcript: list[dict] | None = None
         self._lock = threading.Lock()
         self._wire: WireSpeaker | None = None
-        self._speak: deque[bool] = deque()  # speak flag per message this end sent, in order
+        self._scheduled: list[tuple[str, str]] = []  # the terminal identifies a queued turn by its text
+        self._push_title = ""
         self._started = 0.0
         self._asked = 0.0  # as Chat._asked: the terminal's open question holds elapsed_ms still
         self._parts: list[int] = []  # as Chat._parts
@@ -1926,9 +1928,19 @@ class LinkedChat:
             return list(self._transcript[-max(1, min(limit, 200)):])
 
     # -- phone → terminal
-    def queue(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
-        self._speak.append(speak)
+    def queue(self, text: str, speak: bool, voice: bool, talk: bool = False, push_title: str = "") -> None:
+        if push_title:
+            with self._lock:
+                self._scheduled.append((text, push_title))
         self.link.send({"type": "message", "text": text, "speak": speak, "voice": voice, "talk": talk})
+
+    def _take_title(self, text: str) -> str:
+        with self._lock:  # the terminal's reader thread and the phone can both take a message out
+            for i, (prompt, title) in enumerate(self._scheduled):
+                if prompt == text:
+                    del self._scheduled[i]
+                    return title
+        return ""
 
     def remind(self, text: str) -> None:
         """A reminder falling due: a note in the terminal window and on the phones showing it."""
@@ -1947,6 +1959,7 @@ class LinkedChat:
         if not self.link:
             return False
         self.link.send({"type": "unqueue", "text": text})
+        self._take_title(text)
         return True
 
     def steer(self, text: str) -> bool:
@@ -2019,6 +2032,7 @@ class LinkedChat:
                 self._asked = 0.0
         if kind == "start":
             self.busy, self.partial, self.user_text = True, "", ev.get("text", "")
+            self._push_title = self._take_title(self.user_text)
             self.agents, self.tools, self._steers = {}, {}, []
             self.updated = self._started = time.time()
             self._asked, self._parts = 0.0, []
@@ -2078,6 +2092,9 @@ class LinkedChat:
             self.busy = bool(ev.get("busy"))
             ev.setdefault("history_id", self.history_id)
             self.post(ev)
+            if self._push_title:
+                title, self._push_title = self._push_title, ""
+                self.hub.push(title, ev.get("error") or reply or "Done.", self.id)
             self.log(f"  {'✗ ' + ev['error'] if ev.get('error') else '✓'} {(time.time() - self._started):.1f} s")
             self.hub.post(self.summary())
             return
@@ -2091,6 +2108,7 @@ class LinkedChat:
             self.tools[ev["id"]] = frame
             ev = {**ev, "at": frame["at"]}
         elif kind == "steered":
+            self._take_title(ev.get("text") or "")
             self._steers.append((len(self.partial), ev.get("text") or "", len(self.agents)))
             _split_timer(self)
         self.post(ev)  # agent, tool, steered, question, note, error: straight through
@@ -2167,7 +2185,6 @@ class Hub:
         from vision.scheduled import Schedule
 
         self.schedule = Schedule()
-        self._push_done: dict[str, tuple[str, int]] = {}  # chat id → (task title, replies due before the task's own)
         self._asks_pushed: dict[str, float] = {}  # chat id → when the form pushed for it was asked (_watch_asks)
         from vision.watchers import Watches
 
@@ -2547,19 +2564,16 @@ class Hub:
         if task.get("kind") == "reminder":
             return self.remind(task, home)
         if home is not None:
-            # Back in the chat it was set from, behind whatever that chat is doing. The push carries
-            # this turn's reply, not the one already under way.
             chat = home
-            self._push_done[chat.id] = (title, int(chat.busy) + len(getattr(chat, "_pending", ())))
-            chat.queue(f"[Scheduled: {title}] {task['prompt']}", speak=False, voice=False)
+            prompt = f"[Scheduled: {title}] {task['prompt']}"
         else:
             chat = self.open_chat(brain, cfg, title=task.get("title") or "", note=note)
             if chat.journal:
                 chat.journal.append("scheduled", task_id=task["id"])
             chat.updated = time.time()
             self.post(chat.summary())
-            self._push_done[chat.id] = (title, 0)
-            chat.queue(task["prompt"], speak=False, voice=False)
+            prompt = task["prompt"]
+        chat.queue(prompt, speak=False, voice=False, push_title=title)
         self.schedule.ran(task["id"], chat.id)
         self.post({"type": "toast", "text": f"Scheduled: {title} started"})
         self.post({"type": "scheduled"})
@@ -3845,14 +3859,6 @@ class Hub:
 
     # -- event fan-out (events queued from any thread, sent in order from the loop)
     def post(self, ev: dict) -> None:
-        if ev.get("type") == "done" and ev.get("chat") in self._push_done:
-            # A scheduled task's reply is in: tell the phones, which may have the app shut.
-            title, before = self._push_done[ev["chat"]]
-            if before > 0:
-                self._push_done[ev["chat"]] = (title, before - 1)
-            else:
-                del self._push_done[ev["chat"]]
-                self.push(title, ev.get("error") or ev.get("text") or "Done.", ev["chat"])
         if self.loop and self.events:
             self.loop.call_soon_threadsafe(self.events.put_nowait, ev)
 

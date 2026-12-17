@@ -204,26 +204,68 @@ class FiringTest(unittest.TestCase):
     def test_a_task_runs_in_its_chat_and_pushes_that_reply(self):
         from unittest.mock import Mock, patch
 
+        from vision.server import LinkedChat
+
         with tempfile.TemporaryDirectory() as d:
             hub = self._hub(d)
-            chat = Mock(id="c1", closed=False, busy=True, _pending=[])
-            hub.chats = {"c1": chat}
-            task = hub.schedule.upsert({"prompt": "check the build", "repeat": "daily", "time": "08:00", "chat": "c1"})
+            chat = LinkedChat(hub, {"pid": 1})
+            chat.link = Mock()
+            hub.chats = {chat.id: chat}
+            chat.on_event({"type": "start", "text": "earlier"})
+            task = hub.schedule.upsert({"prompt": "check the build", "repeat": "daily", "time": "08:00", "chat": chat.id})
             self.assertIs(hub.run_task(task), chat)
-            chat.queue.assert_called_once_with(f"[Scheduled: {task['title']}] check the build", speak=False, voice=False)
-            self.assertEqual(hub.schedule.get(task["id"])["last_chat"], "c1")
-            hub.post({"type": "done", "chat": "c1", "text": "the reply already under way"})
+            prompt = chat.link.send.call_args.args[0]["text"]
+            self.assertEqual(prompt, f"[Scheduled: {task['title']}] check the build")
+            self.assertEqual(hub.schedule.get(task["id"])["last_chat"], chat.id)
+            chat.on_event({"type": "done", "text": "the reply already under way"})
+            chat.on_event({"type": "start", "text": "unrelated"})
+            chat.on_event({"type": "done", "text": "another reply"})
             self.assertEqual(hub.pushed, [])
-            hub.post({"type": "done", "chat": "c1", "text": "build is green"})
-            hub.post({"type": "done", "chat": "c1", "text": "a later turn"})
-            self.assertEqual(hub.pushed, [(task["title"], "build is green", "c1")])
+            chat.on_event({"type": "start", "text": prompt})
+            chat.on_event({"type": "done", "text": "build is green"})
+            hub.run_task(task)
+            self.assertTrue(chat.unqueue(prompt))
+            chat.on_event({"type": "start", "text": prompt})
+            chat.on_event({"type": "done", "text": "a later turn"})
+            self.assertEqual(hub.pushed, [(task["title"], "build is green", chat.id)])
             # Its chat has gone: a fresh one, as a task from the phone's form gets.
             hub.chats = {}
             fresh = Mock(id="c2", journal=None, title="t")
             with patch.object(hub, "open_chat", return_value=fresh) as opened:
                 self.assertIs(hub.run_task(task, brain=Mock(), cfg=hub.cfg), fresh)
             opened.assert_called_once()
-            fresh.queue.assert_called_once_with("check the build", speak=False, voice=False)
+            fresh.queue.assert_called_once_with("check the build", speak=False, voice=False, push_title=task["title"])
+
+    def test_each_scheduled_turn_pushes_its_own_reply_in_a_busy_chat(self):
+        import asyncio
+        from unittest.mock import Mock, patch
+
+        from tests.test_server import _StubBrain
+
+        async def run(hub):
+            hub.cfg.brain.checkpoints = False
+            brain = _StubBrain(hub.cfg.brain, delay=0)
+            chat = hub.open_chat(brain, hub.cfg, title="Builds")
+            chat.queue("in progress", speak=False, voice=False)
+            for title in ("first", "removed", "last"):
+                task = hub.schedule.upsert({"prompt": title, "chat": chat.id, "repeat": "daily", "time": "08:00"})
+                hub.run_task(task)
+                chat.queue("ordinary", speak=False, voice=False)
+            self.assertTrue(chat.unqueue("[Scheduled: removed] removed"))
+            await chat._turn_task
+            self.assertEqual(hub.pushed, [(t, f"echo: [Scheduled: {t}] {t}", chat.id) for t in ("first", "last")])
+
+            # A scheduled task needs a separate reply even when this model accepts mid-turn input.
+            chat.queue("busy", speak=False, voice=False)
+            chat._driver = Mock()
+            hub.run_task(task)
+            chat._driver.steer.assert_not_called()
+            await chat._turn_task
+            self.assertEqual(hub.pushed[2:], [("last", "echo: [Scheduled: last] last", chat.id)])
+
+        with tempfile.TemporaryDirectory() as d, patch("vision.server.warm_soon"), \
+                patch("vision.usage.usage_seen", return_value=None), patch("vision.server._record_agents"):
+            asyncio.run(run(self._hub(d)))
 
     def test_a_reminder_notes_its_chat_and_pushes_without_a_turn(self):
         from unittest.mock import Mock, patch
