@@ -794,7 +794,7 @@ class Brain:
         # work again. The terminal closes the reply meanwhile and lets messages straight in.
         self.on_background: Callable[[str], None] | None = None
         # Given each edit tool's structured result (a file written or edited: filePath, type, structuredPatch,
-        # originalFile), the main conversation's and its subagents' alike: the Changes sheet records the files.
+        # originalFile), the main conversation's and its subagents' alike: checkpoints.EditRecorder records the files.
         self.on_edit: Callable[[dict], None] | None = None
         self.workdir = os.path.abspath(os.path.expanduser(cfg.workdir)) if cfg.workdir else os.getcwd()
         self.last_usage: dict | None = None

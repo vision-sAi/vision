@@ -159,7 +159,6 @@ class RepoTests(Base):
             checkpoints.save("claude", "s1", [cp])
             (back,) = checkpoints.load("claude", "s1")
         self.assertEqual((back.after, back.kind, back.edits), ("u", "undo", cp.edits))
-        self.assertNotEqual(back.key, checkpoints.Checkpoint(tree="t", root=self.repo, at=2.0).key, "unique per reply")
 
 
 class RecorderTests(Base):
@@ -192,7 +191,6 @@ class RecorderTests(Base):
         _write(self.outside, "notes.md", "keep\nadded\n")
         rec.saw({"filePath": path, "structuredPatch": [{"oldStart": 1, "newStart": 1, "lines": [" keep", "+added"]}]})
         cp = checkpoints.Checkpoint(tree="", root=self.outside, at=5.0, text="x", edits=rec.finish())
-        self.assertTrue(cp.key.startswith("edits-"))
         _record, done, _left = checkpoints.undo(cp)
         self.assertEqual(done, [path])
         self.assertEqual(_read(self.outside, "notes.md"), "keep\n")
