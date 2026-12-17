@@ -4944,7 +4944,7 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/phone/action", dependencies=[Depends(bearer)])
     async def phone_action(body: dict) -> dict:
-        """`vision phone …`: {action, args, chat?}, done on the iPhone that chat is held on; answers once it has."""
+        """`vision phone …`: {action, args, chat?}, done on the phone that chat is held on; answers once it has."""
         from vision.phoneactions import ACTIONS, PhoneUnavailable
 
         action, args = str(body.get("action") or ""), body.get("args")

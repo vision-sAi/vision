@@ -4581,14 +4581,14 @@ def pair():
         raise typer.Exit(1)
 
 
-phone_app = typer.Typer(help="Do something on the iPhone with the Vision app open: music, timers, alarms, apps and Shortcuts.",
+phone_app = typer.Typer(help="Do something on the phone with the Vision app open: music, timers, alarms, apps and Shortcuts.",
                         no_args_is_help=True)
 app.add_typer(phone_app, name="phone")
 
 
 def _phone(action: str, **args) -> None:
     body = {"action": action, "args": args, "chat": os.environ.get("VISION_CHAT", "")}
-    print(_serve_call("/phone/action", body, why="the iPhone is reached through it")["text"])
+    print(_serve_call("/phone/action", body, why="the phone is reached through it")["text"])
 
 
 def _one_of(value: str, allowed: tuple[str, ...], what: str) -> str:

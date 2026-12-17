@@ -1,4 +1,4 @@
-"""Things the computer asks the iPhone app to do (`vision phone …`): play music, set a timer or an alarm, open an
+"""Things the computer asks the phone app to do (`vision phone …`): play music, set a timer or an alarm, open an
 app, a website or a Shortcut. The app has the code for them already (PhoneActions.swift, what Apple's model on the
 phone uses); this gets a request to the right phone and its answer back.
 
@@ -43,7 +43,7 @@ class PhoneActions:
     def pick(self, action: str, chat: str = ""):
         """The phone the chat is being held on, else the one heard from last."""
         if not self._can:
-            raise PhoneUnavailable("No iPhone has Vision open, so nothing can be done on it. Vision has to be on screen there (or on a call).")
+            raise PhoneUnavailable("No phone has Vision open, so nothing can be done on it. Vision has to be on screen there (or on a call).")
         order = [self._talking.get(chat), *reversed(self._can)]
         ws = next((w for w in order if w is not None and action in self._can.get(w, ())), None)
         if ws is None:
@@ -60,14 +60,14 @@ class PhoneActions:
                 await ws.send_json({"type": "phone_action", "id": rid, "action": action, "args": args})
             except Exception:  # noqa: BLE001  (the socket went as we wrote)
                 self.left(ws)
-                raise PhoneUnavailable("The iPhone dropped off before it could be asked.") from None
+                raise PhoneUnavailable("The phone dropped off before it could be asked.") from None
             ok, text = await asyncio.wait_for(answer, timeout)
         except asyncio.TimeoutError:
-            raise PhoneUnavailable("The iPhone didn't answer, so it may or may not have happened. It may be waiting on a permission prompt, or locked.") from None
+            raise PhoneUnavailable("The phone didn't answer, so it may or may not have happened. It may be waiting on a permission prompt, or locked.") from None
         finally:
             self._waiting.pop(rid, None)
         if not ok:
-            raise PhoneUnavailable(text or "The iPhone couldn't do it.")
+            raise PhoneUnavailable(text or "The phone couldn't do it.")
         return text or "Done."
 
     def answered(self, rid: str, ok: bool, text: str) -> bool:
