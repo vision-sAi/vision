@@ -83,12 +83,6 @@ class Checkpoint:
     def label(self) -> str:
         return self.text or "(no message)"
 
-    @property
-    def key(self) -> str:
-        """What the Changes sheet's by-reply rows call it (…/undo takes it): unique per reply, where the tree alone is
-        not (two replies that changed nothing share one). …/rewind still takes the tree."""
-        return f"{self.tree or 'edits'}-{int(self.at * 1000)}"
-
 
 class CheckpointError(RuntimeError):
     pass
@@ -712,7 +706,7 @@ class EditRecorder:
 
 
 def edit_files(cp: Checkpoint) -> list[dict]:
-    """The recorded edits of a checkpoint as the Changes sheet lists files: {path, added, removed, patch},
+    """The recorded edits of a checkpoint as a list of files: {path, added, removed, patch},
     `patch` a unified diff ("" for a binary file). Raises CheckpointError when a saved copy is gone."""
     import difflib
 
