@@ -591,10 +591,10 @@ class WidgetTests(unittest.TestCase):
                           {"id": "b", "title": "Old idea", "state": "idle", "updated": 2}],
                    "p2": [{"id": "c", "title": "Pick a database", "state": "landing", "updated": 3},
                           {"id": "d", "title": "Land the docs", "state": "ready_for_review", "updated": 4}]}
-        hub.projects = SimpleNamespace(list=lambda: [{"id": "p1", "title": "Vision"}, {"id": "p2", "title": "Homelab"}],
-                                       root=Path("/nonexistent"))
+        projects = [{"id": "p1", "title": "Vision"}, {"id": "p2", "title": "Homelab"}]
+        hub.projects = SimpleNamespace(list=lambda include_archived=False: projects, root=Path("/nonexistent"))
         hub.threads = {pid: SimpleNamespace(list=lambda ts=ts: ts, suspend=lambda: None) for pid, ts in threads.items()}
-        hub.schedule = SimpleNamespace(list=lambda: list(tasks))
+        hub.schedule = SimpleNamespace(list=lambda: list(tasks), due=lambda: [])
         self.usage_reads = 0
 
         def usage_all(cfg, brain):
@@ -681,7 +681,7 @@ class WidgetTests(unittest.TestCase):
             self.assertEqual(tc.get("/widgets").status_code, 401)
             body = tc.get("/widgets", headers={"Authorization": "Bearer tok"}).json()
             self.assertEqual(body["threads"]["working"], 2)
-            hub.projects.list = lambda: []  # hello lists each project in full, which these stand-ins can't
+            hub.projects.list = lambda include_archived=False: []  # hello lists each project in full
             self.assertTrue(tc.get("/health", headers={"Authorization": "Bearer tok"}).json()["widgets"])
 
 
