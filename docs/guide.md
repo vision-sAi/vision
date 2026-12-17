@@ -234,14 +234,8 @@ files are kept for 30 days, and which belong to which conversation is kept in
 `~/.local/state/vision/checkpoints.json`, so a resumed conversation can still `/diff`. `checkpoints = false`
 under `[brain]` switches them off.
 Chats run by `vision serve` (the desktop app's and the phone's) take the same checkpoints, under the same
-conversation, so a resumed terminal session can `/diff` them too. In the desktop app the **Changes** button at
-the top of a chat opens the Changes sheet: each reply that changed files, newest first, with the time and each
-changed file's +/- counts, and between replies what changed while none ran (by you or another app, marked "not
-from a reply", with no Undo). Click one for its diffs, **Undo this reply** (as `/undo`) and **Undo everything
-since** (as `/rewind`), each after a yes. Both are refused while the chat is replying (the sheet says so), and a
-chat open in a terminal has no Changes button: use `/diff`, `/undo` and `/rewind` there. With nothing changed yet
-the sheet says "No changes yet". The phone apps show what has changed since each message, with the whole-folder
-Undo.
+conversation, so a resumed terminal session can `/diff`, `/undo` and `/rewind` them too. In the phone apps the
+**Changes** button at the top of such a chat lists what each reply changed, with Undo.
 You can cut a spoken reply short by voice (`barge_in` under `[listen]`, in `/talk`, `vision talk` and
 with the wake word on): `"wake"` (the default) means say "Vision" — a tiny CPU Whisper keeps listening
 over Vision's own voice, so it works on speakers, and "Vision, what about Mars?" runs straight away, while
