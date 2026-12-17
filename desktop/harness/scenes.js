@@ -321,6 +321,28 @@
   const memEditor = () => document.querySelector(".mem-edit");
 
   window.SCENES = {
+    // A message sent into a running reply splits it; the server still counts every step's place from the reply's start.
+    steered: { chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
+      { wait: 200, frame: { type: "start", chat: "c1", text: "Build it" } },
+      { frame: { type: "delta", chat: "c1", text: "Handing Android to a helper. 🤖" } },
+      { frame: { type: "agent", chat: "c1", id: "a1", kind: "general-purpose", label: "Build Android", at: 30 } },
+      { frame: { type: "tool", chat: "c1", id: "s1", name: "Bash", detail: "make", done: false, at: 30 } },
+      { frame: { type: "steered", chat: "c1", text: "I made two PRs" } },
+      { frame: { type: "delta", chat: "c1", text: "Noted, checking them." } },
+      { frame: { type: "tool", chat: "c1", id: "s2", name: "Bash", detail: "git fetch", done: true, at: 51 } },
+      { frame: { type: "delta", chat: "c1", text: "\n\nBoth merge cleanly, so I'll open one PR for you to merge." } },
+      { wait: 300, frame: { type: "agent", chat: "c1", id: "a1", kind: "general-purpose", label: "Build Android", tools: 3, done: true, at: 30 } },
+      { frame: { type: "tool", chat: "c1", id: "s1", name: "Bash", detail: "make", done: true, at: 30 } },
+      { wait: 900, check: "steps begun before the message finish in the part above, and only there", fn: () => {
+        const parts = [...document.querySelectorAll(".msg.assistant")];
+        return parts.length === 2 && parts[0].querySelector(".steps-text").textContent === "Ran a command, sent an agent"
+          && [...parts[1].querySelectorAll(".cards")].map((e) => e.textContent.includes("git fetch")).join() === "true"; } },
+      { check: "a step after the message sits between the paragraphs it ran between", fn: () => {
+        const t = [...document.querySelectorAll(".msg.assistant")].pop().textContent;
+        return t.indexOf("checking them.") < t.indexOf("git fetch") && t.indexOf("git fetch") < t.indexOf("Both merge cleanly"); } },
+      { check: "and no card cuts a sentence", fn: () => [...document.querySelectorAll(".msg.assistant p")].some((e) => e.textContent === "Both merge cleanly, so I'll open one PR for you to merge.") },
+    ] },
     chat: { ...base, steps: [
       { wait: 300, check: "the composer shows how full the chat's context is", fn: () => !document.querySelector("#context").hidden && document.querySelector("#context-text").textContent === "42%" },
       { check: "the model pill leaves room for the tail of a g", fn: () => { const t = document.querySelector("#model-text"); return t.textContent.endsWith("High") && t.scrollHeight <= t.clientHeight; } },

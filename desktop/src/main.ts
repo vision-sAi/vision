@@ -26,7 +26,7 @@ import { closeSetup, firstRun, setupInit, step } from "./setup";
 import { initFind, openFind, refreshFind } from "./find";
 import { initCompact, setCompactAvailable } from "./compact";
 import {
-  Agent, Json, Msg, agentOf, drawMsg, el, markdown, planOf, setPictureLoader, setPictureViewer, splitAttachments, toolOf,
+  Json, Msg, agentOf, drawMsg, el, markdown, planOf, setPictureLoader, setPictureViewer, splitAttachments, toolOf,
   placeFixed, updateAgent, updateTool,
 } from "./render";
 
@@ -202,6 +202,20 @@ function streamingMsg(chat: string): Msg | undefined {
   return undefined;
 }
 
+/** The live bubble a step's row is in, to be drawn afresh: one that began before a message was sent into the reply stays in the
+ * part above it. Only the running turn is searched, as a helper woken in a later turn keeps its id. */
+function holding(chat: string, has: (m: Msg) => boolean): Msg | undefined {
+  const m = (transcripts.get(chat) ?? []).slice(liveStart.get(chat) ?? 0).reverse().find((m) => m.role === "assistant" && has(m));
+  if (m) rendered.delete(m);
+  return m;
+}
+
+/** A new step's row, placed in this bubble: the server counts `at` from the start of the whole reply. */
+function placed<T extends { at?: number }>(step: T, m: Msg): T {
+  if (step.at !== undefined) step.at = Math.max(0, step.at - (m.from ?? 0));
+  return step;
+}
+
 const blank = (role: Msg["role"], text = ""): Msg => ({ role, text, tools: [], agents: [] });
 
 function handle(ev: Json) {
@@ -364,7 +378,7 @@ function handle(ev: Json) {
       settle(m);
       m.streaming = false; m.status = "";
       list.push(blank("user", ev.text ?? ""));
-      list.push({ ...blank("assistant"), streaming: true, status: "Working…" });
+      list.push({ ...blank("assistant"), streaming: true, status: "Working…", from: (m.from ?? 0) + Array.from(m.text).length });
       // It sits in the reply now, so its queued bubble goes (an older server doesn't resend the queue).
       const c = chats.get(chat);
       if (c?.queued) {
@@ -378,15 +392,15 @@ function handle(ev: Json) {
     case "tool": {
       const m = streamingMsg(chat);
       if (!m) break;
-      const t = m.tools.find((x) => x.id === ev.id);
-      if (t) updateTool(t, ev); else m.tools.push(toolOf(ev));
+      const t = holding(chat, (x) => x.tools.some((y) => y.id === ev.id))?.tools.find((x) => x.id === ev.id);
+      if (t) updateTool(t, ev); else m.tools.push(placed(toolOf(ev), m));
       break;
     }
     case "agent": {
       const m = streamingMsg(chat);
       if (!m) break;
-      const a: Agent | undefined = m.agents.find((x) => x.id === ev.id);
-      if (a) updateAgent(a, ev); else m.agents.push(agentOf(ev));
+      const a = holding(chat, (x) => x.agents.some((y) => y.id === ev.id))?.agents.find((x) => x.id === ev.id);
+      if (a) updateAgent(a, ev); else m.agents.push(placed(agentOf(ev), m));
       break;
     }
     case "question":
