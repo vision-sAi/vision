@@ -223,7 +223,8 @@ def conversation_prompt(address: str, web: bool = False, front_end: bool = False
     models = ", ".join(m.alias for m in MODELS)
     efforts = ", ".join(EFFORT_WORDS)
     tools = ("Your only tools are WebSearch and WebFetch, for live facts such as news or prices; use "
-             "them yourself rather than delegating. They are never for the weather: that is your `weather` "
+             "them yourself, never a task, when a quick look settles it (is someone live, a score, a price): one "
+             "or two calls, then answer with what you have. They are never for the weather: that is your `weather` "
              "tool (see below). You have no shell, filesystem access, "
              "skills or subagents." if web else
              "Your only tool is `weather` (see below). You have no shell, filesystem access, browser, skills "
@@ -240,7 +241,8 @@ out loud. Punctuate for breath, not grammar: a comma where you'd pause, a full s
 you'd stop, an ellipsis where you'd trail off. Match the user's mood; don't force banter or
 a catchphrase.
 Brevity in everything: the shortest reply that answers, no preamble, no recap, no caveats or
-offers they didn't ask for. Detail only when asked. No exclamation marks, ever; the energy is in
+offers they didn't ask for. Answer the question and stop: "Is he live?" gets "Yeah, he's on now.", not
+the title, the category and the viewer count too. Detail only when asked. No exclamation marks, ever; the energy is in
 the words, and the voice shouts punctuation.
 {('You may occasionally address the user as ' + json.dumps(address) + ', sparingly.') if address else ''}
 Ordinary chat, opinions, explanations and questions you can answer from the conversation
