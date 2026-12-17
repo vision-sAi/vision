@@ -437,6 +437,94 @@ class CheckUpdateNowTests(unittest.TestCase):
         self.assertEqual(sent, [{"type": "update", "update": "vision upgrade"}, {"type": "update", "update": None}])
 
 
+class CliUpdateTests(unittest.TestCase):
+    """GET /clis and POST /clis/update: Settings' rows for Claude Code, Codex and Grok."""
+
+    def setUp(self):
+        import threading
+        from unittest import mock
+        from fastapi.testclient import TestClient
+        from vision import clis
+        from vision.config import Config
+
+        cfg = Config()
+        hub = server.Hub(cfg, _StubBrain(cfg.brain), "tok", log=lambda *_: None, open_initial=False)
+        self.client = TestClient(server.create_app(hub))
+        self.auth = {"Authorization": "Bearer tok"}
+        self.current = {"claude": "2.1.0", "codex": "0.155.1"}
+        self.latest = {"claude": "2.2.0", "codex": "0.155.1"}
+        self.release = threading.Event()
+        self.runs = []
+        self.result = clis.UpdateResult("claude", "2.1.0", "2.2.0", 0)
+
+        def find(provider):
+            if provider not in self.current:
+                raise FileNotFoundError(provider)
+            return provider
+
+        def check(provider, *, max_age):
+            return clis.UpdateCheck(provider, self.current[provider], self.latest[provider])
+
+        def update(provider):
+            self.runs.append(provider)
+            self.release.wait(10)
+            self.current[provider] = self.result.after
+            return self.result
+
+        for name, fake in (("find_cli", find), ("check_update", check), ("update_cli", update)):
+            patcher = mock.patch.object(clis, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(self.release.set)
+
+    def rows(self):
+        return {r["provider"]: r for r in self.client.get("/clis", headers=self.auth).json()["clis"]}
+
+    def start(self, provider="claude"):
+        return self.client.post("/clis/update", headers=self.auth, json={"provider": provider}).status_code
+
+    def finish(self):
+        self.release.set()
+        for _ in range(200):
+            row = self.rows()["claude"]
+            if not row["updating"]:
+                return row
+            time.sleep(0.01)
+        self.fail("the update never ended")
+
+    def test_only_installed_ones_are_listed_and_only_a_newer_release_is_offered(self):
+        rows = self.rows()
+        self.assertEqual(list(rows), ["claude", "codex"])
+        self.assertEqual((rows["claude"]["version"], rows["claude"]["latest"]), ("2.1.0", "2.2.0"))
+        self.assertIsNone(rows["codex"]["latest"])
+
+    def test_an_update_runs_once_in_the_background(self):
+        self.assertEqual([self.start(), self.start()], [200, 200])
+        self.assertTrue(self.rows()["claude"]["updating"])
+        row = self.finish()
+        self.assertEqual((row["version"], row["latest"], row["failed"]), ("2.2.0", None, ""))
+        self.assertEqual(self.runs, ["claude"])
+
+    def test_a_failure_says_why(self):
+        from vision import clis
+
+        self.result = clis.UpdateResult("claude", "2.1.0", "2.1.0", 1, output="fetching\nno permission")
+        self.start()
+        self.assertIn("no permission", self.finish()["failed"])
+
+    def test_an_updater_that_changed_nothing_is_not_called_done(self):
+        from vision import clis
+
+        self.result = clis.UpdateResult("claude", "2.1.0", "2.1.0", 0)
+        self.start()
+        self.assertIn("left it on 2.1.0", self.finish()["failed"])
+
+    def test_it_takes_only_known_providers_and_the_key(self):
+        self.assertEqual(self.start("rm"), 400)
+        self.assertEqual(self.client.get("/clis").status_code, 401)
+        self.assertEqual(self.runs, [])
+
+
 if __name__ == "__main__":
     unittest.main()
 
