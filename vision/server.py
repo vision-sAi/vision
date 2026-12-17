@@ -1154,7 +1154,7 @@ class Chat:
                 and not self.hub.restarting and self.steer(text)):
             return  # Claude at work: into its own queue, taken at its next step (as Claude Code does)
         if self.journal:
-            self.journal.append("queued", text=text)
+            self.journal.append("queued", text=text, **({"push_title": push_title} if push_title else {}))
         if self.busy or self.hub.restarting:
             # A restart already under way: the journal carries it over and the new process runs it.
             self._pending.append((text, speak, voice, talk, push_title))
@@ -1163,10 +1163,10 @@ class Chat:
         self.busy = True  # reserve the turn before yielding to a scheduled task
         self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk, push_title))
 
-    def resume_queued(self, texts: list[str]) -> None:
+    def resume_queued(self, turns: list[tuple[str, str]]) -> None:
         """Run messages that were queued when a graceful restart took the last process down (their
         `queued` records are already in the journal, so they are not journalled again)."""
-        self._pending.extend((text, False, False, False, "") for text in texts if text)
+        self._pending.extend((text, False, False, False, title) for text, title in turns if text)
         if not self.busy and self._pending:
             self.busy = True
             self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
@@ -1204,7 +1204,11 @@ class Chat:
             return False
         for i, item in enumerate(self._pending):
             if item[0] == text:
+                # The steer_attempt now covers this message. If the turn ends before it
+                # lands, it gets a fresh queued record when it goes back to the front.
                 del self._pending[i]
+                if self.journal:
+                    self.journal.append("unqueued", text=text)
                 break
         if hasattr(self._driver, "take_untaken_steers"):
             # Claude holds it until its next step: the reply splits when it takes it in, not now.
@@ -1218,7 +1222,6 @@ class Chat:
         """A steered message reached the model: it sits in the reply where it went in."""
         if self.journal:
             self.journal.append("steered", text=text)
-            self.journal.append("unqueued", text=text)
         if text in self._sent:
             self._sent.remove(text)
         self._steers.append((len(self.partial), text, len(self.agents)))
@@ -1696,8 +1699,8 @@ class Chat:
         self._sent = []
         for t in reversed(untaken):  # the turn ended before Claude took them in: they run next instead
             if self.journal:
+                self.journal.append("queued", text=t, front=True)
                 self.journal.append("steer_failed", text=t)
-                self.journal.append("queued", text=t)
             self._pending.appendleft((t, False, False, False, ""))
         if self.journal:
             self.journal.append("done", text=reply, error=error,
@@ -2168,7 +2171,7 @@ class Hub:
         self.restart_wanted = ""  # who asked for a graceful restart (see request_restart); "" = none
         self.restarting = False  # every chat went quiet and the new process is on its way
         self.exec_restart = None  # what replaces this process (serve sets it); None = just log
-        self._resume: list[tuple[Chat, list[str]]] = []  # messages a graceful restart carried over, run at startup
+        self._resume: list[tuple[Chat, list[tuple[str, str]]]] = []  # messages a graceful restart carried over, run at startup
         # The other way round: terminal windows following one of this process's chats (remote.py), by
         # chat id, each socket with its process's pid, and when a window was launched for a chat that
         # has not dialled in yet. "Open on computer" opens one window per chat.
@@ -2322,7 +2325,7 @@ class Hub:
                 if project := self.projects.by_chat(chat_id):
                     chat.set_project(project)  # a project only remembers its chat's id: the tag comes back here
                 if graceful and state["pending"]:
-                    self._resume.append((chat, list(state["pending"])))
+                    self._resume.append((chat, state["pending_turns"]))
                 elif state["pending"] and chat.journal:
                     # Recovery showed these as lost. Retire them durably so a later
                     # graceful restart cannot silently run them after the user retries.
@@ -4344,8 +4347,8 @@ def create_app(hub: Hub) -> FastAPI:
         asyncio.create_task(hub._watch_voice_idle())
         asyncio.create_task(hub._watch_asks())
         asyncio.create_task(hub._watch_watches())
-        for chat, texts in hub._resume:
-            chat.resume_queued(texts)
+        for chat, turns in hub._resume:
+            chat.resume_queued(turns)
         hub._resume.clear()
         hub.restore_threads()
         hub.warm_up()
