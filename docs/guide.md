@@ -234,8 +234,7 @@ files are kept for 30 days, and which belong to which conversation is kept in
 `~/.local/state/vision/checkpoints.json`, so a resumed conversation can still `/diff`. `checkpoints = false`
 under `[brain]` switches them off.
 Chats run by `vision serve` (the desktop app's and the phone's) take the same checkpoints, under the same
-conversation, so a resumed terminal session can `/diff`, `/undo` and `/rewind` them too. In the phone apps the
-**Changes** button at the top of such a chat lists what each reply changed, with Undo.
+conversation, so a resumed terminal session can `/diff`, `/undo` and `/rewind` them too.
 You can cut a spoken reply short by voice (`barge_in` under `[listen]`, in `/talk`, `vision talk` and
 with the wake word on): `"wake"` (the default) means say "Vision" — a tiny CPU Whisper keeps listening
 over Vision's own voice, so it works on speakers, and "Vision, what about Mars?" runs straight away, while

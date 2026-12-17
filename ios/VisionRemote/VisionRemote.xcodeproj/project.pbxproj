@@ -48,7 +48,6 @@
 		9B52E4D7A16C4F38B0D7C3A9 /* VoiceSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F7A91C2D84E4B06A5C1E2F7 /* VoiceSetupView.swift */; };
 		A6CE1ED639E4447A88622115 /* Attachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BA138248F2C6BDFF40DEFCF /* Attachments.swift */; };
 		A77CF38FD8B644BB40140CDF /* NativeKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 388C19847FD6AE9D52DF79FE /* NativeKeyboard.swift */; };
-		7F3D1A2B9C8E4F5061A7B3D9 /* ChangesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A9E2F1B7D3086A5E1C9B42 /* ChangesView.swift */; };
 		B5D75A1D5B82A002ACC1E6D6 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2CCCD71AEC5280DACFECA1 /* ChatView.swift */; };
 		B5FC5DB14069DD7C4850391E /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E47222C40A65C04BF681A349 /* NotificationService.swift */; };
 		C3D9F118D994E37C22B5EB88 /* LibraryViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 021F000B0BFCAEC1CA06DB4F /* LibraryViewer.swift */; };
@@ -129,7 +128,6 @@
 		5B2E9D4A1C7F4E3B8A6D0C21 /* VisionActivity.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VisionActivity.entitlements; sourceTree = "<group>"; };
 		108CE8B06D48FC751D31C5ED /* VisionNotify.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VisionNotify.entitlements; sourceTree = "<group>"; };
 		17CC0072B6275715B93E7D5D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
-		C4A9E2F1B7D3086A5E1C9B42 /* ChangesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangesView.swift; sourceTree = "<group>"; };
 		1A2CCCD71AEC5280DACFECA1 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		261AE2D0F556343ABEFAC5E3 /* PairingScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScanner.swift; sourceTree = "<group>"; };
 		283EBA87A24636A8C5ADC57A /* SessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionsView.swift; sourceTree = "<group>"; };
@@ -275,7 +273,6 @@
 				04AE278F097D843F3BB7CF20 /* CallLiveActivity.swift */,
 				912A7BB15D2FA92B16DC70F3 /* CameraView.swift */,
 				29F9CE045F9435B35877DDF6 /* ChatsView.swift */,
-				C4A9E2F1B7D3086A5E1C9B42 /* ChangesView.swift */,
 				1A2CCCD71AEC5280DACFECA1 /* ChatView.swift */,
 				6666395A0BD358FDD69D32ED /* ComposerField.swift */,
 				FAEE128CDA9004143B2784E7 /* EmojiPanel.swift */,
@@ -498,7 +495,6 @@
 				B0DD1E5CA17A4E0F9C3B2A02 /* Buddy.swift in Sources */,
 				51F8E8F47D02CAD5D802F259 /* CallLiveActivity.swift in Sources */,
 				DE9A241535100F26345725A2 /* CameraView.swift in Sources */,
-				7F3D1A2B9C8E4F5061A7B3D9 /* ChangesView.swift in Sources */,
 				B5D75A1D5B82A002ACC1E6D6 /* ChatView.swift in Sources */,
 				244BD7F2A9D8B456D1257706 /* ChatsView.swift in Sources */,
 				E02EABD73657276830189878 /* ComposerField.swift in Sources */,

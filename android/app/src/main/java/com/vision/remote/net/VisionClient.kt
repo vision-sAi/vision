@@ -5,11 +5,9 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
 import com.vision.remote.core.Address
-import com.vision.remote.core.Changes
 import com.vision.remote.core.Review
 import com.vision.remote.core.Rewrite
 import com.vision.remote.core.ScoutPick
-import com.vision.remote.core.UndoResult
 import com.vision.remote.core.Conversation
 import com.vision.remote.core.FolderListing
 import com.vision.remote.core.LibraryItem
@@ -801,16 +799,6 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
 
     suspend fun threadDiff(thread: ProjectThread, path: String? = null): ThreadDiff =
         ThreadDiff.from(answer(get("projects/${thread.project}/threads/${thread.id}/diff", mapOf("path" to path))))
-
-    /** What each of the chat's replies changed (the Changes sheet), newest first; an older computer answers with what changed since each message. */
-    suspend fun changes(chat: String): Changes = Changes.from(answer(get("chats/$chat/changes", mapOf("by" to "reply"))))
-
-    /** Take back just what one reply changed; files changed since that don't merge come back unless `mode` is "skip" or "force". */
-    suspend fun undo(chat: String, id: String, mode: String = ""): UndoResult =
-        UndoResult.from(answer(post("chats/$chat/undo", if (mode.isEmpty()) json("checkpoint" to id) else json("checkpoint" to id, "mode" to mode))))
-
-    /** The folder put back as it was before checkpoint `id`; refused (409) while the chat replies, with why. */
-    suspend fun rewind(chat: String, id: String) { answer(post("chats/$chat/rewind", json("checkpoint" to id))) }
 
     /** What was said in it: who said it ("user" is Vision) and the words. */
     suspend fun threadTalk(thread: ProjectThread): List<Pair<String, String>> =

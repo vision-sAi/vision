@@ -1108,26 +1108,6 @@ final class VisionClient: ObservableObject {
         return try await JSONDecoder().decode(ThreadDiff.self, from: perform(request("projects/\(project)/threads/\(id)/diff", query: query)))
     }
 
-    /// What each reply of a chat in `vision serve` changed, newest first (the Changes sheet); an older machine answers
-    /// with what changed since each message. A 409 says the chat runs in a terminal.
-    func chatChanges(chat: String) async throws -> ChatChanges {
-        try await JSONDecoder().decode(ChatChanges.self, from: perform(request("chats/\(chat)/changes", query: ["by": "reply"])))
-    }
-
-    /// Take back just what one reply changed (`checkpoint`: a row's id). Files changed since that don't merge come back
-    /// in `conflicts` with `ok` false and nothing touched, unless `mode` is "skip" or "force".
-    func undoChat(chat: String, checkpoint: String, mode: String = "") async throws -> UndoResult {
-        var body: [String: Any] = ["checkpoint": checkpoint]
-        if !mode.isEmpty { body["mode"] = mode }
-        return try await JSONDecoder().decode(UndoResult.self, from: perform(request("chats/\(chat)/undo", method: "POST", json: body)))
-    }
-
-    /// Put the chat's folder back as it was before a checkpoint's message (`id` from chatChanges). A 409 says why
-    /// not (still replying, or a terminal chat); the folder as it was just before becomes the newest checkpoint.
-    func rewindChat(chat: String, checkpoint: String) async throws {
-        _ = try await perform(request("chats/\(chat)/rewind", method: "POST", json: ["checkpoint": checkpoint]))
-    }
-
     /// A thread's conversation as its provider keeps it, in plain words (empty when it can't be read).
     func threadHistory(project: String, id: String) async throws -> [ThreadMessage] {
         struct Body: Decodable { let messages: [ThreadMessage] }
