@@ -2240,6 +2240,9 @@ class Hub:
         self.mirrors: dict[str, dict] = {}
         self._opening: dict[str, float] = {}
         self._signing_in: set[str] = set()  # providers whose login is running here (provider_login)
+        # provider → None while its CLI's updater runs, then what went wrong ("" when nothing did)
+        self._cli_updates: dict[str, str | None] = {}
+        self._cli_updates_lock = threading.Lock()
         self._dedupe_lock = threading.Lock()
         from vision.phoneactions import PhoneActions
 
@@ -3787,6 +3790,56 @@ class Hub:
         known = fresh.available is not None
         return {"update": self.update_how, "known": known, "why": "" if known else selfupdate.blocked()}
 
+    def clis(self) -> list[dict]:
+        """The provider CLIs installed here, for Settings: each one's version, the newest release when a newer
+        one is out, and how its update is going. Asks the network (cached ten minutes), so never on the loop."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from vision import clis
+
+        def row(provider: str) -> dict | None:
+            try:
+                clis.find_cli(provider)
+            except Exception:  # noqa: BLE001 - not installed: the Subscriptions page's business
+                return None
+            with self._cli_updates_lock:
+                updating = self._cli_updates.get(provider, "") is None
+                failed = self._cli_updates.get(provider) or ""
+            # The updater may be swapping the executable right now: don't run it to ask its version.
+            check = clis.UpdateCheck(provider) if updating else clis.check_update(provider, max_age=600)
+            return {"provider": provider, "label": check.label, "version": check.current,
+                    "latest": check.latest if check.available else None, "known": check.available is not None,
+                    "updating": updating, "failed": failed}
+
+        with ThreadPoolExecutor(max_workers=len(clis.PROVIDERS)) as pool:
+            return [r for r in pool.map(row, clis.PROVIDERS) if r]
+
+    def update_cli(self, provider: str) -> None:
+        """Run a provider CLI's own updater on a thread (it can take minutes, longer than an app's request
+        waits); `clis` says how it went. Does nothing while that one is already updating."""
+        from vision import clis
+
+        with self._cli_updates_lock:
+            if self._cli_updates.get(provider, "") is None:
+                return
+            self._cli_updates[provider] = None
+
+        def run() -> None:
+            failed = "the updater stopped"
+            try:
+                result = clis.update_cli(provider)
+                self.log(result.summary())
+                failed = "" if result.ok else result.summary().removeprefix(f"{result.label}: ")
+                if result.ok and not result.changed and clis.check_update(provider, max_age=0).available:
+                    failed = f"its updater ran but left it on {result.after}"
+            except Exception as e:  # noqa: BLE001 - whatever it was, the row says so instead of waiting forever
+                failed = str(e) or type(e).__name__
+            finally:
+                with self._cli_updates_lock:
+                    self._cli_updates[provider] = failed
+
+        threading.Thread(target=run, name=f"update-{provider}", daemon=True).start()
+
     # -- event fan-out (events queued from any thread, sent in order from the loop)
     def post(self, ev: dict) -> None:
         if ev.get("type") == "done" and ev.get("chat") in self._push_done:
@@ -4301,6 +4354,22 @@ def create_app(hub: Hub) -> FastAPI:
     async def update_check() -> dict:
         """Whether a newer Vision is out, asked of the remote now (Hub.check_update_now)."""
         return await asyncio.to_thread(hub.check_update_now)
+
+    @app.get("/clis", dependencies=[Depends(bearer)])
+    async def clis_list() -> dict:
+        """The provider CLIs installed here and whether each has an update (Hub.clis)."""
+        return {"clis": await asyncio.to_thread(hub.clis)}
+
+    @app.post("/clis/update", dependencies=[Depends(bearer)])
+    async def clis_update(body: dict) -> dict:
+        """Start one CLI's own updater ({"provider"}); GET /clis says how it is going."""
+        from vision.clis import PROVIDERS
+
+        provider = str(body.get("provider") or "")
+        if provider not in PROVIDERS:
+            raise HTTPException(status_code=400, detail=f"provider must be one of {', '.join(PROVIDERS)}")
+        hub.update_cli(provider)
+        return {"ok": True}
 
     @app.get("/health", dependencies=[Depends(bearer)])
     async def health() -> dict:

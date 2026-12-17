@@ -979,6 +979,32 @@
         && rowOf("Vision 0.9.3").textContent.includes("Up to date.") && !document.querySelector(".set-command") },
     ] },
 
+    // The provider CLIs under About: Claude Code updates (and is done by the second look), Codex is current,
+    // Grok's last update failed.
+    aboutclis: { ...base, http: {
+      "GET clis": () => {
+        const asked = window.__http.some((r) => r.path === "clis/update");
+        window.__looks = asked ? (window.__looks ?? 0) + 1 : 0;
+        const updating = window.__looks === 1, done = window.__looks > 1;
+        return { clis: [
+          { provider: "claude", label: "Claude Code", version: updating ? null : done ? "2.2.0" : "2.1.0", latest: updating || done ? null : "2.2.0", known: !updating, updating, failed: "" },
+          { provider: "codex", label: "Codex", version: "0.155.1", latest: null, known: true, updating: false, failed: "" },
+          { provider: "grok", label: "Grok CLI", version: "1.0.34", latest: "1.0.36", known: true, updating: false, failed: "no permission to replace grok" },
+        ] };
+      },
+      "POST clis/update": { ok: true },
+    }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=about]" },
+      { wait: 200, check: "a newer CLI offers its update, a current one doesn't", fn: () => rowOf("Claude Code").textContent.includes("2.2.0 is out.")
+        && buttonIn("Claude Code", "Update") && rowOf("Codex").textContent.includes("Up to date.") && !rowOf("Codex").querySelector("button") },
+      { check: "a failed one says why and can be tried again", fn: () => rowOf("Grok CLI").textContent.includes("no permission") && buttonIn("Grok CLI", "Try again") },
+      { run: () => buttonIn("Claude Code", "Update").click() },
+      { wait: 100, check: "updating shows on its row", fn: () => buttonIn("Claude Code", "Updating…")?.disabled },
+      { check: "which asked for that CLI alone", fn: () => JSON.stringify(window.__http.filter((r) => r.path === "clis/update").map((r) => r.body)) === '[{"provider":"claude"}]' },
+      { wait: 2200, check: "and then the new version", fn: () => rowOf("Claude Code").textContent.includes("Claude Code 2.2.0") && !rowOf("Claude Code").querySelector("button") },
+    ] },
+
     connect: { ...base, steps: [{ wait: 300, click: "#computer" }] },
 
     // Scouts (scouts.ts, buddy.ts)
