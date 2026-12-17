@@ -243,7 +243,14 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
 
     meta = records[0]
     history: list[dict] = []
-    pending: list[str] = []
+    pending_turns: list[tuple[str, str]] = []  # text, scheduled notification title
+
+    def take_pending(text: str) -> None:
+        for i, (prompt, _) in enumerate(pending_turns):
+            if prompt == text:
+                del pending_turns[i]
+                return
+
     steer_attempts: list[str] = []
     active: dict | None = None
     has_base = False
@@ -263,12 +270,13 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             history = list(record.get("history") or [])
             has_base = True
         elif kind == "queued":
-            pending.append(record.get("text") or "")
+            turn = (record.get("text") or "", record.get("push_title") or "")
+            if record.get("front"):
+                pending_turns.insert(0, turn)
+            else:
+                pending_turns.append(turn)
         elif kind == "unqueued":
-            try:
-                pending.remove(record.get("text") or "")
-            except ValueError:
-                pass
+            take_pending(record.get("text") or "")
         elif kind == "steer_attempt":
             steer_attempts.append(record.get("text") or "")
         elif kind in ("steered", "steer_failed"):
@@ -281,8 +289,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             if active:
                 history.extend(_interrupted(active))
             text = record.get("text") or ""
-            if text in pending:
-                pending.remove(text)
+            take_pending(text)
             active = {"text": text, "partial": "", "agents": {}, "tools": {}, "steers": []}
         elif active and kind == "delta":
             active["partial"] += record.get("text") or ""
@@ -320,7 +327,11 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     recovery_start = len(history)
     if active:
         history.extend(_interrupted(active))
-    pending.extend(text for text in steer_attempts if text and text not in pending)
+    pending = [text for text, _ in pending_turns]
+    for text in steer_attempts:
+        if text and text not in pending:
+            pending_turns.append((text, ""))
+            pending.append(text)
     from vision.projects import report_note
 
     for text in [] if requeue else pending:
@@ -333,7 +344,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             "workdir": meta.get("workdir") or "",  # "" in journals from before it was saved
             "created": meta.get("at") or updated,
             "updated": updated, "interrupted": bool(active), "pending": pending, "has_base": has_base,
-            "recovery_rows": history[recovery_start:], "handoff": handoff}
+            "pending_turns": pending_turns, "recovery_rows": history[recovery_start:], "handoff": handoff}
 
 
 def _interrupted(active: dict) -> list[dict]:
