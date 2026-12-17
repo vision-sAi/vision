@@ -25,19 +25,21 @@ data class Look(val name: String = "", val hue: Int = 205, val trait: String = "
 data class Schedule(
     val repeat: String,  // daily | weekdays | weekly | every
     val time: String = "08:00", val weekday: Int = 0, val everyMinutes: Int = 120, val enabled: Boolean = true, val nextRun: Double? = null,
+    val from: String = "", val until: String = "",  // every: when it starts each day and when it stops; "" for any time
 ) {
     val clock: LocalTime get() = runCatching { LocalTime.parse(time) }.getOrDefault(LocalTime.of(8, 0))
 
     /** What POST /projects/{id}/checkins is sent. */
     fun body(): JsonObject = mapOf(
         "repeat" to repeat, "time" to time.takeIf { repeat != "every" }, "weekday" to weekday.takeIf { repeat == "weekly" },
-        "every_minutes" to everyMinutes.takeIf { repeat == "every" },
+        "every_minutes" to everyMinutes.takeIf { repeat == "every" }, "from" to from.takeIf { repeat == "every" }, "until" to until.takeIf { repeat == "every" },
     ).toJson() as JsonObject
 
     companion object {
         fun from(o: JsonObject?): Schedule? = o?.string("repeat")?.takeIf { it != "off" }?.let { repeat ->
             Schedule(
                 repeat, o.string("time") ?: "08:00", o.int("weekday") ?: 0, o.int("every_minutes") ?: 120, o.bool("enabled") ?: true, o.double("next_run"),
+                o.string("from").orEmpty(), o.string("until").orEmpty(),
             )
         }
     }
@@ -248,7 +250,7 @@ data class Review(
     }
 }
 
-/** What one sentence would make (POST /scouts/draft). `words`: "Runs every morning at 8:00". */
+/** What one sentence would make (POST /scouts/draft). `words`: "Runs every morning at 8 AM and does this each time". */
 data class ScoutDraft(val goal: String, val words: String, val look: Look) {
     companion object {
         fun from(o: JsonObject) = ScoutDraft(o.string("goal").orEmpty(), o.string("words").orEmpty(), Look.from(o.obj("scout")))
@@ -330,7 +332,7 @@ private fun soon(seconds: Double, now: ZonedDateTime, locale: Locale): String {
     }
 }
 
-/** "Every day at 8:00 AM", "Every 2 hours", "Off". */
+/** "Every day at 8:00 AM", "Every 2 hours from 9:00 AM to 11:00 PM", "Off". */
 fun Schedule?.words(locale: Locale = Locale.getDefault()): String =
     if (this == null || !enabled) "Off"
-    else ScheduledTask("", "", "", repeat, time, null, weekday, everyMinutes, true, null, "").summary(locale)
+    else ScheduledTask("", "", "", repeat, time, null, weekday, everyMinutes, true, null, "", from = from, until = until).summary(locale)

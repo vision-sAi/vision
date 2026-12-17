@@ -147,7 +147,8 @@ function repeatText(t: Json): string {
     case "weekly": return `${DAYS[(t.weekday ?? 0) % 7]}s at ${at}`;
     case "every": {
       const m = t.every_minutes ?? 60;
-      return m % 60 ? `Every ${m} minutes` : m === 60 ? "Every hour" : `Every ${m / 60} hours`;
+      const often = m % 60 ? `Every ${m} minutes` : m === 60 ? "Every hour" : `Every ${m / 60} hours`;
+      return !t.from ? often : t.until ? `${often} from ${clockText(t.from)} to ${clockText(t.until)}` : `${often}, starting at ${clockText(t.from)}`;
     }
     default: {
       const d = t.date ? new Date(`${t.date}T00:00`) : null;

@@ -51,6 +51,11 @@ class BriefTest(unittest.TestCase):
         cases = {
             "Keep the server tests green, check every morning": ("Keep the server tests green", {"repeat": "daily", "time": "08:00"}),
             "Triage new issues every 2 hours": ("Triage new issues", {"repeat": "every", "every_minutes": 120}),
+            "Create 1 new feature every day at 8pm": ("Create 1 new feature", {"repeat": "daily", "time": "20:00"}),
+            "Add a feature every 6 hours starting at 8pm": ("Add a feature", {"repeat": "every", "every_minutes": 360, "from": "20:00"}),
+            "Every hour from 9am to 11pm, check the site": ("Check the site", {"repeat": "every", "every_minutes": 60, "from": "09:00", "until": "23:00"}),
+            "Triage issues hourly between 9 and 5": ("Triage issues", {"repeat": "every", "every_minutes": 60, "from": "09:00", "until": "17:00"}),
+            "Every 2 hours from 3 sites gather prices": ("From 3 sites gather prices", {"repeat": "every", "every_minutes": 120}),
             "Summarise HN every weekday at 7:30": ("Summarise HN", {"repeat": "weekdays", "time": "07:30"}),
             "Digest new Rust crates every friday at 5pm": ("Digest new Rust crates", {"repeat": "weekly", "weekday": 4, "time": "17:00"}),
             "Ping me every evening at 6 with what changed": ("Ping me with what changed", {"repeat": "daily", "time": "18:00"}),
@@ -64,9 +69,12 @@ class BriefTest(unittest.TestCase):
     def test_the_words_the_apps_show(self):
         w = lambda text: projects.brief_words(projects.parse_brief(text))  # noqa: E731
         self.assertEqual(w("Fix the tray icon"), "Runs when you start it")
-        self.assertEqual(w("Read the news every morning"), "Runs every morning at 8:00")
-        self.assertEqual(w("Triage issues hourly"), "Runs every hour")
-        self.assertEqual(w("Digest crates every friday at 5pm"), "Runs every Friday at 17:00")
+        self.assertEqual(w("Read the news every morning"), "Runs every morning at 8 AM and does this each time")
+        self.assertEqual(w("Triage issues hourly"), "Runs every hour (up to 24 times a day) and does this each time")
+        self.assertEqual(w("Add a feature every 6 hours from 8pm"), "Runs every 6 hours, starting at 8 PM (up to 4 times a day) and does this each time")
+        self.assertEqual(w("Check it every hour from 9am to 11:30pm"),
+                         "Runs every hour from 9 AM to 11:30 PM (up to 15 times a day) and does this each time")
+        self.assertEqual(w("Digest crates every friday at 5pm"), "Runs every Friday at 5 PM and does this each time")
         self.assertEqual(w("Fix the tests when I ask"), "Runs when you start it")
 
     def test_the_title_is_the_goals_until_one_is_written_or_given(self):
@@ -294,6 +302,8 @@ class CheckinTurnTest(unittest.TestCase):
         info = checkin_of(text)
         self.assertEqual((info["started"], info["why"]), (started, "scheduled"))
         self.assertIn("This is its first run on the schedule", checkin_message(started, None, []))
+        self.assertIn("do it afresh now", text)  # on a schedule, the goal is each run's
+        self.assertNotIn("do it afresh now", checkin_message(started, None, [], why="now", repeats=False))
         self.assertIsNone(checkin_of("hello"))
         self.assertEqual(unwrap_turn(text), ("note", "Scheduled run"))
 
@@ -375,6 +385,18 @@ class CheckinServerTest(unittest.TestCase):
                 self.hub.threads[p["id"]] = _Threads([_t(state, updated=time.time())])
                 self.assertEqual(tc.post(f"/projects/{p['id']}/checkin", headers=self.auth).status_code, 409, state)
 
+    def test_a_scheduled_run_is_skipped_while_the_last_ones_threads_work(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/projects", json={"goal": "Inbox", "workdir": self.dir.name}, headers=self.auth).json()
+            tc.post(f"/projects/{p['id']}/checkins", json={"repeat": "every", "every_minutes": 60}, headers=self.auth)
+            run = lambda: asyncio_run(self.hub, self.hub.run_task_off_loop(self.hub.schedule.for_project(p["id"])))  # noqa: E731
+            self.hub.threads[p["id"]] = _Threads([_t("working", updated=time.time())])
+            self.assertIsNone(run())
+            self.hub.threads[p["id"]] = _Threads([_t("ready_for_review", updated=time.time())])
+            self.assertIsNotNone(run())
+
     def test_check_in_now_runs_a_turn_like_any_other(self):
         from fastapi.testclient import TestClient
 
@@ -421,6 +443,8 @@ class CheckinServerTest(unittest.TestCase):
             run = lambda **kw: asyncio_run(self.hub, self.hub.run_task_off_loop(task, **kw))  # noqa: E731
             self.assertIsNone(run())  # on call: a scheduled check-in doesn't run
             self.assertIsNotNone(run(why="now"))  # asked for, it does
+            view = tc.post(f"/projects/{pid}/checkins", json={"repeat": "every", "every_minutes": 360, "from": "20:00"}, headers=self.auth).json()
+            self.assertEqual((view["checkin"]["schedule"]["from"], view["checkin"]["schedule"]["until"]), ("20:00", ""))
             tc.post(f"/projects/{pid}/pause", headers=self.auth)
             self.assertEqual(tc.post(f"/projects/{pid}/checkin", headers=self.auth).status_code, 409)
             self.assertIsNone(run(why="now"))
@@ -498,7 +522,7 @@ class QuickScoutTest(unittest.TestCase):
 
         with TestClient(self.server.create_app(self.hub)) as tc:
             draft = tc.post("/scouts/draft", json={"text": "Tidy the notes every weekday at 9"}, headers=self.auth).json()
-            self.assertEqual((draft["goal"], draft["words"]), ("Tidy the notes", "Runs weekdays at 9:00"))
+            self.assertEqual((draft["goal"], draft["words"]), ("Tidy the notes", "Runs weekdays at 9 AM and does this each time"))
             self.assertIn(draft["scout"]["name"], SCOUT_NAMES)
             p = tc.post("/scouts", json={"text": "Tidy the notes every weekday at 9", "workdir": self.dir.name}, headers=self.auth).json()
             self.assertEqual((p["goal"], p["scout"]["name"]), ("Tidy the notes", draft["scout"]["name"]))

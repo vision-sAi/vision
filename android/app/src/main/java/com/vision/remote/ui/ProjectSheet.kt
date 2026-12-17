@@ -40,6 +40,7 @@ import com.vision.remote.core.words
 import com.vision.remote.net.VisionClient
 import com.vision.remote.net.VisionClient.Link
 import java.time.DayOfWeek
+import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -259,10 +260,12 @@ private val REPEATS = listOf("off" to "Off", "daily" to "Every day", "weekdays" 
 @Composable
 private fun SchedulePage(client: VisionClient, project: Project) {
     val doer = rememberDoer(client)
-    var asking by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf<String?>(null) }  // at | from | until
     val locale = LocalLocale.current.platformLocale
     val now = project.schedule?.takeIf(Schedule::enabled)
     fun set(to: Schedule?) = doer.run { client.setSchedule(project.id, to) }
+    fun clock(at: String) = runCatching { LocalTime.parse(at) }.getOrDefault(LocalTime.of(8, 0))
+    fun shown(at: String) = clock(at).format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale))
     PageBody {
         Group(Modifier.padding(top = 8.dp)) {
             DropRow("Runs", REPEATS, now?.repeat ?: "off", enabled = !doer.busy) { repeat ->
@@ -278,15 +281,27 @@ private fun SchedulePage(client: VisionClient, project: Project) {
                 val hours = listOf(60, 120, 180, 240, 360, 480, 720).map { "$it" to if (it == 60) "Hour" else "${it / 60} hours" }
                 val odd = if (hours.none { it.first == "${now.everyMinutes}" }) listOf("${now.everyMinutes}" to "${now.everyMinutes} min") else emptyList()
                 DropRow("Every", odd + hours, "${now.everyMinutes}", enabled = !doer.busy) { set(now.copy(everyMinutes = it.toInt())) }
+                Between(inset = false)
+                SwitchRow("Only part of the day", "", now.until.isNotEmpty(), enabled = !doer.busy) {
+                    set(if (it) now.copy(from = now.from.ifEmpty { "09:00" }, until = "21:00") else now.copy(from = "", until = ""))
+                }
+                if (now.until.isNotEmpty()) for ((which, at) in listOf("from" to now.from, "until" to now.until)) {
+                    Between(inset = false)
+                    PickRow(if (which == "from") "From" else "Until", shown(at), enabled = !doer.busy) { asking = which }
+                }
             } else if (now != null) {
                 Between(inset = false)
-                PickRow("At", now.clock.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)), enabled = !doer.busy) { asking = true }
+                PickRow("At", shown(now.time), enabled = !doer.busy) { asking = "at" }
             }
         }
-        Note("Each time, it looks at what changed and works on its task.")
+        Note("Each run does its task again.")
         project.lastRun?.let { Note("Last ran ${relative(it, ZonedDateTime.now())}.") }
     }
-    if (asking && now != null) TimeDialog(now.clock, { asking = false }) { set(now.copy(time = it.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)))) }
+    val which = asking
+    if (which != null && now != null) TimeDialog(clock(when (which) { "from" -> now.from; "until" -> now.until; else -> now.time }), { asking = null }) {
+        val at = it.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT))
+        set(when (which) { "from" -> now.copy(from = at); "until" -> now.copy(until = at); else -> now.copy(time = at) })
+    }
 }
 
 @Composable

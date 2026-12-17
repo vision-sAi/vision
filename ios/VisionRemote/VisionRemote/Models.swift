@@ -745,7 +745,7 @@ struct ScoutLook: Equatable {
 /// What one sentence would make as a scout (POST /scouts/draft).
 struct ScoutDraft: Equatable {
     var goal: String
-    /// "Runs every morning at 8:00", "Runs when you start it".
+    /// "Runs every morning at 8 AM and does this each time", "Runs when you start it".
     var words: String
     var look: ScoutLook
 
@@ -792,6 +792,20 @@ struct ScoutCheckins: Equatable {
         var enabled: Bool
         var nextRun: Double?
         var weekday: Int = 0   // 0 = Monday, weekly only
+        /// every: when it starts each day and when it stops ("HH:MM"; "" for any time).
+        var from = ""
+        var until = ""
+
+        /// "20:00" as this phone writes times: "8:00 PM".
+        static func clock(_ hhmm: String) -> String {
+            date(hhmm).formatted(date: .omitted, time: .shortened)
+        }
+
+        /// Today at "HH:MM".
+        static func date(_ hhmm: String) -> Date {
+            let parts = hhmm.split(separator: ":").compactMap { Int($0) }
+            return Calendar.current.date(bySettingHour: parts.first ?? 8, minute: parts.count > 1 ? parts[1] : 0, second: 0, of: Date()) ?? Date()
+        }
     }
 
     var schedule: Schedule?
@@ -802,21 +816,25 @@ struct ScoutCheckins: Equatable {
         if let s = d["schedule"] as? [String: Any] {
             schedule = Schedule(repeatKind: s["repeat"] as? String ?? "daily", time: s["time"] as? String ?? "08:00",
                                 everyMinutes: s["every_minutes"] as? Int ?? 120, enabled: s["enabled"] as? Bool ?? true,
-                                nextRun: s["next_run"] as? Double, weekday: s["weekday"] as? Int ?? 0)
+                                nextRun: s["next_run"] as? Double, weekday: s["weekday"] as? Int ?? 0,
+                                from: s["from"] as? String ?? "", until: s["until"] as? String ?? "")
         }
         let last = d["last"] as? [String: Any]
         lastStarted = last?["started"] as? Double
         running = d["running"] as? Double
     }
 
-    /// "every morning at 8:00", "weekdays at 9:00", "every 2 hours", "off".
+    /// "every morning at 8:00 AM", "weekdays at 9:00 AM", "every 2 hours from 9:00 AM to 11:00 PM", "off".
     var words: String {
         guard let s = schedule, s.enabled else { return "off" }
-        let at = s.time.hasPrefix("0") ? String(s.time.dropFirst()) : s.time
+        let at = Schedule.clock(s.time)
         switch s.repeatKind {
         case "every":
             let m = s.everyMinutes
-            return m % 60 != 0 ? "every \(m) minutes" : m == 60 ? "every hour" : "every \(m / 60) hours"
+            let often = m % 60 != 0 ? "every \(m) minutes" : m == 60 ? "every hour" : "every \(m / 60) hours"
+            if s.from.isEmpty { return often }
+            return s.until.isEmpty ? "\(often), starting at \(Schedule.clock(s.from))"
+                : "\(often) from \(Schedule.clock(s.from)) to \(Schedule.clock(s.until))"
         case "weekdays": return "weekdays at \(at)"
         case "weekly": return "weekly at \(at)"
         default:

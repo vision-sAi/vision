@@ -605,13 +605,17 @@ struct ScoutLookPicker: View {
     }
 }
 
-/// When a scout runs on its own: Off, every day or weekdays at a time, or every few hours. `onChange` gets what
+/// When a scout runs on its own: Off, every day or weekdays at a time, or every few hours (all day, or part of it). `onChange` gets what
 /// POST …/checkins takes.
 struct ScoutScheduleEditor: View {
     @State private var kind: String
     @State private var time: Date
     @State private var hours: Int
     @State private var weekday: Int
+    /// Every few hours: whether it keeps to part of the day, and which.
+    @State private var partly: Bool
+    @State private var from: Date
+    @State private var until: Date
     let onChange: ([String: Any]) -> Void
 
     init(schedule: ScoutCheckins.Schedule?, onChange: @escaping ([String: Any]) -> Void) {
@@ -619,9 +623,11 @@ struct ScoutScheduleEditor: View {
         let kinds = ["every", "weekdays", "weekly"]
         _kind = State(initialValue: on ? (kinds.first { $0 == schedule?.repeatKind } ?? "daily") : "off")
         _weekday = State(initialValue: schedule?.weekday ?? 0)
-        let parts = (schedule?.time ?? "08:00").split(separator: ":").compactMap { Int($0) }
-        _time = State(initialValue: Calendar.current.date(bySettingHour: parts.first ?? 8, minute: parts.count > 1 ? parts[1] : 0,
-                                                          second: 0, of: Date()) ?? Date())
+        _time = State(initialValue: ScoutCheckins.Schedule.date(schedule?.time ?? "08:00"))
+        let (from, until) = (schedule?.from ?? "", schedule?.until ?? "")
+        _partly = State(initialValue: !until.isEmpty)
+        _from = State(initialValue: ScoutCheckins.Schedule.date(from.isEmpty ? "09:00" : from))
+        _until = State(initialValue: ScoutCheckins.Schedule.date(until.isEmpty ? "21:00" : until))
         _hours = State(initialValue: max(1, (schedule?.everyMinutes ?? 120) / 60))
         self.onChange = onChange
     }
@@ -653,7 +659,15 @@ struct ScoutScheduleEditor: View {
                 .onChange(of: time) { send() }
         } else if kind == "every" {
             row("Every \(hours) hour\(hours == 1 ? "" : "s")") { Stepper("Hours", value: $hours, in: 1...12) }
-                .onChange(of: hours) { send() }
+                .onChange(of: hours) { onChange(["repeat": "every", "every_minutes": hours * 60]) }
+            row("Only part of the day") { Toggle("Only part of the day", isOn: $partly) }
+                .onChange(of: partly) { sendHours() }
+            if partly {
+                row("From") { DatePicker("From", selection: $from, displayedComponents: .hourAndMinute) }
+                    .onChange(of: from) { sendHours() }
+                row("Until") { DatePicker("Until", selection: $until, displayedComponents: .hourAndMinute) }
+                    .onChange(of: until) { sendHours() }
+            }
         }
     }
 
@@ -668,16 +682,27 @@ struct ScoutScheduleEditor: View {
     var payload: [String: Any] {
         switch kind {
         case "off": return ["repeat": "off"]
-        case "every": return ["repeat": "every", "every_minutes": hours * 60]
+        case "every":
+            let hours: [String: Any] = ["repeat": "every", "every_minutes": hours * 60]
+            return partly ? hours.merging(["from": Self.hhmm(from), "until": Self.hhmm(until)]) { $1 } : hours
         default:
-            let c = Calendar.current.dateComponents([.hour, .minute], from: time)
-            var body: [String: Any] = ["repeat": kind, "time": String(format: "%02d:%02d", c.hour ?? 8, c.minute ?? 0)]
+            var body: [String: Any] = ["repeat": kind, "time": Self.hhmm(time)]
             if kind == "weekly" { body["weekday"] = weekday }
             return body
         }
     }
 
     private func send() { onChange(payload) }
+
+    /// The hours alone: the interval stays as it was, which may be one this stepper can't show (90 minutes).
+    private func sendHours() {
+        onChange(["repeat": "every", "from": partly ? Self.hhmm(from) : "", "until": partly ? Self.hhmm(until) : ""])
+    }
+
+    private static func hhmm(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", c.hour ?? 8, c.minute ?? 0)
+    }
 }
 
 /// When a scout with a schedule runs, saved as it's changed. Opened from its settings, which only has the row for one
@@ -698,7 +723,7 @@ struct ScoutSchedulePage: View {
                         LabeledContent("Last ran", value: Date(timeIntervalSince1970: last).formatted(date: .abbreviated, time: .shortened))
                     }
                 } footer: {
-                    Text("Each time, it looks at what changed and works on its task.")
+                    Text("Each run does its task again.")
                 }
                 if let error {
                     Section { Text(error).foregroundStyle(.red) }
@@ -768,7 +793,7 @@ struct NewScoutSheet: View {
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var ready: Bool { !trimmed.isEmpty && client.connection == .online }
 
-    /// "Runs every morning at 8:00", or how to say when while the box is empty.
+    /// "Runs every morning at 8 AM and does this each time", or how to say when while the box is empty.
     private var line: String {
         guard !trimmed.isEmpty, let draft, !draft.goal.isEmpty else {
             return "It runs when you start it. To repeat it, say when: every morning, weekdays at 9, every 2 hours."

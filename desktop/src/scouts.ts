@@ -365,25 +365,7 @@ function factText(line: string): string {
 
 const DAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-/** "every morning at 8:00", "weekdays at 9:00", "every 2 hours". */
-export function scheduleWords(s: Json): string {
-  if (!s) return "Off";
-  if (s.enabled === false) return "Off";
-  const at = s.time ? s.time.replace(/^0/, "") : "";
-  if (s.repeat === "every") {
-    const m = Number(s.every_minutes) || 60;
-    return m % 60 ? `every ${m} minutes` : m === 60 ? "every hour" : `every ${m / 60} hours`;
-  }
-  if (s.repeat === "weekdays") return `weekdays at ${at}`;
-  if (s.repeat === "weekly") return `${DAY[s.weekday ?? 0]}s at ${at}`;
-  if (s.repeat === "daily") {
-    const h = Number((s.time ?? "0").split(":")[0]);
-    return `every ${h < 12 ? "morning" : h < 17 ? "afternoon" : "evening"} at ${at}`;
-  }
-  return "once";
-}
-
-/** When the next check-in is: "in 40 min", "14:00", "8:00 tomorrow", "Mon 9:00". */
+/** When the next check-in is: "in 40 min", "2:00 PM", "8:00 AM tomorrow", "Mon 9:00 AM". */
 function nextWords(ts: number): string {
   const at = new Date(ts * 1000), now = new Date();
   const mins = Math.round((ts * 1000 - now.getTime()) / 60000);
@@ -394,7 +376,7 @@ function nextWords(ts: number): string {
   return `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
-/** Off, every morning at a time, weekdays, one day a week, or every few hours; `save` gets what POST …/checkins takes, at each change. */
+/** Off, every morning at a time, weekdays, one day a week, or every few hours (all day, or between two times); `save` gets what POST …/checkins takes, at each change. */
 function scheduleEditor(current: Json, save: (body: Json) => void): HTMLElement {
   const box = el("div", "sched-editor");
   const kind = el("select", "sched-kind") as HTMLSelectElement;
@@ -415,23 +397,40 @@ function scheduleEditor(current: Json, save: (body: Json) => void): HTMLElement 
   time.type = "time";
   time.value = current.time ?? "08:00";
   const hours = el("select", "sched-hours") as HTMLSelectElement;
-  for (const h of [1, 2, 3, 4, 6, 8, 12]) {
-    const o = el("option", "", h === 1 ? "hour" : `${h} hours`) as HTMLOptionElement;
-    o.value = String(h * 60);
+  const every = [60, 120, 180, 240, 360, 480, 720];
+  const now = Number(current.every_minutes) || 120;
+  if (!every.includes(now)) every.unshift(now); // one set in words may be any number of minutes
+  for (const m of every) {
+    const o = el("option", "", m === 60 ? "hour" : m % 60 ? `${m} minutes` : `${m / 60} hours`) as HTMLOptionElement;
+    o.value = String(m);
     hours.append(o);
   }
-  hours.value = String(current.every_minutes && [60, 120, 180, 240, 360, 480, 720].includes(current.every_minutes) ? current.every_minutes : 120);
+  hours.value = String(now);
+  // Empty: from any time, until any time (all day, counted from the start time when there is one).
+  const clock = (value: string, title: string) => {
+    const c = el("input", "sched-time") as HTMLInputElement;
+    c.type = "time";
+    c.value = value;
+    c.title = title;
+    return c;
+  };
+  const from = clock(current.from ?? "", "When it starts each day (optional)");
+  const until = clock(current.until ?? "", "When it stops each day (optional)");
+  from.classList.add("sched-from");
+  until.classList.add("sched-until");
+  const between = el("span", "sched-between");
+  between.append(el("span", "dim small", "from"), from, el("span", "dim small", "until"), until);
   const body = (): Json => kind.value === "off" ? { repeat: "off" }
-    : kind.value === "every" ? { repeat: "every", every_minutes: Number(hours.value) }
+    : kind.value === "every" ? { repeat: "every", every_minutes: Number(hours.value), from: from.value, until: until.value }
     : { repeat: kind.value, time: time.value || "08:00", ...(kind.value === "weekly" ? { weekday: Number(day.value) } : {}) };
   const shown = () => {
     time.hidden = !["daily", "weekdays", "weekly"].includes(kind.value);
     day.hidden = kind.value !== "weekly";
-    hours.hidden = kind.value !== "every";
+    hours.hidden = between.hidden = kind.value !== "every";
   };
   shown();
-  box.append(kind, day, time, hours);
-  for (const c of [kind, day, time, hours]) c.addEventListener("change", () => { shown(); save(body()); });
+  box.append(kind, day, time, hours, between);
+  for (const c of [kind, day, time, hours, from, until]) c.addEventListener("change", () => { shown(); save(body()); });
   return box;
 }
 

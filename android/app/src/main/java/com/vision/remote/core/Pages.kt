@@ -90,6 +90,7 @@ data class ScheduledTask(
     val enabled: Boolean, val nextRun: Double?,
     val kind: String,       // task | reminder: the words come back as they are, with no model run
     val chat: String = "",  // where a prompt is sent
+    val from: String = "", val until: String = "",  // every: the part of the day it keeps to
 ) {
     val isNew: Boolean get() = id.isEmpty()
 
@@ -99,10 +100,13 @@ data class ScheduledTask(
 
     /** "Every day at 8:30 AM", "Sundays at 6:00 PM", "Once, Sep 26 at 9:00 AM". */
     fun summary(locale: Locale = Locale.getDefault()): String {
-        val at = "at " + clock.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale))
+        val short = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)
+        val at = "at " + clock.format(short)
+        fun said(hhmm: String) = runCatching { LocalTime.parse(hhmm).format(short) }.getOrDefault(hhmm)
+        val hours = if (from.isEmpty()) "" else if (until.isEmpty()) ", starting at ${said(from)}" else " from ${said(from)} to ${said(until)}"
         return when (repeat) {
             "daily" -> "Every day $at"
-            "every" -> (every ?: 0).let { if (it == 60) "Every hour" else if (it > 0 && it % 60 == 0) "Every ${it / 60} hours" else "Every $it minutes" }
+            "every" -> (every ?: 0).let { if (it == 60) "Every hour" else if (it > 0 && it % 60 == 0) "Every ${it / 60} hours" else "Every $it minutes" } + hours
             "weekdays" -> "Weekdays $at"
             "weekly" -> "${DayOfWeek.of((weekday ?: 0).coerceIn(0, 6) + 1).getDisplayName(TextStyle.FULL, locale)}s $at"
             else -> day?.let { "Once, ${shortDay(it, locale)} $at" } ?: "Once $at"
@@ -136,6 +140,7 @@ data class ScheduledTask(
             return ScheduledTask(
                 id, o.string("title").orEmpty(), o.string("prompt").orEmpty(), o.string("repeat") ?: "once", o.string("time") ?: "09:00",
                 o.string("date")?.ifEmpty { null }, o.int("weekday"), o.int("every_minutes"), o.bool("enabled") ?: true, o.double("next_run"), kind, o.string("chat").orEmpty(),
+                o.string("from").orEmpty(), o.string("until").orEmpty(),
             )
         }
     }

@@ -208,9 +208,9 @@
       scout: { name: b.scout?.name ?? "Pip", hue: b.scout?.hue ?? 205, trait: b.scout?.trait ?? "antenna" }, mood: "asleep", leash: "checkins" }),
   };
   SCOUT_HTTP["POST scouts/draft"] = (q, b) => /^Every weekday at 7, /.test(b.text)
-    ? { goal: "Give me the three tech stories worth reading", reports: { repeat: "weekdays", time: "07:00" }, words: "Runs weekdays at 7:00", scout: { name: "Fern", hue: 175, trait: "curl" } }
+    ? { goal: "Give me the three tech stories worth reading", reports: { repeat: "weekdays", time: "07:00" }, words: "Runs weekdays at 7 AM and does this each time", scout: { name: "Fern", hue: 175, trait: "curl" } }
     : /every morning/.test(b.text)
-    ? { goal: b.text.replace(/,? check every morning/, ""), reports: { repeat: "daily", time: "08:00" }, words: "Runs every morning at 8:00", scout: { name: "Pip", hue: 340, trait: "ears" } }
+    ? { goal: b.text.replace(/,? check every morning/, ""), reports: { repeat: "daily", time: "08:00" }, words: "Runs every morning at 8 AM and does this each time", scout: { name: "Pip", hue: 340, trait: "ears" } }
     : { goal: b.text, reports: { repeat: "off" }, words: "Runs when you start it", scout: { name: "Pip", hue: 340, trait: "ears" } };
   SCOUT_HTTP["POST scouts"] = (q, b) => ({ ...SCOUT_HTTP["POST projects"](q, { goal: SCOUT_HTTP["POST scouts/draft"](q, b).goal, scout: { name: "Pip", hue: 340, trait: "ears" } }),
     checkin: { schedule: { id: "k9", repeat: "daily", time: "08:00", enabled: true, next_run: now + 3600 }, last: null, running: null } });
@@ -1074,8 +1074,10 @@
       { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
       { wait: 80, check: "Edit scout has the schedule of one that has it", fn: () => document.querySelector(".sched-kind").value === "daily" && document.querySelector(".sched-time").value === "08:00" },
       { run: () => { const k = document.querySelector(".sched-kind"); k.value = "every"; k.dispatchEvent(new Event("change")); document.querySelector(".sched-hours").value = "120"; } },
+      { run: () => { const set = (c, v) => { const i = document.querySelector(c); i.value = v; i.dispatchEvent(new Event("change")); }; set(".sched-from", "09:00"); set(".sched-until", "23:00"); } },
+      { wait: 80, check: "every few hours can keep to part of the day", fn: () => !document.querySelector(".sched-between").hidden && document.querySelector(".sched-kind + .sched-day + .sched-time").hidden },
       { run: () => document.querySelector(".scout-foot .primary").click() },
-      { wait: 150, check: "and changes it", fn: () => window.__http.some((r) => r.path === "projects/p1/checkins" && r.body?.every_minutes === 120) },
+      { wait: 150, check: "and changes it", fn: () => window.__http.some((r) => r.path === "projects/p1/checkins" && r.body?.every_minutes === 120 && r.body.from === "09:00" && r.body.until === "23:00") },
       { run: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Moss")).click() },
       { wait: 200, check: "an idle one has it", fn: () => !!document.querySelector(".scout-head .run-now") },
       { run: () => document.querySelector(".scout-head .run-now").click() },
@@ -1095,7 +1097,7 @@
     }, steps: [
       { wait: 300, run: () => document.querySelector(".chat-item.new-scout").click() },
       { wait: 150, type: [".quick-input", "Keep the server tests green, check every morning"] },
-      { wait: 450, check: "the line says when it works, with nothing else to set", fn: () => document.querySelector(".quick-line").textContent === "Runs every morning at 8:00" && !document.querySelector(".sched-kind") },
+      { wait: 450, check: "the line says when it works, with nothing else to set", fn: () => document.querySelector(".quick-line").textContent === "Runs every morning at 8 AM and does this each time" && !document.querySelector(".sched-kind") },
       { run: () => document.querySelector(".quick-sheet .scout-foot .link").click() },
       { wait: 80, check: "Name and look opens in place with the suggested ones", fn: () => document.querySelector(".quick-sheet .scout-name-input").value === "Pip" && document.querySelectorAll(".quick-sheet .scout-field").length === 3 },
       { run: () => document.querySelectorAll(".quick-sheet .hue")[2].click() },

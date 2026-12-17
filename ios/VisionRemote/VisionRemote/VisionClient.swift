@@ -1158,7 +1158,7 @@ final class VisionClient: ObservableObject {
         return project
     }
 
-    /// When it runs on its own: {repeat: daily|weekdays|every|off, time?, every_minutes?}.
+    /// When it runs on its own: {repeat: daily|weekdays|weekly|every|off, time?, weekday?, every_minutes?, from?, until?}.
     @discardableResult
     func setCheckins(_ id: String, _ schedule: [String: Any]) async throws -> ProjectInfo {
         let project = try await projectCall("projects/\(id)/checkins", json: schedule)

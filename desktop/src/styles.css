@@ -1214,6 +1214,8 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
   height: 28px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--bg); padding: 0 6px; font-size: 12.5px;
 }
 .sched-editor .chip-btn { height: 28px; }
+.sched-between { display: inline-flex; align-items: center; gap: 6px; }
+.sched-between[hidden] { display: none; }
 
 .link-btn.small { font-size: 11.5px; flex: none; }
 /* Settings › Permissions: rule rows (words over the rule itself), the add line and the read-only lists. */

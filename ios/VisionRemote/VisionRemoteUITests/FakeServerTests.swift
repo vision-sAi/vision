@@ -1341,7 +1341,7 @@ final class FakeServerTests: XCTestCase {
         ask.typeText("Tidy the docs every weekday at 9")
         let when = app.staticTexts["quick-scout-when"]
         XCTAssertTrue(when.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Runs weekdays at 9:00"].waitForExistence(timeout: 5), "one line says when: \(when.label)")
+        XCTAssertTrue(app.staticTexts["Runs weekdays at 9 AM and does this each time"].waitForExistence(timeout: 5), "one line says when: \(when.label)")
         XCTAssertTrue(app.buttons["Create"].isEnabled, "a sentence is enough: the folder is optional")
         app.buttons["Folder"].tap()
         XCTAssertTrue(app.buttons["code"].waitForExistence(timeout: 5))
@@ -1449,7 +1449,7 @@ final class FakeServerTests: XCTestCase {
             ["id": "p1", "title": "Desktop app", "goal": "Keep the desktop app moving", "folder": "~/code/vision", "chat": "sc1",
              "status": "active", "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "mood": "proud", "leash": "checkins",
              "settings": ["leash": "checkins", "autonomy": "balanced"],
-             "checkin": ["schedule": ["id": "k1", "repeat": "daily", "time": "08:00", "enabled": true], "last": NSNull(), "running": NSNull()]],
+             "checkin": ["schedule": ["id": "k1", "repeat": "every", "every_minutes": 360, "from": "09:00", "until": "21:00", "enabled": true], "last": NSNull(), "running": NSNull()]],
         ]
         let threads: [[String: Any]] = [
             ["id": "t1", "title": "Tray fix", "objective": "Fix the tray", "state": "ready_for_review", "branch": "vision/tray-t1",
@@ -1488,6 +1488,16 @@ final class FakeServerTests: XCTestCase {
         schedule.tap()
         XCTAssertTrue(app.navigationBars["Schedule"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Status report now"].exists)
+        // Every few hours can keep to part of the day; turned off, it runs all day.
+        XCTAssertTrue(app.staticTexts["Every 6 hours"].exists)
+        XCTAssertTrue(app.staticTexts["Until"].exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.switches["Only part of the day"].firstMatch.tap()
+        let allDay = try frame { $0["type"] as? String == "_checkins" }
+        XCTAssertEqual(allDay?["until"] as? String, "")
+        XCTAssertTrue(app.staticTexts["Until"].waitForNonExistence(timeout: 5))
         app.navigationBars["Schedule"].buttons.firstMatch.tap()
         app.buttons["Save"].tap()
         let changed = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["leash"] as? String == "autonomous" }

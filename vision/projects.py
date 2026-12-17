@@ -463,7 +463,7 @@ _PARTS = {"morning": "08:00", "afternoon": "14:00", "evening": "18:00", "night":
 _LEAD = r"(?:[,;:]?\s*(?:and\s+|then\s+)?(?:(?:check(?:\s+in)?|report(?:\s+back)?|look|run|ping\s+me|tell\s+me|update\s+me)\s+)?)"
 _WHEN = [
     ("on_call", re.compile(_LEAD + r"\b(?:only\s+)?(?:when(?:ever)?\s+i\s+ask(?:\s+(?:it|you))?|on\s+call)\b", re.I)),
-    ("every", re.compile(_LEAD + r"\bevery\s+(\d+|an?|one|two|three|four|six|eight|twelve)\s+(hours?|hrs?|minutes?|mins?)\b", re.I)),
+    ("every", re.compile(_LEAD + r"\bevery\s+(\d+|an?|one|two|three|four|five|six|eight|ten|twelve)\s+(hours?|hrs?|minutes?|mins?)\b", re.I)),
     ("hourly", re.compile(_LEAD + r"\b(?:every\s+hour|hourly)\b", re.I)),
     ("weekdays", re.compile(_LEAD + r"\b(?:every\s+|on\s+)?weekdays?(?:\s+(morning|afternoon|evening|night)s?)?(?:\s+at\s+" + _TIME + r")?", re.I)),
     ("weekly", re.compile(_LEAD + r"\b(?:every|on|each)\s+(" + "|".join(_DAYS) + r")s?(?:\s+(morning|afternoon|evening|night))?(?:\s+at\s+" + _TIME + r")?", re.I)),
@@ -472,7 +472,12 @@ _WHEN = [
     ("daily", re.compile(_LEAD + r"\b(?:daily|once\s+a\s+day)(?:\s+at\s+" + _TIME + r")?", re.I)),
     ("daily", re.compile(_LEAD + r"\b(?:tonight|in\s+the\s+(morning|afternoon|evening))?\s*at\s+" + _TIME + r"\b", re.I)),
 ]
-_NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "six": 6, "eight": 8, "twelve": 12}
+_NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "eight": 8, "ten": 10, "twelve": 12}
+# After "every 2 hours": the hours it keeps to ("from 9am to 11pm", "between 9 and 5"), or just when it starts
+# ("starting at 8pm"). A lone "from" needs a real time after it: "from 3 sites" is the goal's.
+_HOURS = re.compile(r"[,;]?\s*(?:from|between)\s+" + _TIME + r"\s*(?:to|until|till|and|-|–)\s*" + _TIME + r"(?![\w:])", re.I)
+_START = re.compile(r"[,;]?\s*(?:(?:starting|beginning)\s+(?:at|from)\s+" + _TIME
+                    + r"|from\s+(\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)|\d{1,2}[:.]\d{2}|noon|midnight))(?![\w:])", re.I)
 
 
 def _brief_time(text: str | None, part: str | None = None) -> str:
@@ -494,11 +499,29 @@ def _brief_time(text: str | None, part: str | None = None) -> str:
     return _PARTS.get((part or "").lower(), "08:00")
 
 
+def _brief_hours(rest: str) -> tuple[dict, int]:
+    """({from, until?}, how much of `rest` said so): the hours right after an interval's words."""
+    from vision.scheduled import parse_clock
+
+    read = lambda t: {"noon": "12:00", "midnight": "00:00"}.get(t.strip().lower()) or parse_clock(t)  # noqa: E731
+    try:
+        if m := _HOURS.match(rest):
+            start, end = read(m[1]), read(m[2])
+            if end <= start and re.fullmatch(r"\d{1,2}(?:[:.]\d{2})?", m[2].strip()) and int(end[:2]) < 12:
+                end = f"{int(end[:2]) + 12:02d}{end[2:]}"  # "9 to 5"
+            return {"from": start, "until": end}, m.end()
+        if m := _START.match(rest):
+            return {"from": read(m[1] or m[2])}, m.end()
+    except ValueError:
+        pass  # not times after all: the words stay in the goal
+    return {}, 0
+
+
 def parse_brief(text: str) -> dict:
     """One sentence → {goal, reports}: `reports` is what POST …/checkins takes ({repeat: off} when the words name
     no time, or say "when I ask"). The schedule's words are taken out of the goal."""
     text = " ".join(str(text or "").split())
-    reports, found = {"repeat": "off"}, None
+    reports, found, end = {"repeat": "off"}, None, 0
     for kind, pattern in _WHEN:
         m = pattern.search(text)
         if not m:
@@ -522,14 +545,18 @@ def parse_brief(text: str) -> dict:
             reports = {"repeat": "daily", "time": _brief_time(g[1], g[0])}
         else:
             reports = {"repeat": "daily", "time": _brief_time(g[0])}
-        found = m
+        found, end = m, m.end()
+        if 0 < reports.get("every_minutes", 0) < 24 * 60:
+            hours, said = _brief_hours(text[end:])
+            reports.update(hours)
+            end += said
         break
     goal = text
     if found is not None:
         cut = found.start()
         if cut == 0:  # "Ping me every evening…": the lead verb is the sentence's own, so it stays
             cut = re.match(_LEAD, found.group(0), re.I).end()
-        goal = text[:cut] + text[found.end():]
+        goal = text[:cut] + text[end:]
     goal = re.sub(r"\s+([,.;:!?])", r"\1", goal)
     goal = re.sub(r"\s{2,}", " ", goal).strip(" ,;:-")
     goal = re.sub(r"\s+(?:and|then)$", "", goal, flags=re.I).strip(" ,;:-")
@@ -539,15 +566,20 @@ def parse_brief(text: str) -> dict:
 
 
 def schedule_words(reports: dict) -> str:
-    """"every morning at 8:00", "every 2 hours", "" for no schedule."""
+    """"every morning at 8 AM", "every 2 hours from 9 AM to 11 PM", "" for no schedule."""
+    from vision.scheduled import clock_words
+
     repeat = reports.get("repeat")
     if repeat == "off":
         return ""
     if repeat == "every":
         m = int(reports.get("every_minutes") or 60)
-        return f"every {m} minutes" if m % 60 else "every hour" if m == 60 else f"every {m // 60} hours"
-    at = str(reports.get("time") or "08:00").lstrip("0") or "0:00"
-    at = at if not at.startswith(":") else "0" + at
+        often = f"every {m} minutes" if m % 60 else "every hour" if m == 60 else f"every {m // 60} hours"
+        if not reports.get("from"):
+            return often
+        start = clock_words(reports["from"])
+        return f"{often} from {start} to {clock_words(reports['until'])}" if reports.get("until") else f"{often}, starting at {start}"
+    at = clock_words(reports.get("time") or "08:00")
     if repeat == "weekdays":
         return f"weekdays at {at}"
     if repeat == "weekly":
@@ -558,8 +590,16 @@ def schedule_words(reports: dict) -> str:
 
 
 def brief_words(brief: dict) -> str:
-    """When a scout from this brief (parse_brief) works: "Runs every morning at 8:00", "Runs when you start it"."""
-    return f"Runs {schedule_words(brief['reports']) or 'when you start it'}"
+    """When a scout from this brief (parse_brief) works, and that a schedule means the whole goal again each time:
+    "Runs every morning at 8 AM and does this each time", "Runs when you start it"."""
+    from vision.scheduled import runs_a_day
+
+    reports = brief["reports"]
+    words = schedule_words(reports)
+    if not words:
+        return "Runs when you start it"
+    times = runs_a_day(reports) if reports["repeat"] == "every" else 1
+    return f"Runs {words}{f' (up to {times} times a day)' if times > 1 else ''} and does this each time"
 
 
 def _working_mood(activity: str) -> str:
@@ -789,7 +829,7 @@ def prompt_section(project: dict | None) -> str:
 - {_AUTONOMY[settings['autonomy']]}
 - {rules_text(project)}
 - {_UPDATES[settings['updates']]}
-- Do what the goal says, then stop. A goal that names one piece of work (a feature, a fix, an answer) is done when that work is: report it and start nothing more, and don't draw up further work of your own to carry on with. A goal that is open-ended or runs on a schedule keeps going.
+- Do what the goal says, then stop. A goal that names one piece of work (a feature, a fix, an answer) is done when that work is: report it and start nothing more, and don't draw up further work of your own to carry on with. A scout on a schedule does its goal once per run: each scheduled run is a fresh one, and what earlier runs finished doesn't make it done. An open-ended goal keeps going.
 - Work is run before it's pushed or becomes a pull request: have the thread build it and try it the way this project's instructions and memory say (a build, its tests, a simulator, another machine it can reach), and look for how before saying it can't be done. Say in your report what was actually run and what wasn't. What truly can't be run from here (a real device in the user's hand) is listed as needing the user, once, while the rest of the work carries on.
 - A thread that stopped or failed with its work unfinished is yours to get going again: `vision thread tell` it to carry on from what's in its folder, or start a new one with `--after`. Don't wait for the user to notice. One that fails the same way twice is left alone and told to the user, and one that says it was stopped by hand stays stopped until the user says otherwise.
 - Use as few threads as the work needs. One piece of work is one thread, even when it's the goal's whole feature; split only what can really run side by side (separate apps, separate areas of the code) or is too long for one go.
@@ -963,14 +1003,15 @@ def _ago(seconds: float) -> str:
 
 
 def checkin_message(started: float, since: float | None, changes: list[str], *, missed: float | None = None,
-                    asleep_s: float = 0, why: str = "scheduled") -> str:
+                    asleep_s: float = 0, why: str = "scheduled", repeats: bool = True) -> str:
     """The turn a check-in brings the project's chat: what changed since the last one (`changes`, lines),
     and to work on the goal on its own, then report. `missed`: when it was due, if Vision is late with it;
-    `asleep_s`: how much of the time since the last one the computer slept."""
+    `asleep_s`: how much of the time since the last one the computer slept; `repeats`: it has a schedule, so the
+    goal is for each run, not for all of them together."""
     data = {"started": round(started, 1), "since": round(since, 1) if since else None, "why": why}
     when = (f"The last one was {_ago(started - since)} ago" if since else "This is its first run on the schedule") + (
         f", and the computer slept for {_ago(asleep_s)} of that." if asleep_s >= 300 else ".")
-    late = (f" It was due at {datetime.fromtimestamp(missed).strftime('%H:%M on %a %d %b')}, but this computer was asleep "
+    late = (f" It was due at {datetime.fromtimestamp(missed).strftime('%I:%M %p on %a %d %b').lstrip('0')}, but this computer was asleep "
             "or Vision was off, so it runs now, once." if missed else "")
     asked = "The user asked for it just now." if why == "now" else "It's the project's schedule."
     lines = [f"{CHECKIN_PREFIX}{RUN_NOTE if why == 'now' else CHECKIN_NOTE}", f"{CHECKIN_OPEN}{json.dumps(data)}{CHECKIN_CLOSE}",
@@ -980,6 +1021,12 @@ def checkin_message(started: float, since: float | None, changes: list[str], *, 
         lines.extend(f"- {_cut(c, 200)}" for c in changes[:20])
     else:
         lines.append("Nothing has changed in the project's folder or its threads since then.")
+    if repeats:
+        lines.append("The goal is for each run: do it afresh now. What earlier runs did doesn't count as this one's, so a goal "
+                     "of one thing (a feature, a story) means one new thing this time, different from the earlier ones, from "
+                     "what's already there or waiting for review, and from anything the user turned down. Only a single job "
+                     "with a real end (fix this bug) that has reached it leaves nothing to do: then say that it's done and "
+                     "that the schedule can be turned off.")
     lines.append("Work on the goal now, on your own: look into what's new and start or carry on threads as your rules allow "
                  "(your leash and rules still hold). Then end with a plain reply to the user. When the goal is something "
                  "delivered on a schedule (a news brief, a digest, a summary of something), the reply is that thing, "
