@@ -30,21 +30,44 @@ export function setHost(h: AgentsHost) {
 }
 
 const key = (pid: string, tid: string) => `${pid}/${tid}`;
+const activeProjects = (): string[] => host.projects().filter((p) => p.status !== "archived").map((p) => p.id);
+let latestLoad = 0;
 
 /** Load every project's threads and the scheduled tasks (on connecting, and when the board opens). */
 export async function loadAll() {
-  const lists = await Promise.all(host.projects().filter((p) => p.status !== "archived").map(async (p) => {
-    try { return { pid: p.id, list: await host.http("GET", `projects/${p.id}/threads`) as Json[] }; } catch { return { pid: p.id, list: [] }; }
-  }));
-  threads.clear();
-  for (const { pid, list } of lists) for (const t of list) threads.set(key(pid, t.id), { ...t, project: pid });
-  await loadScheduled();
+  const load = ++latestLoad;
+  const before = new Map(threads);
+  const lists = new Map<string, Json[]>();
+  const requests = activeProjects().map(async (pid) => {
+    try { lists.set(pid, await host.http("GET", `projects/${pid}/threads`)); }
+    catch { /* Keep this project's threads until its list comes through. */ }
+  });
+  await Promise.all([...requests, loadScheduled()]);
+  if (load !== latestLoad) return;
+
+  // onThread replaces the object on every change. Only replace untouched threads from successful
+  // lists, including when a list is empty. A scout may also have been retired while we waited.
+  const active = new Set(activeProjects());
+  for (const [k, t] of threads) {
+    if (!active.has(t.project) || (lists.has(t.project) && before.get(k) === t)) threads.delete(k);
+  }
+  for (const [pid, list] of lists) {
+    if (!active.has(pid)) continue;
+    for (const t of list) {
+      const k = key(pid, t.id);
+      if (!threads.has(k)) threads.set(k, { ...t, project: pid });
+    }
+  }
   host.changed();
   redraw();
 }
 
+let latestSchedule = 0; // also refreshed on its own by onScheduled
 async function loadScheduled() {
-  try { scheduled = await host.http("GET", "scheduled"); } catch { scheduled = []; }
+  const load = ++latestSchedule;
+  let list: Json[];
+  try { list = await host.http("GET", "scheduled"); } catch { list = []; }
+  if (load === latestSchedule) scheduled = list;
 }
 
 export function onThread(pid: string, thread: Json) {
