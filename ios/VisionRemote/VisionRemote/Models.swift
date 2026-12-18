@@ -460,9 +460,9 @@ enum ReplyPart: Hashable {
 }
 
 extension Message {
-    /// `![caption](/abs/path.png)` (or `~/…`, `file:///…`): a picture on the machine the reply wants shown.
+    /// `![caption](/abs/path.png)` (or `~/…`, `C:\…`, `file:///…`): a picture on the machine the reply wants shown.
     private static let replyImage = try! NSRegularExpression(
-        pattern: #"!\[([^\]\n]*)\]\(\s*<?(?:file://)?((?:/|~/)[^)>\n]+?\.(?:png|jpe?g|gif|webp|heic))>?\s*\)"#,
+        pattern: #"!\[([^\]\n]*)\]\(\s*<?(?:file:///(?=[A-Za-z]:)|file://)?((?:/|~/|[A-Za-z]:[/\\])[^)>\n]+?\.(?:png|jpe?g|gif|webp|heic))>?\s*\)"#,
         options: [.caseInsensitive])
 
     /// The reply split into prose, pictures and settled question forms, in order. While it streams, a picture still being
