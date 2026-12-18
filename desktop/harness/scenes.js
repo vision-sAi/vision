@@ -1092,6 +1092,41 @@
       { frame: { type: "thread", project: "p1", thread: PULL } },
     ] },
 
+    // Hold the reconnect's list until a card has been closed and a new thread has started.
+    scoutrefresh: { ...base, http: { ...SCOUT_HTTP,
+      "GET projects/p1/threads": () => new Promise((resolve) => { window.__threads = resolve; }),
+      "POST projects/p1/threads/t-review/resolve": { ...PULL, state: "resolved", updated: now },
+    }, steps: [
+      openAtlas,
+      { frame: { type: "thread", project: "p1", thread: PULL } },
+      { click: ".review-card .review-close" },
+      { check: "Close puts the work away", fn: () => !document.querySelector(".review-card") },
+      { frame: { type: "thread", project: "p1", thread: THREADS.p1[2] } },
+      { frame: { type: "project", project: { ...PROJECTS[1], status: "archived" } } },
+      { run: () => window.__threads([PULL, THREADS.p1[0]]) },
+      { check: "the list fills in other work without bringing Merge back", fn: () => document.querySelector(".review-title")?.textContent === THREADS.p1[0].title && !document.querySelector(".review-card .land") },
+      { check: "the new thread stays and the retired scout's work is gone", fn: () => document.querySelector(".running-title")?.textContent === THREADS.p1[2].title && window.__tray === "1 to review · 1 working" },
+    ] },
+
+    agentrefresh: { ...base, http: { ...SCOUT_HTTP,
+      "GET projects/p1/threads": () => window.__threads ? [PULL] : new Promise((resolve) => { window.__threads = resolve; }),
+      "GET scheduled": () => window.__scheduled ? AGENT_HTTP["GET scheduled"] : new Promise((resolve) => { window.__scheduled = resolve; }),
+    }, steps: [
+      { click: ".side-row[data-action=agents]" },
+      { check: "opening the board loads a newer list", fn: () => window.__tray === "1 to review · 1 working" },
+      { run: () => { window.__threads([]); window.__scheduled([]); } },
+      { check: "the earlier list arriving last cannot clear the card", fn: () => document.querySelector(".tone-ready .thread-title")?.textContent === PULL.title },
+      { frame: { type: "thread", project: "p2", thread: THREADS.p2[0] } },
+      { check: "the board still shows the newer schedule on redraw", fn: () => document.querySelectorAll(".sched-row").length === 3 },
+      { run: () => {
+        const routes = window.SCENES.agentrefresh.http;
+        routes["GET projects/p1/threads"] = () => { throw new Error("offline"); };
+        routes["GET projects/p2/threads"] = [];
+      } },
+      { click: ".side-row[data-action=agents]" },
+      { check: "a failed fetch keeps its cards while a successful empty list clears its own", fn: () => window.__tray === "1 to review" && document.querySelectorAll(".thread-card").length === 1 },
+    ] },
+
     running: { ...base, http: SCOUT_HTTP, steps: [
       openAtlas,
       { wait: 300, check: "a running thread has a line under the latest reply, and finished ones don't", fn: () => [...document.querySelectorAll(".running-row")].map((r) => r.querySelector(".running-title").textContent).join() === "Write the Agents board tests" && document.querySelector("#transcript").lastElementChild.matches(".running-threads") },
