@@ -887,6 +887,20 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Second chat's reply.").waitForExistence(timeout: 5))
     }
 
+    /// A reply from a Windows computer names its pictures by drive: they draw like any other, not as a bare caption.
+    func testPicturesFromAWindowsComputerAreDrawn() throws {
+        let paths = ["Forward": "C:/Users/me/shots/one.jpg", "Back": #"C:\Users\me\shots\two.png"#,
+                     "Link": "file:///C:/Users/me/shots/three.png", "Home": "~/shots/four.png", "Unix": "/tmp/five.png"]
+        for (caption, path) in paths {
+            try call("_scene", ["chats": [["chat": "c1", "title": "Shots", "busy": false, "history_id": "h1"]],
+                                "history": ["c1": [["role": "user", "text": "Show me"],
+                                                   ["role": "assistant", "text": "Here it is:\n\n![\(caption)](\(path))", "duration_ms": 900]]]])
+            let app = launch(["--no-push"])
+            XCTAssertTrue(element(app, label: "\(caption), tap to preview").waitForExistence(timeout: 10), path)
+            app.terminate()
+        }
+    }
+
     /// A code block in a reply says its language and copies just its code, ready to paste.
     func testACodeBlockCopiesJustItsCode() throws {
         let reply = "Move the return out:\n\n```python\nfor x in items:\n    total += x\nreturn total\n```\n\nThat's it."
