@@ -15,6 +15,8 @@ object Icons {
 
     val Chats = icon("M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13")
     val Add = icon("M5 12h14M12 5v14", 1.7f)
+    val Layers = icon("M12 3L3 7.5l9 4.5 9-4.5zM3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5", 1.7f)
+    val Less = icon("M5 12h14", 1.7f)
     val Close = icon("M18 6L6 18M6 6l12 12", 2.4f)
     val Up = icon("M5 12l7-7 7 7M12 19V5", 2.6f)
     val ArrowDown = icon("M12 5v14M19 12l-7 7-7-7", 2.3f)

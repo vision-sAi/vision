@@ -576,7 +576,7 @@ private struct ThreadMark: View {
 }
 
 /// The words the thread views share.
-private enum ThreadWords {
+enum ThreadWords {
     /// Needs you first, then working, queued, to review, idle, closed.
     static func rank(_ t: ProjectThread) -> Int {
         switch t.state {
@@ -1620,10 +1620,23 @@ struct ProjectSettingsView: View {
                                 .accessibilityIdentifier("scout-when")
                         }
                     }
-                    ProjectFormCard {
+                    ProjectFormCard(inset: 18) {
                         ScoutWaitToggle(leash: $settings.leash)
                             .padding(.horizontal, 18)
                             .padding(.vertical, 12)
+                        Stepper(value: $settings.maxThreads, in: 1...8) {
+                            HStack {
+                                Text("Threads at once")
+                                Spacer()
+                                Text("\(settings.maxThreads)")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            .themeFont(.body)
+                        }
+                        .accessibilityIdentifier("scout-threads")
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
                     }
                     ProjectFormSection("Name and look") {
                         ProjectFormCard { ScoutLookPicker(look: $look, mood: live.mood) }
@@ -1646,19 +1659,6 @@ struct ProjectSettingsView: View {
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("Folder, \(live.folder.isEmpty ? "default" : live.folder)")
-                        NavigationLink {
-                            ProjectRunSettingsPage(settings: $settings)
-                        } label: {
-                            ProjectFormRow(icon: "slider.horizontal.3") {
-                                Text("How it runs")
-                            } trailing: {
-                                HStack(spacing: 8) {
-                                    Text(projectSettingsSummary(settings))
-                                    ProjectFormChevron()
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
                     }
                     ProjectFormCard {
                         ProjectFormRow(icon: "chart.xyaxis.line") {
@@ -1761,107 +1761,6 @@ struct ProjectSettingsView: View {
                 self.error = ThreadWords.explain(error)
                 saving = false
             }
-        }
-    }
-}
-
-/// How a project runs, as Form sections: shared by its settings sheet and the new-project sheet.
-struct ProjectSettingsSections: View {
-    @Binding var settings: ProjectSettings
-
-    var body: some View {
-        Section {
-            Picker("Updates in the chat", selection: $settings.updates) {
-                Text("Everything").tag("all")
-                Text("Milestones").tag("milestones")
-                Text("Only when needed").tag("needs_you")
-            }
-            Picker("Notifications", selection: $settings.notify) {
-                Text("Every finished thread").tag("all")
-                Text("When there's work to review").tag("needs_you")
-                Text("None").tag("none")
-            }
-        } header: {
-            Text("Coordinating")
-        } footer: {
-            Text("A thread that fails always notifies you, unless notifications are off.")
-        }
-        Section {
-            Stepper("Up to \(settings.maxThreads) at once", value: $settings.maxThreads, in: 1...8)
-            Picker("Each go runs", selection: $settings.length) {
-                Text("Up to 25 min").tag("short")
-                Text("Up to 45 min").tag("normal")
-                Text("Up to 2 hours").tag("long")
-            }
-            Picker("Each editing thread", selection: $settings.isolation) {
-                Text("Gets its own branch").tag("worktree")
-                Text("Shares the folder").tag("shared")
-            }
-        } header: {
-            Text("Threads")
-        } footer: {
-            Text("A thread is asked to wrap up near its limit and stopped at it, so one can't eat your plan overnight. "
-                 + "Its own branch means a git worktree each, landed when you say so.")
-        }
-        Section {
-            ScoutModelRows(role: "Coordinator", model: $settings.coordinatorModel, effort: $settings.coordinatorEffort)
-            ScoutModelRows(role: "Threads", model: $settings.threadModel, effort: $settings.threadEffort)
-        } header: {
-            Text("Models")
-        } footer: {
-            Text("A cheaper thread model makes several threads go further.")
-        }
-    }
-}
-
-/// One role's model and effort as menus, from the machine's catalogue; the effort levels are the picked model's.
-/// Text fields while the catalogue can't be had (offline), so a name can still be typed.
-private struct ScoutModelRows: View {
-    @EnvironmentObject private var client: VisionClient
-    let role: String
-    @Binding var model: String
-    @Binding var effort: String
-    @State private var catalogue: ModelCatalogue?
-
-    var body: some View {
-        Group {
-            if let catalogue {
-                Picker("\(role) model", selection: $model) {
-                    Text("The chat's own").tag("")
-                    if !model.isEmpty, !catalogue.tabs.contains(where: { $0.models.contains { $0.id == model } }) {
-                        Text(model).tag(model)  // typed by name elsewhere, or a model no longer set up
-                    }
-                    ForEach(catalogue.tabs.filter { !$0.models.isEmpty }) { provider in
-                        Section(provider.tab) {
-                            ForEach(provider.models) { Text($0.label).tag($0.id) }
-                        }
-                    }
-                }
-                .pickerStyle(.menu)
-                let levels = catalogue.efforts.filter { !$0.id.isEmpty }
-                if !levels.isEmpty {
-                    Picker("\(role) effort", selection: $effort) {
-                        Text("The model's own").tag("")
-                        if !effort.isEmpty, !levels.contains(where: { $0.id == effort }) {
-                            Text(ModelPickerState.effortTitle(effort)).tag(effort)
-                        }
-                        ForEach(levels) { Text(ModelPickerState.effortTitle($0.label)).tag($0.id) }
-                    }
-                    .pickerStyle(.menu)
-                }
-            } else {
-                TextField("\(role) model (blank: the chat's own)", text: $model)
-                TextField("\(role) effort", text: $effort)
-            }
-        }
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .task(id: model) {
-            guard let fresh = try? await client.fetchCatalogue(model: model) else { return }
-            let switched = catalogue != nil
-            catalogue = fresh
-            // A level the newly picked model doesn't have goes back to the model's own.
-            if switched, !effort.isEmpty, !fresh.efforts.contains(where: { $0.id == effort }) { effort = "" }
         }
     }
 }

@@ -1344,6 +1344,14 @@ function planOn(): boolean {
   return (draft ? draft.mode : c?.mode ?? "auto") === "plan";
 }
 
+/** The "+" menu's Threads at once, in a scout's chat: a row that isn't a button, as its − and + are. */
+function threadsItem(stepper: HTMLElement): HTMLElement {
+  const row = el("div", "menu-item round-item fixed threads-item"), ic = el("span", "round-ic");
+  ic.append(icon("Layers", 17));
+  row.append(ic, el("span", "menu-text", "Threads at once"), stepper);
+  return row;
+}
+
 /** The "+": attach, paste, the folder and plan mode, in a menu that blooms out of it. */
 function openPlus() {
   const plus = $("plus");
@@ -1371,6 +1379,8 @@ function openPlus() {
   const p = row("CirclePause", "Plan mode", busy ? null : () => { closePopover(); setMode(plan ? "auto" : "plan"); },
     { key: "Shift+Tab", trailing: "Check", on: plan, cls: "plan-item" });
   p.title = busy ? "Switch modes once this reply has finished" : plan ? "Back to Auto: Vision runs tools as it goes" : "Vision proposes a plan and waits for your yes";
+  const threads = !draft && c?.project ? scouts.liveThreads(c.project) : null;
+  if (threads) box.append(threadsItem(threads));
   popover(plus, box, 300, "left");
 }
 

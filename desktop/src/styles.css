@@ -1193,6 +1193,13 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 
 .run-now { flex: none; height: 28px; }
 .ask-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+.threads-row { cursor: default; }
+.stepper { display: flex; align-items: center; flex: none; border-radius: 8px; background: var(--hover); }
+.threads-item .stepper { margin-left: auto; }
+.stepper span { min-width: 20px; text-align: center; font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stepper button { width: 30px; height: 28px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 16px; line-height: 1; }
+.stepper button:hover:not(:disabled) { color: var(--text); }
+.stepper button:disabled { opacity: 0.35; }
 .ask-words { display: flex; flex-direction: column; gap: 2px; }
 .facts { display: flex; flex-direction: column; }
 .fact { display: flex; align-items: flex-start; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--dim); }

@@ -198,6 +198,9 @@ struct ChatView: View {
     @State private var attachFrame: CGRect = .zero    // the "+" in global coordinates; the attach card grows out of it
     @State private var attachHole: CGRect = .zero     // the open menu or card in global coordinates; the lid leaves it live
     @State private var attachMenuSize: CGSize = .zero
+    /// A scout's Threads at once as picked in the "+" menu, until the machine has it.
+    @State private var pickedThreads: (project: String, count: Int)?
+    @State private var savingThreads: Task<Void, Never>?
     @State private var closingFromCard = false
     @State private var cardSize: CGSize = .zero     // the camera / photos card, so the menu's glass can morph to and from it
     /// The menu opened with the keyboard up: it and its cards live in the keyboard's window, over the keys, ChatGPT style.
@@ -1782,10 +1785,11 @@ struct ChatView: View {
                 Divider().padding(.vertical, 6).padding(.horizontal, 6)
                 planModeRow
             }
+            if client.connection == .online, let project = client.activeProject { threadsRow(project) }
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 17)
-        .frame(width: 266, alignment: .leading)
+        .frame(width: client.activeProject == nil ? 266 : 296, alignment: .leading)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { attachMenuSize = $0 }
         .modifier(AttachBloom(progress: open || card ? 1 : 0, cardMix: card ? 1 : 0, menu: menu, plus: plus, card: cardRect,
                               glassShown: !card && !closingFromCard, rowsShown: !card))
@@ -1866,6 +1870,54 @@ struct ChatView: View {
         .accessibilityValue(plan ? "On" : "Off")
         .accessibilityHint(plan ? "Double tap for auto mode, where Vision runs tools without asking."
                                 : "Double tap and Vision proposes a plan and waits for your yes.")
+    }
+
+    /// How many threads the scout may run at once, in its own chat's "+" menu. It saves once the tapping stops.
+    private func threadsRow(_ project: ProjectInfo) -> some View {
+        let count = pickedThreads?.project == project.id ? pickedThreads?.count ?? 3 : project.settings.maxThreads
+        return HStack(spacing: 16) {
+            Image(systemName: "square.stack.3d.up")
+                .font(.system(size: 19, weight: .medium))
+                .frame(width: 42, height: 42)
+                .background(Color(.tertiarySystemFill), in: Circle())
+                .accessibilityHidden(true)
+            Text("Threads").themeFont(size: 21).lineLimit(1).fixedSize()
+                .accessibilityLabel("Threads at once, \(count)")
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                threadsStep("minus", "Fewer threads", to: count - 1, project.id)
+                Text("\(count)").themeFont(.body, weight: .medium).monospacedDigit().frame(minWidth: 16)
+                    .accessibilityHidden(true)
+                threadsStep("plus", "More threads", to: count + 1, project.id)
+            }
+            .background(Color(.tertiarySystemFill), in: Capsule())
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 11.5)
+    }
+
+    private func threadsStep(_ symbol: String, _ label: String, to count: Int, _ project: String) -> some View {
+        Button {
+            pickedThreads = (project, count)
+            savingThreads?.cancel()
+            savingThreads = Task {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                do { _ = try await client.saveProject(project, settings: ["max_threads": count]) } catch {
+                    if !Task.isCancelled { client.toast = "Couldn't change threads: \(ThreadWords.explain(error))" }
+                }
+                if !Task.isCancelled { pickedThreads = nil }
+            }
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 34, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressHapticButtonStyle())
+        .disabled(!(1...8).contains(count))
+        .opacity((1...8).contains(count) ? 1 : 0.35)
+        .accessibilityLabel(label)
     }
 
     /// A tap on the composer's dead space starts typing.  Ignored while a picker or card owns the slot,

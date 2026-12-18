@@ -1438,6 +1438,8 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(task.value as? String, "Desktop app")
         app.switches["scout-wait"].firstMatch.switches.firstMatch.tap()
         XCTAssertTrue(text(app, containing: "merges it to the main branch").waitForExistence(timeout: 5), "what the switch means is under it")
+        app.buttons["scout-threads-Increment"].firstMatch.tap()
+        XCTAssertEqual(app.steppers["scout-threads"].label, "Threads at once, 4", "one more than the usual 3")
         // When it runs is in the goal's words, and changes with them.
         let goal = app.textFields["Goal"]
         XCTAssertEqual(goal.value as? String, "Keep the desktop app moving, every 6 hours from 9 AM to 9 PM")
@@ -1457,6 +1459,7 @@ final class FakeServerTests: XCTestCase {
         let changed = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["leash"] as? String == "autonomous" }
         XCTAssertNotNil(changed, "Wait for review, off, is saved as the leash that merges")
         XCTAssertEqual(changed?["brief"] as? String, "Keep the desktop app moving every day at 8pm")
+        XCTAssertEqual((changed?["settings"] as? [String: Any])?["max_threads"] as? Int, 4)
     }
 
     /// A retired one can be brought back or deleted for good.
@@ -1686,6 +1689,29 @@ final class FakeServerTests: XCTestCase {
         row.tap()
         let back = try frame { $0["type"] as? String == "mode" && $0["mode"] as? String == "auto" }
         XCTAssertEqual(back?["chat"] as? String, "m1")
+    }
+
+    /// A scout's chat has its Threads at once in the "+" menu: it stays open while it's tapped, and saves once.
+    func testAScoutsThreadsAtOnceIsSetFromThePlusMenu() throws {
+        try call("_scene", ["chats": [["chat": "sc1", "title": "Desktop app", "busy": false, "history_id": "h1", "project": "p1", "mode": "auto"]],
+                            "history": ["sc1": []],
+                            "projects": [["id": "p1", "title": "Desktop app", "goal": "Keep it moving", "folder": "~", "chat": "sc1", "status": "active",
+                                          "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "settings": ["max_threads": 3]]]])
+        let app = launch()
+        let plus = app.buttons["Add attachment"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 10))
+        plus.tap()
+        let more = app.buttons["More threads"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        more.tap()
+        XCTAssertTrue(app.staticTexts["Threads at once, 5"].waitForExistence(timeout: 3))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "scout-plus"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let saved = try frame { $0["type"] as? String == "_post_projects" }
+        XCTAssertEqual((saved?["settings"] as? [String: Any])?["max_threads"] as? Int, 5, "only where it ended up is sent")
     }
 
     /// A Vision from before modes says nothing about one, and the menu has no plan row.
