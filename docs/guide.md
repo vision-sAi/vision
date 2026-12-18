@@ -890,7 +890,7 @@ Projects live in `~/.local/share/vision/projects/<id>/`. Archiving deletes nothi
 **Threads** are background workers in a project. Each one runs outside any chat turn and keeps going
 while you're away. A thread that edits gets its own git worktree on its own branch (under
 `~/.local/share/vision/worktrees/`), so threads don't trip over each other. It commits there, and
-pushes the branch and opens its pull request where the project has a GitHub remote. Up to `max_threads` (3) run at once and the rest queue.
+pushes the branch and opens its pull request where the project has a GitHub remote. Up to `max_threads` (3, and as many as you like) run at once and the rest queue.
 
 The project's chat is the **coordinator**. Brief it the way you'd brief a lead: it does quick things
 itself, hands longer or parallel work to threads, sends follow-ups to the thread that owns the work,

@@ -36,6 +36,7 @@ class CleanTest(unittest.TestCase):
         self.assertEqual((edited["id"], edited["title"], edited["goal"], edited["instructions"]), (p["id"], "T", "g", ""))
         self.assertEqual(edited["settings"]["max_threads"], 5)
         self.assertEqual(edited["settings"]["notify"], "needs_you")
+        self.assertEqual(clean({"settings": {"max_threads": 40}}, p)["settings"]["max_threads"], 40, "no upper limit")
 
     def test_bad_settings_and_status_are_refused(self):
         for body in ({"goal": "g", "settings": {"max_threads": 0}}, {"goal": "g", "settings": {"notify": "loud"}},

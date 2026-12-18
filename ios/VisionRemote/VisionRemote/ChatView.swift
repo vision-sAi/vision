@@ -1886,7 +1886,7 @@ struct ChatView: View {
             Spacer(minLength: 0)
             HStack(spacing: 0) {
                 threadsStep("minus", "Fewer threads", to: count - 1, project.id)
-                Text("\(count)").themeFont(.body, weight: .medium).monospacedDigit().frame(minWidth: 16)
+                Text("\(count)").themeFont(.body, weight: .medium).monospacedDigit().lineLimit(1).fixedSize().frame(minWidth: 16)
                     .accessibilityHidden(true)
                 threadsStep("plus", "More threads", to: count + 1, project.id)
             }
@@ -1915,8 +1915,8 @@ struct ChatView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressHapticButtonStyle())
-        .disabled(!(1...8).contains(count))
-        .opacity((1...8).contains(count) ? 1 : 0.35)
+        .disabled(count < 1)
+        .opacity(count < 1 ? 0.35 : 1)
         .accessibilityLabel(label)
     }
 

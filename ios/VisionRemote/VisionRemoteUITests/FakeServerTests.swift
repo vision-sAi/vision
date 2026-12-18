@@ -1710,7 +1710,7 @@ final class FakeServerTests: XCTestCase {
         try call("_scene", ["chats": [["chat": "sc1", "title": "Desktop app", "busy": false, "history_id": "h1", "project": "p1", "mode": "auto"]],
                             "history": ["sc1": []],
                             "projects": [["id": "p1", "title": "Desktop app", "goal": "Keep it moving", "folder": "~", "chat": "sc1", "status": "active",
-                                          "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "settings": ["max_threads": 3]]]])
+                                          "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "settings": ["max_threads": 9]]]])
         let app = launch()
         let plus = app.buttons["Add attachment"]
         XCTAssertTrue(plus.waitForExistence(timeout: 10))
@@ -1719,13 +1719,13 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         more.tap()
         more.tap()
-        XCTAssertTrue(app.staticTexts["Threads at once, 5"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Threads at once, 11"].waitForExistence(timeout: 3))
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "scout-plus"
         shot.lifetime = .keepAlways
         add(shot)
         let saved = try frame { $0["type"] as? String == "_post_projects" }
-        XCTAssertEqual((saved?["settings"] as? [String: Any])?["max_threads"] as? Int, 5, "only where it ended up is sent")
+        XCTAssertEqual((saved?["settings"] as? [String: Any])?["max_threads"] as? Int, 11, "only where it ended up is sent")
     }
 
     /// A Vision from before modes says nothing about one, and the menu has no plan row.

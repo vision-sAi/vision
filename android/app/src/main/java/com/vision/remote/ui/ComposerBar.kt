@@ -501,8 +501,8 @@ private fun ThreadsRow(now: Int, onStep: (Int) -> Unit) = Row(
     Text("Threads", Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal))
     Row(Modifier.clip(CircleShape).background(LocalPanes.current.fill), verticalAlignment = Alignment.CenterVertically) {
         @Composable
-        fun Step(glyph: ImageVector, what: String, to: Int) = Box(Modifier.press(to in 1..8) { onStep(to) }.size(34.dp, 36.dp), Alignment.Center) {
-            Icon(glyph, what, Modifier.size(15.dp), tint = if (to in 1..8) MaterialTheme.colorScheme.onSurface else LocalPanes.current.faint)
+        fun Step(glyph: ImageVector, what: String, to: Int) = Box(Modifier.press(to >= 1) { onStep(to) }.size(34.dp, 36.dp), Alignment.Center) {
+            Icon(glyph, what, Modifier.size(15.dp), tint = if (to >= 1) MaterialTheme.colorScheme.onSurface else LocalPanes.current.faint)
         }
         Step(Icons.Less, "Fewer threads", now - 1)
         Text("$now", style = MaterialTheme.typography.bodyLarge)

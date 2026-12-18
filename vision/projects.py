@@ -83,7 +83,6 @@ CHOICES = {
     "updates": ("all", "milestones", "needs_you"),
     "notify": ("all", "needs_you", "none"),
 }
-MAX_THREADS = 8
 TITLE_CHARS = 60
 GOAL_CHARS = 2000
 INSTRUCTION_CHARS = 8000
@@ -161,8 +160,8 @@ def clean_settings(body, old: dict | None = None) -> dict:
                 value = int(value)
             except (TypeError, ValueError):
                 raise ValueError("max_threads must be a number") from None
-            if not 1 <= value <= MAX_THREADS:
-                raise ValueError(f"max_threads must be between 1 and {MAX_THREADS}")
+            if value < 1:  # no upper limit: how many is between the user and their plan
+                raise ValueError("max_threads must be at least 1")
         elif key in CHOICES:
             value = str(value or "").strip().lower()
             if value not in CHOICES[key]:

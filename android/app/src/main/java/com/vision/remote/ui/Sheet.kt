@@ -424,17 +424,17 @@ fun DropRow(label: String, values: List<Pair<String, String>>, now: String, note
     }
 }
 
-/** A small number between a − and a +. */
+/** A small number, 1 or more, between a − and a +. */
 @Composable
-fun StepRow(label: String, now: Int, range: IntRange, enabled: Boolean = true, onStep: (Int) -> Unit) = Row(
+fun StepRow(label: String, now: Int, enabled: Boolean = true, onStep: (Int) -> Unit) = Row(
     Modifier.fillMaxWidth().heightIn(min = 51.dp).padding(16.dp, 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
 ) {
     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
     @Composable
     fun Step(glyph: ImageVector, what: String, to: Int) = Box(
-        Modifier.press(enabled && to in range) { onStep(to) }.size(40.dp, 34.dp).clip(RoundedCornerShape(10.dp)).background(LocalPanes.current.fill),
+        Modifier.press(enabled && to >= 1) { onStep(to) }.size(40.dp, 34.dp).clip(RoundedCornerShape(10.dp)).background(LocalPanes.current.fill),
         Alignment.Center,
-    ) { Icon(glyph, what, Modifier.size(16.dp), tint = if (to in range) MaterialTheme.colorScheme.onSurface else LocalPanes.current.faint) }
+    ) { Icon(glyph, what, Modifier.size(16.dp), tint = if (to >= 1) MaterialTheme.colorScheme.onSurface else LocalPanes.current.faint) }
     Step(Icons.Less, "Fewer", now - 1)
     Text("$now", Modifier.widthIn(min = 24.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge)
     Step(Icons.Add, "More", now + 1)

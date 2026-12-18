@@ -200,7 +200,7 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
         Group {
             WaitRow(project.waits, !doer.busy) { doer.run { save(arrayOf("settings" to mapOf("leash" to leash(it)))) } }
             Between(inset = false)
-            StepRow("Threads at once", project.settings.threadsAtOnce, 1..8, !doer.busy) { doer.run { save(arrayOf("settings" to mapOf("max_threads" to it))) } }
+            StepRow("Threads at once", project.settings.threadsAtOnce, !doer.busy) { doer.run { save(arrayOf("settings" to mapOf("max_threads" to it))) } }
         }
         val about = listOf(if (project.folder.isEmpty()) "" else "Works in ${project.folder}", if (project.tokens > 0) "${tokens(project.tokens)} tokens written" else "")
             .filter(String::isNotEmpty)

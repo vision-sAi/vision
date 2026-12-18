@@ -1624,7 +1624,7 @@ struct ProjectSettingsView: View {
                         ScoutWaitToggle(leash: $settings.leash)
                             .padding(.horizontal, 18)
                             .padding(.vertical, 12)
-                        Stepper(value: $settings.maxThreads, in: 1...8) {
+                        Stepper(value: $settings.maxThreads, in: 1...Int.max) {
                             HStack {
                                 Text("Threads at once")
                                 Spacer()

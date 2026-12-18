@@ -96,7 +96,7 @@ function waitSwitch(on: boolean, change: (on: boolean) => void): HTMLElement {
   return row;
 }
 
-/** How many threads a scout may run at once, 1 to 8 as on the phones: the number between a − and a +. */
+/** How many threads a scout may run at once, 1 or more as on the phones: the number between a − and a +. */
 function threadsStepper(n: number, change: (n: number) => void): HTMLElement {
   const step = el("div", "stepper"), count = el("span", "", `${n}`);
   count.setAttribute("aria-live", "polite");
@@ -108,7 +108,7 @@ function threadsStepper(n: number, change: (n: number) => void): HTMLElement {
     return b;
   };
   const less = button("Fewer", "−", -1), more = button("More", "+", 1);
-  const limits = () => { less.disabled = n <= 1; more.disabled = n >= 8; };
+  const limits = () => { less.disabled = n <= 1; };
   limits();
   step.append(less, count, more);
   return step;
