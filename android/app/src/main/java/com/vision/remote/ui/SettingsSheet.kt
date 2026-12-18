@@ -193,30 +193,3 @@ private fun defaultRows(client: VisionClient, defaults: Load<ModelCatalogue>): L
         }
     }
 }
-
-/** Every model there is. `own`: what picking none of them means, where that can be picked. */
-@Composable
-fun ModelPage(list: ModelCatalogue?, own: String = "", now: String? = list?.current, onPick: (String) -> Unit) = PageBody(0.dp) {
-    if (own.isNotEmpty()) Group(Modifier.padding(top = 8.dp)) { ModelRow(own, "", now == "") { onPick("") } }
-    for (provider in list?.tabs.orEmpty().filter { it.models.isNotEmpty() }) {
-        Heading(provider.name)
-        Group {
-            provider.models.forEachIndexed { i, model ->
-                if (i > 0) Between(inset = false)
-                ModelRow(model.label, model.description, model.id == now) { onPick(model.id) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ModelRow(name: String, about: String, picked: Boolean, onPick: () -> Unit) = Row(
-    Modifier.fillMaxWidth().press(sink = 0.98f, onClick = onPick).heightIn(min = 51.dp).padding(16.dp, 8.dp),
-    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
-) {
-    Column(Modifier.weight(1f)) {
-        Text(name, style = MaterialTheme.typography.bodyLarge)
-        if (about.isNotEmpty()) Text(about, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-    }
-    if (picked) Icon(Icons.Check, "Picked", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-}

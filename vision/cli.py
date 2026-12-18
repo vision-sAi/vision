@@ -5318,7 +5318,7 @@ def project_set(ref: str = typer.Argument(..., help="The project's id, or the st
                 pairs: list[str] = typer.Argument(..., help="setting=value … (leash=on_call|checkins|autonomous, "
                                                             "rule.<land|publish|send|destructive>=does|asks|never|default, "
                                                             "updates=all|milestones|needs_you, "
-                                                            "notify=all|needs_you|none, max_threads=1-8, isolation=worktree|shared, "
+                                                            "notify=all|needs_you|none, max_threads=N (1 or more), isolation=worktree|shared, "
                                                             "coordinator_model, coordinator_effort, thread_model, thread_effort)")):
     """Change a project's settings."""
     settings = {}

@@ -45,8 +45,6 @@ private sealed class Within(val title: String, val from: Within?, val key: Strin
     class Talk(val thread: ProjectThread, from: Within) : Within("Conversation", from)
     data object NewThread : Within("New thread", Overview)
     data object Settings : Within("Settings", Overview)
-    data object Running : Within("How it runs", Settings)
-    class Model(val role: String, title: String) : Within(title, Running)
 
     val depth: Int get() = 1 + (from?.depth ?: 0)
 }
@@ -80,21 +78,7 @@ fun ProjectSheet(client: VisionClient, state: ChatsState, status: VisionClient.S
                 is Within.Changes -> ThreadChanges(client, at.thread, at.path)
                 is Within.Talk -> ThreadTalk(client, at.thread)
                 Within.NewThread -> NewThread(client, project) { page = Within.Thread(it) }
-                Within.Settings -> ProjectSettingsPage(client, project, save, { page = it }, close)
-                Within.Running -> RunningPage(client, project, save) { role, title -> page = Within.Model(role, title) }
-                is Within.Model -> {
-                    val list = rememberLoad(client) { client.catalogue(project.settings["${at.role}_model"]) }
-                    val doer = rememberDoer(client)
-                    Loaded(list) { models ->
-                        ModelPage(models, "The chat's own", project.settings["${at.role}_model"]) { model ->
-                            doer.run {
-                                // Another model's effort levels may not be this one's.
-                                save(arrayOf("settings" to mapOf("${at.role}_model" to model, "${at.role}_effort" to "")))
-                                page = Within.Running
-                            }
-                        }
-                    }
-                }
+                Within.Settings -> ProjectSettingsPage(client, project, save, close)
             }
         }
     }
@@ -174,7 +158,7 @@ private val DATED = Regex("""^- (\d{4}-\d\d-\d\d: )?""")
 private typealias Save = suspend (Array<out Pair<String, Any?>>) -> Unit
 
 @Composable
-private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Save, onGo: (Within) -> Unit, onRetired: () -> Unit) {
+private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Save, onRetired: () -> Unit) {
     val doer = rememberDoer(client)
     val name = rememberTextFieldState(project.look.name)
     val goal = rememberTextFieldState(project.brief ?: project.goal)
@@ -216,7 +200,7 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
         Group {
             WaitRow(project.waits, !doer.busy) { doer.run { save(arrayOf("settings" to mapOf("leash" to leash(it)))) } }
             Between(inset = false)
-            PickRow("How it runs", "", way = Icons.Right) { onGo(Within.Running) }
+            StepRow("Threads at once", project.settings.threadsAtOnce, !doer.busy) { doer.run { save(arrayOf("settings" to mapOf("max_threads" to it))) } }
         }
         val about = listOf(if (project.folder.isEmpty()) "" else "Works in ${project.folder}", if (project.tokens > 0) "${tokens(project.tokens)} tokens written" else "")
             .filter(String::isNotEmpty)
@@ -237,51 +221,6 @@ private fun ProjectSettingsPage(client: VisionClient, project: Project, save: Sa
             onRetired()
         }
     }
-}
-
-@Composable
-private fun RunningPage(client: VisionClient, project: Project, save: Save, onModel: (String, String) -> Unit) {
-    val doer = rememberDoer(client)
-    fun set(key: String, value: Any) = doer.run { save(arrayOf("settings" to mapOf(key to value))) }
-    PageBody(0.dp) {
-        Heading("Coordinating")
-        Group {
-            DropRow(
-                "Updates in the chat", listOf("all" to "Everything", "milestones" to "Milestones", "needs_you" to "Only when needed"), project.settings["updates"],
-                enabled = !doer.busy,
-            ) { set("updates", it) }
-            Between(inset = false)
-            ModelRows(client, project, "coordinator", doer.busy, { onModel("coordinator", "Coordinator's model") }) { set("coordinator_effort", it) }
-        }
-        Heading("Threads")
-        Group {
-            DropRow("At once", (1..8).map { "$it" to "$it" }, "${project.settings.threadsAtOnce}", enabled = !doer.busy) { set("max_threads", it.toInt()) }
-            Between(inset = false)
-            DropRow(
-                "Each go runs", listOf("short" to "Up to 25 min", "normal" to "Up to 45 min", "long" to "Up to 2 hours"), project.settings["length"], enabled = !doer.busy,
-            ) { set("length", it) }
-            Between(inset = false)
-            DropRow(
-                "Each editing thread", listOf("worktree" to "Gets its own branch", "shared" to "Shares the folder"), project.settings["isolation"], enabled = !doer.busy,
-            ) { set("isolation", it) }
-            Between(inset = false)
-            ModelRows(client, project, "thread", doer.busy, { onModel("thread", "Threads' model") }) { set("thread_effort", it) }
-        }
-        Box(Modifier.padding(top = 8.dp)) { Note("A thread is asked to wrap up near its limit and stopped at it. A cheaper thread model makes several threads go further.") }
-    }
-}
-
-/** A model, and its effort when it has levels of it. */
-@Composable
-private fun ModelRows(client: VisionClient, project: Project, role: String, busy: Boolean, onModel: () -> Unit, onEffort: (String) -> Unit) {
-    val model = project.settings["${role}_model"]
-    val effort = project.settings["${role}_effort"]
-    val list = rememberLoad(client, model) { client.catalogue(model) }
-    PickRow("Model", if (model.isEmpty()) "The chat's own" else list.value?.label(model) ?: model, enabled = !busy, way = Icons.Right, onClick = onModel)
-    val levels = list.value?.efforts.orEmpty().filter { it.id.isNotEmpty() }
-    if (model.isEmpty() || (levels.isEmpty() && effort.isEmpty())) return
-    Between(inset = false)
-    DropRow("Effort", listOf("" to "The model's own") + levels.map { it.id to Picker.title(it.id) }, effort, enabled = !busy, onPick = onEffort)
 }
 
 /** Where a thread is, as a mark. */

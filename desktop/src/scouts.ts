@@ -96,6 +96,49 @@ function waitSwitch(on: boolean, change: (on: boolean) => void): HTMLElement {
   return row;
 }
 
+/** How many threads a scout may run at once, 1 or more as on the phones: the number between a − and a +. */
+function threadsStepper(n: number, change: (n: number) => void): HTMLElement {
+  const step = el("div", "stepper"), count = el("span", "", `${n}`);
+  count.setAttribute("aria-live", "polite");
+  const button = (label: string, glyph: string, by: number) => {
+    const b = el("button", "", glyph) as HTMLButtonElement;
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.onclick = (e) => { e.stopPropagation(); n += by; count.textContent = `${n}`; limits(); change(n); };
+    return b;
+  };
+  const less = button("Fewer", "−", -1), more = button("More", "+", 1);
+  const limits = () => { less.disabled = n <= 1; };
+  limits();
+  step.append(less, count, more);
+  return step;
+}
+
+const threadsOf = (p: Json): number => p.settings?.max_threads ?? 3;
+
+function threadsRow(n: number, change: (n: number) => void): HTMLElement {
+  const row = el("div", "ask-row threads-row");
+  row.append(el("span", "", "Threads at once"), threadsStepper(n, change));
+  return row;
+}
+
+const unsaved = new Map<string, { n: number; timer: number }>(); // scout → a limit picked in the "+" menu, on its way
+
+/** The same, for the "+" menu in a scout's chat: it saves itself once the clicking stops. */
+export function liveThreads(pid: string): HTMLElement | null {
+  const p = project(pid);
+  if (!p || isRetired(p)) return null;
+  return threadsStepper(unsaved.get(pid)?.n ?? threadsOf(p), (n) => {
+    clearTimeout(unsaved.get(pid)?.timer);
+    const mine = { n, timer: window.setTimeout(async () => {
+      try { await host.http("POST", "projects", undefined, { id: pid, settings: { max_threads: n } }); }
+      catch (e) { host.toast(`Couldn't change threads at once: ${e}`); }
+      if (unsaved.get(pid) === mine) unsaved.delete(pid);
+    }, 500) };
+    unsaved.set(pid, mine);
+  });
+}
+
 /** How much finished work a scout has for the user to review. */
 function reviewCount(p: Json): number {
   return p.threads?.ready_for_review ?? 0;
@@ -429,6 +472,8 @@ function openSheet(title: string, ...classes: string[]) {
 function openEdit(p: Json) {
   const { body, foot, close, fail, show } = openSheet("Edit scout");
   let leash: string = p.leash ?? "checkins";
+  const limit = threadsOf(p);
+  let threads = limit;
   const look: Scout = { ...scoutOf(p) };
 
   const task = el("input", "scout-name-input") as HTMLInputElement;
@@ -449,7 +494,7 @@ function openEdit(p: Json) {
     goal.after(line);
     refresh();
   }
-  body.append(waitSwitch(waits(leash), (on) => (leash = leashOf(on))),
+  body.append(waitSwitch(waits(leash), (on) => (leash = leashOf(on))), threadsRow(limit, (n) => (threads = n)),
     lookEditor(() => look, "proud", (part) => Object.assign(look, part)).box, field("Remembers", memoryEditor(p)));
 
   const go = el("button", "primary", "Save") as HTMLButtonElement;
@@ -461,7 +506,8 @@ function openEdit(p: Json) {
     const words = goal.value.trim() === said.trim() ? {} : { [p.brief != null ? "brief" : "goal"]: goal.value.trim() };
     try {
       await host.http("POST", "projects", undefined, { id: p.id, ...words, ...title,
-        scout: { name: look.name?.trim() || undefined, hue: look.hue, trait: look.trait }, settings: { leash } });
+        scout: { name: look.name?.trim() || undefined, hue: look.hue, trait: look.trait },
+        settings: { leash, ...(threads !== limit ? { max_threads: threads } : {}) } });
       close();
     } catch (e) { fail(String(e)); go.disabled = false; }
   };

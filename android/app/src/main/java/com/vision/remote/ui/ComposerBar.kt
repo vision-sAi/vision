@@ -29,20 +29,18 @@ import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -61,11 +59,13 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -101,6 +101,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -116,18 +117,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.vision.remote.cards.mayShow
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.Message
 import com.vision.remote.net.Attachment
 import com.vision.remote.net.Composer
 import com.vision.remote.net.VisionClient
-import com.vision.remote.cards.mayShow
 import com.vision.remote.net.VisionClient.Link
+import com.vision.remote.net.explain
 import com.vision.remote.voice.Call
 import com.vision.remote.voice.Call.Phase
 import com.vision.remote.voice.Voice
 import java.io.File
+import java.io.IOException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val ROUND = RoundedCornerShape(26.dp)
 
@@ -410,6 +416,9 @@ fun BoxScope.AttachCard(menu: AttachMenu, composer: Composer, client: VisionClie
     val shoot = rememberCamera(composer, client)
     val photos = rememberLauncherForActivityResult(PickMultipleVisualMedia(10), composer::attach)
     val files = rememberLauncherForActivityResult(OpenMultipleDocuments(), composer::attach)
+    val scope = rememberCoroutineScope()
+    var picked by remember(state.project?.id) { mutableStateOf<Int?>(null) }  // a scout's threads at once, until the computer has it
+    var saving by remember { mutableStateOf<Job?>(null) }
     val grown by animateFloatAsState(if (menu.open) 1f else 0f, if (menu.open) spring(0.78f, 420f) else spring(1f, 700f), label = "attach")
     BackHandler(menu.open) { menu.open = false }
     if (menu.open) Box(Modifier.fillMaxSize().clickable(null, null, onClickLabel = "Close") { menu.open = false })
@@ -432,7 +441,7 @@ fun BoxScope.AttachCard(menu: AttachMenu, composer: Composer, client: VisionClie
                     alpha = (grown * 1.6f).coerceIn(0f, 1f)
                 }
                 .dropShadow(shape, Shadow(26.dp, Color.Black, offset = DpOffset(0.dp, 8.dp), alpha = 0.24f))
-                .width(240.dp).clip(shape).background(panes.group).border(0.75.dp, panes.glassEdge, shape).padding(horizontal = 14.dp, vertical = 10.dp),
+                .width(if (state.project == null) 240.dp else 272.dp).clip(shape).background(panes.group).border(0.75.dp, panes.glassEdge, shape).padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             AttachRow(Icons.Camera, "Camera") {
                 menu.open = false
@@ -455,6 +464,18 @@ fun BoxScope.AttachCard(menu: AttachMenu, composer: Composer, client: VisionClie
                     client.talk.setMode(if (plan) "auto" else "plan")
                 }
             }
+            // In a scout's chat, how many threads it may run at once. It saves once the tapping stops.
+            state.project?.let { project ->
+                ThreadsRow(picked ?: project.settings.threadsAtOnce) { count ->
+                    picked = count
+                    saving?.cancel()
+                    saving = scope.launch {
+                        delay(500)
+                        try { client.saveProject(project.id, "settings" to mapOf("max_threads" to count)) } catch (e: IOException) { client.toast("Couldn't change threads: ${explain(e)}") }
+                        picked = null
+                    }
+                }
+            }
         }
     }
 }
@@ -470,6 +491,23 @@ private fun AttachRow(icon: ImageVector, label: String, enabled: Boolean = true,
     }
     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal))
     if (on) Icon(Icons.Check, null, Modifier.size(18.dp), tint = green)
+}
+
+@Composable
+private fun ThreadsRow(now: Int, onStep: (Int) -> Unit) = Row(
+    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 9.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+) {
+    Box(Modifier.size(42.dp).clip(CircleShape).background(LocalPanes.current.fill), Alignment.Center) { Icon(Icons.Layers, null, Modifier.size(21.dp)) }
+    Text("Threads", Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal))
+    Row(Modifier.clip(CircleShape).background(LocalPanes.current.fill), verticalAlignment = Alignment.CenterVertically) {
+        @Composable
+        fun Step(glyph: ImageVector, what: String, to: Int) = Box(Modifier.press(to >= 1) { onStep(to) }.size(34.dp, 36.dp), Alignment.Center) {
+            Icon(glyph, what, Modifier.size(15.dp), tint = if (to >= 1) MaterialTheme.colorScheme.onSurface else LocalPanes.current.faint)
+        }
+        Step(Icons.Less, "Fewer threads", now - 1)
+        Text("$now", style = MaterialTheme.typography.bodyLarge)
+        Step(Icons.Add, "More threads", now + 1)
+    }
 }
 
 /** The phone's own camera app; what it takes is attached like a picked photo. */

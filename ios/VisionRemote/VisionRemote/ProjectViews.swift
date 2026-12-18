@@ -357,12 +357,14 @@ struct ProjectFormSection<Content: View>: View {
     }
 }
 
-/// Rows on one rounded card, parted by hairlines that start under the text.
+/// Rows on one rounded card, parted by hairlines that start under the text: past the glyph, unless `inset` says where.
 struct ProjectFormCard<Content: View>: View {
     @Environment(\.theme) private var theme
+    let inset: CGFloat
     @ViewBuilder var content: Content
 
-    init(@ViewBuilder content: () -> Content) {
+    init(inset: CGFloat = 52, @ViewBuilder content: () -> Content) {
+        self.inset = inset
         self.content = content()
     }
 
@@ -370,7 +372,7 @@ struct ProjectFormCard<Content: View>: View {
         VStack(spacing: 0) {
             Group(subviews: content) { rows in
                 ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
-                    if i > 0 { Divider().padding(.leading, 52).padding(.trailing, 18) }
+                    if i > 0 { Divider().padding(.leading, inset).padding(.trailing, 18) }
                     row
                 }
             }
@@ -443,23 +445,6 @@ struct ProjectNameField: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
-    }
-}
-
-/// How a project runs, in a word, for the row that opens its settings.
-func projectSettingsSummary(_ settings: ProjectSettings) -> String {
-    settings == ProjectSettings() ? "Defaults" : "Up to \(settings.maxThreads) at once"
-}
-
-/// How a project runs, on a page of its own: pushed from a project form's row.
-struct ProjectRunSettingsPage: View {
-    @Binding var settings: ProjectSettings
-
-    var body: some View {
-        Form { ProjectSettingsSections(settings: $settings) }
-            .themeFont(.body)
-            .navigationTitle("How it runs")
-            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
