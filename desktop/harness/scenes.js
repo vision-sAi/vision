@@ -1296,6 +1296,18 @@
       { wait: 200 },
     ] },
 
+    // A new chat's ring is its picked model's, whichever provider was read first.
+    usagenewchat: { ...base, chats: CHATS.map((c) => ({ ...c, provider: "codex" })), http: USAGE_HTTP, steps: [
+      { wait: 400, check: "a Codex chat shows Codex", fn: () => document.querySelector("#usage-ring-text").textContent === "8" },
+      { click: "[data-action=new_chat]" },
+      { wait: 400, check: "a new chat on Opus shows Claude", fn: () => document.querySelector("#usage-ring-text").textContent === "34" },
+      { click: "#model" },
+      { wait: 200, run: () => [...document.querySelectorAll(".model-item")].find((b) => b.textContent.includes("GPT-5.5 Codex")).click() },
+      { wait: 300, check: "picking a Codex model moves it to Codex", fn: () => document.querySelector("#usage-ring-text").textContent === "8" },
+      { run: () => [...document.querySelectorAll(".model-item")].find((b) => b.textContent.includes("Opus 5.5")).click() },
+      { wait: 300, check: "and back to Claude", fn: () => document.querySelector("#usage-ring-text").textContent === "34" },
+    ] },
+
     // A scout's page has the ring too, for its own chat's brain.
     scoutusage: { ...base, http: { ...SCOUT_HTTP, ...USAGE_HTTP }, steps: [
       openAtlas,

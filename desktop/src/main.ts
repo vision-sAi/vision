@@ -34,7 +34,7 @@ import {
 
 interface Question { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }
 /** A new chat not yet on the server: it is opened there when its first message goes. */
-interface Draft { workdir: string; folder: string; model?: string; effort?: string; modelLabel: string; mode: string }
+interface Draft { workdir: string; folder: string; model?: string; effort?: string; provider?: string; modelLabel: string; mode: string }
 
 const chats = new Map<string, Json>();          // chat id → its latest summary (`chat` frame)
 const transcripts = new Map<string, Msg[]>();   // chat id → what the window shows
@@ -560,9 +560,10 @@ async function startDraft(unsentFrom?: string) {
     const [folders, defaults] = await Promise.all([http("GET", "folders"), http("GET", "defaults")]);  // not "models": with no chat named that is the latest chat's
     if (draft && !draft.workdir) { draft.workdir = folders.path; draft.folder = folders.label; }
     // mode: Settings > New chats (an older server: auto)
-    lastDefaults = { model: defaults.current, effort: defaults.effort, modelLabel: modelLabel(defaults, defaults.current, defaults.effort), ...(defaults.mode ? { mode: defaults.mode } : {}) };
+    lastDefaults = { model: defaults.current, effort: defaults.effort, provider: modelProvider(defaults, defaults.current), modelLabel: modelLabel(defaults, defaults.current, defaults.effort), ...(defaults.mode ? { mode: defaults.mode } : {}) };
     if (draft) Object.assign(draft, lastDefaults);
     drawDock();
+    usage.followChat();
     drawWelcome();
   } catch { /* the chips stay blank until the server answers */ }
 }
@@ -571,6 +572,13 @@ async function startDraft(unsentFrom?: string) {
 function effortTitle(level: string): string {
   if (level === "xhigh") return "xHigh";
   return level ? level[0].toUpperCase() + level.slice(1) : "Off";
+}
+
+/** The provider a model runs on, from the tab it is listed under ("Codex"); a server of your own says it in the id ("ollama/qwen3"). */
+function modelProvider(data: Json, model: string): string | undefined {
+  const tab = (data.tabs ?? []).find((t: Json) => (t.models ?? []).some((m: Json) => m.id === model));
+  const name = String(tab?.tab ?? "").toLowerCase();
+  return ["claude", "codex", "grok", "local"].includes(name) ? name : model?.includes("/") ? model.split("/")[0] : undefined;
 }
 
 function modelLabel(data: Json, model: string, effort: string): string {
@@ -1675,8 +1683,9 @@ async function openModels() {
   modelMenu($("model"), data, (model) => http("GET", "models", forDraft ? { model } : { chat: chat!, model }), (model, effort, label) => {
     if (forDraft) {
       if (!draft) return;
-      draft.model = model; draft.effort = effort; draft.modelLabel = label;
+      draft.model = model; draft.effort = effort; draft.modelLabel = label; draft.provider = modelProvider(data, model);
       drawDock();
+      usage.followChat();  // the ring is the picked model's
     } else if (model !== data.current || effort !== data.effort) {
       send({ type: "model", chat, model, effort });
       data.current = model; data.effort = effort;
@@ -2278,7 +2287,7 @@ schedules.setHost({
 
 usage.setHost({
   http, chat: () => (view === "chat" || view === "scout" ? active : null),
-  provider: () => (!draft && active ? chats.get(active)?.provider ?? null : null),
+  provider: () => (draft ? draft.provider ?? null : active ? chats.get(active)?.provider ?? null : null),
 });
 history.setHost({
   http, openHit, scoutName: (chat) => { const p = projects.find((x) => x.chat === chat); return p ? scouts.taskOf(p) : null; },
