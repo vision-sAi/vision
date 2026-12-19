@@ -1117,6 +1117,15 @@ function drawTranscript(jump: boolean) {
   refreshFind();
 }
 
+let runningClock = 0; // ticks the running threads' times while any show
+
+/** The time and tokens at the end of a running thread's row. */
+function drawSpent(row: HTMLElement, t: Json) {
+  const { text, title } = agents.spent(t), at = row.querySelector<HTMLElement>(".running-spent")!;
+  if (at.textContent !== text) at.textContent = text;
+  at.title = title;
+}
+
 const runningRows = new Map<string, HTMLElement>(); // "<scout>/<thread>" → its row, kept so an update only changes its words
 
 /** A scout's threads, under its latest reply: finished work with its Merge button, then a line for each one still
@@ -1147,7 +1156,11 @@ function drawRunning(p?: Json) {
   let wrap = box.querySelector<HTMLElement>(":scope > .running-threads");
   const keys = new Set(list.map((t) => `${p!.id}/${t.id}`));
   for (const k of runningRows.keys()) if (!keys.has(k)) runningRows.delete(k);
+  clearInterval(runningClock);
   if (!list.length) { wrap?.remove(); return; }
+  runningClock = window.setInterval(() => {
+    for (const t of list) { const row = runningRows.get(`${p!.id}/${t.id}`); if (row) drawSpent(row, t); }
+  }, 1000);
   if (!wrap) {
     wrap = el("div", "running-threads");
     // A streaming reply redraws the transcript every frame: the spinners carry on from where they were.
@@ -1164,12 +1177,13 @@ function drawRunning(p?: Json) {
       stop.append(icon("Square", 12));
       stop.title = "Stop it";
       stop.onclick = () => agents.stop(t);
-      row.append(el("span", "state"), el("span", "running-title"), el("span", "running-doing"), stop);
+      row.append(el("span", "state"), el("span", "running-title"), el("span", "running-doing"), stop, el("span", "running-spent"));
       runningRows.set(k, row);
     }
     row.querySelector(".state")!.className = "state " + (t.queued ? "waiting" : "running");
     row.querySelector(".running-title")!.textContent = t.title || "Thread";
     row.querySelector(".running-doing")!.textContent = agents.doing(t);
+    drawSpent(row, t);
     return row;
   });
   if (rows.length !== wrap.children.length || rows.some((r, i) => wrap!.children[i] !== r)) wrap.replaceChildren(...rows);

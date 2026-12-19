@@ -188,6 +188,27 @@ export function doing(t: Json): string {
   return now[0].toUpperCase() + now.slice(1);
 }
 
+/** How long a thread has worked, the go under way included: "45s", "4m 12s", "1h 5m". "" before it starts. */
+function workedFor(t: Json): string {
+  const going = t.began_at && !t.queued ? Math.max(0, Date.now() / 1000 - t.began_at) : 0;
+  const s = Math.floor((t.worked_s ?? 0) + going);
+  if (!s && !t.began_at) return "";
+  if (s < 60) return `${s}s`;
+  return s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
+}
+
+const short = (n: number) => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n).toLowerCase().replace("m", "M");
+
+/** A running thread's time and tokens, read (↑) and written (↓), with the words for its tooltip. */
+export function spent(t: Json): { text: string; title: string } {
+  const read = t.tokens_in ?? 0, wrote = t.tokens_out ?? 0, time = workedFor(t);
+  return {
+    text: [time, read || wrote ? `↑${short(read)} ↓${short(wrote)}` : ""].filter(Boolean).join(" · "),
+    title: [time && `Worked for ${time}`, (read || wrote) && `Read ${read.toLocaleString()} tokens, cache included`,
+      (read || wrote) && `Wrote ${wrote.toLocaleString()} tokens`].filter(Boolean).join("\n"),
+  };
+}
+
 /** Stop a running thread; telling its scout to carry on starts it again. */
 export async function stop(t: Json) {
   try { onThread(t.project, await host.http("POST", `projects/${t.project}/threads/${t.id}/stop`)); } catch (e) { host.toast(String(e)); }

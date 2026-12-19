@@ -30,7 +30,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from vision.brain import AgentRun, Turn
+from vision.brain import AgentRun, Turn, context_read
 from vision.config import STATE_DIR, Config
 from vision.delegation import failure, task_result, worker_task
 from vision.routing import Route, agent_for_model, agent_model, agent_names, redact
@@ -64,6 +64,7 @@ class Run:
     error: str = ""
     rounds: int = 0  # answers relayed so far
     output_tokens: int = 0
+    input_tokens: int = 0  # everything it read, the cache included
     granted: list[str] = field(default_factory=list)  # approval rules the user lifted for this run
     denied: list[str] = field(default_factory=list)  # the worker's deny rules right now
     row: AgentRun | None = None  # the UI's view of the run
@@ -243,7 +244,7 @@ class Supervisor:
             raise SupervisorError(f"the {run.agent or 'worker'} run is still {run.state.replace('_', ' ')}")
         if run.worker is None:
             raise SupervisorError("that run has no worker session to continue")
-        run.rounds = run.output_tokens = 0
+        run.rounds = run.output_tokens = run.input_tokens = 0
         run.error, run.question = "", None
         run.started, run.finished = time.monotonic(), 0.0
         self.log("continue", run=run)
@@ -344,6 +345,7 @@ class Supervisor:
             run.session_id = turn.session_id or getattr(worker, "session_id", None) or run.session_id
             if turn.usage:
                 run.output_tokens += int(turn.usage.get("output_tokens") or 0)
+                run.input_tokens += context_read(turn.usage)
             result = task_result(turn)
             run.result = result
             if turn.is_error and turn.error == "cancelled":

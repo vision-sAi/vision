@@ -802,6 +802,7 @@ class Brain:
         # on the reply's live line) and how full the context is after the last model call, as
         # (tokens the model read, its window) for the `34% ctx` in the status row.
         self.output_tokens = 0
+        self.spent = (0, 0)  # tokens read (the cache included) and written so far this turn
         self.context: tuple[int, int] | None = None
         self._window = 0  # context window Claude Code reported for the model, once seen
         self._window_for: str | None = None  # the cfg.model it was reported under
@@ -1081,6 +1082,7 @@ class Brain:
         pending: set[str] = set()  # top-level tool calls still running (status goes to `reading` at zero)
         seen_usage: dict[str, dict] = {}  # token counts per model call so far, by message id (the tally a cancelled turn reports)
         self.output_tokens = 0
+        self.spent = (0, 0)
         got_result = False  # the `result` event arrived: the turn ran to its end
         agents: dict[str, AgentRun] = {}  # by the Agent call's tool_use_id
         agent_tasks: dict[str, AgentRun] = {}  # the same rows by their task_id: a resumed agent reports under SendMessage's id
@@ -1593,6 +1595,7 @@ class Brain:
                     if msg.get("usage"):
                         seen_usage[msg.get("id") or str(len(seen_usage))] = msg["usage"]  # one event per content block: keep the last per message
                         self.output_tokens = sum(u.get("output_tokens", 0) for u in seen_usage.values())
+                        self.spent = (sum(context_read(u) for u in seen_usage.values()), self.output_tokens)
                         self.context = (context_read(msg["usage"]), self.context_window())
                     # Fallback source of text when partial messages are unavailable.
                     for block in msg.get("content", []):

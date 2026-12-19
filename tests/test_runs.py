@@ -470,6 +470,35 @@ class CoordinationTest(ThreadsTestBase):
         self.assertEqual(pt.find(s["id"])["error"], "stopped by hand")  # its scout leaves that one alone
         self.assertGreater(pt.tokens_out(), -1)
 
+    def test_time_and_tokens_show_while_it_works_and_add_up_over_its_goes(self):
+        gate = threading.Event()
+        w = FakeWorker(gate, DONE, gate, DONE)
+        w.spent = (900, 40)
+        ask = w.ask
+
+        def counted(*a, **k):
+            turn = ask(*a, **k)
+            turn.usage = {"input_tokens": 100, "cache_read_input_tokens": 900, "output_tokens": 50}
+            return turn
+        w.ask = counted
+        self.workers = [w]
+        pt = self.threads()
+        t = pt.start("Count")
+        wait_for(lambda: pt.find(t["id"])["activity"] == "running tests")
+        now = pt.find(t["id"])
+        self.assertEqual((now["tokens_in"], now["tokens_out"]), (900, 40))  # live, before the go has ended
+        self.assertGreater(now["began_at"], 0)
+        time.sleep(0.2)
+        gate.set()
+        wait_for(lambda: pt.find(t["id"])["state"] != "working")
+        now = pt.find(t["id"])
+        self.assertEqual((now["tokens_in"], now["tokens_out"], now["began_at"]), (1000, 50, 0))  # its own count, once
+        pt.tell(t["id"], "more")
+        wait_for(lambda: pt.find(t["id"])["state"] != "working" and len(pt.find(t["id"])["runs"]) == 2)
+        now = pt.find(t["id"])
+        self.assertEqual((now["tokens_in"], now["tokens_out"]), (2000, 100))
+        self.assertGreater(now["worked_s"], 0)
+
     def test_pause_holds_working_threads_and_resume_carries_them_on(self):
         gate = threading.Event()
         w = FakeWorker(gate, DONE)

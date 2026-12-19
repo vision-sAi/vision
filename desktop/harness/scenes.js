@@ -99,7 +99,7 @@
       thread("t-review", "Add notifications for finished replies", "ready_for_review", 1800, { tools: 23, last_result: { status: "completed",
         summary: "Notifications now fire when a reply finishes or Vision asks a question while the window isn't focused.",
         changes: ["desktop/src/main.ts: notify on done and question", "desktop/src-tauri/Cargo.toml: notification plugin"], findings: [], decisions: ["Only notify when the window isn't focused"] } }),
-      thread("t-work", "Write the Agents board tests", "working", 60, { tools: 9, activity: "Running npm run shots…" }),
+      thread("t-work", "Write the Agents board tests", "working", 60, { tools: 9, activity: "Running npm run shots…", worked_s: 180, began_at: now - 72, tokens_in: 1243000, tokens_out: 18400 }),
     ],
     p2: [
       thread("t-work2", "Clean old Docker images on the NAS", "working", 200, { folder: "~", branch: null, tools: 4, activity: "Listing images older than 90 days" }),
@@ -1073,6 +1073,7 @@
       openAtlas,
       { wait: 300, check: "a scout's page is headed by its task, with its name and goal beneath", fn: () => document.querySelector(".scout-titles .scout-name")?.textContent === "Vision desktop app" && document.querySelector(".scout-goal").textContent.startsWith("Atlas · Keep") && document.querySelector(".scout-leash")?.hidden && !!document.querySelector(".scout-goal")?.textContent },
       { check: "the chat has the page to itself", fn: () => !document.querySelector("#main ~ aside, .thread-panel") },
+      { check: "a running thread shows its time and the tokens it read and wrote", fn: () => /^4m \d+s · ↑1\.2M ↓18\.4k$/.test(document.querySelector(".running-spent")?.textContent) },
       { check: "a scheduled run is a quiet line and an ordinary reply, with no report card", fn: () => [...document.querySelectorAll("#transcript .note-text")].some((n) => n.textContent === "Scheduled run") && !document.querySelector("[class*=report], [class*=checkin]") },
       { check: "its settings stay off the page", fn: () => !document.querySelector("#main .ask-row, #main .fact-add") },
       { check: "the composer speaks to the scout", fn: () => document.querySelector("#input").placeholder === "Ask about it, or say what to change…" },
