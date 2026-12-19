@@ -1,11 +1,35 @@
 import SwiftUI
 import UIKit
 
+/// The message field's caret, for words that don't come from the keyboard (dictation).
+@MainActor
+final class ComposerCaret {
+    fileprivate(set) weak var view: UITextView?
+
+    /// Puts the words at the caret, over what is selected, as typing does. False when the caret isn't in the field.
+    func insert(_ words: String) -> Bool {
+        guard let view, view.isFirstResponder, view.isEditable, let text = view.text,
+              let range = Range(view.selectedRange, in: text) else { return false }
+        let after = text[..<range.lowerBound].last
+        let before = text[range.upperBound...].first
+        view.insertText(Self.spaced(words, after: after, before: before))
+        return true
+    }
+
+    /// The words a space apart from the characters they land between (nil: the start or the end of the message).
+    static func spaced(_ words: String, after: Character?, before: Character?) -> String {
+        let lead = after.map { !$0.isWhitespace } ?? false
+        let tail = before.map { !$0.isWhitespace && !".,;:!?)]}…".contains($0) } ?? false
+        return (lead ? " " : "") + words + (tail ? " " : "")
+    }
+}
+
 /// Growing message field backed by UITextView.  Return inserts a new line (the key reads "return"),
 /// sending is the button's job.
 struct ComposerField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
+    var caret: ComposerCaret? = nil
     var placeholder: String
     /// A chat switch is under way: a new placeholder fades through in step with the transcript.
     var fadesPlaceholder = false
@@ -56,6 +80,7 @@ struct ComposerField: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let view = PlaceholderTextView()
         view.delegate = context.coordinator
+        caret?.view = view
         view.font = theme.uiFont(size: 18)
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear

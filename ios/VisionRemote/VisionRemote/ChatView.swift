@@ -186,6 +186,8 @@ struct ChatView: View {
     @StateObject private var call = VoiceCall()
     /// The composer's microphone: dictation into the draft.
     @StateObject private var dictation = Dictation()
+    /// Where the dictated words land: the field's caret.
+    @State private var composerCaret = ComposerCaret()
     /// Distinguishes a newly started call from an old start task still waiting on a permission prompt.
     @State private var voiceSessionID: UUID?
     /// The model chip was tapped and the sheet is wanted; `modelSheetShown` is the sheet itself, a beat behind when the
@@ -1433,7 +1435,7 @@ struct ChatView: View {
             // The field, with the controls row under it; collapsed (`compactComposer`), the row lies alongside it instead.
             ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 14) {
-            ComposerField(text: $draft, focused: $inputFocused,
+            ComposerField(text: $draft, focused: $inputFocused, caret: composerCaret,
                           placeholder: client.inCall ? call.prompt : shellMode ? "Run a command on the computer"
                               : planMode ? "Plan with Vision" : compactComposer ? collapsedPlaceholder : "Message Vision",
                           fadesPlaceholder: swapShot != nil,
@@ -1678,8 +1680,7 @@ struct ChatView: View {
                 do {
                     let words = try await dictation.finish(client: client)
                     guard !words.isEmpty else { client.toast = "Didn't catch anything."; return }
-                    let gap = draft.isEmpty || draft.hasSuffix(" ") || draft.hasSuffix("\n") ? "" : " "
-                    draft += gap + words
+                    if !composerCaret.insert(words) { draft += ComposerCaret.spaced(words, after: draft.last, before: nil) }
                 } catch {
                     client.toast = "Couldn't write that down: \(error.localizedDescription)"
                 }
