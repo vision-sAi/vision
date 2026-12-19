@@ -235,7 +235,8 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
     subs = AgentTracker(turn, on_agent, model=brain.cfg.model or "", effort=brain.cfg.effort or "")
     tools: dict[str, ToolCall] = {}
     streamed: set[str] = set()  # agent messages that arrived as deltas
-    state = {"done": False, "status": "", "error": "", "last_error": "", "usage": None, "last_message": None}
+    state = {"done": False, "status": "", "error": "", "last_error": "", "usage": None, "before": None, "last_message": None}
+    brain.spent = (0, 0)  # tokens read and written so far this turn
     child_said: dict[str, str] = {}  # a sub-agent thread's latest message: its row's summary when it completes
 
     def tool_changed(call: ToolCall) -> None:
@@ -333,6 +334,12 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
             if isinstance(usage.get("total"), dict):
                 state["usage"] = _snake(usage["total"])
             last = usage.get("last") or {}
+            if state["usage"]:
+                # The totals are the whole session's: this turn's are what came after its first call began.
+                now = [int(state["usage"].get(k) or 0) for k in ("input_tokens", "output_tokens")]
+                if state["before"] is None:
+                    state["before"] = [now[0] - int(last.get("inputTokens") or 0), now[1] - int(last.get("outputTokens") or 0)]
+                brain.spent = (max(0, now[0] - state["before"][0]), max(0, now[1] - state["before"][1]))
             if last.get("inputTokens"):
                 brain.context = (int(last["inputTokens"]), int(usage.get("modelContextWindow") or 0) or 258_400)
         elif method == "error":

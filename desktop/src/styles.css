@@ -715,9 +715,10 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .review-close { margin-left: auto; margin-right: -9px; color: var(--dim); }
 /* A scout's running threads, under its latest reply: a line each, quiet like a step. */
 .running-threads { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; margin-bottom: 20px; }
-.running-row { max-width: 100%; display: flex; align-items: center; gap: 8px; height: 28px; font-size: 13px; color: var(--dim); }
+.running-row { width: 100%; display: flex; align-items: center; gap: 8px; height: 28px; font-size: 13px; color: var(--dim); }
 .running-title { flex: 0 1 auto; min-width: 80px; color: var(--text); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .running-doing { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.running-spent { flex: none; margin-left: auto; padding-left: 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .running-stop { flex: none; width: 24px; height: 24px; opacity: 0; transition: opacity 0.12s; }
 .running-row:hover .running-stop, .running-stop:focus-visible { opacity: 1; }
 .running-threads .state.running::after { animation-delay: var(--spun, 0s); }

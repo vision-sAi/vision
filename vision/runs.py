@@ -7,11 +7,12 @@ session is still light the follow-up goes into it, so it carries on from what it
 Each project keeps its threads in <project folder>/threads.json:
 {id, project, title, objective, state, queued, edits, run_id, provider, model, effort, session_id,
 workdir, branch, worktree, created, updated, activity, tools, last_result, question, error, runs: [RUN],
-tokens_out, context_tokens (its context when the last go ended), brief (the context it started with), note,
+tokens_in / tokens_out (read, the cache included, and written; live while it works), worked_s (time spent working
+in goes that ended), began_at (when the go under way began, else 0), context_tokens (its context when the last go ended), brief (the context it started with), note,
 follows / followed_by (the closed thread it carries on from, the one that carried it on), landed (when it was),
 allowed (calls the user approved, each let through once: a scout's approvals, projects.py)}
 A RUN is one start, continuation or resume: {at, kind, status, summary, findings, changes, duration_s,
-tokens_out}, the newest last and at most RUN_LOG of them.
+tokens_in, tokens_out}, the newest last and at most RUN_LOG of them.
 
 Usage: a go runs to the project's `length` limits (LENGTHS): told to wrap up, then stopped, which leaves it
 ready for review when it has committed something. A follow-up to a thread whose context grew past
@@ -258,6 +259,13 @@ def merge_branch(workdir: str, branch: str, worktree: str = "", *, tip: str = ""
                     + f": tell the thread to merge {base} into its branch and resolve them")
         return (done.stderr or done.stdout).strip().splitlines()[-1] if (done.stderr or done.stdout).strip() else "git merge failed"
     return ""
+
+
+def worked(thread: dict, until: float | None = None) -> float:
+    """Seconds a thread has spent working, all its goes told, the one under way counted up to `until` (now)."""
+    began = float(thread.get("began_at") or 0)
+    going = max(0.0, (time.time() if until is None else until) - began) if began else 0.0
+    return round(float(thread.get("worked_s") or 0) + going, 1)
 
 
 def commits_ahead(worktree: str, branch: str) -> int:
@@ -579,7 +587,8 @@ class ProjectThreads:
         thread = self.store.update(
             tid, project=self.project["id"], title=title, objective=objective, context=context.strip(), state="working",
             queued=True, edits=edits, run_id="", provider=provider_for(model), model=model, effort=effort, session_id="",
-            created=time.time(), activity="", tools=0, last_result=None, question="", error="", runs=[], tokens_out=0,
+            created=time.time(), activity="", tools=0, last_result=None, question="", error="", runs=[], tokens_in=0, tokens_out=0,
+            worked_s=0, began_at=0,
             brief=context.strip()[:2000], **({"follows": follows} if follows else {}), **self._place(title, tid, edits))
         self._changed(thread)
         self._pump()
@@ -669,7 +678,7 @@ class ProjectThreads:
                     break
                 if t["state"] == "working" and t.get("queued") and t["id"] not in self._live:
                     self._live.add(t["id"])
-                    t = self.store.update(t["id"], queued=False, paused=False, activity="starting")
+                    t = self.store.update(t["id"], queued=False, paused=False, activity="starting", began_at=round(time.time(), 1))
                     self._changed(t)
                     pending = t.get("pending") or {}
                     threading.Thread(target=self._go, args=(t, pending), daemon=True, name=f"thread-{t['id']}").start()
@@ -779,10 +788,33 @@ class ProjectThreads:
         def on_tool(call) -> None:
             t = self.store.get(tid) or {}
             t = self.store.update(tid, activity=progress_label(label, call).split(" is ", 1)[-1].rstrip("…"),
-                                  tools=int(t.get("tools") or 0) + 1)
+                                  tools=int(t.get("tools") or 0) + 1, **self._live_tokens(t))
             self._changed(t)
             self._watch(tid, t.get("run_id") or "")
         return {"on_tool": on_tool}
+
+    def _live_tokens(self, thread: dict) -> dict:
+        """The thread's token totals with the go under way counted in: {} when nothing is under way."""
+        with self._lock:
+            go = self._goes.get(thread.get("id") or "")
+        run = self.supervisor.runs.get(thread.get("run_id") or "")
+        if go is None or run is None:
+            return {}
+        read, wrote = getattr(run.worker, "spent", None) or (0, 0)
+        return self._tokens(thread, go, run.input_tokens + read, run.output_tokens + wrote)
+
+    @staticmethod
+    def _tokens(thread: dict, go: dict, read: int, wrote: int) -> dict:
+        """What the thread had spent before this go plus this go's, never less than was already shown."""
+        return {"tokens_in": max(int(thread.get("tokens_in") or 0), go["before"][0] + read),
+                "tokens_out": max(int(thread.get("tokens_out") or 0), go["before"][1] + wrote)}
+
+    def _spent(self, thread: dict, go: dict | None, run) -> dict:
+        """The thread's totals once a go has ended: its tokens, and the time it has worked."""
+        out = {"worked_s": worked(thread), "began_at": 0}
+        if go is not None and run is not None:
+            out.update(self._tokens(thread, go, run.input_tokens, run.output_tokens))
+        return out
 
     def _watch(self, tid: str, run_id: str) -> None:
         """At each tool call of a go: past its wrap-up limit it's told once to wrap up, past its stop limit
@@ -813,7 +845,8 @@ class ProjectThreads:
         (_, (stop_min, _)) = self.limits
         self.supervisor.timeout_s = (stop_min + 15) * 60  # a backstop for a go stuck in one long call
         with self._lock:
-            self._goes[tid] = {"began": began, "tools": 0, "wrapped": False}
+            self._goes[tid] = {"began": began, "tools": 0, "wrapped": False,
+                               "before": (int(thread.get("tokens_in") or 0), int(thread.get("tokens_out") or 0))}
             self._over.pop(tid, None)
         run = self.supervisor.runs.get(thread.get("run_id") or "")
         try:
@@ -848,8 +881,8 @@ class ProjectThreads:
             with self._lock:
                 self._live.discard(tid)
             t = self.store.log_run(tid, {"at": time.time(), "kind": kind, "status": "failed", "summary": _cut(str(e), SUMMARY_CHARS),
-                                         "findings": [], "changes": [], "duration_s": round(time.monotonic() - began, 1), "tokens_out": 0},
-                                   state="idle", queued=False, pending=None, activity="", error=str(e), reported=False)
+                                         "findings": [], "changes": [], "duration_s": round(time.monotonic() - began, 1), "tokens_in": 0, "tokens_out": 0},
+                                   **self._spent(self.store.get(tid) or {}, None, None), state="idle", queued=False, pending=None, activity="", error=str(e), reported=False)
             self._changed(t)
             self._stopped(t)
             self._pump()
@@ -872,7 +905,8 @@ class ProjectThreads:
             self._live.discard(tid)
         prev = self.store.get(tid) or {}
         session = (run.session_id if run is not None else "") or prev.get("session_id") or ""
-        tokens = int(prev.get("tokens_out") or 0) + (run.output_tokens if run is not None else 0)
+        with self._lock:
+            go = self._goes.pop(tid, None)
         # A step that hadn't begun keeps what it was for; one under way carries on, told why it stopped.
         if kind in ("continue", "answer") and run is None:
             pending = {"kind": kind, "message": message}
@@ -881,7 +915,8 @@ class ProjectThreads:
         else:
             pending = {"kind": "start"}
         t = self.store.update(tid, state="working", queued=True, paused=True, activity="paused", pending=pending,
-                              session_id=session, run_id=run.id if run is not None else prev.get("run_id") or "", tokens_out=tokens)
+                              session_id=session, run_id=run.id if run is not None else prev.get("run_id") or "",
+                              **self._spent(prev, go, run))
         self._changed(t)
         return True
 
@@ -895,7 +930,7 @@ class ProjectThreads:
             self._live.discard(tid)
             on_purpose = tid in self._stopping
             self._stopping.discard(tid)
-            self._goes.pop(tid, None)
+            go = self._goes.pop(tid, None)
             over = self._over.pop(tid, None) if run.state == "cancelled" and not on_purpose else None
         error = run.error if state == "idle" else ""
         if on_purpose and state == "idle":
@@ -921,11 +956,11 @@ class ProjectThreads:
         t = self.store.log_run(tid, {
             "at": time.time(), "kind": kind, "status": status, "summary": _cut(r.get("summary") or run.error, SUMMARY_CHARS),
             "findings": [_cut(f, FINDING_CHARS) for f in (r.get("findings") or [])[:5]], "changes": list(r.get("changes") or [])[:20],
-            "duration_s": round(time.monotonic() - began, 1), "tokens_out": run.output_tokens},
+            "duration_s": round(time.monotonic() - began, 1), "tokens_in": run.input_tokens, "tokens_out": run.output_tokens},
             state=state, queued=False, pending=None, run_id=run.id, session_id=run.session_id or prev.get("session_id") or "",
             activity="", last_result=r or None, question=question, error=error,
             context_tokens=int(context[0]) if isinstance(context, tuple) and context else int(prev.get("context_tokens") or 0),
-            tokens_out=int(prev.get("tokens_out") or 0) + run.output_tokens, reported=state == "resolved" or on_purpose, told="")
+            **self._spent(prev, go, run), reported=state == "resolved" or on_purpose, told="")
         self._changed(t)
         if not on_purpose:
             self._stopped(t)
@@ -1163,6 +1198,7 @@ class ProjectThreads:
                 self._changed(self.store.update(t["id"], state="ready_for_review", activity="",
                                                 note="not landed: Vision restarted while merging, try again"))
             if t["state"] == "working" and not t.get("queued"):
-                t = self.store.update(t["id"], queued=True, activity="resuming after a restart", pending={"kind": "resume"})
+                t = self.store.update(t["id"], queued=True, activity="resuming after a restart", pending={"kind": "resume"},
+                                      worked_s=worked(t, t.get("updated") or 0), began_at=0)
                 self._changed(t)
         self._pump()
