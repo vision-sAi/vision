@@ -1592,6 +1592,19 @@
       { wait: 100, check: "Esc throws the recording away", fn: () => !mic().classList.contains("recording") && window.__transcribed.length === 2 },
       { check: "and doesn't stop a reply", fn: () => !window.__sent.some((f) => f.type === "cancel") },
     ] },
+    // Dictation lands at the caret, or on the end when the composer isn't being typed in.
+    miccaret: { ...base, voiceOn: true, transcribe: true, mic: {}, heard: "remind me to water the plants at six", steps: [
+      { wait: 300, run: () => {} },
+      { run: () => { const i = document.querySelector("#input"); i.value = "Please today"; i.focus(); i.setSelectionRange(6, 6); micPress(); } },
+      { wait: 600, run: () => micRelease() },
+      { wait: 500, check: "with the caret mid-message the words land there, spaced on both sides", fn: () => document.querySelector("#input").value === "Please remind me to water the plants at six today" },
+      { run: () => { const i = document.querySelector("#input"); i.value = "Please today"; i.focus(); i.setSelectionRange(7, 7); micPress(); } },
+      { wait: 600, run: () => micRelease() },
+      { wait: 500, check: "after a space too, with the caret left after them", fn: () => { const i = document.querySelector("#input"); return i.value === "Please remind me to water the plants at six today" && i.selectionStart === i.value.length - 5; } },
+      { run: () => { const i = document.querySelector("#input"); i.value = "Please today"; i.setSelectionRange(6, 6); i.blur(); micPress(); } },
+      { wait: 600, run: () => micRelease() },
+      { wait: 500, check: "with the caret elsewhere they go on the end", fn: () => document.querySelector("#input").value === "Please today remind me to water the plants at six" },
+    ] },
     // Voice mode (call.ts): a call in the chat on screen. What is said goes out as a spoken turn, the reply's
     // sentences are played, talking over them stops the reply, and hanging up hushes the chat.
     call: { ...base, voiceOn: true, transcribe: true, mic: {}, heard: "what's left on the upload fix", steps: [
