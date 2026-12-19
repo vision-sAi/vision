@@ -48,14 +48,15 @@ export const providerTitle = (p: string) => TITLE[p] ?? (p ? p[0].toUpperCase() 
 
 // ---------------------------------------------------------------- the header's ring
 
-/** The percent the ring shows: the chat's own brain's session, else the first provider's; a plan with no
+/** The percent the ring shows: the chat's own brain's session (a new chat's: its picked model's), else the first provider's in the house order; a plan with no
  * session limit (only a week or a month) shows that one instead. As the phone's top bar. */
 function ringPercent(): number | null {
   const providers: Json[] = report?.providers ?? [];
   if (!providers.length) return null;
   const want = host.provider();
   if (want && names?.includes(want) && !providers.some((p) => p.provider === want)) return null;  // not read yet
-  const mine = providers.find((p) => p.provider === want) ?? providers.find((p) => (p.windows ?? []).length);
+  const mine = providers.find((p) => p.provider === want)
+    ?? [...providers].sort((a, b) => rankOf(a.provider) - rankOf(b.provider)).find((p) => (p.windows ?? []).length);
   const windows: Json[] = (mine?.windows ?? []).filter((w: Json) => typeof w.used_percent === "number");
   return (windows.find((w) => w.label === "Current session") ?? windows[0])?.used_percent ?? null;
 }
