@@ -212,7 +212,7 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
         // The field stays where it is either way, so it keeps the focus: collapsed, the row lies alongside it.
         Box {
             BasicTextField(
-                composer.text, Modifier.fillMaxWidth().contentReceiver(pasted).focusRequester(typing).onFocusChanged { focused = it.isFocused }.onPreviewKeyEvent {
+                composer.text, Modifier.fillMaxWidth().contentReceiver(pasted).focusRequester(typing).onFocusChanged { focused = it.isFocused; composer.focused = it.isFocused }.onPreviewKeyEvent {
                     // Backspace with nothing left to delete takes the "!" back.
                     val leaves = shell && composer.text.text.isEmpty() && it.key == Key.Backspace && it.type == KeyEventType.KeyDown
                     if (leaves) composer.shell = false
