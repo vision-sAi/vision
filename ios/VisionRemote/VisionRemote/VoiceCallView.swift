@@ -506,7 +506,12 @@ final class Dictation: ObservableObject {
             try session.setActive(true)
             let recorder = try AVAudioRecorder(url: url, settings: settings)
             recorder.isMeteringEnabled = true
-            guard recorder.record() else { throw CocoaError(.fileWriteUnknown) }
+            var recording = recorder.record()
+            #if targetEnvironment(simulator)
+            // A Mac with no microphone (a mini) records nothing; a UI test carries on with the empty file.
+            if CommandLine.arguments.contains("--no-mic") { recording = true }
+            #endif
+            guard recording else { throw CocoaError(.fileWriteUnknown) }
             self.recorder = recorder
         } catch {
             AudioPlayer.deactivateSession()
