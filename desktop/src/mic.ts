@@ -207,12 +207,16 @@ export function wav(samples: Float32Array, rate: number): Uint8Array {
   return new Uint8Array(buf.buffer);
 }
 
-/** The words at the caret, a space apart from what's around them, undoable like typing. */
+/** The words at the caret (the end, when the caret isn't in the composer), a space apart from what's around them,
+ *  undoable like typing. */
 function insert(text: string) {
   const input = document.getElementById("input") as HTMLTextAreaElement;
-  input.focus();
-  const before = input.value.slice(0, input.selectionStart);
-  const piece = (before && !/\s$/.test(before) ? " " : "") + text;
+  if (document.activeElement !== input) {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+  const before = input.value.slice(0, input.selectionStart), after = input.value.slice(input.selectionEnd);
+  const piece = (before && !/\s$/.test(before) ? " " : "") + text + (/^[^\s.,;:!?)\]}…]/.test(after) ? " " : "");
   if (!document.execCommand("insertText", false, piece)) {
     input.setRangeText(piece, input.selectionStart, input.selectionEnd, "end");
   }
