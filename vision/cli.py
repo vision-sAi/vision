@@ -3431,11 +3431,14 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             if state["cancel"]:
                 state["cancel"].set()
             return
+        # Joined projects take follow-ups on the server. Claude and Codex take them at
+        # their next step; drivers with replay keep a message over the input box until
+        # the model takes it. If the turn has stopped accepting input, steer_now queues
+        # the message for the next reply.
         driver = state["driver"]
-        auto_send = hasattr(driver, "take_untaken_steers") or getattr(driver, "provider", "") == "codex"
-        if state["held"] or (state["turn_active"] and screen.busy and auto_send):
-            # Claude and Codex take follow-ups at their next step. If the turn has
-            # stopped accepting input, steer_now queues the message for the next reply.
+        live_input = ((joined() and brain.state.get("project")) or hasattr(driver, "take_untaken_steers")
+                      or getattr(driver, "provider", "") == "codex")
+        if state["held"] or (state["turn_active"] and screen.busy and live_input):
             steer_now(text)
             return
         enqueue_turn(text, shown=queue_or_add(text), recorded=True)
@@ -3494,19 +3497,22 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         for t in texts:
             if joined():
                 brain.steer(t)  # the server sends it in or queues it; its `steered` splits the reply here
-            elif getattr(driver, "steer", None) and driver.steer(t):
-                if hasattr(driver, "take_untaken_steers"):
-                    # Claude holds it until its next step and says when it takes it in (on_steer_taken):
-                    # over the input box till then, so the reply it is still writing isn't split by it.
-                    screen.sent.append(t)
+                continue
+            replay = hasattr(driver, "take_untaken_steers")
+            if replay:
+                screen.sent.append(t)  # on_steer_taken can fire before steer returns
+            if getattr(driver, "steer", None) and driver.steer(t):
+                if replay:
                     screen.app.invalidate()
                     if state["link"]:
                         state["link"].post_summary(force=True)  # the phone keeps its bubble waiting
                 elif split:
                     split(t)
             else:
+                if replay and t in screen.sent:
+                    screen.sent.remove(t)
                 journal_event("steer_failed", text=t)
-                if not hasattr(driver, "take_untaken_steers"):  # Claude's turn just closing: it simply runs next
+                if not replay:  # Claude's turn just closing: it simply runs next
                     note("this model can't take a message mid-reply, so it's queued")
                 enqueue_turn(t, shown=queue_or_add(t), recorded=True)
 

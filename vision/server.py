@@ -1191,7 +1191,7 @@ class Chat:
     def steer(self, text: str) -> bool:
         """Send `text` into the running turn now instead of after it (Claude takes it at its next step).
         A copy still waiting in the queue is taken out. False when this turn's brain can't take one
-        (e.g. Codex exec or nothing running): the message stays queued."""
+        (no active turn or no live input support, e.g. Codex exec): the message stays queued."""
         steer = getattr(self._driver, "steer", None)
         if not self.busy or steer is None:
             return False
@@ -1199,7 +1199,14 @@ class Chat:
             return True  # in already, waiting for Claude's next step
         if self.journal:
             self.journal.append("steer_attempt", text=text)
+        # A reader in another thread can acknowledge the message before steer()
+        # returns. Register first so an immediate replay clears the waiting bubble.
+        replay = hasattr(self._driver, "take_untaken_steers")
+        if replay:
+            self._sent.append(text)
         if not steer(text):
+            if replay and text in self._sent:
+                self._sent.remove(text)
             if self.journal:
                 self.journal.append("steer_failed", text=text)
             return False
@@ -1211,9 +1218,8 @@ class Chat:
                 if self.journal:
                     self.journal.append("unqueued", text=text)
                 break
-        if hasattr(self._driver, "take_untaken_steers"):
+        if replay:
             # Claude holds it until its next step: the reply splits when it takes it in, not now.
-            self._sent.append(text)
             self.hub.post(self.summary())
             return True
         self._steer_landed(text)
@@ -4134,7 +4140,13 @@ class Hub:
             # Said (or typed) on a call while the call's own turn runs, it goes in too: talking to Vision
             # while an agent works shouldn't wait for the agent. A terminal chat decides that itself.
             spoken = bool(msg.get("voice") or msg.get("talk")) and isinstance(chat, Chat) and chat.talks_over()
-            if text and not ((msg.get("now") or spoken or codex) and chat.busy and await asyncio.to_thread(chat.steer, text)):
+            # A typed follow-up to a coordinator should reach its running turn on
+            # ordinary Send. Chat.queue already does this for drivers with replay.
+            # Other drivers can wait for an RPC acknowledgement, so stay off the loop.
+            coordinator = (isinstance(chat, Chat) and chat.project and not self.restarting
+                           and not (msg.get("voice") or msg.get("talk") or msg.get("speak"))
+                           and chat._driver is chat.brain and not hasattr(chat._driver, "take_untaken_steers"))
+            if text and not ((msg.get("now") or spoken or codex or coordinator) and chat.busy and await asyncio.to_thread(chat.steer, text)):
                 chat.queue(text, bool(msg.get("speak")), bool(msg.get("voice")), bool(msg.get("talk")))
         elif kind == "unqueue":
             # A queued message removed (or taken back to edit) on the phone: it never runs.

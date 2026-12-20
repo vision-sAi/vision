@@ -909,6 +909,11 @@ stalled thread going again itself. A thread you stop yourself says "stopped by h
 name ("tell the tests thread to skip the flaky one"), answers "how's it going?" from the thread table,
 and says each report in a line.
 
+Send a question or a change of direction in the project chat while work runs. Vision passes it
+to the running coordinator when its model supports live input. With Claude Code, Vision also asks
+to move foreground shell commands and subagents into the background so the same chat can answer
+while they finish. If the model can't take a message yet, it stays queued.
+
 Threads add what they decide to the **project memory** (`memory.md`), which the coordinator and every
 later thread see. A thread can build on earlier ones (`--after`). It gets their results, never their
 transcripts. Files threads make for you, and what you send in the project's chat, go to the project's
