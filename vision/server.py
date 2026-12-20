@@ -3609,6 +3609,7 @@ class Hub:
         from vision.brain import Brain
         from vision.library import project_entries
         from vision.projects import memory_lines, status_block, usage_warning
+        from vision.failover import usage_line
 
         project = self.projects.get(pid)
         if project is None:
@@ -3619,7 +3620,7 @@ class Hub:
             self.post_project(project)
         threads = pt.list() if pt is not None else []
         return status_block(project, threads, memory_lines(folder), project_entries(folder),
-                            warning="\n".join(filter(None, (usage_warning(Brain.cached_usage(), threads), self.scout_peers(pid)))), recap=recap)
+                            warning="\n".join(filter(None, (usage_warning(Brain.cached_usage(), threads), usage_line(self.cfg), self.scout_peers(pid)))), recap=recap)
 
     def thread_changed(self, pid: str, thread: dict) -> None:
         self.post({"type": "thread", "project": pid, "thread": thread_view(thread, full=False)})
@@ -5494,19 +5495,41 @@ def create_app(hub: Hub) -> FastAPI:
     async def threads_get(ref: str, tid: str) -> dict:
         return thread_view(thread_or_404(hub.project_threads(project_or_404(ref)), tid))
 
+    async def worker_model(body: dict) -> tuple[str, str]:
+        from vision.providers import model_tabs
+        model = body.get("model")
+        tabs = await run_off_loop(lambda: model_tabs(hub.cfg, setup_rows=False))
+        available = {key: label for _, rows, _ in tabs for key, label, _ in rows}
+        if isinstance(model, str) and (astra := re.fullmatch(r"astra\s+(\d+(?:\.\d+)?)", model.strip(), re.I)):
+            model = f"gpt-{astra[1]}-astra"
+        if not isinstance(model, str) or model not in available:
+            matches = [key for key, label in available.items()
+                       if isinstance(model, str) and model.strip().casefold() in (key.casefold(), label.casefold())]
+            if len(matches) != 1:
+                raise HTTPException(status_code=400, detail="Available model IDs: " + ", ".join(available))
+            model = matches[0]
+        effort = body.get("effort") or ""
+        if not isinstance(effort, str):
+            raise HTTPException(status_code=400, detail="Invalid effort")
+        return model, effort
+
     @app.post("/projects/{ref}/threads", dependencies=[Depends(bearer)])
     async def threads_start(ref: str, body: dict) -> dict:
         """Start a thread: {objective, title?, edits? (default true: a worktree of its own), context?,
         after?: [thread ids whose results it builds on]}."""
         project = project_or_404(ref)
         pt = hub.project_threads(project)
+        model, effort = await worker_model(body) if "model" in body else ("", body.get("effort") or "")
+        if not isinstance(effort, str):
+            raise HTTPException(status_code=400, detail="Invalid effort")
         uses = body.get("after") or []
         if isinstance(uses, str):
             uses = [u.strip() for u in uses.split(",")]
         try:
             thread = await run_off_loop(lambda: pt.start(str(body.get("objective") or ""), title=str(body.get("title") or ""),
                                                          edits=body.get("edits") is not False, context=str(body.get("context") or ""),
-                                                         uses=[str(u) for u in uses if str(u).strip()]))
+                                                         uses=[str(u) for u in uses if str(u).strip()],
+                                                         model=model, effort=effort))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from None
         hub.log(f"project {project['id']}: thread {thread['id']} started {thread['title']!r}")
@@ -5529,15 +5552,11 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/projects/{ref}/threads/{tid}/model", dependencies=[Depends(bearer)])
     async def thread_model(ref: str, tid: str, body: dict):
-        from vision.providers import model_tabs
         pt = hub.project_threads(project_or_404(ref))
         thread = thread_or_404(pt, tid)
-        model = body.get("model")
-        tabs = await run_off_loop(lambda: model_tabs(hub.cfg, setup_rows=False))
-        if not any(model == row[0] for _, rows, _ in tabs for row in rows):
-            raise HTTPException(status_code=400, detail="Model unavailable")
+        model, effort = await worker_model(body)
         try:
-            return thread_view(await run_off_loop(pt.switch, thread["id"], model))
+            return thread_view(await run_off_loop(pt.switch, thread["id"], model, effort))
         except ValueError as e:
             raise HTTPException(status_code=409, detail=str(e)) from None
 
