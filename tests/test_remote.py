@@ -413,6 +413,56 @@ class JoinTests(unittest.TestCase):
                 for p in patches:
                     p.stop()
 
+    def test_codex_plain_followup_steers_or_runs_next_once(self):
+        from vision.config import BrainConfig
+
+        release = threading.Event()
+        calls, attempts = [], []
+
+        class Codex(_StubBrain):
+            provider = "codex"
+
+            def steer(self, text):
+                attempts.append(text)
+                return text == "accepted"
+
+            def ask(self, text, on_text=None, **kwargs):
+                calls.append(text)
+                on_text(text)
+                if text == "first":
+                    release.wait(5)
+                return _Turn(text, "s1")
+
+        hub = _hub(Codex(BrainConfig()))
+        chat_id = next(iter(hub.chats))
+        with tempfile.TemporaryDirectory() as d:
+            patches = _quiet(d)
+            for p in patches:
+                p.start()
+            try:
+                with _Live(hub) as info:
+                    phone = _Phone(info)
+                    phone.until(lambda ev: ev["type"] == "hello")
+                    def send(text):
+                        phone.send({"type": "message", "chat": chat_id, "text": text})
+
+                    send("first")
+                    phone.until(lambda ev: ev["type"] == "delta")
+                    send("accepted")
+                    phone.until(lambda ev: ev["type"] == "steered" and ev["text"] == "accepted")
+                    send("refused")
+                    phone.until(lambda ev: ev.get("queued") == ["refused"])
+                    release.set()
+                    phone.until(lambda ev: ev["type"] == "start" and ev["text"] == "refused")
+                    phone.until(lambda ev: ev["type"] == "done")
+                    phone.close()
+                    self.assertEqual(attempts, ["accepted", "refused"])
+                    self.assertEqual(calls, ["first", "refused"])
+            finally:
+                release.set()
+                for p in patches:
+                    p.stop()
+
     def _claude_like(self, take: bool, hold: threading.Event | None = None):
         """A brain that, like Claude, takes a steered message at its next step and says so then
         (after `hold` is set, when given)."""

@@ -1191,7 +1191,7 @@ class Chat:
     def steer(self, text: str) -> bool:
         """Send `text` into the running turn now instead of after it (Claude takes it at its next step).
         A copy still waiting in the queue is taken out. False when this turn's brain can't take one
-        (Codex, Grok, a local model, nothing running): the message stays queued."""
+        (e.g. Codex exec or nothing running): the message stays queued."""
         steer = getattr(self._driver, "steer", None)
         if not self.busy or steer is None:
             return False
@@ -4125,11 +4125,15 @@ class Hub:
             text = with_attachments((msg.get("text") or "").strip(), msg.get("images"))
             if msg.get("shell") and isinstance(chat, Chat):
                 chat.shell_notes.append(str(msg["shell"]))  # a joined terminal's `!` commands, for the brain
-            # `now`: send it into the running turn (Claude takes it at its next step); else it queues.
+            # Codex takes ordinary follow-ups at its next step. Its RPC waits for a reply,
+            # so use the same worker as Send now. Scheduled prompts bypass this path.
+            driver = chat._driver if isinstance(chat, Chat) else chat
+            codex = (getattr(driver, "provider", "") == "codex" and not self.restarting
+                     and not (msg.get("voice") or msg.get("talk") or msg.get("speak")))
             # Said (or typed) on a call while the call's own turn runs, it goes in too: talking to Vision
             # while an agent works shouldn't wait for the agent. A terminal chat decides that itself.
             spoken = bool(msg.get("voice") or msg.get("talk")) and isinstance(chat, Chat) and chat.talks_over()
-            if text and not ((msg.get("now") or spoken) and chat.busy and await asyncio.to_thread(chat.steer, text)):
+            if text and not ((msg.get("now") or spoken or codex) and chat.busy and await asyncio.to_thread(chat.steer, text)):
                 chat.queue(text, bool(msg.get("speak")), bool(msg.get("voice")), bool(msg.get("talk")))
         elif kind == "unqueue":
             # A queued message removed (or taken back to edit) on the phone: it never runs.

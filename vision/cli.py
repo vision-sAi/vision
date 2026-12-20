@@ -3431,10 +3431,11 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             if state["cancel"]:
                 state["cancel"].set()
             return
-        if state["held"] or (state["turn_active"] and screen.busy and hasattr(state["driver"], "take_untaken_steers")):
-            # Claude at work: straight into its own queue, as Claude Code does with what is typed meanwhile.
-            # It waits over the input box and goes in at Claude's next step (a tool result, or once the
-            # reply ends), not after the whole turn. Other brains keep Vision's queue (Ctrl-X sends one in).
+        driver = state["driver"]
+        auto_send = hasattr(driver, "take_untaken_steers") or getattr(driver, "provider", "") == "codex"
+        if state["held"] or (state["turn_active"] and screen.busy and auto_send):
+            # Claude and Codex take follow-ups at their next step. If the turn has
+            # stopped accepting input, steer_now queues the message for the next reply.
             steer_now(text)
             return
         enqueue_turn(text, shown=queue_or_add(text), recorded=True)
