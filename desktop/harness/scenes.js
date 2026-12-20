@@ -930,12 +930,13 @@
     thread: { ...base, http: AGENT_HTTP, steps: [
       { wait: 300, click: ".side-row[data-action=agents]" },
       { wait: 200, run: () => document.querySelectorAll(".thread-card")[1].click() },
-      { wait: 200, check: "a card opens the thread beside the board", fn: () => !!document.querySelector(".thread-panel .panel-titles h2") },
-      { check: "its conversation loads", fn: () => document.querySelectorAll(".convo").length === 2 },
-      { check: "a finished thread offers Merge", fn: () => [...document.querySelectorAll(".panel-buttons button")].some((b) => b.textContent === "Merge") },
-      { run: () => [...document.querySelectorAll(".panel-tabs button")][1].click() },
+      { wait: 200, check: "a card opens the thread page", fn: () => !!document.querySelector(".thread-page h2") },
+      { check: "its conversation loads", fn: () => !!document.querySelector(".thread-request") },
+      { check: "a finished thread offers Merge", fn: () => [...document.querySelectorAll(".thread-result button")].some((b) => b.textContent === "Merge") },
+      { run: () => document.querySelector(".thread-result summary").click() },
       { wait: 150, run: () => { const f = document.querySelector(".change-file"); f.open = true; f.dispatchEvent(new Event("toggle")); } },
       { wait: 150, check: "a changed file opens as a patch", fn: () => !!document.querySelector(".patch .diff-row.add") },
+      { run: () => { document.querySelector(".thread-result details").open = false; } },
     ] },
 
     firstrungit: { ...base, unpaired: true, offerGit: true, steps: [
@@ -1065,15 +1066,15 @@
     ] },
 
     scouts: { ...base, http: SCOUT_HTTP, steps: [
-      { wait: 300, check: "a scout with work to review says so in green", fn: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Atlas"))?.querySelector(".scout-line").classList.contains("tone-done") },
+      { wait: 300, check: "a scout can work and have reviews at once", fn: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Atlas"))?.querySelector(".scout-line").textContent === "Working · 2 to review" },
       { check: "the sidebar leads with each scout's task, its name beneath", fn: () => { const x = [...document.querySelectorAll(".chat-item.scout")].find((s) => s.querySelector(".scout-who-name").textContent === "Wren"); return x?.querySelector(".chat-name").textContent === "Inbox and calendar"; } },
-      { wait: 300, check: "the sidebar lists scouts with what they're doing", fn: () => [...document.querySelectorAll(".chat-item.scout .scout-line")].some((x) => x.textContent === "2 to review") },
+      { wait: 300, check: "the sidebar lists scouts with what they're doing", fn: () => [...document.querySelectorAll(".chat-item.scout .scout-line")].some((x) => x.textContent.endsWith("2 to review")) },
       { check: "a scout's own chat isn't listed with the chats", fn: () => ![...document.querySelectorAll(".chat-item:not(.scout) .chat-name")].some((n) => n.textContent === "Vision desktop app") },
-      { check: "the Scouts heading adds up what each scout's row says", fn: () => document.querySelector(".scouts-head .needs-link")?.textContent === "2 to review" && [...document.querySelectorAll(".chat-item.scout .scout-line")].filter((x) => x.textContent === "2 to review").length === 1 },
+      { check: "the Scouts heading adds up what each scout's row says", fn: () => document.querySelector(".scouts-head .needs-link")?.textContent === "2 to review" && [...document.querySelectorAll(".chat-item.scout .scout-line")].filter((x) => x.textContent.endsWith("2 to review")).length === 1 },
       openAtlas,
-      { wait: 300, check: "a scout's page is headed by its task, with its name and goal beneath", fn: () => document.querySelector(".scout-titles .scout-name")?.textContent === "Vision desktop app" && document.querySelector(".scout-goal").textContent.startsWith("Atlas · Keep") && document.querySelector(".scout-leash")?.hidden && !!document.querySelector(".scout-goal")?.textContent },
+      { wait: 300, check: "a scout's page is headed by its task, with its name and goal beneath", fn: () => document.querySelector(".scout-titles .scout-name")?.textContent === "Vision desktop app" && document.querySelector(".scout-goal").textContent.startsWith("Atlas · Working · 2 to review · Keep") && document.querySelector(".scout-leash")?.hidden && !!document.querySelector(".scout-goal")?.textContent },
       { check: "the chat has the page to itself", fn: () => !document.querySelector("#main ~ aside, .thread-panel") },
-      { check: "a running thread shows its time and the tokens it read and wrote", fn: () => /^4m \d+s · ↑1\.2M ↓18\.4k$/.test(document.querySelector(".running-spent")?.textContent) },
+      { check: "elapsed time and token tooltip", fn: () => /^4m/.test(document.querySelector(".running-spent").textContent) && document.querySelector(".running-spent").title.includes("tokens") },
       { check: "a scheduled run is a quiet line and an ordinary reply, with no report card", fn: () => [...document.querySelectorAll("#transcript .note-text")].some((n) => n.textContent === "Scheduled run") && !document.querySelector("[class*=report], [class*=checkin]") },
       { check: "its settings stay off the page", fn: () => !document.querySelector("#main .ask-row, #main .fact-add") },
       { check: "the composer speaks to the scout", fn: () => document.querySelector("#input").placeholder === "Ask about it, or say what to change…" },
@@ -1081,16 +1082,33 @@
       { wait: 100, check: "a finished thread makes the buddy cheer", fn: () => document.querySelector(".scout-head .buddy")?.dataset.mood === "found_it" },
     ] },
 
+    pendingreview: { ...base, http: { ...SCOUT_HTTP, "GET projects/p1/threads": [PULL, THREADS.p1[0]],
+      "POST projects/p1/threads/t-review/land": () => new Promise(() => {}),
+      ["POST projects/p1/threads/" + THREADS.p1[0].id + "/resolve"]: () => new Promise(() => {}),
+    }, steps: [
+      openAtlas,
+      { wait: 300, click: ".review-card .land" },
+      { click: ".review-close" },
+      { wait: 100, check: "both operations show progress immediately", fn: () =>
+        document.querySelectorAll(".review-card .state.running").length === 2 &&
+        ["Merging", "Closing"].every(word => document.querySelector(".running-list").textContent.includes(word)) &&
+        !document.querySelector(".review-actions button") },
+      { click: ".review-title" },
+      { check: "detail shares the pending state", fn: () => !!document.querySelector(".thread-actions .state.running") && !document.querySelector(".thread-result .land") },
+      { click: ".thread-back" },
+    ] },
+
     review: { ...base, http: { ...SCOUT_HTTP, "GET projects/p1/threads": [THREADS.p1[0], PULL, THREADS.p1[2]],
       "POST projects/p1/threads/t-review/land": () => { if (!window.__tried) { window.__tried = true; throw "not landed: it conflicts with master: tell the thread to merge master into its branch and resolve them"; } return { ...PULL, state: "resolved", landed: now }; } }, steps: [
       openAtlas,
-      { wait: 300, check: "finished work waits in the chat, over what's still running", fn: () => [...document.querySelectorAll("#transcript > .review-cards .review-title")].map((x) => x.textContent).join("|") === "Add notifications for finished replies|Choose a tray icon style" && document.querySelector(".review-cards + .running-threads") === document.querySelector("#transcript").lastElementChild },
+      { wait: 300, check: "finished work waits in the chat, over what's still running", fn: () => [...document.querySelectorAll("#dock .running-list .review-title")].map((x) => x.textContent).join("|") === "Add notifications for finished replies|Choose a tray icon style" && !!document.querySelector("#dock > .running-threads") },
       { check: "only work with a branch can be merged", fn: () => [...document.querySelectorAll(".review-card")].map((c) => c.querySelector(".land")?.textContent ?? "").join("|") === "Merge|" },
       { check: "it links its pull request", fn: () => document.querySelector(".review-actions a").textContent === "PR #176" && document.querySelector(".review-actions a").href.endsWith("/vision/pull/176") },
       { check: "the composer invites a question or a change", fn: () => document.querySelector("#input").placeholder === "Ask about it, or say what to change…" },
       { type: ["#input", "Does this also cover questions?"] },
-      { run: () => document.querySelector(".review-toggle").click() },
-      { wait: 100, check: "its details open in the card, and what's being typed stays", fn: () => document.querySelector(".review-more")?.textContent.includes("Only notify when") && document.querySelector("#input").value === "Does this also cover questions?" },
+      { run: () => document.querySelector(".review-title").click() },
+      { wait: 100, check: "its details open in the thread, and what's being typed stays", fn: () => !!document.querySelector(".thread-page .thread-result") && document.querySelector("#input").value === "Does this also cover questions?" },
+      { click: ".thread-back" },
       { run: () => document.querySelector(".review-card .land").click() },
       { wait: 150, check: "a merge that didn't go through says why, and can be tried again", fn: () => document.querySelector(".review-error")?.textContent.includes("conflicts with master") && !document.querySelector(".review-card .land").disabled },
       { run: () => document.querySelector(".review-card .land").click() },
@@ -1136,17 +1154,69 @@
       { check: "a failed fetch keeps its cards while a successful empty list clears its own", fn: () => window.__tray === "1 to review" && document.querySelectorAll(".thread-card").length === 1 },
     ] },
 
+    backups: { ...base, http: { ...SCOUT_HTTP,
+      "GET defaults": { tabs: [{ tab: "GPT", models: [{ id: "gpt-5.4", label: "5.4" }] }] },
+      "GET scout-backups": { models: "" },
+      "POST scout-backups": { models: "gpt-5.4" },
+    }, steps: [
+      openAtlas,
+      { wait: 200, click: '.scout-head .icon-btn[title="More"]' },
+      { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find(b => b.textContent === "Edit scout").click() },
+      { wait: 100, run: () => [...document.querySelectorAll("summary")].find(b => b.textContent === "Backup models").click() },
+      { wait: 150, run: () => {
+        const [shared, local] = document.querySelectorAll(".model-choice");
+        shared.value = "gpt-5.4";
+        shared.dispatchEvent(new Event("change"));
+        local.value = "off";
+        local.dispatchEvent(new Event("change"));
+      } },
+      { click: ".scout-foot .primary" },
+      { wait: 100, check: "shared backup and per-scout opt-out are saved", fn: () =>
+        window.__http.some(r => r.path === "scout-backups" && r.body?.models === "gpt-5.4") &&
+        window.__http.some(r => r.path === "projects" && r.body?.settings?.scout_backups === "off") },
+    ] },
+
+    automatic: { ...base, http: SCOUT_HTTP, steps: [
+      openAtlas,
+      { frame: { type: "project", project: { ...PROJECTS[0], leash: "autonomous", rules: [] } } },
+      { wait: 150, check: "automatic landing leaves no merge action", fn: () => !!document.querySelector(".review-card") && !document.querySelector(".review-card .land") },
+      { click: ".review-title" },
+      { check: "automatic thread detail has no merge action", fn: () => !!document.querySelector(".thread-page") && !document.querySelector(".thread-page .land") },
+    ] },
+
+    threadlive: { ...base, http: { ...SCOUT_HTTP,
+      "POST projects/p1/threads/t-work/message": THREADS.p1[2],
+    }, steps: [
+      openAtlas,
+      { wait: 300, click: ".running-threads summary" },
+      { click: ".running-open" },
+      { run: () => {
+        const input = document.querySelector(".thread-compose textarea");
+        input.value = "Check the light theme too.";
+        input.form.requestSubmit();
+      } },
+      { wait: 150, check: "the message goes directly to this thread", fn: () => window.__http.some(r => r.path === "projects/p1/threads/t-work/message" && r.body.text === "Check the light theme too.") },
+      { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], steps: ["inspecting the workspace", "delegating to a subagent", "running tests"], activity: "running tests" } } },
+      { wait: 100, check: "helpers stay folded inside the thread", fn: () => document.querySelector(".thread-progress details:not([open])")?.textContent.includes("subagent") },
+    ] },
+
     running: { ...base, http: SCOUT_HTTP, steps: [
       openAtlas,
-      { wait: 300, check: "a running thread has a line under the latest reply, and finished ones don't", fn: () => [...document.querySelectorAll(".running-row")].map((r) => r.querySelector(".running-title").textContent).join() === "Write the Agents board tests" && document.querySelector("#transcript").lastElementChild.matches(".running-threads") },
+      { wait: 300, check: "a running thread stays above the composer, and finished ones don't", fn: () => [...document.querySelectorAll(".running-row")].map((r) => r.querySelector(".running-title").textContent).join() === "Write the Agents board tests" && !!document.querySelector("#dock > .running-threads") },
       { check: "it says what the thread is doing", fn: () => document.querySelector(".running-doing").textContent === "Running npm run shots…" },
       { run: () => { window.__row = document.querySelector(".running-row"); } },
       { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], activity: "reading scenes.js" } } },
       { wait: 100, check: "news changes its words in place", fn: () => document.querySelector(".running-row") === window.__row && window.__row.textContent.includes("Reading scenes.js") },
+      { check: "the list opens by default", fn: () => document.querySelector(".running-threads").open },
+      { click: ".running-open" },
+      { run: () => { document.querySelector(".thread-compose textarea").value = "Keep this draft"; } },
+      { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], activity: "running tests", last_result: { summary: "Old result" } } } },
+      { wait: 100, check: "live steps preserve drafts and hide stale results", fn: () => document.querySelector(".thread-live").textContent.includes("Running tests") && !document.querySelector(".thread-result").textContent && document.querySelector(".thread-compose textarea").value === "Keep this draft" },
+      { click: ".thread-back" },
       { run: () => document.querySelector(".running-stop").click() },
       { wait: 80, check: "it can be stopped from there", fn: () => window.__http.some((r) => r.path === "projects/p1/threads/t-work/stop") },
       { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], state: "ready_for_review", activity: "" } } },
-      { wait: 100, check: "a finished thread's line goes", fn: () => !document.querySelector(".running-threads") },
+      { wait: 100, check: "a finished thread's line goes", fn: () => !document.querySelector(".running-row") },
       { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], activity: "running npm run shots" } } },
       { frame: { type: "thread", project: "p1", thread: { ...THREADS.p1[2], id: "t-next", title: "Check the light theme", state: "working", queued: true, activity: "" } } },
       { wait: 100, check: "one that hasn't begun says it's waiting", fn: () => document.querySelectorAll(".running-row").length === 2 && document.querySelector(".running-threads").textContent.includes("Waiting to start") },
