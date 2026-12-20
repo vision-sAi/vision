@@ -514,7 +514,7 @@ function syncComposer() {
   unsentAt = here;
   unsent = drafts.at(here);
   const input = $<HTMLTextAreaElement>("input");
-  if (input.value !== unsent.text) input.value = unsent.text;
+  if (input.value !== unsent.text) { mic.leave(); input.value = unsent.text; }
   grow(input);
   drawShellMode();
   for (const a of unsent.files) loadPreview(a);
@@ -2226,6 +2226,7 @@ function shellCommand(text: string): string | null {
 }
 
 function submit() {
+  if (mic.busy()) { mic.finish().then((ok) => { if (ok) submit(); }); return; } // the last words are still coming
   const input = $<HTMLTextAreaElement>("input");
   const text = input.value.trim();
   const command = shellCommand(text);

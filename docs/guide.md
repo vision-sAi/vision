@@ -746,9 +746,12 @@ download, shows how far it is, and Vision restarts by itself once the voice is i
 keeps what it downloaded.
 
 The desktop app's mic button, by the paperclip, dictates through the same Whisper: hold it (or Ctrl+Shift+Space,
-⌘⇧Space on a Mac, or the keys picked in Settings › Shortcuts) and talk, and when you let go the words land in the composer to read over before Return sends
-them. A click starts it and the next click stops it; Esc throws the recording away. The app records the
-microphone itself (macOS asks once) and sends a 16 kHz mono WAV to `POST /transcribe`. The button shows only
+⌘⇧Space on a Mac, or the keys picked in Settings › Shortcuts) and talk, and the words appear in the composer as
+you say them, to read over before Return sends them. A click starts it and the next click stops it; Return while
+talking stops it and sends; Esc takes the words back out. The app listens to the microphone itself (macOS asks
+once) and keeps sending what was said since the last pause, a 16 kHz mono WAV, to `POST /transcribe?preview=1`,
+then once more without `preview` when that stretch ends. Previews need Whisper on a GPU; without one (409) the
+words come a phrase at a time, at each pause. The button shows only
 when the computer has a voice extra installed (hello `transcribe`) and is greyed while the voice is off, when
 `/transcribe` answers 503.
 

@@ -2215,6 +2215,7 @@ class Hub:
         self._speaker: Speaker | None = None
         self._stt = None
         self._voice_used = time.monotonic()  # the voice or the ears were last asked for (the idle unload)
+        self._live_until = 0.0  # live words are being read out of someone's speech: the ears stay until then
         self._voice_busy = 0  # syntheses, transcriptions and spoken replies starting now; the idle unload waits for them
         self.voice_loading: dict | None = None  # the `voice_loading` frame of a cold load under way, for a window that joins
         self.in_call: set = set()  # the sockets with voice mode open (`voice_mode` frames): the voice stays loaded meanwhile
@@ -3078,6 +3079,8 @@ class Hub:
         if (self._voice_busy or self.in_call & self.clients
                 or any(getattr(c, "_wire", None) for c in list(self.chats.values()))):
             self._voice_used = now
+            return False
+        if now < self._live_until:
             return False
         linger = max(0.0, voice.idle_unload_s) if voice.keep_warm else 0.0
         if now - self._voice_used < linger:
@@ -4453,7 +4456,11 @@ class Hub:
             finally:
                 ears.close()
 
-    def transcribe_bytes(self, data: bytes) -> str:
+    LIVE_HOLD_S = 10.0
+
+    def transcribe_bytes(self, data: bytes, preview: bool = False) -> str:
+        """`preview`: the speech is still going on and more is coming, so the ears aren't let go in between even
+        with Keep voice loaded off."""
         import numpy as np
         import soundfile as sf
 
@@ -4461,7 +4468,11 @@ class Hub:
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
         with self._using_voice():
-            return self.stt().transcribe(np.ascontiguousarray(audio), sr)
+            try:
+                return self.stt().transcribe(np.ascontiguousarray(audio), sr, quick=preview)
+            finally:
+                if preview:
+                    self._live_until = time.monotonic() + self.LIVE_HOLD_S
 
     def speak_bytes(self, text: str, spoken: bool = False) -> bytes:
         from vision.tts import speechify
@@ -5713,16 +5724,16 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/transcribe", dependencies=[Depends(bearer)])
     async def transcribe(file: UploadFile = File(...), preview: bool = False) -> dict:
-        """`preview=1` is the phone's live words: the utterance so far, sent every second or so while
-        you talk. Only served when Whisper is on the GPU (409 otherwise, the phone falls back to its own),
-        and not logged."""
+        """`preview=1` is the live words of the phone and the desktop's dictation: the speech so far, sent over
+        and over while you talk. Only served when Whisper is on the GPU (409 otherwise: the phone falls back to
+        its own, the desktop to a phrase at a time), and not logged."""
         data = await file.read()
         if not data:
             raise HTTPException(status_code=400, detail="empty audio")
         if preview and not (await asyncio.get_running_loop().run_in_executor(None, hub.stt)).can_preview_live:
             raise HTTPException(status_code=409, detail="live preview needs Whisper on the GPU")  # the load, if any, ran in the executor
         try:
-            text = await asyncio.get_running_loop().run_in_executor(None, hub.transcribe_bytes, data)
+            text = await asyncio.get_running_loop().run_in_executor(None, hub.transcribe_bytes, data, *([True] if preview else []))
         except VoiceOff:
             raise  # 503 with VOICE_OFF, as /speak answers
         except ImportError:
