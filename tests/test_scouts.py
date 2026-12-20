@@ -244,6 +244,7 @@ class _Threads:
     """Enough of a ProjectThreads for the hub: a list of threads."""
 
     def __init__(self, threads):
+        self.project = {"workdirs": []}
         self.threads = threads
 
     def list(self):

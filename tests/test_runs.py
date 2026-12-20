@@ -1145,7 +1145,7 @@ class ServerTest(ThreadsTestBase):
         pt = self.hub.project_threads(p)
         t = pt.start("Quick")
         wait_for(lambda: pt.find(t["id"])["state"] != "working")
-        chat = SimpleNamespace(busy=False, _pending=[], closed=False, auto_steps=0, on_call=lambda: True, queued=[])
+        chat = SimpleNamespace(busy=False, _pending=[], closed=False, retry_at=0.0, auto_steps=0, on_call=lambda: True, queued=[])
         chat.queue = lambda text, speak, voice: chat.queued.append((text, speak, voice))
         import asyncio
 
