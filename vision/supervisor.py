@@ -62,6 +62,7 @@ class Run:
     result: dict | None = None  # the last validated worker result
     question: str | None = None  # the agent's question while waiting_for_user
     error: str = ""
+    provider_error: str = ""
     rounds: int = 0  # answers relayed so far
     output_tokens: int = 0
     input_tokens: int = 0  # everything it read, the cache included
@@ -108,6 +109,7 @@ class Supervisor:
         self._by_key: dict[str, Run] = {}
         self._lock = threading.Lock()
         self._running: dict[str, Run] = {}  # runs executing right now, in launch order (several may at once)
+        self.quiet_s: float = 0.0  # when set, a step has no time limit: only this long with no tool call stops it
         self.timeout_s: float = 0.0  # each step's limit when set; else [router.limits] timeout_s
 
     @property
@@ -308,20 +310,35 @@ class Supervisor:
         _set(run, "running")
         with self._lock:
             self._running[run.id] = run
+        run.provider_error = ""
         if on_status:
             on_status(f"{label} is starting…")
         box: dict = {}
+        heard = threading.Event()
+
+        def tool(call) -> None:
+            heard.set()
+            if on_tool:
+                on_tool(call)
 
         def go() -> None:
             try:
-                box["turn"] = worker.ask(prompt, on_question=on_question, on_tool=on_tool)
+                box["turn"] = worker.ask(prompt, on_question=on_question, on_tool=tool if self.quiet_s else on_tool)
             except BaseException as e:  # noqa: BLE001  (a worker bug must still finish the run)
                 box["exc"] = e
 
-        limit = self.timeout_s or rc.timeout_s
+        limit = self.quiet_s or self.timeout_s or rc.timeout_s
         t = threading.Thread(target=go, daemon=True, name=f"agent-{run.id}")
         t.start()
-        t.join(limit)
+        if self.quiet_s:
+            # Counted in short waits, not by the clock, so a computer that slept isn't taken for a hung worker.
+            step, quiet = min(30.0, limit / 4), 0.0
+            while t.is_alive() and quiet < limit:
+                t.join(step)
+                quiet = 0.0 if heard.is_set() else quiet + step
+                heard.clear()
+        else:
+            t.join(limit)
         timed_out = t.is_alive()
         if timed_out:
             try:
@@ -333,11 +350,11 @@ class Supervisor:
             self._running.pop(run.id, None)
         turn: Turn | None = box.get("turn")
         if timed_out:
-            run.error = f"timed out after {limit:.0f} s"
+            run.error = f"no sign of life for {limit:.0f} s" if self.quiet_s else f"timed out after {limit:.0f} s"
             run.result = failure(run.error)
             _set(run, "timed_out")
         elif "exc" in box:
-            run.error = str(box["exc"])
+            run.provider_error = run.error = str(box["exc"])
             run.result = failure(run.error)
             _set(run, "failed")
         else:
@@ -346,6 +363,7 @@ class Supervisor:
             if turn.usage:
                 run.output_tokens += int(turn.usage.get("output_tokens") or 0)
                 run.input_tokens += context_read(turn.usage)
+            run.provider_error = turn.error if turn.is_error else ""
             result = task_result(turn)
             run.result = result
             if turn.is_error and turn.error == "cancelled":

@@ -14,8 +14,8 @@ allowed (calls the user approved, each let through once: a scout's approvals, pr
 A RUN is one start, continuation or resume: {at, kind, status, summary, findings, changes, duration_s,
 tokens_in, tokens_out}, the newest last and at most RUN_LOG of them.
 
-Usage: a go runs to the project's `length` limits (LENGTHS): told to wrap up, then stopped, which leaves it
-ready for review when it has committed something. A follow-up to a thread whose context grew past
+Usage: a go runs until its work is done, however long that takes; only one that has gone silent for QUIET_S is
+stopped, which leaves it ready for review when it has committed something. A follow-up to a thread whose context grew past
 FRESH_CONTEXT, whose session has had SESSION_GOES goes, or that has sat STALE_S starts a fresh session with
 a short handover (its brief, latest result, earlier goes, files touched) instead of rereading the old one.
 A closed thread isn't reopened: a message to it starts a new thread (`follows` it) with that handover, and
@@ -61,15 +61,11 @@ from vision.config import DATA_DIR
 WORKTREE_DIR = DATA_DIR / "worktrees"
 STATES = ("working", "ready_for_review", "landing", "idle", "resolved")
 RUN_LOG = 30
-STEP_TIMEOUT_S = 4 * 3600  # one start or follow-up; a voice agent's 30 minutes is too short for background work
+QUIET_S = 4 * 3600  # a go has no time limit; one with no tool call for this long is taken for hung and stopped
 SUMMARY_CHARS = 300
 FINDING_CHARS = 200
 PAUSED_MESSAGE = ("The user paused the project while you were working and has now resumed it. Check where your work "
                   "stands (a command may have been cut off), carry on with the task, then return the result.")
-# How far one go of a thread may run, by the project's `length` setting: (minutes, tool calls) before it's
-# told to wrap up, then (minutes, tool calls) before it's stopped. Long goes are what eat a plan: every
-# call rereads the whole conversation, so the hundredth costs far more than the first.
-LENGTHS = {"short": ((15, 80), (25, 120)), "normal": ((30, 150), (45, 220)), "long": ((90, 400), (120, 550))}
 # A follow-up starts a fresh session, handed what the thread did, once the last go ended with more than
 # this in its context: carrying a bloated conversation on is the other way a thread eats a plan.
 FRESH_CONTEXT = 120_000
@@ -82,8 +78,6 @@ STALE_S = 12 * 3600
 # open to be reused; a message to a closed thread starts a new one, handed what the old one did.
 CLOSE_IDLE_S = 24 * 3600
 HANDOVER_FILES = 12
-WRAP_MESSAGE = ("You are near the limit for this go. Stop starting new work: finish the step you're on, commit what "
-                "works, and return your result now, with anything left undone said plainly.")
 # What a thread stopped on purpose says of itself, by who stopped it: the user (an app's Stop, `vision thread
 # stop` in a terminal) or its scout. The scout carries on threads that stall, never one stopped by hand.
 STOPPED = {"hand": "stopped by hand", "coordinator": "stopped by its scout"}
@@ -467,6 +461,14 @@ class ProjectThreads:
                  worktrees: Path | None = None):
         from vision.supervisor import Supervisor
 
+        from vision.failover import ScoutLimits
+
+        self.limits = ScoutLimits()
+        self.peers = lambda: ""
+        self.check_overlap = lambda thread: None
+        self.notice = lambda text: None
+        self.land_lock = threading.Lock()
+        self._wake_at = 0
         self.cfg = cfg
         self.project = project
         self.folder = folder
@@ -476,15 +478,14 @@ class ProjectThreads:
         self.on_stop = on_stop
         self.worktrees = (worktrees or WORKTREE_DIR) / project["id"]
         self.supervisor = Supervisor(cfg, lambda *a: None)  # every launch brings its own factory
-        self.supervisor.timeout_s = STEP_TIMEOUT_S
+        self.supervisor.quiet_s = QUIET_S
         self._lock = threading.Lock()
         self._live: set[str] = set()  # thread ids with a worker going now
         self._suspended = False  # a restart is under way: a stopping worker leaves its record as it is
         self._held: set[str] = set()  # threads being paused: their stopping worker leaves them `working`, to resume
         self._stopping: set[str] = set()  # threads stopped on purpose: no report, no push, when their worker stops
         self._stopped_by: dict[str, str] = {}  # …and who stopped each (STOPPED), for its record
-        self._goes: dict[str, dict] = {}  # thread id → this go's {began, tools, wrapped}, for its length limits
-        self._over: dict[str, str] = {}  # threads stopped at their limit → which limit, for their record
+        self._goes: dict[str, dict] = {}  # thread id → this go's {before}: the tokens spent before it
         self._kept: dict[str, float] = {}  # sweep: thread id → the run (its `at`) it was last found to have commits at
         self.on_activity: Callable[[dict], None] | None = None  # an event went into the project's activity log
         # A scout's rules (projects.py): (ask, deny) permission rules for its threads.
@@ -521,11 +522,6 @@ class ProjectThreads:
     @property
     def settings(self) -> dict:
         return self.project.get("settings") or {}
-
-    @property
-    def limits(self) -> tuple[tuple[int, int], tuple[int, int]]:
-        """((minutes, tools) to wrap up at, (minutes, tools) to stop at) for one go, from `length`."""
-        return LENGTHS.get(self.settings.get("length") or "normal", LENGTHS["normal"])
 
     def _changed(self, thread: dict) -> dict:
         self._log_change(thread)
@@ -625,6 +621,14 @@ class ProjectThreads:
                 lines.append(f"{label}: " + "; ".join(_cut(x, 200) for x in r[key][:n]))
         return lines
 
+    def changed_paths(self, thread):
+        paths = set(self._files(thread))
+        if tree := thread.get("worktree"):
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                status = _git("status", "--porcelain", "-z", cwd=tree)
+                paths.update(row[3:] for row in (status.stdout or "").split("\0") if len(row) > 3)
+        return paths
+
     def _files(self, thread: dict) -> list[str]:
         """The files a thread's branch has touched, the most changed first ([] when it has no branch)."""
         dirs = self.project.get("workdirs") or []
@@ -677,16 +681,31 @@ class ProjectThreads:
                 if self._busy() >= cap:
                     break
                 if t["state"] == "working" and t.get("queued") and t["id"] not in self._live:
+                    retry = t.get("retry_at") or 0
+                    if retry > time.time():
+                        if not self._wake_at or retry < self._wake_at:
+                            self._wake_at = retry
+                            timer = threading.Timer(max(0, retry - time.time()), self._wake)
+                            timer.daemon = True
+                            timer.start()
+                        continue
                     self._live.add(t["id"])
-                    t = self.store.update(t["id"], queued=False, paused=False, activity="starting", began_at=round(time.time(), 1))
+                    t = self.store.update(t["id"], queued=False, paused=False, retry_at=0, activity="starting", steps=[], began_at=round(time.time(), 1))
                     self._changed(t)
                     pending = t.get("pending") or {}
                     threading.Thread(target=self._go, args=(t, pending), daemon=True, name=f"thread-{t['id']}").start()
+
+    def _wake(self):
+        with self._lock:
+            self._wake_at = 0
+        self._pump()
 
     def _note(self, thread: dict) -> str:
         others = [t["title"] for t in self.store.list() if t["id"] != thread["id"] and t["state"] == "working"]
         lines = [(f'You are the thread "{thread["title"]}" of the user\'s project "{self.project.get("title", "")}". '
                   f"The project's goal: {self.project.get('goal', '').strip()}")]
+        if peers := self.peers():
+            lines.append(peers + "\nAvoid duplicating edits. Flag shared files and incompatible goals in your report.")
         if instructions := (self.project.get("instructions") or "").strip():
             lines.append("The user's standing instructions for the project:\n" + instructions)
         if thread.get("branch"):
@@ -716,11 +735,8 @@ class ProjectThreads:
                              + "; ".join(f"{e.get('name')} ({e.get('path')})" for e in shelf))
         except Exception:  # noqa: BLE001  (an unreadable index never stops a thread)
             pass
-        (wrap_min, wrap_tools), (stop_min, _) = self.limits
-        lines.append(f"Each go has a budget: about {wrap_min} minutes and {wrap_tools} tool calls. Keep to the task, commit "
-                     "as you go, and return early rather than polish; past the budget you'll be asked to wrap up, and at "
-                     f"{stop_min} minutes you're stopped. If the task is bigger than one go, do the most useful part, say "
-                     "what's left in your result, and stop there.")
+        lines.append("There's no time limit: see the task through to the end rather than handing back part of it, and commit "
+                     "as you go. Keep to the task, and return once it's done.")
         lines.append("Your result is reviewed on a phone. `summary`: two or three short sentences on what's different now, "
                      "in plain words, no file paths or test counts. `changes` and `checks`: one short line each.")
         lines.append("In your result, `decisions` holds what later work in the project must know (a convention chosen, "
@@ -785,12 +801,23 @@ class ProjectThreads:
         tid = thread["id"]
         label = model_label(thread["model"]) or thread["model"] or "It"
 
+        last_check = 0.0
+
         def on_tool(call) -> None:
+            nonlocal last_check
             t = self.store.get(tid) or {}
-            t = self.store.update(tid, activity=progress_label(label, call).split(" is ", 1)[-1].rstrip("…"),
+            if t.get("state") != "working":
+                return
+            activity = progress_label(label, call).split(" is ", 1)[-1].rstrip("…")
+            steps = t.get("steps") or []
+            if steps[-1:] != [activity]:
+                steps = [*steps[-19:], activity]
+            t = self.store.update(tid, activity=activity, steps=steps,
                                   tools=int(t.get("tools") or 0) + 1, **self._live_tokens(t))
             self._changed(t)
-            self._watch(tid, t.get("run_id") or "")
+            if t.get("worktree") and time.monotonic() - last_check > 30:
+                last_check = time.monotonic()
+                self.check_overlap(t)
         return {"on_tool": on_tool}
 
     def _live_tokens(self, thread: dict) -> dict:
@@ -816,40 +843,83 @@ class ProjectThreads:
             out.update(self._tokens(thread, go, run.input_tokens, run.output_tokens))
         return out
 
-    def _watch(self, tid: str, run_id: str) -> None:
-        """At each tool call of a go: past its wrap-up limit it's told once to wrap up, past its stop limit
-        it's stopped (its record says which limit; what it committed stays on its branch)."""
-        (wrap_min, wrap_tools), (stop_min, stop_tools) = self.limits
+    def switch(self, tid, model):
+        """Queue the handoff behind the current worker so two writers never share its checkout."""
         with self._lock:
-            go = self._goes.get(tid)
-            if go is None or tid in self._over:
-                return
-            go["tools"] += 1
-            minutes = (time.monotonic() - go["began"]) / 60
-            if minutes >= stop_min or go["tools"] >= stop_tools:
-                self._over[tid] = f"{stop_min} minutes" if minutes >= stop_min else f"{stop_tools} tool calls"
-                stop = True
-            elif not go["wrapped"] and (minutes >= wrap_min or go["tools"] >= wrap_tools):
-                go["wrapped"], stop = True, False
+            t = self.store.get(tid)
+            if not t or t["state"] in ("landing", "resolved"):
+                raise ValueError("This thread is closed or merging")
+            if t["model"] == model and not t.get("retry_at"):
+                return t
+            if t["state"] == "working" and not t.get("queued"):
+                run = self.supervisor.runs.get(t.get("run_id"))
+                if not run or run.state != "running":
+                    raise ValueError("Still starting, try again shortly")
+                self.store.update(tid, next_model=model)
+                run_id = t["run_id"]
             else:
-                return
-        if stop:
-            threading.Thread(target=self.supervisor.cancel, args=(run_id,), daemon=True, name=f"stop-{tid}").start()
+                run_id = ""
+        if run_id:
+            self._changed(self.store.get(tid))
+            self.supervisor.cancel(run_id)
         else:
-            self.supervisor.steer_one(run_id, WRAP_MESSAGE)
+            self._handoff(t, model, 0, "Manual switch")
+        return self.store.get(tid)
+
+    def _handoff(self, thread, model, retry, reason, run=None):
+        from vision.models import provider_for, coerce_effort
+
+        tid = thread["id"]
+        message = (thread.get("pending") or {}).get("message") or thread.get("told") or "Continue the unfinished work."
+        fresh = self._fresh(thread, reason, message)
+        if not thread.get("runs") and thread.get("context"):
+            fresh["context"] = thread["context"] + "\n" + message
+        if retry:
+            fresh["context"] = thread.get("context") or fresh["context"]
+        effort, _ = coerce_effort(model, thread.get("effort"))
+        line = f"{thread['title']}: {reason}. "
+        line += ("Waiting for quota, retry at " + time.strftime("%I:%M %p", time.localtime(retry))) if retry else f"Continuing with {model}."
+        with self._lock:
+            if tid in self._stopping or self._suspended:
+                return False
+            latest = self.store.get(tid)
+            if not latest or latest["state"] != thread["state"] or latest.get("run_id") != thread.get("run_id"):
+                return False
+            if thread.get("queued") and not latest.get("queued"):
+                return False
+            go = self._goes.pop(tid, None)
+            self._live.discard(tid)
+            t = self.store.update(tid, **fresh, **self._spent(thread, go, run), model=model,
+                                  effort=effort, provider=provider_for(model), next_model="", handoff=line,
+                                  state="working", queued=True, paused=False, retry_at=retry, reported=True,
+                                  pending={"kind": "start"}, error="", activity="waiting for quota" if retry else "switching model")
+        self._changed(t)
+        self.notice(line)
+        self._pump()
+        return True
+
+    def _retry_limit(self, thread, error, run=None):
+        from vision.failover import scout_limit, reset_time
+
+        if not scout_limit(error):
+            return False
+        model, retry = self.limits.choose(self.cfg, self.project, thread["model"], failed=True,
+                                          reset=reset_time(getattr(run, "worker", None)))
+        if model == thread["model"] and not retry:
+            return False
+        return self._handoff(thread, model, retry, thread["model"] + " reached its limit", run)
 
     def _go(self, thread: dict, pending: dict) -> None:
         """Run one step of a thread (start, continue, answer or resume) to its next stop, then record it."""
         tid, kind, message = thread["id"], pending.get("kind") or "start", pending.get("message") or ""
         began = time.monotonic()
-        (_, (stop_min, _)) = self.limits
-        self.supervisor.timeout_s = (stop_min + 15) * 60  # a backstop for a go stuck in one long call
         with self._lock:
-            self._goes[tid] = {"began": began, "tools": 0, "wrapped": False,
-                               "before": (int(thread.get("tokens_in") or 0), int(thread.get("tokens_out") or 0))}
-            self._over.pop(tid, None)
+            self._goes[tid] = {"before": (int(thread.get("tokens_in") or 0), int(thread.get("tokens_out") or 0))}
         run = self.supervisor.runs.get(thread.get("run_id") or "")
         try:
+            model, retry = self.limits.choose(self.cfg, self.project, thread["model"])
+            if (model != thread["model"] or retry) and self._handoff(thread, model, retry, "Provider cooling down"):
+                return
             if run is not None and run.worker is not None and kind in ("continue", "answer"):
                 run = self.supervisor.continue_run(run.id, message, **self._hooks(thread))
             else:
@@ -876,7 +946,7 @@ class ProjectThreads:
         except Exception as e:  # noqa: BLE001  (a thread that can't start says why)
             if self._suspended:
                 return
-            if self._hold(tid, kind, message):
+            if self._hold(tid, kind, message) or self._retry_limit(thread, str(e)):
                 return
             with self._lock:
                 self._live.discard(tid)
@@ -890,6 +960,11 @@ class ProjectThreads:
         if self._suspended:
             return  # the restart keeps the record `working`; the next process resumes it
         if self._hold(tid, kind, message, run):
+            return
+        latest = self.store.get(tid) or thread
+        if latest.get("next_model") and self._handoff(latest, latest["next_model"], 0, "Manual switch", run):
+            return
+        if run.state == "failed" and self._retry_limit(latest, run.provider_error, run):
             return
         self._record(tid, run, kind, began)
 
@@ -931,7 +1006,6 @@ class ProjectThreads:
             on_purpose = tid in self._stopping
             self._stopping.discard(tid)
             go = self._goes.pop(tid, None)
-            over = self._over.pop(tid, None) if run.state == "cancelled" and not on_purpose else None
         error = run.error if state == "idle" else ""
         if on_purpose and state == "idle":
             error = self._stopped_by.pop(tid, "") or error  # who stopped it, not just "cancelled"
@@ -942,14 +1016,14 @@ class ProjectThreads:
             r = left_open(r, question, made)
             state, error, status = ("ready_for_review", "", "completed") if made else ("idle", question, "blocked")
             question = ""
-        if over:
-            # Stopped at its limit: what it committed is there to review; else it waits to be told to carry on.
+        if run.state == "timed_out" and state != "resolved":
+            # Gone silent and stopped: what it committed is there to review; else it waits to be told to carry on.
             ahead = commits_ahead(prev.get("worktree") or "", prev.get("branch") or "")
             r = {**(prev.get("last_result") or {}), "status": "completed" if ahead else "failed", "question": None,
-                 "summary": (f"Stopped at its limit of {over} for one go. "
+                 "summary": (f"Stopped after {QUIET_S // 3600} hours with no sign of life. "
                              + ("What it committed is on its branch to review; message it to carry on." if ahead
                                 else "It hadn't committed anything yet; message it to carry on."))}
-            state, error, status = ("ready_for_review" if ahead else "idle"), "", "stopped_at_limit"
+            state, error, status = ("ready_for_review" if ahead else "idle"), "", "timed_out"
         # The memory and Library first: whoever sees the new state can already read what the go left.
         self._keep({**prev, "id": tid}, r)
         context = getattr(getattr(run, "worker", None), "context", None)
@@ -957,11 +1031,13 @@ class ProjectThreads:
             "at": time.time(), "kind": kind, "status": status, "summary": _cut(r.get("summary") or run.error, SUMMARY_CHARS),
             "findings": [_cut(f, FINDING_CHARS) for f in (r.get("findings") or [])[:5]], "changes": list(r.get("changes") or [])[:20],
             "duration_s": round(time.monotonic() - began, 1), "tokens_in": run.input_tokens, "tokens_out": run.output_tokens},
-            state=state, queued=False, pending=None, run_id=run.id, session_id=run.session_id or prev.get("session_id") or "",
+            state=state, queued=False, pending=None, next_model="", run_id=run.id, session_id=run.session_id or prev.get("session_id") or "",
             activity="", last_result=r or None, question=question, error=error,
             context_tokens=int(context[0]) if isinstance(context, tuple) and context else int(prev.get("context_tokens") or 0),
             **self._spent(prev, go, run), reported=state == "resolved" or on_purpose, told="")
         self._changed(t)
+        if state == "ready_for_review":
+            self.check_overlap(t)
         if not on_purpose:
             self._stopped(t)
         self._pump()
@@ -1050,7 +1126,7 @@ class ProjectThreads:
             return thread
         why = STOPPED["coordinator" if by == "coordinator" else "hand"]
         if thread.get("queued"):
-            t = self.store.update(thread["id"], state="idle", queued=False, paused=False, pending=None, activity="",
+            t = self.store.update(thread["id"], state="idle", queued=False, paused=False, pending=None, activity="", retry_at=0,
                                   error=why + (" before it started" if not thread.get("session_id") else ""))
             return self._changed(t)
         if thread.get("run_id"):
@@ -1100,6 +1176,10 @@ class ProjectThreads:
         return closed
 
     def land(self, ref: str) -> dict:
+        with self.land_lock:
+            return self._land(ref)
+
+    def _land(self, ref: str) -> dict:
         """Merge a finished thread's work, then close it (its worktree goes, as the branch is merged now): its pull
         request on GitHub when it has one, and the project folder is left alone; else its branch into the
         project folder's checked-out branch. A refusal or a conflict leaves everything as it
@@ -1134,6 +1214,8 @@ class ProjectThreads:
             t = self.store.update(thread["id"], state=before if before != "resolved" else "ready_for_review", activity="",
                                   note=f"not landed: {why}")
             self._changed(t)
+            if "conflict" in why.lower():
+                self.notice(f"Merge conflict on {thread['title']}. The branch is still available for repair.")
             raise ValueError(f"not landed: {why}")
         note = f"merged pull request #{pull}" if pull else f"landed {branch}"
         if worktree:

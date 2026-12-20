@@ -146,6 +146,60 @@ class MakeWorkerTest(unittest.TestCase):
 
 
 class ThreadRunTest(ThreadsTestBase):
+    def test_quota_handoff(self):
+        pt = self.threads(scout_backups="gpt-5.4")
+        worker = FakeWorker()
+        worker.ask = lambda *a, **kw: Turn(is_error=True, error="You've hit your 5-hour limit")
+        self.workers = [worker, FakeWorker(session="second")]
+        with patch("vision.providers.enabled", return_value=[SimpleNamespace(name="codex")]), patch("vision.providers.ready", return_value=True):
+            t = pt.start("Add events")
+            wait_for(lambda: self.stops)
+            finished = pt.find(t["id"])
+            self.assertEqual(finished["session_id"], "second")
+            self.assertEqual(finished["model"], "gpt-5.4")
+            self.assertEqual(len(self.stops), 1)
+            self.assertEqual(self.built[0][1], self.built[1][1])
+            _, retry = pt.limits.choose(pt.cfg, pt.project, "gpt-5.4", failed=True)
+            self.assertGreater(retry, time.time())
+
+    def test_switch_running_thread_waits_for_worker_exit(self):
+        pt = self.threads()
+        gate = threading.Event()
+        worker = FakeWorker(gate)
+        self.workers = [worker, FakeWorker(session="replacement")]
+        t = pt.start("Continue editing")
+        wait_for(lambda: worker.prompts)
+        pt.switch(t["id"], "sonnet")
+        self.assertEqual(len(self.built), 1)
+        gate.set()
+        wait_for(lambda: self.stops)
+        self.assertEqual(pt.find(t["id"])["session_id"], "replacement")
+        self.assertEqual(len(self.stops), 1)
+
+    def test_cooldown_can_be_stopped(self):
+        pt = self.threads(scout_backups="opus")
+        worker = FakeWorker()
+        worker.ask = lambda *a, **kw: Turn(is_error=True, error="usage limit")
+        self.workers = [worker]
+        with patch("vision.providers.enabled", return_value=[]):
+            t = pt.start("Check quota")
+            wait_for(lambda: pt.find(t["id"]).get("retry_at"))
+            self.assertTrue(pt.find(t["id"])["queued"])
+            pt.stop(t["id"])
+            pt._wake()
+            self.assertEqual(pt.find(t["id"])["state"], "idle")
+            self.assertEqual(len(self.built), 1)
+
+    def test_manual_switch(self):
+        pt = self.threads()
+        t = pt.start("Add events")
+        wait_for(lambda: self.stops)
+        pt.switch(t["id"], "sonnet")
+        wait_for(lambda: len(self.stops) == 2)
+        self.assertEqual(self.built[-1][2], "sonnet")
+        self.assertEqual(self.built[0][1], self.built[-1][1])
+
+
     def test_a_thread_runs_outside_any_turn_and_records_its_result(self):
         pt = self.threads()
         t = pt.start("Add the events endpoint")
@@ -259,29 +313,31 @@ class ThreadRunTest(ThreadsTestBase):
         wait_for(lambda: pt.find(t["id"])["state"] != "working")
         self.assertEqual((pt.find(t["id"])["state"], pt.find(t["id"])["error"]), ("idle", "stopped by its scout"))
 
-    def test_a_long_go_is_told_to_wrap_up_then_stopped_at_its_limit(self):
+    def test_a_busy_go_runs_on_and_only_a_silent_one_is_stopped(self):
         class Busy(FakeWorker):
             def ask(self, prompt, on_question=None, on_tool=None):
                 self.prompts.append(json.loads(prompt))
                 self.session_id = self.session
-                for _ in range(3):
+                for _ in range(8):  # twice the quiet limit in all, never silent for that long
                     on_tool(SimpleNamespace(name="Bash", detail="make"))
-                self.cancelled.wait(5)
+                    time.sleep(0.25)
+                self.busy_done = not self.cancelled.is_set()
+                self.cancelled.wait(10)
                 return Turn(is_error=True, error="cancelled", session_id=self.session)
 
         w = Busy()
         self.workers = [w]
-        with patch.dict(runs.LENGTHS, {"normal": ((1000, 1), (1000, 2))}):
+        with patch.object(runs, "QUIET_S", 1.0):
             pt = self.threads()
             t = pt.start("Port everything")
-            wait_for(lambda: pt.find(t["id"])["state"] != "working")
-        self.assertIn("about 1000 minutes and 1 tool calls", self.built[0][5])  # it knows its budget
-        self.assertEqual(w.prompts[1], {"type": "vision_task_update", "message": runs.WRAP_MESSAGE})  # told once
-        self.assertEqual(len(w.prompts), 2)
+            wait_for(lambda: pt.find(t["id"])["state"] != "working", 10)
+        self.assertTrue(w.busy_done)
+        self.assertEqual(len(w.prompts), 1)  # never told to wrap up
+        self.assertIn("no time limit", self.built[0][5])
         done = pt.find(t["id"])
         self.assertEqual(done["state"], "idle")  # nothing committed: it waits to be told to carry on
-        self.assertIn("limit of 2 tool calls", done["last_result"]["summary"])
-        self.assertEqual(done["runs"][-1]["status"], "stopped_at_limit")
+        self.assertIn("no sign of life", done["last_result"]["summary"])
+        self.assertEqual(done["runs"][-1]["status"], "timed_out")
         wait_for(lambda: self.stops)  # the stop is reported just after the state is set
         self.assertEqual(self.stops[-1]["id"], t["id"])  # it reports and pushes, unlike a stop on purpose
 
@@ -911,6 +967,39 @@ class ServerTest(ThreadsTestBase):
             if until(seen[-1]):
                 return seen
         raise AssertionError(f"never saw the frame; got {[e['type'] for e in seen]}")
+
+    def test_scout_coordination_stays_in_the_folder(self):
+        a, b, c = [self.hub.project_threads({"id": name, "title": name, "workdirs": [str(self.tmp / folder)]})
+                   for name, folder in (("first", "work"), ("second", "work"), ("other", "elsewhere"))]
+        self.assertIs(a.land_lock, b.land_lock)
+        self.assertIsNot(a.land_lock, c.land_lock)
+        for pt in (a, b, c):
+            pt.changed_paths = lambda t: {"scene.gd"}
+            pt.store.update(pt.project["id"], state="working", title=pt.project["title"], created=1)
+        with patch.object(self.hub, "scout_notice") as notify:
+            peers = self.hub.scout_peers("first", a.list()[0])
+            self.hub.scout_peers("first", a.list()[0])
+            self.assertIn("second", peers)
+            self.assertNotIn("other", peers)
+            self.assertEqual(notify.call_count, 2)
+
+    def test_coordinator_handoff(self):
+        from fastapi.testclient import TestClient
+        from unittest.mock import AsyncMock
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/projects", json={"goal": "Check calendar", "workdir": str(self.tmp / "work")}, headers=self.auth).json()
+            tc.post(f"/projects/{p['id']}/open", json={}, headers=self.auth)
+            chat = self.hub.project_chat(self.hub.projects.get(p["id"]))
+            with patch.object(self.hub.scout_limits, "choose", return_value=("gpt-5.4", 0)), \
+                    patch.object(chat, "switch_model", new_callable=AsyncMock, return_value=True) as switch, \
+                    patch.object(chat.brain, "ask", side_effect=[Turn(is_error=True, error="usage limit"), Turn(text="Done")]) as ask, \
+                    patch("vision.server._signed_out", return_value=""):
+                import asyncio
+                asyncio.run_coroutine_threadsafe(chat.run_turn("Check calendar", False, False), self.hub.loop).result(6)
+                switch.assert_awaited_once()
+                self.assertEqual(ask.call_count, 2)
+                self.assertIn("Check calendar", ask.call_args.args[0])
 
     def test_start_list_tell_and_close_over_http_with_frames_and_a_report(self):
         from fastapi.testclient import TestClient

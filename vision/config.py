@@ -618,6 +618,7 @@ class BrainConfig:
     # A turn failing on the provider's usage limit: "ask" (offer the other providers), "off", or a
     # provider order like ["codex", "grok"] to switch to the first ready one unasked (failover.py).
     failover: object = "ask"
+    scout_backups: str = ""  # ordered, comma-separated model ids, empty disables automatic handoffs
     # Percent of the tightest window left at which the corner's quota figure turns yellow and a note warns.
     quota_warn_pct: float = 15
     codex: CodexConfig = field(default_factory=CodexConfig, repr=False)

@@ -188,7 +188,8 @@ class MoodTest(unittest.TestCase):
             ([_t("working", paused=True, activity="paused")], "asleep"),
             ([_t("ready_for_review", updated=self.NOW - 60), _t("working")], "focused"),
             ([_t("ready_for_review", updated=self.NOW - 24 * 3600)], "proud"),  # done, not stuck
-            ([_t("ready_for_review", updated=self.NOW, id="a"), _t("idle", error="boom", id="b")], "worried"),
+            ([_t("ready_for_review", updated=self.NOW, id="a"), _t("idle", error="boom", id="b")], "proud"),
+            ([_t("idle", error="boom"), _t("working", activity="editing files")], "focused"),
             ([_t("idle", last_result={"status": "blocked"})], "worried"),
             ([_t("idle", last_result={"status": "done"})], "asleep"),
             ([_t("resolved", error="boom")], "asleep"),  # closed: no longer anyone's worry

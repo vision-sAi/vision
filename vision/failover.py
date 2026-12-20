@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import time
+import threading
 
 # What the three CLIs say when a plan window is used up (Claude Code's result text "You've hit your
 # limit", Codex's usage_limit_reached / rate_limit_reached, Grok's 429s). "limit" alone is too broad
@@ -195,3 +196,55 @@ def warning(provider_label: str, q: dict | None, warn_pct: float) -> str:
 def key(q: dict | None) -> tuple | None:
     """What makes a warning new again: another window, or the same one after it reset."""
     return (q["window"], q.get("resets_at")) if q else None
+
+
+class ScoutLimits:
+    """One provider cooldown table shared by the server's scouts and threads."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.until: dict[str, float] = {}
+
+    def choose(self, cfg, project, current, *, failed=False, reset=0):
+        """Return the next allowed model and, when exhausted, the earliest retry time."""
+        from vision.models import provider_for
+        from vision import providers
+
+        order = (project.get("settings") or {}).get("scout_backups") or getattr(cfg.brain, "scout_backups", "")
+        if not order or order == "off":
+            return current, 0
+        now = time.time()
+        provider = provider_for(current)
+        with self.lock:
+            if failed:
+                self.until[provider] = max(self.until.get(provider, 0), reset if reset > now else now + 900)
+            blocked = dict(self.until)
+        if blocked.get(provider, 0) <= now:
+            return current, 0
+        retry = blocked[provider]
+        enabled = {p.name for p in providers.enabled(cfg)}
+        for model in order.split(","):
+            model = model.strip()
+            if not model:
+                continue
+            name = provider_for(model)
+            if name not in enabled:
+                continue
+            if blocked.get(name, 0) > now:
+                retry = min(retry, blocked[name])
+            elif providers.ready(name, cfg):
+                return model, 0
+        return current, retry
+
+
+def scout_limit(error):
+    if not error or re.search(r"(?:context|token|time|tool|output) limit", error, re.I):
+        return False
+    return limit_hit(error) or bool(re.search(r"hit your (?:\d+-hour|weekly|daily) limit", error, re.I))
+
+
+def reset_time(brain):
+    try:
+        return float((quota(brain.provider, source(brain)) or {}).get("resets_at") or 0)
+    except (AttributeError, TypeError, ValueError, OSError):
+        return 0

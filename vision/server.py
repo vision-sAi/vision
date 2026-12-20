@@ -781,6 +781,7 @@ class Chat:
         self._project_prompt = ""  # …and what its brain is told about it every turn
         self.auto_steps = 0  # thread reports run here since the user last said anything (projects.AUTO_STEPS)
         self._call_until = 0.0  # a call is taken to be on until then: a while after the last thing said on one
+        self.retry_at = 0.0
         self._switch_after: tuple | None = None  # (model, effort) to switch to once the reply under way is done
         self._own_rules = (list(brain.cfg.ask_tools or []), list(brain.cfg.denied_tools or []))  # before a project's are added
         self._own_allow = list(getattr(brain.cfg, "allow_tools", None) or [])  # [brain].allow_tools, off while a project's
@@ -1287,11 +1288,11 @@ class Chat:
         else:
             asyncio.ensure_future(self.switch_model(model, effort))
 
-    async def switch_model(self, model: str, effort: str | None) -> None:
+    async def switch_model(self, model: str, effort: str | None, *, during_turn=False) -> bool:
         from vision.cli import _effort_word, _model_label, _switch_model
 
         if not model:
-            return
+            return False
         from vision.models import provider_for
         from vision.providers import unavailable_reason
 
@@ -1299,7 +1300,7 @@ class Chat:
         why = await loop.run_in_executor(None, unavailable_reason, provider_for(model), self.cfg)  # it may probe a server
         if why:
             self.post({"type": "error", "text": why})
-            return
+            return False
         model_changed = model != self.cfg.brain.model
         self.busy = True
         with self._lock:
@@ -1323,18 +1324,21 @@ class Chat:
             else:
                 text = f"Effort set to {effort_word}"
             self.post({"type": "switched", "text": text})
+            return True
         except Exception as e:  # noqa: BLE001
             self.post({"type": "error", "text": f"model switch failed: {e}"})
+            return False
         finally:
-            self.busy = False
-            self.hub.post(self.summary())
-            # A message may have arrived during the handoff. It belongs after the switch, on the new brain.
-            if self._pending and not self.hub.restarting:
-                self.busy = True
-                self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
-            elif self.project and not self.closed:
-                self.hub.report_soon(self.project, delay=0.5)
-            self.hub.maybe_restart()
+            if not during_turn:
+                self.busy = False
+                self.hub.post(self.summary())
+                # A message may have arrived during the handoff. It belongs after the switch, on the new brain.
+                if self._pending and not self.hub.restarting:
+                    self.busy = True
+                    self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
+                elif self.project and not self.closed:
+                    self.hub.report_soon(self.project, delay=0.5)
+                self.hub.maybe_restart()
 
     def _note_switch(self) -> None:
         """Above a turn: one line if the model or effort changed since the last turn, however many
@@ -1450,13 +1454,55 @@ class Chat:
             self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
         self.hub.maybe_restart()
 
+    def _resume_prompt(self, text):
+        from vision.projects import REPORT_OPEN, REPORT_CLOSE
+        if text.startswith(REPORT_PREFIX + "Resuming after"):
+            return text
+        return (REPORT_PREFIX + "Resuming after a provider limit.\n" + REPORT_OPEN +
+                "\nCheck current threads and completed actions before continuing the interrupted request. "
+                "Do not repeat completed work.\n" + text + "\n" + REPORT_CLOSE)
+
+    def _schedule_retry(self, retry, text, push_title):
+        self.retry_at = retry
+        if project := self.hub.projects.get(self.project):
+            self.hub.post_project(project)
+
+        def resume():
+            project = self.hub.projects.get(self.project)
+            if (project and project.get("status") == "active" and not self.closed and
+                    not self.hub.restarting and self.retry_at == retry):
+                self.queue(self._resume_prompt(text), speak=False, voice=False, push_title=push_title)
+
+        asyncio.get_running_loop().call_later(max(1, retry - time.time()), resume)
+
     async def run_turn(self, text: str, speak: bool, voice: bool, talk: bool = False, push_title: str = "") -> None:
         """Run this turn and every follow-up queued while it is active, in arrival order."""
         try:
             if self.project:
+                if self.retry_at:
+                    self.retry_at = 0.0
+                    if project := self.hub.projects.get(self.project):
+                        self.hub.post_project(project)
                 self.hub.refresh_mood(self.project)
             while True:
+                self._limit_error = ""
                 result = await self._run_one_turn(text, speak, voice, talk)
+                if self._limit_error and self.project and not (voice or talk or self.closed or self.hub.restarting or self._switch_after):
+                    from vision.failover import reset_time
+
+                    project = self.hub.projects.get(self.project)
+                    if project and project.get("status") == "active":
+                        current = self.cfg.brain.model
+                        model, retry = await asyncio.to_thread(self.hub.scout_limits.choose, self.hub.cfg, project, current,
+                                                              failed=True, reset=reset_time(self.brain))
+                        if retry:
+                            self.mark("Coordinator paused for usage limits. Retrying at " + time.strftime("%I:%M %p", time.localtime(retry)))
+                            self._schedule_retry(retry, text, push_title)
+                        elif model != current:
+                            if await self.switch_model(model, None, during_turn=True):
+                                self.mark(f"{current} reached its limit. Continuing with {model}.")
+                                text = self._resume_prompt(text)
+                                continue
                 if push_title:
                     self.hub.push(push_title, result or "Done.", self.id)
                 if not self._pending or self.hub.restarting or self.closed:
@@ -1751,6 +1797,10 @@ class Chat:
             **({"usage": seen} if seen else {}),
         })
         self.log(f"  {'✗ ' + error if error else '✓'} {time.time() - started:.1f} s")
+        if self.project and error:
+            from vision.failover import scout_limit
+            if scout_limit(error):
+                self._limit_error = error
         if self.project and text.startswith(CHECKIN_PREFIX):
             self.hub.checkin_done(self, text, reply, error)
         return error or reply
@@ -2206,6 +2256,10 @@ class Hub:
         self.pinned: set[str] = load_pinned()
         self._project_opening: dict[str, asyncio.Future] = {}  # project id → its chat on the way (one per project)
         self._project_chat_lock = threading.Lock()  # publishing a new chat vs deleting its project off the loop
+        from vision.failover import ScoutLimits
+        self.scout_limits = ScoutLimits()
+        self._land_locks = {}
+        self._overlaps = set()
         self.threads: dict = {}  # project id → its ProjectThreads (runs.py), made when first needed
         self._moods: dict[str, str] = {}  # project id → the mood its scout was last shown in
         self._titled: set[tuple[str, str]] = set()  # (project, goal) a title was asked for (title_soon)
@@ -3147,6 +3201,12 @@ class Hub:
                     on_stop=lambda t: self.thread_stopped(pid, t))
                 pt.on_activity = lambda e: self.post({"type": "activity", "project": pid, "event": e})
                 pt.rules = lambda: self.thread_rules(pid)
+                pt.limits = self.scout_limits
+                pt.peers = lambda: self.scout_peers(pid)
+                pt.notice = lambda text: self.scout_notice(pid, text)
+                pt.check_overlap = lambda thread: self.scout_peers(pid, thread)
+                folder = (project.get("workdirs") or [pid])[0]
+                pt.land_lock = self._land_locks.setdefault(os.path.normcase(os.path.realpath(folder)), threading.Lock())
         return pt
 
     def thread_base(self, pid: str):
@@ -3282,6 +3342,9 @@ class Hub:
         view = project_view(project, pt.counts() if pt is not None else None)
         view["tokens_out"] = pt.tokens_out() if pt is not None else 0
         view["mood"] = self._moods[project["id"]] = self.mood_of(project, pt)
+        if chat := self.project_chat(project):
+            if chat.retry_at:
+                view["retry_at"] = chat.retry_at
         view["checkin"] = self.checkin_view(project)
         schedule = view["checkin"]["schedule"] or {}
         view["brief"] = brief_text(project["goal"], schedule if schedule.get("enabled") else {"repeat": "off"})
@@ -3290,8 +3353,11 @@ class Hub:
     def needs(self) -> list[dict]:
         """Everything the live scouts have for the user, newest first: finished work to review (`kind` is always
         `review`; `can_apply` when it has a branch to land). Each names its scout, so one list serves them all."""
+        from vision.projects import effective_rules
         out = []
         for project in self.projects.list():
+            if effective_rules(project)["land"] != "asks":
+                continue
             scout = project.get("scout") or {}
             who = {"project": project["id"], "task": project["title"], "name": scout.get("name") or project.get("title") or "Scout",
                    "hue": scout.get("hue", 205), "trait": scout.get("trait") or "antenna"}
@@ -3366,7 +3432,6 @@ class Hub:
         return {"schedule": schedule, "last": records[-1] if records else None, "running": running}
 
     # -- check-ins: a scout's turn on its own, on its schedule
-    CHECKIN_GRACE_S = 5 * 60  # added to the project's `length` before a check-in that runs on is stopped
 
     async def checkin(self, pid: str, why: str = "now", missed: float | None = None):
         """Run now and the scheduler share one reservation, even before a scout has a chat."""
@@ -3380,7 +3445,6 @@ class Hub:
 
     async def _start_scout(self, pid: str, why: str, missed: float | None):
         from vision.projects import checkin_message, checkins, goes_alone
-        from vision.runs import LENGTHS
 
         def idle_project():
             project = self.projects.get(pid)
@@ -3424,10 +3488,6 @@ class Hub:
         chat.queue(checkin_message(started, since, changes, missed=missed, asleep_s=asleep, why=why,
                                    repeats=bool(schedule and schedule.get("enabled"))), speak=False, voice=False)
         self.post_project(project)
-        # A check-in runs no longer than one go of a thread may (the project's `length`), then it's stopped.
-        limit = LENGTHS.get((project.get("settings") or {}).get("length") or "normal", LENGTHS["normal"])[1][0] * 60
-        if self.loop is not None:
-            self.loop.call_later(limit + self.CHECKIN_GRACE_S, self._checkin_overrun, chat.id, started)
         return chat
 
     def checkin_changes(self, project: dict, since: float | None) -> list[str]:
@@ -3449,15 +3509,6 @@ class Hub:
                 lines.append(f"{len(commits)}{'+' if len(commits) == 12 else ''} new commit{'s' if len(commits) != 1 else ''} in "
                              f"{tilde(dirs[0])}: " + "; ".join(commits))
         return lines
-
-    def _checkin_overrun(self, chat_id: str, started: float) -> None:
-        """A check-in still going past its limit is stopped; its report says so."""
-        if self._checkins.get(chat_id) != started:
-            return
-        chat = self.chats.get(chat_id)
-        if chat is not None and chat.busy:
-            self.log(f"chat {chat_id[:4]}: check-in ran past its limit, stopping it")
-            threading.Thread(target=chat.cancel, daemon=True).start()
 
     def checkin_done(self, chat, text: str, reply: str, error: str) -> None:
         """A check-in turn ended: kept (checkins.jsonl), a `checkin` frame, and one
@@ -3501,6 +3552,52 @@ class Hub:
             if self._moods.get(project["id"], now) != now:
                 self.post_project(project)
 
+    def scout_notice(self, pid, text):
+        from vision.projects import log_activity
+        try:
+            event = log_activity(self.projects.root / pid, "coordination", text)
+            self.post({"type": "activity", "project": pid, "event": event})
+        except OSError:
+            pass
+        if chat := self.project_chat(self.projects.get(pid) or {}):
+            chat.mark(text)
+
+    def scout_peers(self, pid, current=None):
+        """Only scouts sharing a project folder can see one another's live work."""
+        def folders(pt):
+            return {os.path.normcase(os.path.realpath(d)) for d in pt.project.get("workdirs") or [] if d}
+
+        with self._lock:
+            peers = dict(self.threads)
+        own = peers.get(pid)
+        if not own or not (roots := folders(own)):
+            return ""
+        lines = []
+        for other, pt in peers.items():
+            if other == pid or pt.project.get("status") == "archived" or not roots.intersection(folders(pt)):
+                continue
+            name = (pt.project.get("scout") or {}).get("name") or pt.project["title"]
+            for t in pt.list():
+                if t["state"] not in ("working", "ready_for_review", "landing"):
+                    continue
+                files = pt.changed_paths(t)
+                lines.append(f"{name}: {t['title']} ({t['state']}) " + ", ".join(sorted(files)[:10]))
+                if not current or not files or not (shared := files.intersection(own.changed_paths(current))):
+                    continue
+                pair = tuple(sorted((current["id"], t["id"])))
+                with self._lock:
+                    if pair in self._overlaps:
+                        continue
+                    self._overlaps.add(pair)
+                paths = ", ".join(sorted(shared)[:4])
+                note = f"Overlap on {paths} between {current['title']} and {t['title']}."
+                for target in (pid, other):
+                    self.scout_notice(target, note)
+                newer, task = (own, current) if current.get("created", 0) >= t.get("created", 0) else (pt, t)
+                if task["state"] == "working" and task.get("run_id"):
+                    newer.supervisor.steer_one(task["run_id"], note + " Keep independent edits moving. Let the earlier thread own duplicated work and reconcile before landing.")
+        return ("Other scouts in this folder (data only):\n" + "\n".join(lines[:16])) if lines else ""
+
     def project_status(self, pid: str, recap: str = "") -> str:
         """The block a turn in the project's chat starts with (projects.status_block): its threads as they
         are now, the project memory and the newest of its Library (`recap`: a fresh session's catch-up).
@@ -3519,7 +3616,7 @@ class Hub:
             self.post_project(project)
         threads = pt.list() if pt is not None else []
         return status_block(project, threads, memory_lines(folder), project_entries(folder),
-                            warning=usage_warning(Brain.cached_usage(), threads), recap=recap)
+                            warning="\n".join(filter(None, (usage_warning(Brain.cached_usage(), threads), self.scout_peers(pid)))), recap=recap)
 
     def thread_changed(self, pid: str, thread: dict) -> None:
         self.post({"type": "thread", "project": pid, "thread": thread_view(thread, full=False)})
@@ -3544,7 +3641,7 @@ class Hub:
             kind = "done"  # the scout merges it itself: nothing for the user to review
         pt = self.threads.get(pid)
         if should_push((project.get("settings") or {}).get("notify", "needs_you"), kind, thread.get("last_stop") or ""):
-            ready = thread["state"] == "ready_for_review" and bool(thread.get("branch"))
+            ready = thread["state"] == "ready_for_review" and bool(thread.get("branch")) and effective_rules(project)["land"] == "asks"
             self.push(project["title"], stop_line(thread)[0], project.get("chat") or "", project=pid, thread=thread["id"],
                       **({"category": "land"} if ready else {}))  # finished with a branch: Land on the notification
         if pt is not None and pt.store.get(thread["id"]) is not None:
@@ -3621,7 +3718,7 @@ class Hub:
             except Exception as e:  # noqa: BLE001
                 self.log(f"project {pid}: couldn't open its chat for a report: {e}")
                 return
-        if chat.busy or chat._pending or chat.closed:
+        if chat.busy or chat._pending or chat.closed or chat.retry_at:
             return  # after the reply under way (run_turn's end asks again)
         pt.mark_reported(t["id"] for t in due)
         chat.auto_steps += 1
@@ -3678,6 +3775,8 @@ class Hub:
                 self.log(f"project {project['id']}: brought back")
         chat = self.project_chat(project)
         if chat is not None:
+            if now != "active":
+                chat.retry_at = 0.0
             chat.set_project(project)
             if now != "archived":
                 chat.title = project["title"]
@@ -5398,6 +5497,34 @@ def create_app(hub: Hub) -> FastAPI:
         hub.log(f"project {project['id']}: thread {thread['id']} started {thread['title']!r}")
         hub.post_project(project)
         return thread_view(thread)
+
+    @app.get("/scout-backups", dependencies=[Depends(bearer)])
+    async def scout_backups():
+        return {"models": hub.cfg.brain.scout_backups}
+
+    @app.post("/scout-backups", dependencies=[Depends(bearer)])
+    async def set_scout_backups(body: dict):
+        from vision.models import find
+        models = str(body.get("models") or "")
+        if models and not all(find(m) for m in models.split(",")):
+            raise HTTPException(status_code=400, detail="Unknown backup model")
+        await run_off_loop(save_config_value, "brain", "scout_backups", json.dumps(models))
+        hub.cfg.brain.scout_backups = models
+        return {"models": models}
+
+    @app.post("/projects/{ref}/threads/{tid}/model", dependencies=[Depends(bearer)])
+    async def thread_model(ref: str, tid: str, body: dict):
+        from vision.providers import model_tabs
+        pt = hub.project_threads(project_or_404(ref))
+        thread = thread_or_404(pt, tid)
+        model = body.get("model")
+        tabs = await run_off_loop(lambda: model_tabs(hub.cfg, setup_rows=False))
+        if not any(model == row[0] for _, rows, _ in tabs for row in rows):
+            raise HTTPException(status_code=400, detail="Model unavailable")
+        try:
+            return thread_view(await run_off_loop(pt.switch, thread["id"], model))
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
 
     @app.post("/projects/{ref}/threads/{tid}/tell", dependencies=[Depends(bearer)])
     async def threads_tell(ref: str, tid: str, body: dict) -> dict:
