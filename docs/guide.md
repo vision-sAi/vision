@@ -978,7 +978,7 @@ A check-in is a turn of the project's chat on its own: it's told what
 changed since the last one (what its threads did, new commits in the folder, how long the computer
 slept), works on the goal as its autonomy allows, and ends with a short reply in its
 chat. One push follows if there's work to review (every time with `notify all`, never with `none`). A
-check-in is skipped while the project is paused or on call (ask) or its chat or threads are working, stops after the project's `length`,
+check-in is skipped while the project is paused or on call (ask) or its chat or threads are working, has no time limit,
 and one missed while the computer slept runs once when it wakes. Check-ins are kept in
 `checkins.jsonl` beside the project; their schedules are tasks of kind `checkin` in the scheduled list.
 
