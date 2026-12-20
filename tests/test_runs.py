@@ -162,6 +162,81 @@ class ThreadRunTest(ThreadsTestBase):
             _, retry = pt.limits.choose(pt.cfg, pt.project, "gpt-5.4", failed=True)
             self.assertGreater(retry, time.time())
 
+    def test_auto_handoff_skips_spent_provider(self):
+        pt = self.threads()  # no backup list: automatic
+        on = [SimpleNamespace(name="claude"), SimpleNamespace(name="codex"), SimpleNamespace(name="grok")]
+        quotas = {"codex": {"left": 1.0, "window": "5-hour window", "resets_at": time.time() + 3600},
+                  "grok": {"left": 60.0, "window": "weekly allowance", "resets_at": None}}
+        with patch("vision.providers.enabled", return_value=on), patch("vision.providers.ready", return_value=True), \
+                patch("vision.failover.provider_quota", side_effect=quotas.get), \
+                patch("vision.failover.auto_model", side_effect=lambda p, level="heavy": {"claude": "opus", "codex": "gpt-6.3-astra", "grok": "grok-4.7"}[p] if level == "heavy" else ""), \
+                patch("vision.models.provider_for", side_effect=lambda m: "codex" if m.startswith("gpt") else "grok" if m.startswith("grok") else "claude"):
+            model, retry = pt.limits.choose(pt.cfg, pt.project, "opus", failed=True)
+            self.assertEqual((model, retry), ("grok-4.7", 0))
+            quotas["grok"] = {"left": 0.0, "window": "weekly allowance", "resets_at": time.time() + 600}
+            model, retry = pt.limits.choose(pt.cfg, pt.project, "opus")
+            self.assertEqual(model, "opus")
+            self.assertGreater(retry, time.time())
+
+    def test_backup_list_first_then_auto_and_off(self):
+        pt = self.threads(scout_backups="opus")
+        on = [SimpleNamespace(name="claude"), SimpleNamespace(name="codex")]
+        with patch("vision.providers.enabled", return_value=on), \
+                patch("vision.failover.auto_model", side_effect=lambda p, level="heavy": {"claude": "opus", "codex": "gpt-6.3-astra"}[p] if level == "heavy" else ""):
+            self.assertEqual(pt.limits.order(pt.cfg, pt.project, "fable"), ["opus", "gpt-6.3-astra"])
+            pt.project["settings"]["scout_backups"] = "off"
+            self.assertEqual(pt.limits.order(pt.cfg, pt.project, "fable"), [])
+
+    def test_routine_worker_takes_a_cheap_model_and_never_waits(self):
+        from vision import failover
+
+        self.assertEqual([failover.tier(m) for m in ("gpt-6.2-sol", "sonnet", "opus", "gpt-6.3-astra", "fable")],
+                         ["light", "light", "heavy", "heavy", "heavy"])
+        self.assertEqual((failover.auto_model("claude", "light"), failover.auto_model("claude"), failover.auto_model("grok", "light")),
+                         ("sonnet", "opus", ""))
+        pt = self.threads()
+        on = [SimpleNamespace(name="claude"), SimpleNamespace(name="codex")]
+        with patch("vision.providers.enabled", return_value=on), patch("vision.providers.ready", return_value=True), \
+                patch("vision.failover.provider_quota", return_value=None), \
+                patch("vision.models.provider_for", side_effect=lambda m: "codex" if m.startswith("gpt") else "claude"):
+            # a cheap model elsewhere: routine work moves to it at once, and never up to Opus
+            self.assertEqual(pt.limits.choose(pt.cfg, pt.project, "gpt-6.2-sol", failed=True, reset=time.time() + 1200), ("sonnet", 0))
+            pt.limits.until.clear()
+        with patch("vision.providers.enabled", return_value=on), patch("vision.providers.ready", return_value=True), \
+                patch("vision.failover.provider_quota", return_value=None), \
+                patch("vision.failover.auto_model", side_effect=lambda p, level="heavy": {"claude": "opus", "codex": "gpt-6.3-astra"}[p] if level == "heavy" else ""), \
+                patch("vision.models.provider_for", side_effect=lambda m: "codex" if m.startswith("gpt") else "claude"):
+            # no cheap model free anywhere: nothing waits while any subscription has usage
+            soon = time.time() + 1200
+            self.assertEqual(pt.limits.choose(pt.cfg, pt.project, "gpt-6.2-sol", failed=True, reset=soon), ("opus", 0))
+            pt.limits.until.clear()
+            self.assertEqual(pt.limits.choose(pt.cfg, pt.project, "gpt-6.3-astra", failed=True, reset=soon), ("opus", 0))
+
+    def test_worker_returns_to_its_first_model(self):
+        pt = self.threads()
+        worker = FakeWorker()
+        worker.ask = lambda *a, **kw: Turn(is_error=True, error="You've hit your 5-hour limit")
+        self.workers = [worker, FakeWorker(session="second"), FakeWorker(session="third")]
+        on = [SimpleNamespace(name="claude"), SimpleNamespace(name="codex")]
+        with patch("vision.providers.enabled", return_value=on), patch("vision.providers.ready", return_value=True), \
+                patch("vision.failover.provider_quota", return_value=None), \
+                patch("vision.failover.auto_model", side_effect=lambda p, level="heavy": {"claude": "opus", "codex": "gpt-5.4"}[p] if level == "heavy" else ""):
+            t = pt.start("Add events")
+            wait_for(lambda: self.stops)
+            moved = pt.find(t["id"])
+            self.assertEqual((moved["model"], moved["home_model"]), ("gpt-5.4", "opus"))
+            pt.tell(t["id"], "One more thing")  # Claude still cooling down: stays put
+            wait_for(lambda: len(self.stops) == 2)
+            self.assertEqual(pt.find(t["id"])["model"], "gpt-5.4")
+            pt.limits.until.clear()
+            pt.tell(t["id"], "And another")
+            wait_for(lambda: len(self.stops) == 3)
+            back = pt.find(t["id"])
+            self.assertEqual((back["model"], back["home_model"], back["effort"]), ("opus", "", "medium"))
+            pt.switch(t["id"], "gpt-5.4")  # the user's own switch is the new home
+            wait_for(lambda: len(self.stops) == 4)
+            self.assertEqual(pt.find(t["id"])["home_model"], "")
+
     def test_switch_running_thread_waits_for_worker_exit(self):
         pt = self.threads()
         gate = threading.Event()
@@ -169,10 +244,11 @@ class ThreadRunTest(ThreadsTestBase):
         self.workers = [worker, FakeWorker(session="replacement")]
         t = pt.start("Continue editing")
         wait_for(lambda: worker.prompts)
-        pt.switch(t["id"], "sonnet")
+        pt.switch(t["id"], "sonnet", "high")
         self.assertEqual(len(self.built), 1)
         gate.set()
         wait_for(lambda: self.stops)
+        self.assertEqual(self.built[-1][2:4], ("sonnet", "high"))
         self.assertEqual(pt.find(t["id"])["session_id"], "replacement")
         self.assertEqual(len(self.stops), 1)
 
@@ -189,6 +265,32 @@ class ThreadRunTest(ThreadsTestBase):
             pt._wake()
             self.assertEqual(pt.find(t["id"])["state"], "idle")
             self.assertEqual(len(self.built), 1)
+
+    def test_four_requested_workers_leave_default_alone(self):
+        pt = self.threads(thread_model="opus", max_threads=2)
+        for i in range(4):
+            pt.start(f"Review section {i}", model="fable", effort="high")
+        wait_for(lambda: len(self.stops) == 4)
+        self.assertEqual([w[2:4] for w in self.built], [("fable", "high")] * 4)
+        pt.start("Default")
+        wait_for(lambda: len(self.stops) == 5)
+        self.assertEqual(self.built[-1][2], "opus")
+
+    def test_switch_only_selected_quota_waiter(self):
+        pt = self.threads(thread_model="opus")
+        a, b = pt.start("Hair"), pt.start("Dealer")
+        wait_for(lambda: len(self.stops) == 2)
+        for t in (a, b):
+            pt.store.update(t["id"], state="working", queued=True, retry_at=time.time() + 600)
+        pt.switch(a["id"], "gpt-5.4", "medium")
+        wait_for(lambda: len(self.stops) == 3)
+        self.assertEqual(self.built[-1][2:4], ("gpt-5.4", "medium"))
+        self.assertEqual(pt.find(b["id"])["model"], "opus")
+        self.assertTrue(pt.find(b["id"])["queued"])
+        pt.project["status"] = "paused"
+        with self.assertRaisesRegex(ValueError, "paused"):
+            pt.switch(b["id"], "gpt-5.4")
+        pt.stop(b["id"])
 
     def test_manual_switch(self):
         pt = self.threads()
@@ -968,6 +1070,22 @@ class ServerTest(ThreadsTestBase):
                 return seen
         raise AssertionError(f"never saw the frame; got {[e['type'] for e in seen]}")
 
+    def test_switch_worker_by_astra_name(self):
+        from fastapi.testclient import TestClient
+
+        tabs = [("GPT", [("gpt-6.3-astra", "GPT-6.3 Astra", "")], "")]
+        with TestClient(self.server.create_app(self.hub), headers=self.auth) as tc:
+            p = tc.post("/projects", json={"goal": "Check calendar", "workdir": str(self.tmp / "work")}).json()
+            pt = self.hub.project_threads(self.hub.projects.get(p["id"]))
+            path = f"/projects/{p['id']}/threads/111470/model"
+            t = {"id": "111470", "model": "opus"}
+            with patch("vision.providers.model_tabs", return_value=tabs), patch.object(pt, "find", return_value=t), \
+                    patch.object(pt, "switch", return_value=t) as switch:
+                self.assertEqual(tc.post(path, json={"model": "unknown"}).status_code, 400)
+                response = tc.post(path, json={"model": "Astra 6.3", "effort": "medium"})
+                self.assertEqual(response.status_code, 200, response.text)
+                switch.assert_called_once_with("111470", "gpt-6.3-astra", "medium")
+
     def test_scout_coordination_stays_in_the_folder(self):
         a, b, c = [self.hub.project_threads({"id": name, "title": name, "workdirs": [str(self.tmp / folder)]})
                    for name, folder in (("first", "work"), ("second", "work"), ("other", "elsewhere"))]
@@ -1202,6 +1320,21 @@ class CliTest(unittest.TestCase):
         with patch.object(cli, "_serve_call", side_effect=call), patch.dict(os.environ, env or {}, clear=False):
             result = CliRunner().invoke(cli.app, ["thread", *args])
         return result, calls
+
+    def test_new_worker_with_model(self):
+        t = {"id": "111470", "title": "Hair"}
+        result, calls = self._run("new", "Hair", "--model", "fable", "--effort", "high",
+                                  answers=[[{"id": "p1", "title": "Cast"}], t], env={"VISION_CHAT": "c9"})
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(calls[1][1]["model"], "fable")
+        self.assertEqual(calls[1][1]["effort"], "high")
+
+    def test_switch_thread_from_coordinator(self):
+        t = {"id": "111470", "model": "gpt-6.3-astra", "effort": "medium", "state": "working"}
+        result, calls = self._run("model", "111470", "Astra 6.3", "--effort", "medium",
+                                  answers=[[{"id": "p1"}], t], env={"VISION_CHAT": "c9"})
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(calls[1][:2], ("/projects/p1/threads/111470/model", {"model": "Astra 6.3", "effort": "medium"}))
 
     def test_new_from_a_project_chat_finds_its_project(self):
         p = {"id": "ab12", "title": "Calendar"}

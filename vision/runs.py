@@ -553,7 +553,7 @@ class ProjectThreads:
 
     # -- starting
     def start(self, objective: str, *, title: str = "", edits: bool = True, context: str = "", uses: list[str] | None = None,
-              follows: str = "") -> dict:
+              follows: str = "", model: str = "", effort: str = "") -> dict:
         """A new thread on `objective`. It starts now, or waits for a slot when max_threads are busy (or
         the project is paused). `uses`: earlier threads whose results it builds on (their summaries,
         changes and branches go into its context). `follows`: the closed thread it carries on from."""
@@ -574,9 +574,12 @@ class ProjectThreads:
             earlier.append(self._handover(t))
         context = "\n\n".join(x for x in (context.strip(), *earlier) if x)
         base = self.base()
-        model = self.settings.get("thread_model") or base.model
-        effort, _ = coerce_effort(model, self.settings.get("thread_effort") or base.effort)
-        from vision.models import provider_for
+        from vision.models import provider_for, supports_effort
+
+        model = model or self.settings.get("thread_model") or base.model
+        if effort and not supports_effort(model, effort):
+            raise ValueError(f"Unsupported effort for {model}: {effort}")
+        effort, _ = coerce_effort(model, effort or self.settings.get("thread_effort") or base.effort)
 
         tid = uuid.uuid4().hex[:6]
         title = _cut(title.strip() or objective.splitlines()[0].rstrip("."), 60)
@@ -843,19 +846,24 @@ class ProjectThreads:
             out.update(self._tokens(thread, go, run.input_tokens, run.output_tokens))
         return out
 
-    def switch(self, tid, model):
+    def switch(self, tid, model, effort=""):
         """Queue the handoff behind the current worker so two writers never share its checkout."""
         with self._lock:
             t = self.store.get(tid)
             if not t or t["state"] in ("landing", "resolved"):
                 raise ValueError("This thread is closed or merging")
-            if t["model"] == model and not t.get("retry_at"):
+            from vision.models import supports_effort
+            if effort and not supports_effort(model, effort):
+                raise ValueError(f"Unsupported effort for {model}: {effort}")
+            if t.get("paused") or tid in self._held or self.project.get("status") == "paused":
+                raise ValueError("Project paused. Resume it before switching a thread.")
+            if t["model"] == model and (not effort or effort == t.get("effort")) and not t.get("retry_at"):
                 return t
             if t["state"] == "working" and not t.get("queued"):
                 run = self.supervisor.runs.get(t.get("run_id"))
                 if not run or run.state != "running":
                     raise ValueError("Still starting, try again shortly")
-                self.store.update(tid, next_model=model)
+                self.store.update(tid, next_model=model, next_effort=effort)
                 run_id = t["run_id"]
             else:
                 run_id = ""
@@ -863,10 +871,10 @@ class ProjectThreads:
             self._changed(self.store.get(tid))
             self.supervisor.cancel(run_id)
         else:
-            self._handoff(t, model, 0, "Manual switch")
+            self._handoff(t, model, 0, "Manual switch", effort=effort)
         return self.store.get(tid)
 
-    def _handoff(self, thread, model, retry, reason, run=None):
+    def _handoff(self, thread, model, retry, reason, run=None, effort="", auto=False):
         from vision.models import provider_for, coerce_effort
 
         tid = thread["id"]
@@ -876,7 +884,13 @@ class ProjectThreads:
             fresh["context"] = thread["context"] + "\n" + message
         if retry:
             fresh["context"] = thread.get("context") or fresh["context"]
-        effort, _ = coerce_effort(model, thread.get("effort"))
+        # An automatic move remembers where the worker started, so it can go back once that has usage
+        # again; a move the user asked for is the new home.
+        home = (thread.get("home_model") or thread["model"]) if auto else ""
+        home_effort = (thread.get("home_effort") or thread.get("effort") or "") if home and home != model else ""
+        if home == model:
+            home, effort = "", effort or thread.get("home_effort") or ""
+        effort, _ = coerce_effort(model, effort or thread.get("effort"))
         line = f"{thread['title']}: {reason}. "
         line += ("Waiting for quota, retry at " + time.strftime("%I:%M %p", time.localtime(retry))) if retry else f"Continuing with {model}."
         with self._lock:
@@ -890,7 +904,8 @@ class ProjectThreads:
             go = self._goes.pop(tid, None)
             self._live.discard(tid)
             t = self.store.update(tid, **fresh, **self._spent(thread, go, run), model=model,
-                                  effort=effort, provider=provider_for(model), next_model="", handoff=line,
+                                  effort=effort, provider=provider_for(model), next_model="", next_effort="", handoff=line,
+                                  home_model=home, home_effort=home_effort,
                                   state="working", queued=True, paused=False, retry_at=retry, reported=True,
                                   pending={"kind": "start"}, error="", activity="waiting for quota" if retry else "switching model")
         self._changed(t)
@@ -904,10 +919,10 @@ class ProjectThreads:
         if not scout_limit(error):
             return False
         model, retry = self.limits.choose(self.cfg, self.project, thread["model"], failed=True,
-                                          reset=reset_time(getattr(run, "worker", None)))
+                                          reset=reset_time(getattr(run, "worker", None)), home=thread.get("home_model") or "")
         if model == thread["model"] and not retry:
             return False
-        return self._handoff(thread, model, retry, thread["model"] + " reached its limit", run)
+        return self._handoff(thread, model, retry, thread["model"] + " reached its limit", run, auto=True)
 
     def _go(self, thread: dict, pending: dict) -> None:
         """Run one step of a thread (start, continue, answer or resume) to its next stop, then record it."""
@@ -917,8 +932,12 @@ class ProjectThreads:
             self._goes[tid] = {"before": (int(thread.get("tokens_in") or 0), int(thread.get("tokens_out") or 0))}
         run = self.supervisor.runs.get(thread.get("run_id") or "")
         try:
-            model, retry = self.limits.choose(self.cfg, self.project, thread["model"])
-            if (model != thread["model"] or retry) and self._handoff(thread, model, retry, "Provider cooling down"):
+            home = thread.get("home_model") or ""
+            if home and home != thread["model"] and kind in ("start", "continue") and self.limits.free(self.cfg, home) \
+                    and self._handoff(thread, home, 0, f"{home} has usage again", auto=True):
+                return  # back on the model it was started on, at a break between steps
+            model, retry = self.limits.choose(self.cfg, self.project, thread["model"], home=home)
+            if (model != thread["model"] or retry) and self._handoff(thread, model, retry, "Provider cooling down", auto=True):
                 return
             if run is not None and run.worker is not None and kind in ("continue", "answer"):
                 run = self.supervisor.continue_run(run.id, message, **self._hooks(thread))
@@ -962,7 +981,7 @@ class ProjectThreads:
         if self._hold(tid, kind, message, run):
             return
         latest = self.store.get(tid) or thread
-        if latest.get("next_model") and self._handoff(latest, latest["next_model"], 0, "Manual switch", run):
+        if latest.get("next_model") and self._handoff(latest, latest["next_model"], 0, "Manual switch", run, latest.get("next_effort")):
             return
         if run.state == "failed" and self._retry_limit(latest, run.provider_error, run):
             return
