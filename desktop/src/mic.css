@@ -1,27 +1,17 @@
-/* The composer's mic button (mic.ts): an icon until it records, then a pill with a pulsing dot, how loud
-   the voice is and how long it has run; "Transcribing…" while the computer works out the words. */
+/* The composer's mic button (mic.ts). While it listens the icon takes the accent with a glow that follows the
+   voice, and nothing else: the words appearing in the composer are what shows it's working. */
 .composer .mic { display: inline-flex; align-items: center; justify-content: center; gap: 7px; width: auto; min-width: 30px; padding: 0 7px; }
 .composer .mic[hidden] { display: none; }
 .mic .mic-icon { display: grid; place-items: center; }
-.mic .mic-dot, .mic .mic-level, .mic .mic-label:empty { display: none; }
-.mic-label { font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1; }
+.mic .mic-label:empty { display: none; }
+.mic-label { font-size: 12.5px; white-space: nowrap; line-height: 1; }
 .composer .mic.off { opacity: 0.4; cursor: default; }
 .composer .mic.off:hover { background: none; color: var(--dim); }
-
-.composer .mic.recording { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); padding: 0 10px 0 9px; }
-.mic.recording .mic-icon { display: none; }
-.mic.recording .mic-dot { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 6px var(--danger); animation: pulse 1.2s ease-in-out infinite; }
-.mic.recording .mic-level {
-  display: block; position: relative; width: 30px; height: 4px; border-radius: 2px; overflow: hidden;
-  background: color-mix(in srgb, var(--danger) 25%, transparent);
+.composer .mic.live {
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent);
+  box-shadow: 0 0 0 calc(var(--level, 0) * 4px) color-mix(in srgb, var(--accent) 16%, transparent);
+  transition: box-shadow 0.12s linear, background 0.15s, color 0.15s;
 }
-.mic.recording .mic-level::after {
-  content: ""; position: absolute; inset: 0; border-radius: 2px; background: var(--danger);
-  transform-origin: left; transform: scaleX(var(--level, 0)); transition: transform 0.1s linear;
-}
-
-.composer .mic.transcribing { background: var(--hover); color: var(--text); padding: 0 10px 0 8px; cursor: progress; }
-.mic.transcribing .mic-icon { animation: pulse 1.2s ease-in-out infinite; }
 
 /* Voice mode (call.ts): the round button starts a call, and the composer turns into the call: what it's doing,
    a big microphone (click to mute) with a halo that grows with your voice and breathes while Vision talks, and

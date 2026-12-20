@@ -7,6 +7,10 @@ import _nopush  # noqa: F401  (keeps the suite off the real phones)
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
+from vision import server
+
 
 class VoiceEnabledTests(unittest.TestCase):
     """[voice] enabled as config.toml says it now, for terminals that read their config before it changed."""
@@ -181,6 +185,19 @@ class HubKeepWarmTests(HubVoicePowerTests):
         with hub._using_voice():
             self.assertFalse(hub.voice_idle_check(), "not while it is in use")
         self.assertEqual(closed, ["ears", "voice"], "unloaded as the use ended")
+
+    def test_live_words_hold_it_between_previews(self):
+        hub = self._hub()
+        hub.cfg.voice.keep_warm = False
+        closed = self._loaded(hub)
+        asked = []
+        hub.stt = lambda: type("Ears", (), {"transcribe": staticmethod(lambda a, sr, quick=False: asked.append(quick) or "hi")})
+        wav = server.wav_bytes(np.zeros(1600, dtype=np.float32), 16000)
+        self.assertEqual(hub.transcribe_bytes(wav, True), "hi")
+        self.assertEqual((asked, closed), ([True], []), "a preview is quick, and keeps the ears for the next one")
+        hub._live_until = 0.0
+        hub.transcribe_bytes(wav)
+        self.assertEqual((asked, closed), ([True, False], ["ears", "voice"]))
 
     def test_a_spoken_reply_in_flight_holds_it(self):
         hub = self._hub()

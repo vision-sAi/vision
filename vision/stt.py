@@ -190,7 +190,8 @@ class Transcriber:
         """Whether repeated partial transcriptions are fast enough not to hold up the real turn."""
         return self.device.startswith(("cuda/", "mlx/"))
 
-    def transcribe(self, audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> str:
+    def transcribe(self, audio: np.ndarray, sample_rate: int = SAMPLE_RATE, quick: bool = False) -> str:
+        """`quick`: for words still being spoken, about a quarter sooner and a shade less careful (faster-whisper)."""
         self.load(quiet=True)
         if sample_rate != SAMPLE_RATE:
             idx = np.arange(0, len(audio), sample_rate / SAMPLE_RATE)
@@ -201,7 +202,8 @@ class Transcriber:
             return self._transcribe_mlx(audio.astype(np.float32))
         segments, info = self._model.transcribe(
             audio.astype(np.float32),
-            beam_size=2,
+            beam_size=1 if quick else 2,
+            without_timestamps=quick,
             language="en",
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 400},

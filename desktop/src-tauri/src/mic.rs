@@ -1,4 +1,4 @@
-//! Dictation: the page records the microphone itself (getUserMedia, encoded to a 16 kHz mono WAV in mic.ts)
+//! Dictation: the page listens to the microphone itself (getUserMedia, encoded to a 16 kHz mono WAV in mic.ts)
 //! and the words come from the paired Vision's Whisper (POST /transcribe), through here like every call.
 
 use std::time::Duration;
@@ -19,15 +19,17 @@ pub fn permission(kind: PermissionKind) -> PermissionResponse {
     }
 }
 
-/// A recording (the call's raw body, a WAV) as words, from the paired Vision's Whisper.
+/// Speech (the call's raw body, a WAV) as words, from the paired Vision's Whisper. With a `preview` header it is
+/// still being spoken, which a computer without a GPU for it refuses: "no-preview".
 #[tauri::command]
 pub async fn transcribe(link: State<'_, Link>, request: tauri::ipc::Request<'_>) -> Result<String, String> {
     let tauri::ipc::InvokeBody::Raw(wav) = request.body() else { return Err("No recording.".into()) };
+    let preview = request.headers().contains_key("preview");
     let pairing = link.pairing.lock().unwrap().clone().ok_or("Not paired.")?;
     let part = reqwest::multipart::Part::bytes(wav.clone()).file_name("speech.wav").mime_str("audio/wav").map_err(|e| e.to_string())?;
     let resp = link
         .http
-        .post(format!("{}/transcribe", pairing.url))
+        .post(format!("{}/transcribe{}", pairing.url, if preview { "?preview=1" } else { "" }))
         .bearer_auth(&pairing.token)
         .multipart(reqwest::multipart::Form::new().part("file", part))
         // The first one after a restart loads Whisper.
@@ -36,6 +38,9 @@ pub async fn transcribe(link: State<'_, Link>, request: tauri::ipc::Request<'_>)
         .await
         .map_err(|e| e.to_string())?;
     let code = resp.status().as_u16();
+    if preview && code == 409 {
+        return Err("no-preview".into());
+    }
     words(code, resp.json().await.unwrap_or(Value::Null))
 }
 

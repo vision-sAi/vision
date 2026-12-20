@@ -197,7 +197,7 @@ export const page: Page = {
   icon: "Keyboard",
   build(body) {
     stopListening();  // a page drawn again (or left) stops waiting for keys
-    body.append(section("Dictation", dictationRow(), setRow("Throw the recording away", "", keycaps(["Escape"]))));
+    body.append(section("Dictation", dictationRow(), setRow("Take the dictated words back out", "", keycaps(["Escape"]))));
     for (const [title, rows] of GROUPS) {
       body.append(section(title, ...rows.map(([what, combos]) => setRow(what, "", keycaps(combos)))));
     }

@@ -113,7 +113,7 @@
     throw new Error(`fake server has no ${key}`);
   }
 
-  async function invoke(cmd, args = {}) {
+  async function invoke(cmd, args = {}, options) {
     switch (cmd) {
       case "plugin:event|listen":
         if (!listeners.has(args.event)) listeners.set(args.event, []);
@@ -174,11 +174,20 @@
       case "paste_files": return scene.clipboard ?? [];
       case "speak": (window.__spoken ??= []).push(args.text); return WAV;
       case "transcribe": {
-        // The recording, as POST /transcribe gets it: `heard` comes back (null: it never does), or `transcribeError`.
+        // Speech, as POST /transcribe gets it. A preview answers with the first words of `heard`, more the longer
+        // it is (`noPreview`: a computer without a GPU for it); the rest with all of `heard` (null: never), or `transcribeError`.
         const wav = new DataView(args.buffer, args.byteOffset, args.byteLength);
+        const preview = !!options?.headers?.preview, seconds = (args.byteLength - 44) / 32000;
+        if (scene.transcribeError) throw scene.transcribeError;
+        if (preview) {
+          if (scene.noPreview) throw "no-preview";
+          if (seconds <= 0.11) return "";
+          window.__previews = (window.__previews ?? 0) + 1;
+          const words = (scene.heard ?? "words so far").split(" ").slice(0, Math.ceil(seconds * 3)).join(" ") + "...";
+          return new Promise((resolve) => setTimeout(() => resolve(words), 100));
+        }
         window.__transcribed.push({ bytes: args.byteLength, riff: String.fromCharCode(...args.slice(0, 4)),
           channels: wav.getUint16(22, true), rate: wav.getUint32(24, true), bits: wav.getUint16(34, true) });
-        if (scene.transcribeError) throw scene.transcribeError;
         return new Promise((resolve) => { if (scene.heard !== null) setTimeout(() => resolve(scene.heard ?? ""), 300); });
       }
       case "plugin:opener|open_url": return null;
