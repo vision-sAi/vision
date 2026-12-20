@@ -698,24 +698,20 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 /* A scout's finished work, under its latest reply: what was done and its Merge button. */
-.review-cards { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; }
-.review-card { border: 1px solid color-mix(in srgb, var(--ok) 32%, var(--line)); border-radius: 14px; background: var(--raised); padding: 14px 16px 12px; }
-.review-head { display: flex; align-items: flex-start; gap: 8px; line-height: 1.4; }
-.review-head svg.icon { flex: none; color: var(--ok); margin-top: 3px; }
-.review-title { min-width: 0; font-size: 14.5px; font-weight: 650; overflow-wrap: anywhere; }
-.review-said, .review-more { font-size: 13.5px; margin-top: 6px; overflow-wrap: anywhere; }
-.review-said { color: var(--dim); }
-.review-more { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
-.review-error { margin: 8px 0 0; overflow-wrap: anywhere; }
-.review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-.review-actions .chip-btn { height: 30px; text-decoration: none; }
-.review-actions .primary { height: 30px; padding: 0 16px; }
-.review-actions .primary:disabled { opacity: 0.6; }
-.review-actions > .review-toggle:first-child { margin-left: -9px; }
-.review-close { margin-left: auto; margin-right: -9px; color: var(--dim); }
-/* A scout's running threads, under its latest reply: a line each, quiet like a step. */
-.running-threads { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; margin-bottom: 20px; }
-.running-row { width: 100%; display: flex; align-items: center; gap: 8px; height: 28px; font-size: 13px; color: var(--dim); }
+.running-threads { margin-bottom: 12px; border-top: 1px solid var(--line); padding-top: 5px; font-size: 13px; color: var(--dim); }
+.running-threads summary { padding: 7px 10px; font-weight: 600; cursor: pointer; }
+.running-list { max-height: min(160px, 24vh); overflow-y: auto; scrollbar-width: thin; }
+.running-open { border: 0; background: transparent; min-width: 0; flex: 1; padding: 5px 10px; color: inherit; border-radius: 8px; text-align: left; }
+.running-threads summary:hover, .running-open:hover { background: var(--hover); border-radius: 8px; }
+.review-card, .running-open.merged { height: 32px; display: flex; align-items: center; width: 100%; }
+.review-card .running-open svg, .merged svg { flex: none; color: var(--ok); }
+.review-title { min-width: 0; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.review-actions { display: flex; align-items: center; gap: 6px; }
+.review-actions .primary, .review-actions .chip-btn { height: 24px; padding: 0 10px; font-size: 12px; }
+.review-close { color: var(--dim); }
+.review-error { max-width: 35%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-choice { width: 100%; padding: 6px; background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
+.running-row { width: 100%; display: flex; align-items: center; gap: 8px; height: 32px; font-size: 13px; color: var(--dim); }
 .running-title { flex: 0 1 auto; min-width: 80px; color: var(--text); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .running-doing { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .running-spent { flex: none; margin-left: auto; padding-left: 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1045,7 +1041,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .thread-project { display: flex; align-items: center; gap: 5px; }
 .pill.ready { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
 .pill.idle { background: var(--hover); color: var(--dim); }
-.thread-card .pill, .panel-titles .pill { height: 19px; padding: 0 8px; font-size: 11px; }
+.thread-card .pill { height: 19px; padding: 0 8px; font-size: 11px; }
 .board-empty { text-align: center; padding: 48px 20px 24px; color: var(--dim); }
 .board-empty h3 { color: var(--text); margin: 10px 0 4px; font-size: 16px; }
 .board-empty p { max-width: 460px; margin: 0 auto; font-size: 13.5px; }
@@ -1069,31 +1065,45 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .badge { font-size: 10.5px; color: var(--dim); border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 5px; flex: none; }
 
 /* ---------------------------------------------------------------- one thread */
-.thread-panel {
-  width: 440px; flex: none; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--raised); min-height: 0;
+.main:has(.thread-page) > :not(.thread-page) { visibility: hidden; }
+.thread-page:focus { outline: none; }
+.thread-page {
+  position: absolute; inset: 0; z-index: 6; background: var(--bg); display: flex; flex-direction: column;
 }
-.panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 12px 12px 6px 18px; }
-.panel-titles { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
-.panel-titles h2 { margin: 0; font-size: 16px; line-height: 1.3; }
-.panel-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 0 18px 10px; border-bottom: 1px solid var(--line); }
-.panel-body { flex: 1; overflow-y: auto; padding: 12px 18px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
-.panel-activity { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; }
-.panel-section h4, .panel-section summary { margin: 0 0 6px; font-size: 12px; font-weight: 650; color: var(--dim); text-transform: uppercase; letter-spacing: 0.04em; cursor: default; }
-.panel-tabs { align-self: flex-start; margin: 4px 0 0; }
-.panel-pane { display: flex; flex-direction: column; gap: 10px; }
+.thread-heading, .thread-live, .thread-compose, .running-open {
+  display: flex; gap: 10px; align-items: center;
+}
+.thread-heading { padding: 14px 22px; border-bottom: 1px solid var(--line); }
+.thread-titles { flex: 1; min-width: 0; }
+.thread-titles h2 { margin: 0 0 2px; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-back svg { transform: rotate(180deg); }
+.thread-more { position: relative; }
+.thread-more summary { list-style: none; }
+.thread-meta {
+  position: absolute; right: 0; top: 100%; width: min(320px, 55vw); background: var(--raised);
+  padding: 14px; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-line;
+  border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 8px 30px #0002;
+}
+.thread-body {
+  flex: 1; min-height: 0; overflow: auto; padding: 32px max(28px, calc((100% - 724px) / 2));
+  overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+}
+.thread-body summary, .running-threads summary { cursor: pointer; }
+.thread-history, .thread-progress, .thread-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; margin-bottom: 22px; }
+.thread-request { justify-self: end; max-width: 88%; background: var(--user); border-radius: 18px 18px 5px 18px; padding: 12px 17px; }
+.thread-progress { font-size: 14px; line-height: 1.8; }
+.thread-live { color: var(--accent); }
+.thread-result .land { justify-self: start; }
+.thread-compose.composer { flex-direction: row; padding: 12px 14px; align-items: center; }
+.thread-compose textarea { flex: 1; min-width: 0; max-height: 150px; field-sizing: content; overflow-y: auto; }
+.thread-compose .primary { width: 34px; height: 34px; border-radius: 50%; padding: 0; }
 .pad { padding: 4px 0; }
-.convo { border-radius: 10px; padding: 9px 12px; background: var(--raised); border: 1px solid var(--line); font-size: 13.5px; }
-.convo.from-vision { background: var(--user); border-color: transparent; }
-.convo-who { font-size: 11px; font-weight: 600; color: var(--dim); margin-bottom: 3px; }
 .change-file { border: 1px solid var(--line); border-radius: 9px; background: var(--raised); overflow: hidden; }
 .change-file summary { display: flex; align-items: center; gap: 7px; padding: 7px 10px; font-size: 12.5px; cursor: default; list-style: none; }
 .change-file summary::-webkit-details-marker { display: none; }
 .change-path { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .patch { border-top: 1px solid var(--line); max-height: 360px; }
 .diff-row.hunk { color: var(--dim); background: var(--hover); }
-.panel-foot { border-top: 1px solid var(--line); padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 8px; }
-.panel-foot .plan-changes { margin: 0; }
-.panel-buttons { display: flex; justify-content: flex-end; gap: 6px; }
 .primary.land { background: var(--ok); color: var(--bg); }
 
 /* ---------------------------------------------------------------- first run (setup.ts) */

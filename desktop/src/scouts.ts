@@ -140,22 +140,41 @@ export function liveThreads(pid: string): HTMLElement | null {
 }
 
 /** How much finished work a scout has for the user to review. */
-function reviewCount(p: Json): number {
-  return p.threads?.ready_for_review ?? 0;
+function reviewCount(p: Json, threads = agents.threadsOf(p.id)): number {
+  if (!agents.waitsForReview(p)) return 0;
+  return threads.length ? threads.filter(t => t.state === "ready_for_review").length : p.threads?.ready_for_review ?? 0;
 }
 
 /** What a scout is up to, in a word or two, and its colour: `busy` (violet) while it works, `done` (green)
  * when it has work to review or found or landed something, `failed`, or `quiet`. */
 export function stateOf(p: Json): [string, string] {
   if (isRetired(p)) return ["retired", "quiet"];
-  const n = reviewCount(p);
-  if (n) return [`${n} to review`, "done"];
-  const mood = moodOf(p);
-  const word = ({ worried: "something failed", focused: "working", curious: "reading up", proud: "landed something", found_it: "found it",
-    waking: "waking up", out_cold: "paused while asleep" } as Record<string, string>)[mood];
-  if (word) return [word, mood === "worried" ? "failed" : ["proud", "found_it"].includes(mood) ? "done" : mood === "out_cold" ? "quiet" : "busy"];
-  return [p.status === "paused" ? "paused" : p.leash === "on_call" ? "resting"
-    : p.checkin?.schedule?.next_run ? nextWords(p.checkin.schedule.next_run) : "resting", "quiet"];
+  if (agents.disconnected()) return ["Reconnecting…", "quiet"];
+  if (p.status === "paused") return ["Paused", "quiet"];
+  if (p.retry_at) return ["Coordinator paused · usage limit", "quiet"];
+  const threads = agents.threadsOf(p.id);
+  const reviews = reviewCount(p, threads);
+  const running = threads.some(t => (t.state === "working" || t.state === "landing") && !t.paused && !t.queued);
+  if (running || host.chatOf(p)?.busy || p.checkin?.running || (!threads.length && p.threads?.working))
+    return [reviews ? 'Working · ' + reviews + ' to review' : "Working", "busy"];
+  if (threads.some(t => t.state === "ready_for_review" && /conflict/i.test(t.note || "")))
+    return ["Blocked · merge conflict", "failed"];
+  if (reviews) return [reviews + " to review", "done"];
+  if (threads.some(t => t.retry_at && t.state === "working")) return ["Paused · usage limit", "quiet"];
+  if (threads.some(t => t.state === "ready_for_review")) return ["With scout", "busy"];
+  const latest = threads[0];
+  if (latest?.queued || latest?.paused) return [latest.paused ? "Paused" : "Queued", "quiet"];
+  if (latest?.state === "idle" && /^stopped by /i.test(latest.error)) return ["Stopped", "quiet"];
+  if (latest?.state === "idle" && (latest.error || ["failed", "blocked"].includes(latest.last_result?.status))) {
+    const reason = [latest.error, latest.last_result?.summary, latest.question].join(" ");
+    if (/usage limit|rate limit|hour limit|weekly limit|quota|out of credits/i.test(reason)) return ["Paused · usage limit", "quiet"];
+    if (/merge conflict|conflict.*merg/i.test(reason)) return ["Blocked · merge conflict", "failed"];
+    return ["Blocked", "failed"];
+  }
+  if (p.checkin?.schedule?.next_run) return [nextWords(p.checkin.schedule.next_run), "quiet"];
+  if (threads.length && threads.every(t => t.state === "resolved") && threads.some(t => t.landed))
+    return ["Done", "done"];
+  return ["Idle", "quiet"];
 }
 
 /** Whether Run now has something to do: it's neither working (its chat or a thread), paused nor retired. */
@@ -255,7 +274,7 @@ export function drawHead(box: HTMLElement, p: Json) {
   leash.hidden = !gone && p.status !== "paused";
   leash.title = gone ? "Retired: it doesn't work until it's brought back" : "";
   name.append(el("span", "scout-name", taskOf(p)), leash);
-  const goal = el("p", "scout-goal", [nameOf(p), p.goal !== taskOf(p) && p.goal].filter(Boolean).join(" · "));
+  const goal = el("p", "scout-goal", [nameOf(p), !gone && p.status !== "paused" && stateOf(p)[0], p.goal !== taskOf(p) && p.goal].filter(Boolean).join(" · "));
   const chat = host.chatOf(p);
   goal.title = [p.goal, p.folder, chat?.model && [chat.model, chat.effort].filter(Boolean).join(" · ")].filter(Boolean).join("\n");
   text.append(name, goal);
@@ -467,6 +486,66 @@ function openSheet(title: string, ...classes: string[]) {
   return { body, foot, close, fail, show: () => { sheet.hidden = false; } };
 }
 
+/** The order models are added is the order tried. An empty override inherits the shared list. */
+function backupEditor(p: Json) {
+  const box = document.createElement("details");
+  box.append(el("summary", "", "Backup models"));
+  let override = p.settings?.scout_backups ?? "";
+  let shared = "", original = "";
+  let loaded = false;
+  box.ontoggle = async () => {
+    if (!box.open || loaded) return;
+    loaded = true;
+    try {
+      const [defaults, saved] = await Promise.all([host.http("GET", "defaults"), host.http("GET", "scout-backups")]);
+      original = shared = saved.models || "";
+      const models = new Map<string, string>();
+      for (const tab of defaults.tabs) for (const m of tab.models) models.set(m.id, tab.tab + " / " + m.label);
+      box.append(el("p", "dim small", "On a usage limit, the next available provider receives the handoff. Add backups in priority order."));
+      function choices(label: string, value: string, change: (value: string) => void, local: boolean) {
+        const list = el("div");
+        box.append(el("strong", "small", label), list);
+        function draw() {
+          list.replaceChildren();
+          const ids = value && value !== "off" ? value.split(",") : [];
+          for (const id of ids) {
+            const remove = el("button", "chip-btn bordered", (models.get(id) || id) + " ×");
+            remove.title = "Remove backup";
+            remove.onclick = () => {
+              value = ids.filter(x => x !== id).join(",");
+              change(value);
+              draw();
+            };
+            list.append(remove);
+          }
+          const select = document.createElement("select");
+          select.className = "model-choice";
+          select.add(new Option(ids.length ? "Add backup" : local ? "Use shared backups" : "Off", ""));
+          if (local) select.add(new Option("Off for this scout", "off"));
+          for (const [id, name] of models) if (!ids.includes(id)) select.add(new Option(name, id));
+          if (value === "off") select.value = "off";
+          select.onchange = () => {
+            value = select.value === "off" ? "off" : [...ids, select.value].filter(Boolean).join(",");
+            change(value);
+            draw();
+          };
+          list.append(select);
+        }
+        draw();
+      }
+      choices("All scouts", shared, value => shared = value, false);
+      choices("This scout", override, value => override = value, true);
+    } catch (e) { loaded = false; host.toast(String(e)); }
+  };
+  return { box, async save() {
+    if (shared !== original) {
+      await host.http("POST", "scout-backups", undefined, { models: shared });
+      original = shared;
+    }
+    return override === (p.settings?.scout_backups ?? "") ? {} : { scout_backups: override };
+  } };
+}
+
 /** Edit scout: its task, goal (with when it runs), where it stops, name and look, and what it remembers.
  * A scout stays in its folder. */
 function openEdit(p: Json) {
@@ -494,8 +573,9 @@ function openEdit(p: Json) {
     goal.after(line);
     refresh();
   }
+  const backups = backupEditor(p);
   body.append(waitSwitch(waits(leash), (on) => (leash = leashOf(on))), threadsRow(limit, (n) => (threads = n)),
-    lookEditor(() => look, "proud", (part) => Object.assign(look, part)).box, field("Remembers", memoryEditor(p)));
+    backups.box, lookEditor(() => look, "proud", (part) => Object.assign(look, part)).box, field("Remembers", memoryEditor(p)));
 
   const go = el("button", "primary", "Save") as HTMLButtonElement;
   go.onclick = async () => {
@@ -507,7 +587,7 @@ function openEdit(p: Json) {
     try {
       await host.http("POST", "projects", undefined, { id: p.id, ...words, ...title,
         scout: { name: look.name?.trim() || undefined, hue: look.hue, trait: look.trait },
-        settings: { leash, ...(threads !== limit ? { max_threads: threads } : {}) } });
+        settings: { leash, ...await backups.save(), ...(threads !== limit ? { max_threads: threads } : {}) } });
       close();
     } catch (e) { fail(String(e)); go.disabled = false; }
   };
@@ -669,27 +749,23 @@ function inboxRow(n: Json): HTMLElement {
   top.append(el("b", "", `${n.name} finished “${n.title}”`), el("span", "inbox-when", ago(n.at)));
   text.append(top, el("div", "inbox-detail", n.text));
   const actions = el("div", "inbox-actions");
-  const error = el("p", "error small");
-  error.hidden = true;
-  if (n.can_apply) {
+  if (n.can_apply && agents.waitsForReview(project(n.project))) {
     const apply = el("button", "link-btn", "Merge") as HTMLButtonElement;
     apply.onclick = async (e) => {
       e.stopPropagation();
       apply.disabled = true;
-      error.hidden = true;
-      try {
-        agents.onThread(n.project, await host.http("POST", `projects/${n.project}/threads/${n.id}/land`, undefined, {}));
+      apply.textContent = "Merging…";
+      if (await agents.finishReview(n, "land")) {
         row.classList.add("done");
         inboxChanged();
-      } catch (err) {
-        error.hidden = false;
-        error.textContent = String(err);
+      } else {
+        apply.textContent = "Merge";
         apply.disabled = false;
       }
     };
     actions.append(apply);
   }
-  text.append(actions, error);
+  text.append(actions);
   row.append(text);
   return row;
 }

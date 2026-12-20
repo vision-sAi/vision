@@ -479,7 +479,8 @@ function sameTurn(sent: string, echoed: string | undefined) {
 function keepProject(p: Json) {
   projects = [...projects.filter((x) => x.id !== p.id), p];
   drawSidebar();
-  if (view === "scout" && p.id === scouts.current) drawScout();
+  if (p.id === scouts.current || view === "agents") agents.redraw();
+  drawBadge();
 }
 
 /** The hello frame has the live scouts only; the retired ones come from the full list. */
@@ -931,6 +932,7 @@ function drawAppUpdate() {
 
 /** The board or a chat: the main pane shows one at a time. */
 function drawView() {
+  agents.checkThreadOrigin(view, active);
   const board = view === "agents";
   $("agents").hidden = !board;
   $("main").classList.toggle("is-agents", board);
@@ -1077,6 +1079,7 @@ function warm(chat: string) {
 }
 
 function drawTranscript(jump: boolean) {
+  agents.checkThreadOrigin(view, active);
   const box = $("transcript");
   const pinned = jump || stuck;
   const typing = box.contains(document.activeElement) ? document.activeElement as HTMLElement : null; // a message being edited
@@ -1122,52 +1125,44 @@ let runningClock = 0; // ticks the running threads' times while any show
 /** The time and tokens at the end of a running thread's row. */
 function drawSpent(row: HTMLElement, t: Json) {
   const { text, title } = agents.spent(t), at = row.querySelector<HTMLElement>(".running-spent")!;
-  if (at.textContent !== text) at.textContent = text;
+  const elapsed = t.queued ? "" : text.split(" · ")[0];
+  if (at.textContent !== elapsed) at.textContent = elapsed;
   at.title = title;
 }
 
 const runningRows = new Map<string, HTMLElement>(); // "<scout>/<thread>" → its row, kept so an update only changes its words
 
-/** A scout's threads, under its latest reply: finished work with its Merge button, then a line for each one still
- * running with what it's doing now. */
+/** Keep all active work in the dock, independently of transcript scroll. */
 function drawThreads() {
   const p = view === "scout" ? scouts.project(scouts.current) : undefined;
-  const here = p && p.chat === active && transcripts.has(p.chat) ? p : undefined;
-  drawReviews(here ? agents.reviewsIn(here.id) : []);
-  drawRunning(here);
-}
-
-function drawReviews(list: Json[]) {
-  const box = $("transcript");
-  let wrap = box.querySelector<HTMLElement>(":scope > .review-cards");
-  if (!list.length) { wrap?.remove(); return; }
-  if (!wrap) {
-    wrap = el("div", "review-cards");
-    box.insertBefore(wrap, box.querySelector(":scope > .running-threads, :scope > .queued-wrap"));
-    follow.observe(wrap);
-  }
-  const cards = list.map(agents.reviewCard);
-  if (cards.length !== wrap.children.length || cards.some((c, i) => wrap!.children[i] !== c)) wrap.replaceChildren(...cards);
-}
-
-function drawRunning(p?: Json) {
-  const box = $("transcript");
+  const box = $("dock");
   const list = p ? agents.runningIn(p.id) : [];
-  let wrap = box.querySelector<HTMLElement>(":scope > .running-threads");
+  const reviews = p ? agents.reviewsIn(p.id) : [];
+  const recent = p ? agents.threadsOf(p.id).filter(t => t.landed && Date.now() / 1000 - t.landed < 5) : [];
+  const total = list.length + reviews.length + recent.length;
+  let wrap = box.querySelector<HTMLDetailsElement>(":scope > .running-threads");
   const keys = new Set(list.map((t) => `${p!.id}/${t.id}`));
   for (const k of runningRows.keys()) if (!keys.has(k)) runningRows.delete(k);
   clearInterval(runningClock);
-  if (!list.length) { wrap?.remove(); return; }
+  if (!total) { wrap?.remove(); return; }
   runningClock = window.setInterval(() => {
-    for (const t of list) { const row = runningRows.get(`${p!.id}/${t.id}`); if (row) drawSpent(row, t); }
+    if (recent.some(t => Date.now() / 1000 - t.landed >= 5)) { drawThreads(); return; }
+    for (const t of list) {
+      const row = runningRows.get(p!.id + "/" + t.id);
+      if (row) drawSpent(row, t);
+    }
   }, 1000);
   if (!wrap) {
-    wrap = el("div", "running-threads");
-    // A streaming reply redraws the transcript every frame: the spinners carry on from where they were.
-    wrap.style.setProperty("--spun", `-${Math.round(performance.now() % 800)}ms`);
-    box.insertBefore(wrap, box.querySelector(":scope > .queued-wrap"));
-    follow.observe(wrap);
+    wrap = document.createElement("details");
+    wrap.className = "running-threads";
+    wrap.open = localStorage.getItem("threads-folded") !== "yes";
+    wrap.ontoggle = () => localStorage.setItem("threads-folded", wrap!.open ? "no" : "yes");
+    wrap.append(el("summary"), el("div", "running-list"));
+    box.prepend(wrap);
   }
+  const summary = wrap.querySelector("summary")!;
+  summary.textContent = agents.disconnected() ? "Reconnecting…" : total + (total === 1 ? " thread" : " threads");
+  const container = wrap.lastElementChild!;
   const rows = list.map((t) => {
     const k = `${p!.id}/${t.id}`;
     let row = runningRows.get(k);
@@ -1177,7 +1172,10 @@ function drawRunning(p?: Json) {
       stop.append(icon("Square", 12));
       stop.title = "Stop it";
       stop.onclick = () => agents.stop(t);
-      row.append(el("span", "state"), el("span", "running-title"), el("span", "running-doing"), stop, el("span", "running-spent"));
+      const open = el("button", "running-open");
+      open.onclick = () => agents.openThread(t);
+      open.append(el("span", "state"), el("span", "running-title"), el("span", "running-doing"), el("span", "running-spent"));
+      row.append(open, stop);
       runningRows.set(k, row);
     }
     row.querySelector(".state")!.className = "state " + (t.queued ? "waiting" : "running");
@@ -1186,7 +1184,14 @@ function drawRunning(p?: Json) {
     drawSpent(row, t);
     return row;
   });
-  if (rows.length !== wrap.children.length || rows.some((r, i) => wrap!.children[i] !== r)) wrap.replaceChildren(...rows);
+  rows.push(...reviews.map(agents.reviewCard));
+  for (const t of recent) {
+    const merged = el("button", "running-open merged");
+    merged.append(icon("Check", 15), el("span", "running-title", t.title), el("span", "", "Merged"));
+    merged.onclick = () => agents.openThread(t);
+    rows.push(merged);
+  }
+  if (rows.length !== container.children.length || rows.some((r, i) => container.children[i] !== r)) container.replaceChildren(...rows);
 }
 
 /** Messages waiting for the running reply to finish, as the server lists them. */
@@ -1332,7 +1337,7 @@ function drawDock() {
   $("composer").classList.toggle("busy", busy);
   const scout = view === "scout" ? scouts.project(scouts.current) : undefined;
   $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : busy ? "Queue a message"
-    : scout ? agents.reviewsIn(scout.id).length ? "Ask about it, or say what to change…" : `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
+    : scout ? agents.waitsForReview(scout) && agents.reviewsIn(scout.id).length ? "Ask about it, or say what to change…" : `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
   // A new chat's folder is a chip in the composer's bar ("Home" for ~, else the folder's own name; the full path
   // on hover); an open chat's shows in the header and the + menu.
   $("folder-text").textContent = draft ? folderChip(draft.folder) : "";
@@ -2067,6 +2072,7 @@ function setConnection(state: string, detail: string) {
   $("conn-text").textContent = state === "online" ? where : CONN_TEXT[state] ?? state;
   $("computer").title = detail || `${where} · switch computer`;
   if (state === "online") repairedLocal = false;
+  agents.setOffline(state !== "online");
 }
 
 // ---------------------------------------------------------------- appearance and commands
@@ -2280,9 +2286,10 @@ scouts.setHost({
   showBoard: () => act("agents"),
   changed: () => { drawSidebar(); drawScout(); },
 });
-agents.onRedraw(() => { if (view === "scout") { drawScout(); drawThreads(); drawDock(); } });
+agents.onRedraw(() => { drawSidebar(); if (view === "scout") { drawScout(); drawThreads(); drawDock(); } });
 
 agents.setHost({
+  origin: () => [view, active],
   http, toast, projectName, projects: () => projects,
   openChat: (chat) => { if (chats.has(chat)) select(chat); else { active = chat; view = "chat"; } },
   changed: drawBadge,
