@@ -1191,7 +1191,7 @@ class Chat:
     def steer(self, text: str) -> bool:
         """Send `text` into the running turn now instead of after it (Claude takes it at its next step).
         A copy still waiting in the queue is taken out. False when this turn's brain can't take one
-        (no active turn or no live input support): the message stays queued."""
+        (no active turn or no live input support, e.g. Codex exec): the message stays queued."""
         steer = getattr(self._driver, "steer", None)
         if not self.busy or steer is None:
             return False
@@ -3615,6 +3615,7 @@ class Hub:
         from vision.brain import Brain
         from vision.library import project_entries
         from vision.projects import memory_lines, status_block, usage_warning
+        from vision.failover import usage_line
 
         project = self.projects.get(pid)
         if project is None:
@@ -3625,7 +3626,7 @@ class Hub:
             self.post_project(project)
         threads = pt.list() if pt is not None else []
         return status_block(project, threads, memory_lines(folder), project_entries(folder),
-                            warning="\n".join(filter(None, (usage_warning(Brain.cached_usage(), threads), self.scout_peers(pid)))), recap=recap)
+                            warning="\n".join(filter(None, (usage_warning(Brain.cached_usage(), threads), usage_line(self.cfg), self.scout_peers(pid)))), recap=recap)
 
     def thread_changed(self, pid: str, thread: dict) -> None:
         self.post({"type": "thread", "project": pid, "thread": thread_view(thread, full=False)})
@@ -4131,7 +4132,11 @@ class Hub:
             text = with_attachments((msg.get("text") or "").strip(), msg.get("images"))
             if msg.get("shell") and isinstance(chat, Chat):
                 chat.shell_notes.append(str(msg["shell"]))  # a joined terminal's `!` commands, for the brain
-            # `now`: send it into the running turn (Claude takes it at its next step); else it queues.
+            # Codex takes ordinary follow-ups at its next step. Its RPC waits for a reply,
+            # so use the same worker as Send now. Scheduled prompts bypass this path.
+            driver = chat._driver if isinstance(chat, Chat) else chat
+            codex = (getattr(driver, "provider", "") == "codex" and not self.restarting
+                     and not (msg.get("voice") or msg.get("talk") or msg.get("speak")))
             # Said (or typed) on a call while the call's own turn runs, it goes in too: talking to Vision
             # while an agent works shouldn't wait for the agent. A terminal chat decides that itself.
             spoken = bool(msg.get("voice") or msg.get("talk")) and isinstance(chat, Chat) and chat.talks_over()
@@ -4141,7 +4146,7 @@ class Hub:
             coordinator = (isinstance(chat, Chat) and chat.project and not self.restarting
                            and not (msg.get("voice") or msg.get("talk") or msg.get("speak"))
                            and chat._driver is chat.brain and not hasattr(chat._driver, "take_untaken_steers"))
-            if text and not ((msg.get("now") or spoken or coordinator) and chat.busy and await asyncio.to_thread(chat.steer, text)):
+            if text and not ((msg.get("now") or spoken or codex or coordinator) and chat.busy and await asyncio.to_thread(chat.steer, text)):
                 chat.queue(text, bool(msg.get("speak")), bool(msg.get("voice")), bool(msg.get("talk")))
         elif kind == "unqueue":
             # A queued message removed (or taken back to edit) on the phone: it never runs.
@@ -5502,19 +5507,41 @@ def create_app(hub: Hub) -> FastAPI:
     async def threads_get(ref: str, tid: str) -> dict:
         return thread_view(thread_or_404(hub.project_threads(project_or_404(ref)), tid))
 
+    async def worker_model(body: dict) -> tuple[str, str]:
+        from vision.providers import model_tabs
+        model = body.get("model")
+        tabs = await run_off_loop(lambda: model_tabs(hub.cfg, setup_rows=False))
+        available = {key: label for _, rows, _ in tabs for key, label, _ in rows}
+        if isinstance(model, str) and (astra := re.fullmatch(r"astra\s+(\d+(?:\.\d+)?)", model.strip(), re.I)):
+            model = f"gpt-{astra[1]}-astra"
+        if not isinstance(model, str) or model not in available:
+            matches = [key for key, label in available.items()
+                       if isinstance(model, str) and model.strip().casefold() in (key.casefold(), label.casefold())]
+            if len(matches) != 1:
+                raise HTTPException(status_code=400, detail="Available model IDs: " + ", ".join(available))
+            model = matches[0]
+        effort = body.get("effort") or ""
+        if not isinstance(effort, str):
+            raise HTTPException(status_code=400, detail="Invalid effort")
+        return model, effort
+
     @app.post("/projects/{ref}/threads", dependencies=[Depends(bearer)])
     async def threads_start(ref: str, body: dict) -> dict:
         """Start a thread: {objective, title?, edits? (default true: a worktree of its own), context?,
         after?: [thread ids whose results it builds on]}."""
         project = project_or_404(ref)
         pt = hub.project_threads(project)
+        model, effort = await worker_model(body) if "model" in body else ("", body.get("effort") or "")
+        if not isinstance(effort, str):
+            raise HTTPException(status_code=400, detail="Invalid effort")
         uses = body.get("after") or []
         if isinstance(uses, str):
             uses = [u.strip() for u in uses.split(",")]
         try:
             thread = await run_off_loop(lambda: pt.start(str(body.get("objective") or ""), title=str(body.get("title") or ""),
                                                          edits=body.get("edits") is not False, context=str(body.get("context") or ""),
-                                                         uses=[str(u) for u in uses if str(u).strip()]))
+                                                         uses=[str(u) for u in uses if str(u).strip()],
+                                                         model=model, effort=effort))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from None
         hub.log(f"project {project['id']}: thread {thread['id']} started {thread['title']!r}")
@@ -5537,15 +5564,11 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/projects/{ref}/threads/{tid}/model", dependencies=[Depends(bearer)])
     async def thread_model(ref: str, tid: str, body: dict):
-        from vision.providers import model_tabs
         pt = hub.project_threads(project_or_404(ref))
         thread = thread_or_404(pt, tid)
-        model = body.get("model")
-        tabs = await run_off_loop(lambda: model_tabs(hub.cfg, setup_rows=False))
-        if not any(model == row[0] for _, rows, _ in tabs for row in rows):
-            raise HTTPException(status_code=400, detail="Model unavailable")
+        model, effort = await worker_model(body)
         try:
-            return thread_view(await run_off_loop(pt.switch, thread["id"], model))
+            return thread_view(await run_off_loop(pt.switch, thread["id"], model, effort))
         except ValueError as e:
             raise HTTPException(status_code=409, detail=str(e)) from None
 

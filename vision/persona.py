@@ -37,9 +37,9 @@ def _tool_notes(
             "you mean them to look at; mention other files by path as usual."
         )
     lines.append(
-        "You cannot hand work to another model: `claude`, `codex` and `grok` are blocked in your shell so no "
-        "subscription is spent behind the user's back. If the user asks you to use Claude, GPT, Codex, Grok or any "
-        "other model for something, do not attempt it or quietly do it yourself; say Vision switches brains with /model."
+        "Never run a model CLI directly: `claude`, `codex` and `grok` are blocked in your shell so no "
+        "subscription is spent behind the user's back. For a different model in this chat, direct the user to /model. "
+        "A project coordinator can switch its own worker threads through Vision when the user requests it."
     )
     if tools or not p.vision_runs_tools:
         lines.append(

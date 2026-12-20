@@ -3431,9 +3431,13 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             if state["cancel"]:
                 state["cancel"].set()
             return
-        # Joined projects take follow-ups on the server. Drivers with replay
-        # keep a message over the input box until the model takes it.
-        live_input = (joined() and brain.state.get("project")) or hasattr(state["driver"], "take_untaken_steers")
+        # Joined projects take follow-ups on the server. Claude and Codex take them at
+        # their next step; drivers with replay keep a message over the input box until
+        # the model takes it. If the turn has stopped accepting input, steer_now queues
+        # the message for the next reply.
+        driver = state["driver"]
+        live_input = ((joined() and brain.state.get("project")) or hasattr(driver, "take_untaken_steers")
+                      or getattr(driver, "provider", "") == "codex")
         if state["held"] or (state["turn_active"] and screen.busy and live_input):
             steer_now(text)
             return
@@ -5435,12 +5439,19 @@ def _show_thread(t: dict) -> None:
 def thread_new(objective: list[str] = typer.Argument(..., help="What the thread should do, as you would brief someone."),
                project: str = _PROJECT,
                title: str = typer.Option("", "--title", "-t", help="A short name (default: from the objective)."),
+               model: str = typer.Option("", "--model", help="Model for this worker only."),
+               effort: str = typer.Option("", "--effort", help="Effort for this worker only."),
                read_only: bool = typer.Option(False, "--read-only", help="It only looks: no worktree of its own."),
                after: str = typer.Option("", "--after", "-a", help="Threads it builds on (ids, comma-separated): their results go into its brief.")):
     """Start a thread in a project: it works in the background and reports back to the project's chat."""
     p = _thread_project(project)
-    t = _project_call(f"{p['id']}/threads", {"objective": " ".join(objective), "title": title, "edits": not read_only,
-                                             "after": [a.strip() for a in after.split(",") if a.strip()]})
+    body = {"objective": " ".join(objective), "title": title, "edits": not read_only,
+            "after": [a.strip() for a in after.split(",") if a.strip()]}
+    if model:
+        body["model"] = model
+    if effort:
+        body["effort"] = effort
+    t = _project_call(f"{p['id']}/threads", body)
     console.print(f"started [bold]{escape(t['title'])}[/bold] [dim]({t['id']}) in {escape(p['title'])}"
                   + (", queued behind the others" if t.get("queued") else "")
                   + "[/dim]")
@@ -5476,6 +5487,20 @@ def thread_show(ref: str = typer.Argument(..., help="The thread's id, or the sta
             who = "[dim]vision →[/dim]" if m["role"] == "user" else "[accent]thread ←[/accent]"
             console.print(f"{who} {escape(m['text'])}\n")
     _show_thread(t)
+
+
+@thread_app.command("model")
+def thread_model(ref: str, model: str, project: str = _PROJECT,
+                 effort: str = typer.Option("", "--effort")):
+    """Continue one thread with a different model, leaving the coordinator unchanged."""
+    body = {"model": model}
+    if effort:
+        body["effort"] = effort
+    t = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/model", body)
+    if t.get("next_model"):
+        console.print(f"Switch pending for {t['id']} to {escape(t['next_model'])}")
+    else:
+        console.print(f"{t['id']} {escape(t['model'])} {escape(t.get('effort') or '')} ({escape(_thread_state(t))})")
 
 
 @thread_app.command("tell")
