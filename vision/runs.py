@@ -703,6 +703,19 @@ class ProjectThreads:
             self._wake_at = 0
         self._pump()
 
+    def _preview_note(self, thread: dict) -> str:
+        """How a thread shows the user its work while it goes: the one thing it says before its result."""
+        show = f'vision thread preview {thread["id"]} <picture> "<caption>" --project {self.project.get("id", "")}'
+        return ("Where your work changes something a person judges by eye (a model, a texture, an animation, a "
+                "screen, a layout), show it early instead of only at the end: "
+                f"`{show}` puts one picture in the user's chat. Nothing waits on it, so carry on at once; if the "
+                "user wants something else, it reaches you as a vision_task_update message. Show the first version "
+                "that is worth judging, then again each time it has visibly changed or before a long stretch of "
+                "refining: a handful in a run, never every screenshot. One picture a call (PNG, JPEG, WebP or GIF): "
+                "put several views on one sheet, and make a short GIF where the point is how it moves. The caption "
+                "is a few words on what to look at. Run it in the same command that makes the picture, not as a "
+                "step of its own. Work with nothing to look at shows nothing.")
+
     def _note(self, thread: dict) -> str:
         others = [t["title"] for t in self.store.list() if t["id"] != thread["id"] and t["state"] == "working"]
         lines = [(f'You are the thread "{thread["title"]}" of the user\'s project "{self.project.get("title", "")}". '
@@ -726,6 +739,7 @@ class ProjectThreads:
             lines.append("Other threads share this folder: keep off the files their work is likely to change.")
         if others:
             lines.append("Other threads at work now: " + "; ".join(others[:6]) + ".")
+        lines.append(self._preview_note(thread))
         from vision.projects import memory_lines, memory_shown
 
         if memory := memory_shown(memory_lines(self.folder)):

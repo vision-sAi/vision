@@ -114,6 +114,15 @@ MODES = 2
 MOODS = ("asleep", "curious", "focused", "proud", "worried")
 PROUD_S = 3600              # a landed thread keeps its scout proud this long
 ACTIVITY_FILE = "activity.jsonl"
+# Previews: pictures a thread shows the user while it works (previews.json and a copy of each in previews/).
+PREVIEWS_FILE = "previews.json"
+PREVIEWS_DIR = "previews"
+PREVIEW_KEEP = 60                       # records and their pictures; the oldest go
+PREVIEW_GAP_S = 60                      # between two from one thread
+PREVIEW_MAX_BYTES = 25 * 1024 * 1024
+PREVIEW_TYPES = (".png", ".jpg", ".jpeg", ".webp", ".gif")   # what every app can draw (a GIF for motion)
+PREVIEW_CAPTION = 140
+PREVIEW_RECENT_S = 24 * 3600            # how long one is listed for the coordinator, and put back in a reloaded chat
 ACTIVITY_KEEP = 200
 ACTIVITY_TEXT = 200
 APPROVAL_PREFIX = "[Approval] "  # in older chats: a turn saying what the user decided about a request (scouts file none now)
@@ -669,6 +678,104 @@ def review_words(reviews: int) -> str:
     return f"{reviews} to review" if reviews else ""
 
 
+# -- previews: what a thread showed the user while it worked
+_previews_lock = threading.Lock()
+
+
+def previews(folder: Path) -> list[dict]:
+    """The project's previews, oldest first: {at, thread, title, caption, path, after}."""
+    try:
+        found = json.loads((folder / PREVIEWS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [p for p in found if isinstance(p, dict) and p.get("path")] if isinstance(found, list) else []
+
+
+def row_mark(row: dict) -> str:
+    """What names a chat row a preview came after, so a reloaded chat puts the preview back there: its
+    role and a hash of how its text starts (whitespace aside, which a reload may lay out differently)."""
+    import hashlib
+
+    text = " ".join((row.get("text") or "").split())[:300]
+    return f"{row.get('role')}:{hashlib.sha1(text.encode('utf-8', 'replace')).hexdigest()[:16]}"
+
+
+def add_preview(folder: Path, thread: dict, picture: Path, caption: str, after: str = "") -> tuple[dict, list[str]]:
+    """Record a preview and keep a copy of its picture, since the thread goes on changing the original and
+    its worktree is removed in the end. `after`: the chat row it follows (row_mark). Returns the record and
+    the pictures dropped to stay within PREVIEW_KEEP."""
+    now = time.time()
+    keep = folder / PREVIEWS_DIR
+    keep.mkdir(parents=True, exist_ok=True)
+    dest = keep / f"{int(now * 1000)}-{thread['id']}{picture.suffix.lower()}"
+    shutil.copyfile(picture, dest)
+    record = {"at": round(now, 1), "thread": thread["id"], "title": thread.get("title") or "",
+              "caption": _cut(" ".join(str(caption or "").split()), PREVIEW_CAPTION), "path": str(dest), "after": after}
+    with _previews_lock:
+        kept = previews(folder) + [record]
+        dropped = [old["path"] for old in kept[:-PREVIEW_KEEP]]
+        tmp = folder / (PREVIEWS_FILE + ".tmp")
+        tmp.write_text(json.dumps(kept[-PREVIEW_KEEP:], ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, folder / PREVIEWS_FILE)
+    for path in dropped:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return record, dropped
+
+
+def preview_text(record: dict) -> str:
+    """The line a preview shows as: "The Dealer: first skin pass"."""
+    title, caption = record.get("title") or "A thread", record.get("caption") or ""
+    return f"{title}: {caption}" if caption else title
+
+
+def preview_row(record: dict) -> dict:
+    """A preview as a row of the project's chat: a note with a picture (an app that draws none shows the line)."""
+    return {"role": "note", "text": preview_text(record), "picture": record["path"], "thread": record.get("thread") or ""}
+
+
+def with_previews(rows: list[dict], records: list[dict], now: float | None = None) -> list[dict]:
+    """A chat's rows as loaded from its session, with the previews shown in it put back: each after the row
+    it followed, or, when that row isn't among them any more, at the end while it is recent. A session
+    keeps no notes, so without this a restart would take every preview out of the chat."""
+    now = time.time() if now is None else now
+    out = list(rows)
+    shown = {r.get("picture") for r in out if r.get("role") == "note" and r.get("picture")}
+    for rec in records:
+        if rec["path"] in shown or not os.path.isfile(rec["path"]):
+            continue
+        at = None
+        if rec.get("after"):
+            at = next((i for i in range(len(out) - 1, -1, -1)
+                       if out[i].get("role") != "note" and row_mark(out[i]) == rec["after"]), None)
+        if at is None:
+            if now - float(rec.get("at") or 0) > PREVIEW_RECENT_S:
+                continue
+            at = len(out) - 1
+        at += 1
+        while at < len(out) and out[at].get("role") == "note" and out[at].get("picture"):
+            at += 1  # behind the ones already put back there: they stay in the order they were shown
+        out.insert(at, preview_row(rec))
+        shown.add(rec["path"])
+    return out
+
+
+def previews_shown(records: list[dict], now: float | None = None, limit: int = 5) -> list[str]:
+    """The newest recent previews as lines for the coordinator: which thread showed what, and the file."""
+    now = time.time() if now is None else now
+    lines = []
+    for rec in reversed(records):
+        age = now - float(rec.get("at") or 0)
+        if age > PREVIEW_RECENT_S or len(lines) >= limit:
+            break
+        ago = "just now" if age < 90 else f"{int(age // 60)} min ago" if age < 5400 else f"{int(age // 3600)} h ago"
+        bits = [rec.get("thread") or "", rec.get("title") or "", f"“{rec['caption']}”" if rec.get("caption") else "", ago, rec["path"]]
+        lines.append("- " + " · ".join(b for b in bits if b))
+    return lines
+
+
 # -- the activity log: activity.jsonl, one event a line, the newest last
 _activity_lock = threading.Lock()
 
@@ -861,6 +968,7 @@ def prompt_section(project: dict | None) -> str:
 - Keep this chat available while work runs. Give long builds, test batches and repeated runs to the thread doing the work, or use a background command that reports completion here. Never block the chat polling or waiting for a job. Answer questions as they arrive, apply changes of direction to the running work, and check the actual result before reporting success.
 - Each turn starts with a {STATUS_OPEN} block from Vision: the project's threads as they are now and the project memory. The user doesn't see it; never quote it or mention the tags.
 - A thread is a background worker: a full session of its own that keeps going after your turn ends and reports back here. Start one from your shell with `vision thread new "objective" --title "short name"`. It can't see this chat, so brief it fully: what to do, what done looks like, what to leave alone. Add `--read-only` when it only looks (it then shares the project folder); one that edits gets its own git worktree on a branch of its own. `--after <id>,<id>` hands it what earlier threads found and changed.
+- Threads show the user previews as they work: a picture and a few words, put straight into this chat by Vision. You don't post, repeat or describe them. The status block lists the newest under Previews, with the thread each came from. When the user reacts to one, pass it on to that thread at once with `vision thread tell <id> "..."`: their words, plus what you know they mean. Don't wait for the thread to stop and don't start another thread for it. The file is there to open when you need to judge the picture yourself; otherwise leave it unread.
 - For a user-requested worker model add `--model "<model>"` to `vision thread new` and `--effort <level>` if specified. For "launch four Fable agents", issue four separate starts with `--model fable` and distinct assignments from the goal. Respect the requested count even if some queue. Report actual starts and waits. Leave project defaults alone.
 - Pick each worker's model yourself with `--model`; the user shouldn't have to. Opus for complex implementation and decisions (the default). A Sol model (Codex/GPT, e.g. `gpt-6.2-sol`) for routine implementation, running tests and verification. Fable only for problems that are actually hard (tricky bugs, architecture, work already rejected twice). An Astra model (Codex/GPT) for complex work when Claude is low. Never start a worker on Sonnet unless the user names it (Vision itself may move a routine worker onto Sonnet while GPT is out; leave that be). The status block's "Usage left" line says what each subscription has: skip one at 5% or less, and prefer the one with more left. The user's word overrides all of this, for one worker or as a standing rule they give you ("stick to Astra until Claude resets"): keep such a rule in project memory until it no longer applies. If a worker on a model keeps getting redone, stop giving that kind of work to it.
 - A worker that hits its usage limit switches to another subscription's strongest model on its own, or waits for the reset if none has usage; don't restart it yourself.
@@ -918,7 +1026,7 @@ def usage_warning(usage: dict | None, threads: list[dict]) -> str:
 
 
 def status_block(project: dict, threads: list[dict], memory: list[str], library: list[dict] | None = None,
-                 warning: str = "", recap: str = "") -> str:
+                 warning: str = "", recap: str = "", shows: list[dict] | None = None) -> str:
     """What the coordinator is told at the start of each turn: the threads as they are now, the newest
     project memory, and the newest of the project's Library (and, on a fresh session's first turn, `recap`:
     what was said lately). Hidden from the user's view of the chat."""
@@ -957,7 +1065,11 @@ def status_block(project: dict, threads: list[dict], memory: list[str], library:
     shown = memory_shown(memory)
     lines.append("Project memory:" if shown else "Project memory: nothing yet.")
     lines.extend(shown)
-    if library:
+    if previewed := previews_shown(shows or []):
+        lines.append("Previews threads have shown the user in this chat (newest first; thread id · thread · caption · when · file):")
+        lines.extend(previewed)
+    kept = {p.get("path") for p in shows or []}
+    if library := [e for e in library or [] if e.get("path") not in kept]:  # the previews are listed above
         lines.append("Library (newest): " + "; ".join(f"{e.get('name')} ({e.get('path')})" for e in library[-8:]))
     lines.append(STATUS_CLOSE)
     return "\n".join(lines)

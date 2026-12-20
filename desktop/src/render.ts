@@ -29,6 +29,7 @@ export interface Msg {
   agents: Agent[];
   from?: number;            // the part of a running reply after a message sent into it: how many characters came before
   images?: string[];
+  picture?: string;         // a note with a picture: a scout thread showing its work so far (a file on the Vision computer)
   shellRunning?: boolean;   // a `!` command: still running,
   shellOutput?: string;     // what it printed (the end of it),
   shellCode?: number | null; // and how it exited (null: stopped)
@@ -548,6 +549,7 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
   }
   if (m.role === "note") {
     box.append(el("div", "note-text", m.text));
+    if (m.picture) box.append(picture(m.picture, m.text, "picture preview"));
     return box;
   }
   // A turn that failed before saying anything (a usage limit) arrives with its error as its text too:
