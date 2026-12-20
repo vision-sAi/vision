@@ -1124,6 +1124,11 @@ class Brain:
         grace: list[threading.Timer | None] = [None]
         waits = [0]  # grace periods spent waiting for a queued steered message (see wait_then_close)
         shells: dict[str, threading.Timer] = {}
+        # Claude reports a long command twice, first as a foreground task, then (if
+        # moved) as a task_updated patch with only its task_id. Keep this state on
+        # the reader thread, local to this turn even when the process is reused.
+        shell_tasks: dict[str, str] = {}
+        foreground: set[str] = set()
 
         def background_left() -> bool:
             return bool(open_workflows) or bool(shells) or any(not r.done and "#" not in r.id for r in agents.values())
@@ -1403,6 +1408,15 @@ class Brain:
             assert proc.stdin
             self._write(proc, {"type": "user", "message": {"role": "user", "content": prompt}})
             while True:
+                # Check on quiet polls too. Either the steer or the task_started can
+                # arrive first, and a foreground command may then be silent for minutes.
+                # Queue the user's words first so the next step can answer them. Only
+                # task_updated confirms the move. A refused request leaves the original
+                # command running and the message queued in Claude as usual.
+                if foreground and self._pending_steers and not self.task_mode and not done.is_set():
+                    while foreground:
+                        request = {"subtype": "background_tasks", "tool_use_id": foreground.pop()}
+                        self._write(proc, {"type": "control_request", "request_id": str(uuid.uuid4()), "request": request})
                 try:
                     line = live.lines.get(timeout=0.25)
                 except queue.Empty:
@@ -1458,6 +1472,13 @@ class Brain:
                         message = err.get("message") if isinstance(err, dict) else str(err or "")
                         on_status(retry_label(ev.get("attempt"), ev.get("max_retries"), ev.get("retry_delay_ms"),
                                               _retry_reason(ev.get("error_status"), message or "")))
+                elif t == "system" and ev.get("subtype") == "task_updated" and (ev.get("patch") or {}).get("is_backgrounded"):
+                    tid = shell_tasks.get(ev.get("task_id"))
+                    if tid:
+                        foreground.discard(tid)
+                        shell_started(tid)
+                    elif ev.get("task_id") in agent_tasks:
+                        foreground.discard(agent_tasks[ev["task_id"]].id)
                 elif t == "system" and ev.get("subtype") == "task_progress" and ev.get("tool_use_id") and ev.get("workflow_progress"):
                     workflow_progress(ev["tool_use_id"], ev["workflow_progress"])
                 elif t == "system" and ev.get("subtype") == "task_notification" and (ev.get("tool_use_id") in workflows or ev.get("tool_use_id") in open_workflows):
@@ -1491,18 +1512,26 @@ class Brain:
                     else:
                         agent_finished(run, ev)
                 elif t == "system" and ev.get("subtype") in ("task_started", "task_notification") and (
-                    ev.get("task_type") == "local_bash" or ev.get("tool_use_id") in tools or ev.get("tool_use_id") in child_tools
+                    ev.get("task_type") == "local_bash" or ev.get("task_id") in shell_tasks
+                    or ev.get("tool_use_id") in tools or ev.get("tool_use_id") in child_tools
                 ):
-                    # A Bash command that runs a few seconds becomes a background task and uses the same
+                    # A Bash command that runs a few seconds becomes a tracked task and uses the same
                     # task events as a subagent, but is not one: its row is the tool call already shown
                     # (a subagent's, its step). Skipped, so no `agent · <its description> · 0 tools · 0.0s`
                     # ghost. Claude Code tags these `task_type: local_bash`; the id sets cover versions
                     # that don't, inside a subagent too (its tool_use arrives before the task_started).
                     # One of ours sent to the background (or a Monitor) holds the turn until it ends.
                     tid = ev.get("tool_use_id")
-                    if ev.get("subtype") == "task_started" and ev.get("is_backgrounded") and tid in tools:
-                        shell_started(tid)
+                    if ev.get("subtype") == "task_started" and tid in tools:
+                        if ev.get("task_id"):
+                            shell_tasks[ev["task_id"]] = tid
+                        if ev.get("is_backgrounded"):
+                            shell_started(tid)
+                        elif tid in pending and tid not in shells and tools[tid].name in ("Bash", "PowerShell"):
+                            foreground.add(tid)
                     elif ev.get("subtype") == "task_notification" and str(ev.get("status") or "").lower() in SHELL_ENDED:
+                        tid = shell_tasks.pop(ev.get("task_id"), tid)
+                        foreground.discard(tid)
                         shell_ended(tid, notified=True)
                 elif t == "system" and ev.get("subtype") == "task_started" and ev.get("tool_use_id"):
                     run = agents.get(ev["tool_use_id"])
@@ -1512,8 +1541,11 @@ class Brain:
                     run.label = ev.get("description") or run.label
                     if ev.get("task_id"):
                         agent_tasks[ev["task_id"]] = run
+                    if ev.get("task_type") == "local_agent" and ev.get("is_backgrounded") is False and run.id in pending:
+                        foreground.add(run.id)
                     agent_changed(run)
                 elif t == "system" and ev.get("subtype") == "task_notification" and ev.get("tool_use_id") in agents:
+                    foreground.discard(ev["tool_use_id"])
                     agent_finished(agents[ev["tool_use_id"]], ev)
                 elif ev.get("parent_tool_use_id"):
                     # Inside a subagent: its tool calls are the steps shown live; its text is its own
@@ -1565,6 +1597,7 @@ class Brain:
                     # (parallel calls each get their own result), the model is thinking again.
                     results = [b for b in ev.get("message", {}).get("content", []) if isinstance(b, dict) and b.get("type") == "tool_result"]
                     pending.difference_update(b.get("tool_use_id") for b in results)
+                    foreground.intersection_update(pending)
                     structured = ev.get("tool_use_result") or ev.get("toolUseResult")
                     for b in results:
                         call = tools.get(b.get("tool_use_id"))

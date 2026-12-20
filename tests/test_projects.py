@@ -453,6 +453,31 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(both, [second, second])
         self.assertEqual(second.workdir, os.getcwd())  # the folder went: the default one
 
+    def test_send_reaches_a_busy_coordinator_and_queues_once_if_it_cannot_take_it(self):
+        import asyncio
+        from unittest.mock import Mock
+
+        p = self.hub.projects.upsert({"goal": "Check the build", "workdir": str(self.tmp / "work")})
+
+        async def go():
+            chat = await self.hub.open_project_chat(p)
+            chat.busy, chat._driver = True, chat.brain
+            chat.brain.steer = Mock(side_effect=[True, False])
+            with patch.object(chat, "post") as post, patch.object(self.hub, "post"):
+                for text in ("Why five runs?", "Check the last log too"):
+                    await self.hub.handle(None, {"type": "message", "chat": chat.id, "text": text})
+                self.assertEqual([c.args[0] for c in chat.brain.steer.call_args_list], ["Why five runs?", "Check the last log too"])
+                post.assert_called_once_with({"type": "steered", "text": "Why five runs?"})
+                self.assertEqual(chat.summary()["queued"], ["Check the last log too"])
+                # A driver with replay can acknowledge before its write returns.
+                chat.brain.take_untaken_steers = lambda: []
+                chat.brain.steer = lambda text: chat._steer_landed(text) or True
+                await self.hub.handle(None, {"type": "message", "chat": chat.id, "text": "How far along?"})
+                self.assertEqual(chat.summary()["sent"], [])
+                self.assertEqual(chat.summary()["queued"], ["Check the last log too"])
+
+        asyncio.run(go())
+
     def test_two_phones_opening_at_once_get_one_chat(self):
         import asyncio
 

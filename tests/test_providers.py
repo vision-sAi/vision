@@ -1434,6 +1434,39 @@ class SubagentTests(unittest.TestCase):
         self.assertEqual(closes, [])  # a steered reply waits a moment for the queued message instead of closing at once
         self.assertFalse(brain.steer("after the turn"))
 
+    def test_refused_background_requests_leave_the_original_work_and_message_intact(self):
+        brain = self._brain()
+        brain.cfg.keep_alive_s = 0
+        events = [
+            self._tool_start("batch", "Bash"),
+            {"type": "system", "subtype": "task_started", "task_id": "b", "tool_use_id": "batch",
+             "task_type": "local_bash", "is_backgrounded": False},
+            self._tool_start("agent", "Agent"),
+            {"type": "system", "subtype": "task_started", "task_id": "a", "tool_use_id": "agent",
+             "task_type": "local_agent", "is_backgrounded": False},
+            {"type": "control_response", "response": {"subtype": "error", "error": "disabled"}},
+            {"type": "control_response", "response": {"subtype": "success", "response": {"backgrounded": False}}},
+            {"type": "system", "subtype": "task_notification", "task_id": "b", "status": "completed"},
+            self._tool_result("batch"),
+            {"type": "system", "subtype": "task_notification", "task_id": "a", "tool_use_id": "agent", "status": "completed"},
+            self._tool_result("agent"),
+            {"type": "user", "isReplay": True, "message": {"role": "user", "content": "why?"}},
+            *self._text("For consistency."),
+            {"type": "result", "subtype": "success", "result": "For consistency."},
+        ]
+        proc = _Process(events)
+        proc.returncode = None
+        taken, held = [], []
+        brain.on_steer_taken, brain.on_background = taken.append, held.append
+        with patch("subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"):
+            turn = brain.ask("go", on_agent=lambda run: brain.steer("why?") if not run.done else None)
+        messages = [json.loads(line) for line in proc.stdin.value.splitlines()]
+        self.assertEqual([m["message"]["content"] for m in messages if m["type"] == "user"], ["go", "why?"])
+        self.assertCountEqual([m["request"]["tool_use_id"] for m in messages if m["type"] == "control_request"], ["batch", "agent"])
+        self.assertEqual((taken, held, brain.take_untaken_steers()), (["why?"], [], []))
+        self.assertEqual(turn.text, "For consistency.")
+        self.assertTrue(proc.stdin.closed)
+
     def test_a_task_worker_takes_an_update_and_its_last_result_stands(self):
         brain = self._brain()
         brain.task_mode = True
@@ -1723,6 +1756,70 @@ class KeepAliveTests(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdin.value.splitlines()[-1]).keys() >= {"uuid"}, True)
         self.assertEqual(turn.text, "Working. Blue it is.")
         self.assertEqual(brain.take_untaken_steers(), [])
+
+    def test_followup_unblocks_a_quiet_batch_and_its_completion_still_reaches_the_chat(self):
+        import threading
+
+        task = {"type": "system", "task_id": "b1", "tool_use_id": "batch", "task_type": "local_bash"}
+        start = [SubagentTests._tool_start("batch", "Bash"), dict(task, subtype="task_started", is_backgrounded=False)]
+        question = "Why five runs?"
+        for early in (False, True):
+            with self.subTest(before_task_started=early):
+                brain = self._brain()
+                ready = threading.Event()
+                # A second tool's row tells the test the reader saw task_started.
+                marker = SubagentTests._tool_start("read", "Read")
+                proc = _LiveProcess([[marker] if early else [*start, marker], start if early else []])
+                taken, held, requests = [], [], []
+                brain.on_steer_taken = taken.append
+
+                def write(line):
+                    proc._write(line)
+                    msg = json.loads(line)
+                    if msg["type"] == "control_request":
+                        requests.append(msg["request"])
+                        for ev in [
+                            {"type": "system", "subtype": "task_updated", "task_id": "b1", "patch": {"is_backgrounded": True}},
+                            {"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"],
+                                                                      "response": {"backgrounded": True}}},
+                            SubagentTests._tool_result("batch", text="Running in background."),
+                            SubagentTests._tool_result("read"),
+                            {"type": "user", "isReplay": True, "message": {"role": "user", "content": question}},
+                            *self._events("To check consistency."),
+                        ]:
+                            proc.q.put(json.dumps(ev))
+
+                def background(status):
+                    held.append(status)
+                    if status:
+                        # The batch is still running when the question gets its answer.
+                        for ev in [dict(task, subtype="task_notification", status="completed"), *self._events("All five passed.")]:
+                            proc.q.put(json.dumps(ev))
+
+                brain.on_background = background
+                proc.stdin.write = write
+
+                def send():
+                    if ready.wait(2):
+                        brain.steer(question)
+
+                sender = threading.Thread(target=send)
+                timeout = threading.Timer(4, proc.terminate)
+                sender.start()
+                timeout.start()
+                try:
+                    with patch("vision.brain.subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"):
+                        turn = brain.ask("go", on_tool=lambda call: ready.set() if call.id == "read" else None)
+                finally:
+                    timeout.cancel()
+                    sender.join()
+                    brain.close()
+                self.assertEqual(requests, [{"subtype": "background_tasks", "tool_use_id": "batch"}])
+                self.assertEqual(proc.messages, ["go", question])
+                self.assertEqual(taken, [question])
+                self.assertEqual(held, ["1 background job still running…", ""])
+                self.assertEqual(turn.text, "To check consistency.\n\nAll five passed.")
+                self.assertEqual(brain.take_untaken_steers(), [])
 
     def test_a_steered_message_never_taken_comes_back_and_the_process_is_dropped(self):
         import threading

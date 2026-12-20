@@ -120,6 +120,11 @@ def claude_tool_notes(tools: list[str], sandbox: str, denied_tools: list[str] | 
     lines: list[str] = []
     if "Bash" in tools:
         lines.append(
+            "Use run_in_background for long commands and batches. When the user messages during a command, "
+            "Vision may move it to the background. Answer them promptly and let the completion notice bring "
+            "you the result. Don't restart the command or block on TaskOutput while it runs."
+        )
+        lines.append(
             "You can run shell commands with Bash: use it for anything the user asks that a terminal can do, "
             "including deleting files (rm) and moving them. Say in one short line what you are about to do before "
             "commands that delete, overwrite or change system state; for bulk or irreversible deletions, ask first. "
