@@ -24,7 +24,7 @@ const readAt = new Map<string, number>();        // provider → when its window
 let names: string[] | null = null;               // the providers with usage; null until /providers says (an older server never does)
 let computer = 0;                                // counts the computers talked to: an answer from the last one is dropped
 let ringFor: string | null = null;               // the provider the ring last followed
-let later = 0;                                   // the ring's read put off until its minute is up
+let later = 0;                                   // the ring's read put off until the next read is due
 let tints: Record<string, string> | null = null; // GET /providers: how the computer draws each provider
 let body: HTMLElement | null = null;             // the sheet's body while it's open
 const outcomes = new Map<string, { ok: boolean; message: string }>(); // provider → what a Use tap said, until it closes
@@ -80,18 +80,18 @@ export function followChat() {
   const want = host.provider();
   if (!want || want === ringFor) return;
   ringFor = want;
-  if (!readAt.has(want)) void refreshRing();
+  if (Date.now() - (readAt.get(want) ?? 0) >= 15_000) void refreshRing();
 }
 
 /** Read the ring's provider again: when the chat comes online, and after a reply that didn't say its limits
- * itself. At most once a minute; one asked for sooner waits for the minute to end rather than being dropped. */
+ * itself. Coalesce requests within 15 seconds. */
 export async function refreshRing() {
   drawRing();
   const known = await withUsage();
-  if (!known) { if (!refreshing && Date.now() - fetchedAt >= 60_000) void load(); return; }
+  if (!known) { if (!refreshing && Date.now() - fetchedAt >= 15_000) void load(); return; }
   const want = host.provider();
   const p = want && known.includes(want) ? want : known[0];
-  const wait = (readAt.get(p) ?? 0) + 60_000 - Date.now();
+  const wait = (readAt.get(p) ?? 0) + 15_000 - Date.now();
   if (wait > 0) {
     later ||= window.setTimeout(() => { later = 0; void refreshRing(); }, wait);
     return;
@@ -141,8 +141,20 @@ function read(provider: string): Promise<void> {
   if (!going) {
     const chat = host.chat();
     const asked = computer;
+    const previous = readAt.get(provider);
     going = host.http("GET", "usage", { provider, ...(chat ? { chat } : {}) })
-      .then((r: Json) => { if (asked === computer) for (const row of r.providers ?? []) put(row); })
+      .then((r: Json) => {
+        if (asked !== computer) return;
+        for (const row of r.providers ?? []) {
+          if (readAt.get(provider) === previous) put(row);
+          else {
+            // A reply arrived during this read. Keep its windows alongside the plan and other limits.
+            const live = report?.providers.find((p: Json) => p.provider === provider);
+            put(row);
+            if (live) seen(live);
+          }
+        }
+      })
       .finally(() => { if (asked === computer) reads.delete(provider); });
     reads.set(provider, going);
   }
@@ -190,6 +202,7 @@ export function open() {
   ticker = window.setInterval(() => {
     if (!body?.isConnected || sheet.hidden) { window.clearInterval(ticker); body = null; return; }
     drawUpdated();
+    if (!document.hidden && Date.now() - fetchedAt >= 30_000) void load();
   }, 15000);
   draw();
   void load();

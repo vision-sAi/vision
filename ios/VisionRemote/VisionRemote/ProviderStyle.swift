@@ -9,6 +9,7 @@ struct ProviderInfo: Decodable, Identifiable {
     let source: String      // builtin · config · plugin
     let enabled: Bool
     let ready: Bool?
+    let has_usage: Bool?
     var id: String { name }
 }
 

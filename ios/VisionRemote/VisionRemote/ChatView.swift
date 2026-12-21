@@ -661,7 +661,7 @@ struct ChatView: View {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showUsage) {
-            UsageView()
+            UsageView(selected: usageProvider)
                 .presentationDetents([.fraction(0.88), .large])
                 .presentationDragIndicator(.visible)
         }
@@ -734,25 +734,30 @@ struct ChatView: View {
 
     /// The usage ring: how much of this brain's tightest window is spent, as a number in a ring the colour of the
     /// widgets' (green, yellow, red); a tap opens Usage. Moves as a reply ends when the reply says its limits, else read again,
-    /// at most once a minute.
+    /// at most once every 15 seconds.
     @ViewBuilder private func usageButton(glass: Bool) -> some View {
         let button = Button { showUsage = true } label: {
             UsageRing(percent: usagePercent)
                 .modifier(ChromeLabel(sized: glass))
         }
         .accessibilityLabel(usagePercent.map { "Usage, \(Int($0.rounded())) percent used" } ?? "Usage")
-        .task(id: "\(client.connection == .online)-\(client.busy)") {
+        .accessibilityHint(usageProvider.map { ProviderStyle.title($0) } ?? "")
+        .task(id: "\(client.connection == .online)-\(client.busy)-\(usageProvider ?? "")") {
             guard client.connection == .online, !client.busy else { return }
-            await client.refreshUsageForRing()
+            await client.refreshUsageForRing(usageProvider)
         }
         if glass { button.chromeButton() } else { button }
     }
 
-    /// The chat's own brain's session, else the first provider's: what the ring shows. A plan with no session
-    /// limit (only a week or a month) shows that one instead.
+    private var usageProvider: String? {
+        if let active = client.active { return active.provider }
+        guard let tab = picker.tab else { return nil }
+        return client.providers.first { $0.label == tab }?.name ?? tab.lowercased()
+    }
+
     private var usagePercent: Double? {
-        guard let providers = client.usage?.providers, !providers.isEmpty else { return nil }
-        let mine = providers.first { $0.provider == client.active?.provider } ?? providers.first { !$0.windows.isEmpty }
+        guard let providers = client.usage?.providers else { return nil }
+        let mine = providers.first { $0.provider == usageProvider }
         let windows = mine?.windows.filter { $0.usedPercent != nil } ?? []
         return (windows.first { $0.label == "Current session" } ?? windows.first)?.usedPercent
     }

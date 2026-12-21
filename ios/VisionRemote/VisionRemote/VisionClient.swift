@@ -76,7 +76,9 @@ final class VisionClient: ObservableObject {
     /// so the Usage sheet opens on it straight away.
     @Published private(set) var usage: UsageReport?
     @Published private(set) var usageFetchedAt: Date?
-    private var usageSeenAt: Date?   // when a reply last said its own limits, so the ring needn't have them read
+    private var usageSeenAt: [String: Date] = [:]
+    private var usageReads = Set<String>()
+    private var lastLiveUsage: [String: Date] = [:]
     @Published private(set) var usageRefreshing = false
     @Published private(set) var usageError: String?
     static let usageInterval: TimeInterval = 5 * 60
@@ -478,7 +480,10 @@ final class VisionClient: ObservableObject {
         voiceJustSetUp = false
         canSetUpVoice = false
         usageFetchedAt = nil
-        usageSeenAt = nil
+        usageSeenAt = [:]
+        usageReads.removeAll()
+        lastLiveUsage.removeAll()
+        usageRefreshing = false
         usageError = nil
         providers = []
         for cache in [uploadCache, replyImageCache, thumbCache] { cache.removeAllObjects() }
@@ -1363,7 +1368,6 @@ final class VisionClient: ObservableObject {
             reconnectAttempt = 0
             connection = .online
             applyHello(ev)
-            keepUsageFresh()
             fetchProviders()
             enablePush()
             ThreadsLiveActivity.shared.reregister { [weak self] kind, token in self?.registerActivity(kind: kind, token: token) }
@@ -2473,10 +2477,15 @@ final class VisionClient: ObservableObject {
 
     /// The machine's providers, drawn its way (a server added there gets its own icon and tint).
     func fetchProviders() {
+        let machine = currentConnection?.id
         Task { [weak self] in
             guard let self else { return }
+            defer {
+                if machine == currentConnection?.id, connection == .online { keepUsageFresh() }
+            }
             if let list = try? await JSONDecoder().decode(ProviderList.self, from: perform(request("providers"))) {
                 await MainActor.run {
+                    guard machine == self.currentConnection?.id else { return }
                     ProviderStyle.take(list.providers)
                     self.providers = list.providers
                 }
@@ -2503,46 +2512,66 @@ final class VisionClient: ObservableObject {
                                    resetsAt: (w["resets_at"] as? NSNumber)?.doubleValue, resets: w["resets"] as? String)
             }
         }
-        if usage?.take(seen: windows, of: seen["provider"] as? String ?? "") == true { usageSeenAt = Date() }
-    }
-
-    /// For the ring, as a chat comes online and after a reply that didn't say its limits itself: at most once a
-    /// minute. One asked for sooner waits for the minute to end (the caller's next task cancels the wait).
-    func refreshUsageForRing() async {
-        if usage != nil, let at = usageSeenAt, -at.timeIntervalSinceNow < 5 { return }
-        if let at = usageFetchedAt {
-            let wait = 60 + at.timeIntervalSinceNow
-            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-            if Task.isCancelled { return }
+        guard let name = seen["provider"] as? String, !windows.isEmpty else { return }
+        if usage == nil { usage = UsageReport(providers: [], at: Date().timeIntervalSince1970) }
+        if usage?.providers.contains(where: { $0.provider == name }) == false {
+            usage?.providers.append(.init(provider: name, label: ProviderStyle.title(name), plan: nil,
+                                          windows: [], notes: [], at: nil))
         }
-        await Task { await self.refreshUsage() }.value   // its own task: a reply starting doesn't cut it off
+        if usage?.take(seen: windows, of: name) == true {
+            usageSeenAt[name] = Date()
+            lastLiveUsage[name] = usageSeenAt[name]
+        }
     }
 
-    /// Fetch usage now; a failure keeps the last report on screen. Once the providers are known each is asked on
-    /// its own and shown as it answers, so a slow one holds up nobody.
+    func refreshUsageForRing(_ name: String?) async {
+        guard let name, let at = usageSeenAt[name] else { return } // initial read on connect
+        let wait = 15 + at.timeIntervalSinceNow
+        if lastLiveUsage[name] == at && wait > 10 { return } // a reply just supplied its limits
+        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        guard !Task.isCancelled, usageSeenAt[name] == at else { return }
+        await Task { await self.readUsage(name) }.value
+    }
+
+    private func readUsage(_ name: String) async {
+        guard !usageReads.contains("all"), usageReads.insert(name).inserted else { return }
+        let machine = currentConnection?.id
+        let started = Date()
+        defer { if machine == currentConnection?.id { usageReads.remove(name) } }
+        do {
+            let part = try await fetchUsage(name)
+            guard machine == currentConnection?.id else { return }
+            if usage == nil { usage = UsageReport(providers: [], at: part.at) }
+            for row in part.providers {
+                if let index = usage?.providers.firstIndex(where: { $0.provider == row.provider }) {
+                    let newer = (usageSeenAt[row.provider] ?? .distantPast) > started
+                    let live = newer ? usage?.providers[index].windows : nil
+                    usage?.providers[index] = row
+                    if let live { _ = usage?.take(seen: live, of: row.provider) }
+                } else {
+                    usage?.providers.append(row)
+                }
+                usageSeenAt[row.provider] = Date()
+            }
+        } catch {
+            if machine == currentConnection?.id { usageError = error.localizedDescription }
+        }
+    }
+
     func refreshUsage() async {
         guard !usageRefreshing else { return }
+        let machine = currentConnection?.id
         usageRefreshing = true
-        defer { usageRefreshing = false }
-        do {
-            let known = usage?.providers.map(\.provider) ?? []
-            if known.isEmpty {
-                usage = try await fetchUsage()
-            } else {
-                try await withThrowingTaskGroup(of: UsageReport.self) { group in
-                    for provider in known { group.addTask { try await self.fetchUsage(provider) } }
-                    for try await part in group {
-                        for row in part.providers {
-                            if let i = usage?.providers.firstIndex(where: { $0.provider == row.provider }) { usage?.providers[i] = row }
-                        }
-                    }
-                }
+        usageError = nil
+        let names = providers.filter { $0.has_usage == true }.map(\.name)
+        await withTaskGroup(of: Void.self) { group in
+            for name in names.isEmpty ? ["all"] : names {
+                group.addTask { await self.readUsage(name) }
             }
-            usageFetchedAt = Date()
-            usageError = nil
-        } catch {
-            usageError = error.localizedDescription
         }
+        guard machine == currentConnection?.id else { return }
+        if usage != nil { usageFetchedAt = Date() }
+        usageRefreshing = false
     }
 
     /// Spend one of a provider's banked resets (`id`'s, else the provider's pick). The fresh usage row it comes back with replaces the old one.
@@ -2554,6 +2583,7 @@ final class VisionClient: ObservableObject {
                                                     from: perform(request("usage/reset", method: "POST", json: body)))
         if let i = usage?.providers.firstIndex(where: { $0.provider == provider }) {
             usage?.providers[i] = result.provider
+            usageSeenAt[provider] = Date()
             usageFetchedAt = Date()
         }
         return result
