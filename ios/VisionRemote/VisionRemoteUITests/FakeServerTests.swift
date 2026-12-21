@@ -661,6 +661,20 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Nothing scheduled").exists)
     }
 
+    func testDraftUsageFollowsDefaultProvider() throws {
+        try call("_scene", ["chats": [], "usage": [
+            ["provider": "claude", "label": "Claude", "notes": [], "windows": [["label": "Current session", "used_percent": 12.0]]],
+            ["provider": "codex", "label": "Codex", "notes": [], "windows": [["label": "Current session", "used_percent": 74.0]]]
+        ]])
+        try call("defaults", ["model": "gpt-5.5-codex"])
+        let app = launch(["--no-push"])
+        let ring = app.buttons["Usage, 74 percent used"]
+        XCTAssertTrue(ring.waitForExistence(timeout: 12))
+        ring.tap()
+        XCTAssertTrue(app.images["Selected model provider"].waitForExistence(timeout: 5))
+        XCTAssertLessThan(app.staticTexts["Codex"].firstMatch.frame.minY, app.staticTexts["Claude"].firstMatch.frame.minY)
+    }
+
     /// A reply that says its own limits as it ends moves the usage ring at once, in a scout's chat too; the windows it
     /// didn't speak of stay, and nothing is read again for it.
     func testAReplyMovesTheUsageRing() throws {

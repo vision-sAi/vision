@@ -3,6 +3,7 @@ import SwiftUI
 /// Bottom sheet: `/usage` for every subscription brain, one card per provider with a bar per
 /// window (session, week, per-model), when it resets, and the plan when the provider names one.
 struct UsageView: View {
+    let selected: String?
     @EnvironmentObject private var client: VisionClient
 
     /// Cards to show while the first report loads: the machine's providers with usage, else the usual three.
@@ -16,7 +17,7 @@ struct UsageView: View {
 
     private var providers: [UsageReport.Provider] {
         guard let report else { return [] }
-        let order = ProviderStyle.sorted(report.providers.map(\.provider))
+        let order = [selected].compactMap { $0 } + ProviderStyle.sorted(report.providers.map(\.provider))
         return report.providers.sorted { (order.firstIndex(of: $0.provider) ?? 99) < (order.firstIndex(of: $1.provider) ?? 99) }
     }
 
@@ -44,9 +45,15 @@ struct UsageView: View {
                     }
                 }
         }
-        // Only fetches when nothing has loaded yet; otherwise the app keeps it fresh in the background.
         .presentationBackground(Color(.secondarySystemBackground))   // the model sheet's colour
-        .task { if client.usage == nil { await load() } }
+        .task {
+            while !Task.isCancelled {
+                if (client.usageFetchedAt?.timeIntervalSinceNow ?? -.infinity) <= -30 {
+                    await Task { await load() }.value
+                }
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -63,7 +70,7 @@ struct UsageView: View {
                 VStack(spacing: 12) {
                     if report != nil {
                         updatedLine
-                        ForEach(providers) { ProviderUsageCard(provider: $0) }
+                        ForEach(providers) { ProviderUsageCard(provider: $0, selected: $0.provider == selected) }
                     } else {
                         ForEach(placeholderProviders, id: \.self) { ProviderUsageCard.placeholder($0) }
                     }
@@ -116,6 +123,7 @@ struct ResetOutcome: Equatable {
 
 private struct ProviderUsageCard: View {
     let provider: UsageReport.Provider
+    var selected = false
     var loading = false
     @State private var resetOutcome: ResetOutcome?
 
@@ -170,6 +178,11 @@ private struct ProviderUsageCard: View {
         HStack(spacing: 10) {
             ProviderBadge(provider: provider.provider, size: 24)
             Text(provider.label).themeFont(.headline)
+            if selected {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(ProviderStyle.tint(provider.provider))
+                    .accessibilityLabel("Selected model provider")
+            }
             if let plan = provider.plan, !plan.isEmpty {
                 Text(plan)
                     .themeFont(.caption, weight: .semibold)

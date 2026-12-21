@@ -330,7 +330,9 @@ async def search(q: str = "", limit: int = 30) -> list[dict]:
 
 @app.get("/providers")
 async def providers() -> dict:
-    return {"providers": []}
+    return {"providers": [{"name": row["provider"], "label": row["label"], "source": "builtin",
+                           "icon": "sparkles", "tint": "#6161ED", "enabled": True, "has_usage": True}
+                          for row in scene.get("usage", [])]}
 
 
 @app.get("/sessions")
