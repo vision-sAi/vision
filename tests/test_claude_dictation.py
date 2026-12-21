@@ -106,6 +106,7 @@ while True:
     print(chr(10095) + ' one too' + chr(9604), flush=True)
     assert msvcrt.getwch() == ' '
     assert json.loads(emit('UserPromptSubmit'))['decision'] == 'block'
+    assert msvcrt.getwch() == chr(21)
 """, encoding="utf-8")
         term = bridge.terminal = VoiceTerminal(bridge, [sys.executable, str(fake)])
 

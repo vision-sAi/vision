@@ -96,16 +96,17 @@ class DraftBridge:
                     if words.startswith(("/", "!")) or (not self.on_final and screen.area.text.lstrip().startswith("/")):
                         continue
                     path.unlink()
+                    screen.voice_preview = ""
                     if self.on_final:
                         self.on_final(words)
                     else:
                         buf = screen.area.buffer
                         buf.insert_text(draft_insert(buf.document, words), fire_event=False)
-                    path.with_suffix(".ok").touch()
-                    if self.terminal:
-                        self.terminal.ready()
-                    if not self.on_final:
                         screen.notice("Claude Code draft received. Enter to send.")
+                    ack = path.with_suffix(".ok")
+                    ack.touch()
+                    if self.terminal:
+                        await self.terminal.reset_input(ack)
                 except OSError:
                     continue
 

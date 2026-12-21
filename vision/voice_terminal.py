@@ -12,6 +12,17 @@ _RULE = re.compile(r"^\s*[\u2500\u2501\u254c\u2550-]{4,}")
 _METER = re.compile(r"[\u2580-\u259f]+$")
 
 
+# The normal splash and prompt also draw before SessionStart. Only surface
+# screens where the user has a decision to make.
+_SETUP = re.compile(
+    r"trust (?:this|the|these|your) (?:folder|directory|project|files|workspace)|"
+    r"trust the files|safety check:|select (?:a |your )?(?:login|theme)|"
+    r"choose (?:a |your )?(?:login|theme)|sign in to Claude|browser didn.t open|"
+    r"enter to confirm|press enter to continue|do you want to (?:allow|proceed)",
+    re.IGNORECASE,
+)
+
+
 def prompt_words(rows):
     for i in reversed(range(len(rows))):
         match = _PROMPT.match(rows[i])
@@ -48,7 +59,7 @@ class VoiceTerminal:
         self.previous_key = getattr(self.screen, 'voice_key', None)
         self.screen.voice_key = self.tap
         self.screen.voice_cancel = self.cancel
-        self.status("Starting Claude Code voice... Esc to cancel", 25)
+        self.status("Getting ready... Esc to cancel", 25)
         threading.Thread(target=self.drain, daemon=True).start()
         self.ready_task = self.screen.app.create_background_task(self.wait_ready())
 
@@ -84,10 +95,17 @@ class VoiceTerminal:
         if self.phase != "starting":
             return
         text = "\n".join(row.rstrip() for row in self.display.display).strip()
-        if text and not self.screen.voice_setup:
-            self.status("Claude setup: arrows to select, F2 sends Enter, Esc cancels", 120)
+        if not _SETUP.search(text):
+            if self.screen.voice_setup:
+                self.screen.voice_setup = ""
+                self.status("Getting ready... Esc to cancel", 25)
+            return
+        first = not self.screen.voice_setup
         self.screen.voice_setup = text
-        self.screen.app.invalidate()
+        if first:
+            self.status("Claude setup: arrows to select, F2 sends Enter, Esc cancels", 120)
+        else:
+            self.screen.app.invalidate()
 
     def setup_key(self, key):
         if self.phase != "starting" or not self.screen.voice_setup:
@@ -104,6 +122,30 @@ class VoiceTerminal:
         if self.phase == "starting":
             self.ready()
 
+    async def reset_input(self, ack):
+        # Space starts tap mode only on an empty prompt. The hook removes its
+        # acknowledgement before Claude processes the block and redraws.
+        self.phase = "resetting"
+        self.pending_tap = False
+        self.status("")
+        for _ in range(40):
+            if not ack.exists():
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.3)
+        if self.phase != "resetting":
+            return
+        try:
+            self.child.write("\x15")  # Ctrl-U clears the dedicated input only.
+        except (EOFError, OSError):
+            self.cancel("Claude Code disconnected. Run /claudevoice again.")
+            return
+        await asyncio.sleep(0.1)
+        if self.phase == "resetting":
+            self.ready()
+            if self.pending_tap:
+                self.tap()
+
     def status(self, message, timeout=0):
         if self.deadline:
             self.deadline.cancel()
@@ -113,13 +155,15 @@ class VoiceTerminal:
         self.screen.app.invalidate()
 
     def ready(self):
+        first = self.phase == "starting"
         self.phase = "ready"
         self.screen.voice_setup = ""
         self.screen.voice_setup_key = None
         self.screen.voice_preview = ""
         self.baseline = ""
         self.status("")
-        self.screen.notice("F4 to dictate with Claude Code. F4 again to finish.")
+        if first:
+            self.screen.notice("F4 to dictate with Claude Code. F4 again to finish.")
 
     def expired(self):
         if self.phase == "starting":
@@ -131,6 +175,10 @@ class VoiceTerminal:
             self.cancel("No draft received. Use /claudevoice again and speak at least three words.")
 
     def tap(self):
+        if self.phase == "resetting":
+            self.pending_tap = True
+            self.status("Preparing microphone... Esc cancels", 5)
+            return
         if self.phase not in ("ready", "recording"):
             return
         try:

@@ -54,7 +54,7 @@ class DesktopVoice:
                 phase = self.terminal.phase
                 if key in ("up", "down", "f2"):
                     self.terminal.setup_key(key)
-                elif (key, phase) in (("start", "ready"), ("stop", "recording")):
+                elif (key, phase) in (("start", "ready"), ("start", "resetting"), ("stop", "recording")):
                     self.terminal.tap()
         finally:
             bridge.close()
