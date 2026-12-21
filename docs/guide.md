@@ -918,7 +918,8 @@ A thread whose work is judged by eye (a model, an animation, a screen) shows it 
 **preview**, one picture and a few words, put straight into the project's chat. Nothing waits on it
 and no model runs to post it. Say what you think in the chat and the coordinator passes it to that
 thread while it is still working. Previews are kept with the project (the newest 60) and listed in
-its Library; a thread shows at most one a minute.
+its Library; a thread shows at most one a minute. When that thread stops, the iPhone's notification
+of it carries the picture it showed last.
 
 Threads add what they decide to the **project memory** (`memory.md`), which the coordinator and every
 later thread see. A thread can build on earlier ones (`--after`). It gets their results, never their

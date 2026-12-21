@@ -2678,10 +2678,10 @@ class Hub:
         return chat
 
     def push(self, title: str, body: str, chat: str = "", project: str = "", thread: str = "", category: str = "",
-             approval: str = "", urgent: bool = False) -> None:
+             approval: str = "", urgent: bool = False, picture: str = "") -> None:
         """Notify the phones (push.py), off the loop; quietly nothing when push is not set up. With
         `project` and `thread`, a tap opens that project thread; `category` (with `approval`) gives it
-        buttons; `urgent` shows it Time Sensitive (push.message)."""
+        buttons; `urgent` shows it Time Sensitive; `picture` is shown on it (push.message)."""
         from vision import push
 
         if not push.ready(self.cfg.push):
@@ -2690,7 +2690,7 @@ class Hub:
         def go() -> None:
             try:
                 failed = push.send(self.cfg.push, title, body, chat, project=project, thread=thread, category=category,
-                                   approval=approval, urgent=urgent)
+                                   approval=approval, urgent=urgent, picture=picture)
             except Exception as e:  # noqa: BLE001
                 failed = [str(e)]
             for line in failed:
@@ -3676,7 +3676,7 @@ class Hub:
         """A thread stopped (called from its worker's thread): a push by the project's notify setting
         (projects.should_push), and a report turn for the project's coordinator a moment later, so
         threads stopping together come in one turn."""
-        from vision.projects import effective_rules, push_kind, should_push, stop_line
+        from vision.projects import effective_rules, last_preview, push_kind, should_push, stop_line
 
         project = self.projects.get(pid)
         if project is None or thread["state"] == "resolved":
@@ -3688,8 +3688,10 @@ class Hub:
         pt = self.threads.get(pid)
         if should_push((project.get("settings") or {}).get("notify", "needs_you"), kind, thread.get("last_stop") or ""):
             ready = thread["state"] == "ready_for_review" and bool(thread.get("branch")) and effective_rules(project)["land"] == "asks"
+            shown = last_preview(self.projects.root / pid, thread["id"])  # what it last showed of its work, on the notification
             self.push(project["title"], stop_line(thread)[0], project.get("chat") or "", project=pid, thread=thread["id"],
-                      **({"category": "land"} if ready else {}))  # finished with a branch: Land on the notification
+                      **({"category": "land"} if ready else {}),  # finished with a branch: Land on the notification
+                      **({"picture": shown} if shown else {}))
         if pt is not None and pt.store.get(thread["id"]) is not None:
             pt.store.update(thread["id"], last_stop=kind)
         # A failure reaches the coordinator straight away; plain finishes wait a little, so

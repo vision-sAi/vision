@@ -110,67 +110,6 @@ enum GlanceLink {
     static func chat(_ id: String) -> URL { URL(string: "vision://chat/\(id)") ?? chats }
 }
 
-/// The app's pairing (the computer's addresses, main one first, and the key), copied where the widgets can read
-/// it: the keychain group the app shares with its extensions (VisionKeychainGroup in each Info.plist, as PushKey).
-/// Readable after the first unlock, so a widget refreshing on a locked phone still can.
-enum SharedPairing {
-    struct Pairing: Codable, Equatable {
-        var addresses: [String]
-        var token: String
-    }
-
-    private static let service = "vision.pairing"
-    private static var group: String? { Bundle.main.object(forInfoDictionaryKey: "VisionKeychainGroup") as? String }
-
-    private static func query(_ account: String = "current") -> [String: Any] {
-        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                kSecAttrService as String: service,
-                                kSecAttrAccount as String: account]
-        if let group, !group.isEmpty { q[kSecAttrAccessGroup as String] = group }
-        return q
-    }
-
-    private static func read(_ account: String) -> Data? {
-        var q = query(account)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess else { return nil }
-        return item as? Data
-    }
-
-    private static func write(_ data: Data?, _ account: String) {
-        SecItemDelete(query(account) as CFDictionary)
-        guard let data else { return }
-        var q = query(account)
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        q[kSecValueData as String] = data
-        SecItemAdd(q as CFDictionary, nil)
-    }
-
-    static func load() -> Pairing? {
-        read("current").flatMap { try? JSONDecoder().decode(Pairing.self, from: $0) }
-    }
-
-    /// Kept in step with the app's pairing; nil (unpaired) takes it away.
-    static func save(_ pairing: Pairing?) {
-        guard pairing != load() else { return }
-        guard let pairing, !pairing.token.isEmpty, !pairing.addresses.isEmpty else { write(nil, "current"); return }
-        write(try? JSONEncoder().encode(pairing), "current")
-    }
-
-    /// Every paired computer that has said its machine id, by that id: a notification's buttons answer the
-    /// computer that sent it (ScoutActions), whichever is in use.
-    static func loadMachines() -> [String: Pairing] {
-        read("machines").flatMap { try? JSONDecoder().decode([String: Pairing].self, from: $0) } ?? [:]
-    }
-
-    static func saveMachines(_ machines: [String: Pairing]) {
-        guard machines != loadMachines() else { return }
-        write(machines.isEmpty ? nil : try? JSONEncoder().encode(machines), "machines")
-    }
-}
-
 enum GlanceError: Error {
     case notPaired, outdated, unreachable
 }

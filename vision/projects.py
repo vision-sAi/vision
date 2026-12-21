@@ -730,6 +730,14 @@ def add_preview(folder: Path, thread: dict, picture: Path, caption: str, after: 
     return record, dropped
 
 
+def last_preview(folder: Path, thread_id: str) -> str:
+    """The picture a thread showed last, if it is still kept: what goes on the notification of its stopping."""
+    for rec in reversed(previews(folder)):
+        if rec.get("thread") == thread_id:
+            return rec["path"] if os.path.isfile(rec["path"]) else ""
+    return ""
+
+
 def preview_text(record: dict) -> str:
     """The line a preview shows as: "The Dealer: first skin pass"."""
     title, caption = record.get("title") or "A thread", record.get("caption") or ""

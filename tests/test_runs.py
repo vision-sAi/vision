@@ -1274,6 +1274,23 @@ class ServerTest(ThreadsTestBase):
             self.hub.thread_stopped(p["id"], {**failing, "last_stop": "failed"})  # still failing: no second push
             self.assertEqual(push.call_count, 2)
 
+    def test_the_push_of_a_stopped_thread_carries_the_picture_it_showed_last(self):
+        from vision.projects import add_preview
+
+        p = self.hub.projects.upsert({"goal": "Calendar", "workdirs": [str(self.tmp / "work")]})
+        folder = self.hub.projects.root / p["id"]
+        shot = self.tmp / "shot.png"
+        shot.write_bytes(b"png")
+        add_preview(folder, {"id": "t1", "title": "A"}, shot, "first pass")
+        mine, _ = add_preview(folder, {"id": "t2", "title": "B"}, shot, "the month view")
+        ready = {"id": "t2", "title": "B", "state": "ready_for_review", "last_result": DONE}
+        with patch.object(self.hub, "push") as push:
+            self.hub.thread_stopped(p["id"], ready)
+            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2", "picture": mine["path"]})
+            os.remove(mine["path"])  # dropped since: the notification goes without one
+            self.hub.thread_stopped(p["id"], ready)
+            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2"})
+
     def test_memory_pause_and_the_project_library_over_http(self):
         from fastapi.testclient import TestClient
 

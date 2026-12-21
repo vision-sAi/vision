@@ -195,9 +195,10 @@ def unregister(token: str, path: Path | None = None) -> bool:
 
 # -- sealing
 def message(title: str, body: str, chat: str = "", project: str = "", thread: str = "", category: str = "",
-            approval: str = "", urgent: bool = False) -> dict:
+            approval: str = "", urgent: bool = False, picture: str = "") -> dict:
     """What the phone shows, before it is sealed: {title, body, chat, machine, project?, thread?, category?, approval?,
-    urgent?} (`urgent`: the app shows it Time Sensitive, through Focus and summaries: a reminder, a watch that fired)
+    urgent?, picture?} (`picture`: a file here the phone fetches (GET /image) and shows on the notification: the
+    last preview of a thread that stopped; `urgent`: the app shows it Time Sensitive, through Focus and summaries: a reminder, a watch that fired)
     (the app opens `chat` on a tap; with `project` and `thread`, that project thread's view; `machine`: this
     computer's machine_id, so a phone paired with several opens it on the right one). `category` puts
     buttons on it, answered without opening the app: "land" (Land `thread`, finished and ready for review) or "permission" (Allow / Allow for this turn / Deny
@@ -218,6 +219,8 @@ def message(title: str, body: str, chat: str = "", project: str = "", thread: st
             msg["approval"] = approval
     if urgent:
         msg["urgent"] = True
+    if picture:
+        msg["picture"] = picture
     return msg
 
 
@@ -361,7 +364,7 @@ def _post_relay(relay: str, secret: str, token: str, sandbox: bool, data: str, t
 
 def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path | None = None,
          post=_post, timeout: float = 10, project: str = "", thread: str = "", category: str = "",
-         approval: str = "", urgent: bool = False) -> list[str]:
+         approval: str = "", urgent: bool = False, picture: str = "") -> list[str]:
     """Notify every registered phone; returns one line per phone that did not get it (empty = all did,
     or there are none). Raises PushError when push is not set up."""
     if not ready(cfg, path):
@@ -374,7 +377,7 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
         if post is _post and direct(cfg) and not (_curl_http2() or _httpx_http2()):
             raise PushError(NO_HTTP2)
         return []
-    msg = message(title, body, chat, project, thread, category, approval, urgent)
+    msg = message(title, body, chat, project, thread, category, approval, urgent, picture)
     failed, gone, moved = [], [], {}
     for dev in targets:
         label = dev.get("name") or dev["token"][:8]

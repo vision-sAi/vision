@@ -99,7 +99,9 @@ targets:
         CFBundleDisplayName: $(APP_DISPLAY_NAME)
         CFBundleShortVersionString: "0.2.1"
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        VisionKeychainGroup: $(AppIdentifierPrefix)$(BUNDLE_ID_PREFIX).VisionRemote.push
+        VisionKeychainGroup: $(AppIdentifierPrefix)$(BUNDLE_ID_PREFIX).VisionRemote.push   # the notification key, and the pairing a picture is fetched with
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true                  # the picture comes from the machine, as in the app
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
