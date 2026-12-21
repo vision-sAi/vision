@@ -29,6 +29,7 @@ struct Message: Identifiable, Equatable {
     var shellOutput = ""                 // a shell row: what the command printed (the end of it)
     var shellCode: Int?                  // …its exit code; nil while it runs, or when it was stopped
     var shellRunning = false
+    var picture: String?                 // a note with a picture: a scout's thread showing its work so far (a file on the machine)
 
     init(id: UUID = UUID(), role: Role, text: String, status: String = "", streaming: Bool = false, isError: Bool = false,
          images: [UIImage] = [], imagePaths: [String] = [], files: [String] = []) {
@@ -923,13 +924,24 @@ struct ProjectThread: Codable, Identifiable, Hashable {
     var paused: Bool
     /// What the user last told it directly (the phone's field, a terminal), until it next stops.
     var told: String?
+    /// When the go under way began (0: none is), and the seconds it worked in the goes before.
+    var beganAt: Double
+    var workedS: Double
+    var tokensIn: Int
+    /// Out of usage: when it tries again (0: it isn't waiting).
+    var retryAt: Double
+    /// The model it is being moved to.
+    var nextModel: String?
+    /// When its work was merged (0: it wasn't).
+    var landed: Double
     /// Every run so far, oldest first: only in the full views (GET), never in a frame.
     var runs: [ThreadRun]?
 
     enum CodingKeys: String, CodingKey {
         case id, project, title, objective, state, queued, edits, provider, model, effort, workdir, folder, branch, worktree,
-             created, updated, activity, tools, question, error, note, runs, paused, told
+             created, updated, activity, tools, question, error, note, runs, paused, told, landed
         case runID = "run_id", sessionID = "session_id", lastResult = "last_result", tokensOut = "tokens_out"
+        case beganAt = "began_at", workedS = "worked_s", tokensIn = "tokens_in", retryAt = "retry_at", nextModel = "next_model"
     }
 
     var isOpen: Bool { state != "resolved" }
@@ -969,6 +981,12 @@ struct ProjectThread: Codable, Identifiable, Hashable {
         tokensOut = c.lenient(.tokensOut, 0)
         paused = c.lenient(.paused, false)
         told = c.lenient(.told)
+        beganAt = c.lenient(.beganAt, 0)
+        workedS = c.lenient(.workedS, 0)
+        tokensIn = c.lenient(.tokensIn, 0)
+        retryAt = c.lenient(.retryAt, 0)
+        nextModel = c.lenient(.nextModel)
+        landed = c.lenient(.landed, 0)
         runs = c.lenient(.runs)
     }
 
@@ -1209,6 +1227,7 @@ struct HistoryItem: Decodable {
     let output: String?        // a shell row: what the command printed
     let code: Int?             // …and its exit code (null: stopped)
     let running: Bool?
+    let picture: String?       // a note: the picture a scout's thread showed with it
 }
 
 /// A tool call as the machine keeps it with a past reply (the same fields as a live `tool` frame).

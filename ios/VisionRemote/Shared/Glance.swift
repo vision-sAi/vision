@@ -206,10 +206,10 @@ enum ScoutActions {
     static let refuse = "refuse"
     static let all: Set<String> = [landIt, allow, allowTurn, refuse]
 
-    /// The categories the app registers: Land on work ready for review, and
+    /// The categories the app registers: Merge on work ready for review, and
     /// Allow / Allow for this turn / Deny on a chat asking to run something.
     static var categories: Set<UNNotificationCategory> {
-        let land = UNNotificationAction(identifier: Self.landIt, title: "Land", options: [.authenticationRequired])
+        let land = UNNotificationAction(identifier: Self.landIt, title: "Merge", options: [.authenticationRequired])
         let allow = UNNotificationAction(identifier: Self.allow, title: "Allow", options: [.authenticationRequired])
         let allowTurn = UNNotificationAction(identifier: Self.allowTurn, title: "Allow for this turn", options: [.authenticationRequired])
         let refuse = UNNotificationAction(identifier: Self.refuse, title: "Deny", options: [.destructive, .authenticationRequired])

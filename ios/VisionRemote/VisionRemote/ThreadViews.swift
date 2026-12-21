@@ -159,7 +159,7 @@ struct ProjectSheet: View {
             ("Working", { $0.isWorking && !$0.queued }),
             ("Queued", { $0.isWorking && $0.queued }),
             ("Ready for review", { $0.state == "ready_for_review" }),
-            ("Landing", { $0.state == "landing" }),
+            ("Merging", { $0.state == "landing" }),
             ("Stopped", { $0.state == "idle" }),
             ("Closed", { $0.state == "resolved" }),
         ]
@@ -594,7 +594,7 @@ enum ThreadWords {
         case "working": t.paused ? "Paused" : t.queued ? "Queued" : "Working"
         case "waiting_on_you": "Needs you"
         case "ready_for_review": "Ready for review"
-        case "landing": "Landing"
+        case "landing": "Merging"
         case "idle": "Stopped"
         case "resolved": "Closed"
         default: t.state.replacingOccurrences(of: "_", with: " ").capitalized
@@ -606,6 +606,24 @@ enum ThreadWords {
         let words = t.activity.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = words.first else { return "Working" }
         return first.uppercased() + words.dropFirst()
+    }
+
+    /// What a running thread is doing, in a few words, as the desktop says it.
+    static func doing(_ t: ProjectThread) -> String {
+        if t.retryAt > 0 {
+            return "Usage limit · retry at " + Date(timeIntervalSince1970: t.retryAt).formatted(date: .omitted, time: .shortened)
+        }
+        if !(t.nextModel ?? "").isEmpty { return "Switching model" }
+        if t.paused { return "Paused" }
+        if t.queued { return "Waiting to start" }
+        if t.activity == "starting", t.lastResult?.status == "failed" { return "Retrying" }
+        return activity(t)
+    }
+
+    /// How long a thread has worked, the go under way included: "45s", "4m 12s", "1h 5m"; "" before it starts.
+    static func worked(_ t: ProjectThread, now: Double) -> String {
+        let going = t.beganAt > 0 && !t.queued ? max(0, now - t.beganAt) : 0
+        return duration(t.workedS + going) ?? ""
     }
 
     static func question(_ t: ProjectThread) -> String? {
@@ -735,7 +753,7 @@ struct ThreadDetailView: View {
                         }
                         if thread.canLand {
                             Button { confirmLand = true } label: {
-                                Label("Land", systemImage: "arrow.triangle.merge")
+                                Label("Merge", systemImage: "arrow.triangle.merge")
                             }
                         }
                         Button(role: .destructive) { confirmClose = true } label: {
@@ -756,8 +774,8 @@ struct ThreadDetailView: View {
         } message: {
             Text("It stops, if it is working, and leaves the project's open threads.")
         }
-        .confirmationDialog("Land this thread?", isPresented: $confirmLand, titleVisibility: .visible) {
-            Button("Land") { land() }
+        .confirmationDialog("Merge this thread?", isPresented: $confirmLand, titleVisibility: .visible) {
+            Button("Merge") { land() }
         } message: {
             Text("Its branch is merged into the project's folder and the thread closes. A conflict leaves everything as it was.")
         }
@@ -1248,7 +1266,7 @@ struct ThreadDetailView: View {
                         } else {
                             Image(systemName: "arrow.triangle.merge")
                                 .font(.system(size: 15, weight: .semibold))
-                            Text("Land")
+                            Text("Merge")
                                 .themeFont(.body, weight: .semibold)
                         }
                     }
@@ -1259,7 +1277,7 @@ struct ThreadDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(landing)
-                .accessibilityLabel("Land")
+                .accessibilityLabel("Merge")
             }
             .disabled(client.connection != .online)
             .opacity(client.connection == .online ? 1 : 0.55)
@@ -1993,6 +2011,273 @@ struct NewThreadView: View {
                 self.error = ThreadWords.explain(error)
                 saving = false
             }
+        }
+    }
+}
+
+/// A scout's threads, kept in sight just above the composer of its chat, as the desktop keeps them: what is
+/// running (what it's doing, and for how long), what waits its turn, and finished work with Merge and Close.
+/// One line each; a row opens the thread, and a long press on a running one can stop it. Folded, or while
+/// the keyboard is up, it is the count alone.
+struct ScoutDock: View {
+    @EnvironmentObject private var client: VisionClient
+    let project: ProjectInfo
+    /// The keyboard is up: the rows give their room to the transcript.
+    var compact = false
+    @AppStorage("scoutThreadsFolded") private var folded = false
+    @State private var busy: [String: String] = [:]      // thread → "Merging…", "Closing…" or "Stopping…"
+    @State private var refused: [String: String] = [:]   // thread → why that didn't go through
+
+    private static let rowHeight: CGFloat = 40
+    private static let rowsShown = 5
+
+    /// Whether a project has anything for the dock: a thread at work or waiting its turn, or finished work.
+    static func has(_ threads: [ProjectThread]) -> Bool {
+        threads.contains { $0.isWorking || $0.state == "ready_for_review" || $0.state == "landing" }
+    }
+
+    private var threads: [ProjectThread] { client.threads[project.id] ?? [] }
+    /// Running first, then those waiting their turn, each in the order they were started.
+    private var running: [ProjectThread] {
+        threads.filter(\.isWorking)
+            .sorted { ($0.queued ? 1 : 0, $0.created, $0.id) < ($1.queued ? 1 : 0, $1.created, $1.id) }
+    }
+    /// Finished work, the newest last (nearest the composer).
+    private var reviews: [ProjectThread] {
+        threads.filter { $0.state == "ready_for_review" || $0.state == "landing" }.sorted { $0.updated < $1.updated }
+    }
+    /// Finished work waits for the user; a scout that merges on its own keeps it.
+    private var manual: Bool { project.leash != "autonomous" }
+    private var closed: Bool { folded || compact }
+
+    var body: some View {
+        let total = running.count + reviews.count
+        VStack(spacing: 0) {
+            header(total)
+            if !closed {
+                rows.padding(.bottom, 4)
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("scout-dock")
+    }
+
+    private func header(_ total: Int) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.25)) { folded.toggle() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(closed ? -90 : 0))
+                Text("\(total) thread\(total == 1 ? "" : "s")")
+                    .themeFont(.footnote, weight: .semibold)
+                    .foregroundStyle(.secondary)
+                if closed {
+                    Text(summary)
+                        .themeFont(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(total) thread\(total == 1 ? "" : "s")")
+        .accessibilityValue(closed ? summary.replacingOccurrences(of: " · ", with: ", ") : "Shown")
+        .accessibilityHint(folded ? "Shows them" : "Folds them away")
+    }
+
+    /// What the count is made of, said when the rows are folded away: "2 working · 1 to review".
+    private var summary: String {
+        let going = running.filter { !$0.queued }.count
+        var bits: [String] = []
+        if going > 0 { bits.append("\(going) working") }
+        if running.count > going { bits.append("\(running.count - going) waiting") }
+        if !reviews.isEmpty { bits.append(manual ? "\(reviews.count) to review" : "\(reviews.count) finished") }
+        return bits.joined(separator: " · ")
+    }
+
+    @ViewBuilder private var rows: some View {
+        let list = VStack(spacing: 0) {
+            ForEach(running) { runningRow($0) }
+            ForEach(reviews) { reviewRow($0) }
+        }
+        if running.count + reviews.count > Self.rowsShown {
+            // More than fit: the list scrolls in its own room, half a row showing that there is more.
+            ScrollView { list }
+                .frame(height: Self.rowHeight * (CGFloat(Self.rowsShown) + 0.5))
+        } else {
+            list
+        }
+    }
+
+    private func name(_ t: ProjectThread) -> String {
+        t.title.isEmpty ? (t.objective.isEmpty ? "Thread" : t.objective) : t.title
+    }
+
+    private func runningRow(_ t: ProjectThread) -> some View {
+        let doing = busy[t.id] ?? ThreadWords.doing(t)
+        let turning = !t.queued && !t.paused && t.retryAt == 0
+        return Button { open(t) } label: {
+            HStack(spacing: 8) {
+                Group {
+                    if turning {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        ThreadMark(thread: t)
+                    }
+                }
+                .frame(width: 14, height: 14)
+                Text(name(t))
+                    .themeFont(.subheadline, weight: .semibold)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Text(doing)
+                    .themeFont(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if !t.queued {
+                    // Its own clock: only these few characters are drawn again each second.
+                    TimelineView(.periodic(from: .now, by: 1)) { clock in
+                        Text(ThreadWords.worked(t, now: clock.date.timeIntervalSince1970))
+                            .themeFont(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    .fixedSize()
+                    .layoutPriority(2)
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: Self.rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // Stopping is a long press away, never a stray tap: a stopped thread starts over when it's told to carry on.
+        .contextMenu {
+            Button(role: .destructive) {
+                act(t, "Stopping…") { try await client.stopThread(project: project.id, id: t.id) }
+            } label: {
+                Label("Stop", systemImage: "stop.fill")
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("\(name(t)), \(doing)")
+        .accessibilityValue(t.queued ? "" : ThreadWords.worked(t, now: Date().timeIntervalSince1970))
+        .accessibilityHint("Opens the thread")
+    }
+
+    private func reviewRow(_ t: ProjectThread) -> some View {
+        let working = busy[t.id] ?? (t.state == "landing" ? "Merging…" : nil)
+        let conflict = (t.note ?? "").range(of: "conflict", options: .caseInsensitive) != nil
+        // With Merge beside it the tick says "ready for review" already; the words are for what else it can be.
+        let label = working ?? (conflict ? "Merge conflict" : manual ? "" : "With scout")
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Button { open(t) } label: {
+                    HStack(spacing: 8) {
+                        Group {
+                            if working != nil {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(Color.green)
+                            }
+                        }
+                        .frame(width: 14, height: 14)
+                        Text(name(t))
+                            .themeFont(.subheadline, weight: .semibold)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        if !label.isEmpty {
+                            Text(label)
+                                .themeFont(.subheadline)
+                                .foregroundStyle(conflict && working == nil ? Color.orange : Color.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: Self.rowHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("\(name(t)), \(label.isEmpty ? "Ready for review" : label)")
+                .accessibilityHint("Opens the thread")
+                if manual && working == nil {
+                    if !(t.branch ?? "").isEmpty {
+                        Button {
+                            act(t, "Merging…", done: "Merged") { try await client.landThread(project: project.id, id: t.id) }
+                        } label: {
+                            Text("Merge")
+                                .themeFont(.footnote, weight: .semibold)
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 13)
+                                .frame(height: 30)
+                                .background(Capsule().fill(Color.green))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Merge \(name(t))")
+                    }
+                    Button {
+                        act(t, "Closing…", done: "Closed") { try await client.resolveThread(project: project.id, id: t.id) }
+                    } label: {
+                        Text("Close")
+                            .themeFont(.footnote, weight: .medium)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 11)
+                            .frame(height: 30)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close \(name(t))")
+                    .accessibilityHint((t.branch ?? "").isEmpty ? "Puts it away" : "Puts it away without merging. Its branch is kept")
+                }
+            }
+            if let why = refused[t.id] {
+                Text(why)
+                    .themeFont(.caption)
+                    .foregroundStyle(Color.red)
+                    .lineLimit(3)
+                    .padding(.leading, 22)
+                    .padding(.bottom, 8)
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+    }
+
+    /// The thread's own page, on the project's sheet (ThreadStrip opens it).
+    private func open(_ t: ProjectThread) {
+        client.shownThread = VisionClient.ShownThread(project: project.id, thread: t.id)
+    }
+
+    /// One thing at a time per thread; what it couldn't do is said under its row.
+    private func act(_ t: ProjectThread, _ word: String, done: String? = nil, _ call: @escaping () async throws -> ProjectThread) {
+        guard busy[t.id] == nil else { return }
+        busy[t.id] = word
+        refused[t.id] = nil
+        let title = name(t)
+        Task {
+            do {
+                _ = try await call()
+                if let done { client.toast = "\(done) “\(title)”" }
+            } catch {
+                refused[t.id] = ThreadWords.explain(error)
+            }
+            busy[t.id] = nil
         }
     }
 }

@@ -1589,7 +1589,12 @@ final class VisionClient: ObservableObject {
             }
             if !stillBusy { Task { await fetchHistory(chat: chat) } }
         case "note":
-            if let text = ev["text"] as? String { transcripts[chat, default: []].append(Message(role: .note, text: text)) }
+            if let text = ev["text"] as? String {
+                var note = Message(role: .note, text: text)
+                // A scout's thread showing its work so far: the picture is drawn under the line.
+                if let picture = ev["picture"] as? String, !picture.isEmpty { note.picture = picture }
+                transcripts[chat, default: []].append(note)
+            }
         case "shell":
             // A shell-mode command: one frame when it starts, one with what it printed when it ends
             // (shell_output frames in between say what it has printed so far).
@@ -2232,6 +2237,7 @@ final class VisionClient: ObservableObject {
                 return row
             }
             var m = Message.fromServer(role: item.role == "user" ? .user : item.role == "note" ? .note : .assistant, text: item.text)
+            if item.role == "note", let picture = item.picture, !picture.isEmpty { m.picture = picture }
             if let error = item.error, !error.isEmpty {
                 m.text += (m.text.isEmpty ? "" : "\n\n") + "Vision could not answer: \(error)"
                 m.isError = true

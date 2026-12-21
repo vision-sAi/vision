@@ -1335,6 +1335,11 @@ struct ChatView: View {
     /// Interactive Liquid Glass composer with model and action controls underneath.
     private var inputBar: some View {
         VStack(spacing: 8) {
+            // A scout's chat keeps its threads in sight: what is running, and finished work with Merge.
+            if let project = client.activeProject, ScoutDock.has(client.threads[project.id] ?? []) {
+                ScoutDock(project: project, compact: inputFocused)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             // Messages waiting behind the reply, as faded bubbles just above the composer.
             if client.messages.contains(where: \.queued) {   // no empty slot (and its spacing) when nothing waits
                 QueuedStrip(messages: client.messages.filter(\.queued), client: client)

@@ -20,11 +20,23 @@ struct MessageBubble: View {
         case .shell:
             ShellRow(message: message)
         case .note:
-            Text(message.text)
-                .themeFont(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(message.text)
+                    .themeFont(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                // A scout's thread showing its work so far: the picture under its line, as a reply's is drawn.
+                if let picture = message.picture {
+                    ReplyImage(path: picture, caption: "", client: client) { image in
+                        var item = PreviewImage(image: image)
+                        item.sources = ["note-picture"]
+                        item.zoom = zoom
+                        preview = item
+                    }
+                    .matchedTransitionSource(id: "note-picture", in: zoom)
+                }
+            }
         case .user:
             VStack(alignment: .trailing, spacing: 6) {
                 if !message.images.isEmpty {
@@ -1609,7 +1621,7 @@ struct BubbleSlot: View {
     }
 
     private static func key(_ m: Message, _ typeSize: DynamicTypeSize) -> String {
-        [m.role.rawValue, m.text, m.imagePaths.joined(separator: ","), m.files.joined(separator: ","), m.shellOutput,
+        [m.role.rawValue, m.text, m.picture ?? "", m.imagePaths.joined(separator: ","), m.files.joined(separator: ","), m.shellOutput,
          "\(m.durationMs ?? -1)", "\(m.tools.count)", "\(m.agents.count)", "\(m.answered.count)", "\(m.isError)",
          "\(typeSize)"].joined(separator: "\u{1F}")
     }

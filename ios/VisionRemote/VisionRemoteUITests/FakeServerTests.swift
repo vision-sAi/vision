@@ -1404,7 +1404,7 @@ final class FakeServerTests: XCTestCase {
         banner.tap()
         XCTAssertTrue(text(app, containing: "The tray icon follows the theme").waitForExistence(timeout: 5))
         XCTAssertFalse(text(app, containing: "Keep the ones tagged latest?").exists)
-        app.buttons["Apply"].firstMatch.tap()
+        app.buttons["Merge"].firstMatch.tap()
         let landed = try frame { $0["type"] as? String == "_thread_land" }
         XCTAssertEqual(landed?["thread"] as? String, "t1")
         XCTAssertTrue(text(app, containing: "Nothing to review").waitForExistence(timeout: 5))
@@ -1504,6 +1504,81 @@ final class FakeServerTests: XCTestCase {
         app.buttons["Bring back"].tap()
         XCTAssertEqual(try frame { $0["type"] as? String == "_project_resume" }?["project"] as? String, "p2")
         XCTAssertEqual(try frame { $0["type"] as? String == "new" }?["project"] as? String, "p2", "back, its chat opens")
+    }
+
+    /// A scout's chat keeps its threads just above the composer, as the desktop does: what is running and for
+    /// how long, what waits its turn, and finished work with Merge and Close. A thread's preview is a line with
+    /// its picture under it, from history and as it arrives.
+    func testAScoutsChatKeepsItsThreadsInSightAndShowsTheirPreviews() throws {
+        let now = Date().timeIntervalSince1970
+        let projects: [[String: Any]] = [
+            ["id": "p1", "title": "Zombie models", "goal": "Make the zombies look real", "folder": "~/HouseAlwaysWins", "chat": "zc1",
+             "status": "active", "scout": ["name": "Bramble", "hue": 140, "trait": "curl"], "mood": "focused", "leash": "checkins",
+             "settings": ["leash": "checkins", "autonomy": "balanced"]],
+        ]
+        let threads: [[String: Any]] = [
+            ["id": "t1", "title": "The Dealer", "objective": "Build the Dealer", "state": "working", "activity": "rendering the face",
+             "branch": "vision/dealer-t1", "began_at": now - 250, "worked_s": 0, "created": 1, "updated": 5],
+            ["id": "t2", "title": "Hair and cloth", "objective": "Hair that moves", "state": "working", "queued": true,
+             "branch": "vision/hair-t2", "created": 2, "updated": 4],
+            ["id": "t3", "title": "Real stumps", "objective": "Stumps where limbs came off", "state": "ready_for_review",
+             "branch": "vision/stumps-t3", "last_result": ["status": "completed", "summary": "Stumps show bone and torn cloth"],
+             "created": 1, "updated": 3],
+            ["id": "t4", "title": "Old lighting pass", "objective": "Light the dead", "state": "resolved", "created": 1, "updated": 1],
+        ]
+        let shot = "C:\\Users\\me\\.local\\share\\vision\\projects\\p1\\previews\\1797800000000-t1.png"
+        let history: [[String: Any]] = [
+            ["role": "user", "text": "make the dealer look like he's been dead a week"],
+            ["role": "assistant", "text": "On it. One thread is on the Dealer's skin and eyes.", "duration_ms": 5200],
+            ["role": "note", "text": "The Dealer: first skin pass", "picture": shot, "thread": "t1"],
+        ]
+        try call("_scene", ["chats": [["chat": "zc1", "title": "Zombie models", "busy": false, "history_id": "h1", "project": "p1",
+                                       "folder": "~/HouseAlwaysWins"]],
+                            "history": ["zc1": history], "projects": projects, "threads": ["p1": threads]])
+        let app = launch(["--no-push", "-activeChatID", "zc1"])
+
+        let head = app.buttons["3 threads"]
+        XCTAssertTrue(head.waitForExistence(timeout: 10), "open threads are counted above the composer; a closed one isn't")
+        let dealer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "The Dealer, ")).firstMatch
+        XCTAssertTrue(dealer.waitForExistence(timeout: 5))
+        XCTAssertEqual(dealer.label, "The Dealer, Rendering the face", "a running thread says what it is doing")
+        XCTAssertTrue((dealer.value as? String ?? "").hasPrefix("4m "), "and for how long: \(dealer.value ?? "")")
+        XCTAssertTrue(app.buttons["Hair and cloth, Waiting to start"].exists, "one waiting its turn says so")
+        XCTAssertTrue(app.buttons["Real stumps, Ready for review"].exists)
+        XCTAssertTrue(app.buttons["Merge Real stumps"].exists, "finished work can be merged from the chat")
+        XCTAssertTrue(app.buttons["Close Real stumps"].exists)
+        XCTAssertFalse(app.buttons["Merge The Dealer"].exists, "nothing merges while it works")
+
+        // The preview: its line, and the picture under it.
+        XCTAssertTrue(text(app, containing: "The Dealer: first skin pass").waitForExistence(timeout: 5))
+        let pictures = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Picture, tap to preview"))
+        XCTAssertTrue(pictures.firstMatch.waitForExistence(timeout: 8), "a preview from history draws its picture")
+        try call("_push", ["type": "note", "chat": "zc1", "text": "The Dealer: eyes clouded, jaw slack",
+                           "picture": shot.replacingOccurrences(of: "1797800000000", with: "1797800600000"), "thread": "t1"])
+        XCTAssertTrue(text(app, containing: "eyes clouded").waitForExistence(timeout: 5), "one that arrives is added")
+        let both = expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: pictures)
+        wait(for: [both], timeout: 8)
+        shoot(app, "scout-dock-open")
+
+        // Merge takes the row away and says so.
+        app.buttons["Merge Real stumps"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_thread_land" }?["thread"] as? String, "t3")
+        XCTAssertTrue(text(app, containing: "Merged “Real stumps”").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["2 threads"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Merge Real stumps"].exists)
+
+        // Folded, it is the count and what it's made of.
+        app.buttons["2 threads"].tap()
+        XCTAssertEqual(app.buttons["2 threads"].value as? String, "1 working, 1 waiting")
+        XCTAssertFalse(dealer.exists, "the rows fold away")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))   // the fold has settled
+        shoot(app, "scout-dock-folded")
+        app.buttons["2 threads"].tap()
+
+        // A row opens the thread's own page.
+        XCTAssertTrue(dealer.waitForExistence(timeout: 5))
+        dealer.tap()
+        XCTAssertTrue(app.textFields["Message this thread"].waitForExistence(timeout: 8), "the thread's page, with its field")
     }
 
     /// A project's chat with open threads shows one small pill saying so; a tap lists them, each with where
@@ -1617,13 +1692,14 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Ready for review"].waitForExistence(timeout: 5), "threads are grouped by state")
         XCTAssertTrue(app.staticTexts["Working"].exists)
 
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Storage")).firstMatch.tap()
+        // The row on the sheet: the chat under it lists the thread too, above its composer.
+        onScreen(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Storage"))).tap()
         let decided = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Decided")).firstMatch
         XCTAssertTrue(decided.waitForExistence(timeout: 5))
         decided.tap()   // folded until asked for
         XCTAssertTrue(text(app, containing: "Dates are stored in UTC").waitForExistence(timeout: 5), "its decisions")
-        app.buttons["Land"].firstMatch.tap()
-        app.sheets.buttons["Land"].firstMatch.tap()
+        app.buttons["Merge"].firstMatch.tap()
+        app.sheets.buttons["Merge"].firstMatch.tap()
         let landed = try frame { $0["type"] as? String == "_thread_land" }
         XCTAssertEqual(landed?["thread"] as? String, "t1")
         XCTAssertTrue(app.textFields["Message to carry it on"].waitForExistence(timeout: 5), "landed, it is closed")
