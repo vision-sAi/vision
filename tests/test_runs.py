@@ -273,6 +273,91 @@ class ThreadRunTest(ThreadsTestBase):
             self.assertEqual(pt.find(t["id"])["state"], "idle")
             self.assertEqual(len(self.built), 1)
 
+    def test_a_go_cut_off_by_the_limit_is_in_the_record_and_a_stop_while_it_waits_says_so(self):
+        # Hours of work, then the limit: the thread waits for the reset. Stopped there, it is a thread that
+        # worked and was cut off, never one "stopped before it started".
+        pt = self.threads(scout_backups="opus")
+        gate = threading.Event()
+        worker = FakeWorker(gate)
+        asked = worker.ask
+
+        def ask(*a, **kw):
+            asked(*a, **kw)
+            return Turn(is_error=True, error="You've hit your 5-hour limit · resets 6:20am", session_id="s1",
+                        usage={"input_tokens": 900, "output_tokens": 40})
+        worker.ask = ask
+        self.workers = [worker]
+        with patch("vision.providers.enabled", return_value=[]):
+            t = pt.start("Sculpt the Dealer")
+            wait_for(lambda: pt.find(t["id"]).get("session_id") or worker.prompts)
+            gate.set()
+            wait_for(lambda: pt.find(t["id"]).get("retry_at"))
+            waiting = pt.find(t["id"])
+            self.assertEqual([(r["kind"], r["status"]) for r in waiting["runs"]], [("start", "stopped_at_limit")])
+            self.assertIn("opus reached its limit", waiting["runs"][0]["summary"])
+            self.assertEqual(waiting["runs"][0]["tokens_out"], 40)
+            self.assertIn("worked on that objective before", waiting["context"])  # what the next session is told
+            pt.stop(t["id"])
+            stopped = pt.find(t["id"])
+            self.assertEqual((stopped["state"], stopped["error"]), ("idle", "stopped by hand"))
+            self.assertEqual(self.stops, [])  # nothing failed: no report, no push
+
+    def test_a_thread_stopped_before_it_ever_ran_still_says_so(self):
+        pt = self.threads(scout_backups="opus")
+        worker = FakeWorker()
+        worker.ask = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("usage limit"))
+        self.workers = [worker]
+        with patch("vision.providers.enabled", return_value=[]):
+            t = pt.start("Check quota", context="Look at the dashboard.")
+            wait_for(lambda: pt.find(t["id"]).get("retry_at"))
+            waiting = pt.find(t["id"])
+            self.assertEqual(waiting.get("runs") or [], [])
+            self.assertEqual(waiting["context"], "Look at the dashboard.")  # nothing claimed of work it never did
+            pt.stop(t["id"])
+            self.assertEqual(pt.find(t["id"])["error"], "stopped by hand before it started")
+
+    def test_a_message_to_a_stopped_thread_with_no_session_reaches_its_worker(self):
+        # Cut off by the limit, then stopped: no session is left to carry on in. What it is told next must
+        # still arrive, in a fresh session that knows the thread has worked before.
+        pt = self.threads(scout_backups="opus")
+        first = FakeWorker()
+        first.ask = lambda *a, **kw: Turn(is_error=True, error="You've hit your 5-hour limit", session_id="s1",
+                                          usage={"input_tokens": 900, "output_tokens": 40})
+        second = FakeWorker(session="second")
+        self.workers = [first, second]
+        with patch("vision.providers.enabled", return_value=[]):
+            t = pt.start("Sculpt the Dealer", context="He is tall and thin.")
+            wait_for(lambda: pt.find(t["id"]).get("retry_at"))
+            pt.stop(t["id"])
+        self.assertEqual(pt.find(t["id"])["session_id"], "")
+        with patch.object(pt.limits, "choose", return_value=("opus", 0)):  # the window has reset
+            pt.tell(t["id"], "Carry on, and make him taller.")
+            wait_for(lambda: self.stops)
+        self.assertEqual(second.prompts[0]["type"], "vision_task")
+        context = second.prompts[0]["task"]["context"]
+        self.assertIn("Carry on, and make him taller.", context)
+        self.assertIn("He is tall and thin.", context)
+        self.assertIn("worked on that objective before", context)
+        self.assertEqual(context.count("Carry on, and make him taller."), 1)
+        self.assertEqual(pt.find(t["id"])["session_id"], "second")
+
+    def test_a_message_to_a_thread_that_never_got_going_is_added_to_its_brief(self):
+        pt = self.threads(scout_backups="opus")
+        first = FakeWorker()
+        first.ask = lambda *a, **kw: Turn(is_error=True, error="You've hit your 5-hour limit")  # refused at the door
+        second = FakeWorker(session="second")
+        self.workers = [first, second]
+        with patch("vision.providers.enabled", return_value=[]):
+            t = pt.start("Sculpt the Dealer", context="He is tall and thin.")
+            wait_for(lambda: pt.find(t["id"]).get("retry_at"))
+            pt.stop(t["id"])
+        with patch.object(pt.limits, "choose", return_value=("opus", 0)):
+            pt.tell(t["id"], "Make him taller.")
+            wait_for(lambda: self.stops)
+        context = second.prompts[0]["task"]["context"]
+        self.assertIn("He is tall and thin.\nAdded before it started: Make him taller.", context)
+        self.assertNotIn("worked on that objective before", context)
+
     def test_four_requested_workers_leave_default_alone(self):
         pt = self.threads(thread_model="opus", max_threads=2)
         for i in range(4):
@@ -741,6 +826,32 @@ class WorktreeTest(ThreadsTestBase):
         self.git("add", ".", cwd=t["workdir"])
         self.git("commit", "-qm", name, cwd=t["workdir"])
         return pt.find(t["id"])
+
+    def test_a_thread_cut_off_at_its_limit_hands_on_what_it_committed(self):
+        # Its first go commits twice and is cut off by the limit: the record counts the commits, and the
+        # session that carries on is told their subjects, so it doesn't begin by finding them out.
+        pt = self.threads(isolation="worktree", scout_backups="opus")
+        worker = FakeWorker()
+
+        def ask(prompt, **kw):
+            where = json.loads(prompt)["task"]["context"].split("Workspace: ")[1].split(" (Vision's")[0]
+            for name in ("Block out the body", "Dress him in the tailcoat"):
+                Path(where, name.split()[0] + ".txt").write_text(name)
+                self.git("add", ".", cwd=where)
+                self.git("commit", "-qm", name, cwd=where)
+            return Turn(is_error=True, error="You've hit your 5-hour limit · resets 6:20am", session_id="s1",
+                        usage={"input_tokens": 900, "output_tokens": 40})
+        worker.ask = ask
+        self.workers = [worker]
+        with patch("vision.providers.enabled", return_value=[]):
+            t = pt.start("Sculpt the Dealer")
+            wait_for(lambda: pt.find(t["id"]).get("retry_at"))
+        waiting = pt.find(t["id"])
+        self.assertIn("2 commits of its own on its branch by then", waiting["runs"][0]["summary"])
+        self.assertIn("Its goes so far: Cut off: opus reached its limit. 2 commits", waiting["context"])
+        self.assertIn("Its last commits, newest first: Dress him in the tailcoat · Block out the body", waiting["context"])
+        self.assertEqual(runs.branch_commits(str(self.tmp / "work"), "no-such-branch"), [])
+        pt.stop(t["id"])
 
     def test_the_diff_is_what_landing_would_bring_in(self):
         pt = self.threads(isolation="worktree")

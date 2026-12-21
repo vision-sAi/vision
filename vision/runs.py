@@ -78,6 +78,8 @@ STALE_S = 12 * 3600
 # open to be reused; a message to a closed thread starts a new one, handed what the old one did.
 CLOSE_IDLE_S = 24 * 3600
 HANDOVER_FILES = 12
+HANDOVER_COMMITS = 8
+CUT_OFF = ("stopped_at_limit", "switched")  # a go's status in the run log when a limit or a model switch ended it
 # What a thread stopped on purpose says of itself, by who stopped it: the user (an app's Stop, `vision thread
 # stop` in a terminal) or its scout. The scout carries on threads that stall, never one stopped by hand.
 STOPPED = {"hand": "stopped by hand", "coordinator": "stopped by its scout"}
@@ -272,6 +274,24 @@ def commits_ahead(worktree: str, branch: str) -> int:
         return int(ahead.stdout.strip() or 0) if ahead.returncode == 0 else 0
     except (OSError, subprocess.SubprocessError, ValueError):
         return 0
+
+
+def branch_commits(workdir: str, branch: str, n: int = HANDOVER_COMMITS) -> list[str]:
+    """The newest `n` commits `branch` has that `workdir`'s checked-out branch hasn't, as their subject
+    lines, newest first ([] when there's no repo or branch)."""
+    root = git_root(workdir) if workdir and branch else ""
+    if not root:
+        return []
+    try:
+        log = _git("log", f"-n{n}", "--format=%s", f"HEAD..{branch}", cwd=root)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.strip() for line in log.stdout.splitlines() if line.strip()] if log.returncode == 0 else []
+
+
+def has_worked(thread: dict) -> bool:
+    """Whether a thread has ever had a go, finished or cut off: one that has is never "not started"."""
+    return bool(thread.get("session_id") or thread.get("runs") or worked(thread) or thread.get("tokens_out"))
 
 
 def branch_diff(workdir: str, branch: str, path: str = "") -> dict:
@@ -645,11 +665,20 @@ class ProjectThreads:
     def _fresh(self, thread: dict, why: str, message: str) -> dict:
         """What carries a thread on in a fresh session: no session, and a context of its brief, a short
         handover (latest result, earlier goes, files touched) and what's asked now, never the transcript."""
+        last = thread.get("last_result") or {}
         lines = [(f"This thread has worked on that objective before, in a session you can't see ({why}, so this is a "
                   "fresh one). Check the folder and its git log for where things stand."),
-                 *self._result_lines(thread.get("last_result") or {})]
-        if earlier := [r["summary"] for r in (thread.get("runs") or [])[-4:-1] if r.get("summary")]:
-            lines.append("Goes before that: " + " · ".join(_cut(s, 200) for s in earlier))
+                 *self._result_lines(last)]
+        # Its other goes. The newest is the one that result came from, unless it was cut off: that one left
+        # no result, only where it stopped, so it is told here.
+        goes = list(thread.get("runs") or [])[-4:]
+        if goes and goes[-1].get("status") not in CUT_OFF:
+            goes = goes[:-1]
+        if earlier := [r["summary"] for r in goes[-3:] if r.get("summary")]:
+            lines.append(("Goes before that: " if last.get("summary") else "Its goes so far: ") + " · ".join(_cut(s, 200) for s in earlier))
+        dirs = self.project.get("workdirs") or []
+        if commits := branch_commits(dirs[0], thread.get("branch") or "") if dirs else []:
+            lines.append("Its last commits, newest first: " + " · ".join(_cut(c, 100) for c in commits))
         if files := self._files(thread):
             lines.append(f"Files its branch {thread['branch']} touched: " + ", ".join(files))
         brief = thread["brief"] if "brief" in thread else (thread.get("context") or "")[:2000]
@@ -888,16 +917,32 @@ class ProjectThreads:
             self._handoff(t, model, 0, "Manual switch", effort=effort)
         return self.store.get(tid)
 
-    def _handoff(self, thread, model, retry, reason, run=None, effort="", auto=False):
+    def _handoff(self, thread, model, retry, reason, run=None, effort="", auto=False, kind=""):
+        """Move a thread to `model` (or, with `retry`, hold it until then) in a fresh session. `run`: the go
+        that was under way and is cut short by this (the limit, a switch), which goes in the run log as
+        such: without it a thread cut off in its first go would read as one that never started."""
         from vision.models import provider_for, coerce_effort
 
         tid = thread["id"]
-        message = (thread.get("pending") or {}).get("message") or thread.get("told") or "Continue the unfinished work."
-        fresh = self._fresh(thread, reason, message)
-        if not thread.get("runs") and thread.get("context"):
-            fresh["context"] = thread["context"] + "\n" + message
-        if retry:
-            fresh["context"] = thread.get("context") or fresh["context"]
+        asked = (thread.get("pending") or {}).get("message") or thread.get("told") or ""
+        entry = None
+        if run is not None and (run.input_tokens or run.output_tokens):  # it got somewhere: a go, cut short
+            ahead = commits_ahead(thread.get("worktree") or "", thread.get("branch") or "")
+            began = float(thread.get("began_at") or 0)
+            entry = {"at": time.time(), "kind": kind or ("continue" if thread.get("runs") else "start"),
+                     "status": CUT_OFF[0] if auto else CUT_OFF[1],
+                     "summary": f"Cut off: {reason}." + (f" {ahead} commit{'s' if ahead != 1 else ''} of its own on its branch by then." if ahead else ""),
+                     "findings": [], "changes": [], "duration_s": round(max(0.0, time.time() - began), 1) if began else 0.0,
+                     "tokens_in": run.input_tokens, "tokens_out": run.output_tokens}
+            thread = {**thread, "runs": [*(thread.get("runs") or []), entry]}
+        if has_worked(thread):
+            fresh = self._fresh(thread, reason, asked or "Continue the unfinished work.")
+        else:
+            # It has done nothing yet: its brief as it stands, with anything it was told meanwhile, and no
+            # word of earlier work.
+            fresh = self._fresh(thread, reason, "")
+            context = thread.get("context") or ""
+            fresh["context"] = context if not asked or asked in context else "\n".join(x for x in (context, f"Added before it started: {asked}") if x)
         # An automatic move remembers where the worker started, so it can go back once that has usage
         # again; a move the user asked for is the new home.
         home = (thread.get("home_model") or thread["model"]) if auto else ""
@@ -917,17 +962,18 @@ class ProjectThreads:
                 return False
             go = self._goes.pop(tid, None)
             self._live.discard(tid)
-            t = self.store.update(tid, **fresh, **self._spent(thread, go, run), model=model,
-                                  effort=effort, provider=provider_for(model), next_model="", next_effort="", handoff=line,
-                                  home_model=home, home_effort=home_effort,
-                                  state="working", queued=True, paused=False, retry_at=retry, reported=True,
-                                  pending={"kind": "start"}, error="", activity="waiting for quota" if retry else "switching model")
+            changes = dict(**fresh, **self._spent(thread, go, run), model=model,
+                           effort=effort, provider=provider_for(model), next_model="", next_effort="", handoff=line,
+                           home_model=home, home_effort=home_effort,
+                           state="working", queued=True, paused=False, retry_at=retry, reported=True,
+                           pending={"kind": "start"}, error="", activity="waiting for quota" if retry else "switching model")
+            t = self.store.log_run(tid, entry, **changes) if entry else self.store.update(tid, **changes)
         self._changed(t)
         self.notice(line)
         self._pump()
         return True
 
-    def _retry_limit(self, thread, error, run=None):
+    def _retry_limit(self, thread, error, run=None, kind=""):
         from vision.failover import scout_limit, reset_time
 
         if not scout_limit(error):
@@ -936,7 +982,7 @@ class ProjectThreads:
                                           reset=reset_time(getattr(run, "worker", None)), home=thread.get("home_model") or "")
         if model == thread["model"] and not retry:
             return False
-        return self._handoff(thread, model, retry, thread["model"] + " reached its limit", run, auto=True)
+        return self._handoff(thread, model, retry, thread["model"] + " reached its limit", run, auto=True, kind=kind)
 
     def _go(self, thread: dict, pending: dict) -> None:
         """Run one step of a thread (start, continue, answer or resume) to its next stop, then record it."""
@@ -959,6 +1005,10 @@ class ProjectThreads:
                 # A new thread, or one with no worker in this process (a restart since): a fresh run, on
                 # the thread's own session when it has one.
                 session = thread.get("session_id") if kind != "start" else ""
+                if not session and message and kind in ("continue", "answer") and message not in (thread.get("context") or ""):
+                    # No session to say it in (cut off since, or a restart before it had one): it goes in
+                    # with the task, or the worker would start again without ever hearing it.
+                    thread = self.store.update(tid, context="\n".join(x for x in (thread.get("context"), f"What's asked now: {message}") if x))
                 opening = None
                 if session and kind == "answer":
                     opening = {"type": "vision_task_answer", "answer": message, "granted": [], "still_denied": []}
@@ -995,9 +1045,9 @@ class ProjectThreads:
         if self._hold(tid, kind, message, run):
             return
         latest = self.store.get(tid) or thread
-        if latest.get("next_model") and self._handoff(latest, latest["next_model"], 0, "Manual switch", run, latest.get("next_effort")):
+        if latest.get("next_model") and self._handoff(latest, latest["next_model"], 0, "Manual switch", run, latest.get("next_effort"), kind=kind):
             return
-        if run.state == "failed" and self._retry_limit(latest, run.provider_error, run):
+        if run.state == "failed" and self._retry_limit(latest, run.provider_error, run, kind=kind):
             return
         self._record(tid, run, kind, began)
 
@@ -1142,6 +1192,14 @@ class ProjectThreads:
             # Its session has grown heavy or gone cold: carrying it on would reread all of it at every call.
             # A fresh session in the same folder, handed what the thread did and what's asked now, costs a fraction.
             changes, kind = self._fresh(thread, why, message), "start"
+        elif kind == "continue" and not thread.get("session_id"):
+            # No session to carry on (cut off by a limit and stopped, or it failed before it had one): a
+            # fresh one, told what's asked now, and what it did before if it did anything.
+            if has_worked(thread):
+                changes = self._fresh(thread, "its last one was cut off", message)
+            else:
+                changes = {"context": "\n".join(x for x in (thread.get("context"), f"Added before it started: {message}") if x)}
+            kind = "start"
         t = self.store.update(thread["id"], state="working", queued=True, question="", error="", reported=True,
                               pending={"kind": kind, "message": message}, **changes)
         self._changed(t)
@@ -1160,7 +1218,7 @@ class ProjectThreads:
         why = STOPPED["coordinator" if by == "coordinator" else "hand"]
         if thread.get("queued"):
             t = self.store.update(thread["id"], state="idle", queued=False, paused=False, pending=None, activity="", retry_at=0,
-                                  error=why + (" before it started" if not thread.get("session_id") else ""))
+                                  error=why + ("" if has_worked(thread) else " before it started"))
             return self._changed(t)
         if thread.get("run_id"):
             with self._lock:
