@@ -2675,6 +2675,9 @@ class ChatScreen:
         self.can_steer_fn: Callable[[], bool] = lambda: False  # can Ctrl-X send into the running reply?
         self._qsel: int | None = None  # the strip row ↑ picked (index among the shown messages)
         self._qedit: dict | None = None  # the message pulled into the box to edit: {"item", "index"}
+        self.voice_status = ""
+        self.voice_key = None
+        self.voice_cancel = None
         self.on_submit: Callable[[str], None] = lambda text: None
         # Enter on an empty box (push-to-talk in /talk: starts and stops recording); True = consumed
         self.on_empty_enter: Callable[[], bool] = lambda: False
@@ -2757,7 +2760,14 @@ class ChatScreen:
         shell = Condition(lambda: self.shell_mode)
         empty_box = Condition(lambda: not self.area.text)
 
-        @kb.add("!", filter=~overlay & ~shell & empty_box & ~picking & ~editing)
+        voice_active = Condition(lambda: bool(self.voice_status))
+        voice_connected = Condition(lambda: self.voice_key is not None)
+
+        @kb.add("f4", filter=voice_connected & ~overlay & ~shell & ~picking & ~editing & (~menu_open | voice_active))
+        def _voice_key(event):
+            self.voice_key()
+
+        @kb.add("!", filter=~voice_active & ~overlay & ~shell & empty_box & ~picking & ~editing)
         def _shell_on(event):
             self.shell_mode = True
 
@@ -2881,6 +2891,11 @@ class ChatScreen:
         def _eof(event):
             if not self.area.text and not self.on_quit():
                 event.app.exit(result=("quit",))
+
+        @kb.add("escape", filter=voice_active & ~overlay, eager=True)
+        @kb.add("c-c", filter=voice_active & ~overlay)
+        def _cancel_voice(event):
+            self.voice_cancel()
 
         @kb.add("pageup")
         def _pgup(event):
@@ -3393,6 +3408,8 @@ class ChatScreen:
 
     def _status_text(self):
         self._sync_title()
+        if self.voice_status:
+            return FormattedText([("class:status.key", "  " + self.voice_status)])
         if self._notice_active():
             # A notice takes the whole row: the usual status line is long enough that a message
             # appended to its end can land off-screen, and the point is that it gets seen.
@@ -3605,6 +3622,8 @@ class ChatScreen:
         ``now`` (Ctrl-X) sends them into it.  ``busy`` is also used for operations which cannot
         accept a message (model switches, usage lookups and voice warm-up), so those retain the old guard.
         """
+        if self.voice_status and text.strip() != "/claudevoice off":
+            return
         if self._qedit is not None and not text.lstrip().startswith("/"):
             if now and text.strip():  # Ctrl-X on an edited message: into the running reply now
                 edit, self._qedit = self._qedit, None
@@ -4007,6 +4026,8 @@ class ChatScreen:
 
         def set_focus(on: bool) -> None:
             self.focused = on
+            if not on and self.voice_status and self.voice_cancel:
+                self.voice_cancel()
             self.focus_reported = True
 
         parser.feed = lambda data: feed(strip_focus_reports(data, set_focus))

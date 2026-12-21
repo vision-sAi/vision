@@ -36,7 +36,12 @@ def forward(folder, event):
 
 def hook():
     try:
-        accepted = forward(Path(sys.argv[1]), json.load(sys.stdin.buffer))
+        folder = Path(sys.argv[1])
+        event = json.load(sys.stdin.buffer)
+        if event.get("hook_event_name") == "SessionStart":
+            (folder / "ready").touch()
+            return
+        accepted = forward(folder, event)
     except Exception:
         accepted = False
     reason = "Inserted in Vision's draft." if accepted else "Vision draft unavailable. Check Vision before retrying."
@@ -46,7 +51,9 @@ def hook():
 
 
 class DraftBridge:
-    def __init__(self, screen):
+    def __init__(self, screen, *, interactive=False):
+        self.terminal = None
+        self.closed = False
         self.screen = screen
         self.temp = tempfile.TemporaryDirectory(prefix="vision-voice-")
         self.folder = Path(self.temp.name)
@@ -55,13 +62,23 @@ class DraftBridge:
                               self.folder.as_posix()])
         handler = {"type": "command", "command": command, "timeout": 8}
         settings = {"hooks": {"UserPromptSubmit": [{"hooks": [handler]}]}}
+        if interactive:
+            settings["voice"] = {"enabled": True, "mode": "tap"}
+            settings["hooks"]["SessionStart"] = [{"hooks": [handler]}]
         self.settings.write_text(json.dumps(settings), encoding="utf-8")
         self.task = screen.app.create_background_task(self.receive())
+
+    def connect(self, executable):
+        from vision.voice_terminal import VoiceTerminal
+
+        self.terminal = VoiceTerminal(self, [executable, "--settings", str(self.settings)])
 
     async def receive(self):
         while True:
             await asyncio.sleep(0.1)
             screen = self.screen
+            if self.terminal and self.terminal.phase not in ("recording", "waiting"):
+                continue
             if (screen.shell_mode or screen._picker or screen._form or screen._qsel is not None
                     or screen._qedit is not None):
                 continue
@@ -77,11 +94,18 @@ class DraftBridge:
                     path.unlink()
                     buf.insert_text(prefix + words + suffix, fire_event=False)
                     path.with_suffix(".ok").touch()
+                    if self.terminal:
+                        self.terminal.ready()
                     screen.notice("Claude Code draft received. Enter to send.")
                 except OSError:
                     continue
 
     def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.terminal:
+            self.terminal.close()
         self.task.cancel()
         self.temp.cleanup()
 

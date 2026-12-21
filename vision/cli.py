@@ -944,7 +944,7 @@ def _menu_commands(cfg: Config, brain_ref: Callable[[], object]) -> list[SlashCo
         SlashCommand("project", "make this chat a project: work that runs on in threads after you leave (/project <goal>, or the goal is what you first asked)"),
         SlashCommand("threads", "a project chat's threads and what each is doing (/threads all: closed ones too)"),
         SlashCommand("tell", "message one of a project chat's threads: /tell <thread> <text>"),
-        SlashCommand("claudevoice", "connect Claude Code dictation to this draft (/claudevoice off to disconnect)"),
+        SlashCommand("claudevoice", "F4 to start and stop Claude dictation (/claudevoice off to disconnect)"),
         SlashCommand("speak", "toggle spoken replies"),
         SlashCommand("voice", "change the voice, or switch it off to free the GPU (/voice off, /voice on)",
                      lambda: [("on", "load the voice and speech recognition again"), ("off", "unload them: nothing speaks or listens, the GPU is free")]
@@ -3222,17 +3222,28 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         elif cmd == "claudevoice":
             from vision.claude_dictation import DraftBridge
 
+            if arg not in ("", "manual", "off"):
+                note("use /claudevoice, /claudevoice off or /claudevoice manual")
+                return
+            if old := state.pop("claudevoice", None):
+                old.close()
             if arg == "off":
-                if bridge := state.pop("claudevoice", None):
+                note("Claude Code draft input off.")
+                return
+            interactive = sys.platform == "win32" and not arg
+            bridge = state["claudevoice"] = DraftBridge(screen, interactive=interactive)
+            if interactive:
+                from vision.brain import find_claude
+
+                try:
+                    bridge.connect(find_claude())
+                except Exception as exc:
                     bridge.close()
-                note("Claude Code draft input off. Close the dictation terminal.")
+                    note(f"Couldn't start Claude voice: {escape(str(exc))}. Try /claudevoice manual.")
             else:
-                if not state.get("claudevoice"):
-                    state["claudevoice"] = DraftBridge(screen)
-                path = escape(str(state["claudevoice"].settings))
+                path = escape(str(bridge.settings))
                 note(f'In a separate terminal run: claude --settings "{path}"')
-                note("Use /voice hold there. Every submitted prompt goes to this draft, including typed text. "
-                     "Test with harmless text first and check for the block message.")
+                note("Use /voice hold there. Every submitted prompt goes to this draft, including typed text.")
         elif cmd == "voice" and arg.strip().lower() in ("on", "off"):
             voice_power(arg.strip().lower() == "on")
         elif cmd == "voice":

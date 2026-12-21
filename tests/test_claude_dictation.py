@@ -2,6 +2,7 @@ import asyncio
 import json
 import shlex
 import subprocess
+import sys
 import unittest
 from unittest.mock import Mock
 
@@ -48,3 +49,64 @@ class TestClaudeDictation(unittest.IsolatedAsyncioTestCase):
         self.bridge.close()
         self.assertIn("unavailable", await self.submit({"hook_event_name": "UserPromptSubmit", "prompt": "hello"}))
         self.assertEqual(self.screen.area.text, "")
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows ConPTY")
+class TestVoiceTerminal(unittest.IsolatedAsyncioTestCase):
+    async def test_tap_to_draft(self):
+        from prompt_toolkit.application.current import set_app
+        from prompt_toolkit.key_binding.key_processor import KeyPress
+        from prompt_toolkit.keys import Keys
+        from vision.voice_terminal import VoiceTerminal
+
+        self.enterContext(create_app_session(input=DummyInput(), output=DummyOutput()))
+        screen = ChatScreen("", lambda: "")
+        screen.on_submit = Mock()
+        screen._set_text("existing")
+        bridge = DraftBridge(screen, interactive=True)
+        self.addCleanup(bridge.close)
+        fake = bridge.folder / "fake.py"
+        fake.write_text("""
+import json, msvcrt, shlex, subprocess
+from pathlib import Path
+settings = json.loads(Path(__file__).with_name('settings.json').read_text())
+assert settings['voice'] == {'enabled': True, 'mode': 'tap'}
+def emit(event):
+    cmd = settings['hooks'][event][0]['hooks'][0]['command']
+    body = dict(hook_event_name=event, prompt='one two three')
+    return subprocess.check_output(shlex.split(cmd), input=json.dumps(body).encode())
+emit('SessionStart')
+while True:
+    assert msvcrt.getwch() == ' '
+    assert msvcrt.getwch() == ' '
+    assert json.loads(emit('UserPromptSubmit'))['decision'] == 'block'
+""", encoding="utf-8")
+        term = bridge.terminal = VoiceTerminal(bridge, [sys.executable, str(fake)])
+
+        def press(key):
+            with set_app(screen.app):
+                processor = screen.app.key_processor
+                processor.feed(KeyPress(key))
+                processor.process_keys()
+
+        async def ready():
+            async with asyncio.timeout(6):
+                while term.phase != "ready":
+                    self.assertNotEqual(term.phase, "closed")
+                    await asyncio.sleep(0.05)
+
+        await ready()
+        for i in (1, 2):
+            press(Keys.F4)
+            self.assertEqual(term.phase, "recording")
+            press(Keys.ControlM)
+            screen.on_submit.assert_not_called()
+            press(Keys.F4)
+            self.assertEqual(term.phase, "waiting")
+            await ready()
+            self.assertEqual(screen.area.text, "existing" + " one two three" * i)
+        press(Keys.F4)
+        press(Keys.Escape)
+        self.assertTrue(bridge.closed)
+        self.assertFalse(screen.voice_status)
+        screen.on_submit.assert_not_called()
