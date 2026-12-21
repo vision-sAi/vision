@@ -1,0 +1,90 @@
+"""Opt-in Claude Code UserPromptSubmit bridge. Also runs as a standalone hook."""
+import asyncio
+import json
+import shlex
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+
+def forward(folder, event):
+    if event.get("hook_event_name") != "UserPromptSubmit":
+        raise ValueError("Unexpected hook")
+    prompt = event["prompt"]
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("Empty prompt")
+    target = folder / (uuid.uuid4().hex + ".draft")
+    partial = target.with_suffix(".tmp")
+    ack = target.with_suffix(".ok")
+    try:
+        partial.write_text(prompt, encoding="utf-8")
+        partial.replace(target)
+        for _ in range(60):
+            if ack.exists():
+                return True
+            if not folder.exists():
+                return False
+            time.sleep(0.05)
+        return False
+    finally:
+        ack.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
+
+
+def hook():
+    try:
+        accepted = forward(Path(sys.argv[1]), json.load(sys.stdin.buffer))
+    except Exception:
+        accepted = False
+    reason = "Inserted in Vision's draft." if accepted else "Vision draft unavailable. Check Vision before retrying."
+    print(json.dumps({"decision": "block", "reason": reason, "hookSpecificOutput": {
+        "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True,
+    }}))
+
+
+class DraftBridge:
+    def __init__(self, screen):
+        self.screen = screen
+        self.temp = tempfile.TemporaryDirectory(prefix="vision-voice-")
+        self.folder = Path(self.temp.name)
+        self.settings = self.folder / "settings.json"
+        command = shlex.join([Path(sys.executable).as_posix(), "-I", Path(__file__).resolve().as_posix(),
+                              self.folder.as_posix()])
+        handler = {"type": "command", "command": command, "timeout": 8}
+        settings = {"hooks": {"UserPromptSubmit": [{"hooks": [handler]}]}}
+        self.settings.write_text(json.dumps(settings), encoding="utf-8")
+        self.task = screen.app.create_background_task(self.receive())
+
+    async def receive(self):
+        while True:
+            await asyncio.sleep(0.1)
+            screen = self.screen
+            if (screen.shell_mode or screen._picker or screen._form or screen._qsel is not None
+                    or screen._qedit is not None):
+                continue
+            for path in self.folder.glob("*.draft"):
+                try:
+                    words = " ".join(path.read_text(encoding="utf-8").split())
+                    buf = screen.area.buffer
+                    left, right = buf.document.text_before_cursor, buf.document.text_after_cursor
+                    if buf.text.lstrip().startswith("/") or words.startswith(("/", "!")):
+                        continue
+                    prefix = " " if left and not left[-1].isspace() else ""
+                    suffix = " " if right and right[0].isalnum() else ""
+                    path.unlink()
+                    buf.insert_text(prefix + words + suffix, fire_event=False)
+                    path.with_suffix(".ok").touch()
+                    screen.notice("Claude Code draft received. Enter to send.")
+                except OSError:
+                    continue
+
+    def close(self):
+        self.task.cancel()
+        self.temp.cleanup()
+
+
+if __name__ == "__main__":
+    hook()
