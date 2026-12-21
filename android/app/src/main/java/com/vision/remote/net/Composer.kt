@@ -18,6 +18,7 @@ import androidx.core.content.edit
 import android.content.SharedPreferences
 import com.vision.remote.core.Message
 import com.vision.remote.core.Outgoing
+import com.vision.remote.core.spaced
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -131,10 +132,16 @@ class Composer(
         shell = false
     }
 
-    /** Dictated: after what is there already. */
-    fun add(words: String) {
-        val typed = text.text.toString()
-        text.setTextAndPlaceCursorAtEnd(if (typed.isEmpty() || typed.last().isWhitespace()) typed + words else "$typed $words")
+    /** The caret is in the field. */
+    var focused = false
+
+    /** Dictated: where the caret is (over what is selected, as typing goes), or after what is there when it isn't in the field. */
+    fun add(words: String) = text.edit {
+        val from = if (focused) selection.min else length
+        val to = if (focused) selection.max else length
+        val piece = spaced(words, asCharSequence().getOrNull(from - 1), asCharSequence().getOrNull(to))
+        replace(from, to, piece)
+        placeCursorBeforeCharAt(from + piece.length)
     }
 
     /** A message that comes back (taken out of the queue, or never sent) goes above whatever has been typed since. */
