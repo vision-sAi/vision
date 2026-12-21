@@ -174,6 +174,7 @@
       case "paste_files": return scene.clipboard ?? [];
       case "speak": (window.__spoken ??= []).push(args.text); return WAV;
       case "voice_open":
+        window.__voiceOpens = (window.__voiceOpens || 0) + 1;
         window.__voice = (type, text) => args.events.onmessage(JSON.stringify({ type, text }));
         setTimeout(() => window.__voice("ready"), 15);
         return;

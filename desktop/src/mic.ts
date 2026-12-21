@@ -117,7 +117,7 @@ function draw() {
     : `Hold to dictate, or click to start and stop (${keys()})`);
   if (claude()) b.title = "Claude Code dictation - " + b.title;
   b.querySelector(".mic-label")!.textContent = claude() && state !== "idle"
-    ? ({ starting: "Opening Claude...", listening: "Listening", finishing: "Finishing..." })[state]
+    ? ({ starting: "Getting ready...", listening: "Listening", finishing: "Finishing..." })[state]
     : live && askedAt && Date.now() - askedAt > SLOW_MS ? "Getting ready…" : "";
   b.style.setProperty("--level", live ? level.toFixed(2) : "0");
 }
@@ -180,7 +180,11 @@ function beginClaude() {
       failed(id, text || "Claude Code dictation closed. Check that local Vision is up to date.");
     } else if (type === "starting") {
       setupText = text;
-      if (setupBox) setupClaude(text);
+      if (!text) {
+        setupBox?.close();
+        setupBox?.remove();
+        setupBox = null;
+      } else if (setupBox) setupClaude(text);
       else if (!timer) timer = window.setTimeout(() => {
         timer = 0;
         if (session === id && state === "starting" && setupText) setupClaude(setupText);
