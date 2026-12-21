@@ -344,7 +344,8 @@ class ThreadRunTest(ThreadsTestBase):
     def test_a_message_to_a_thread_that_never_got_going_is_added_to_its_brief(self):
         pt = self.threads(scout_backups="opus")
         first = FakeWorker()
-        first.ask = lambda *a, **kw: Turn(is_error=True, error="You've hit your 5-hour limit")  # refused at the door
+        # Refused at the door, after a wait: the wait is no work, so it doesn't read as a thread that has had a go.
+        first.ask = lambda *a, **kw: time.sleep(0.1) or Turn(is_error=True, error="You've hit your 5-hour limit")
         second = FakeWorker(session="second")
         self.workers = [first, second]
         with patch("vision.providers.enabled", return_value=[]):

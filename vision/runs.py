@@ -935,6 +935,10 @@ class ProjectThreads:
                      "findings": [], "changes": [], "duration_s": round(max(0.0, time.time() - began), 1) if began else 0.0,
                      "tokens_in": run.input_tokens, "tokens_out": run.output_tokens}
             thread = {**thread, "runs": [*(thread.get("runs") or []), entry]}
+        elif run is not None:
+            # Refused at the door: the wait for that answer is no work, so it neither counts as time worked
+            # nor makes the thread read as one that has had a go.
+            thread = {**thread, "began_at": 0}
         if has_worked(thread):
             fresh = self._fresh(thread, reason, asked or "Continue the unfinished work.")
         else:
