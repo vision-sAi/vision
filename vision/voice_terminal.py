@@ -1,7 +1,30 @@
 """Interactive Windows terminal for Claude Code's tap-to-dictate mode."""
 import asyncio
+import re
 import signal
 import threading
+
+
+# Only the bottom input, never a previous turn or the recording footer.
+_PROMPT = re.compile(r"^\s*[\u276f\u203a>]\s*(.*)$")
+_RULE = re.compile(r"^\s*[\u2500\u2501\u254c\u2550-]{4,}")
+_METER = re.compile(r"[\u2580-\u259f]+$")
+
+
+def prompt_words(rows):
+    for i in reversed(range(len(rows))):
+        match = _PROMPT.match(rows[i])
+        if not match:
+            continue
+        parts = [match[1].strip()]
+        for line in rows[i + 1:]:
+            if not line.strip() or _RULE.match(line) or not line.startswith(" "):
+                break
+            if "tap to send" in line.lower() or "? for shortcuts" in line:
+                break
+            parts.append(line.strip())
+        return _METER.sub("", " ".join(parts)).strip()
+    return ""
 
 
 class VoiceTerminal:
@@ -33,19 +56,29 @@ class VoiceTerminal:
             while self.phase != "closed":
                 # pywinpty returns an empty string for a keepalive, raises EOFError on exit.
                 data = self.child.read(4096)
-                if data and self.phase == "starting":
-                    self.loop.call_soon_threadsafe(self.render_setup, data)
+                if data:
+                    self.loop.call_soon_threadsafe(self.render, data)
         except (EOFError, OSError, ValueError):
             pass
         finally:
             if not self.loop.is_closed():
                 self.loop.call_soon_threadsafe(self.cancel, "Claude Code voice closed")
 
-    def render_setup(self, data):
+    def render(self, data):
+        if self.phase == "closed":
+            return
+        # Keep the terminal grid across turns: Claude redraws only changed cells.
+        self.parser.feed(data)
+        if self.phase == "recording":
+            words = prompt_words(self.display.display)
+            if words == self.baseline:
+                return
+            self.baseline = None
+            if words != self.screen.voice_preview:
+                self.screen.voice_preview = words
+                self.screen.app.invalidate()
         if self.phase != "starting":
             return
-        # Render only the startup screen. Never replay terminal escapes into Vision.
-        self.parser.feed(data)
         text = "\n".join(row.rstrip() for row in self.display.display).strip()
         if text and not self.screen.voice_setup:
             self.status("Claude setup: arrows to select, F2 sends Enter, Esc cancels", 120)
@@ -79,7 +112,8 @@ class VoiceTerminal:
         self.phase = "ready"
         self.screen.voice_setup = ""
         self.screen.voice_setup_key = None
-        self.parser = self.display = None
+        self.screen.voice_preview = ""
+        self.baseline = ""
         self.status("")
         self.screen.notice("F4 to dictate with Claude Code. F4 again to finish.")
 
@@ -101,6 +135,7 @@ class VoiceTerminal:
             self.cancel("Claude Code disconnected. Run /claudevoice again.")
             return
         if self.phase == "ready":
+            self.baseline = prompt_words(self.display.display)
             self.phase = "recording"
             self.status("Claude mic requested - speak 3+ words - F4 to finish, Esc to cancel", 60)
         else:
@@ -114,6 +149,7 @@ class VoiceTerminal:
 
     def close(self):
         self.phase = "closed"
+        self.screen.voice_preview = ""
         self.screen.voice_setup = ""
         self.screen.voice_setup_key = None
         self.parser = self.display = None

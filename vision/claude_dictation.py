@@ -50,6 +50,13 @@ def hook():
     }}))
 
 
+def draft_insert(document, words):
+    left, right = document.text_before_cursor, document.text_after_cursor
+    prefix = " " if left and not left[-1].isspace() else ""
+    suffix = " " if right and right[0].isalnum() else ""
+    return prefix + words + suffix
+
+
 class DraftBridge:
     def __init__(self, screen, *, interactive=False):
         self.terminal = None
@@ -86,13 +93,10 @@ class DraftBridge:
                 try:
                     words = " ".join(path.read_text(encoding="utf-8").split())
                     buf = screen.area.buffer
-                    left, right = buf.document.text_before_cursor, buf.document.text_after_cursor
                     if buf.text.lstrip().startswith("/") or words.startswith(("/", "!")):
                         continue
-                    prefix = " " if left and not left[-1].isspace() else ""
-                    suffix = " " if right and right[0].isalnum() else ""
                     path.unlink()
-                    buf.insert_text(prefix + words + suffix, fire_event=False)
+                    buf.insert_text(draft_insert(buf.document, words), fire_event=False)
                     path.with_suffix(".ok").touch()
                     if self.terminal:
                         self.terminal.ready()

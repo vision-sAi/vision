@@ -237,6 +237,28 @@ class Placeholder(Processor):
         return Transformation(list(ti.fragments) + [("class:placeholder", text)], lambda i: i, lambda d: min(d, end))
 
 
+class VoicePreview(Processor):
+    """Show provisional words at the caret without modifying history or the draft."""
+
+    def __init__(self, text_fn):
+        self.text_fn = text_fn
+
+    def apply_transformation(self, ti: TransformationInput) -> Transformation:
+        words = self.text_fn()
+        doc = ti.document
+        if not words or ti.lineno != doc.cursor_position_row:
+            return Transformation(ti.fragments)
+        from prompt_toolkit.layout.utils import explode_text_fragments
+        from vision.claude_dictation import draft_insert
+
+        text = draft_insert(doc, words)
+        at = ti.source_to_display(doc.cursor_position_col)
+        parts = list(explode_text_fragments(ti.fragments))
+        parts.insert(at, ("class:placeholder", text))
+        return Transformation(parts, lambda i: i if i < at else i + len(text),
+                              lambda i: i if i < at else max(at, i - len(text)))
+
+
 class WordWrap(Processor):
     """Make the input box wrap between words instead of mid-word.
 
@@ -2675,6 +2697,7 @@ class ChatScreen:
         self.can_steer_fn: Callable[[], bool] = lambda: False  # can Ctrl-X send into the running reply?
         self._qsel: int | None = None  # the strip row ↑ picked (index among the shown messages)
         self._qedit: dict | None = None  # the message pulled into the box to edit: {"item", "index"}
+        self.voice_preview = ""
         self.voice_status = ""
         self.voice_setup = ""
         self.voice_setup_key = None
@@ -2729,7 +2752,7 @@ class ChatScreen:
             multiline=True, wrap_lines=True, history=ConversationHistory(),
             prompt=lambda: [("class:shell.prompt", " " + SHELL_MARK)] if self.shell_mode else [("", " ")],
             height=Dimension(min=2, max=8), dont_extend_height=True, style="class:composer",
-            input_processors=[Placeholder(self._ghost), WordWrap()],
+            input_processors=[Placeholder(self._ghost), VoicePreview(self._voice_words), WordWrap()],
         )
         form_open = Condition(lambda: self._form is not None)
         picker_open = Condition(lambda: self._picker is not None)
@@ -3610,12 +3633,17 @@ class ChatScreen:
     def _set_text(self, text: str) -> None:
         self.area.buffer.document = Document(text, len(text))
 
+    def _voice_words(self):
+        if self._form or self._picker or self.shell_mode or self._qedit is not None:
+            return ""
+        return self.voice_preview
+
     def _ghost(self) -> str:
         """What sits grey in the empty box: the placeholder (not while a form or picker has the box, nor in
         shell mode)."""
         if self.shell_mode or self._form is not None or self._picker is not None or self._qsel is not None:
             return ""
-        return self.placeholder
+        return "" if self.voice_preview else self.placeholder
 
     def _run_shell(self, text: str) -> None:
         """Enter in shell mode: the line goes to on_shell to run, and the box is a message box again."""

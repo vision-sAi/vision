@@ -14,6 +14,17 @@ from vision.claude_dictation import DraftBridge
 from vision.ui import ChatScreen
 
 
+class TestPromptWords(unittest.TestCase):
+    def test_wrapped_prompt_without_footer_or_meter(self):
+        from vision.voice_terminal import prompt_words
+
+        rows = ["\u276f old", "  previous reply", "\u2500" * 30,
+                "\u276f this is", "  a draft\u2585", "\u2500" * 30, "  REC  tap to send"]
+        self.assertEqual(prompt_words(rows), "this is a draft")
+        self.assertEqual(prompt_words(rows + ["\u276f  \u2586"]), "")
+        self.assertEqual(prompt_words(["  REC  tap to send"]), "")
+
+
 class TestClaudeDictation(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.enterContext(create_app_session(input=DummyInput(), output=DummyOutput()))
@@ -40,6 +51,17 @@ class TestClaudeDictation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Inserted", reason)
         self.assertEqual(self.screen.area.text, "check caf\u00e9 & $HOME please")
         self.assertEqual(list(self.bridge.folder.iterdir()), [self.bridge.settings])
+
+    async def test_inline_preview(self):
+        screen = self.screen
+        screen._set_text("check please")
+        screen.area.buffer.cursor_position = 5
+        for words in ("the file", "the files"):
+            screen.voice_preview = words
+            row = screen.area.control.create_content(80, 5).get_line(0)
+            self.assertIn("check " + words + " please", "".join(part[1] for part in row))
+            self.assertEqual(screen.area.text, "check please")
+            self.assertEqual(screen.area.buffer.cursor_position, 5)
 
     async def test_invalid_input(self):
         self.assertIn("unavailable", await self.submit({}))
@@ -79,7 +101,9 @@ print('Trust this folder?', flush=True)
 assert msvcrt.getwch() == chr(13)
 emit('SessionStart')
 while True:
+    print(chr(10095) + ' ', flush=True)
     assert msvcrt.getwch() == ' '
+    print(chr(10095) + ' one too' + chr(9604), flush=True)
     assert msvcrt.getwch() == ' '
     assert json.loads(emit('UserPromptSubmit'))['decision'] == 'block'
 """, encoding="utf-8")
@@ -108,14 +132,24 @@ while True:
         for i in (1, 2):
             press(Keys.F4)
             self.assertEqual(term.phase, "recording")
+            async with asyncio.timeout(3):
+                while screen.voice_preview != "one too":
+                    await asyncio.sleep(0.05)
+            self.assertEqual(screen.area.text, "existing" + " one two three" * (i - 1))
             press(Keys.ControlM)
             screen.on_submit.assert_not_called()
             press(Keys.F4)
             self.assertEqual(term.phase, "waiting")
             await ready()
+            self.assertEqual(screen.voice_preview, "")
             self.assertEqual(screen.area.text, "existing" + " one two three" * i)
         press(Keys.F4)
+        async with asyncio.timeout(3):
+            while screen.voice_preview != "one too":
+                await asyncio.sleep(0.05)
         press(Keys.Escape)
+        self.assertEqual(screen.voice_preview, "")
+        self.assertEqual(screen.area.text, "existing one two three one two three")
         self.assertTrue(bridge.closed)
         self.assertFalse(screen.voice_status)
         screen.on_submit.assert_not_called()
