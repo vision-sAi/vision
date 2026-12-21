@@ -197,6 +197,12 @@ class PreviewsTest(unittest.TestCase):
         self.shot = Path(d.name) / "shot.png"
         self.shot.write_bytes(b"png")
 
+    def test_two_kept_in_the_same_instant_have_files_of_their_own(self):
+        with patch.object(projects.time, "time", return_value=1_797_800_000.0):
+            kept = [projects.add_preview(self.folder, {"id": "aa", "title": "Dealer"}, self.shot, str(n))[0] for n in range(3)]
+        self.assertEqual(len({p["path"] for p in kept}), 3)
+        self.assertTrue(all(Path(p["path"]).is_file() for p in kept))
+
     def test_kept_copies_are_capped_and_the_oldest_go(self):
         with patch.object(projects, "PREVIEW_KEEP", 2):
             first, dropped = projects.add_preview(self.folder, {"id": "aa", "title": "Dealer"}, self.shot, "  one\n two ")

@@ -707,11 +707,16 @@ def add_preview(folder: Path, thread: dict, picture: Path, caption: str, after: 
     now = time.time()
     keep = folder / PREVIEWS_DIR
     keep.mkdir(parents=True, exist_ok=True)
-    dest = keep / f"{int(now * 1000)}-{thread['id']}{picture.suffix.lower()}"
-    shutil.copyfile(picture, dest)
-    record = {"at": round(now, 1), "thread": thread["id"], "title": thread.get("title") or "",
-              "caption": _cut(" ".join(str(caption or "").split()), PREVIEW_CAPTION), "path": str(dest), "after": after}
+    name, kind = f"{int(now * 1000)}-{thread['id']}", picture.suffix.lower()
     with _previews_lock:
+        # A name of its own, however close together two are kept: one must never be written over another's
+        # file, or dropping the older record would take the newer one's picture with it.
+        dest, n = keep / (name + kind), 1
+        while dest.exists():
+            dest, n = keep / f"{name}-{n}{kind}", n + 1
+        shutil.copyfile(picture, dest)
+        record = {"at": round(now, 1), "thread": thread["id"], "title": thread.get("title") or "",
+                  "caption": _cut(" ".join(str(caption or "").split()), PREVIEW_CAPTION), "path": str(dest), "after": after}
         kept = previews(folder) + [record]
         dropped = [old["path"] for old in kept[:-PREVIEW_KEEP]]
         tmp = folder / (PREVIEWS_FILE + ".tmp")
