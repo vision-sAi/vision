@@ -189,6 +189,73 @@ class CoordinatorTest(unittest.TestCase):
             self.assertLess(len(shown), len(lines))
 
 
+class PreviewsTest(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.folder = Path(d.name) / "p1"
+        self.shot = Path(d.name) / "shot.png"
+        self.shot.write_bytes(b"png")
+
+    def test_two_kept_in_the_same_instant_have_files_of_their_own(self):
+        with patch.object(projects.time, "time", return_value=1_797_800_000.0):
+            kept = [projects.add_preview(self.folder, {"id": "aa", "title": "Dealer"}, self.shot, str(n))[0] for n in range(3)]
+        self.assertEqual(len({p["path"] for p in kept}), 3)
+        self.assertTrue(all(Path(p["path"]).is_file() for p in kept))
+
+    def test_kept_copies_are_capped_and_the_oldest_go(self):
+        with patch.object(projects, "PREVIEW_KEEP", 2):
+            first, dropped = projects.add_preview(self.folder, {"id": "aa", "title": "Dealer"}, self.shot, "  one\n two ")
+            self.assertEqual((first["caption"], dropped), ("one two", []))
+            projects.add_preview(self.folder, {"id": "aa", "title": "Dealer"}, self.shot, "two")
+            _, dropped = projects.add_preview(self.folder, {"id": "bb", "title": "Chaser"}, self.shot, "")
+        self.assertEqual(dropped, [first["path"]])
+        self.assertFalse(Path(first["path"]).exists())
+        kept = projects.previews(self.folder)
+        self.assertEqual([(p["thread"], p["caption"]) for p in kept], [("aa", "two"), ("bb", "")])
+        self.assertTrue(all(Path(p["path"]).is_file() for p in kept))
+        self.assertEqual(projects.preview_text(kept[1]), "Chaser")
+
+    def test_a_reloaded_chat_gets_its_previews_back_where_they_were(self):
+        rows = [{"role": "user", "text": "make him  look dead"}, {"role": "assistant", "text": "On it."},
+                {"role": "user", "text": "and the eyes"}, {"role": "assistant", "text": "Clouding them."}]
+        now = 1_000_000.0
+        recs = [dict(at=now - 50, thread="aa", title="Dealer", caption="skin", path=str(self.shot), after=projects.row_mark(rows[1])),
+                dict(at=now - 40, thread="aa", title="Dealer", caption="eyes", path=str(self.shot) + "2", after=projects.row_mark(rows[1])),
+                dict(at=now - 30, thread="aa", title="Dealer", caption="gone", path=str(self.shot) + "-missing", after=""),
+                dict(at=now - 20, thread="bb", title="Chaser", caption="run", path=str(self.shot) + "3", after="user:not-in-this-chat"),
+                dict(at=now - 3 * 86400, thread="bb", title="Chaser", caption="old", path=str(self.shot) + "4", after="user:not-in-this-chat")]
+        for n in "234":
+            Path(str(self.shot) + n).write_bytes(b"png")
+        out = projects.with_previews(rows, recs, now=now)
+        self.assertEqual([r.get("text") for r in out],
+                         ["make him  look dead", "On it.", "Dealer: skin", "Dealer: eyes", "and the eyes", "Clouding them.", "Chaser: run"])
+        self.assertEqual(out[2], {"role": "note", "text": "Dealer: skin", "picture": str(self.shot), "thread": "aa"})
+        self.assertEqual(projects.with_previews(out, recs, now=now), out)  # one already there isn't added twice
+        # Whitespace laid out differently by a reload still finds its row.
+        self.assertEqual(projects.row_mark({"role": "user", "text": "make him look\n dead"}), projects.row_mark(rows[0]))
+
+    def test_the_coordinator_is_told_the_newest_few(self):
+        now = 1_000_000.0
+        recs = [dict(at=now - 2 * 86400, thread="aa", title="Dealer", caption="stale", path="/p/0.png")]
+        recs += [dict(at=now - 120 * (7 - n), thread="aa", title="Dealer", caption=f"pass {n}", path=f"/p/{n}.png") for n in range(1, 8)]
+        lines = projects.previews_shown(recs, now=now)
+        self.assertEqual(lines[0], "- aa · Dealer · “pass 7” · just now · /p/7.png")
+        self.assertEqual(lines[1], "- aa · Dealer · “pass 6” · 2 min ago · /p/6.png")
+        self.assertEqual(len(lines), 5)
+        self.assertFalse(any("stale" in line for line in lines))
+        with patch.object(projects.time, "time", return_value=now):
+            block = projects.status_block({"id": "p1"}, [], [], [{"name": "7.png", "path": "/p/7.png"}, {"name": "plan.md", "path": "/p/plan.md"}], shows=recs)
+        self.assertIn("- aa · Dealer · “pass 7” · just now · /p/7.png", block)
+        self.assertIn("Library (newest): plan.md (/p/plan.md)", block)
+        self.assertNotIn("7.png (/p/7.png)", block)
+
+    def test_the_coordinator_is_told_what_to_do_with_a_reaction(self):
+        text = prompt_section({"id": "p1", "title": "Cast", "goal": "Dress the dealer", "settings": dict(SETTINGS)})
+        self.assertIn("Threads show the user previews as they work", text)
+        self.assertIn("pass it on to that thread at once with `vision thread tell <id>", text)
+
+
 class StoreTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

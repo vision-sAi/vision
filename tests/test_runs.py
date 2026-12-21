@@ -237,6 +237,13 @@ class ThreadRunTest(ThreadsTestBase):
             wait_for(lambda: len(self.stops) == 4)
             self.assertEqual(pt.find(t["id"])["home_model"], "")
 
+    def test_a_thread_is_told_how_to_show_its_work(self):
+        pt = self.threads()
+        note = pt._note({"id": "98ec8f", "title": "The Dealer", "state": "working"})
+        self.assertIn('`vision thread preview 98ec8f <picture> "<caption>" --project p1`', note)
+        self.assertIn("Nothing waits on it", note)
+        self.assertIn("never every screenshot", note)
+
     def test_switch_running_thread_waits_for_worker_exit(self):
         pt = self.threads()
         gate = threading.Event()
@@ -1086,6 +1093,58 @@ class ServerTest(ThreadsTestBase):
                 self.assertEqual(response.status_code, 200, response.text)
                 switch.assert_called_once_with("111470", "gpt-6.3-astra", "medium")
 
+    def test_a_thread_preview_goes_into_the_chat_and_comes_back_after_a_reload(self):
+        from fastapi.testclient import TestClient
+
+        work = self.tmp / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        shot = work / "shot.png"
+        shot.write_bytes(b"\x89PNG first")
+        with TestClient(self.server.create_app(self.hub), headers=self.auth) as tc, tc.websocket_connect("/ws", headers=self.auth) as ws:
+            ws.receive_json()  # hello
+            p = tc.post("/projects", json={"goal": "Dress the dealer", "workdir": str(work)}).json()
+            chat = tc.post(f"/projects/{p['id']}/open", json={}).json()
+            pt = self.hub.project_threads(self.hub.projects.get(p["id"]))
+            pt.store.update("98ec8f", title="The Dealer", state="working", branch="vision/dealer")
+            url = f"/projects/{p['id']}/threads/98ec8f/preview"
+            with patch.object(_Brain, "ask", side_effect=AssertionError("a preview runs no model")):
+                r = tc.post(url, json={"path": str(shot), "caption": "first   skin pass"})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["shown"], "The Dealer: first skin pass")
+            note = self._drain(ws, lambda e: e["type"] == "note" and e.get("picture"))[-1]
+            self.assertEqual((note["chat"], note["thread"], note["text"]), (chat["chat"], "98ec8f", "The Dealer: first skin pass"))
+            kept = Path(note["picture"])
+            self.assertEqual(kept.parent, self.hub.projects.root / p["id"] / "previews")
+            shot.write_bytes(b"\x89PNG second")  # the thread goes on changing its own file
+            self.assertEqual(kept.read_bytes(), b"\x89PNG first")
+            row = {"role": "note", "text": "The Dealer: first skin pass", "picture": str(kept), "thread": "98ec8f"}
+            self.assertEqual(tc.get(f"/history?chat={chat['chat']}").json()[-1], row)
+            # The coordinator reads which thread showed what, and the Library has the picture with its caption.
+            status = self.hub.project_status(p["id"])
+            self.assertIn("Previews threads have shown the user", status)
+            self.assertIn(f"- 98ec8f · The Dealer · “first skin pass” · just now · {kept}", status)
+            self.assertNotIn("Library (newest)", status)  # listed once, as a preview
+            library = tc.get(f"/library?project={p['id']}").json()
+            self.assertEqual([(e["caption"], e.get("thread")) for e in library if e["path"] == str(kept)], [("first skin pass", "98ec8f")])
+            # One a minute from a thread; only pictures; only from a thread still open.
+            again = tc.post(url, json={"path": str(shot)})
+            self.assertEqual(again.status_code, 429)
+            self.assertIn("visibly changed", again.json()["detail"])
+            (work / "notes.txt").write_text("x")
+            self.assertEqual(tc.post(url, json={"path": str(work / "notes.txt")}).status_code, 400)
+            self.assertEqual(tc.post(url, json={"path": str(work / "nope.png")}).status_code, 404)
+            # A restart reads the chat from its session, which keeps no notes: the preview is put back.
+            live = self.hub.project_chat(self.hub.projects.get(p["id"]))
+            live.reset_history()
+            said = [{"role": "user", "text": "make him look dead a week"}, {"role": "assistant", "text": "On it."}]
+            with patch("vision.sessions.session_history", return_value=list(said)):
+                self.assertEqual(live.history(), [*said, row])
+                self.assertEqual(live.history(), [*said, row])  # once, however often it's read
+            live._transcript, live._previews_in = list(said), False  # as a restart's journal hands it over
+            self.assertEqual(live.history(), [*said, row])
+            pt.store.update("98ec8f", state="resolved")
+            self.assertEqual(tc.post(url, json={"path": str(shot)}).status_code, 409)
+
     def test_scout_coordination_stays_in_the_folder(self):
         a, b, c = [self.hub.project_threads({"id": name, "title": name, "workdirs": [str(self.tmp / folder)]})
                    for name, folder in (("first", "work"), ("second", "work"), ("other", "elsewhere"))]
@@ -1215,6 +1274,23 @@ class ServerTest(ThreadsTestBase):
             self.hub.thread_stopped(p["id"], {**failing, "last_stop": "failed"})  # still failing: no second push
             self.assertEqual(push.call_count, 2)
 
+    def test_the_push_of_a_stopped_thread_carries_the_picture_it_showed_last(self):
+        from vision.projects import add_preview
+
+        p = self.hub.projects.upsert({"goal": "Calendar", "workdirs": [str(self.tmp / "work")]})
+        folder = self.hub.projects.root / p["id"]
+        shot = self.tmp / "shot.png"
+        shot.write_bytes(b"png")
+        add_preview(folder, {"id": "t1", "title": "A"}, shot, "first pass")
+        mine, _ = add_preview(folder, {"id": "t2", "title": "B"}, shot, "the month view")
+        ready = {"id": "t2", "title": "B", "state": "ready_for_review", "last_result": DONE}
+        with patch.object(self.hub, "push") as push:
+            self.hub.thread_stopped(p["id"], ready)
+            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2", "picture": mine["path"]})
+            os.remove(mine["path"])  # dropped since: the notification goes without one
+            self.hub.thread_stopped(p["id"], ready)
+            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2"})
+
     def test_memory_pause_and_the_project_library_over_http(self):
         from fastapi.testclient import TestClient
 
@@ -1328,6 +1404,22 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(calls[1][1]["model"], "fable")
         self.assertEqual(calls[1][1]["effort"], "high")
+
+    def test_preview_sends_the_picture_by_its_full_path(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            shot = Path(d) / "shot.png"
+            shot.write_bytes(b"png")
+            result, calls = self._run("preview", "98ec8f", str(shot), "first", "skin", "pass", "--project", "p1",
+                                      answers=[{"id": "p1", "title": "Cast"}, {"shown": "The Dealer: first skin pass", "path": "x"}])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(calls[1][:2], ("/projects/p1/threads/98ec8f/preview",
+                                            {"path": os.path.abspath(str(shot)), "caption": "first skin pass"}))
+            self.assertIn("The Dealer: first skin pass", result.output)
+            result, calls = self._run("preview", "98ec8f", str(Path(d) / "none.png"), answers=[])
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertEqual(calls, [])  # nothing is asked of the server for a file that isn't there
 
     def test_switch_thread_from_coordinator(self):
         t = {"id": "111470", "model": "gpt-6.3-astra", "effort": "medium", "state": "working"}

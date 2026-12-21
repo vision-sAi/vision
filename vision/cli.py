@@ -5503,6 +5503,19 @@ def thread_model(ref: str, model: str, project: str = _PROJECT,
         console.print(f"{t['id']} {escape(t['model'])} {escape(t.get('effort') or '')} ({escape(_thread_state(t))})")
 
 
+@thread_app.command("preview")
+def thread_preview(ref: str = typer.Argument(..., help="The thread's id."),
+                   picture: str = typer.Argument(..., help="The picture to show: a PNG, JPEG, WebP or GIF file."),
+                   caption: list[str] = typer.Argument(None, help="A few words on what to look at."),
+                   project: str = _PROJECT):
+    """Show the user a picture of a thread's work so far, in the project's chat. Nothing waits on it."""
+    path = os.path.abspath(os.path.expanduser(picture))  # the server doesn't share this shell's folder
+    if not os.path.isfile(path):
+        raise SystemExit(f"no such picture: {picture}")
+    shown = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/preview", {"path": path, "caption": " ".join(caption or [])})
+    console.print(f"shown in the chat: {escape(shown['shown'])}")
+
+
 @thread_app.command("tell")
 def thread_tell(ref: str = typer.Argument(..., help="The thread's id, or the start of it."),
                 text: list[str] = typer.Argument(..., help="What to tell it."), project: str = _PROJECT):

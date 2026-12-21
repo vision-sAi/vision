@@ -494,7 +494,7 @@ enum ScoutWords {
         case "worried": return "Something failed"
         case "focused": return "Working"
         case "curious": return "Reading up"
-        case "proud": return "Landed something"
+        case "proud": return "Merged something"
         default: break
         }
         if project.leash == "on_call" { return "Resting" }
@@ -1042,7 +1042,7 @@ struct NeedRow: View {
                     Text(item.text).themeFont(.footnote).foregroundStyle(.secondary).lineLimit(4)
                 }
                 if item.canApply {
-                    Button("Apply") { apply() }
+                    Button("Merge") { apply() }
                         .themeFont(.subheadline, weight: .semibold)
                         .buttonStyle(.borderless)
                         .disabled(busy || client.connection != .online)
@@ -1056,7 +1056,7 @@ struct NeedRow: View {
         .onTapGesture(perform: onOpen)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if item.canApply {
-                Button { apply() } label: { Label("Apply", systemImage: "arrow.down.to.line") }.tint(.green)
+                Button { apply() } label: { Label("Merge", systemImage: "arrow.triangle.merge") }.tint(.green)
             }
         }
         .contextMenu {

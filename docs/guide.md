@@ -914,6 +914,13 @@ to the running coordinator when its model supports live input. With Claude Code,
 to move foreground shell commands and subagents into the background so the same chat can answer
 while they finish. If the model can't take a message yet, it stays queued.
 
+A thread whose work is judged by eye (a model, an animation, a screen) shows it as it goes: a
+**preview**, one picture and a few words, put straight into the project's chat. Nothing waits on it
+and no model runs to post it. Say what you think in the chat and the coordinator passes it to that
+thread while it is still working. Previews are kept with the project (the newest 60) and listed in
+its Library; a thread shows at most one a minute. When that thread stops, the iPhone's notification
+of it carries the picture it showed last.
+
 Threads add what they decide to the **project memory** (`memory.md`), which the coordinator and every
 later thread see. A thread can build on earlier ones (`--after`). It gets their results, never their
 transcripts. Files threads make for you, and what you send in the project's chat, go to the project's
@@ -999,6 +1006,7 @@ vision thread new "add the events endpoint"   # --read-only: no worktree · --af
 vision thread list                            # --project <id> outside a project chat
 vision thread show <id>                       # its result, branch and recent runs · --history: its conversation
 vision thread tell <id> "use SQLite"          # answers it, steers it or gives it more to do (a closed one: a new thread after it)
+vision thread preview <id> shot.png "what to look at"   # a thread shows its work so far in the project's chat
 vision thread land <id>                       # merge its pull request, or its branch here, and close it
 vision thread open <id>                       # its own session in its provider's CLI (when it isn't working)
 vision thread stop <id>

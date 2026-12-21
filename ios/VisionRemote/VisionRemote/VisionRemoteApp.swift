@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // it is. If it couldn't be done, a notification says so (a tap on it opens the scout or the chat).
             if let problem = await ScoutActions.perform(response.actionIdentifier, info: info) {
                 let note = UNMutableNotificationContent()
-                note.title = response.actionIdentifier == ScoutActions.landIt ? "Couldn't land it" : "Couldn't pass that on"
+                note.title = response.actionIdentifier == ScoutActions.landIt ? "Couldn't merge it" : "Couldn't pass that on"
                 note.body = problem
                 note.userInfo = info.filter { ["project", "thread", "chat", "machine"].contains($0.key as? String ?? "") }
                 try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: note, trigger: nil))

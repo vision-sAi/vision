@@ -1589,7 +1589,12 @@ final class VisionClient: ObservableObject {
             }
             if !stillBusy { Task { await fetchHistory(chat: chat) } }
         case "note":
-            if let text = ev["text"] as? String { transcripts[chat, default: []].append(Message(role: .note, text: text)) }
+            if let text = ev["text"] as? String {
+                var note = Message(role: .note, text: text)
+                // A scout's thread showing its work so far: the picture is drawn under the line.
+                if let picture = ev["picture"] as? String, !picture.isEmpty { note.picture = picture }
+                transcripts[chat, default: []].append(note)
+            }
         case "shell":
             // A shell-mode command: one frame when it starts, one with what it printed when it ends
             // (shell_output frames in between say what it has printed so far).
@@ -2232,6 +2237,7 @@ final class VisionClient: ObservableObject {
                 return row
             }
             var m = Message.fromServer(role: item.role == "user" ? .user : item.role == "note" ? .note : .assistant, text: item.text)
+            if item.role == "note", let picture = item.picture, !picture.isEmpty { m.picture = picture }
             if let error = item.error, !error.isEmpty {
                 m.text += (m.text.isEmpty ? "" : "\n\n") + "Vision could not answer: \(error)"
                 m.isError = true
@@ -2277,11 +2283,27 @@ final class VisionClient: ObservableObject {
                     updated[i].durationMs = message.durationMs
                 }
             }
+            // A thread's preview shown while this phone was away: the machine has it and the screen doesn't, and
+            // no reply came with it to bring it in. It goes in after the row it follows there, behind any notes
+            // already under that row, so previews stay in the order they were shown.
+            var have = Set(updated.compactMap(\.picture))
+            var after: UUID?
+            for row in fresh {
+                guard row.role == .note else { after = row.id; continue }
+                guard let picture = row.picture, !have.contains(picture),
+                      let anchor = after, var at = updated.firstIndex(where: { $0.id == anchor }) else { continue }
+                at += 1
+                while at < updated.endIndex, updated[at].role == .note { at += 1 }
+                updated.insert(row, at: at)
+                have.insert(picture)
+            }
             if updated != current { transcripts[id] = updated }
             loadedHistory[id] = wanted
             return
         }
-        transcripts[id] = fresh + tail
+        // A preview that arrived on the socket is in the machine's history too: it is kept once.
+        let fetched = Set(fresh.compactMap(\.picture))
+        transcripts[id] = fresh + tail.filter { $0.picture.map { !fetched.contains($0) } ?? true }
         loadedHistory[id] = wanted
         loadImages(chat: id)
     }

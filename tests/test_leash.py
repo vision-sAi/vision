@@ -297,6 +297,9 @@ class PhoneTest(unittest.TestCase):
         self.assertEqual((msg["category"], msg["thread"]), ("land", "t1"))
         self.assertNotIn("category", push.message("t", "b", "c1", project="p1"))
         self.assertNotIn("category", push.message("t", "b", "c1", category="land"))  # buttons only on a project's news
+        shown = push.message("Atlas", "“Tray” is ready for review", "c1", project="p1", thread="t1", picture="C:/p/previews/1.png")
+        self.assertEqual(shown["picture"], "C:/p/previews/1.png")
+        self.assertNotIn("picture", msg)
 
     def test_work_to_review_pushes_with_a_button(self):
         from vision import server

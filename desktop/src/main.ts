@@ -85,7 +85,8 @@ function row(r: Json): Msg {
   const role = r.role === "checkin" ? "assistant" : r.role === "user" || r.role === "assistant" ? r.role : "note";  // (checkin: an older server's)
   const sent = role === "user" ? splitAttachments(r.text ?? "") : { text: r.text ?? "", images: [] };
   return {
-    role, text: sent.text, images: sent.images, durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
+    role, text: sent.text, images: sent.images, picture: role === "note" && typeof r.picture === "string" && r.picture ? r.picture : undefined,
+    durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
     tools: Array.isArray(r.tools) ? r.tools.map(toolOf) : [],
     agents: Array.isArray(r.agents) ? r.agents.map(agentOf) : [],
   };
@@ -448,7 +449,8 @@ function handle(ev: Json) {
       break;
     }
     case "note":
-      list?.push(blank("note", ev.text ?? ""));
+      // A scout thread's preview is a note with a picture under it.
+      list?.push({ ...blank("note", ev.text ?? ""), picture: typeof ev.picture === "string" && ev.picture ? ev.picture : undefined });
       break;
     case "shell": {
       // A `!` command: a frame when it starts, then one with what it printed when it ends.

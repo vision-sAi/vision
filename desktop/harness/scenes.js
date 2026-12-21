@@ -573,6 +573,22 @@
       { check: "a reply's local picture loads and draws", fn: () => { const img = document.querySelector(".md .picture"); return img?.src.startsWith("blob:") && img.complete && img.naturalWidth > 0; } },
     ] },
 
+    // A scout's thread shows its work so far: a note with a picture under it, from history and as it arrives.
+    preview: { ...base, http: SCOUT_HTTP, history: { ...HISTORY, sc1: [
+      { role: "user", text: "make the dealer look like he's been dead a week" },
+      { role: "assistant", text: "On it. One thread is on the Dealer's skin and eyes; you'll see it as it takes shape.", duration_ms: 5200 },
+      { role: "note", text: "The Dealer: first skin pass", picture: "C:\\Users\\me\\.local\\share\\vision\\projects\\p1\\previews\\1797800000000-98ec8f.png", thread: "98ec8f" },
+      { role: "note", text: "Read the new requests finished" },
+    ] }, steps: [
+      openAtlas,
+      { wait: 400, check: "a preview from history draws its picture under its line", fn: () => { const n = [...document.querySelectorAll("#transcript .note-text")].find((x) => x.textContent === "The Dealer: first skin pass"); const img = n?.nextElementSibling; return img?.matches("img.picture.preview") && img.src.startsWith("blob:") && img.complete && img.naturalWidth > 0; } },
+      { check: "an ordinary note stays a line", fn: () => { const n = [...document.querySelectorAll("#transcript .note-text")].find((x) => x.textContent.endsWith("finished")); return !!n && !n.nextElementSibling; } },
+      { check: "the picture is asked for by its path on the Vision computer", fn: () => window.__fetched.some((p) => p === "image") || window.__fetched.some((p) => String(p).includes("image")) },
+      { frame: { type: "note", chat: "sc1", text: "The Dealer: eyes clouded, jaw slack", picture: "C:\\Users\\me\\.local\\share\\vision\\projects\\p1\\previews\\1797800600000-98ec8f.png", thread: "98ec8f" } },
+      { wait: 400, check: "a preview that arrives while the chat is open draws too", fn: () => { const imgs = document.querySelectorAll("#transcript img.picture.preview"); return imgs.length === 2 && imgs[1].naturalWidth > 0 && imgs[1].previousElementSibling.textContent === "The Dealer: eyes clouded, jaw slack"; } },
+      { check: "previews sit centred with their lines", fn: () => { const img = document.querySelector("#transcript img.picture.preview"); const box = img.parentElement.getBoundingClientRect(), r = img.getBoundingClientRect(); return Math.abs((r.left + r.right) / 2 - (box.left + box.right) / 2) < 2; } },
+    ] },
+
     // Sent from a Windows computer, so its paths have backslashes.
     video: { ...base, history: VIDEO_CHAT, steps: [
       { wait: 400, check: "a sent video shows its first frame with a play mark", fn: () => document.querySelector(".sent-video img")?.naturalWidth > 0 && !!document.querySelector(".sent-video .play-mark svg") },

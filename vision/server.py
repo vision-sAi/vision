@@ -838,6 +838,7 @@ class Chat:
         self._recorder = None
         self._turn_text, self._turn_at = "", 0.0
         self.journal = None
+        self._previews_in = False  # a project's chat: whether its threads' previews are back in the loaded transcript
         self._journal_has_base = bool(restored and restored["has_base"])
         if hub.journal_enabled:
             from vision.turnjournal import ChatJournal
@@ -961,14 +962,15 @@ class Chat:
         self.updated = time.time()
         self.post({"type": "note", "text": text})
 
-    def mark(self, text: str) -> None:
+    def mark(self, text: str, **extra) -> None:
         """A note in this chat, as a {role: "note"} row of /history and a `note` frame (Continued on …).
-        No model runs and the conversation the brain holds is unchanged."""
+        No model runs and the conversation the brain holds is unchanged. `extra`: what else the row and
+        the frame carry (a thread's preview: `picture`, the file an app draws under the line, and `thread`)."""
         self.history()
         with self._lock:
-            self._transcript.append({"role": "note", "text": text})
+            self._transcript.append({"role": "note", "text": text, **extra})
         self.updated = time.time()
-        self.post({"type": "note", "text": text})
+        self.post({"type": "note", "text": text, **extra})
 
     # -- checkpoints: what each turn changed in the chat's folder, for /diff, /undo and /rewind once resumed in a terminal
 
@@ -1123,6 +1125,7 @@ class Chat:
     # -- transcript
     def reset_history(self) -> None:
         self._transcript = None
+        self._previews_in = False
         self.history_id = secrets.token_hex(12)
 
     def history(self, limit: int = 60) -> list[dict]:
@@ -1131,6 +1134,13 @@ class Chat:
         with self._lock:
             if self._transcript is None:
                 self._transcript = session_history(self.brain.provider, self.brain.session_id or "")
+            if self.project and not self._previews_in:
+                # However the rows were loaded (the session, or a restart's journal), neither keeps notes:
+                # the previews its threads showed are put back once, where they were.
+                from vision.projects import previews, with_previews
+
+                self._transcript = with_previews(self._transcript, previews(self.hub.projects.root / self.project))
+                self._previews_in = True
             if not self.title:
                 first = next((m["text"] for m in self._transcript if m.get("role") == "user" and m.get("text")), "")
                 self.title = _title_from(first)
@@ -2668,10 +2678,10 @@ class Hub:
         return chat
 
     def push(self, title: str, body: str, chat: str = "", project: str = "", thread: str = "", category: str = "",
-             approval: str = "", urgent: bool = False) -> None:
+             approval: str = "", urgent: bool = False, picture: str = "") -> None:
         """Notify the phones (push.py), off the loop; quietly nothing when push is not set up. With
         `project` and `thread`, a tap opens that project thread; `category` (with `approval`) gives it
-        buttons; `urgent` shows it Time Sensitive (push.message)."""
+        buttons; `urgent` shows it Time Sensitive; `picture` is shown on it (push.message)."""
         from vision import push
 
         if not push.ready(self.cfg.push):
@@ -2680,7 +2690,7 @@ class Hub:
         def go() -> None:
             try:
                 failed = push.send(self.cfg.push, title, body, chat, project=project, thread=thread, category=category,
-                                   approval=approval, urgent=urgent)
+                                   approval=approval, urgent=urgent, picture=picture)
             except Exception as e:  # noqa: BLE001
                 failed = [str(e)]
             for line in failed:
@@ -3571,6 +3581,31 @@ class Hub:
         if chat := self.project_chat(self.projects.get(pid) or {}):
             chat.mark(text)
 
+    def scout_preview(self, pid: str, thread: dict, picture: Path, caption: str) -> dict:
+        """A thread shows the user a picture of its work so far: kept with the project (and in its Library),
+        and put in the project's chat as a note with the picture. No model runs: the coordinator reads of it
+        in its next status block."""
+        from vision.library import index_project, unindex_project
+        from vision.projects import add_preview, log_activity, preview_text, row_mark
+
+        folder = self.projects.root / pid
+        chat = self.project_chat(self.projects.get(pid) or {})
+        said = [r for r in chat.history(200) if r.get("role") != "note"] if chat is not None else []
+        record, dropped = add_preview(folder, thread, picture, caption, row_mark(said[-1]) if said else "")
+        text = preview_text(record)
+        try:
+            for path in dropped:
+                unindex_project(folder, path)
+            index_project(folder, [{"path": record["path"], "caption": record["caption"], "source": "thread",
+                                    "thread": thread["id"], "branch": thread.get("branch") or ""}])
+            event = log_activity(folder, "preview", text, thread=thread["id"])
+            self.post({"type": "activity", "project": pid, "event": event})
+        except OSError:
+            pass
+        if chat is not None:
+            chat.mark(text, picture=record["path"], thread=thread["id"])
+        return record
+
     def scout_peers(self, pid, current=None):
         """Only scouts sharing a project folder can see one another's live work."""
         def folders(pt):
@@ -3614,7 +3649,7 @@ class Hub:
         starts fresh ones rather than reuse them."""
         from vision.brain import Brain
         from vision.library import project_entries
-        from vision.projects import memory_lines, status_block, usage_warning
+        from vision.projects import memory_lines, previews, status_block, usage_warning
         from vision.failover import usage_line
 
         project = self.projects.get(pid)
@@ -3626,7 +3661,8 @@ class Hub:
             self.post_project(project)
         threads = pt.list() if pt is not None else []
         return status_block(project, threads, memory_lines(folder), project_entries(folder),
-                            warning="\n".join(filter(None, (usage_warning(Brain.cached_usage(), threads), usage_line(self.cfg), self.scout_peers(pid)))), recap=recap)
+                            warning="\n".join(filter(None, (usage_warning(Brain.cached_usage(), threads), usage_line(self.cfg), self.scout_peers(pid)))), recap=recap,
+                            shows=previews(folder))
 
     def thread_changed(self, pid: str, thread: dict) -> None:
         self.post({"type": "thread", "project": pid, "thread": thread_view(thread, full=False)})
@@ -3640,7 +3676,7 @@ class Hub:
         """A thread stopped (called from its worker's thread): a push by the project's notify setting
         (projects.should_push), and a report turn for the project's coordinator a moment later, so
         threads stopping together come in one turn."""
-        from vision.projects import effective_rules, push_kind, should_push, stop_line
+        from vision.projects import effective_rules, last_preview, push_kind, should_push, stop_line
 
         project = self.projects.get(pid)
         if project is None or thread["state"] == "resolved":
@@ -3652,8 +3688,10 @@ class Hub:
         pt = self.threads.get(pid)
         if should_push((project.get("settings") or {}).get("notify", "needs_you"), kind, thread.get("last_stop") or ""):
             ready = thread["state"] == "ready_for_review" and bool(thread.get("branch")) and effective_rules(project)["land"] == "asks"
+            shown = last_preview(self.projects.root / pid, thread["id"])  # what it last showed of its work, on the notification
             self.push(project["title"], stop_line(thread)[0], project.get("chat") or "", project=pid, thread=thread["id"],
-                      **({"category": "land"} if ready else {}))  # finished with a branch: Land on the notification
+                      **({"category": "land"} if ready else {}),  # finished with a branch: Land on the notification
+                      **({"picture": shown} if shown else {}))
         if pt is not None and pt.store.get(thread["id"]) is not None:
             pt.store.update(thread["id"], last_stop=kind)
         # A failure reaches the coordinator straight away; plain finishes wait a little, so
@@ -5561,6 +5599,40 @@ def create_app(hub: Hub) -> FastAPI:
         await run_off_loop(save_config_value, "brain", "scout_backups", json.dumps(models))
         hub.cfg.brain.scout_backups = models
         return {"models": models}
+
+    @app.post("/projects/{ref}/threads/{tid}/preview", dependencies=[Depends(bearer)])
+    async def thread_preview(ref: str, tid: str, body: dict) -> dict:
+        """A thread shows the user a picture of its work so far: {path, caption?}. It goes into the project's
+        chat as a note with the picture; nothing waits on it and no model runs."""
+        from vision.projects import PREVIEW_GAP_S, PREVIEW_MAX_BYTES, PREVIEW_TYPES, preview_text, previews
+
+        project = project_or_404(ref)
+        thread = thread_or_404(hub.project_threads(project), tid)
+        if thread.get("state") == "resolved":
+            raise HTTPException(status_code=409, detail="This thread is closed")
+        try:
+            real = Path(str(body.get("path") or "")).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise HTTPException(status_code=404, detail="No such picture") from None
+        if not real.is_file() or real.suffix.lower() not in PREVIEW_TYPES or not image_path_allowed(real):
+            raise HTTPException(status_code=400, detail="A preview is a PNG, JPEG, WebP or GIF file under your home or temp folder")
+        if real.stat().st_size > PREVIEW_MAX_BYTES:
+            raise HTTPException(status_code=400, detail=f"That picture is over {PREVIEW_MAX_BYTES // (1024 * 1024)} MB: scale it down and show that")
+        folder = hub.projects.root / project["id"]
+
+        def show():
+            last = next((p for p in reversed(previews(folder)) if p.get("thread") == thread["id"]), None)
+            since = time.time() - float(last["at"]) if last else PREVIEW_GAP_S
+            if since < PREVIEW_GAP_S:
+                return None, since
+            return hub.scout_preview(project["id"], thread, real, str(body.get("caption") or "")), since
+
+        record, since = await run_off_loop(show)
+        if record is None:
+            raise HTTPException(status_code=429, detail=f"This thread showed a preview {int(since)}s ago. Carry on, and show the "
+                                                        "next once the work has visibly changed.")
+        hub.log(f"project {project['id']}: thread {thread['id']} showed {record['path']}")
+        return {"shown": preview_text(record), "path": record["path"]}
 
     @app.post("/projects/{ref}/threads/{tid}/model", dependencies=[Depends(bearer)])
     async def thread_model(ref: str, tid: str, body: dict):
