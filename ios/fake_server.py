@@ -25,6 +25,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
 Two of these on two ports stand for two paired computers (the app's light links, Continue on…). HTTP calls the
 app makes that a test checks (push/register, chats/continue, chats/{id}/note) land in /_frames as "_http" frames.
   POST /_push  {frame}                                               send a frame to every connected app
+  POST /_history {"chat": id, "rows": [item…]}                       add rows to a chat's history, telling no app
   GET  /_frames                                                      every frame the app sent, oldest first
 Everything else answers the way the app expects enough of for the screen to draw (history, uploads).
 """
@@ -210,6 +211,15 @@ async def set_voice_setup(request: Request) -> dict:
     else:
         await _send_all({"type": "voice_setup", **body})
     return body
+
+
+@app.post("/_history")
+async def add_history(request: Request) -> dict:
+    """Rows the machine gained while the app wasn't listening (a thread's preview): in /history, in no frame."""
+    body = await request.json()
+    rows = scene["history"].setdefault(body.get("chat", ""), [])
+    rows.extend(body.get("rows") or [])
+    return {"rows": len(rows)}
 
 
 @app.post("/_push")

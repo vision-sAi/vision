@@ -1560,6 +1560,17 @@ final class FakeServerTests: XCTestCase {
         wait(for: [both], timeout: 8)
         shoot(app, "scout-dock-open")
 
+        // One shown while the phone was away: the machine has it and no reply came with it. Back in the app it
+        // is there, after the ones already on screen, and those aren't drawn twice.
+        XCUIDevice.shared.press(.home)
+        try call("_history", ["chat": "zc1", "rows": [["role": "note", "text": "The Dealer: wounds along the jaw",
+                                                         "picture": shot.replacingOccurrences(of: "1797800000000", with: "1797801200000"), "thread": "t1"]]])
+        app.activate()
+        XCTAssertTrue(text(app, containing: "wounds along the jaw").waitForExistence(timeout: 10), "a preview shown while the phone was away")
+        let three = expectation(for: NSPredicate(format: "count == 3"), evaluatedWith: pictures)
+        wait(for: [three], timeout: 8)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "The Dealer: first skin pass")).count, 1)
+
         // Merge takes the row away and says so.
         app.buttons["Merge Real stumps"].tap()
         XCTAssertEqual(try frame { $0["type"] as? String == "_thread_land" }?["thread"] as? String, "t3")

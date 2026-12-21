@@ -2283,11 +2283,27 @@ final class VisionClient: ObservableObject {
                     updated[i].durationMs = message.durationMs
                 }
             }
+            // A thread's preview shown while this phone was away: the machine has it and the screen doesn't, and
+            // no reply came with it to bring it in. It goes in after the row it follows there, behind any notes
+            // already under that row, so previews stay in the order they were shown.
+            var have = Set(updated.compactMap(\.picture))
+            var after: UUID?
+            for row in fresh {
+                guard row.role == .note else { after = row.id; continue }
+                guard let picture = row.picture, !have.contains(picture),
+                      let anchor = after, var at = updated.firstIndex(where: { $0.id == anchor }) else { continue }
+                at += 1
+                while at < updated.endIndex, updated[at].role == .note { at += 1 }
+                updated.insert(row, at: at)
+                have.insert(picture)
+            }
             if updated != current { transcripts[id] = updated }
             loadedHistory[id] = wanted
             return
         }
-        transcripts[id] = fresh + tail
+        // A preview that arrived on the socket is in the machine's history too: it is kept once.
+        let fetched = Set(fresh.compactMap(\.picture))
+        transcripts[id] = fresh + tail.filter { $0.picture.map { !fetched.contains($0) } ?? true }
         loadedHistory[id] = wanted
         loadImages(chat: id)
     }

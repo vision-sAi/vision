@@ -684,6 +684,9 @@ struct ChatView: View {
         .task(id: threadsKey) {
             if let project = client.activeProject?.id, client.connection == .online {
                 await client.refreshThreads(project: project)
+                // What its threads showed while this phone was away came with no reply, so nothing else would
+                // bring it in: the chat's history is read again, and the previews it lacks are added.
+                if let chat = client.activeChatID { await client.fetchHistory(chat: chat) }
             }
         }
     }
