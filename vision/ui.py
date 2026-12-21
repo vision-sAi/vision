@@ -3662,7 +3662,7 @@ class ChatScreen:
         ``now`` (Ctrl-X) sends them into it.  ``busy`` is also used for operations which cannot
         accept a message (model switches, usage lookups and voice warm-up), so those retain the old guard.
         """
-        if self.voice_status and text.strip() != "/claudevoice off":
+        if self.voice_status and not (self.voice_setup and text.strip() == "/claudevoice off"):
             return
         if self._qedit is not None and not text.lstrip().startswith("/"):
             if now and text.strip():  # Ctrl-X on an edited message: into the running reply now

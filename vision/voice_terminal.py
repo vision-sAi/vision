@@ -1,5 +1,6 @@
 """Interactive Windows terminal for Claude Code's tap-to-dictate mode."""
 import asyncio
+from contextlib import suppress
 import re
 import signal
 import threading
@@ -44,6 +45,7 @@ class VoiceTerminal:
         self.phase = "starting"
         self.deadline = None
         self.loop = asyncio.get_running_loop()
+        self.previous_key = getattr(self.screen, 'voice_key', None)
         self.screen.voice_key = self.tap
         self.screen.voice_cancel = self.cancel
         self.status("Starting Claude Code voice... Esc to cancel", 25)
@@ -56,13 +58,15 @@ class VoiceTerminal:
             while self.phase != "closed":
                 # pywinpty returns an empty string for a keepalive, raises EOFError on exit.
                 data = self.child.read(4096)
-                if data:
-                    self.loop.call_soon_threadsafe(self.render, data)
+                if data and self.phase != "closed":
+                    with suppress(RuntimeError):  # UI loop can close during the last read
+                        self.loop.call_soon_threadsafe(self.render, data)
         except (EOFError, OSError, ValueError):
             pass
         finally:
-            if not self.loop.is_closed():
-                self.loop.call_soon_threadsafe(self.cancel, "Claude Code voice closed")
+            if self.phase != "closed":
+                with suppress(RuntimeError):
+                    self.loop.call_soon_threadsafe(self.cancel, "Claude Code voice closed")
 
     def render(self, data):
         if self.phase == "closed":
@@ -155,7 +159,7 @@ class VoiceTerminal:
         self.parser = self.display = None
         self.status("")
         self.ready_task.cancel()
-        self.screen.voice_key = None
+        self.screen.voice_key = self.previous_key
         self.screen.voice_cancel = None
         # Only terminate this dedicated PTY child, never the user's regular CLI.
         try:

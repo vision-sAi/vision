@@ -58,7 +58,8 @@ def draft_insert(document, words):
 
 
 class DraftBridge:
-    def __init__(self, screen, *, interactive=False):
+    def __init__(self, screen, *, interactive=False, on_final=None):
+        self.on_final = on_final
         self.terminal = None
         self.closed = False
         self.screen = screen
@@ -86,21 +87,25 @@ class DraftBridge:
             screen = self.screen
             if self.terminal and self.terminal.phase not in ("recording", "waiting"):
                 continue
-            if (screen.shell_mode or screen._picker or screen._form or screen._qsel is not None
+            if not self.on_final and (screen.shell_mode or screen._picker or screen._form or screen._qsel is not None
                     or screen._qedit is not None):
                 continue
             for path in self.folder.glob("*.draft"):
                 try:
                     words = " ".join(path.read_text(encoding="utf-8").split())
-                    buf = screen.area.buffer
-                    if buf.text.lstrip().startswith("/") or words.startswith(("/", "!")):
+                    if words.startswith(("/", "!")) or (not self.on_final and screen.area.text.lstrip().startswith("/")):
                         continue
                     path.unlink()
-                    buf.insert_text(draft_insert(buf.document, words), fire_event=False)
+                    if self.on_final:
+                        self.on_final(words)
+                    else:
+                        buf = screen.area.buffer
+                        buf.insert_text(draft_insert(buf.document, words), fire_event=False)
                     path.with_suffix(".ok").touch()
                     if self.terminal:
                         self.terminal.ready()
-                    screen.notice("Claude Code draft received. Enter to send.")
+                    if not self.on_final:
+                        screen.notice("Claude Code draft received. Enter to send.")
                 except OSError:
                     continue
 

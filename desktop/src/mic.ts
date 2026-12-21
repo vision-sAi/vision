@@ -9,7 +9,7 @@
 // come a phrase at a time instead. Listening natively would need ALSA headers to build on Linux and the same
 // macOS permission prompt anyway.
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { Mic, createElement } from "lucide";
 import * as devices from "./devices";
 import * as shortcuts from "./settings/shortcuts";
@@ -99,13 +99,14 @@ function unusable(): string {
   return "";
 }
 
-const usable = () => installed !== false && !unusable();
+const claude = () => document.documentElement.dataset.os === "windows" && localStorage.getItem("dictation-engine") === "claude";
+const usable = () => claude() || (installed !== false && !unusable());
 
 function draw() {
   const b = button();
   if (!b) return;
-  b.hidden = !offered() || onCall; // no Whisper on that computer: nothing to offer
-  const why = unusable();
+  b.hidden = (!offered() && !claude()) || onCall;
+  const why = claude() ? "" : unusable();
   // Greyed rather than disabled: a disabled button shows no tooltip in every web view, and a press says why.
   b.classList.toggle("off", !!why && state === "idle");
   b.setAttribute("aria-disabled", String(!!why && state === "idle"));
@@ -114,8 +115,94 @@ function draw() {
   b.setAttribute("aria-pressed", String(live));
   b.title = why || (live ? `${holding ? "Let go" : "Click"} to stop (Esc takes the words back out)`
     : `Hold to dictate, or click to start and stop (${keys()})`);
-  b.querySelector(".mic-label")!.textContent = live && askedAt && Date.now() - askedAt > SLOW_MS ? "Getting ready…" : "";
+  if (claude()) b.title = "Claude Code dictation - " + b.title;
+  b.querySelector(".mic-label")!.textContent = claude() && state !== "idle"
+    ? ({ starting: "Opening Claude...", listening: "Listening", finishing: "Finishing..." })[state]
+    : live && askedAt && Date.now() - askedAt > SLOW_MS ? "Getting ready…" : "";
   b.style.setProperty("--level", live ? level.toFixed(2) : "0");
+}
+
+let session = "";
+let setupBox: HTMLDialogElement | null = null;
+
+function closeClaude() {
+  const id = session;
+  session = "";
+  setupBox?.close();
+  setupBox?.remove();
+  setupBox = null;
+  if (id) void invoke("voice_key", { id, key: "close" }).catch(() => {});
+}
+
+function failed(id: string, error: unknown) {
+  if (session !== id) return;
+  closeClaude();
+  if (state !== "idle") { takeBack(); end(); }
+  host.toast(String(error));
+}
+
+function sendKey(key: string) {
+  const id = session;
+  void invoke("voice_key", { id, key }).catch((error) => failed(id, error));
+}
+
+function setupClaude(text: string) {
+  if (!setupBox) {
+    setupBox = document.createElement("dialog");
+    setupBox.className = "claude-setup";
+    const title = document.createElement("strong");
+    title.textContent = "Claude Code setup";
+    setupBox.append(title, document.createElement("pre"));
+    for (const [key, label] of [["close", "Cancel"], ["up", "Up"], ["down", "Down"], ["f2", "Confirm"]]) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.className = key === "f2" ? "primary" : "chip-btn bordered";
+      b.onclick = () => key === "close" ? stop(true) : sendKey(key);
+      setupBox.append(b);
+    }
+    setupBox.oncancel = () => stop(true);
+    document.body.append(setupBox);
+    setupBox.showModal();
+  }
+  setupBox.querySelector("pre")!.textContent = text;
+}
+
+function beginClaude() {
+  if (session) { sendKey("start"); return; }
+  const id = session = crypto.randomUUID();
+  const events = new Channel<string>();
+  let timer = 0;
+  let setupText = "";
+  events.onmessage = (raw) => {
+    if (session !== id) return;
+    const { type, text = "" } = JSON.parse(raw);
+    if (type === "error" || type === "closed") {
+      failed(id, text || "Claude Code dictation closed. Check that local Vision is up to date.");
+    } else if (type === "starting") {
+      setupText = text;
+      if (setupBox) setupClaude(text);
+      else if (!timer) timer = window.setTimeout(() => {
+        timer = 0;
+        if (session === id && state === "starting" && setupText) setupClaude(setupText);
+      }, 900);
+    } else if (type === "ready") {
+      clearTimeout(timer);
+      setupBox?.close();
+      setupBox?.remove();
+      setupBox = null;
+      if (state === "starting") sendKey("start");
+    } else if (type === "recording" && state === "starting") {
+      state = "listening";
+      draw();
+    } else if ((type === "recording" || type === "final") && state !== "idle") {
+      if (text) {
+        stretches[0].text = text;
+        show();
+      }
+      if (type === "final") end();
+    }
+  };
+  void invoke("voice_open", { id, events }).catch((error) => failed(id, error));
 }
 
 async function start() {
@@ -127,6 +214,11 @@ async function start() {
   level = heardFor = 0;
   phrases = false;
   place();
+  if (claude()) {
+    draw();
+    beginClaude();
+    return;
+  }
   // A blink of silence first: it loads Whisper if it isn't loaded, and says at once if there will be no words.
   askedAt = Date.now();
   const ready = ask(new Float32Array(RATE / 10), RATE, true).then(() => "", (e) => String(e));
@@ -267,6 +359,11 @@ async function write(mine: number, ready: Promise<string>, rate: number): Promis
 
 /** Stop listening; the last words are worked out, or with `discard` all of them are taken back out. */
 function stop(discard = false) {
+  if (session && state !== "idle") {
+    if (discard || state === "starting") { closeClaude(); takeBack(); end(); }
+    else if (state === "listening") { state = "finishing"; draw(); sendKey("stop"); }
+    return;
+  }
   if (state === "starting") { stopWanted = true; cancelled = discard; return; }
   if (state === "finishing" && discard) { takeBack(); end(); return; }
   if (state !== "listening") return;
@@ -286,6 +383,7 @@ function stop(discard = false) {
 
 /** Return, or Send, while dictating: stop, and once the last words are in say whether they all made it. */
 export async function finish(): Promise<boolean> {
+  if (session && state !== "idle") { stop(); return false; } // review Claude's final text before submitting
   if (state === "starting") { end(); return true; }
   stop();
   return state === "idle" || done;
@@ -293,6 +391,7 @@ export async function finish(): Promise<boolean> {
 
 /** The composer is about to show something else: what has been said so far stays with the message it was said into. */
 export function leave() {
+  if (session && state !== "idle") closeClaude();
   if (state !== "idle") end();
 }
 
@@ -408,6 +507,8 @@ function typed() {
   else if (a < from) base = Math.min(from, b) + by; // dictated words changed by hand are the user's
   if (b <= from && a < from) { from += by; to += by; return; }
   if (a > to) return;
+  // Claude returns the entire transcript. Editing inside it accepts the preview as-is.
+  if (session && wrote) { closeClaude(); end(); return; }
   const shown = stretches.some((s) => s.text);
   base = from = to = box().selectionEnd;
   wrote = wrote || shown;
@@ -470,6 +571,15 @@ export function setup(h: typeof host) {
     if (holding && (e.code === key || e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta")) letGo();
   }, true);
   box().addEventListener("input", typed);
+  window.addEventListener("dictation-engine", () => {
+    if (state !== "idle") { takeBack(); end(); }
+    closeClaude();
+    draw();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && session && state !== "idle") stop(true);
+  });
+  window.addEventListener("pagehide", closeClaude);
   window.addEventListener("dictation-keys", draw);  // the tooltip names the keys
   window.addEventListener("blur", () => { if (holding) letGo(); });
   draw();

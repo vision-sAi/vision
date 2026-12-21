@@ -379,6 +379,8 @@ filler_after_ms = 700
 filler_phrases = ["Hmm."]
 
 [listen]
+# F4 in the terminal: whisper or claude (Windows).
+dictation_engine = "whisper"
 # Input device index or name substring (a PipeWire source name such as "Snowball" works too).
 # Empty = system default (on Linux, your PipeWire default source).
 input_device = ""
@@ -704,6 +706,7 @@ class VoiceConfig:
 
 @dataclass
 class ListenConfig:
+    dictation_engine: str = "whisper"
     input_device: str = ""
     whisper_model: str = "large-v3-turbo"
     device: str = "auto"

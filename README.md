@@ -8,6 +8,10 @@ normal login and puts a proper chat, a voice and a pair of ears around them.
   real selectors when the model needs you to choose.
 - **Switch brains** mid-conversation with `/model`: Claude, Codex, Grok, or a model on your own
   server (llama.cpp, Ollama, LM Studio). The conversation comes with you.
+- **Choose dictation** in Windows desktop Settings under Voice, or use `/dictation` in terminal chat.
+  Each app remembers its own choice. Whisper is the default. The desktop mic button and its shortcut
+  follow the selected provider. Calls still use Whisper. Claude Code needs a local Windows installation
+  of Vision and a signed-in Claude Code CLI. Wait for Listening before speaking.
 - **Dictate with Claude Code** on Windows using `/claudevoice`. Wait for the F4 hint, press F4,
   say at least three words, then press F4 again. Dim text at the cursor previews what Claude hears.
   The final transcript replaces the preview. Review the draft and press Enter to send.
