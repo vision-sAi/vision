@@ -323,6 +323,40 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(cleared, empty, "clearing the draft moved the field: \(empty) → \(cleared)")
     }
 
+    /// Dictated words land where the caret is, a space apart on both sides; on the end when the field isn't being typed in.
+    func testDictatedWordsLandAtTheCaret() throws {
+        let chat = "d-\(UUID().uuidString)"   // the app keeps a chat's unsent words: an earlier run's would be there still
+        try call("_scene", ["chats": [["chat": chat, "title": "Caret", "busy": false, "history_id": "h1"]],
+                            "history": [chat: [["role": "user", "text": "Hi"], ["role": "assistant", "text": "Hello."]]],
+                            "voice_on": true, "transcribe": true, "heard": "buy milk"])
+        let app = launch(["--no-push", "--no-mic"])
+        let input = app.textViews["messageInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        func dictate() {
+            // The composer's, not the keyboard's own microphone.
+            let mic = app.buttons.matching(identifier: "Dictate").allElementsBoundByIndex.first { $0.frame.minY < app.keyboards.firstMatch.frame.minY }
+            mic?.tap()
+            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+            if allow.waitForExistence(timeout: 2) { allow.tap() }
+            XCTAssertTrue(app.buttons["Done dictating"].waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 1)
+            app.buttons["Done dictating"].tap()
+            XCTAssertTrue(app.buttons["Done dictating"].waitForNonExistence(timeout: 8))
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        input.tap()
+        Thread.sleep(forTimeInterval: 1.5)   // the keyboard up and settled
+        input.typeText("Please today")
+        // On the last letter of "Please": the caret goes to the word's end.
+        input.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 14 + 48, dy: 10)).tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        dictate()
+        XCTAssertEqual(input.value as? String, "Please buy milk today")
+        input.typeText("!")
+        XCTAssertEqual(input.value as? String, "Please buy milk! today", "the caret is left after the words")
+        shoot(app, "dictated-at-caret")
+    }
+
     /// After a model or effort switch the machine says so just before the next turn starts, after the phone has
     /// already put the message up: the message stays one bubble, under the note and above its reply.
     func testAMessageSentAfterAnEffortSwitchShowsOnce() throws {
