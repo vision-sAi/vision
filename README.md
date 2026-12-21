@@ -10,6 +10,7 @@ normal login and puts a proper chat, a voice and a pair of ears around them.
   server (llama.cpp, Ollama, LM Studio). The conversation comes with you.
 - **Dictate with Claude Code** on Windows using `/claudevoice`. Wait for the F4 hint, press F4,
   say at least three words, then press F4 again. Review the draft and press Enter to send.
+  If Claude shows a setup prompt first, use the arrows to choose and F2 to confirm, or Esc to cancel.
   This runs a dedicated Claude Code session with the default Space binding and tap mode.
   Audio goes to Anthropic. Claude Code can retain prompt history even when the hook blocks
   submission. Esc during recording disconnects the session, as does `/claudevoice off`.

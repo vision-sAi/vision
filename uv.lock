@@ -3877,6 +3877,18 @@ wheels = [
 ]
 
 [[package]]
+name = "pyte"
+version = "0.8.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "wcwidth" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ab/ab/b599762933eba04de7dc5b31ae083112a6c9a9db15b01d3109ad797559d9/pyte-0.8.2.tar.gz", hash = "sha256:5af970e843fa96a97149d64e170c984721f20e52227a2f57f0a54207f08f083f", size = 92301, upload-time = "2023-11-12T09:33:43.217Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/59/d0/bb522283b90853afbf506cd5b71c650cf708829914efd0003d615cf426cd/pyte-0.8.2-py3-none-any.whl", hash = "sha256:85db42a35798a5aafa96ac4d8da78b090b2c933248819157fc0e6f78876a0135", size = 31627, upload-time = "2023-11-12T09:33:41.096Z" },
+]
+
+[[package]]
 name = "python-dateutil"
 version = "2.9.0.post0"
 source = { registry = "https://pypi.org/simple" }
@@ -5678,6 +5690,7 @@ version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "prompt-toolkit" },
+    { name = "pyte", marker = "sys_platform == 'win32'" },
     { name = "pywinpty", marker = "sys_platform == 'win32'" },
     { name = "rich" },
     { name = "typer" },
@@ -5858,6 +5871,7 @@ requires-dist = [
     { name = "onnxruntime-gpu", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'voice-common'", specifier = "==1.22.0" },
     { name = "pillow", marker = "extra == 'serve'", specifier = ">=10" },
     { name = "prompt-toolkit", specifier = ">=3.0" },
+    { name = "pyte", marker = "sys_platform == 'win32'", specifier = ">=0.8.2" },
     { name = "python-multipart", marker = "extra == 'serve'", specifier = ">=0.0.9" },
     { name = "pywinpty", marker = "sys_platform == 'win32'", specifier = ">=3.1.2" },
     { name = "qrcode", marker = "extra == 'serve'", specifier = ">=7" },

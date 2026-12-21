@@ -2676,6 +2676,8 @@ class ChatScreen:
         self._qsel: int | None = None  # the strip row ↑ picked (index among the shown messages)
         self._qedit: dict | None = None  # the message pulled into the box to edit: {"item", "index"}
         self.voice_status = ""
+        self.voice_setup = ""
+        self.voice_setup_key = None
         self.voice_key = None
         self.voice_cancel = None
         self.on_submit: Callable[[str], None] = lambda text: None
@@ -3038,6 +3040,14 @@ class ChatScreen:
                         self._finish_form()
             kb.add(str(n), filter=form_open & box_empty)(_fnum)
 
+        setup = Condition(lambda: bool(self.voice_setup) and not self._form and not self._picker)
+
+        @kb.add("f2", filter=setup)
+        @kb.add("up", filter=setup)
+        @kb.add("down", filter=setup)
+        def _voice_setup_key(event):
+            self.voice_setup_key(event.key_sequence[-1].key.value)
+
         self.area.buffer.on_text_changed += self._on_text_changed
         menu_win = ConditionalContainer(
             Window(FormattedTextControl(self._menu_text, focusable=False), height=lambda: min(MENU_ROWS, len(self._menu_rows())) or 1),
@@ -3096,7 +3106,9 @@ class ChatScreen:
             composer = VSplit([buddy_gutter, frame])
             self.area.buffer.on_text_changed += lambda _buf: self.buddy.touch()
         bottom = HSplit([composer, status_win])  # the status row runs the full width, under the buddy too
-        body = HSplit([title_win, transcript, picker_win, form_win, menu_win, queued_win, bottom])
+        setup_win = Window(FormattedTextControl(lambda: self.voice_setup), wrap_lines=False)
+        body = HSplit([title_win, ConditionalContainer(transcript, filter=~setup),
+                       ConditionalContainer(setup_win, filter=setup), picker_win, form_win, menu_win, queued_win, bottom])
         self.app = _snappy(Application(
             layout=Layout(body, focused_element=self.area),
             # Mouse on: the wheel scrolls the transcript and a click on a tool row expands its

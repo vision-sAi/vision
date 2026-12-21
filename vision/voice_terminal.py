@@ -6,11 +6,18 @@ import threading
 
 class VoiceTerminal:
     def __init__(self, bridge, argv):
+        import pyte
         from winpty import PtyProcess
 
         self.bridge = bridge
         self.screen = bridge.screen
-        self.child = PtyProcess.spawn(argv, dimensions=(32, 120))
+        size = self.screen.app.output.get_size()
+        rows, cols = max(8, min(32, size.rows - 10)), max(40, min(120, size.columns))
+        self.display = pyte.Screen(cols, rows)
+        self.parser = pyte.Stream(self.display)
+        self.child = PtyProcess.spawn(argv, dimensions=(rows, cols))
+        self.display.write_process_input = self.child.write
+        self.screen.voice_setup_key = self.setup_key
         self.phase = "starting"
         self.deadline = None
         self.loop = asyncio.get_running_loop()
@@ -25,12 +32,33 @@ class VoiceTerminal:
         try:
             while self.phase != "closed":
                 # pywinpty returns an empty string for a keepalive, raises EOFError on exit.
-                self.child.read(4096)
+                data = self.child.read(4096)
+                if data and self.phase == "starting":
+                    self.loop.call_soon_threadsafe(self.render_setup, data)
         except (EOFError, OSError, ValueError):
             pass
         finally:
             if not self.loop.is_closed():
                 self.loop.call_soon_threadsafe(self.cancel, "Claude Code voice closed")
+
+    def render_setup(self, data):
+        if self.phase != "starting":
+            return
+        # Render only the startup screen. Never replay terminal escapes into Vision.
+        self.parser.feed(data)
+        text = "\n".join(row.rstrip() for row in self.display.display).strip()
+        if text and not self.screen.voice_setup:
+            self.status("Claude setup: arrows to select, F2 sends Enter, Esc cancels", 120)
+        self.screen.voice_setup = text
+        self.screen.app.invalidate()
+
+    def setup_key(self, key):
+        if self.phase != "starting" or not self.screen.voice_setup:
+            return
+        try:
+            self.child.write({"up": "\x1b[A", "down": "\x1b[B", "f2": "\r"}[key])
+        except (EOFError, OSError):
+            self.cancel("Claude Code closed during setup.")
 
     async def wait_ready(self):
         while not (self.bridge.folder / "ready").exists():
@@ -49,12 +77,18 @@ class VoiceTerminal:
 
     def ready(self):
         self.phase = "ready"
+        self.screen.voice_setup = ""
+        self.screen.voice_setup_key = None
+        self.parser = self.display = None
         self.status("")
         self.screen.notice("F4 to dictate with Claude Code. F4 again to finish.")
 
     def expired(self):
         if self.phase == "starting":
-            self.cancel("Claude Code didn't start. Check login and trust with /claudevoice manual.")
+            if self.screen.voice_setup:
+                self.cancel("Claude opened but its startup hook never checked in. Try /claudevoice manual.")
+            else:
+                self.cancel("No startup response from Claude Code. Try /claudevoice manual.")
         else:
             self.cancel("No draft received. Use /claudevoice again and speak at least three words.")
 
@@ -80,6 +114,9 @@ class VoiceTerminal:
 
     def close(self):
         self.phase = "closed"
+        self.screen.voice_setup = ""
+        self.screen.voice_setup_key = None
+        self.parser = self.display = None
         self.status("")
         self.ready_task.cancel()
         self.screen.voice_key = None

@@ -75,6 +75,8 @@ def emit(event):
     cmd = settings['hooks'][event][0]['hooks'][0]['command']
     body = dict(hook_event_name=event, prompt='one two three')
     return subprocess.check_output(shlex.split(cmd), input=json.dumps(body).encode())
+print('Trust this folder?', flush=True)
+assert msvcrt.getwch() == chr(13)
 emit('SessionStart')
 while True:
     assert msvcrt.getwch() == ' '
@@ -95,7 +97,14 @@ while True:
                     self.assertNotEqual(term.phase, "closed")
                     await asyncio.sleep(0.05)
 
+        async with asyncio.timeout(5):
+            while "Trust this folder?" not in screen.voice_setup:
+                await asyncio.sleep(0.05)
+        press(Keys.ControlM)
+        self.assertEqual(term.phase, "starting")
+        press(Keys.F2)
         await ready()
+        self.assertEqual(screen.voice_setup, "")
         for i in (1, 2):
             press(Keys.F4)
             self.assertEqual(term.phase, "recording")

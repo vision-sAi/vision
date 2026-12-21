@@ -95,7 +95,7 @@ class SandboxTests(unittest.TestCase):
 class DescriptorTests(unittest.TestCase):
     def test_serve_descriptor_is_found_while_the_server_lives(self):
         with tempfile.TemporaryDirectory() as d, patch.object(remote, "SERVE_FILE", Path(d, "serve.json")), \
-             patch("vision.server.TOKEN_FILE", Path(d, "remote_token")):
+             patch.object(remote, "TOKEN_FILE", Path(d, "remote_token")):
             Path(d, "remote_token").write_text("tok\n")
             self.assertIsNone(remote.running_server())
             remote.write_serve_descriptor("0.0.0.0", 8765)
@@ -111,7 +111,7 @@ class DescriptorTests(unittest.TestCase):
     def test_a_descriptor_from_before_the_last_boot_is_swept_even_if_its_pid_is_taken(self):
         # After a reboot the old server's pid can belong to anything; here, this very process.
         with tempfile.TemporaryDirectory() as d, patch.object(remote, "SERVE_FILE", Path(d, "serve.json")), \
-             patch("vision.server.TOKEN_FILE", Path(d, "remote_token")), \
+             patch.object(remote, "TOKEN_FILE", Path(d, "remote_token")), \
              patch.object(remote, "boot_time", return_value=time.time() - 60):
             Path(d, "remote_token").write_text("tok\n")
             Path(d, "serve.json").write_text(json.dumps({"pid": os.getpid(), "url": "http://127.0.0.1:1", "started": time.time() - 3600}))
