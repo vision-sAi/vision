@@ -209,13 +209,6 @@ struct ChatView: View {
     @State private var overKeyboard = false
     @State private var screenHeight: CGFloat = 0     // measured by the keyboard layer
     @State private var showChats = false
-    /// The Projects screen is the main screen (the drawer's Projects row), a project's chat pushed on it in `projectPath`.
-    @State private var projectsHome = false
-    @State private var projectPath: [String] = []
-    /// Project opens are pushed optimistically; remember the request so a late machine reply won't undo a swipe back.
-    @State private var pendingProjectOpenID: String?
-    /// Once the user swipes a project away, background chat updates must not push it back over the list.
-    @State private var dismissedProjectIDs: Set<String> = []
     /// The chat screen is sliding for the drawer, until it comes to rest (see SideDrawer.away).
     @State private var drawerAway = false
     @State private var inputFocused = false
@@ -290,10 +283,8 @@ struct ChatView: View {
     }
 
     var body: some View {
-        // On a project's chat pushed over the Projects screen, the edge swipe goes back rather than out to the drawer.
-        SideDrawer(isOpen: $showChats, away: $drawerAway, swipeEnabled: !pickerExpanded && attach == nil && projectPath.isEmpty) {
-            ChatsView(projectsShown: projectsHome, showProjects: showProjects, openScout: openFromProjects,
-                      onClose: { withAnimation(SideDrawerMotion.animation) { showChats = false } })
+        SideDrawer(isOpen: $showChats, away: $drawerAway, swipeEnabled: !pickerExpanded && attach == nil) {
+            ChatsView(onClose: { withAnimation(SideDrawerMotion.animation) { showChats = false } })
                 .equatable()
         } content: {
             chatScreen
@@ -349,21 +340,6 @@ struct ChatView: View {
             if old != nil, client.callMovedTo == nil || client.callMovedTo != new { endVoice(chat: old) }
             client.callMovedTo = nil
             if swapShot != nil { fadeSwapShot() }
-            // On the Projects screen: a project's chat arriving (tapped there, just made, or a notification's) is
-            // pushed on it; any other chat takes the screen back.
-            guard projectsHome, client.activeChatID != nil else { return }
-            if let project = client.activeProject {
-                if projectPath == [project.id] {
-                    if pendingProjectOpenID == project.id { pendingProjectOpenID = nil }
-                } else if pendingProjectOpenID == project.id {
-                    pendingProjectOpenID = nil
-                } else if projectPath.isEmpty && !dismissedProjectIDs.contains(project.id) {
-                    projectPath = [project.id]
-                }
-            } else if (client.active?.project ?? "").isEmpty {
-                // A chat of no project's. (One whose project hasn't arrived yet, as on a reconnect, isn't that.)
-                showProjects(false)
-            }
         }
     }
 
@@ -381,51 +357,15 @@ struct ChatView: View {
     /// The camera or photos card is filling the composer's slot.
     private var cardOpen: Bool { attach != nil && attach != .menu }
 
-    /// The main screen: a chat, or the Projects screen in its place with a project's chat pushed on top of it
-    /// (back returns to the list; the edge swipe pops it rather than pulling the drawer out).
+    /// The main screen: the chat, a scout's like any other (its name and threads are the title).
     private var chatScreen: some View {
-        Group {
-            if projectsHome {
-                // The Scouts screen is the drawer's like the chat (plain SwiftUI, see SideDrawer), with the navigation stack
-                // over it only for the scouts' chats pushed on it: inside the stack UIKit hands a screen the safe area
-                // itself, worked out from where the drawer has it on screen. Empty, the stack is see-through and lets
-                // touches through.
-                ZStack {
-                    ProjectsHome(onOpen: openFromProjects)
-                        .topBar { scoutsBar }
-                        .overlay(alignment: .top) { toastView }
-                    NavigationStack(path: $projectPath) {
-                        Color.clear
-                            .containerBackground(.clear, for: .navigation)
-                            .navigationTitle("Scouts")
-                            .toolbar(.hidden, for: .navigationBar)
-                            .navigationDestination(for: String.self) { id in
-                                if client.activeProject?.id == id {
-                                    chatPage(pushed: true)
-                                } else if let project = client.projects.first(where: { $0.id == id }) {
-                                    ProjectOpeningView(title: project.title)
-                                } else {
-                                    ProjectOpeningView(title: "Project")
-                                }
-                            }
-                    }
-                    .allowsHitTesting(!projectPath.isEmpty)
-                }
-            } else {
-                chatPage(pushed: false)
-            }
-        }
+        chatPage
         // While the attach menu or a card is open a window-level lid covers everything but it: nav bar, composer and
         // keyboard look exactly as they do, but nothing highlights or types, a tap or swipe just closes the card.
         .background(TouchLid(active: attach != nil, hole: overKeyboard ? keyboardAttachHole : attachHole) { closeAttach() }.frame(width: 0, height: 0))
         .background(KeyboardLayer(active: inputFocused || (overKeyboard && attach != nil), hole: keyboardAttachHole,
                                   content: keyboardAttachLayer).frame(width: 0, height: 0))
         .onPreferenceChange(AttachHoleKey.self) { attachHole = $0 }
-        .onChange(of: projectPath) { oldPath, newPath in
-            if projectsHome, let id = oldPath.first, newPath.isEmpty {
-                dismissedProjectIDs.insert(id)
-            }
-        }
         .onAppear {
             if draft.isEmpty { draft = ComposerDrafts.take(composerKey) }
             client.willSwitchChat = { swapShot = shotter.take(); swapShotOpacity = 1 }
@@ -459,7 +399,6 @@ struct ChatView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     switch CommandLine.arguments[i + 1] {
                     case "chats": showChats = true
-                    case "projects": showProjects(true)
                     case "scout":
                         // The first scout's chat with its sheet up (simulator screenshots).
                         if let first = client.projects.first { client.open(notifiedProject: first.id, thread: "", chat: first.chat, sheet: true) }
@@ -507,16 +446,6 @@ struct ChatView: View {
                             still.disablesAnimations = true
                             withTransaction(still) { client.select(chat: next) }
                         }
-                    case "project":
-                        // Motion hook: the Projects screen, its first project pushed and popped every four seconds.
-                        showProjects(true)
-                        Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in
-                            if !projectPath.isEmpty {
-                                projectPath = []
-                            } else if let project = client.projects.first {
-                                openFromProjects(project)
-                            }
-                        }
                     case "attach": openAttach()
                     case "attachkb":
                         inputFocused = true
@@ -541,9 +470,8 @@ struct ChatView: View {
         }
     }
 
-    /// The chat itself. `pushed`: on top of the Projects screen, where the system's back button takes the drawer
-    /// button's place.
-    private func chatPage(pushed: Bool) -> some View {
+    /// The chat itself.
+    private var chatPage: some View {
         // The composer floats over the transcript so messages scroll under its translucent card.
         transcript
             .opacity(incomingOpacity)
@@ -567,7 +495,7 @@ struct ChatView: View {
                 }
             }
             .overlay(alignment: .bottom) { note(contextNote, edge: .bottom) { contextNote = nil } }
-            .composerBar { inputBar.modifier(DrawerBottomRoom(on: !pushed)) }
+            .composerBar { inputBar.modifier(DrawerBottomRoom()) }
             .overlay {
                 // The attach menu grows out of the "+" and covers the composer; tap anywhere off it to close.  It
                 // can't hang over the keyboard the way ChatGPT's does: the system draws the keys above every
@@ -605,8 +533,8 @@ struct ChatView: View {
         .toolbar(removing: client.activeProject == nil ? .title : nil)
         .toolbarBackground(.hidden, for: .navigationBar)
         // The main screen fades only the strip under the clock and battery, not down past its buttons.
-        .softScrollEdges(top: pushed)
-        .overlay(alignment: .top) { if !pushed { StatusBarFade() } }
+        .softScrollEdges(top: false)
+        .overlay(alignment: .top) { StatusBarFade() }
         // The model sheet, as in the Claude app: every provider's models as rows, the effort slider under them.
         .sheet(isPresented: $modelSheetShown) { ModelSheet(state: picker, isPresented: $modelsExpanded) }
         // Swiped away: the sheet only says so once it has gone.
@@ -631,17 +559,9 @@ struct ChatView: View {
             inputFocused = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if modelsExpanded { modelSheetShown = true } }
         }
-        // On the main screen the buttons are a top bar of the chat's own (`chatBar`), not the navigation bar's, which
-        // under the drawer's shrink laid itself out lower and snapped back as the chat landed. A project's chat pushed
-        // over the Scouts screen keeps the navigation bar, for its back button.
-        .toolbar {
-            if pushed {
-                // A project's chat: its name and threads as the title; a tap opens the project.
-                ToolbarItem(placement: .principal) { ThreadStrip() }
-                ToolbarItem(placement: .topBarTrailing) { usageButton(glass: false) }
-            }
-        }
-        .topBar(!pushed) { chatBar }
+        // The buttons are a top bar of the chat's own (`chatBar`), not the navigation bar's, which under the drawer's
+        // shrink laid itself out lower and snapped back as the chat landed.
+        .topBar { chatBar }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showPhoneModels) { NavigationStack { PhoneModelsView() } }
         .fullScreenCover(isPresented: $showWelcome) { WelcomeView() }
@@ -710,24 +630,13 @@ struct ChatView: View {
                 .accessibilityLabel("Settings")
                 .transition(.opacity.combined(with: .scale(scale: 0.8)))
             } else {
-                usageButton(glass: true)
+                usageButton
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
         }
     }
 
-    /// The Scouts screen's top bar: the drawer and its title.
-    private var scoutsBar: some View {
-        ChromeBar {
-            drawerButton
-        } title: {
-            Text("Scouts").themeFont(.headline)
-        } trailing: {
-            EmptyView()
-        }
-    }
-
-    /// ☰: opens the drawer, from a chat or from the Projects screen.
+    /// ☰: opens the drawer.
     private var drawerButton: some View {
         Button { withAnimation(SideDrawerMotion.animation) { showChats = true } } label: { ChromeGlyph { chatsButtonLabel }.chromeButtonLabel() }
             .chromeButton()
@@ -737,10 +646,9 @@ struct ChatView: View {
     /// The usage ring: how much of this brain's tightest window is spent, as a number in a ring the colour of the
     /// widgets' (green, yellow, red); a tap opens Usage. Moves as a reply ends when the reply says its limits, else read again,
     /// at most once every 15 seconds.
-    @ViewBuilder private func usageButton(glass: Bool) -> some View {
-        let button = Button { showUsage = true } label: {
-            UsageRing(percent: usagePercent)
-                .modifier(ChromeLabel(sized: glass))
+    private var usageButton: some View {
+        Button { showUsage = true } label: {
+            UsageRing(percent: usagePercent).chromeButtonLabel()
         }
         .accessibilityLabel(usagePercent.map { "Usage, \(Int($0.rounded())) percent used" } ?? "Usage")
         .accessibilityHint(usageProvider.map { ProviderStyle.title($0) } ?? "")
@@ -748,7 +656,7 @@ struct ChatView: View {
             guard client.connection == .online, !client.busy else { return }
             await client.refreshUsageForRing(usageProvider)
         }
-        if glass { button.chromeButton() } else { button }
+        .chromeButton()
     }
 
     private var usageProvider: String? {
@@ -764,8 +672,6 @@ struct ChatView: View {
         return (windows.first { $0.label == "Current session" } ?? windows.first)?.usedPercent
     }
 
-    /// The drawer's Projects row (true) or a chat picked there (false): the main screen swaps at once, still,
-    /// while the drawer slides away.
     /// A widget tapped (`vision://…`, see GlanceLink): the screen it was about.
     private func open(link url: URL) {
         guard url.scheme == "vision" else { return }
@@ -777,9 +683,9 @@ struct ChatView: View {
             if let id = url.pathComponents.dropFirst().first, let project = client.projects.first(where: { $0.id == id }) {
                 client.openProject(project)
             } else {
-                showProjects(true)
+                showScouts()
             }
-        case "projects": showProjects(true)
+        case "projects": showScouts()
         case "chat":
             if let id = url.pathComponents.dropFirst().first { client.open(notifiedChat: id) }
         case "chats": showChats = true
@@ -794,27 +700,9 @@ struct ChatView: View {
         inputFocused = true
     }
 
-    private func showProjects(_ on: Bool) {
-        var still = Transaction()
-        still.disablesAnimations = true
-        withTransaction(still) {
-            projectsHome = on
-            projectPath = []
-            pendingProjectOpenID = nil
-            dismissedProjectIDs.removeAll()
-        }
-    }
-
-    /// A project tapped on the Projects screen: its chat, pushed. One already on screen is pushed straight away;
-    /// otherwise the machine opens it and it's pushed once it arrives (see the `activeChatID` watch).
-    private func openFromProjects(_ project: ProjectInfo) {
-        pendingProjectOpenID = project.id
-        dismissedProjectIDs.remove(project.id)
-        // Its chat already open: the push's first frame draws just the latest bubbles (see `stageIn`), not the
-        // whole thread before trimming it, which stalled the start of the slide.
-        if client.activeProject?.id == project.id { heldBack = max(0, shown.count - 12) }
-        projectPath = [project.id]
-        client.openProject(project)
+    /// The scouts are a section of the drawer: a link to them opens it.
+    private func showScouts() {
+        withAnimation(SideDrawerMotion.animation) { showChats = true }
     }
 
     // MARK: transcript
@@ -2365,26 +2253,13 @@ private enum ChromeBarHeight {
     static let value: CGFloat = 44
 }
 
-/// A top bar button's glyph, sized as the navigation bar's were (`sized`), or left to the navigation bar.
-private struct ChromeLabel: ViewModifier {
-    let sized: Bool
-
-    func body(content: Content) -> some View {
-        if sized {
-            content
-                .font(.system(size: 20, weight: .medium))
-                .frame(width: 30, height: 30)
-                .contentShape(Circle())
-                .drawerSwipeGuard()
-        } else {
-            content.drawerSwipeGuard()
-        }
-    }
-}
-
 extension View {
+    /// A top bar button's glyph, sized as the navigation bar's were.
     fileprivate func chromeButtonLabel() -> some View {
-        modifier(ChromeLabel(sized: true))
+        font(.system(size: 20, weight: .medium))
+            .frame(width: 30, height: 30)
+            .contentShape(Circle())
+            .drawerSwipeGuard()
     }
 
     /// The top bar's round glass button.
@@ -2395,10 +2270,8 @@ extension View {
     /// The main screen's top bar, pinned over the top of the content; on iOS 26 as a bar, which earns the soft scroll
     /// edge under it.
     @ViewBuilder
-    fileprivate func topBar<Bar: View>(_ shown: Bool = true, @ViewBuilder _ bar: () -> Bar) -> some View {
-        if !shown {
-            self
-        } else if #available(iOS 26.0, *) {
+    fileprivate func topBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+        if #available(iOS 26.0, *) {
             safeAreaBar(edge: .top, spacing: 0) { DrawerLifted(content: bar()) }
         } else {
             safeAreaInset(edge: .top, spacing: 0) { DrawerLifted(content: bar()) }
@@ -2446,11 +2319,10 @@ extension View {
 /// Room under the composer for the home indicator, as padding: in the drawer the screen lays out with no safe area
 /// (see SideDrawer).
 private struct DrawerBottomRoom: ViewModifier {
-    let on: Bool
     @Environment(\.drawerBars) private var bars
 
     func body(content: Content) -> some View {
-        content.padding(.bottom, on ? bars?.bottom ?? 0 : 0)
+        content.padding(.bottom, bars?.bottom ?? 0)
     }
 }
 

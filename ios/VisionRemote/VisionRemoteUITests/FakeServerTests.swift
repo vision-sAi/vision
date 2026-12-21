@@ -1306,9 +1306,9 @@ final class FakeServerTests: XCTestCase {
         XCTAssertNil(opened["effort"])
     }
 
-    /// Scouts (every project is one) is a screen of its own, picked in the drawer, and a scout's chat isn't listed
-    /// with the chats. A tap on one whose chat isn't open asks the machine for it; New scout makes one there and
-    /// opens its chat.
+    /// Scouts (every project is one) are a section of the drawer, with no screen of their own, and a scout's chat
+    /// isn't listed with the chats. A tap on one opens its chat in the chat's place (one whose chat isn't open is
+    /// asked of the machine); + makes one there and opens its chat.
     func testProjectsAreListedApartFromChatsAndCanBeStarted() throws {
         let projects: [[String: Any]] = [
             ["id": "p1", "title": "Flaky tests", "goal": "Fix the flaky tests", "folder": "~/code/vision", "chat": "pc1", "status": "active"],
@@ -1324,30 +1324,29 @@ final class FakeServerTests: XCTestCase {
         let app = launch()
         app.buttons["Chats"].tap()
         XCTAssertTrue(text(app, containing: "Groceries").waitForExistence(timeout: 10))
-        // Scouts are listed under their row with their buddies, not among the chats; a scout's own chat isn't a chat row.
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Widget,")).firstMatch.exists, "the scout is in the drawer")
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Flaky tests")).count, 1,
-                       "a project's chat isn't listed with the chats too")
+        // Scouts are listed in their section with their buddies, not among the chats; a scout's own chat isn't a chat row.
+        XCTAssertTrue(app.staticTexts["Scouts"].exists, "the section has its title")
+        XCTAssertFalse(app.buttons["Scouts"].exists, "and no screen of its own to go to")
+        let widget = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Widget,")).firstMatch
+        XCTAssertTrue(widget.exists, "the scout is in the drawer")
+        let flaky = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Flaky tests"))
+        XCTAssertEqual(flaky.count, 1, "a project's chat isn't listed with the chats too")
 
-        app.buttons["Scouts"].tap()
-        XCTAssertTrue(text(app, containing: "Widget").waitForExistence(timeout: 5))
-        // One whose chat is open: pushed over the Projects screen, and back returns to it. The drawer, away under the
-        // screen, lists the scouts too: the one on screen is tapped.
-        onScreen(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Flaky tests"))).tap()
-        XCTAssertTrue(app.buttons["Threads"].waitForExistence(timeout: 5), "the project's chat is pushed")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(text(app, containing: "Widget").waitForExistence(timeout: 5), "back on the Projects screen")
+        // One whose chat is open: it takes the chat's place, the drawer's button still in its corner.
+        flaky.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Threads"].waitForExistence(timeout: 5), "the scout's chat is on screen")
+        XCTAssertEqual(app.navigationBars.count, 0, "with no screen under it to go back to")
 
-        // One whose chat isn't open: pushed at once, opening while the machine opens its chat. The fake never does,
-        // and back returns to the Projects screen. The drawer lists it too, so the one on screen is tapped.
-        onScreen(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Widget"))).tap()
-        let opening = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Opening scout")).firstMatch
-        XCTAssertTrue(opening.waitForExistence(timeout: 5), "pushed before the machine answers")
+        // One whose chat isn't open: the machine is asked for it.
+        app.buttons["Chats"].tap()
+        XCTAssertTrue(widget.waitForExistence(timeout: 5))
+        widget.tap()
         let opened = try frame { $0["type"] as? String == "new" }
         XCTAssertEqual(opened?["project"] as? String, "p2")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
 
         // New scout is one sentence: nothing runs when it's made, and any schedule comes out of the words, shown before that.
+        Thread.sleep(forTimeInterval: 1)   // the drawer has closed behind the tap
+        app.buttons["Chats"].tap()
         let newScout = app.buttons["New scout"]
         XCTAssertTrue(newScout.waitForExistence(timeout: 5))
         newScout.tap()
@@ -1401,7 +1400,6 @@ final class FakeServerTests: XCTestCase {
              "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"]]]])
         let app = launch()
         app.buttons["Chats"].tap()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scouts")).firstMatch.tap()
         let newScout = app.buttons["New scout"]
         XCTAssertTrue(newScout.waitForExistence(timeout: 5))
         newScout.tap()
@@ -1445,7 +1443,6 @@ final class FakeServerTests: XCTestCase {
         try call("_scene", ["chats": [], "history": [:], "projects": projects, "threads": threads])
         let app = launch()
         app.buttons["Chats"].tap()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scouts")).firstMatch.tap()
         let banner = app.buttons["needs-banner"]
         XCTAssertTrue(banner.waitForExistence(timeout: 10))
         XCTAssertTrue(banner.label.contains("1 to review"), "finished work is all it counts: \(banner.label)")
@@ -1481,10 +1478,10 @@ final class FakeServerTests: XCTestCase {
                             "history": ["sc1": history, "c9": []], "projects": projects, "threads": ["p1": threads]])
         let app = launch()
         app.buttons["Chats"].tap()
-        let scouts = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scouts")).firstMatch
-        XCTAssertTrue(scouts.waitForExistence(timeout: 10))
-        // The count arrives with the scout's threads, a moment after the row.
-        XCTAssertTrue(app.buttons["Scouts, 1 to review"].waitForExistence(timeout: 5), "the drawer counts what's to review: \(scouts.label)")
+        // The count arrives with the scout's threads, a moment after the section.
+        let toReview = app.buttons["needs-banner"]
+        XCTAssertTrue(toReview.waitForExistence(timeout: 10), "the Scouts title has what's to review beside it")
+        XCTAssertEqual(toReview.label, "1 to review")
         let row = app.buttons["Desktop app, Atlas, 1 to review"]
         XCTAssertTrue(row.waitForExistence(timeout: 10), "its task leads, its name and what's to review under it")
         row.tap()
@@ -1536,7 +1533,6 @@ final class FakeServerTests: XCTestCase {
                                          retired("p2", "Old site", "Fern"), retired("p3", "Photo sort", "Wren")]])
         let app = launch()
         app.buttons["Chats"].tap()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scouts")).firstMatch.tap()
         let row = app.buttons["retired-scouts"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertEqual(row.label, "Retired, 2")

@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// The side drawer, laid out like the ChatGPT app's: the title, a column of plain icon rows (Projects, Library,
-/// Scheduled, Usage), then every other chat (earlier conversations from the clock by the Chats title) open on the machine. Tap a chat to switch to
-/// it, long-press it for a preview and Close; the floating Chat pill starts a new one and the gear opens Settings. A chat
-/// open in a terminal on the machine is listed too (terminal icon); it closes from its own window. A project's chat
-/// isn't listed: it opens from the Projects page.
+/// The side drawer, laid out like the ChatGPT app's: the title, a column of plain icon rows (Library, Chat history),
+/// the scouts, then every other chat open on the machine. Tap a chat to switch to it, long-press it for a preview and
+/// Close; the floating Chat pill starts a new one and the gear opens Settings. A chat open in a terminal on the machine
+/// is listed too (terminal icon); it closes from its own window.
+/// Scouts (every project is one) have no screen of their own: they are a section here, each a row that opens its
+/// chat, with + for a new one, what there is to review beside the title and the retired ones as the last row. A
+/// scout's chat isn't listed with the chats too.
 struct ChatsView: View, Equatable {
     @EnvironmentObject private var client: VisionClient
     @Environment(\.theme) private var theme
@@ -30,25 +32,36 @@ struct ChatsView: View, Equatable {
         let target: SavedConnection
         var id: String { chat.id + target.id.uuidString }
     }
-    /// The main screen is the Projects screen rather than a chat: its row is lit.
-    var projectsShown = false
-    /// Put the Projects screen in the chat's place (true), or the chat back (false: a chat or a new one picked here).
-    var showProjects: (Bool) -> Void = { _ in }
-    /// A scout tapped in the drawer: its page, over the Scouts screen.
-    var openScout: (ProjectInfo) -> Void = { _ in }
+    /// The retired scouts, counted on the last row of the Scouts section and listed in its sheet.
+    @State private var retired: [ProjectInfo] = []
     /// Set when shown in the side drawer; a sheet falls back to `dismiss`.
     var onClose: (() -> Void)? = nil
 
     enum Sheet: String, Identifiable {
-        case library, scheduled, sessions, settings
+        case library, scheduled, sessions, settings, newScout, retired, review
         var id: String { rawValue }
+        /// Settings, New scout and To review sit at full height and don't resize; Retired is a short list.
+        var detents: Set<PresentationDetent> {
+            switch self {
+            case .settings, .newScout, .review: [.large]
+            case .retired: [.medium, .large]
+            default: [.fraction(0.88), .large]
+            }
+        }
+        var grabber: Visibility {
+            switch self {
+            case .settings, .newScout: .hidden
+            case .review: .automatic
+            default: .visible
+            }
+        }
     }
 
     /// Alike unless what's shown differs (the client's changes count on their own). Closures can't be compared, so
     /// without this every pass over the drawer rebuilt the list below, and its UICollectionView re-diffed and
     /// reconfigured its rows: a hitch at the start of each open and close.
     static func == (a: ChatsView, b: ChatsView) -> Bool {
-        a.projectsShown == b.projectsShown && (a.onClose == nil) == (b.onClose == nil)
+        (a.onClose == nil) == (b.onClose == nil)
     }
 
     private func close() {
@@ -56,7 +69,7 @@ struct ChatsView: View, Equatable {
     }
 
     private var listed: [ChatInfo] {
-        // A project's chat lives on the Projects page; an archived project's chat (no longer listed) comes back here.
+        // A scout's chat is its row in the Scouts section; a retired scout's chat (no longer listed there) comes back here.
         let projectChats = Set(client.projects.map(\.chat))
         // The other paired computers' chats join in (light links), each labelled with its computer.
         return (client.chats.filter { !closed.contains($0.id) && !projectChats.contains($0.id) } + client.otherChats)
@@ -86,7 +99,6 @@ struct ChatsView: View, Equatable {
     private func elsewhereRow(_ chat: ChatInfo) -> some View {
         let away = chat.machine.map { client.unreachableMachines.contains($0) } ?? false
         let openIt = {
-            showProjects(false)
             client.open(elsewhere: chat)
             DispatchQueue.main.async { close() }
         }
@@ -115,7 +127,7 @@ struct ChatsView: View, Equatable {
         } label: {
             row(chat)
         }
-        .buttonStyle(DrawerRowStyle(selected: !projectsShown && chat.id == client.active?.id, flashed: flashed == "chat:" + chat.id))
+        .buttonStyle(DrawerRowStyle(selected: chat.id == client.active?.id, flashed: flashed == "chat:" + chat.id))
         // Long-press lifts a preview of the chat with its actions, as in the ChatGPT app; a tap on the
         // preview opens the chat. Laid over the row, it takes the row's plain taps too.
         .overlay(ChatRowMenu(client: client, chat: chat) {
@@ -136,10 +148,11 @@ struct ChatsView: View, Equatable {
                     .padding(.top, 8)
                     .padding(.bottom, 10)
                 if !searching {
-                    projectsRow
-                    ForEach(drawerScouts) { scout in scoutRow(scout) }
                     navRow("Library", icon: "books.vertical", sheet: .library)
                     navRow("Chat history", icon: "bubble.left.and.bubble.right", sheet: .sessions)
+                    scoutsTitle
+                    ForEach(drawerScouts) { scout in scoutRow(scout) }
+                    if !retired.isEmpty { retiredRow }
                 }
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
@@ -202,6 +215,11 @@ struct ChatsView: View, Equatable {
             closed.formIntersection(ids)
             if let f = fading, !ids.contains(f) { fading = nil }
         }
+        // One retired or brought back, here or elsewhere, changes both lists.
+        .task(id: "\(client.connection == .online)|" + client.projects.map(\.id).sorted().joined(separator: ",")) {
+            guard client.connection == .online, let list = try? await client.fetchRetired() else { return }
+            retired = list
+        }
         #if DEBUG
         .task {
             // Development: `--drawer-sheet library|scheduled|…` opens one of the drawer's pages (simulator screenshots).
@@ -219,11 +237,14 @@ struct ChatsView: View, Equatable {
                 case .scheduled: ScheduledView()
                 case .sessions: SessionsView()
                 case .settings: SettingsView()
+                // Made, its chat opens on the machine and takes the screen once it arrives.
+                case .newScout: NewScoutSheet { sheet = nil; close() }
+                case .retired: RetiredScoutsView(scouts: $retired) { scout in sheet = nil; open(scout) }
+                case .review: NeedsInboxView { scout in sheet = nil; open(scout) }
                 }
             }
-            // Settings sits at full height and doesn't resize.
-            .presentationDetents(which == .settings ? [.large] : [.fraction(0.88), .large])
-            .presentationDragIndicator(which == .settings ? .hidden : .visible)
+            .presentationDetents(which.detents)
+            .presentationDragIndicator(which.grabber)
         }
         .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { chat in
             TextField("Title", text: $newTitle)
@@ -239,7 +260,6 @@ struct ChatsView: View, Equatable {
                     if let problem = await client.continueChat(job.chat, on: job.target, folder: folder) {
                         client.toast = problem
                     } else {
-                        showProjects(false)
                         close()
                     }
                 }
@@ -258,69 +278,154 @@ struct ChatsView: View, Equatable {
         pageRow(title, icon: icon, id: target.rawValue) { sheet = target }
     }
 
-    /// Projects isn't a sheet: it takes the chat's place on the main screen, and its row stays lit while it's there.
-    private var projectsRow: some View {
-        pageRow("Scouts", icon: "sparkles", id: "projects", selected: projectsShown, badge: projectsWaiting) {
-            showProjects(true)
-            close()
+    /// The Scouts section's title, as Recents', with what there is to review beside it (a tap lists it all) and
+    /// + for a new scout at the end.
+    private var scoutsTitle: some View {
+        HStack(spacing: 10) {
+            Text("Scouts")
+                .themeFont(size: 17, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+            if projectsWaiting > 0 {
+                Button { sheet = .review } label: {
+                    Text("\(projectsWaiting) to review")
+                        .themeFont(size: 12, weight: .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .frame(height: 20)
+                        .background(theme.accent ?? Color.accentColor, in: Capsule())
+                        .contentShape(Capsule().inset(by: -8))
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityIdentifier("needs-banner")
+            }
+            Spacer(minLength: 0)
+            Button { sheet = .newScout } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 28, height: 28)
+                    .background(Color.primary.opacity(0.08), in: Circle())
+                    .contentShape(Circle().inset(by: -8))
+            }
+            .buttonStyle(PressScaleStyle())
+            .disabled(client.connection != .online)
+            .opacity(client.connection == .online ? 1 : 0.4)
+            .accessibilityLabel("New scout")
         }
+        .padding(.top, 22)
+        .padding(.bottom, 4)
+        .padding(.horizontal, 12)
     }
 
-    /// The scouts under their row, each with its buddy, task and what it's up to: the ones with work to review first.
+    /// The scouts, each with its buddy, task and what it's up to: the ones with work to review first.
     private var drawerScouts: [ProjectInfo] {
-        let live = client.projects.filter { $0.status != "archived" }
-        return Array(live.sorted { a, b in
+        client.projects.filter { $0.status != "archived" }.sorted { a, b in
             let (x, y) = (ScoutWords.reviews(client.threadCounts(a)), ScoutWords.reviews(client.threadCounts(b)))
             return x != y ? x > y : a.task.localizedCaseInsensitiveCompare(b.task) == .orderedAscending
-        }.prefix(6))
+        }
     }
 
+    /// What a scout's row says under its task, and the mark at its end.
+    private func state(_ scout: ProjectInfo) -> (line: String, mark: ScoutMark) {
+        let chat = client.chats.first { $0.id == scout.chat }
+        let reviews = ScoutWords.reviews(client.threadCounts(scout))
+        if chat?.waiting == true { return ("Needs your answer", .asking) }
+        let line = ScoutWords.line(scout, counts: client.threadCounts(scout))
+        if reviews > 0 { return (line, .reviews(reviews)) }
+        if scout.isPaused { return (line, .none) }
+        if chat?.busy == true || scout.checkin?.running != nil || ["focused", "curious", "waking"].contains(scout.mood) {
+            return (line == "Resting" ? "Working" : line, .working)
+        }
+        return (line, scout.mood == "worried" ? .failed : .none)
+    }
+
+    /// A scout: laid out as a chat's row (the task, a quiet line under it), its buddy where the icons above sit.
+    /// The line stays grey whatever it says; a mark at the end says what wants a look, as a busy chat's dot does.
     private func scoutRow(_ scout: ProjectInfo) -> some View {
-        let counts = client.threadCounts(scout)
-        let line = ScoutWords.line(scout, counts: counts)
+        let (line, mark) = state(scout)
         return Button {
-            flash("scout:" + scout.id) {
-                showProjects(true)
-                openScout(scout)
-                close()
-            }
+            flash("scout:" + scout.id) { open(scout) }
         } label: {
-            HStack(spacing: 10) {
-                ScoutBuddy(project: scout, size: 30)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(scout.task).themeFont(size: 16, weight: .medium).lineLimit(1)
-                    HStack(spacing: 5) {
-                        if !scout.scout.name.isEmpty { Text(scout.scout.name + " ·").foregroundStyle(.secondary).layoutPriority(1) }
-                        Text(line).fontWeight(ScoutWords.reviews(counts) > 0 ? .semibold : .regular)
-                            .foregroundStyle(toneColor(scout, counts: counts))
-                    }
-                    .themeFont(size: 13)
-                    .lineLimit(1)
+            HStack(spacing: 16) {
+                ScoutBuddy(project: scout, size: 28)
+                    .frame(width: 26)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(scout.task).themeFont(size: 17).foregroundStyle(.primary).lineLimit(1)
+                    Text([scout.scout.name, line].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .themeFont(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                switch mark {
+                case .reviews(let n):
+                    Text("\(n)")
+                        .themeFont(size: 12, weight: .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 18, minHeight: 18)
+                        .background(theme.accent ?? Color.accentColor, in: Capsule())
+                case .asking: Circle().fill(Color.purple).frame(width: 8, height: 8)
+                case .working: Circle().fill(Color.orange).frame(width: 8, height: 8)
+                case .failed: Circle().fill(Color.red).frame(width: 8, height: 8)
+                case .none: EmptyView()
+                }
             }
-            .frame(height: 48)
-            .padding(.leading, 6)
+            .padding(.trailing, 10)   // the mark under a busy chat's dot
+            .frame(height: 52)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "scout:" + scout.id))
+        .buttonStyle(DrawerRowStyle(selected: client.activeProject?.id == scout.id, flashed: flashed == "scout:" + scout.id))
+        .contextMenu {
+            Button { retire(scout) } label: { Label("Retire", systemImage: "archivebox") }
+        } preview: {
+            ProjectPreview(project: scout)
+        }
         .accessibilityLabel([scout.task, scout.scout.name, line].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityHint("Opens the scout's chat")
     }
 
-    /// The colour of a scout's state: green when it has work to review or landed something, the accent while it
-    /// works, red when something failed; grey otherwise.
-    private func toneColor(_ scout: ProjectInfo, counts: [String: Int]) -> Color {
-        if ScoutWords.reviews(counts) > 0 { return .adaptive(light: "#1FA86A", dark: "#5BE3A0") }
-        switch scout.mood {
-        case "focused", "curious", "waking": return theme.accent ?? .accentColor
-        case "proud", "found_it": return .adaptive(light: "#1FA86A", dark: "#5BE3A0")
-        case "worried": return .red
-        default: return .secondary
+    /// The retired ones, a quiet last row of the section: brought back or deleted for good in its sheet.
+    private var retiredRow: some View {
+        Button { flash("retired") { sheet = .retired } } label: {
+            HStack(spacing: 16) {
+                Image(systemName: "archivebox")
+                    .font(.system(size: 16))
+                    .frame(width: 26)
+                Text("Retired").themeFont(size: 15)
+                Text("\(retired.count)").themeFont(size: 15).monospacedDigit().foregroundStyle(.tertiary)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.secondary)
+            .frame(height: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "retired"))
+        .accessibilityLabel("Retired, \(retired.count)")
+        .accessibilityIdentifier("retired-scouts")
+    }
+
+    /// A scout's chat, in the chat's place: one already open is switched to; otherwise the machine opens it and it
+    /// takes the screen as it arrives.
+    private func open(_ scout: ProjectInfo) {
+        client.openProject(scout)
+        DispatchQueue.main.async { close() }
+    }
+
+    private func retire(_ scout: ProjectInfo) {
+        Task {
+            do {
+                try await client.archiveProject(scout.id)
+            } catch {
+                client.toast = "Couldn't retire \(scout.name): \(SettingsView.explain(error))"
+            }
         }
     }
 
-    /// `badge`: a count to show small on the right, in the theme's accent (scouts' work to review).
-    private func pageRow(_ title: String, icon: String, id: String, selected: Bool = false, badge: Int = 0,
-                         action: @escaping () -> Void) -> some View {
+    private func pageRow(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
         Button { flash(id, then: action) } label: {
             HStack(spacing: 16) {
                 Image(systemName: icon)
@@ -329,25 +434,14 @@ struct ChatsView: View, Equatable {
                 Text(title)
                     .themeFont(size: 17, weight: .medium)
                 Spacer(minLength: 0)
-                if badge > 0 {
-                    Text("\(badge)")
-                        .themeFont(size: 12, weight: .semibold)
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .frame(minWidth: 18, minHeight: 18)
-                        .background(theme.accent ?? Color.accentColor, in: Capsule())
-                        .accessibilityLabel("\(badge) to review")
-                }
             }
             .foregroundStyle(.primary)
             .frame(height: 46)
         }
-        .buttonStyle(DrawerRowStyle(selected: selected, flashed: flashed == id))
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == id))
     }
 
-    /// Across every scout: threads waiting on an answer or a look from you, and requests to run something.
+    /// Across every scout: finished work waiting on a look from you.
     private var projectsWaiting: Int {
         client.projects.reduce(0) { $0 + ScoutWords.reviews(client.threadCounts($1)) }
     }
@@ -432,7 +526,6 @@ struct ChatsView: View, Equatable {
         // The new transcript lands a tick before the drawer moves: inside the drawer's animated transaction
         // every bubble faded and slid in with it. The transcripts cross-fade (ChatView animates that swap, and
         // keeps the bubbles inside still).
-        showProjects(false)
         client.select(chat: chat.id)
         DispatchQueue.main.async { close() }
     }
@@ -466,7 +559,6 @@ struct ChatsView: View, Equatable {
     private var bottomBar: some View {
         HStack {
             Button {
-                showProjects(false)
                 client.startNewChat()
                 close()
             } label: {
@@ -606,6 +698,13 @@ struct ChatsView: View, Equatable {
         f.unitsStyle = .abbreviated
         return f.localizedString(for: Date(timeIntervalSince1970: chat.updated), relativeTo: Date())
     }
+}
+
+/// The mark at the end of a scout's row: how much there is to review, or a dot for a question waiting on you
+/// (purple, as a chat's), work under way (orange, as a chat's) or something that failed (red).
+private enum ScoutMark {
+    case none, working, asking, failed
+    case reviews(Int)
 }
 
 /// UIKit's context menu, laid over a drawer row: SwiftUI's own has no way to act on a tap on the preview.
