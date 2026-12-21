@@ -944,6 +944,8 @@ def _menu_commands(cfg: Config, brain_ref: Callable[[], object]) -> list[SlashCo
         SlashCommand("project", "make this chat a project: work that runs on in threads after you leave (/project <goal>, or the goal is what you first asked)"),
         SlashCommand("threads", "a project chat's threads and what each is doing (/threads all: closed ones too)"),
         SlashCommand("tell", "message one of a project chat's threads: /tell <thread> <text>"),
+        SlashCommand("dictation", "choose F4 speech recognition", lambda: [("whisper", "local Whisper"), ("claude", "Claude Code on Windows")]),
+        SlashCommand("claudevoice", "F4 to start and stop Claude dictation (/claudevoice off to disconnect)"),
         SlashCommand("speak", "toggle spoken replies"),
         SlashCommand("voice", "change the voice, or switch it off to free the GPU (/voice off, /voice on)",
                      lambda: [("on", "load the voice and speech recognition again"), ("off", "unload them: nothing speaks or listens, the GPU is free")]
@@ -2405,6 +2407,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             start_wake()  # back to waiting for the name, if the wake word is on
 
     def start_listening(once: bool, woken=None, cut: bool = False):
+        if screen.voice_status:
+            return
         if refuse_voice():
             return
         if state["talk"]:
@@ -2492,7 +2496,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     def start_wake():
         """Listen for the name on a worker thread, unless a voice conversation has the mic (it resumes after) or the
         voice is switched off (it starts again with /voice on)."""
-        if not state["wake"] or state["quitting"] or state["talk"] or voice_off():
+        if screen.voice_status or not state["wake"] or state["quitting"] or state["talk"] or voice_off():
             return
         old = state["wake_thread"]
         if old is not None and old.is_alive() and old is not threading.current_thread():
@@ -3218,6 +3222,60 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                         note(f"[err]voice failed to load: {e}[/err]")
 
                 background(warm)
+        elif cmd == "dictation":
+            from vision.config import save_config_value
+
+            engines = [("whisper", "Whisper", "Local transcription")]
+            if sys.platform == "win32":
+                engines.append(("claude", "Claude Code", "Sends audio to Anthropic. Speak at least three words."))
+
+            def select_engine(value):
+                if value not in {row[0] for row in engines}:
+                    note("Choose a provider with /dictation.")
+                    return
+                try:
+                    save_config_value("listen", "dictation_engine", f'"{value}"')
+                except OSError as exc:
+                    note(escape(str(exc)))
+                    return
+                cfg.listen.dictation_engine = value
+                if old := state.pop("claudevoice", None):
+                    old.close()
+                screen.voice_key = start_draft
+                if value == "claude":
+                    command("claudevoice", "")
+                else:
+                    note("Whisper selected. F4 starts and stops dictation.")
+
+            if arg:
+                select_engine(arg)
+            else:
+                screen.open_picker("Terminal dictation", engines, cfg.listen.dictation_engine, select_engine)
+        elif cmd == "claudevoice":
+            from vision.claude_dictation import DraftBridge
+
+            if arg not in ("", "manual", "off"):
+                note("use /claudevoice, /claudevoice off or /claudevoice manual")
+                return
+            if old := state.pop("claudevoice", None):
+                old.close()
+            if arg == "off":
+                note("Claude Code draft input off.")
+                return
+            interactive = sys.platform == "win32" and not arg
+            bridge = state["claudevoice"] = DraftBridge(screen, interactive=interactive)
+            if interactive:
+                from vision.brain import find_claude
+
+                try:
+                    bridge.connect(find_claude())
+                except Exception as exc:
+                    bridge.close()
+                    note(f"Couldn't start Claude voice: {escape(str(exc))}. Try /claudevoice manual.")
+            else:
+                path = escape(str(bridge.settings))
+                note(f'In a separate terminal run: claude --settings "{path}"')
+                note("Use /voice hold there. Every submitted prompt goes to this draft, including typed text.")
         elif cmd == "voice" and arg.strip().lower() in ("on", "off"):
             voice_power(arg.strip().lower() == "on")
         elif cmd == "voice":
@@ -3541,6 +3599,37 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             return
         send(text)
 
+    def start_draft():
+        if state["talk"]:
+            screen.notice("End /talk before dictating.")
+            return
+        if cfg.listen.dictation_engine == "claude":
+            command("claudevoice", "")
+            return
+        if screen.voice_status:
+            state["whisper_draft"].finish()
+            return
+        if refuse_voice():
+            return
+        from vision.whisper_draft import WhisperDraft
+
+        def devices():
+            if state["mic"] is None:
+                from vision.audio import Microphone
+                from vision.servicevoice import transcriber
+
+                state["mic"], state["stt"] = Microphone(cfg.listen), transcriber(cfg.listen)
+            return state["mic"], state["stt"]
+
+        thread = state["thread"]
+        if thread and thread.is_alive():
+            screen.notice("The microphone is still busy.")
+            return
+        session = state["whisper_draft"] = WhisperDraft(screen, cfg.listen, devices, stop_wake, start_wake, note)
+        state["thread"] = threading.Thread(target=session.run, daemon=True)
+        state["thread"].start()
+
+    screen.voice_key = start_draft
     screen.on_submit = submit
     screen.on_steer = steer_now
     screen.turns = state["turn_queue"]  # the queued strip reads and edits the same queue
@@ -3700,6 +3789,10 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     except (EOFError, KeyboardInterrupt):
         pass
     state["quitting"] = True
+    if screen.voice_cancel:
+        screen.voice_cancel()
+    if bridge := state.pop("claudevoice", None):
+        bridge.close()
     if state["link"]:
         state["link"].stop()
     if joined() or hasattr(brain, "close"):

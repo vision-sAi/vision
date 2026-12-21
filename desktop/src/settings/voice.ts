@@ -4,7 +4,7 @@ import * as devices from "../devices";
 import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
 import { refresh } from "./index";
-import { section, setRow, toggle } from "./ui";
+import { section, setRow, toggle, segmented } from "./ui";
 
 /** The steps the server goes through (vision/voicesetup.py), as the page names them. */
 const STEPS: [string, string][] = [
@@ -35,6 +35,19 @@ export const page: Page = {
   icon: "Volume2",
   async build(body, host) {
     drawProgress = drawModel = null;
+    if (document.documentElement.dataset.os === "windows") {
+      const engine = localStorage.getItem("dictation-engine") ?? "whisper";
+      const hint = (value: string) => value === "claude"
+        ? "Claude Code sends audio from this PC's default mic to Anthropic. Say at least three words."
+        : "Whisper transcribes on the connected computer. Calls always use Whisper.";
+      const picker = segmented([["whisper", "Whisper"], ["claude", "Claude Code"]], engine, (value) => {
+        localStorage.setItem("dictation-engine", value);
+        row.querySelector(".dim")!.textContent = hint(value);
+        window.dispatchEvent(new Event("dictation-engine"));
+      });
+      const row = setRow("Transcription", hint(engine), picker);
+      body.append(section("Dictation", row));
+    }
     // A Vision from before it could set the voice up from here has no such page: show the switch, as ever.
     const setup: Json = await host.http("GET", "voice/setup").catch(() => ({ state: "ready" }));
     if (!body.isConnected) return;  // another page was opened meanwhile

@@ -20,6 +20,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::Message;
 
 mod mic;
+mod dictation;
 
 /// A Vision to talk to: the address the pairing code names and its key.
 #[derive(Clone, Serialize, Deserialize)]
@@ -1058,6 +1059,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(Link::default())
+        .manage(dictation::Session::default())
         .manage(Tray { keep: AtomicBool::new(true), present: AtomicBool::new(false), status: Mutex::new(None) })
         .on_window_event(|window, event| {
             // Closed with a tray to go to, the window only hides: replies, agents and their notifications go on.
@@ -1089,7 +1091,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe])
+        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe, dictation::voice_open, dictation::voice_key])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

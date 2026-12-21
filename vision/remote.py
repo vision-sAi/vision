@@ -24,7 +24,7 @@ from typing import Callable
 from urllib.parse import quote
 
 from vision.brain import AgentRun, ToolCall, Turn, run_from_frame
-from vision.config import STATE_DIR
+from vision.config import STATE_DIR, TOKEN_FILE
 
 SERVE_FILE = STATE_DIR / "serve.json"
 CLOSED_ON_PHONE = "closed on the phone"  # on_closed's reason when the chat itself was closed
@@ -85,8 +85,6 @@ def running_server() -> dict | None:
         except OSError:
             pass
         return None
-    from vision.server import TOKEN_FILE
-
     try:
         token = TOKEN_FILE.read_text(encoding="utf-8").strip()
     except OSError:

@@ -60,6 +60,14 @@ def _mic(frames: list[bytes], repeat: bool = False, **cfg) -> Microphone:
 
 
 class RecordUtteranceTests(unittest.TestCase):
+    def test_dictation_snapshots_and_limit(self):
+        sizes = []
+        mic = _mic(_speech(12))
+        result = mic.record_until_enter(threading.Event(), on_audio=lambda a: sizes.append(len(a)),
+                                        every_ms=64, limit_s=0.16)
+        self.assertEqual(sizes, [1024, 2048])
+        self.assertEqual(len(result), 2560)
+
     def test_level_callback_tracks_speech_and_returns_to_zero_in_quiet(self):
         levels = []
         mic = _mic([FRAME] * 2 + _speech(5) + [FRAME] * 15)

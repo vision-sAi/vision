@@ -130,7 +130,7 @@ from vision import agentlog
 from vision import selfupdate
 from vision import service
 from vision.brain import agent_frame, context_figure, tool_frame, warm_soon
-from vision.config import CONFIG_DIR, MODES, STATE_DIR, Config, machine_id, save_brain_defaults, save_config_value, saved_brain_defaults
+from vision.config import CONFIG_DIR, MODES, STATE_DIR, TOKEN_FILE, Config, machine_id, save_brain_defaults, save_config_value, saved_brain_defaults
 from vision.sessions import claude_history
 from vision.planvoice import plan_answer, plan_question, plan_summary
 from vision.procs import WINDOWS, hidden
@@ -479,7 +479,6 @@ def playable_copy(path: Path) -> Path:
     return copy
 
 
-TOKEN_FILE = CONFIG_DIR / "remote_token"
 QUESTION_TIMEOUT_S = 900  # how long a turn waits for the phone to answer an AskUserQuestion form
 
 

@@ -28,7 +28,7 @@
   window.__sent = [];
   window.__notified = [];
   // Every scene shares one browser profile: Settings choices one scene makes mustn't reach the next.
-  for (const key of ["notifications", "dictation-keys", "mic-device", "speaker-device", "unsent", "unread"]) localStorage.removeItem(key);
+  for (const key of ["notifications", "dictation-keys", "dictation-engine", "mic-device", "speaker-device", "unsent", "unread"]) localStorage.removeItem(key);
   for (const [key, value] of Object.entries(scene.stored ?? {})) localStorage.setItem(key, value);  // kept from an earlier run
   window.Notification = function (title, options) { window.__notified.push({ title, body: options?.body, sound: options?.sound }); };
   window.Notification.permission = scene.notifyPermission ?? "granted";  // "default": not asked yet
@@ -173,6 +173,19 @@
       case "upload_path": return { name: args.path.split("/").pop(), path: `/home/me/.local/share/vision/uploads/x-${args.path.split("/").pop()}` };
       case "paste_files": return scene.clipboard ?? [];
       case "speak": (window.__spoken ??= []).push(args.text); return WAV;
+      case "voice_open":
+        window.__voice = (type, text) => args.events.onmessage(JSON.stringify({ type, text }));
+        setTimeout(() => window.__voice("ready"), 15);
+        return;
+      case "voice_key":
+        if (args.key === "start") {
+          window.__voice("recording");
+          setTimeout(() => window.__voice("recording", "live words"), 50);
+        } else if (args.key === "stop") {
+          window.__voice("final", "the final words");
+          window.__voice("ready");
+        }
+        return;
       case "transcribe": {
         // Speech, as POST /transcribe gets it. A preview answers with the first words of `heard`, more the longer
         // it is (`noPreview`: a computer without a GPU for it); the rest with all of `heard` (null: never), or `transcribeError`.

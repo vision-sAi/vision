@@ -237,6 +237,28 @@ class Placeholder(Processor):
         return Transformation(list(ti.fragments) + [("class:placeholder", text)], lambda i: i, lambda d: min(d, end))
 
 
+class VoicePreview(Processor):
+    """Show provisional words at the caret without modifying history or the draft."""
+
+    def __init__(self, text_fn):
+        self.text_fn = text_fn
+
+    def apply_transformation(self, ti: TransformationInput) -> Transformation:
+        words = self.text_fn()
+        doc = ti.document
+        if not words or ti.lineno != doc.cursor_position_row:
+            return Transformation(ti.fragments)
+        from prompt_toolkit.layout.utils import explode_text_fragments
+        from vision.claude_dictation import draft_insert
+
+        text = draft_insert(doc, words)
+        at = ti.source_to_display(doc.cursor_position_col)
+        parts = list(explode_text_fragments(ti.fragments))
+        parts.insert(at, ("class:placeholder", text))
+        return Transformation(parts, lambda i: i if i < at else i + len(text),
+                              lambda i: i if i < at else max(at, i - len(text)))
+
+
 class WordWrap(Processor):
     """Make the input box wrap between words instead of mid-word.
 
@@ -2675,6 +2697,12 @@ class ChatScreen:
         self.can_steer_fn: Callable[[], bool] = lambda: False  # can Ctrl-X send into the running reply?
         self._qsel: int | None = None  # the strip row ↑ picked (index among the shown messages)
         self._qedit: dict | None = None  # the message pulled into the box to edit: {"item", "index"}
+        self.voice_preview = ""
+        self.voice_status = ""
+        self.voice_setup = ""
+        self.voice_setup_key = None
+        self.voice_key = None
+        self.voice_cancel = None
         self.on_submit: Callable[[str], None] = lambda text: None
         # Enter on an empty box (push-to-talk in /talk: starts and stops recording); True = consumed
         self.on_empty_enter: Callable[[], bool] = lambda: False
@@ -2724,7 +2752,7 @@ class ChatScreen:
             multiline=True, wrap_lines=True, history=ConversationHistory(),
             prompt=lambda: [("class:shell.prompt", " " + SHELL_MARK)] if self.shell_mode else [("", " ")],
             height=Dimension(min=2, max=8), dont_extend_height=True, style="class:composer",
-            input_processors=[Placeholder(self._ghost), WordWrap()],
+            input_processors=[Placeholder(self._ghost), VoicePreview(self._voice_words), WordWrap()],
         )
         form_open = Condition(lambda: self._form is not None)
         picker_open = Condition(lambda: self._picker is not None)
@@ -2757,7 +2785,14 @@ class ChatScreen:
         shell = Condition(lambda: self.shell_mode)
         empty_box = Condition(lambda: not self.area.text)
 
-        @kb.add("!", filter=~overlay & ~shell & empty_box & ~picking & ~editing)
+        voice_active = Condition(lambda: bool(self.voice_status))
+        voice_connected = Condition(lambda: self.voice_key is not None)
+
+        @kb.add("f4", filter=voice_connected & ~overlay & ~shell & ~picking & ~editing & (~menu_open | voice_active))
+        def _voice_key(event):
+            self.voice_key()
+
+        @kb.add("!", filter=~voice_active & ~overlay & ~shell & empty_box & ~picking & ~editing)
         def _shell_on(event):
             self.shell_mode = True
 
@@ -2881,6 +2916,11 @@ class ChatScreen:
         def _eof(event):
             if not self.area.text and not self.on_quit():
                 event.app.exit(result=("quit",))
+
+        @kb.add("escape", filter=voice_active & ~overlay, eager=True)
+        @kb.add("c-c", filter=voice_active & ~overlay)
+        def _cancel_voice(event):
+            self.voice_cancel()
 
         @kb.add("pageup")
         def _pgup(event):
@@ -3023,6 +3063,14 @@ class ChatScreen:
                         self._finish_form()
             kb.add(str(n), filter=form_open & box_empty)(_fnum)
 
+        setup = Condition(lambda: bool(self.voice_setup) and not self._form and not self._picker)
+
+        @kb.add("f2", filter=setup)
+        @kb.add("up", filter=setup)
+        @kb.add("down", filter=setup)
+        def _voice_setup_key(event):
+            self.voice_setup_key(event.key_sequence[-1].key.value)
+
         self.area.buffer.on_text_changed += self._on_text_changed
         menu_win = ConditionalContainer(
             Window(FormattedTextControl(self._menu_text, focusable=False), height=lambda: min(MENU_ROWS, len(self._menu_rows())) or 1),
@@ -3081,7 +3129,9 @@ class ChatScreen:
             composer = VSplit([buddy_gutter, frame])
             self.area.buffer.on_text_changed += lambda _buf: self.buddy.touch()
         bottom = HSplit([composer, status_win])  # the status row runs the full width, under the buddy too
-        body = HSplit([title_win, transcript, picker_win, form_win, menu_win, queued_win, bottom])
+        setup_win = Window(FormattedTextControl(lambda: self.voice_setup), wrap_lines=False)
+        body = HSplit([title_win, ConditionalContainer(transcript, filter=~setup),
+                       ConditionalContainer(setup_win, filter=setup), picker_win, form_win, menu_win, queued_win, bottom])
         self.app = _snappy(Application(
             layout=Layout(body, focused_element=self.area),
             # Mouse on: the wheel scrolls the transcript and a click on a tool row expands its
@@ -3393,6 +3443,8 @@ class ChatScreen:
 
     def _status_text(self):
         self._sync_title()
+        if self.voice_status:
+            return FormattedText([("class:status.key", "  " + self.voice_status)])
         if self._notice_active():
             # A notice takes the whole row: the usual status line is long enough that a message
             # appended to its end can land off-screen, and the point is that it gets seen.
@@ -3581,12 +3633,17 @@ class ChatScreen:
     def _set_text(self, text: str) -> None:
         self.area.buffer.document = Document(text, len(text))
 
+    def _voice_words(self):
+        if self._form or self._picker or self.shell_mode or self._qedit is not None:
+            return ""
+        return self.voice_preview
+
     def _ghost(self) -> str:
         """What sits grey in the empty box: the placeholder (not while a form or picker has the box, nor in
         shell mode)."""
         if self.shell_mode or self._form is not None or self._picker is not None or self._qsel is not None:
             return ""
-        return self.placeholder
+        return "" if self.voice_preview else self.placeholder
 
     def _run_shell(self, text: str) -> None:
         """Enter in shell mode: the line goes to on_shell to run, and the box is a message box again."""
@@ -3605,6 +3662,8 @@ class ChatScreen:
         ``now`` (Ctrl-X) sends them into it.  ``busy`` is also used for operations which cannot
         accept a message (model switches, usage lookups and voice warm-up), so those retain the old guard.
         """
+        if self.voice_status and not (self.voice_setup and text.strip() == "/claudevoice off"):
+            return
         if self._qedit is not None and not text.lstrip().startswith("/"):
             if now and text.strip():  # Ctrl-X on an edited message: into the running reply now
                 edit, self._qedit = self._qedit, None
@@ -4007,6 +4066,8 @@ class ChatScreen:
 
         def set_focus(on: bool) -> None:
             self.focused = on
+            if not on and self.voice_status and self.voice_cancel:
+                self.voice_cancel()
             self.focus_reported = True
 
         parser.feed = lambda data: feed(strip_focus_reports(data, set_focus))

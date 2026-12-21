@@ -19,6 +19,7 @@ from vision.models import THINKING_OFF, provider_for
 from vision.providers import PROVIDER_NAMES, REGISTRY, load_plugins, register_endpoints
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "vision"
+TOKEN_FILE = CONFIG_DIR / "remote_token"
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "vision"
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "vision"
 MACHINE_ID_FILE = STATE_DIR / "machine_id"
@@ -378,6 +379,8 @@ filler_after_ms = 700
 filler_phrases = ["Hmm."]
 
 [listen]
+# F4 in the terminal: whisper or claude (Windows).
+dictation_engine = "whisper"
 # Input device index or name substring (a PipeWire source name such as "Snowball" works too).
 # Empty = system default (on Linux, your PipeWire default source).
 input_device = ""
@@ -703,6 +706,7 @@ class VoiceConfig:
 
 @dataclass
 class ListenConfig:
+    dictation_engine: str = "whisper"
     input_device: str = ""
     whisper_model: str = "large-v3-turbo"
     device: str = "auto"

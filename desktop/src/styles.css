@@ -1485,3 +1485,8 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .menu-sub { font-size: 11.5px; }
 /* The sidebar's computer, with more than one saved: a chevron says it switches. */
 .computer.several::after { content: ""; width: 7px; height: 7px; margin: 0 4px 3px 2px; flex: none; border: solid var(--side-dim); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+
+.claude-setup { width: min(720px, 86vw); background: var(--bg); color: var(--text); border: 1px solid var(--line-strong); border-radius: 16px; padding: 22px; }
+.claude-setup::backdrop { background: rgba(12, 10, 26, .4); }
+.claude-setup pre { max-height: 55vh; overflow: auto; font-size: 12px; }
+.claude-setup button { margin-right: 8px; }
