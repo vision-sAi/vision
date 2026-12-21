@@ -1695,6 +1695,53 @@ class KeepAliveTests(unittest.TestCase):
             self.assertNotIn("--resume", popen.call_args.args[0])
             self.assertEqual(brain.session_id, "s2")
 
+    LIMIT = "You've hit your 5-hour limit · resets 6:20am (America/New_York)"
+
+    def _limit_said(self, **extra):
+        return {"type": "assistant", "parent_tool_use_id": None, **extra,
+                "message": {"role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": self.LIMIT}]}}
+
+    def test_a_limit_claude_sits_silent_on_ends_the_turn_as_the_limit_not_a_stall(self):
+        # With a background command still running, Claude Code says the limit is hit and then stays up,
+        # waiting on the command, with no `result`: that is out of usage, never a hung turn.
+        from vision.failover import scout_limit
+
+        proc = _LiveProcess([[{"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-x"}, self._limit_said()]])
+        brain = self._brain()
+        brain.cfg.stall_s = 900
+        began = time.monotonic()
+        with patch("vision.brain.subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"), \
+             patch("vision.brain.LIMIT_QUIET_S", 0.2):
+            turn = brain.ask("go")
+        self.assertLess(time.monotonic() - began, 30)  # not the 900 s a hung turn is given
+        self.assertTrue(turn.is_error)
+        self.assertEqual(turn.error, self.LIMIT)
+        self.assertTrue(scout_limit(turn.error))  # so a scout's thread waits for the reset or moves model
+        self.assertEqual(proc.returncode, -15)  # and the process is not kept
+        self.assertEqual(brain.session_id, "s1")
+
+    def test_only_claude_codes_own_notice_counts_as_the_limit(self):
+        from vision.brain import limit_notice
+
+        self.assertEqual(limit_notice(self._limit_said()), self.LIMIT)
+        said = {"type": "assistant", "message": {"model": "claude-x", "content": [{"type": "text", "text": self.LIMIT}]}}
+        self.assertEqual(limit_notice(said), "")  # the model quoting it (a log it read, say) is not the CLI saying it
+        self.assertEqual(limit_notice({**said, "error": "rate_limit"}), self.LIMIT)
+        other = {"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}]}}
+        self.assertEqual(limit_notice(other), "")
+
+    def test_a_limit_notice_the_model_then_speaks_past_is_no_longer_the_limit(self):
+        # The notice, then real output (the window reset while a command ran): the turn is alive again.
+        events = [{"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-x"}, self._limit_said(),
+                  {"type": "assistant", "parent_tool_use_id": None, "message": {"role": "assistant", "model": "claude-x", "content": [{"type": "text", "text": "Carrying on."}]}}]
+        proc = _LiveProcess([events])
+        brain = self._brain()
+        brain.cfg.stall_s = 0.6
+        with patch("vision.brain.subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"), \
+             patch("vision.brain.LIMIT_QUIET_S", 0.1):
+            turn = brain.ask("go")
+        self.assertEqual(turn.error, "the brain stalled: no output for 1s")  # silent after that: an ordinary stall
+
     def test_an_idle_process_is_closed_after_keep_alive_s(self):
         proc = _LiveProcess([self._events("One.")])
         brain = self._brain(keep=0.05)

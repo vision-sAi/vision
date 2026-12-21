@@ -753,6 +753,24 @@ class _LiveClaude:
                         pass
 
 
+# How long Claude Code may stay silent after saying the plan's limit is hit before the turn is ended for it.
+LIMIT_QUIET_S = 30.0
+
+
+def limit_notice(ev: dict) -> str:
+    """The words of an assistant event that is Claude Code's own notice of a used-up plan window ("You've
+    hit your 5-hour limit · resets 6:20am"), else "". Such a message comes from the CLI, not the model:
+    its model is "<synthetic>" (or the event carries the API error), so a reply that merely talks about
+    limits never counts."""
+    msg = ev.get("message") or {}
+    if msg.get("model") != "<synthetic>" and not ev.get("error"):
+        return ""
+    text = " ".join(b.get("text") or "" for b in msg.get("content") or [] if isinstance(b, dict) and b.get("type") == "text").strip()
+    from vision.failover import scout_limit
+
+    return text if text and scout_limit(text) else ""
+
+
 class Brain:
     provider = "claude"
 
@@ -1371,12 +1389,19 @@ class Brain:
         dump = os.environ.get("VISION_STREAM_LOG")
         paused = [False]
         stalled = [False]
+        # What Claude Code said when the plan's window ran out, while nothing has come since. It ends the
+        # turn itself as a rule, but with a background command still running it stays up waiting on it,
+        # silent, and the turn would be taken for hung stall_s later and recorded as a stall:
+        # a failure, where a limit is a wait for the reset or a move to another model.
+        limit_said = [""]
         stopped = threading.Event()
 
         def watchdog() -> None:
             limit = float(self.cfg.stall_s or 0)
-            while limit > 0 and not stopped.wait(min(5.0, limit / 4)):
-                if not paused[0] and time.monotonic() - activity[0] > limit and proc.poll() is None:
+            while not stopped.wait(min(5.0, limit / 4) if limit > 0 else 5.0):
+                quiet = time.monotonic() - activity[0]
+                hung = limit > 0 and not paused[0] and quiet > limit
+                if (hung or (limit_said[0] and quiet > LIMIT_QUIET_S)) and proc.poll() is None:
                     stalled[0] = True
                     try:
                         proc.terminate()
@@ -1625,6 +1650,8 @@ class Brain:
                     self._record_usage(ev.get("rate_limit_info"))
                 elif t == "assistant":
                     msg = ev.get("message", {})
+                    if not ev.get("parent_tool_use_id"):
+                        limit_said[0] = limit_notice(ev)  # "" again once the model itself speaks
                     if msg.get("usage"):
                         seen_usage[msg.get("id") or str(len(seen_usage))] = msg["usage"]  # one event per content block: keep the last per message
                         self.output_tokens = sum(u.get("output_tokens", 0) for u in seen_usage.values())
@@ -1764,7 +1791,11 @@ class Brain:
             # event, so the token counts are what the model calls so far reported. The session is
             # kept: what was said is in it.
             turn.is_error = True
-            turn.error = f"the brain stalled: no output for {float(self.cfg.stall_s):.0f}s" if stalled[0] and not self._cancelled else "cancelled"
+            if stalled[0] and not self._cancelled:
+                # Out of usage, not hung: said as the limit, so whoever runs the turn waits or moves on.
+                turn.error = limit_said[0] or f"the brain stalled: no output for {float(self.cfg.stall_s):.0f}s"
+            else:
+                turn.error = "cancelled"
             turn.usage = turn.usage or _sum_usage(seen_usage)
             if turn.session_id:
                 self.session_id = turn.session_id
