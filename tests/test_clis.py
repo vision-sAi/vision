@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from fake_exe import python_command
 from rich.console import Console
 
-from vision import clis, selfupdate
+from vision import clis, models, selfupdate
 from vision.config import BrainConfig
 from vision.cli import _update_summary, _usage_selection, _versions_renderable
 
@@ -256,6 +258,79 @@ class ModelStampTests(unittest.TestCase):
             clis._stamps_loaded = False
             self.assertFalse(clis.refresh_models("codex"))  # tried (and failed) again, not skipped by a stamp
             self.assertEqual(hook.call_count, 4)
+
+
+class FollowClaudeTests(unittest.TestCase):
+    """A `vision serve` kept its old Claude list for up to six hours after Claude Code was updated."""
+
+    OLD = [{"value": "opus", "resolvedModel": "claude-opus-5-5"}]
+    NEW = [{"value": "opus", "resolvedModel": "claude-opus-5-6"}]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.exe = os.path.join(tmp.name, "claude")
+        self.cache = os.path.join(tmp.name, "claude_models.json")
+        self.install("one")
+        before, default, live = list(models.CLAUDE_MODELS), models._CLAUDE_OWN_DEFAULT[0], set(models.LIVE)
+
+        def restore():
+            models._swap("claude", before)
+            models._CLAUDE_OWN_DEFAULT[0] = default
+            models.LIVE.clear()
+            models.LIVE.update(live)
+
+        self.addCleanup(restore)
+        for p in (patch.object(models, "CATALOGUES_ON", True), patch.object(models, "CLAUDE_MODELS_CACHE", self.cache),
+                  patch.dict(models._claude_saved, {"mtime": 0, "build": None}),
+                  patch.object(clis, "_claude_build_tried", None), patch.dict(clis._models_at, clear=True),
+                  patch.object(clis, "_stamps_loaded", True),
+                  patch.object(clis, "_stamp_file", lambda: Path(tmp.name) / "stamps.json"),
+                  patch.object(clis, "find_cli", lambda provider: self.exe)):
+            p.start()
+            self.addCleanup(p.stop)
+        asked = patch.object(clis, "claude_catalogue", return_value=self.OLD)
+        self.asked = asked.start()
+        self.addCleanup(asked.stop)
+        clis.follow_claude(wait=10)
+        self.assertEqual(self.opus(), "claude-opus-5-5")
+        self.asked.reset_mock()
+
+    def install(self, contents):
+        with open(self.exe, "w") as f:
+            f.write(contents)
+
+    def opus(self):
+        return models.find("opus").model_id
+
+    def test_an_updated_claude_code_is_asked_at_once_and_only_once(self):
+        clis.follow_claude(wait=10)
+        self.asked.assert_not_called()  # the same build: nothing to ask
+        self.install("a newer one")
+        self.asked.return_value = self.NEW
+        clis.follow_claude(wait=10)
+        self.assertEqual(self.opus(), "claude-opus-5-6")
+        clis.follow_claude(wait=10)
+        self.asked.assert_called_once()
+
+    def test_a_list_another_vision_saved_is_read_without_asking(self):
+        self.install("a newer one")
+        with open(self.cache, "w") as f:
+            json.dump({"models": self.NEW, "build": clis.claude_build()}, f)
+        os.utime(self.cache, ns=(1, 1))  # whatever the clock's grain, not the time this process saw
+        clis.follow_claude(wait=10)
+        self.assertEqual(self.opus(), "claude-opus-5-6")
+        self.asked.assert_not_called()
+
+    def test_a_new_build_that_cannot_say_is_not_asked_every_turn(self):
+        self.install("a broken one")
+        self.asked.side_effect = ValueError("no models")
+        clis.follow_claude(wait=10)
+        with patch.object(clis.threading, "Thread") as thread:
+            clis.follow_claude(wait=10)
+        thread.assert_not_called()
+        self.asked.assert_called_once()
+        self.assertEqual(self.opus(), "claude-opus-5-5")  # the list it had stays
 
 
 class DoctorUsageTests(unittest.TestCase):
