@@ -531,7 +531,43 @@ def refresh_models(provider: str, *, max_age: float = MODELS_TTL) -> bool:
 
 
 def refresh_claude_models(provider: str = "claude") -> bool:
-    return models.set_claude_catalogue(claude_catalogue())
+    build = claude_build()  # before asking: an update meanwhile is then seen as a new build
+    return models.set_claude_catalogue(claude_catalogue(), build)
+
+
+def claude_build() -> list | None:
+    """Which Claude Code is installed, from the file alone (no process started): it changes whenever
+    Claude Code is updated, by itself or by anyone. None when it is not installed."""
+    try:
+        path = os.path.realpath(find_cli("claude"))
+        st = os.stat(path)
+    except Exception:  # noqa: BLE001 - not installed, or replaced this instant
+        return None
+    return [path, st.st_size, st.st_mtime_ns]
+
+
+_claude_build_tried: list | None = None  # the build last asked for its list, so one that fails is not asked every turn
+
+
+def follow_claude(wait: float = 0) -> None:
+    """Keep the Claude list current with the installed Claude Code. Cheap enough for every turn and every
+    picker: two file checks, then a re-read when another Vision saved a newer list, or a fetch on a thread when
+    Claude Code itself changed. `wait`: how long to give the first fetch from a new build. Off under tests."""
+    global _claude_build_tried
+    if not models.CATALOGUES_ON:
+        return
+    models.reload_claude_cache()
+    build = claude_build()
+    if build is None or build == models.claude_list_build():
+        return
+    if build == _claude_build_tried:
+        refresh_models_soon(("claude",), max_age=CLAUDE_MODELS_RECHECK)
+        return
+    _claude_build_tried = build
+    t = threading.Thread(target=refresh_models, args=("claude",), kwargs={"max_age": 0}, daemon=True)
+    t.start()
+    if wait:
+        t.join(wait)
 
 
 def refresh_local_models(provider: str = "local") -> bool:

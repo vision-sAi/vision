@@ -74,7 +74,8 @@ Codex and Grok models and only show effort levels supported by the selected mode
 `/model default` puts the session back on the saved default model and effort.
 Vision has no list of Claude's models of its own: the names, versions and effort levels in `/model` are
 the ones Claude Code gives for your account, re-read while Vision runs, so a new model shows up without
-a Vision update. Until Claude Code has been asked once (a new install with no network) the Claude tab
+a Vision update. When Claude Code is updated, by itself or with `vision update`, every running Vision
+(the background service too) reads the new list at its next Claude turn or the next time a model picker opens. Until Claude Code has been asked once (a new install with no network) the Claude tab
 has one row, **Default**, which runs whichever model Claude Code starts on; `/model claude` picks that
 model at any time. The guided setup reads the list before its model question, and offers Claude Code's
 update first when the installed one is behind.

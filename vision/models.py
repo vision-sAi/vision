@@ -177,14 +177,30 @@ def claude_default_from_catalogue(rows) -> str:
     return ""
 
 
+# The saved list this process last read or wrote: the file's mtime, and the Claude Code build that gave it
+# (clis.claude_build; None in a file from before builds were saved).
+_claude_saved: dict = {"mtime": 0, "build": None}
+
+
+def _claude_saved_mtime() -> int:
+    try:
+        return os.stat(CLAUDE_MODELS_CACHE).st_mtime_ns
+    except OSError:
+        return 0
+
+
 def _claude_rows_from_cache():
     if not CATALOGUES_ON:
         return None
+    _claude_saved["mtime"] = _claude_saved_mtime()  # before the read: a write in between is read again
     try:
         with open(CLAUDE_MODELS_CACHE, encoding="utf-8") as f:
-            return json.load(f).get("models")
+            saved = json.load(f)
+        rows = saved.get("models")
     except (OSError, ValueError, AttributeError):
         return None
+    _claude_saved["build"] = saved.get("build")
+    return rows
 
 
 _rows = _claude_rows_from_cache()
@@ -411,22 +427,43 @@ def _swap(provider: str, new: list[ModelInfo]) -> None:
     MODEL_CHOICES[:] = [(m.alias, m.label, f"{PROVIDER_LABELS.get(m.provider, m.provider)} · {m.description}") for m in MODELS]
 
 
-def set_claude_catalogue(rows) -> bool:
-    """Swap in Claude Code's model list and save it for the next launch. False when it gave nothing
-    usable (the current list stays)."""
+def _use_claude_rows(rows) -> bool:
     new = claude_models_from_catalogue(rows)
     if not new:
         return False
     _swap("claude", new)
     LIVE.add("claude")
     _CLAUDE_OWN_DEFAULT[0] = claude_default_from_catalogue(rows)
+    return True
+
+
+def claude_list_build():
+    """The Claude Code build the current list came from, None when unknown."""
+    return _claude_saved["build"]
+
+
+def reload_claude_cache() -> bool:
+    """Swap in the saved list when another Vision (`vision update`, a terminal chat) has replaced it
+    since this one read it. True if replaced."""
+    if not CATALOGUES_ON or _claude_saved_mtime() == _claude_saved["mtime"]:
+        return False
+    return _use_claude_rows(_claude_rows_from_cache())
+
+
+def set_claude_catalogue(rows, build=None) -> bool:
+    """Swap in Claude Code's model list and save it, with the `build` that gave it, for the next launch
+    and the other Visions running. False when it gave nothing usable (the current list stays)."""
+    if not _use_claude_rows(rows):
+        return False
+    _claude_saved["build"] = build
     if CATALOGUES_ON:
         try:
             os.makedirs(os.path.dirname(CLAUDE_MODELS_CACHE), exist_ok=True)
             tmp = CLAUDE_MODELS_CACHE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"models": rows}, f)
+                json.dump({"models": rows, "build": build}, f)
             os.replace(tmp, CLAUDE_MODELS_CACHE)
+            _claude_saved["mtime"] = _claude_saved_mtime()
         except OSError:
             pass
     return True

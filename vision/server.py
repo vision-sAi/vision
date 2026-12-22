@@ -4709,9 +4709,11 @@ def create_app(hub: Hub) -> FastAPI:
         return await asyncio.get_running_loop().run_in_executor(None, models_payload, c, model, effort)
 
     def models_payload(c, model: str | None, effort: str | None) -> dict:
+        from vision import clis
         from vision.models import coerce_effort, effort_choices, find
         from vision.providers import model_tabs
 
+        clis.follow_claude(wait=3)  # Claude Code was just updated: its new models are in this answer
         if c is None:
             # `model`/`effort`: the phone's pick for the next chat (see `new`), with that model's levels. An
             # effort picked alone is for the default model.
@@ -4747,6 +4749,9 @@ def create_app(hub: Hub) -> FastAPI:
         """What a new chat starts on: the model and effort (config.toml's [brain], as /default saves it),
         and the folder and mode ([remote] new_chat_folder and new_chat_mode, else [brain]'s)."""
         def read() -> dict:
+            from vision import clis
+
+            clis.follow_claude(wait=3)  # as in /models
             model, effort = saved_brain_defaults() or (hub.cfg.brain.model, hub.cfg.brain.effort)
             return defaults_payload(model, effort)
 

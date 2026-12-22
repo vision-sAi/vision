@@ -498,8 +498,10 @@ def model_tabs(cfg, *, setup_rows: bool = True) -> list[tuple[str, list, str]]:
     """/model's tabs: every enabled provider, its models when it is ready, else (setup_rows) one row that
     says how to set it up. Without setup_rows (the phone, which cannot install anything) a provider
     that is not ready is left out."""
+    from vision import clis
     from vision.models import MODEL_TABS
 
+    clis.follow_claude()
     rows_by_label = {tab: (rows, note) for tab, rows, note in MODEL_TABS}
     tabs = []
     for p in enabled(cfg):

@@ -1486,6 +1486,7 @@ class Brain:
                     turn.model = ev.get("model") or turn.model
                     if turn.model:
                         self.model, self._model_seen_for = turn.model, self.cfg.model
+                        clis.follow_claude()
                         # A model Claude Code's list does not know yet (it moved an alias or added one): re-read it.
                         if turn.model.split("[")[0] not in {m.model_id for m in models.CLAUDE_MODELS}:
                             clis.refresh_models_soon(("claude",), max_age=clis.CLAUDE_MODELS_RECHECK)
