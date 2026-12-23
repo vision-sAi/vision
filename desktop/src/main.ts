@@ -46,6 +46,7 @@ let draft: Draft | null = null;
 let machine = "";
 let readAloudOn = false;                        // hello.read_aloud: POST /speak/pieces is there
 let shellOn = false;                            // hello.shell: the computer runs `!` commands
+let goalOn = false;                             // hello.goal: a message `/goal …` keeps a chat working
 let lookingOn = false;                          // hello.looking: the server takes `looking` frames
 let voiceIdle = 60;                             // hello.voice_idle_s: how long Keep voice loaded keeps it after use
 let voiceModeFrames = false;                    // hello.voice_mode: the server takes `voice_mode` frames
@@ -228,6 +229,7 @@ function handle(ev: Json) {
       machine = ev.name ?? "";
       readAloudOn = !!ev.read_aloud;
       shellOn = !!ev.shell;
+      goalOn = !!ev.goal;
       lookingOn = !!ev.looking;
       setCompactAvailable(!!ev.compact);
       voiceOn = !!ev.voice_on;
@@ -2249,6 +2251,19 @@ function submit() {
   drawAttachments();
 }
 
+/** A /goal: the composer turns teal while one is typed or under way, and a strip over it says which turn it's on. */
+function drawGoal() {
+  const c = active && !draft ? chats.get(active) : undefined;
+  const goal = c?.goal;
+  const typed = goalOn && !c?.project && /^\s*\/goal(\s|$)/i.test($<HTMLTextAreaElement>("input").value);
+  $("composer").classList.toggle("goal-mode", !!goal || typed);
+  $("goal").hidden = !goal;
+  if (!goal) return;
+  $("goal-turn").textContent = `Turn ${goal.turn} of ${goal.max}`;
+  $("goal-text").textContent = goal.condition;
+  $("goal-text").title = goal.condition;
+}
+
 /** The composer turns into a command line while what's typed starts with `!`. */
 function drawShellMode() {
   const on = shellCommand($<HTMLTextAreaElement>("input").value) !== null;
@@ -2262,6 +2277,7 @@ function drawSendReady() {
   const text = $<HTMLTextAreaElement>("input").value;
   if (text !== unsent.text) { unsent.text = text; unsent.at = Date.now(); }
   drafts.save();
+  drawGoal();
   const empty = !text.trim() && !unsent.files.length;
   const composer = $("composer");
   composer.classList.toggle("blank", empty);
@@ -2382,6 +2398,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   });
   input.addEventListener("input", () => { grow(input); drawShellMode(); });
+  $("goal-clear").addEventListener("click", () => { if (active) send({ type: "message", chat: active, text: "/goal clear" }); });
   input.addEventListener("paste", (e) => {
     const data = e.clipboardData;
     const files = data?.files;

@@ -118,6 +118,8 @@ class GoalChatTests(unittest.TestCase):
         self.assertEqual([(r["role"], r["text"]) for r in chat._transcript],
                          [("user", "/goal the tests pass"), ("assistant", "reply 1"),
                           ("note", "Goal not met yet: 2 tests still fail."), ("assistant", "reply 2"), ("note", "Goal met: 42 passed.")])
+        shown = [e["goal"] and e["goal"]["turn"] for e in events if e["type"] == "chat"]
+        self.assertEqual([t for i, t in enumerate(shown) if not i or t != shown[i - 1]][-3:], [1, 2, None])  # what the apps' strip says
         starts = [e for e in events if e["type"] == "start"]
         self.assertEqual(starts[0]["text"], "/goal the tests pass")  # the app matches it to the bubble it drew
         self.assertNotIn("note", starts[0])
@@ -253,14 +255,29 @@ class GoalTerminalTests(unittest.TestCase):
             time.sleep(0.02)
 
     def test_it_goes_on_until_met(self):
-        answers, seen = [NOT_YET, MET], []
+        answers, seen, looked = [NOT_YET, MET], [], threading.Event()
+        self.addCleanup(looked.set)
+
+        def one_shot(text, **_):
+            looked.wait(10)
+            seen.append(text)
+            return answers.pop(0)
 
         def drive(screen, _brain, lines):
             screen.on_submit("/goal the tests pass")
+            self._until(lambda: screen.goal_fn(), "the goal shown")
+            self.assertEqual(screen._frame_style(), "class:goal")
+            self.assertIn("the tests pass", "".join(part[1] for part in screen._goal_text()))
+            looked.set()
             self._until(lambda: any(x.startswith("Goal met") for x in lines), "the goal met")
+            self._until(lambda: not screen.goal_fn(), "its line gone")
+            self.assertEqual(screen._frame_style(), "")
+            screen.area.text = "/goal x"
+            self.assertEqual(screen._frame_style(), "class:goal")
+            screen.area.text = ""
             screen.on_submit("/goal")
 
-        brain, lines = self._chat(drive, lambda text, **_: seen.append(text) or answers.pop(0))
+        brain, lines = self._chat(drive, one_shot)
         self.assertEqual(len(brain.asked), 2)
         self.assertTrue(brain.asked[0].startswith("[Goal] /goal the tests pass\n"))
         self.assertIn("2 tests still fail.", brain.asked[1])

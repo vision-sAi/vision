@@ -888,7 +888,8 @@ met, the chat gets a "Goal not met yet" note saying what's missing and carries o
 met, when only you can unblock it, when a reply fails, or after 30 replies. Stop (Esc) ends it, `/goal clear` ends it after
 the reply under way, and a bare `/goal` says where it stands. A message you send meanwhile goes in as usual. In `vision serve` a goal
 carries on after a planned restart, not after a crash. Every check is a model call on your subscription, as are the
-replies it sets off. A scout has its own goal, so its chat takes no `/goal`.
+replies it sets off. A scout has its own goal, so its chat takes no `/goal`. The message box turns teal as you type
+`/goal` and stays teal while one is under way, with a line over it saying which turn it's on (and a Clear button in the apps).
 
 The quicker way in is from the chat you're already in. `/project` in a `vision` chat makes that chat a
 project's, as it is: the conversation carries on, in the same folder, and from its next turn it's the

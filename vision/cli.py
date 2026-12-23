@@ -1329,6 +1329,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                         corner=corner_label)
     screen.folder_fn = lambda: short_path(brain.workdir)  # beside the title and the mode chip
     screen.scouts_fn = scout_list
+    screen.goal_fn = lambda: brain.state.get("goal") if joined() else state["goal"].view() if state["goal"] else None
     if buddy:
         buddy.speaking_fn = lambda: bool(state["ss"] and state["ss"].speaking)
     screen.commands = _menu_commands(cfg, lambda: brain)
@@ -3754,6 +3755,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             "waiting": screen.form_open,
             "questions": screen.pending_questions,
             "queued": list(screen.sent) + [item.text for item in state["turn_queue"].shown()],  # sent ones wait for Claude to take them
+            "goal": state["goal"].view() if state["goal"] else None,
         }
 
     def link_frame(frame: dict):

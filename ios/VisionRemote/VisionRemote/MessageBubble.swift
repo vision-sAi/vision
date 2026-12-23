@@ -1490,6 +1490,8 @@ private struct ReadAloudButton: View {
 extension Color {
     /// Shell mode (`!`): its composer border, send button and rows. Claude Code's bash pink, as the terminal's.
     static let shellPink = Color(red: 0xfd / 255, green: 0x5d / 255, blue: 0xb1 / 255)
+    /// A `/goal`, typed or under way: its composer border, send button and strip.
+    static let goalTeal = Color(red: 0x14 / 255, green: 0xb8 / 255, blue: 0xa6 / 255)
 }
 
 /// A command run in shell mode: `! command` in pink, then what it printed, dim and monospaced (the first

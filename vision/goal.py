@@ -55,6 +55,10 @@ class Goal:
             return None
         return cls(str(saved["condition"]), int(saved.get("turns") or 0), float(saved.get("started") or time.time()))
 
+    def view(self) -> dict:
+        """As a chat's summary carries it, for the apps' goal strip: `turn` is the reply being worked on."""
+        return {"condition": self.condition, "turn": min(self.turns + 1, MAX_TURNS), "max": MAX_TURNS}
+
     def status(self) -> str:
         took = int((time.time() - self.started) // 60)
         return (f"Working toward: {self.condition} ({self.turns} of {MAX_TURNS} turns, {took} min). "

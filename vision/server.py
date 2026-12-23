@@ -1111,6 +1111,7 @@ class Chat:
             "queued": self._sent + [item[0] for item in self._pending],  # a phone opened cold gets its queued bubbles back
             "sent": list(self._sent),  # of those, already in Claude's hands: it takes them at its next step and they can't be taken back
             "shell_running": self._shell is not None,  # a shell-mode command is running: the phone's stop button stops it
+            "goal": self.goal.view() if self.goal else None,  # the /goal under way: the apps' composer turns teal
             "agents": list(self.agents.values()) if self.busy else [],
             "tools": list(self.tools.values()) if self.busy else [],
             "project": self.project,
@@ -1193,6 +1194,8 @@ class Chat:
         self.goal = goal
         if self.journal and not self.closed:
             self.journal.append("goal", goal=goal.saved() if goal else None)
+        if not self.closed:
+            self.hub.post(self.summary())  # every app shows it, its count, or that it's over
 
     def goal_command(self, text: str) -> str:
         """A `/goal …` message that is answered here and runs no turn: a bare one, `/goal clear`, or one this chat
