@@ -3227,7 +3227,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
 
             engines = [("whisper", "Whisper", "Local transcription")]
             if sys.platform == "win32":
-                engines.append(("claude", "Claude Code", "Sends audio to Anthropic. Speak at least three words."))
+                engines.append(("claude", "Claude Code", "Sends audio to Anthropic."))
 
             def select_engine(value):
                 if value not in {row[0] for row in engines}:

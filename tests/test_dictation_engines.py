@@ -61,10 +61,13 @@ time.sleep(.15)
 print('Trust this folder?', flush=True)
 assert msvcrt.getwch() == chr(13)
 emit('SessionStart')
+slow = 2
 while True:
     assert msvcrt.getwch() == ' '
     print(chr(10095) + ' one too', flush=True)
     assert msvcrt.getwch() == ' '
+    time.sleep(slow)  # a busy computer: the preview stays up meanwhile, and must not pass for the final words
+    slow = 0
     assert json.loads(emit('UserPromptSubmit'))['decision'] == 'block'
     # Simulate the blocked draft being restored after the hook returns.
     time.sleep(.1)
@@ -77,14 +80,14 @@ while True:
             return spawn([sys.executable, str(fake), *args[1:]], **kwargs)
 
         messages = asyncio.Queue()
-        def receive(event, text=""):
+        def receive(event, text="", note=""):
             messages.put_nowait((event, text))
 
         app = DesktopVoice()
         with patch("winpty.PtyProcess.spawn", fake_spawn), patch("vision.desktop_voice.emit", receive):
             task = asyncio.create_task(app.run("fake"))
             try:
-                async with asyncio.timeout(8):
+                async with asyncio.timeout(20):
                     first = await messages.get()
                     self.assertIn("Trust this folder?", first[1])
                     await app.commands.put("f2")
@@ -96,7 +99,9 @@ while True:
                             pass
                         await app.commands.put("stop")
                         self.assertEqual((await messages.get())[0], "waiting")
-                        self.assertEqual(await messages.get(), ("final", "one two three"))
+                        while (message := await messages.get())[0] == "waiting":
+                            pass
+                        self.assertEqual(message, ("final", "one two three"))
                     # Start again immediately on final, even before Claude has redrawn.
                     while (await messages.get())[0] != "ready":
                         pass

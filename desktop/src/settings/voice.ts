@@ -38,7 +38,7 @@ export const page: Page = {
     if (document.documentElement.dataset.os === "windows") {
       const engine = localStorage.getItem("dictation-engine") ?? "whisper";
       const hint = (value: string) => value === "claude"
-        ? "Claude Code sends audio from this PC's default mic to Anthropic. Say at least three words."
+        ? "Claude Code sends audio from this PC's default mic to Anthropic."
         : "Whisper transcribes on the connected computer. Calls always use Whisper.";
       const picker = segmented([["whisper", "Whisper"], ["claude", "Claude Code"]], engine, (value) => {
         localStorage.setItem("dictation-engine", value);

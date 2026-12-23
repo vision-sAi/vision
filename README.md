@@ -13,13 +13,14 @@ normal login and puts a proper chat, a voice and a pair of ears around them.
   follow the selected provider. Calls still use Whisper. Claude Code needs a local Windows installation
   of Vision and a signed-in Claude Code CLI. Wait for Listening before speaking.
 - **Dictate with Claude Code** on Windows using `/claudevoice`. Wait for the F4 hint, press F4,
-  say at least three words, then press F4 again. Dim text at the cursor previews what Claude hears.
+  speak, then press F4 again. Dim text at the cursor previews what Claude hears.
   The final transcript replaces the preview. Review the draft and press Enter to send.
   If Claude shows a setup prompt first, use the arrows to choose and F2 to confirm, or Esc to cancel.
   This runs a dedicated Claude Code session with the default Space binding and tap mode.
   Audio goes to Anthropic. Claude Code can retain prompt history even when the hook blocks
   submission. Esc during recording disconnects the session, as does `/claudevoice off`.
-  Short recordings time out and disconnect. Use `/claudevoice manual` for the two-terminal setup.
+  Claude stops listening after a minute without words, or ten minutes in all; what it heard goes in the
+  draft. Use `/claudevoice manual` for the two-terminal setup.
 - **Talk to it** hands-free (`vision talk`, or `/talk` in a chat) with a wake word and barge-in. Speech
   recognition (faster-whisper) and the voice (Qwen3-TTS) run locally on your GPU. Enrol your voice
   (`vision voice enrol`) and it listens to you alone.

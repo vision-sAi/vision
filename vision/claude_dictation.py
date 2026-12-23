@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -63,7 +64,7 @@ class DraftBridge:
         self.terminal = None
         self.closed = False
         self.screen = screen
-        self.temp = tempfile.TemporaryDirectory(prefix="vision-voice-")
+        self.temp = tempfile.TemporaryDirectory(prefix="vision-voice-", ignore_cleanup_errors=True)
         self.folder = Path(self.temp.name)
         self.settings = self.folder / "settings.json"
         command = shlex.join([Path(sys.executable).as_posix(), "-I", Path(__file__).resolve().as_posix(),
@@ -81,28 +82,48 @@ class DraftBridge:
 
         self.terminal = VoiceTerminal(self, [executable, "--settings", str(self.settings)])
 
+    def blocked(self, words=""):
+        """Whether words can't go in the draft now: something else has the keyboard, or they would be a command."""
+        screen = self.screen
+        if words.startswith(("/", "!")):
+            return True
+        return not self.on_final and bool(
+            screen.shell_mode or screen._picker or screen._form or screen._qsel is not None
+            or screen._qedit is not None or (words and screen.area.text.lstrip().startswith("/")))
+
+    def deliver(self, words, note=""):
+        """A finished dictation. No words: `note` says why."""
+        screen = self.screen
+        screen.voice_preview = ""
+        if self.on_final:
+            self.on_final(words, note)
+        elif words:
+            buf = screen.area.buffer
+            buf.insert_text(draft_insert(buf.document, words), fire_event=False)
+            screen.notice("Claude Code draft received. Enter to send.")
+        else:
+            screen.notice(note)
+
+    def discard_drafts(self):
+        """One that came too late for its own recording must not land in the next."""
+        for path in self.folder.glob("*.draft"):
+            with suppress(OSError):
+                path.unlink()
+
     async def receive(self):
         while True:
             await asyncio.sleep(0.1)
-            screen = self.screen
             if self.terminal and self.terminal.phase not in ("recording", "waiting"):
                 continue
-            if not self.on_final and (screen.shell_mode or screen._picker or screen._form or screen._qsel is not None
-                    or screen._qedit is not None):
+            if self.blocked():
                 continue
             for path in self.folder.glob("*.draft"):
                 try:
                     words = " ".join(path.read_text(encoding="utf-8").split())
-                    if words.startswith(("/", "!")) or (not self.on_final and screen.area.text.lstrip().startswith("/")):
+                    if self.blocked(words):
                         continue
                     path.unlink()
-                    screen.voice_preview = ""
-                    if self.on_final:
-                        self.on_final(words)
-                    else:
-                        buf = screen.area.buffer
-                        buf.insert_text(draft_insert(buf.document, words), fire_event=False)
-                        screen.notice("Claude Code draft received. Enter to send.")
+                    self.deliver(words)
                     ack = path.with_suffix(".ok")
                     ack.touch()
                     if self.terminal:
