@@ -26,6 +26,7 @@ from vision.buddy import Buddy
 from vision.warmup import WarmupProgress, warm_voice
 from vision import usage as usage_ui
 from vision import clis
+from vision import goal as goals
 from vision.procs import WINDOWS, hidden, powershell, replace_process
 from vision.config import (
     CONFIG_PATH,
@@ -850,6 +851,8 @@ HELP_TEXT = (
     "`vision sessions grep <words>` searches every conversation from the shell) · "
     "[bold]/review[/bold] what this chat left that is worth remembering, as a tick list (it runs by itself on /quit after a few replies; "
     "[memory] review = \"off\" stops that) · "
+    "[bold]/goal <what must be true>[/bold] keep going, reply after reply, until it is (a quick model checks after each one; "
+    "bare /goal says where it stands, /goal clear or Esc ends it) · "
     "[bold]/project [goal][/bold] make this chat a project (its work runs on in threads after you leave; a fresh chat joins this folder's project) · "
     "[bold]/threads[/bold] a project chat's threads (/threads all adds closed ones) · [bold]/tell <thread> <text>[/bold] message one of them · "
     "[bold]/copy[/bold] copy the last reply's last code block to the clipboard (/copy 2 the one before it; /copy reply the whole reply) · "
@@ -941,6 +944,7 @@ def _menu_commands(cfg: Config, brain_ref: Callable[[], object]) -> list[SlashCo
         SlashCommand("forget", "drop the memory lines containing some text"),
         SlashCommand("export", "save this conversation as markdown (/export <file or folder>; default ~/Documents/vision)"),
         SlashCommand("review", "what this chat left that is worth remembering: tick what to keep (runs by itself on /quit)"),
+        SlashCommand("goal", "keep working until something is true: /goal the tests pass (/goal clear stops it)", lambda: [("clear", "stop after this reply")]),
         SlashCommand("project", "make this chat a project: work that runs on in threads after you leave (/project <goal>, or the goal is what you first asked)"),
         SlashCommand("threads", "a project chat's threads and what each is doing (/threads all: closed ones too)"),
         SlashCommand("tell", "message one of a project chat's threads: /tell <thread> <text>"),
@@ -1028,6 +1032,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     # Voice modes run on a worker thread inside the screen (see voice_loop): `talk` is on while a
     # conversation is running, `hearing` is the mic status for the status row, `typed` carries a
     # message typed while the mic was open, and `cancel` stops the current recording.
+    state["goal"] = None  # the /goal this terminal's own chat works toward (vision/goal.py); a joined chat's is the server's
     state.update({"talk": False, "once": False, "hearing": "", "typed": None, "cancel": None, "thread": None})
     # Push-to-talk (`/talk ptt`, `vision talk --ptt`): `ptt_press` is the event Enter on an empty box sets,
     # to start recording and then to send it; None while nothing waits on it.
@@ -1143,6 +1148,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
 
     def reset_turn_journal():
         nonlocal turn_journal
+        state["goal"] = None  # it was the conversation's just left
         turn_journal.append("close")
         turn_journal.release()
         turn_journal = ChatJournal(f"terminal-{uuid.uuid4().hex}")
@@ -1474,7 +1480,12 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             link_post({"type": "note", "text": f"Switched to {_model_label(brain)} ({effort_word})"
                        if now[0] != noted[0] else f"Effort set to {effort_word}"})
         state["noted"] = now
-        link_post({"type": "start", "text": text, "speak": speak_remote, "voice": bool(voice_remote)})
+        wanted = "" if joined() or follow else goals.condition(text)
+        if wanted:
+            state["goal"] = goals.Goal(wanted)
+        kind, line = goals.unwrap(text) or ("", "")
+        link_post({"type": "start", "text": text, "speak": speak_remote, "voice": bool(voice_remote),
+                   **({"note": line} if kind == "note" else {})})
         if link:
             link.post_summary(force=True)
 
@@ -1628,7 +1639,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         error = ""
         try:
             extra = {"timing": timing} if from_voice and timing else {}
-            turn = driver.ask(text, on_text=on_text, on_status=on_status, on_question=on_question, on_agent=on_agent, on_tool=on_tool, **extra)
+            turn = driver.ask(goals.first_prompt(wanted) if wanted else text, on_text=on_text, on_status=on_status, on_question=on_question, on_agent=on_agent, on_tool=on_tool, **extra)
             cancelled = turn.error == "cancelled"
             if turn.is_error:
                 error = turn.error
@@ -1730,6 +1741,9 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
 
     def cancel_reply():
         screen.answer_questions(None)
+        if state["goal"] is not None and state["driver"] is None:  # between replies: no turn ends to say so
+            state["goal"] = None
+            note("Goal stopped.")
         background(conversation.cancel)
         background(brain.cancel)
         if state["compare_cancel"]:
@@ -1777,6 +1791,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                             if not (turn is not None and turn.is_error and limit_turn(turn) and not item.follow and not item.voice
                                     and not item.talk and fail_over(tried)):
                                 break
+                        if state["goal"] is not None and not joined():
+                            next_goal_turn(turn)
                 except Exception as e:  # noqa: BLE001
                     state["driver"] = state["steered"] = None
                     note(f"turn failed: {e}", "warn")
@@ -1789,6 +1805,51 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 if state["turn_thread"] is threading.current_thread():
                     state["turn_active"] = False
                     state["turn_thread"] = None
+
+    def next_goal_turn(turn):
+        """After a reply on the way to a /goal: check it, and queue the turn that carries on if it isn't met.
+        What the user has typed meanwhile goes first; its reply is checked instead."""
+        from vision.turnjournal import recover
+
+        goal = state["goal"]
+        if turn is None or turn.is_error or turn.error:
+            state["goal"] = None
+            note("Goal stopped." if turn is not None and turn.error == "cancelled" else "Goal stopped: the last reply failed.")
+            return
+        if state["quitting"] or not state["turn_queue"].empty():
+            return
+        screen.checking_goal = True
+        try:
+            rows = recover(turn_journal.read())["history"]
+            found = []
+            checking = threading.Thread(target=lambda: found.append(
+                goals.check(goal, rows, getattr(cfg.providers, "enabled", None), brain.provider)), daemon=True)
+            checking.start()
+            while checking.is_alive() and state["goal"] is goal and not state["quitting"]:
+                # Each time round: the last reply's text may still be appearing, and clears both when it's all there.
+                screen.busy, screen.busy_label = True, "checking the goal… (Esc stops it)"
+                screen.app.invalidate()
+                checking.join(0.2)  # Esc is not kept waiting on the model
+        finally:
+            screen.checking_goal = False
+            screen.busy, screen.busy_label = False, ""
+            screen.app.invalidate()
+        if state["goal"] is not goal:
+            return  # stopped or cleared meanwhile (and said so)
+        if not found:
+            return  # leaving
+        goes_on, line, text = found[0]
+        note(escape(line))
+        if not goes_on:
+            state["goal"] = None
+            if state["link"]:
+                state["link"].post({"type": "note", "text": line})
+            if cfg.chat.notify_after_s and screen.maybe_unfocused:
+                from vision.notify import desktop_notify
+
+                desktop_notify("Vision", line)
+        elif state["turn_queue"].empty():
+            enqueue_turn(text)  # its line is on screen already
 
     def run_compare(text: str, picks: list):
         """A /compare turn (drain_turns runs it in place of run_turn): the prompt to every pick at once,
@@ -2005,8 +2066,14 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         before = (cfg.brain.model, cfg.brain.effort, cfg.brain.workdir)
 
         def foreign_turn(text: str):
-            screen.add(user_grid(text), gap_before=True)
-            note("from the phone")
+            from vision.projects import unwrap_turn
+
+            kind, line = unwrap_turn(text)
+            if kind == "note":  # a turn Vision sent itself: a thread's report, a goal's next turn
+                note(escape(line))
+            else:
+                screen.add(user_grid(line), gap_before=True)
+                note("from the phone")
             enqueue_turn(text, follow=True)
 
         def on_note(text: str, kind: str):
@@ -2877,6 +2944,20 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                      or f"[dim]no threads in {escape(found[0]['title'])} yet[/dim]")
             except SystemExit as e:  # the server's refusal, or no server: said here, the chat goes on
                 note(f"[err]{escape(str(e))}[/err]")
+        elif cmd == "goal":
+            text = f"/goal {arg}".strip()
+            if joined():
+                if goals.condition(text):
+                    enqueue_turn(text, shown=queue_or_add(text), recorded=True)
+                else:
+                    brain.send({"type": "message", "chat": brain.chat_id, "text": text})  # the server answers with a note
+            elif goals.condition(text):
+                enqueue_turn(text, shown=queue_or_add(text), recorded=True)
+            elif not arg:
+                note(escape(state["goal"].status()) if state["goal"] else "no goal set · /goal <what must be true> keeps this chat working until it is")
+            else:
+                note("goal cleared" if state["goal"] else "no goal set")
+                state["goal"] = None
         elif cmd == "project":
             # This chat becomes a project's, as it is (projects live in `vision serve`): a joined chat is
             # adopted where it runs; this terminal's own conversation is opened there first, then joined,
@@ -3559,7 +3640,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             replay = hasattr(driver, "take_untaken_steers")
             if replay:
                 screen.sent.append(t)  # on_steer_taken can fire before steer returns
-            if getattr(driver, "steer", None) and driver.steer(t):
+            if goals.argument(t) is None and getattr(driver, "steer", None) and driver.steer(t):  # a /goal is a turn of its own
                 if replay:
                     screen.app.invalidate()
                     if state["link"]:
@@ -3681,7 +3762,9 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             text = (frame.get("text") or "").strip()
             if not text:
                 return
-            if state["talk"]:
+            if goals.argument(text) is not None and not state["talk"]:
+                command("goal", goals.argument(text))
+            elif state["talk"]:
                 screen.add(user_grid(text), gap_before=True)
                 note("from the phone")
                 state["typed"].put(text)

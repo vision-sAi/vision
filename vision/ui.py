@@ -2709,6 +2709,7 @@ class ChatScreen:
         # Ctrl-X mid-reply: send the message into the running turn now rather than queue it behind
         # it ("" = send the queued ones now). Without a reply running it is a plain send.
         self.on_steer: Callable[..., None] = lambda text, queued_id=None: self.on_submit(text) if text else None
+        self.checking_goal = False  # busy between two turns of a /goal: a message sent now is queued, not refused
         self.on_cancel: Callable[[], None] = lambda: None
         self.on_toggle_mode: Callable[[], None] = lambda: None  # Shift-Tab: auto ⇄ plan
         # Esc / Ctrl-C while nothing is being replied (e.g. to leave a voice conversation); True = consumed
@@ -3681,7 +3682,7 @@ class ChatScreen:
             if not text:
                 self.on_empty_enter()
             return
-        if self.busy and self._revealing is None and not text.lstrip().startswith("/"):
+        if self.busy and self._revealing is None and not self.checking_goal and not text.lstrip().startswith("/"):
             self.busy_label = "still replying… (Esc cancels)"
             return
         self._set_text(text)

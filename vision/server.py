@@ -136,6 +136,7 @@ from vision.planvoice import plan_answer, plan_question, plan_summary
 from vision.procs import WINDOWS, hidden
 from vision.voicemodel import VoiceModels
 from vision.voicesetup import VoiceSetup
+from vision.goal import CLEAR as GOAL_CLEAR, argument as goal_argument
 from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX, goes_alone
 from vision.reply import status_label
 from vision.tts import SAMPLE_RATE, Speaker, StreamingSpeaker, log_voice_line
@@ -781,6 +782,8 @@ class Chat:
         self.auto_steps = 0  # thread reports run here since the user last said anything (projects.AUTO_STEPS)
         self._call_until = 0.0  # a call is taken to be on until then: a while after the last thing said on one
         self.retry_at = 0.0
+        self.goal = None  # the /goal under way (vision/goal.py)
+        self._turn_error = ""  # how the last turn failed ("cancelled" for Stop), "" when it didn't
         self._switch_after: tuple | None = None  # (model, effort) to switch to once the reply under way is done
         self._own_rules = (list(brain.cfg.ask_tools or []), list(brain.cfg.denied_tools or []))  # before a project's are added
         self._own_allow = list(getattr(brain.cfg, "allow_tools", None) or [])  # [brain].allow_tools, off while a project's
@@ -901,6 +904,8 @@ class Chat:
         from vision.projects import prompt_section
 
         self.project = project["id"] if project else ""
+        if project:
+            self.set_goal(None)  # a scout has its own
         self._project_prompt = prompt_section(project)
         self._brain.project_prompt = self._project_prompt
         self._apply_rules()
@@ -1181,6 +1186,73 @@ class Chat:
             self.busy = True
             self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
 
+    # -- /goal: turn after turn until a condition holds (vision/goal.py)
+    def set_goal(self, goal) -> None:
+        if goal is None and self.goal is None:
+            return
+        self.goal = goal
+        if self.journal and not self.closed:
+            self.journal.append("goal", goal=goal.saved() if goal else None)
+
+    def goal_command(self, text: str) -> str:
+        """A `/goal …` message that is answered here and runs no turn: a bare one, `/goal clear`, or one this chat
+        can't take. The answer, "" for a condition to work toward (it runs as a turn, Chat._run_one_turn)."""
+        from vision import goal as goals
+
+        if self.project:
+            return "A scout already works toward its own goal: edit that instead."
+        if goals.condition(text):
+            return ""
+        if not goals.argument(text):
+            return self.goal.status() if self.goal else "No goal set. /goal <what must be true> keeps this chat working until it is."
+        if self.goal is None:
+            return "No goal set."
+        self.set_goal(None)
+        return "Goal cleared."
+
+    async def _next_goal_turn(self) -> str:
+        """After a reply: the turn that carries the goal on, "" when there is none (met, stopped, or something
+        the user sent goes first)."""
+        from vision import goal as goals
+
+        goal = self.goal
+        if goal is None or self.closed or self._pending:
+            return ""
+        if self._turn_error:
+            self.set_goal(None)
+            self.mark("Goal stopped." if self._turn_error == "cancelled" else "Goal stopped: the last reply failed.")
+            return ""
+        if self.hub.restart_wanted:
+            return ""  # let the restart through; the next process takes it up again (Hub.restore_chats)
+        self.post({"type": "status", "tool": "", "label": "Checking the goal…"})
+        with self._lock:
+            rows = list(self._transcript or [])
+        checking = asyncio.get_running_loop().run_in_executor(
+            None, lambda: goals.check(goal, rows, getattr(self.hub.cfg.providers, "enabled", None), self.brain.provider))
+        while self.goal is goal and not self.closed and not checking.done():
+            await asyncio.wait([checking], timeout=0.25)  # Stop is not kept waiting on the model
+        if self.closed:
+            return ""
+        if self.goal is not goal:  # stopped or cleared while it was checked
+            self._goal_over("Goal stopped.")
+            return ""
+        goes_on, line, text = checking.result()
+        self.log(f"  {line[:160]}")
+        if not goes_on:
+            self.set_goal(None)
+            self.mark(line)
+            self._goal_over(line)
+            self.hub.push(line.split(":", 1)[0], line.split(":", 1)[-1].strip(), self.id)
+            return ""
+        self.set_goal(goal)  # its count, kept
+        return "" if self._pending or self.hub.restart_wanted else text
+
+    def _goal_over(self, line: str) -> None:
+        """The last reply's `done` said more was coming: this one ends the run on every app (its notification
+        and unread mark), with no reply of its own."""
+        self.post({"type": "done", "text": line, "error": "", "busy": bool(self._pending), "goal": True,
+                   "session_id": self.brain.session_id, "history_id": self.history_id})
+
     def answer(self, answers) -> None:
         fut = self._question
         if fut is not None and not fut.done():
@@ -1201,8 +1273,10 @@ class Chat:
         """Send `text` into the running turn now instead of after it (Claude takes it at its next step).
         A copy still waiting in the queue is taken out. False when this turn's brain can't take one
         (no active turn or no live input support, e.g. Codex exec): the message stays queued."""
+        from vision import goal as goals
+
         steer = getattr(self._driver, "steer", None)
-        if not self.busy or steer is None:
+        if not self.busy or steer is None or goals.argument(text) is not None:  # a /goal is a turn of its own
             return False
         if text in self._sent:
             return True  # in already, waiting for Claude's next step
@@ -1269,6 +1343,9 @@ class Chat:
 
     def cancel(self) -> None:
         self._compact_stopped = True
+        if self.goal is not None and self.busy and self._driver is None and not self.closed:
+            self.set_goal(None)  # between replies, while it was checked: no turn ends to say so
+            self.mark("Goal stopped.")
         fut = self._question
         if fut is not None and not fut.done():
             fut.set_result(None)
@@ -1520,6 +1597,10 @@ class Chat:
                                 continue
                 if push_title:
                     self.hub.push(push_title, result or "Done.", self.id)
+                if text := await self._next_goal_turn():
+                    speak = voice = talk = False
+                    push_title = ""
+                    continue
                 if not self._pending or self.hub.restarting or self.closed:
                     return
                 text, speak, voice, talk, push_title = self._pending.popleft()
@@ -1591,6 +1672,7 @@ class Chat:
             self._titling = False
 
     async def _run_one_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> str:
+        from vision import goal as goals
         from vision.projects import checkin_note, report_note
 
         loop = asyncio.get_running_loop()
@@ -1603,11 +1685,16 @@ class Chat:
             note = checkin_note(text)  # …and a check-in, the same way
         if note is None and text.startswith(APPROVAL_PREFIX):
             note = text[len(APPROVAL_PREFIX):].split("\n", 1)[0].strip()  # …and what the user decided about a request
+        if note is None and (turn := goals.unwrap(text)) and turn[0] == "note":
+            note = turn[1]  # …and a goal's next turn
+        wanted = "" if self.project else goals.condition(text)
+        if wanted:
+            self.set_goal(goals.Goal(wanted))
         if note is None:
             self.auto_steps = 0
             self._title_turns += 1
         if not self.title:
-            self.title = _title_from(text)
+            self.title = _title_from(wanted or text)
         await loop.run_in_executor(None, self.history)  # seed from the typed session before it advances
         if self.journal:
             if not self._journal_has_base:
@@ -1715,7 +1802,7 @@ class Chat:
         self.brain.unattended = bool(self.project) and (text.startswith((CHECKIN_PREFIX, REPORT_PREFIX)) or text == self._alone_text)
         self._alone_text = ""
         self.brain.on_steer_taken = self._steer_landed
-        prompt = text
+        prompt = goals.first_prompt(wanted) if wanted else text
         if self.project:
             # The coordinator sees the project as it is now: its threads, memory and Library. The brain gets
             # it ahead of the message (history views take it off again); the conversation model on a call
@@ -1746,6 +1833,7 @@ class Chat:
             reply, session_id, model = turn.text, turn.session_id, turn.model
         except Exception as e:  # noqa: BLE001
             error, reply, session_id, model = str(e), self.partial, self.brain.session_id, None
+        self._turn_error = error or ""
         login = ""  # the provider to sign in to, when that is why the turn failed (the apps offer a Sign in button)
         if error and error != "cancelled":
             out = await loop.run_in_executor(None, _signed_out, self.brain.provider)
@@ -1804,7 +1892,7 @@ class Chat:
             "text": reply,
             "error": error,
             **({"login": login} if login else {}),
-            "busy": bool(self._pending),
+            "busy": bool(self._pending) or bool(self.goal and not error),  # a goal's check comes next: not the end yet
             "session_id": session_id or self.brain.session_id,
             "history_id": self.history_id,
             "model": model,
@@ -2404,6 +2492,16 @@ class Hub:
                     chat.remind(moved)  # a line in the chat for when it is next opened: no phone is listening yet
                 if project := self.projects.by_chat(chat_id):
                     chat.set_project(project)  # a project only remembers its chat's id: the tag comes back here
+                from vision.goal import Goal, next_prompt
+
+                goal = Goal.restored(state["goal"])
+                if goal and graceful and not state["interrupted"] and not chat.project:
+                    chat.goal = goal
+                    if not state["pending"]:
+                        state["pending_turns"] = [(next_prompt(goal, "Vision restarted, so carry on where you were."), "")]
+                        self._resume.append((chat, state["pending_turns"]))
+                elif goal:
+                    chat.set_goal(None)  # it was cut off: the user sends it on, with an eye on what it did
                 if graceful and state["pending"]:
                     self._resume.append((chat, state["pending_turns"]))
                 elif state["pending"] and chat.journal:
@@ -3188,6 +3286,7 @@ class Hub:
             "read_aloud": True,  # POST /speak/pieces: the app puts a read-aloud button under a reply only then
             "widgets": True,  # GET /widgets: the Home Screen widgets have something to ask
             "phone_actions": True,  # takes `phone_can` frames: an app says what it can be asked to do only then
+            "goal": True,  # a message `/goal …` sets a goal the chat works toward (vision/goal.py)
             "looking": True,  # takes `looking` frames: an app sends one only then (an older Vision calls it unknown)
             "compact": True,  # takes `compact` frames: an app offers Compact only then
             "voice_on": self.cfg.voice.enabled,  # the voice switch; a `voice_power` frame when it changes
@@ -4159,6 +4258,11 @@ class Hub:
         if plan:
             # A plan waiting for approval: what the user says next (by voice, usually) is the answer.
             chat.answer(plan_answer(plan, msg["text"]))
+        elif (kind == "message" and isinstance(chat, Chat) and (said := goal_argument(msg.get("text") or "")) is not None
+              and (answer := chat.goal_command(msg["text"]))):
+            await ws.send_json({"type": "note", "text": answer, "chat": chat.id})
+            if said.lower() in GOAL_CLEAR:
+                self.post(chat.summary())
         elif kind == "message":
             if isinstance(chat, Chat) and chat.project and msg.get("images"):
                 # Sent inside a project: it joins the project's Library too.

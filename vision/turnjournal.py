@@ -260,6 +260,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     mode = ""  # auto or plan, once the phone has set it ("" = the configured one)
     title = meta.get("title") or ""
     title_by, title_auto = ("given" if title else ""), 0  # who named it (server.Chat._title_by), and titles.py's count
+    goal = None  # the /goal under way (goal.Goal.saved)
     handoff = ""  # compacted since the last turn: the summary the next fresh session starts from
     updated = meta.get("at") or time.time()
     for record in records[1:]:
@@ -316,6 +317,8 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             session_id = record.get("session_id")
         elif kind == "mode":
             mode = record.get("mode") or mode
+        elif kind == "goal":
+            goal = record.get("goal")
         elif kind == "title":
             title = record.get("title") or title  # renamed by the user, or written by titles.py (`auto`)
             title_auto = int(record.get("auto") or 0)
@@ -332,11 +335,11 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
         if text and text not in pending:
             pending_turns.append((text, ""))
             pending.append(text)
-    from vision.projects import report_note
+    from vision.projects import unwrap_turn
 
     for text in [] if requeue else pending:
-        if report_note(text) is not None:
-            continue  # a project's threads reporting in, not something the user asked: nothing to send again
+        if unwrap_turn(text)[0] == "note":
+            continue  # a project's threads reporting in (or a goal's next turn), not something the user asked: nothing to send again
         history.extend(({"role": "user", "text": text},
                         {"role": "assistant", "text": "", "error": "Queued when Vision stopped. Send this again to run it."}))
     return {"history": history, "session_id": session_id, "model": model, "effort": effort, "mode": mode,
@@ -344,7 +347,8 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             "workdir": meta.get("workdir") or "",  # "" in journals from before it was saved
             "created": meta.get("at") or updated,
             "updated": updated, "interrupted": bool(active), "pending": pending, "has_base": has_base,
-            "pending_turns": pending_turns, "recovery_rows": history[recovery_start:], "handoff": handoff}
+            "pending_turns": pending_turns, "recovery_rows": history[recovery_start:], "handoff": handoff,
+            "goal": goal}
 
 
 def _interrupted(active: dict) -> list[dict]:
