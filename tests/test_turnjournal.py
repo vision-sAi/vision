@@ -256,7 +256,7 @@ class GracefulRestartTests(unittest.TestCase):
             chat.resume_queued(turns)
             await chat._turn_task
             self.assertEqual(chat._run_one_turn.await_count, 2)
-            hub.push.assert_called_once_with("Build", "build passed", chat.id)
+            hub.push.assert_called_once_with("Build", "build passed", chat.id, kind="scheduled")
 
         with TemporaryDirectory() as tmp, released_journals(), patch("vision.turnjournal.JOURNAL_DIR", Path(tmp)), \
                 patch("vision.server.RESTART_MARKER", Path(tmp) / "restart.json"):

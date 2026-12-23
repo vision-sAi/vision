@@ -49,6 +49,14 @@ struct SettingsView: View {
                     }
                 }
 
+                Section {
+                    NavigationLink {
+                        NotificationsView()
+                    } label: {
+                        SettingsLabel("Notifications", systemImage: "bell.badge", tint: .red)
+                    }
+                }
+
                 if client.connection == .online {
                     Section {
                         NavigationLink {

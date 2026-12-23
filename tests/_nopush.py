@@ -14,6 +14,7 @@ REAL_SEND = push.send
 _DIR = tempfile.TemporaryDirectory(prefix="vision-nopush-")
 
 push.DEVICES = Path(_DIR.name) / "push_devices.json"
+push.HELD = Path(_DIR.name) / "push_held.json"
 push.send = lambda *a, **kw: []
 titles.ask = lambda *a, **kw: None  # …and off the real models: no chat here is named by one
 liveactivity.TOKENS = Path(_DIR.name) / "live_activity.json"

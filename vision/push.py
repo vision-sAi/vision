@@ -17,7 +17,11 @@ What Apple carries is sealed: the app makes a random key when it registers (POST
 the paired connection) and this module encrypts each notification with it (AES-256-GCM). The relay and
 Apple carry ciphertext; the app's notification extension unseals it on the phone.
 
-Devices live in ~/.local/share/vision/push_devices.json (0600): [{token, key, sandbox, name, seen, relay?}].
+Devices live in ~/.local/share/vision/push_devices.json (0600): [{token, key, sandbox, name, seen, relay?, prefs?}].
+`prefs` are the phone's own choices (Settings › Notifications), sent with its registration to every computer it is
+paired with: which kinds of notification it wants, how long a waiting chat waits before it is told, quiet hours
+(held until they end, or delivered silently), whether the words show on the lock screen, whether approvals are
+time sensitive, and whether this computer is muted on it (see `prefs`).
 A token Apple calls dead is dropped (one Apple refuses for the app it was sent under is not: that is this
 side's addressing, and the phone is still there); one registered against the other environment (a development
 build uses Apple's sandbox, TestFlight and the App Store the production host) is retried there and
@@ -57,6 +61,73 @@ NO_HTTP2 = ("push needs HTTP/2, which is all APNs speaks: a curl built with it, 
 
 class PushError(Exception):
     pass
+
+
+# -- the phone's choices
+# What each notification is about; a phone turns kinds off in its Settings. "test" always goes.
+KINDS = ("reminder", "scheduled", "ask", "watch", "scout", "reply")
+# Off unless the phone turns it on: a reply finishing tells you while the app is shut (it hides it while open).
+OFF_BY_DEFAULT = ("reply",)
+# With the words hidden, what a notification of each kind says instead.
+HIDDEN = {"reminder": "A reminder", "scheduled": "A scheduled task finished", "ask": "A chat is waiting on you",
+          "watch": "Something you're watching changed or ended", "scout": "A scout has news", "reply": "A reply is in"}
+
+
+def _clock(value, fallback: str) -> str:
+    """"HH:MM" if `value` is one, else `fallback`."""
+    text = str(value or "").strip()
+    try:
+        h, m = (int(x) for x in text.split(":"))
+    except ValueError:
+        return fallback
+    return f"{h:02d}:{m:02d}" if 0 <= h < 24 and 0 <= m < 60 else fallback
+
+
+def prefs(raw) -> dict:
+    """A phone's notification choices with every default filled in: {kinds: {kind: bool}, ask_after: seconds
+    (None: this computer's [push] ask_after; -1: never), preview, urgent, muted, quiet: {on, start, end,
+    mode: "hold" | "silent", asks: let a waiting chat through}, tz}. Anything unknown or malformed is the default."""
+    raw = raw if isinstance(raw, dict) else {}
+    kinds_in = raw.get("kinds") if isinstance(raw.get("kinds"), dict) else {}
+    kinds = {k: bool(kinds_in[k]) if isinstance(kinds_in.get(k), bool) else k not in OFF_BY_DEFAULT for k in KINDS}
+    after = raw.get("ask_after")
+    after = int(after) if isinstance(after, (int, float)) and not isinstance(after, bool) and -1 <= after <= 24 * 3600 else None
+    quiet_in = raw.get("quiet") if isinstance(raw.get("quiet"), dict) else {}
+    quiet = {"on": quiet_in.get("on") is True, "start": _clock(quiet_in.get("start"), "22:00"),
+             "end": _clock(quiet_in.get("end"), "07:00"),
+             "mode": "hold" if quiet_in.get("mode") == "hold" else "silent", "asks": quiet_in.get("asks") is not False}
+    tz = str(raw.get("tz") or "")[:64]
+    return {"kinds": kinds, "ask_after": after, "preview": raw.get("preview") is not False,
+            "urgent": raw.get("urgent") is True, "muted": raw.get("muted") is True, "quiet": quiet, "tz": tz}
+
+
+def quiet_now(p: dict, now: float | None = None) -> bool:
+    """Whether the phone's quiet hours are on at `now`, in its own time zone (this computer's if it gave none).
+    A window past midnight (22:00 to 07:00) wraps."""
+    q = p["quiet"]
+    if not q["on"] or q["start"] == q["end"]:
+        return False
+    from datetime import datetime
+
+    zone = None
+    if p.get("tz"):
+        try:
+            from zoneinfo import ZoneInfo
+
+            zone = ZoneInfo(p["tz"])
+        except Exception:  # noqa: BLE001  an unknown zone: this computer's
+            zone = None
+    t = datetime.fromtimestamp(time.time() if now is None else now, zone).strftime("%H:%M")
+    start, end = q["start"], q["end"]
+    return start <= t < end if start < end else (t >= start or t < end)
+
+
+def ask_after(dev: dict, default: int) -> int:
+    """Seconds a chat waits on this phone's answer before it is told (-1: never)."""
+    p = prefs(dev.get("prefs"))
+    if p["muted"] or not p["kinds"]["ask"]:
+        return -1
+    return default if p["ask_after"] is None else p["ask_after"]
 
 
 def direct(cfg: PushConfig) -> bool:
@@ -176,6 +247,8 @@ def register(body: dict, path: Path | None = None) -> dict:
     relay = relay_named(body)
     if relay:
         dev["relay"] = relay
+    if isinstance(body.get("prefs"), dict):
+        dev["prefs"] = prefs(body["prefs"])
     with _lock:
         _save([d for d in devices(path) if d["token"] != token] + [dev], path)
     return dev
@@ -195,9 +268,9 @@ def unregister(token: str, path: Path | None = None) -> bool:
 
 # -- sealing
 def message(title: str, body: str, chat: str = "", project: str = "", thread: str = "", category: str = "",
-            approval: str = "", urgent: bool = False, picture: str = "") -> dict:
+            approval: str = "", urgent: bool = False, picture: str = "", level: str = "") -> dict:
     """What the phone shows, before it is sealed: {title, body, chat, machine, project?, thread?, category?, approval?,
-    urgent?, picture?} (`picture`: a file here the phone fetches (GET /image) and shows on the notification: the
+    urgent?, picture?, level?} (`picture`: a file here the phone fetches (GET /image) and shows on the notification: the
     last preview of a thread that stopped; `urgent`: the app shows it Time Sensitive, through Focus and summaries: a reminder, a watch that fired)
     (the app opens `chat` on a tap; with `project` and `thread`, that project thread's view; `machine`: this
     computer's machine_id, so a phone paired with several opens it on the right one). `category` puts
@@ -217,11 +290,28 @@ def message(title: str, body: str, chat: str = "", project: str = "", thread: st
         msg["category"] = category
         if approval:
             msg["approval"] = approval
+    if level in ("passive", "timeSensitive"):
+        # The relay rebuilds what Apple carries, so how loud it is travels sealed and the phone applies it:
+        # "passive" arrives without a sound or lighting the screen, "timeSensitive" breaks through a Focus.
+        msg["level"] = level
     if urgent:
         msg["urgent"] = True
     if picture:
         msg["picture"] = picture
     return msg
+
+
+def shaped(p: dict, kind: str, title: str, body: str, category: str, quiet: bool) -> tuple[str, str, str, str]:
+    """(title, body, category, level) as this phone wants them: the words hidden if it hides them (and then no
+    buttons, which would answer something unseen), silent in quiet hours, time sensitive for an approval if asked."""
+    level = ""
+    if not p["preview"]:
+        title, body, category = "Vision", HIDDEN.get(kind, "Something for you"), ""
+    if quiet:
+        level = "passive"
+    elif p["urgent"] and kind == "ask":
+        level = "timeSensitive"
+    return title, body, category, level
 
 
 def seal(key_b64: str, msg: dict) -> str:
@@ -362,11 +452,22 @@ def _post_relay(relay: str, secret: str, token: str, sandbox: bool, data: str, t
     return int(answer.get("status") or 0), str(answer.get("reason") or "")
 
 
+# Notifications held for a phone in quiet hours set to hold them, sent when they end. On disk beside the phones
+# (0600: they hold the words), so a restart in the night loses none: [{token, kind, what (send's arguments), at}].
+HELD = DATA_DIR / "push_held.json"
+HELD_MAX = 50  # per phone; older ones give way
+HELD_MAX_AGE = 24 * 3600  # held longer (Vision off for days): dropped, not sprung late
+HELD_SHOWN = 4  # sent one by one when quiet hours end; any more come as one summing them up
+
+
 def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path | None = None,
          post=_post, timeout: float = 10, project: str = "", thread: str = "", category: str = "",
-         approval: str = "", urgent: bool = False, picture: str = "") -> list[str]:
-    """Notify every registered phone; returns one line per phone that did not get it (empty = all did,
-    or there are none). Raises PushError when push is not set up."""
+         approval: str = "", urgent: bool = False, picture: str = "", kind: str = "", only: set[str] | None = None,
+         now: float | None = None, force: bool = False) -> list[str]:
+    """Notify every registered phone (`only`: just these tokens) that wants this `kind` (push.KINDS; "" or
+    "test" goes to all, muted or not); returns one line per phone that did not get it (empty = all did, or there
+    are none). A phone in quiet hours set to hold gets it when they end (flush_held). `force`: past the phone's
+    filters (what was held, now let out). Raises PushError when push is not set up."""
     if not ready(cfg, path):
         raise PushError("push is off: it needs an app that comes with a relay, or your own APNs key in [push], "
                         "and the `cryptography` package")
@@ -377,10 +478,24 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
         if post is _post and direct(cfg) and not (_curl_http2() or _httpx_http2()):
             raise PushError(NO_HTTP2)
         return []
-    msg = message(title, body, chat, project, thread, category, approval, urgent, picture)
     failed, gone, moved = [], [], {}
     for dev in targets:
+        if only is not None and dev["token"] not in only:
+            continue
+        p = prefs(dev.get("prefs"))
+        quiet = False
+        if kind and kind != "test" and not force:
+            if p["muted"] or not p["kinds"].get(kind, True):
+                continue
+            quiet = quiet_now(p, now) and not (kind == "ask" and p["quiet"]["asks"])
+            if quiet and p["quiet"]["mode"] == "hold":
+                hold(dev["token"], kind, {"title": title, "body": body, "chat": chat, "project": project, "thread": thread,
+                                          "category": category, "approval": approval, "picture": picture}, now)
+                continue
         label = dev.get("name") or dev["token"][:8]
+        t, b, c, level = shaped(p, kind, title, body, category, quiet)
+        # Quiet hours win over `urgent`, and a phone that hides the words isn't shown the picture either.
+        msg = message(t, b, chat, project, thread, c, approval if c else "", urgent and not quiet, picture if p["preview"] else "", level)
         data = json.dumps(payload(seal(dev["key"], msg)), separators=(",", ":"))
         via = {"relay": dev["relay"]} if dev.get("relay") else {}
         try:
@@ -400,4 +515,72 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
     if gone or moved:
         with _lock:
             _save([{**d, "sandbox": moved.get(d["token"], d["sandbox"])} for d in devices(path) if d["token"] not in gone], path)
+    return failed
+
+
+def _read_held(path: Path | None = None) -> list[dict]:
+    try:
+        data = json.loads((path or HELD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [h for h in data if isinstance(h, dict) and h.get("token") and isinstance(h.get("what"), dict)] \
+        if isinstance(data, list) else []
+
+
+def _write_held(items: list[dict], path: Path | None = None) -> None:
+    path = path or HELD
+    if not items:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+    tmp.chmod(0o600)  # what was said, in the clear
+    os.replace(tmp, path)
+
+
+def hold(token: str, kind: str, what: dict, now: float | None = None, path: Path | None = None) -> None:
+    """Keep a notification for a phone in quiet hours until they end; the oldest give way past HELD_MAX."""
+    with _lock:
+        items = _read_held(path) + [{"token": token, "kind": kind, "what": what, "at": time.time() if now is None else now}]
+        mine = [h for h in items if h["token"] == token]
+        drop = {id(h) for h in mine[:-HELD_MAX]}
+        _write_held([h for h in items if id(h) not in drop], path)
+
+
+def held(token: str | None = None, path: Path | None = None) -> list[dict]:
+    with _lock:
+        return [h for h in _read_held(path) if token is None or h["token"] == token]
+
+
+def flush_held(cfg: PushConfig, path: Path | None = None, post=_post, now: float | None = None,
+               held_path: Path | None = None) -> list[str]:
+    """Send what was held for each phone whose quiet hours are over: a few one by one, the rest summed up in one.
+    A phone that has gone (unregistered) loses its held ones, and so does anything held longer than a day."""
+    now = time.time() if now is None else now
+    with _lock:
+        waiting = _read_held(held_path)
+        if not waiting:
+            return []
+        fresh = [h for h in waiting if now - float(h.get("at") or 0) <= HELD_MAX_AGE]
+        if len(fresh) != len(waiting):
+            _write_held(fresh, held_path)
+            waiting = fresh
+    by_token = {d["token"]: d for d in devices(path)}
+    failed: list[str] = []
+    for token in dict.fromkeys(h["token"] for h in waiting):
+        mine = [h for h in waiting if h["token"] == token]
+        dev = by_token.get(token)
+        if dev is not None and quiet_now(prefs(dev.get("prefs")), now):
+            continue
+        with _lock:   # taken off before sending: a send that fails isn't held again (Apple keeps it an hour)
+            _write_held([h for h in _read_held(held_path) if h["token"] != token], held_path)
+        if dev is None:
+            continue
+        for h in mine[:HELD_SHOWN]:
+            failed += send(cfg, path=path, post=post, kind=str(h.get("kind") or ""), only={token}, now=now, force=True, **h["what"])
+        rest = mine[HELD_SHOWN:]
+        if rest:
+            failed += send(cfg, "Vision", f"{len(rest)} more came in during quiet hours. Open Vision to see them.",
+                           path=path, post=post, kind="test", only={token}, now=now)
     return failed

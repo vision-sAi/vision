@@ -81,6 +81,8 @@ enum PushKey {
         /// Allow for this turn / Deny on `chat`'s Run this?, `approval` saying which asking).
         var category: String?
         var approval: String?
+        /// "passive" (quiet hours: no sound, the screen stays dark) or "timeSensitive" (through a Focus); nil: as usual.
+        var level: String?
         /// Shown Time Sensitive, through Focus and the summary: a reminder, a watch that fired (nil from an older Vision).
         var urgent: Bool?
         /// A picture on the computer to show on it (GET /image): what a thread that stopped showed last.

@@ -1376,7 +1376,7 @@ class ServerTest(ThreadsTestBase):
             self.hub.thread_stopped(p["id"], ready)
             push.assert_called_once()
             self.assertIn("“B” is ready for review", push.call_args[0][1])
-            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2"})  # a tap opens the thread
+            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2", "kind": "scout"})  # a tap opens the thread
             self.hub.projects.upsert({"id": p["id"], "settings": {"leash": "autonomous"}})
             self.hub.thread_stopped(p["id"], ready)  # it merges this itself: nothing to review
             push.assert_called_once()
@@ -1398,10 +1398,10 @@ class ServerTest(ThreadsTestBase):
         ready = {"id": "t2", "title": "B", "state": "ready_for_review", "last_result": DONE}
         with patch.object(self.hub, "push") as push:
             self.hub.thread_stopped(p["id"], ready)
-            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2", "picture": mine["path"]})
+            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2", "kind": "scout", "picture": mine["path"]})
             os.remove(mine["path"])  # dropped since: the notification goes without one
             self.hub.thread_stopped(p["id"], ready)
-            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2"})
+            self.assertEqual(push.call_args[1], {"project": p["id"], "thread": "t2", "kind": "scout"})
 
     def test_memory_pause_and_the_project_library_over_http(self):
         from fastapi.testclient import TestClient

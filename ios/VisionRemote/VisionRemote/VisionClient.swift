@@ -186,6 +186,7 @@ final class VisionClient: ObservableObject {
     private var phoneReplies: [String: Task<Void, Never>] = [:]
     /// The phone model the draft on screen will open its chat with; nil: the draft opens one on the machine.
     @Published private(set) var phoneDraftModel: String?
+    private var prefsResend: Task<Void, Never>?
     /// A voice call is on a phone chat: each sentence of its reply, to be read out (VoiceCall sets it).
     var phoneSay: ((String) -> Void)?
     /// The phone chat a call's first words just opened (the call began on its empty draft): the call goes with it.
@@ -2721,22 +2722,44 @@ final class VisionClient: ObservableObject {
         #endif
         UserDefaults.standard.set(hex, forKey: "pushToken")
         let known = body
-        // Every paired computer, not only the one in use: a reminder from any of them reaches this phone.
-        var targets: [(bases: [URL], bearer: String)] = activeBase.map { [([$0], token)] } ?? []
+        // Every paired computer, not only the one in use: a reminder from any of them reaches this phone. Each gets
+        // this phone's notification settings, with whether that computer is muted (Settings › Notifications).
+        let prefs = NotificationPrefs.current
+        var targets: [(bases: [URL], bearer: String, id: UUID?)] = activeBase.map { [([$0], token, currentConnection?.id)] } ?? []
         for saved in savedConnections where saved.id != currentConnection?.id {
-            if let bearer = Keychain.get("token.\(saved.id)"), !bearer.isEmpty { targets.append((saved.bases, bearer)) }
+            if let bearer = Keychain.get("token.\(saved.id)"), !bearer.isEmpty { targets.append((saved.bases, bearer, saved.id)) }
         }
         Task {
             // A build that comes with a relay (PushRelay) names it, so the machine needs no key to reach this phone.
             var sent = known
             if let relay = await PushRelay.shared.grant(kind: "device", token: hex) { sent["relay"] = relay }
             for target in targets {
+                var body = sent
+                body["prefs"] = prefs.forComputer(target.id)
                 for base in target.bases {   // its main address, then its Wi-Fi one
-                    guard let req = try? request("push/register", method: "POST", json: sent, base: base, bearer: target.bearer) else { continue }
+                    guard let req = try? request("push/register", method: "POST", json: body, base: base, bearer: target.bearer) else { continue }
                     if (try? await perform(req)) != nil { break }
                 }
             }
         }
+    }
+
+    /// The notification settings changed: every paired computer gets them again, with this phone's registration.
+    /// Changes made in quick succession (a toggle flicked, a time dragged) go once, when they settle.
+    func sendNotificationPrefs() {
+        prefsResend?.cancel()
+        prefsResend = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled, let self, let hex = UserDefaults.standard.string(forKey: "pushToken") else { return }
+            self.registerPush(token: hex)
+        }
+    }
+
+    /// A test notification from the computer in use to every phone it knows (POST /push/test).
+    func testPush() async throws -> (devices: Int, failed: [String]) {
+        struct Answer: Decodable { let devices: Int; let failed: [String] }
+        let answer = try JSONDecoder().decode(Answer.self, from: await perform(request("push/test", method: "POST", json: [:])))
+        return (answer.devices, answer.failed)
     }
 
     /// Take this phone off a machine's notifications as the app leaves it (unpaired or deleted), so a phone once
@@ -2756,7 +2779,8 @@ final class VisionClient: ObservableObject {
     /// Hand the machine a token for the threads' card: "start" lets it start one, "card" changes and ends one.
     /// The push key rides along, so the names on the card come sealed for this phone.
     func registerActivity(kind: String, token: String) {
-        guard isConfigured else { return }
+        // The card turned off in Settings › Notifications: the computer gets no token to start one with.
+        guard isConfigured, kind != "start" || NotificationPrefs.current.liveCard else { return }
         var body: [String: Any] = ["kind": kind, "token": token, "key": PushKey.base64(PushKey.loadOrCreate())]
         #if DEBUG
         body["sandbox"] = true

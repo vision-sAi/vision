@@ -171,7 +171,8 @@ struct ChatView: View {
     enum AttachMode { case menu, camera, photos }
     @State private var uploading = false
     @State private var showSettings = false
-    @State private var showPhoneModels = false        // `--open phone-models` (simulator screenshots)
+    @State private var showPhoneModels = false
+    @State private var showNotifications = false   // `--open notifications` (simulator screenshots)        // `--open phone-models` (simulator screenshots)
     @State private var showWelcome = false            // nothing paired yet: the first-launch screen
     @State private var showFolders = false            // the folder picker, from an empty chat's folder line
     @State private var showSessions = false
@@ -409,6 +410,9 @@ struct ChatView: View {
                     case "widgets": showGlances = true
                     #endif
                     case "settings": showSettings = true
+                    #if DEBUG
+                    case "notifications": showNotifications = true
+                    #endif
                     case "phone-models": showPhoneModels = true
                     case "voice": startVoice()
                     #if DEBUG
@@ -564,6 +568,7 @@ struct ChatView: View {
         .topBar { chatBar }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showPhoneModels) { NavigationStack { PhoneModelsView() } }
+        .sheet(isPresented: $showNotifications) { NavigationStack { NotificationsView() } }
         .fullScreenCover(isPresented: $showWelcome) { WelcomeView() }
         .sheet(isPresented: $showFolders) {
             FolderPickerView(title: client.hasOtherMachines ? "New chat" : "New chat in a folder",
