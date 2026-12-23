@@ -137,7 +137,7 @@ function closeClaude() {
 function failed(id: string, error: unknown) {
   if (session !== id) return;
   closeClaude();
-  if (state !== "idle") { takeBack(); end(); }
+  if (state !== "idle") end(); // what was heard so far stays
   host.toast(String(error));
 }
 
@@ -175,7 +175,7 @@ function beginClaude() {
   let setupText = "";
   events.onmessage = (raw) => {
     if (session !== id) return;
-    const { type, text = "" } = JSON.parse(raw);
+    const { type, text = "", note = "" } = JSON.parse(raw);
     if (type === "error" || type === "closed") {
       failed(id, text || "Claude Code dictation closed. Check that local Vision is up to date.");
     } else if (type === "starting") {
@@ -198,12 +198,16 @@ function beginClaude() {
     } else if (type === "recording" && state === "starting") {
       state = "listening";
       draw();
-    } else if ((type === "recording" || type === "final") && state !== "idle") {
+    } else if (["recording", "waiting", "final"].includes(type) && state !== "idle") {
       if (text) {
         stretches[0].text = text;
         show();
       }
-      if (type === "final") end();
+      if (type === "waiting" && state === "listening") { state = "finishing"; draw(); } // Claude stopped by itself
+      if (type !== "final") return;
+      if (!text) takeBack();
+      end();
+      if (!text) host.toast(note || "Didn't catch any words.");
     }
   };
   void invoke("voice_open", { id, events }).catch((error) => failed(id, error));
@@ -581,7 +585,7 @@ export function setup(h: typeof host) {
     draw();
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && session && state !== "idle") stop(true);
+    if (document.hidden && session && state !== "idle") stop(); // the microphone goes, the words stay
   });
   window.addEventListener("pagehide", closeClaude);
   window.addEventListener("dictation-keys", draw);  // the tooltip names the keys

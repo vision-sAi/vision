@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from vision.claude_dictation import DraftBridge
 
 
-def emit(event, text=""):
-    print(json.dumps({"type": event, "text": text}), flush=True)
+def emit(event, text="", note=""):
+    print(json.dumps({"type": event, "text": text, **({"note": note} if note else {})}), flush=True)
 
 
 class DesktopVoice:
@@ -40,13 +40,11 @@ class DesktopVoice:
 
     def notice(self, message):
         if self.terminal and self.terminal.phase == "closed":
-            if "No draft received" in message:
-                message = "No transcript received. Try again with at least three words."
-            emit("error", message.split(". Try /")[0].split(". Run /")[0])
+            emit("error", message.split(". Try /")[0].split(". F4 ")[0].rstrip(".") + ".")
             self.commands.put_nowait("close")
 
     async def run(self, executable):
-        bridge = DraftBridge(self, interactive=True, on_final=lambda text: emit("final", text))
+        bridge = DraftBridge(self, interactive=True, on_final=lambda text, note="": emit("final", text, note))
         try:
             bridge.connect(executable)
             self.terminal = bridge.terminal
