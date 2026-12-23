@@ -627,6 +627,26 @@
       { wait: 150, check: "a running command shows Stop", fn: () => !!document.querySelector(".shell-card.running .shell-stop") },
     ] },
 
+    goal: { ...base, steps: [
+      { wait: 300, type: ["#input", "/goals are good"] },
+      { check: "a word that only starts like it stays a message", fn: () => !document.querySelector("#composer").classList.contains("goal-mode") },
+      { type: ["#input", "/goal the tests pass"] },
+      { check: "typing /goal turns the composer teal, with no strip yet", fn: () => document.querySelector("#composer").classList.contains("goal-mode") && document.querySelector("#goal").hidden },
+      { key: ["#input", "Enter"] },
+      { check: "Return sends it as a message", fn: () => sentOf("message")[0]?.text === "/goal the tests pass" },
+      { check: "the box is plain again until the computer says it's set", fn: () => !document.querySelector("#composer").classList.contains("goal-mode") },
+      { frame: { ...CHATS[0], chat: "c1", busy: true, goal: { condition: "the tests pass", turn: 3, max: 30 } } },
+      { wait: 400, check: "while it runs the composer stays teal and the strip says which turn it's on", fn: () => document.querySelector("#composer").classList.contains("goal-mode")
+        && !document.querySelector("#goal").hidden && document.querySelector("#goal").textContent.includes("Turn 3 of 30") && document.querySelector("#goal-text").textContent === "the tests pass" },
+      { click: "#goal-clear" },
+      { check: "Clear sends /goal clear", fn: () => sentOf("message")[1]?.text === "/goal clear" },
+    ] },
+    "goal-over": { ...base, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", goal: { condition: "the tests pass", turn: 3, max: 30 } } },
+      { wait: 150, frame: { ...CHATS[0], chat: "c1", goal: null } },
+      { wait: 150, check: "once it's over the strip and the teal go", fn: () => document.querySelector("#goal").hidden && !document.querySelector("#composer").classList.contains("goal-mode") },
+    ] },
+
     settings: { ...base, voiceOn: true, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 200, check: "Settings opens on General, its pages down the left", fn: () => !document.querySelector("#settings").hidden

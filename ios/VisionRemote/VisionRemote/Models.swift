@@ -569,6 +569,25 @@ struct QuestionForm: Identifiable {
     let questions: [Question]
 }
 
+/// A `/goal` a chat is working toward (vision/goal.py): what must be true, and which reply it is on.
+struct ChatGoal: Equatable {
+    let condition: String
+    let turn: Int
+    let max: Int
+
+    init?(_ ev: [String: Any]?) {
+        guard let ev, let condition = ev["condition"] as? String, let turn = ev["turn"] as? Int, let max = ev["max"] as? Int else { return nil }
+        self.condition = condition
+        self.turn = turn
+        self.max = max
+    }
+
+    /// Whether what's typed is a `/goal` message (not `/goals …`).
+    static func typed(_ text: String) -> Bool {
+        text.range(of: #"^\s*/goal(\s|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
 /// One chat as the machine reports it (the `chat` frame / an entry of `hello.chats`).
 struct ChatInfo: Identifiable, Equatable {
     private(set) var id: String
@@ -591,6 +610,7 @@ struct ChatInfo: Identifiable, Equatable {
     var userText: String
     var queued: [String]       // messages waiting behind the reply on the machine, oldest first
     var shellRunning = false   // a shell-mode command is running in this chat's folder: the stop button stops it
+    var goal: ChatGoal?        // the /goal under way: the composer turns teal
     var project = ""           // the project this is the chat of ("" for an ordinary chat, or from an older Vision)
     var pinned = false         // pinned to the top of the list, the same on every app (the machine keeps it)
     var created: Double
@@ -649,6 +669,7 @@ struct ChatInfo: Identifiable, Equatable {
         userText = ev["user_text"] as? String ?? ""
         queued = ev["queued"] as? [String] ?? []
         shellRunning = ev["shell_running"] as? Bool ?? false
+        goal = ChatGoal(ev["goal"] as? [String: Any])
         project = ev["project"] as? String ?? ""
         pinned = ev["pinned"] as? Bool ?? false
         created = ev["created"] as? Double ?? 0

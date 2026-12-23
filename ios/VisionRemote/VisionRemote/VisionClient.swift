@@ -92,6 +92,7 @@ final class VisionClient: ObservableObject {
     private var serverProtocol: Int?   // hello's "protocol"; nil from a Vision before the number
     /// The computer's Vision runs shell-mode commands (hello's "shell"): the composer offers `!` only then.
     @Published var canShell = false
+    @Published var canGoal = false   // hello's "goal": a message `/goal …` keeps a chat working
     /// The computer's Vision cuts a reply up to read aloud (hello's "read_aloud"): the speaker button shows only then.
     @Published var canReadAloud = false
     /// The voice switch on the computer ([voice] enabled): off, nothing is loaded on its GPU for speech, so calls
@@ -937,6 +938,11 @@ final class VisionClient: ObservableObject {
 
     var shellRunning: Bool { active?.shellRunning ?? false }
 
+    /// End the open chat's `/goal`; the reply under way finishes.
+    func clearGoal() {
+        sendFrame(["type": "message", "text": "/goal clear"], chat: activeChatID)
+    }
+
     /// "New chat": the empty screen, with nothing opened on the machine until the first message. `folder`: the
     /// machine folder it should work in (from the picker), remembered for later chats once it opens there; nil
     /// keeps the folder a draft already has, else the one last picked on this machine, else the machine's own.
@@ -1669,6 +1675,7 @@ final class VisionClient: ObservableObject {
             savedConnections[i].machine = machine
         }
         canShell = ev["shell"] as? Bool ?? false
+        canGoal = ev["goal"] as? Bool ?? false
         canReadAloud = ev["read_aloud"] as? Bool ?? false
         canSwitchVoice = ev["voice_on"] is Bool
         voiceOn = ev["voice_on"] as? Bool ?? true

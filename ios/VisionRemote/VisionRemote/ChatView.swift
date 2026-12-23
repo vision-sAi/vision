@@ -723,6 +723,12 @@ struct ChatView: View {
         }
     }
 
+    /// One of `transcript`'s earlier bubbles. Apart from it because Xcode 26.6 can't type-check the two as one expression.
+    private func earlierRow(_ message: Message, drawn: Bool) -> some View {
+        BubbleSlot(message: message, client: client, drawn: drawn).id(message.id)
+            .background { FoundFlash(on: found == message.id) }
+    }
+
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -732,8 +738,7 @@ struct ChatView: View {
                     // switching back in builds a screen of bubbles, not the thread. The last few draw at once (on
                     // screen when there is no pinned turn to fill it); the rest within reach follow a frame later.
                     ForEach(Array(earlierMessages.enumerated()), id: \.element.id) { i, message in
-                        BubbleSlot(message: message, client: client, drawn: earlierMessages.count - i <= 3).id(message.id)
-                            .background { FoundFlash(on: found == message.id) }
+                        earlierRow(message, drawn: earlierMessages.count - i <= 3)
                     }
                     // Claude-app style: the sent message scrolls to the top and the reply streams into the space
                     // under it.  The turn is a screen-tall frame rather than a measured spacer, so the reply growing
@@ -1246,6 +1251,10 @@ struct ChatView: View {
                 planBar(plan)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if let goal = client.active?.goal, !client.inCall {
+                goalBar(goal)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if client.rewriting != nil {
                 rewriteBar
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -1447,8 +1456,17 @@ struct ChatView: View {
                 .allowsHitTesting(false)
         }
         .overlay {
+            // A /goal, typed or under way: a teal border, over Plan's green.
+            RoundedRectangle(cornerRadius: theme.composerRadius ?? 30, style: .continuous)
+                .strokeBorder(Color.goalTeal, lineWidth: 1.5)
+                .shadow(color: .goalTeal.opacity(0.6), radius: 6)
+                .opacity(goalLook ? 1 : 0)
+                .animation(.easeInOut(duration: 0.2), value: goalLook)
+                .allowsHitTesting(false)
+        }
+        .overlay {
             PlanGlow(radius: theme.composerRadius ?? 30, active: planMode)
-                .opacity(planMode ? 1 : 0)
+                .opacity(planMode && !goalLook ? 1 : 0)
                 .animation(.easeInOut(duration: 0.45), value: planMode)
         }
         .onChange(of: inputFocused) { _, focused in
@@ -1475,6 +1493,39 @@ struct ChatView: View {
     /// Plan mode, switched from the "+" menu. Auto is the norm and shows nothing; plan, the one that changes
     /// what a send does, turns the composer itself green: its edge glows and the send button follows.
     private var planMode: Bool { client.connection == .online && client.mode == "plan" }
+
+    /// The composer is teal while a `/goal` is typed or under way (never in shell mode, nor for a scout, which has its own goal).
+    private var goalLook: Bool {
+        guard !shellMode else { return false }
+        if client.active?.goal != nil { return true }
+        return client.canGoal && client.active?.source != "phone" && (client.active?.project ?? "").isEmpty && ChatGoal.typed(draft)
+    }
+
+    /// Over the composer while a `/goal` runs: which turn it is on, what must be true, and Clear.
+    private func goalBar(_ goal: ChatGoal) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "target").foregroundStyle(Color.goalTeal).accessibilityHidden(true)
+            Text("Turn \(goal.turn) of \(goal.max)").monospacedDigit().fixedSize()
+            Text(goal.condition)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Clear", action: client.clearGoal)
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.goalTeal)
+                .frame(minHeight: 34)
+                .padding(.horizontal, 10)
+                .contentShape(Rectangle())
+                .accessibilityLabel("Clear goal")
+        }
+        .themeFont(.footnote, weight: .medium)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .background(.regularMaterial, in: Capsule())
+        .overlay { Capsule().strokeBorder(Color.goalTeal.opacity(0.35), lineWidth: 1).allowsHitTesting(false) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("goal-bar")
+    }
 
     /// "+": pops the attach card up out of the button.
     private var attachButton: some View {
@@ -1976,7 +2027,7 @@ struct ChatView: View {
         } else if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty {
             Button { sendDraft() } label: {
                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38)
-                    .foregroundStyle(planMode ? AnyShapeStyle(Color.green) : AnyShapeStyle(.tint))
+                    .foregroundStyle(goalLook ? AnyShapeStyle(Color.goalTeal) : planMode ? AnyShapeStyle(Color.green) : AnyShapeStyle(.tint))
             }
             .accessibilityLabel(client.busy ? "Send, queued until the reply ends" : "Send")
             .contextMenu {

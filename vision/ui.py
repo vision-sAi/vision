@@ -41,7 +41,8 @@ from rich.theme import Theme
 from vision.buddy import HEIGHT as BUDDY_HEIGHT, MIN_COLUMNS as BUDDY_MIN_COLUMNS, WIDTH as BUDDY_WIDTH, Buddy, face
 from vision.brain import clock
 from vision.checklist import ACTIVE, DONE, TODO_TOOLS
-from vision.theme import (ACCENT, ACCENT_HI, CARD, CARD_EDGE, CHIP_BG, CHIP_INK, CODE, DANGER, DIM, FAINT, LINE, OK,
+from vision.goal import argument as goal_argument
+from vision.theme import (ACCENT, ACCENT_HI, CARD, CARD_EDGE, CHIP_BG, CHIP_INK, CODE, DANGER, DIM, FAINT, GOAL, LINE, OK,
                           RICH_THEME, SELECTION, SHELL, TEXT, WARN, hsl, mix, truecolor)
 
 USER_STYLE = f"bold {TEXT}"  # the user's own words, behind the violet bar (see MarkedLines)
@@ -109,6 +110,10 @@ PT_STYLE = Style.from_dict({
     "placeholder": f"{DIM} italic",
     "shell.prompt": f"{SHELL} bold",  # shell mode (`!`): the box's prompt and border turn pink
     "shell frame.border": SHELL,
+    "goal frame.border": GOAL,  # a /goal, typed or under way: a teal border, and its line over the box
+    "goal.mark": f"{GOAL} bold",
+    "goal.turn": DIM,
+    "goal.text": TEXT,
     # the pinned title over the transcript
     "title": f"bold {TEXT}",
     "title.folder": DIM,
@@ -2709,6 +2714,7 @@ class ChatScreen:
         # Ctrl-X mid-reply: send the message into the running turn now rather than queue it behind
         # it ("" = send the queued ones now). Without a reply running it is a plain send.
         self.on_steer: Callable[..., None] = lambda text, queued_id=None: self.on_submit(text) if text else None
+        self.goal_fn: Callable[[], dict | None] = lambda: None  # the /goal under way, as Goal.view() gives it
         self.checking_goal = False  # busy between two turns of a /goal: a message sent now is queued, not refused
         self.on_cancel: Callable[[], None] = lambda: None
         self.on_toggle_mode: Callable[[], None] = lambda: None  # Shift-Tab: auto ⇄ plan
@@ -3096,7 +3102,9 @@ class ChatScreen:
         title_win = ConditionalContainer(Window(FormattedTextControl(self._title_text, focusable=False), height=2),
                                          filter=Condition(lambda: bool(self.session_name)))
         frame = CornerFrame(self.area, self.corner_fn or (lambda: ""), left=self._chips)
-        frame = HSplit([frame], style=lambda: "class:shell" if self.shell_mode else "")  # shell mode: a pink border
+        frame = HSplit([frame], style=self._frame_style)
+        goal_win = ConditionalContainer(Window(FormattedTextControl(self._goal_text, focusable=False), height=1),
+                                        filter=Condition(lambda: bool(self.goal_fn())))
         status_win = Window(FormattedTextControl(self._status_text), height=1)
         # content-width window at the far right (the wake switch); the main status
         # row takes whatever is left
@@ -3132,7 +3140,7 @@ class ChatScreen:
         bottom = HSplit([composer, status_win])  # the status row runs the full width, under the buddy too
         setup_win = Window(FormattedTextControl(lambda: self.voice_setup), wrap_lines=False)
         body = HSplit([title_win, ConditionalContainer(transcript, filter=~setup),
-                       ConditionalContainer(setup_win, filter=setup), picker_win, form_win, menu_win, queued_win, bottom])
+                       ConditionalContainer(setup_win, filter=setup), picker_win, form_win, menu_win, queued_win, goal_win, bottom])
         self.app = _snappy(Application(
             layout=Layout(body, focused_element=self.area),
             # Mouse on: the wheel scrolls the transcript and a click on a tool row expands its
@@ -3491,6 +3499,22 @@ class ChatScreen:
         return [it.text for it in self.turns.shown()] if self.turns else []
 
     QUEUED_ROWS = 4  # strip rows shown at once; the rest fold into `+ 2 more` around the picked one
+
+    def _frame_style(self) -> str:
+        """The box's border: pink in shell mode, teal while a /goal is typed or under way."""
+        if self.shell_mode:
+            return "class:shell"
+        return "class:goal" if self.goal_fn() or goal_argument(self.area.text) is not None else ""
+
+    def _goal_text(self):
+        """The line over the box while a /goal is under way: which turn it is on, and what must be true."""
+        goal = self.goal_fn()
+        if not goal:
+            return FormattedText([])
+        turn = f"turn {goal['turn']} of {goal['max']}"
+        one, room = " ".join(goal["condition"].split()), max(10, self._width() - len(turn) - 16)
+        return FormattedText([("class:goal.mark", "  ◎ goal  "), ("class:goal.turn", turn + "  "),
+                              ("class:goal.text", one[: room - 1] + "…" if len(one) > room else one)])
 
     def _queued_lines(self) -> list[tuple[str, str]]:
         items = self.queued

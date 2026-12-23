@@ -79,6 +79,7 @@ async def set_scene(request: Request) -> dict:
     scene["machine"] = body.get("machine", "")  # hello's "machine": its id, which notifications name
     scene["continue"] = body.get("continue", False)  # hello's "continue": takes a chat from another computer
     scene["shell"] = body.get("shell", False)  # hello's "shell": the computer runs shell-mode commands
+    scene["goal"] = body.get("goal", False)  # hello's "goal": a message `/goal …` keeps a chat working
     scene["voice_on"] = body.get("voice_on")  # hello's "voice_on" (None: a Vision from before the voice switch)
     scene["voice_warm"] = body.get("voice_warm")  # hello's "voice_warm": Keep voice loaded (None: a Vision from before it)
     scene["voice_mode"] = body.get("voice_mode", True)  # hello's "voice_mode": takes `voice_mode` frames
@@ -973,6 +974,8 @@ async def ws(websocket: WebSocket) -> None:
                  "projects": [_counted(p) for p in _live()]}
         if scene.get("shell"):
             hello["shell"] = True
+        if scene.get("goal"):
+            hello["goal"] = True
         if scene.get("read_aloud"):
             hello["read_aloud"] = True
         if scene.get("compact"):

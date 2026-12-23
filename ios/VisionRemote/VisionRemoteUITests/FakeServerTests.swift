@@ -420,6 +420,30 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 3), "a message again, not a command")
     }
 
+    /// `/goal` turns the composer teal, and while one runs a strip over it says which turn it's on, with Clear.
+    func testAGoalShowsOverTheComposerAndCanBeCleared() throws {
+        let chat: [String: Any] = ["chat": "g1", "title": "Tests", "busy": false, "history_id": "h1"]
+        try call("_scene", ["chats": [chat], "history": ["g1": [["role": "user", "text": "Hi"], ["role": "assistant", "text": "Hello."]]], "goal": true])
+        let app = launch()
+        let input = app.textViews["messageInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        Thread.sleep(forTimeInterval: 1)
+        input.typeText("/goal the tests pass")
+        shoot(app, "goal-typing")
+        app.buttons["Send"].tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "message" && $0["text"] as? String == "/goal the tests pass" })
+
+        let running = chat.merging(["type": "chat", "busy": true, "goal": ["condition": "the tests pass", "turn": 3, "max": 30]]) { $1 }
+        try call("_push", running)
+        XCTAssertTrue(text(app, containing: "Turn 3 of 30").waitForExistence(timeout: 5))
+        shoot(app, "goal-running")
+        app.buttons["Clear goal"].tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "message" && $0["text"] as? String == "/goal clear" })
+        try call("_push", chat.merging(["type": "chat"]) { $1 })
+        XCTAssertTrue(app.buttons["Clear goal"].waitForNonExistence(timeout: 5), "over: the strip goes")
+    }
+
     /// The voice switch: off on the computer, the call button says so instead of starting a call; Settings'
     /// switch turns it back on there.
     func testTheVoiceSwitchTurnsTheComputersVoiceOnAndOff() throws {
