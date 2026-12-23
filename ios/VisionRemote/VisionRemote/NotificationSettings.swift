@@ -10,7 +10,7 @@ struct NotificationPrefs: Codable, Equatable {
         ("reminder", "Reminders", "What you asked to be reminded of"),
         ("scheduled", "Scheduled tasks", "A task's reply, when it runs"),
         ("ask", "Chats waiting on you", "Run this? and questions, with Allow and Deny"),
-        ("watch", "Watchers", "Something you're watching changed"),
+        ("watch", "Watchers and goals", "Something you're watching changed, or a goal ended"),
         ("scout", "Scouts", "Their reports and requests (each scout's own setting still applies)"),
         ("reply", "Long replies", "A reply that took 20 seconds or more, while Vision is closed"),
     ]

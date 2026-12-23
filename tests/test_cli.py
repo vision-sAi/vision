@@ -521,16 +521,17 @@ class ServiceStatusTests(unittest.TestCase):
         import json
         import tempfile
 
-        from vision import remote, server, service
+        from vision import remote, service
 
         with tempfile.TemporaryDirectory() as d:
             state = Path(d)
             (state / "token").write_text("t", encoding="utf-8")
             with patch.object(remote, "STATE_DIR", state), patch.object(remote, "SERVE_FILE", state / "serve.json"), \
-                    patch.object(server, "TOKEN_FILE", state / "token"), patch.object(remote, "boot_time", return_value=None), \
+                    patch.object(remote, "TOKEN_FILE", state / "token"), patch.object(remote, "boot_time", return_value=None), \
                     patch("vision.link.pid_alive", return_value=True), patch.dict(os.environ, {service.ENV: "1"}):
                 remote.write_serve_descriptor("127.0.0.1", 8765)
                 found = remote.running_server()
+                self.assertEqual(found["token"], "t")
                 self.assertIs(found["service"], True)
                 (state / "serve.json").write_text(json.dumps({"pid": 4242, "url": "http://127.0.0.1:8765"}), encoding="utf-8")
                 self.assertIsNone(remote.running_server()["service"], "a descriptor from before the flag")

@@ -26,6 +26,7 @@ from vision.buddy import Buddy
 from vision.warmup import WarmupProgress, warm_voice
 from vision import usage as usage_ui
 from vision import clis
+from vision import goal as goals
 from vision.procs import WINDOWS, hidden, powershell, replace_process
 from vision.config import (
     CONFIG_PATH,
@@ -35,10 +36,10 @@ from vision.config import (
     MODELS_DIR,
     MODES,
     ORPHEUS_MODEL_URL,
-    QWEN_TTS_BASE,
     QWEN_TTS_DESIGN,
     SNAC_MODEL_URL,
     VOICE_DESIGNS,
+    VOICE_MODELS,
     VOICES_DIR,
     BrainConfig,
     Config,
@@ -376,6 +377,19 @@ def _footer(elapsed: float, turn, cancelled: bool = False) -> str:
     return " · ".join(p for p in (f"{elapsed:.1f}s", "cancelled" if cancelled else "", _token_stats(turn.usage if turn else None)) if p)
 
 
+def _signed_out_error(provider: str, error: str) -> str:
+    """A failed turn's error, or, when the reason is that the provider's CLI isn't signed in, a line
+    saying so with the command that signs it in (the CLIs' own words for it say little)."""
+    from vision import clis, providers
+
+    try:
+        out = clis.signed_out(provider)
+    except Exception:  # noqa: BLE001
+        out = ""
+    p = providers.get(provider)
+    return f"{out} Run `{' '.join(p.login_cmd)}` in a terminal, then try again." if out and p else error
+
+
 def _failed_turn_delta(text: str | None, error: str, markdown: bool = True) -> str:
     """Extra line for a failed turn, or '' if the reply already is that error.
 
@@ -448,7 +462,7 @@ def _run_turn(brain, text: str, speaker=None, markdown: bool = True, timing=None
             brain.cancel()
         cancelled = turn is None or turn.error == "cancelled"
         if turn is not None and turn.is_error and not cancelled:
-            extra = _failed_turn_delta(turn.text, turn.error, markdown)
+            extra = _failed_turn_delta(turn.text, _signed_out_error(brain.provider, turn.error), markdown)
             if extra:
                 view.append(extra)
         if ss:
@@ -817,9 +831,11 @@ HELP_TEXT = (
     "the brains work there from the next reply on; bare /cd says where you are) · "
     "[bold]/instructions[/bold] the folder's own instructions every brain reads: a .vision.md in the working directory or a folder above it "
     "(up to the repository root or home; [brain].folder_instructions names the file) · "
-    "[bold]/diff[/bold] what changed in the files since the last reply started (a checkpoint of the working tree is taken before "
-    "each reply in a git repository; /diff 3 compares with the third-last, /diff list shows them) · "
-    "[bold]/rewind[/bold] put the files back as they were before the last reply (/rewind 3; a rewind can itself be rewound) · "
+    "[bold]/diff[/bold] what the last reply changed in the files (a checkpoint of the working tree is taken before and after "
+    "each reply; outside git in a private store of Vision's, for folders within its size caps; files edited outside the folder are "
+    "recorded too; /diff 3 for the third-last, /diff list shows them) · "
+    "[bold]/undo[/bold] take back what the last reply changed, file by file, merging around later edits (/undo 3; an undo can itself be undone) · "
+    "[bold]/rewind[/bold] put the whole folder back as it was before the last reply (/rewind 3; a rewind can itself be rewound) · "
     "[bold]/new[/bold] fresh conversation · [bold]/session[/bold] pick an earlier conversation "
     "(Claude, Codex and Grok tabs; same provider resumes that thread, another provider continues it here) "
     "(/session <id> resumes one; /session id shows the current id) · "
@@ -835,6 +851,8 @@ HELP_TEXT = (
     "`vision sessions grep <words>` searches every conversation from the shell) · "
     "[bold]/review[/bold] what this chat left that is worth remembering, as a tick list (it runs by itself on /quit after a few replies; "
     "[memory] review = \"off\" stops that) · "
+    "[bold]/goal <what must be true>[/bold] keep going, reply after reply, until it is (a quick model checks after each one; "
+    "bare /goal says where it stands, /goal clear or Esc ends it) · "
     "[bold]/project [goal][/bold] make this chat a project (its work runs on in threads after you leave; a fresh chat joins this folder's project) · "
     "[bold]/threads[/bold] a project chat's threads (/threads all adds closed ones) · [bold]/tell <thread> <text>[/bold] message one of them · "
     "[bold]/copy[/bold] copy the last reply's last code block to the clipboard (/copy 2 the one before it; /copy reply the whole reply) · "
@@ -913,9 +931,10 @@ def _menu_commands(cfg: Config, brain_ref: Callable[[], object]) -> list[SlashCo
         SlashCommand("cd", "change the working directory (~, .., - or a path)", typed_args=lambda arg: _cd_choices(arg, brain_ref().workdir)),
         SlashCommand("instructions", "the folder's .vision.md instructions in effect, and their text"),
         SlashCommand("new", "start a fresh conversation"),
-        SlashCommand("diff", "what changed since the last reply started (/diff 3: the third-last; /diff list)",
+        SlashCommand("diff", "what the last reply changed (/diff 3: the third-last; /diff list)",
                      lambda: [("list", "the checkpoints: one per reply, newest first")]),
-        SlashCommand("rewind", "put the files back as they were before the last reply (/rewind 3: before the third-last)"),
+        SlashCommand("undo", "take back what the last reply changed, file by file (/undo 3: the third-last)"),
+        SlashCommand("rewind", "put the whole folder back as it was before the last reply (/rewind 3: before the third-last)"),
         SlashCommand("mode", "auto or plan mode (Shift-Tab toggles)", lambda: [("auto", "every tool runs, no approvals"), ("plan", "read-only until you approve the plan")], aliases=("auto", "plan")),
         SlashCommand("usage", "subscription usage", lambda: [("all", "every provider"), ("claude", "Claude subscription windows"), ("codex", "Codex subscription windows"), ("grok", "Grok weekly allowance"), ("full", "also show what has been contributing")]),
         SlashCommand("version", "Vision and the Claude Code, Codex and Grok versions", lambda: [("all", "Vision and every CLI"), ("claude", "Claude Code only"), ("codex", "Codex only"), ("grok", "Grok only"), ("vision", "Vision only")], aliases=("versions",)),
@@ -925,9 +944,12 @@ def _menu_commands(cfg: Config, brain_ref: Callable[[], object]) -> list[SlashCo
         SlashCommand("forget", "drop the memory lines containing some text"),
         SlashCommand("export", "save this conversation as markdown (/export <file or folder>; default ~/Documents/vision)"),
         SlashCommand("review", "what this chat left that is worth remembering: tick what to keep (runs by itself on /quit)"),
+        SlashCommand("goal", "keep working until something is true: /goal the tests pass (/goal clear stops it)", lambda: [("clear", "stop after this reply")]),
         SlashCommand("project", "make this chat a project: work that runs on in threads after you leave (/project <goal>, or the goal is what you first asked)"),
         SlashCommand("threads", "a project chat's threads and what each is doing (/threads all: closed ones too)"),
         SlashCommand("tell", "message one of a project chat's threads: /tell <thread> <text>"),
+        SlashCommand("dictation", "choose F4 speech recognition", lambda: [("whisper", "local Whisper"), ("claude", "Claude Code on Windows")]),
+        SlashCommand("claudevoice", "F4 to start and stop Claude dictation (/claudevoice off to disconnect)"),
         SlashCommand("speak", "toggle spoken replies"),
         SlashCommand("voice", "change the voice, or switch it off to free the GPU (/voice off, /voice on)",
                      lambda: [("on", "load the voice and speech recognition again"), ("off", "unload them: nothing speaks or listens, the GPU is free")]
@@ -1010,6 +1032,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     # Voice modes run on a worker thread inside the screen (see voice_loop): `talk` is on while a
     # conversation is running, `hearing` is the mic status for the status row, `typed` carries a
     # message typed while the mic was open, and `cancel` stops the current recording.
+    state["goal"] = None  # the /goal this terminal's own chat works toward (vision/goal.py); a joined chat's is the server's
     state.update({"talk": False, "once": False, "hearing": "", "typed": None, "cancel": None, "thread": None})
     # Push-to-talk (`/talk ptt`, `vision talk --ptt`): `ptt_press` is the event Enter on an empty box sets,
     # to start recording and then to send it; None while nothing waits on it.
@@ -1032,9 +1055,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     state.update({"turn_queue": TurnQueue(), "turn_lock": threading.Lock(), "turn_active": False, "turn_thread": None})
     state.update({"quota": None, "quota_warned": set()})  # the corner's figure, and the windows already warned about
     state.update({"brain_turns": 0, "reviewing": False})  # replies this chat has had (the memory review needs a few), and one running
-    # The guess at the next message (offer_suggestion): the last turns it reads, as (session, role, text),
-    # and a count that moves on with every turn, so a guess that lands after a newer one started is dropped.
-    state.update({"recent": [], "suggest_gen": 0})
     # Shell mode (`!`): the command running now, and those run since the last message as (command,
     # output, exit code; None when stopped), told to the brain with the next one (brain.shell_note).
     state.update({"shell_proc": None, "shell_runs": []})
@@ -1043,7 +1063,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     state.update({"driver": None, "steered": None})
     # The working tree before each brain turn (vision.checkpoints), for /diff and /rewind, and the
     # (provider, session id) they were taken in: another conversation starts from what was saved for it.
-    state.update({"checkpoints": [], "cp_key": None})
+    state.update({"checkpoints": [], "cp_key": None, "turn_cp": None, "recorder": None, "turn_text": "", "turn_at": 0.0})
 
     def checkpoint_list() -> list:
         """This conversation's checkpoints, oldest first. A conversation whose id is not known yet
@@ -1060,15 +1080,43 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         return state["checkpoints"]
 
     def take_checkpoint(text: str) -> None:
-        """Record the working tree before a brain turn in a git repository; nothing outside one."""
+        """Record the working tree before a brain turn (in a repository, or a shadow store outside one), and start
+        recording the files its edit tools change (inside the folder or not)."""
         from vision import checkpoints
 
+        recorder = checkpoints.EditRecorder()
+        state.update({"turn_cp": None, "recorder": recorder, "turn_text": text, "turn_at": time.time()})
+        brain.on_edit = recorder.saw
         cp = checkpoints.snapshot(brain.workdir, text)
         if cp is None:
             return
         cps = checkpoint_list()
         cps.append(cp)
         del cps[:-checkpoints.PER_SESSION]
+        state["turn_cp"] = cp
+
+    def end_checkpoint() -> None:
+        """When the turn ends: the tree as the reply left it, and the edits the tree doesn't hold (as Chat.end_checkpoint)."""
+        from vision import checkpoints
+
+        cp, recorder = state["turn_cp"], state["recorder"]
+        state["turn_cp"] = state["recorder"] = None
+        if recorder is None:
+            return
+        if getattr(brain, "on_edit", None) == recorder.saw:
+            brain.on_edit = None
+        try:
+            if cp is not None:
+                checkpoints.end(cp, recorder)
+            elif recorder.before:
+                edits = recorder.finish()
+                if edits:
+                    cps = checkpoint_list()
+                    cps.append(checkpoints.Checkpoint(tree="", root=brain.workdir, at=state["turn_at"],
+                                                      text=checkpoints._trim(state["turn_text"]), edits=edits))
+                    del cps[:-checkpoints.PER_SESSION]
+        except Exception:  # noqa: BLE001  a checkpoint is a nicety
+            pass
 
     def save_checkpoints(session_id: str | None) -> None:
         from vision import checkpoints
@@ -1100,6 +1148,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
 
     def reset_turn_journal():
         nonlocal turn_journal
+        state["goal"] = None  # it was the conversation's just left
         turn_journal.append("close")
         turn_journal.release()
         turn_journal = ChatJournal(f"terminal-{uuid.uuid4().hex}")
@@ -1280,6 +1329,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                         corner=corner_label)
     screen.folder_fn = lambda: short_path(brain.workdir)  # beside the title and the mode chip
     screen.scouts_fn = scout_list
+    screen.goal_fn = lambda: brain.state.get("goal") if joined() else state["goal"].view() if state["goal"] else None
     if buddy:
         buddy.speaking_fn = lambda: bool(state["ss"] and state["ss"].speaking)
     screen.commands = _menu_commands(cfg, lambda: brain)
@@ -1318,7 +1368,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             resumed=bool(brain.session_id),
             version=_own_version(),
             scouts=len(found) or None,
-            needing=sum(scout_needs(p) > 0 for p in found),
+            needing=sum(scout_needs(p) for p in found),
         )
 
     def paint_open():
@@ -1407,8 +1457,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             brain.shell, state["shell_runs"] = shell_note(state["shell_runs"]), []  # ahead of this message (inject_handoff)
         if cfg.brain.checkpoints and driver is brain and not follow and not joined():
             take_checkpoint(text)  # the tree before this reply, for /diff and /rewind
-        state["suggest_gen"] += 1
-        screen.suggestion = ""
         ss = None
         local = not (phone or follow)
         if local and (state["speak"] or (state["talk"] and not state["once"])) and not voice_off():  # a voice conversation always talks back
@@ -1433,7 +1481,12 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             link_post({"type": "note", "text": f"Switched to {_model_label(brain)} ({effort_word})"
                        if now[0] != noted[0] else f"Effort set to {effort_word}"})
         state["noted"] = now
-        link_post({"type": "start", "text": text, "speak": speak_remote, "voice": bool(voice_remote)})
+        wanted = "" if joined() or follow else goals.condition(text)
+        if wanted:
+            state["goal"] = goals.Goal(wanted)
+        kind, line = goals.unwrap(text) or ("", "")
+        link_post({"type": "start", "text": text, "speak": speak_remote, "voice": bool(voice_remote),
+                   **({"note": line} if kind == "note" else {})})
         if link:
             link.post_summary(force=True)
 
@@ -1587,12 +1640,13 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         error = ""
         try:
             extra = {"timing": timing} if from_voice and timing else {}
-            turn = driver.ask(text, on_text=on_text, on_status=on_status, on_question=on_question, on_agent=on_agent, on_tool=on_tool, **extra)
+            turn = driver.ask(goals.first_prompt(wanted) if wanted else text, on_text=on_text, on_status=on_status, on_question=on_question, on_agent=on_agent, on_tool=on_tool, **extra)
             cancelled = turn.error == "cancelled"
             if turn.is_error:
                 error = turn.error
             if turn.is_error and not cancelled:
-                extra = _failed_turn_delta(turn.text, turn.error)
+                error = _signed_out_error(brain.provider, turn.error)
+                extra = _failed_turn_delta(turn.text, error)
                 if extra:
                     screen.update_reply(entry, delta=extra, force=True)
                 if buddy:
@@ -1614,6 +1668,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 journal_event("done", text=(turn.text if turn is not None else "") or "".join(streamed),
                               error=error, session_id=(turn.session_id if turn is not None else None) or brain.session_id)
             if driver is brain and not follow and not joined():
+                end_checkpoint()
                 save_checkpoints((turn.session_id if turn is not None else None) or brain.session_id)
             if (agent_frames or tool_frames) and not joined():
                 # The rows stay with the conversation (the server keeps a joined chat's itself).
@@ -1661,7 +1716,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 reply = (turn.text if turn is not None else "") or "".join(streamed)
                 what = f"error: {error}" if error else reply_summary(reply)
                 desktop_notify("Vision", " · ".join(p for p in (f"reply ready · {took(elapsed)}", what) if p))
-            offer_suggestion(text, turn, bool(error) or turn is None, spoken, link_post)
             if timing:
                 timing.event("turn_finished")
                 timing.write()
@@ -1669,38 +1723,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             if driver is brain and not joined():
                 refresh_quota()
         return turn
-
-    def forget_suggestion():
-        """The conversation changed (/new, another session, joining or leaving a phone chat): the guess was for the
-        old one. Off the box now, and one still being made is dropped when it lands."""
-        state["suggest_gen"] += 1
-        state["recent"] = []
-        screen.suggestion = ""
-        screen.app.invalidate()
-
-    def offer_suggestion(text: str, turn, failed: bool, spoken: bool, link_post):
-        """After a typed reply, guess the user's next message (vision/suggest.py) and show it grey in the
-        empty box, on the phone too when this chat is linked. A joined chat gets the server's guess instead."""
-        if joined():
-            return
-        sid = (turn.session_id if turn is not None else None) or brain.session_id
-        reply = (turn.text if turn is not None else "") or ""
-        state["recent"] = (state["recent"] + [(sid, "user", text), (sid, "assistant", reply)])[-8:]
-        if failed or spoken or not cfg.remote.suggestions or not state["turn_queue"].empty():
-            return
-        rows = [{"role": role, "text": t} for s, role, t in state["recent"] if s == sid]
-        gen = state["suggest_gen"]
-
-        def guess():
-            from vision.suggest import suggest
-
-            text = suggest(rows, cfg.providers.enabled)
-            if text and gen == state["suggest_gen"] and not screen.busy and not state["quitting"]:
-                screen.suggestion = text
-                screen.app.invalidate()
-                link_post({"type": "suggestion", "text": text})
-
-        background(guess)
 
     def audit_line(text: str, routed: bool, channel: str):
         """In audit mode, what the router would have done with this request, logged (not shown in the
@@ -1720,6 +1742,9 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
 
     def cancel_reply():
         screen.answer_questions(None)
+        if state["goal"] is not None and state["driver"] is None:  # between replies: no turn ends to say so
+            state["goal"] = None
+            note("Goal stopped.")
         background(conversation.cancel)
         background(brain.cancel)
         if state["compare_cancel"]:
@@ -1767,6 +1792,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                             if not (turn is not None and turn.is_error and limit_turn(turn) and not item.follow and not item.voice
                                     and not item.talk and fail_over(tried)):
                                 break
+                        if state["goal"] is not None and not joined():
+                            next_goal_turn(turn)
                 except Exception as e:  # noqa: BLE001
                     state["driver"] = state["steered"] = None
                     note(f"turn failed: {e}", "warn")
@@ -1779,6 +1806,51 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 if state["turn_thread"] is threading.current_thread():
                     state["turn_active"] = False
                     state["turn_thread"] = None
+
+    def next_goal_turn(turn):
+        """After a reply on the way to a /goal: check it, and queue the turn that carries on if it isn't met.
+        What the user has typed meanwhile goes first; its reply is checked instead."""
+        from vision.turnjournal import recover
+
+        goal = state["goal"]
+        if turn is None or turn.is_error or turn.error:
+            state["goal"] = None
+            note("Goal stopped." if turn is not None and turn.error == "cancelled" else "Goal stopped: the last reply failed.")
+            return
+        if state["quitting"] or not state["turn_queue"].empty():
+            return
+        screen.checking_goal = True
+        try:
+            rows = recover(turn_journal.read())["history"]
+            found = []
+            checking = threading.Thread(target=lambda: found.append(
+                goals.check(goal, rows, getattr(cfg.providers, "enabled", None), brain.provider)), daemon=True)
+            checking.start()
+            while checking.is_alive() and state["goal"] is goal and not state["quitting"]:
+                # Each time round: the last reply's text may still be appearing, and clears both when it's all there.
+                screen.busy, screen.busy_label = True, "checking the goal… (Esc stops it)"
+                screen.app.invalidate()
+                checking.join(0.2)  # Esc is not kept waiting on the model
+        finally:
+            screen.checking_goal = False
+            screen.busy, screen.busy_label = False, ""
+            screen.app.invalidate()
+        if state["goal"] is not goal:
+            return  # stopped or cleared meanwhile (and said so)
+        if not found:
+            return  # leaving
+        goes_on, line, text = found[0]
+        note(escape(line))
+        if not goes_on:
+            state["goal"] = None
+            if state["link"]:
+                state["link"].post({"type": "note", "text": line})
+            if cfg.chat.notify_after_s and screen.maybe_unfocused:
+                from vision.notify import desktop_notify
+
+                desktop_notify("Vision", line)
+        elif state["turn_queue"].empty():
+            enqueue_turn(text)  # its line is on screen already
 
     def run_compare(text: str, picks: list):
         """A /compare turn (drain_turns runs it in place of run_turn): the prompt to every pick at once,
@@ -1988,7 +2060,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         if screen.busy or state["turn_active"]:
             note("[warn]wait for the current reply to finish (Esc cancels it), then /session again[/warn]")
             return
-        forget_suggestion()  # the phone chat's own comes with its summary
         if joined() and brain.chat_id == info["chat"]:
             note("already in that conversation")
             return
@@ -1996,18 +2067,18 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         before = (cfg.brain.model, cfg.brain.effort, cfg.brain.workdir)
 
         def foreign_turn(text: str):
-            screen.add(user_grid(text), gap_before=True)
-            note("from the phone")
+            from vision.projects import unwrap_turn
+
+            kind, line = unwrap_turn(text)
+            if kind == "note":  # a turn Vision sent itself: a thread's report, a goal's next turn
+                note(escape(line))
+            else:
+                screen.add(user_grid(line), gap_before=True)
+                note("from the phone")
             enqueue_turn(text, follow=True)
 
         def on_note(text: str, kind: str):
             note(f"[err]{text}[/err]" if kind == "error" else text)
-
-        def suggested(text: str):
-            # The server's guess at the next message: grey in the empty box, as after a reply here.
-            if not (text and (screen.busy or state["turn_active"])):
-                screen.suggestion = text
-                screen.app.invalidate()
 
         def closed(reason: str):
             if state["guest"] != info["chat"] or reason != CLOSED_ON_PHONE:
@@ -2029,7 +2100,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             on_answered=lambda: screen.answer_questions(None),
             on_closed=closed,
             on_steered=lambda t: state["steered"](t) if state["steered"] else None,
-            on_suggestion=suggested,
         )
         try:
             remote.connect()
@@ -2065,7 +2135,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             return
         brain.close()
         state["guest"] = None
-        forget_suggestion()  # the phone chat's guess
         home, state["home"] = state["home"], None
         if home:
             brain, cfg.brain.model, cfg.brain.effort, cfg.brain.workdir = home
@@ -2406,6 +2475,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             start_wake()  # back to waiting for the name, if the wake word is on
 
     def start_listening(once: bool, woken=None, cut: bool = False):
+        if screen.voice_status:
+            return
         if refuse_voice():
             return
         if state["talk"]:
@@ -2493,7 +2564,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     def start_wake():
         """Listen for the name on a worker thread, unless a voice conversation has the mic (it resumes after) or the
         voice is switched off (it starts again with /voice on)."""
-        if not state["wake"] or state["quitting"] or state["talk"] or voice_off():
+        if screen.voice_status or not state["wake"] or state["quitting"] or state["talk"] or voice_off():
             return
         old = state["wake_thread"]
         if old is not None and old.is_alive() and old is not threading.current_thread():
@@ -2874,6 +2945,20 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                      or f"[dim]no threads in {escape(found[0]['title'])} yet[/dim]")
             except SystemExit as e:  # the server's refusal, or no server: said here, the chat goes on
                 note(f"[err]{escape(str(e))}[/err]")
+        elif cmd == "goal":
+            text = f"/goal {arg}".strip()
+            if joined():
+                if goals.condition(text):
+                    enqueue_turn(text, shown=queue_or_add(text), recorded=True)
+                else:
+                    brain.send({"type": "message", "chat": brain.chat_id, "text": text})  # the server answers with a note
+            elif goals.condition(text):
+                enqueue_turn(text, shown=queue_or_add(text), recorded=True)
+            elif not arg:
+                note(escape(state["goal"].status()) if state["goal"] else "no goal set · /goal <what must be true> keeps this chat working until it is")
+            else:
+                note("goal cleared" if state["goal"] else "no goal set")
+                state["goal"] = None
         elif cmd == "project":
             # This chat becomes a project's, as it is (projects live in `vision serve`): a joined chat is
             # adopted where it runs; this terminal's own conversation is opened there first, then joined,
@@ -2886,7 +2971,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
 
             def made(p: dict):
                 note(f"this chat is now the project “{escape(p['title'])}” [dim]{p['id']}[/dim] · brief it like a lead: it hands "
-                     "work to threads that keep going when you leave, and tells you when one needs you · /threads lists them")
+                     "work to threads that keep going when you leave, and tells you when there's something to review · /threads lists them")
 
             try:
                 if joined():
@@ -2982,20 +3067,21 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                     f" (cut at {folderprompt.CLI_MAX_CHARS} characters)" if ins.cut else "")
                 parts.append(f"[bold]{head}[/bold]\n{escape(ins.text)}")
             note("\n\n".join(parts))
-        elif cmd in ("diff", "rewind"):
+        elif cmd in ("diff", "rewind", "undo"):
             from vision import checkpoints
             from vision.ui import diff_grid
 
             if joined():
-                note("[warn]this chat runs under vision serve, which keeps no checkpoints[/warn]")
+                note("[warn]this chat runs under vision serve: resume the conversation in a terminal of its own (/session) to use /diff, /undo and /rewind[/warn]")
                 return
             if not cfg.brain.checkpoints:
                 note("[warn]checkpoints are off (checkpoints under [brain] in the config)[/warn]")
                 return
-            if checkpoints.repo_root(brain.workdir) is None:
-                note(f"[warn]{short_path(brain.workdir)} is not in a git repository, so there are no checkpoints here[/warn]")
-                return
             cps = checkpoint_list()
+            if not cps and checkpoints.repo_root(brain.workdir) is None and not checkpoints.shadowable(brain.workdir):
+                note(f"[warn]{short_path(brain.workdir)} is outside git and too big (or a home or drive root) to checkpoint; "
+                     "files the replies edit are still recorded, and none has yet[/warn]")
+                return
             if cmd == "diff" and arg.strip().lower() == "list":
                 listed = checkpoints.rows(cps)
                 note("checkpoints, newest first (/diff <n> compares, /rewind <n> restores):\n"
@@ -3005,13 +3091,77 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             if cp is None:
                 note("no checkpoints yet: one is taken before each reply" if not cps else f"[warn]no checkpoint {arg.strip()}: /diff list shows them (1 to {len(cps)})[/warn]")
                 return
-            if cmd == "rewind" and screen.busy:
-                note("still replying — rewind once it has finished (Esc cancels)")
+            if cmd in ("rewind", "undo") and screen.busy:
+                note(f"still replying — {cmd} once it has finished (Esc cancels)")
+                return
+            if cmd == "rewind" and not cp.tree:
+                note("that reply's folder isn't snapshot (too big, or a home folder): /undo takes back the files it edited")
                 return
             which = f"before “{cp.label()}”"
 
+            def reply_patch() -> tuple[str, str]:
+                """What that reply itself changed: its tree before → as it ended, and its recorded edits."""
+                stat, patch = checkpoints.diff_between(cp, cp.tree, cp.after) if cp.tree else ("", "")
+                for f in checkpoints.edit_files(cp):
+                    stat += f"\n {f['path']} | +{f['added']} -{f['removed']}"
+                    patch += ("\n" if patch else "") + f"diff --git a/{f['path']} b/{f['path']}\n" + f["patch"]
+                return stat.strip("\n"), patch
+
+            def undo_work():
+                try:
+                    stat, _patch = reply_patch()
+                except checkpoints.CheckpointError as e:
+                    note(f"[err]{e}[/err]")
+                    return
+                if not stat:
+                    note(f"“{cp.label()}” changed no files")
+                    return
+                question = {"question": f"Take back what “{cp.label()}” changed? Later changes to other files stay.\n\n{stat}",
+                            "header": "Undo", "multiSelect": False,
+                            "options": [{"label": "Yes", "description": "put those files back (the undo can itself be undone)"},
+                                        {"label": "No", "description": "leave everything as it is"}]}
+                if (screen.ask_questions([question]) or {}).get(question["question"]) != "Yes":
+                    note("left as it is")
+                    return
+                mode = ""
+                while True:
+                    try:
+                        record, done, left = checkpoints.undo(cp, mode)
+                        break
+                    except checkpoints.Conflicts as e:
+                        q = {"question": f"These changed again since and don't merge:\n" + "\n".join(e.paths), "header": "Undo",
+                             "multiSelect": False,
+                             "options": [{"label": "Skip them", "description": "take back the rest, leave these as they are"},
+                                         {"label": "Overwrite them", "description": "put them back as they were, losing the later changes"},
+                                         {"label": "Cancel", "description": "leave everything as it is"}]}
+                        pick = (screen.ask_questions([q]) or {}).get(q["question"])
+                        if pick not in ("Skip them", "Overwrite them"):
+                            note("left as it is")
+                            return
+                        mode = "skip" if pick == "Skip them" else "force"
+                    except checkpoints.CheckpointError as e:
+                        note(f"[err]undo failed: {e}[/err]")
+                        return
+                if record is not None:
+                    cps.append(record)  # so /undo 1 undoes the undo
+                    del cps[:-checkpoints.PER_SESSION]
+                    save_checkpoints(brain.session_id)
+                note(f"took back {len(done)} file{'s' if len(done) != 1 else ''}" + (f"; left {len(left)}: " + ", ".join(left) if left else "")
+                     + (" (/undo undoes this)" if record is not None else ""))
+
+            if cmd == "undo":
+                background(undo_work)
+                return
+
             def work():
                 try:
+                    if cmd == "diff" and (cp.after or not cp.tree):
+                        stat, patch = reply_patch()
+                        if not stat:
+                            note(f"“{cp.label()}” changed no files")
+                        else:
+                            screen.add(diff_grid(f"what “{cp.label()}” changed ({short_path(cp.root)}):", stat, patch))
+                        return
                     stat, patch = checkpoints.diff(cp)
                 except checkpoints.CheckpointError as e:
                     note(f"[err]{e}[/err]")
@@ -3034,6 +3184,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 except checkpoints.CheckpointError as e:
                     note(f"[err]rewind failed: {e}[/err]")
                     return
+                before.kind = "rewind"
+                checkpoints.end(before)
                 cps.append(before)  # so /rewind 1 undoes the rewind
                 del cps[:-checkpoints.PER_SESSION]
                 save_checkpoints(brain.session_id)
@@ -3045,7 +3197,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 note("still replying — start a new conversation once it has finished (Esc cancels)")
                 return
             detach()  # a joined phone chat: leave it (it carries on there), then start afresh here
-            forget_suggestion()
             brain.new_session()
             warm_brain()
             conversation.new_session()
@@ -3090,7 +3241,6 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                     attach(live[session_key(info)])
                     return
                 detach()  # a joined phone chat: leave it before this brain takes another conversation
-                forget_suggestion()
                 was = brain.workdir
                 msg = _apply_session(brain, info, cfg.brain)
                 if brain.workdir != was:
@@ -3154,6 +3304,60 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                         note(f"[err]voice failed to load: {e}[/err]")
 
                 background(warm)
+        elif cmd == "dictation":
+            from vision.config import save_config_value
+
+            engines = [("whisper", "Whisper", "Local transcription")]
+            if sys.platform == "win32":
+                engines.append(("claude", "Claude Code", "Sends audio to Anthropic. Speak at least three words."))
+
+            def select_engine(value):
+                if value not in {row[0] for row in engines}:
+                    note("Choose a provider with /dictation.")
+                    return
+                try:
+                    save_config_value("listen", "dictation_engine", f'"{value}"')
+                except OSError as exc:
+                    note(escape(str(exc)))
+                    return
+                cfg.listen.dictation_engine = value
+                if old := state.pop("claudevoice", None):
+                    old.close()
+                screen.voice_key = start_draft
+                if value == "claude":
+                    command("claudevoice", "")
+                else:
+                    note("Whisper selected. F4 starts and stops dictation.")
+
+            if arg:
+                select_engine(arg)
+            else:
+                screen.open_picker("Terminal dictation", engines, cfg.listen.dictation_engine, select_engine)
+        elif cmd == "claudevoice":
+            from vision.claude_dictation import DraftBridge
+
+            if arg not in ("", "manual", "off"):
+                note("use /claudevoice, /claudevoice off or /claudevoice manual")
+                return
+            if old := state.pop("claudevoice", None):
+                old.close()
+            if arg == "off":
+                note("Claude Code draft input off.")
+                return
+            interactive = sys.platform == "win32" and not arg
+            bridge = state["claudevoice"] = DraftBridge(screen, interactive=interactive)
+            if interactive:
+                from vision.brain import find_claude
+
+                try:
+                    bridge.connect(find_claude())
+                except Exception as exc:
+                    bridge.close()
+                    note(f"Couldn't start Claude voice: {escape(str(exc))}. Try /claudevoice manual.")
+            else:
+                path = escape(str(bridge.settings))
+                note(f'In a separate terminal run: claude --settings "{path}"')
+                note("Use /voice hold there. Every submitted prompt goes to this draft, including typed text.")
         elif cmd == "voice" and arg.strip().lower() in ("on", "off"):
             voice_power(arg.strip().lower() == "on")
         elif cmd == "voice":
@@ -3367,10 +3571,14 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             if state["cancel"]:
                 state["cancel"].set()
             return
-        if state["held"] or (state["turn_active"] and screen.busy and hasattr(state["driver"], "take_untaken_steers")):
-            # Claude at work: straight into its own queue, as Claude Code does with what is typed meanwhile.
-            # It waits over the input box and goes in at Claude's next step (a tool result, or once the
-            # reply ends), not after the whole turn. Other brains keep Vision's queue (Ctrl-X sends one in).
+        # Joined projects take follow-ups on the server. Claude and Codex take them at
+        # their next step; drivers with replay keep a message over the input box until
+        # the model takes it. If the turn has stopped accepting input, steer_now queues
+        # the message for the next reply.
+        driver = state["driver"]
+        live_input = ((joined() and brain.state.get("project")) or hasattr(driver, "take_untaken_steers")
+                      or getattr(driver, "provider", "") == "codex")
+        if state["held"] or (state["turn_active"] and screen.busy and live_input):
             steer_now(text)
             return
         enqueue_turn(text, shown=queue_or_add(text), recorded=True)
@@ -3429,19 +3637,22 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         for t in texts:
             if joined():
                 brain.steer(t)  # the server sends it in or queues it; its `steered` splits the reply here
-            elif getattr(driver, "steer", None) and driver.steer(t):
-                if hasattr(driver, "take_untaken_steers"):
-                    # Claude holds it until its next step and says when it takes it in (on_steer_taken):
-                    # over the input box till then, so the reply it is still writing isn't split by it.
-                    screen.sent.append(t)
+                continue
+            replay = hasattr(driver, "take_untaken_steers")
+            if replay:
+                screen.sent.append(t)  # on_steer_taken can fire before steer returns
+            if goals.argument(t) is None and getattr(driver, "steer", None) and driver.steer(t):  # a /goal is a turn of its own
+                if replay:
                     screen.app.invalidate()
                     if state["link"]:
                         state["link"].post_summary(force=True)  # the phone keeps its bubble waiting
                 elif split:
                     split(t)
             else:
+                if replay and t in screen.sent:
+                    screen.sent.remove(t)
                 journal_event("steer_failed", text=t)
-                if not hasattr(driver, "take_untaken_steers"):  # Claude's turn just closing: it simply runs next
+                if not replay:  # Claude's turn just closing: it simply runs next
                     note("this model can't take a message mid-reply, so it's queued")
                 enqueue_turn(t, shown=queue_or_add(t), recorded=True)
 
@@ -3470,6 +3681,37 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             return
         send(text)
 
+    def start_draft():
+        if state["talk"]:
+            screen.notice("End /talk before dictating.")
+            return
+        if cfg.listen.dictation_engine == "claude":
+            command("claudevoice", "")
+            return
+        if screen.voice_status:
+            state["whisper_draft"].finish()
+            return
+        if refuse_voice():
+            return
+        from vision.whisper_draft import WhisperDraft
+
+        def devices():
+            if state["mic"] is None:
+                from vision.audio import Microphone
+                from vision.servicevoice import transcriber
+
+                state["mic"], state["stt"] = Microphone(cfg.listen), transcriber(cfg.listen)
+            return state["mic"], state["stt"]
+
+        thread = state["thread"]
+        if thread and thread.is_alive():
+            screen.notice("The microphone is still busy.")
+            return
+        session = state["whisper_draft"] = WhisperDraft(screen, cfg.listen, devices, stop_wake, start_wake, note)
+        state["thread"] = threading.Thread(target=session.run, daemon=True)
+        state["thread"].start()
+
+    screen.voice_key = start_draft
     screen.on_submit = submit
     screen.on_steer = steer_now
     screen.turns = state["turn_queue"]  # the queued strip reads and edits the same queue
@@ -3513,7 +3755,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             "waiting": screen.form_open,
             "questions": screen.pending_questions,
             "queued": list(screen.sent) + [item.text for item in state["turn_queue"].shown()],  # sent ones wait for Claude to take them
-            "suggestion": screen.suggestion,
+            "goal": state["goal"].view() if state["goal"] else None,
         }
 
     def link_frame(frame: dict):
@@ -3522,7 +3764,9 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             text = (frame.get("text") or "").strip()
             if not text:
                 return
-            if state["talk"]:
+            if goals.argument(text) is not None and not state["talk"]:
+                command("goal", goals.argument(text))
+            elif state["talk"]:
                 screen.add(user_grid(text), gap_before=True)
                 note("from the phone")
                 state["typed"].put(text)
@@ -3630,6 +3874,10 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     except (EOFError, KeyboardInterrupt):
         pass
     state["quitting"] = True
+    if screen.voice_cancel:
+        screen.voice_cancel()
+    if bridge := state.pop("claudevoice", None):
+        bridge.close()
     if state["link"]:
         state["link"].stop()
     if joined() or hasattr(brain, "close"):
@@ -4379,6 +4627,47 @@ def voice_use(name: str = typer.Argument(..., help="A saved voice (qwen3) or an 
     console.print(f"[ok]✓[/ok] default voice → {name}")
 
 
+@voice_app.command("model")
+def voice_model(
+    size: str = typer.Argument("", help="1.7b (the most natural) or 0.6b (quicker, about 2 GB less GPU memory). None shows which is in use."),
+    fetch: bool = typer.Option(False, "--fetch", hidden=True, help="Only download it (the apps' Settings runs this)."),
+):
+    """Show or switch the size of the voice model. Every saved voice works with both."""
+    from vision.config import save_config_value
+    from vision.voicemodel import ABOUT, sized, switchable
+
+    cfg = load_config()
+    size = size.strip().lower()
+    if size and size not in VOICE_MODELS:
+        raise typer.BadParameter(f"the voice model is {' or '.join(VOICE_MODELS)}")
+    if voice_backend() is None:
+        console.print("[warn]Voice isn't installed here.[/warn] `vision voice setup` adds it.")
+        raise typer.Exit(1)
+    if not switchable(cfg.voice):
+        console.print("[warn]![/warn] \\[voice] engine or mlx_model in the config decides the voice model here.")
+        raise typer.Exit(1)
+    from vision.tts import mlx_fetch, models_present, uses_mlx, voice_repo, voice_size
+
+    if not size:
+        for s in VOICE_MODELS:
+            name, note, _ = ABOUT[s]
+            here = "in use" if s == voice_size(cfg.voice) else "" if models_present(sized(cfg.voice, s)) else "not downloaded yet"
+            console.print(f"{'[ok]●[/ok]' if here == 'in use' else ' '} {s}  {note}" + (f" [dim]· {here}[/dim]" if here else ""))
+        console.print("[dim]Switch with `vision voice model 0.6b`.[/dim]")
+        return
+    wanted = sized(cfg.voice, size)
+    if not models_present(wanted):
+        (mlx_fetch if uses_mlx(wanted) else _fetch_hf)(voice_repo(wanted))
+    if fetch:
+        return
+    from vision.servicevoice import set_service_model
+
+    told = set_service_model(size)
+    save_config_value("voice", "model", f'"{size}"')
+    console.print(f"[ok]✓[/ok] voice model → {ABOUT[size][0]}"
+                  + (" [dim]· the background service takes it up when it next restarts[/dim]" if told is False else ""))
+
+
 @voice_app.command("rm")
 def voice_rm(name: str = typer.Argument(..., help="A saved voice to delete.")):
     """Delete a saved voice."""
@@ -4518,14 +4807,14 @@ def pair():
         raise typer.Exit(1)
 
 
-phone_app = typer.Typer(help="Do something on the iPhone with the Vision app open: music, timers, alarms, apps and Shortcuts.",
+phone_app = typer.Typer(help="Do something on the phone with the Vision app open: music, timers, alarms, apps and Shortcuts.",
                         no_args_is_help=True)
 app.add_typer(phone_app, name="phone")
 
 
 def _phone(action: str, **args) -> None:
     body = {"action": action, "args": args, "chat": os.environ.get("VISION_CHAT", "")}
-    print(_serve_call("/phone/action", body, why="the iPhone is reached through it")["text"])
+    print(_serve_call("/phone/action", body, why="the phone is reached through it")["text"])
 
 
 def _one_of(value: str, allowed: tuple[str, ...], what: str) -> str:
@@ -5047,7 +5336,7 @@ def _ago(ts: float) -> str:
 def _show_project(p: dict) -> None:
     status = "" if p.get("status") in (None, "active") else f"  {p['status']}"
     console.print(f"[bold]{escape(p['title'])}[/bold] [dim]{p['id']}{status}[/dim]")
-    rows = [("goal", p["goal"])]
+    rows = [("goal", p.get("brief") or p["goal"])]
     rows += [("folder", short_path(d)) for d in p.get("workdirs") or []] or [("folder", "the server's default")]
     if p.get("instructions"):
         rows.append(("instructions", p["instructions"]))
@@ -5075,12 +5364,12 @@ def project_new(goal: list[str] = typer.Argument(..., help="What the project is 
                 directory: str = typer.Option("", "--dir", "-d", help="The folder it works in (default: this one)."),
                 title: str = typer.Option("", "--title", "-t", help="A short name (default: from the goal)."),
                 instructions: str = typer.Option("", "--instructions", "-i", help="Standing instructions for every turn in it.")):
-    """Start a project: its chat is told the goal and instructions on every turn."""
-    body = {"goal": " ".join(goal), "title": title, "instructions": instructions,
+    """Create a scout. Include when it should run in the goal, or start it with project run."""
+    body = {"brief": " ".join(goal), "title": title, "instructions": instructions,
             "workdir": os.path.abspath(os.path.expanduser(directory or os.getcwd()))}
     p = _project_call("", body)
     _show_project(p)
-    console.print(f"[dim]open its chat with[/dim] vision project open {p['id']}")
+    console.print(f"[dim]run now[/dim] vision project run {p['id']}   [dim]open chat[/dim] vision project open {p['id']}")
 
 
 @project_app.command("list")
@@ -5094,7 +5383,7 @@ def project_list(all_: bool = typer.Option(False, "--all", "-a", help="Archived 
 
     t = Table(header_style="table.header", show_edge=False, box=None, padding=(0, 2, 1, 0))  # a blank line under each row
     t.add_column("", min_width=6, max_width=6, no_wrap=True)
-    for col in ("scout", "project", "doing", "next check-in", "leash", "updated"):
+    for col in ("scout", "project", "doing", "next check-in", "mode", "updated"):
         t.add_column(col, no_wrap=col not in ("project", "doing"), overflow="ellipsis")  # those two wrap on a narrow terminal
     for p in projects:
         scout = p.get("scout") or {}
@@ -5112,23 +5401,20 @@ def project_list(all_: bool = typer.Option(False, "--all", "-a", help="Archived 
     console.print(t)
 
 
-_LEASH_WORDS = {"on_call": "on call", "checkins": "check-ins", "autonomous": "autonomous"}
+_LEASH_WORDS = {"on_call": "on call", "checkins": "review", "autonomous": "merge"}
 _MOOD_WORDS = {"worried": ("something failed", "err"), "focused": ("working", "accent"), "curious": ("reading up", "accent"),
                "proud": ("landed something", "ok"), "found_it": ("found it", "ok"), "waking": ("waking up", "accent"),
-               "out_cold": ("paused while asleep", "faint"), "needs_you": ("needs you", "warn"), "still_waiting": ("needs you", "warn")}
+               "out_cold": ("paused while asleep", "faint")}
 
 
 def _scout_doing(p: dict) -> tuple[str, str]:
     """What a project's scout is up to in a few words, and its colour: the desktop's words (scouts.ts stateOf)."""
     if p.get("status") == "archived":
         return "retired", "faint"
-    approvals = p.get("approvals") or []
-    threads = p.get("threads") or {}
-    n = (threads.get("waiting_on_you") or 0) + (threads.get("ready_for_review") or 0) + len(approvals)
-    if n == 1 and approvals:
-        return f"needs you: {approvals[0].get('command') or approvals[0].get('title') or 'an approval'}", "warn"
-    if n:
-        return f"{n} need{'s' if n == 1 else ''} you", "warn"
+    if n := (p.get("threads") or {}).get("ready_for_review") or 0:
+        from vision.projects import review_words
+
+        return review_words(n), "ok"
     if word := _MOOD_WORDS.get(p.get("mood") or ""):
         return word
     if p.get("status") == "paused":
@@ -5162,18 +5448,25 @@ def project_show(ref: str = typer.Argument(..., help="The project's id, or the s
 
 @project_app.command("edit")
 def project_edit(ref: str = typer.Argument(..., help="The project's id, or the start of it."),
-                 goal: str = typer.Option(None, "--goal", "-g", help="A new goal."),
+                 goal: str = typer.Option(None, "--goal", "-g", help="The whole goal, including when to run. Omit the time to clear the schedule."),
                  title: str = typer.Option(None, "--title", "-t", help="A new name."),
                  instructions: str = typer.Option(None, "--instructions", "-i", help="New standing instructions (\"\" clears them)."),
                  directory: str = typer.Option(None, "--dir", "-d", help="A new folder.")):
     """Change a project; its chat takes the change from its next turn."""
-    body = {k: v for k, v in (("goal", goal), ("title", title), ("instructions", instructions)) if v is not None}
+    body = {k: v for k, v in (("brief", goal), ("title", title), ("instructions", instructions)) if v is not None}
     if directory is not None:
         body["workdir"] = os.path.abspath(os.path.expanduser(directory))
     if not body:
         raise SystemExit("nothing to change: give --goal, --title, --instructions or --dir")
     body["id"] = _project_call(ref)["id"]
     _show_project(_project_call("", body))
+
+
+@project_app.command("run")
+def project_run(ref: str = typer.Argument(..., help="The project's id, or the start of it.")):
+    """Run an idle scout now, without changing its schedule."""
+    _project_call(f"{ref}/checkin", {})
+    console.print(f"started [dim]{escape(ref)}[/dim]")
 
 
 @project_app.command("open")
@@ -5186,7 +5479,7 @@ def project_open(ref: str = typer.Argument(..., help="The project's id, or the s
 
 @project_app.command("archive")
 def project_archive(ref: str = typer.Argument(..., help="The project's id, or the start of it.")):
-    """Put a project away: it leaves the lists and its chat becomes an ordinary one. Nothing is deleted."""
+    """Retire a scout. Its chat and schedule are kept for when you resume it."""
     p = _project_call(ref, method="DELETE")
     console.print(f"archived {escape(p['title'])} [dim]({p['id']})[/dim]")
 
@@ -5210,7 +5503,7 @@ def project_set(ref: str = typer.Argument(..., help="The project's id, or the st
                 pairs: list[str] = typer.Argument(..., help="setting=value … (leash=on_call|checkins|autonomous, "
                                                             "rule.<land|publish|send|destructive>=does|asks|never|default, "
                                                             "updates=all|milestones|needs_you, "
-                                                            "notify=all|needs_you|none, max_threads=1-8, isolation=worktree|shared, "
+                                                            "notify=all|needs_you|none, max_threads=N (1 or more), isolation=worktree|shared, "
                                                             "coordinator_model, coordinator_effort, thread_model, thread_effort)")):
     """Change a project's settings."""
     settings = {}
@@ -5266,8 +5559,8 @@ thread_app = typer.Typer(help="A project's threads: work that runs in the backgr
 app.add_typer(thread_app, name="thread")
 _PROJECT = typer.Option("", "--project", "-p", help="The project's id or the start of it (default: the project of the chat "
                                                     "this runs in, else the only one).")
-_STATE_MARKS = {"working": "●", "waiting_on_you": "?", "ready_for_review": "✓", "landing": "↗", "idle": "○", "resolved": "–"}
-_THREAD_COLOURS = {"working": "accent", "waiting_on_you": "warn", "ready_for_review": "ok", "landing": "#5b8cff", "idle": "faint", "resolved": "faint"}
+_STATE_MARKS = {"working": "●", "ready_for_review": "✓", "landing": "↗", "idle": "○", "resolved": "–"}
+_THREAD_COLOURS = {"working": "accent", "ready_for_review": "ok", "landing": "#5b8cff", "idle": "faint", "resolved": "faint"}
 
 
 def _thread_project(ref: str) -> dict:
@@ -5324,12 +5617,19 @@ def _show_thread(t: dict) -> None:
 def thread_new(objective: list[str] = typer.Argument(..., help="What the thread should do, as you would brief someone."),
                project: str = _PROJECT,
                title: str = typer.Option("", "--title", "-t", help="A short name (default: from the objective)."),
+               model: str = typer.Option("", "--model", help="Model for this worker only."),
+               effort: str = typer.Option("", "--effort", help="Effort for this worker only."),
                read_only: bool = typer.Option(False, "--read-only", help="It only looks: no worktree of its own."),
                after: str = typer.Option("", "--after", "-a", help="Threads it builds on (ids, comma-separated): their results go into its brief.")):
     """Start a thread in a project: it works in the background and reports back to the project's chat."""
     p = _thread_project(project)
-    t = _project_call(f"{p['id']}/threads", {"objective": " ".join(objective), "title": title, "edits": not read_only,
-                                             "after": [a.strip() for a in after.split(",") if a.strip()]})
+    body = {"objective": " ".join(objective), "title": title, "edits": not read_only,
+            "after": [a.strip() for a in after.split(",") if a.strip()]}
+    if model:
+        body["model"] = model
+    if effort:
+        body["effort"] = effort
+    t = _project_call(f"{p['id']}/threads", body)
     console.print(f"started [bold]{escape(t['title'])}[/bold] [dim]({t['id']}) in {escape(p['title'])}"
                   + (", queued behind the others" if t.get("queued") else "")
                   + "[/dim]")
@@ -5367,6 +5667,33 @@ def thread_show(ref: str = typer.Argument(..., help="The thread's id, or the sta
     _show_thread(t)
 
 
+@thread_app.command("model")
+def thread_model(ref: str, model: str, project: str = _PROJECT,
+                 effort: str = typer.Option("", "--effort")):
+    """Continue one thread with a different model, leaving the coordinator unchanged."""
+    body = {"model": model}
+    if effort:
+        body["effort"] = effort
+    t = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/model", body)
+    if t.get("next_model"):
+        console.print(f"Switch pending for {t['id']} to {escape(t['next_model'])}")
+    else:
+        console.print(f"{t['id']} {escape(t['model'])} {escape(t.get('effort') or '')} ({escape(_thread_state(t))})")
+
+
+@thread_app.command("preview")
+def thread_preview(ref: str = typer.Argument(..., help="The thread's id."),
+                   picture: str = typer.Argument(..., help="The picture to show: a PNG, JPEG, WebP or GIF file."),
+                   caption: list[str] = typer.Argument(None, help="A few words on what to look at."),
+                   project: str = _PROJECT):
+    """Show the user a picture of a thread's work so far, in the project's chat. Nothing waits on it."""
+    path = os.path.abspath(os.path.expanduser(picture))  # the server doesn't share this shell's folder
+    if not os.path.isfile(path):
+        raise SystemExit(f"no such picture: {picture}")
+    shown = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/preview", {"path": path, "caption": " ".join(caption or [])})
+    console.print(f"shown in the chat: {escape(shown['shown'])}")
+
+
 @thread_app.command("tell")
 def thread_tell(ref: str = typer.Argument(..., help="The thread's id, or the start of it."),
                 text: list[str] = typer.Argument(..., help="What to tell it."), project: str = _PROJECT):
@@ -5383,7 +5710,7 @@ def thread_tell(ref: str = typer.Argument(..., help="The thread's id, or the sta
 
 @thread_app.command("land")
 def thread_land(ref: str = typer.Argument(..., help="The thread's id, or the start of it."), project: str = _PROJECT):
-    """Merge a finished thread's branch into the project folder's current branch, and close the thread."""
+    """Merge a finished thread's pull request, or its branch into the project folder's current branch, and close it."""
     t = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/land", {})
     console.print(f"landed [bold]{escape(t['title'])}[/bold]" + (f" [dim]({escape(t['note'])})[/dim]" if t.get("note") else ""))
 
@@ -5410,7 +5737,8 @@ def thread_open(ref: str = typer.Argument(..., help="The thread's id, or the sta
 @thread_app.command("stop")
 def thread_stop(ref: str = typer.Argument(..., help="The thread's id, or the start of it."), project: str = _PROJECT):
     """Stop a working thread; `vision thread tell` carries it on later."""
-    t = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/stop", {})
+    by = {"by": "coordinator"} if os.environ.get("VISION_CHAT") else {}  # run by a scout's chat, not by hand
+    t = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/stop", by)
     console.print(f"stopping [bold]{escape(t['title'])}[/bold]")
 
 
@@ -5466,7 +5794,8 @@ def _fetch_hf(repo: str) -> None:
     from vision.stt import thread_only_tqdm
 
     thread_only_tqdm()
-    with console.status(f"[dim]downloading {repo} (about 4.5 GB)…[/dim]"):
+    size = "2.5" if "-0.6B-" in repo else "4.5"
+    with console.status(f"[dim]downloading {repo} (about {size} GB)…[/dim]"):
         snapshot_download(repo)
 
 
@@ -5479,16 +5808,19 @@ def _setup_mlx(cfg, retime: bool) -> None:
         mac_chip,
         mlx_choice,
         mlx_fetch,
+        mlx_model,
         mlx_present,
         save_mlx_choice,
         time_mlx,
+        voice_size,
     )
 
-    if cfg.voice.mlx_model:
-        if not mlx_present(cfg.voice.mlx_model):
-            with console.status(f"[dim]downloading {cfg.voice.mlx_model}…[/dim]"):
-                mlx_fetch(cfg.voice.mlx_model)
-        console.print(f"[ok]✓[/ok] MLX voice model {cfg.voice.mlx_model} (set as [voice] mlx_model)")
+    if cfg.voice.mlx_model or voice_size(cfg.voice) == "0.6b":
+        repo = mlx_model(cfg.voice)
+        if not mlx_present(repo):
+            with console.status(f"[dim]downloading {repo}…[/dim]"):
+                mlx_fetch(repo)
+        console.print(f"[ok]✓[/ok] MLX voice model {repo} (set as \\[voice] {'mlx_model' if cfg.voice.mlx_model else 'model'})")
         return
     prev = mlx_choice()
     if not retime and prev.get("chip") == mac_chip() and prev.get("model") and mlx_present(prev["model"]):
@@ -5533,15 +5865,16 @@ def setup(
     retime: bool = typer.Option(False, "--retime", help="Apple Silicon: time the MLX voice models again and re-pick."),
 ):
     """Download voice and speech models (idempotent) and make the default voice if it does not exist yet."""
-    from vision.tts import llama_server_bin, model_files, qwen_present, uses_mlx
+    from vision.tts import llama_server_bin, model_files, qwen_present, uses_mlx, voice_repo
 
     cfg = load_config()
     if cfg.voice.engine == "qwen3" or not orpheus:
         mlx = uses_mlx(dataclasses.replace(cfg.voice, engine="qwen3"))
         if not mlx:
-            if not qwen_present():
-                _fetch_hf(QWEN_TTS_BASE)
-            console.print(f"[ok]✓[/ok] Qwen3-TTS voice model ({QWEN_TTS_BASE})")
+            repo = voice_repo(cfg.voice)
+            if not qwen_present(repo):
+                _fetch_hf(repo)
+            console.print(f"[ok]✓[/ok] Qwen3-TTS voice model ({repo})")
         if cfg.voice.voice in VOICE_DESIGNS and cfg.voice.voice not in saved_voices():
             console.print(f"[dim]no voice named {cfg.voice.voice!r} yet: designing it (first take, no audition)[/dim]")
             voice_design(cfg.voice.voice, None, None, takes=1, keep=1, use=False)
@@ -5702,7 +6035,7 @@ def doctor(
         return
 
     # models
-    from vision.tts import mac_chip, mlx_choice, mlx_model, models_present, uses_mlx
+    from vision.tts import mac_chip, mlx_choice, mlx_model, models_present, uses_mlx, voice_repo
 
     have = models_present(cfg.voice)
     mlx = uses_mlx(cfg.voice)
@@ -5711,7 +6044,7 @@ def doctor(
     elif mlx:
         what = f"Qwen3-TTS voice model on MLX ({mlx_model(cfg.voice)})"
     else:
-        what = f"Qwen3-TTS voice model ({QWEN_TTS_BASE})"
+        what = f"Qwen3-TTS voice model ({voice_repo(cfg.voice)})"
     if not have and repair("fetch the speech models (`vision setup`)", lambda: setup(whisper=False, orpheus=False, retime=False)):
         have = models_present(cfg.voice)
     console.print(f"{ok if have else bad} {what}" + ("" if have else "  → run `vision setup`"))

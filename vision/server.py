@@ -37,10 +37,8 @@ a phone → machine frame without one goes to the most recently active chat.
                      and `mood` its buddy avatar, sent again when the mood changes; `leash` its autonomy as
                      on_call | checkins | autonomous) · project_removed {project} (archived; …/resume brings it back)
                    activity {project, event: {at, kind, text, thread?}} (a line in the project's activity log)
-                   approval {project, approval: {id, target, title, tool, input, command, rule, action, state, …}} (a scout
-                     asked leave to run something, or the user decided: projects.py approvals)
-                   checkin {project, chat, state: started|done, label, started, ended?, summary?, needs_you?, error?}
-                     (a scout's check-in began or ended; GET /history has a finished one as a {role: "checkin"} row)
+                   checkin {project, chat, state: started|done, started, ended?, summary?, needs_you?, error?}
+                     (a scout's check-in began or ended; its turn is a note and an ordinary reply in GET /history)
                    thread {project, thread: {id, title, objective, state, queued, paused, activity, tools, model, effort,
                      folder, branch, last_result, question, error, note, told, …}} (a project thread changed: runs.py;
                      its run log comes from GET /projects/{id}/threads/{tid}, its conversation from …/history)
@@ -83,8 +81,7 @@ chat whose message (or title) holds every word of q, newest chat first, the snip
 Projects (projects.py, runs.py): /projects (list, make or edit), /projects/adopt (POST {chat} or {session_id,
 provider?}: an open chat becomes a project's, as it is), /projects/{id} (one; DELETE archives),
 …/open, …/pause, …/resume, …/delete (a retired one, for good), …/memory (GET, POST {fact}, DELETE …/memory/{n}), …/activity (GET ?limit=&since=:
-the events, newest first), …/checkin (POST: check in now), …/checkins (POST the check-in schedule), …/approvals
-(GET; POST …/approvals/{aid} {decision: approve|deny, command?}), …/threads (list, POST starts
+the events, newest first), …/checkin (POST: run it now), …/checkins (POST its schedule), …/threads (list, POST starts
 one {objective, title?, edits?, after?}), …/threads/{tid} (one, with its run log) and its …/tell, …/message
 (the user's own, from the phone), …/stop, …/resolve, …/land, …/diff (what landing brings in; ?path= for one
 file's patch) and …/history; GET /library?project= is a
@@ -120,7 +117,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 # Module-level on purpose: with `from __future__ import annotations` FastAPI resolves the endpoint
@@ -133,12 +130,14 @@ from vision import agentlog
 from vision import selfupdate
 from vision import service
 from vision.brain import agent_frame, context_figure, tool_frame, warm_soon
-from vision.config import CONFIG_DIR, MODES, STATE_DIR, Config, machine_id, save_brain_defaults, save_config_value, saved_brain_defaults
+from vision.config import CONFIG_DIR, MODES, STATE_DIR, TOKEN_FILE, Config, machine_id, save_brain_defaults, save_config_value, saved_brain_defaults
 from vision.sessions import claude_history
 from vision.planvoice import plan_answer, plan_question, plan_summary
 from vision.procs import WINDOWS, hidden
+from vision.voicemodel import VoiceModels
 from vision.voicesetup import VoiceSetup
-from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX
+from vision.goal import CLEAR as GOAL_CLEAR, argument as goal_argument
+from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX, goes_alone
 from vision.reply import status_label
 from vision.tts import SAMPLE_RATE, Speaker, StreamingSpeaker, log_voice_line
 
@@ -456,7 +455,31 @@ def digest_video(path: Path, transcribe=None) -> dict:
     path.with_suffix(".json").write_text(json.dumps(digest), encoding="utf-8")
     return digest
 
-TOKEN_FILE = CONFIG_DIR / "remote_token"
+
+def playable_copy(path: Path) -> Path:
+    """An H.264 copy of an uploaded clip, for a computer that can't play the original (phone cameras record
+    HEVC). Made the first time it is asked for and kept with the clip's frames, so it is deleted with them."""
+    frames_dir = path.with_name(path.stem + "-frames")
+    copy = frames_dir / "h264.mp4"
+    if copy.is_file():
+        return copy
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    part = frames_dir / f"h264-{secrets.token_hex(3)}.part.mp4"
+    try:
+        run = subprocess.run(
+            [ffmpeg_exe(), "-hide_banner", "-nostdin", "-y", "-v", "error", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0?",
+             "-vf", "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))',crop=trunc(iw/2)*2:trunc(ih/2)*2",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac",
+             "-movflags", "+faststart", str(part)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if run.returncode != 0:
+            raise RuntimeError(run.stderr.strip().splitlines()[-1] if run.stderr.strip() else f"ffmpeg exited {run.returncode}")
+        part.replace(copy)
+    finally:
+        part.unlink(missing_ok=True)
+    return copy
+
+
 QUESTION_TIMEOUT_S = 900  # how long a turn waits for the phone to answer an AskUserQuestion form
 
 
@@ -621,12 +644,34 @@ class WireSpeaker(StreamingSpeaker):
     # (the reply's opening, or after a pause) PREBUFFER_S is gathered first. The opening used to be one
     # 0.32 s piece with a full second behind it, which took ~0.65 s to make: the phone went quiet after
     # the first word. A whole second up front instead held the first sound back by most of a second.
+    #
+    # That is enough only while the voice is made faster than it plays. A laptop GPU manages about 1.25x on
+    # its own and drops under 1x when anything else wants it, and then every piece landed late and the
+    # sentence stuttered to its end. So each chunk is held back until what is in hand covers the shortfall
+    # to come (_needed), going by the pace measured so far: the wait falls between sentences, never in one.
     MIN_PIECE_S = 1.0
     PREBUFFER_S = 0.6
     LOW_LEAD_S = 1.0
     GAP_LOG_S = 0.03  # a mid-sentence wait longer than this is logged to voice.log as a phone gap
     _until = 0.0  # when (monotonic) the phone runs out of what it has been sent, going by send times
     _midway = False  # the last piece sent was not its chunk's last: the next one carries on mid-sentence
+    PACE = 1.1  # seconds of speech made per second, until it has been measured (then kept on the speaker)
+    PACE_STALE_S = 60.0  # a measure older than this is checked against the chunk's own before it starts
+    PACE_MARGIN = 0.9  # plan on a little less than was measured
+    LENGTH_MARGIN = 1.1  # and on the chunk running a little longer than its text suggests
+    LUMP_S = 0.64  # the voice comes in lumps this long (Qwen3Engine.CHUNK_FRAMES)
+    MEASURE_S = 0.6  # speech to see made before this chunk's own pace is believed: one lump
+    SLOW_CHUNK_CHARS = 100  # chunk size while the voice can't keep up: short chunks, short waits
+
+    def _pace(self) -> float:
+        return getattr(self.speaker, "pace", self.PACE)
+
+    def _needed(self, raw: int, made: float, pace: float) -> float:
+        """Seconds of speech to have in hand before a chunk may start, so that it never runs dry: `raw` source
+        characters long, `made` seconds of it made so far, at `pace` seconds of speech a second."""
+        pace = max(0.05, pace * self.PACE_MARGIN)
+        left = max(0.0, raw / getattr(self, "_cps", self.CPS) * self.LENGTH_MARGIN - made)
+        return self.LUMP_S / pace + left * max(0.0, 1 / pace - 1)
 
     def _min_piece_s(self, first: bool, spoken: int) -> float:
         lead = self._until - time.monotonic()
@@ -656,22 +701,64 @@ class WireSpeaker(StreamingSpeaker):
             super().flush(tail)
 
     def _play_loop(self) -> None:  # runs on its own thread, in sentence order
+        waiting: list = []  # pieces of the chunk being held back
+        flowing = False  # this chunk has enough in hand: its pieces go as they come
+        made = since = 0.0  # seconds of this chunk made, and made since its first piece came...
+        began = None  # ...at this time
         while True:
             item = self._audio_q.get()
             if item is None:
                 return
-            audio, _raw, last = item
-            if audio is None or self.hushed or self.speaker._stop.is_set():
-                self._midway = self._midway and not last
-                continue
+            audio, raw, last = item
             now = time.monotonic()
-            if self._midway and now - self._until > self.GAP_LOG_S:
-                # The phone's counterpart of the local speaker's `underflow` timing event: the phone reports none.
-                log_voice_line("phone-gap", f"~{(now - self._until) * 1000:.0f} ms mid-sentence before piece {self.seq + 1}")
-            self._until = max(self._until, now) + audio.size / SAMPLE_RATE
-            self._midway = not last
-            self.seq += 1
-            self.sink(self.seq, wav_bytes(audio))
+            if audio is None or self.hushed or self.speaker._stop.is_set():
+                waiting.clear()
+                self._midway = self._midway and not last
+                if last:
+                    flowing, made, since, began = False, 0.0, 0.0, None
+                continue
+            seconds = audio.size / SAMPLE_RATE
+            made += seconds
+            pace = self._pace()
+            if began is None:
+                began = now
+            elif not last:  # the last piece ends in added silence, which took no making
+                since += seconds
+                if since >= self.MEASURE_S:
+                    seen = since / max(now - began, 1e-3)
+                    pace = min(pace, seen)
+            waiting.append(audio)
+            lead = self._until - now
+            if lead <= 0:
+                flowing = False  # ran dry after all: one wait for enough, not a stutter at every piece
+            if not flowing and not last:
+                known = since >= self.MEASURE_S or now - getattr(self.speaker, "paced_at", -1e9) < self.PACE_STALE_S
+                flowing = known and max(0.0, lead) + sum(a.size for a in waiting) / SAMPLE_RATE >= self._needed(raw, made, pace)
+            if flowing or last:
+                for i, piece in enumerate(waiting):
+                    self._send(piece, last and i == len(waiting) - 1)
+                waiting.clear()
+            if last:
+                if since >= self.MEASURE_S:
+                    # Slower is believed at once, faster by halves: a busy GPU comes and goes.
+                    old = self._pace()
+                    self.speaker.pace = seen if seen < old else (old + seen) / 2
+                    self.speaker.paced_at = now
+                    if seen < 1:
+                        log_voice_line("voice-slow", f"made at {seen:.2f}x the speed it plays")
+                    keeps_up = self.speaker.pace * self.PACE_MARGIN >= 1
+                    self.MAX_CHUNK_CHARS = StreamingSpeaker.MAX_CHUNK_CHARS if keeps_up else self.SLOW_CHUNK_CHARS
+                flowing, made, since, began = False, 0.0, 0.0, None
+
+    def _send(self, audio, last: bool) -> None:
+        now = time.monotonic()
+        if self._midway and now - self._until > self.GAP_LOG_S:
+            # The phone's counterpart of the local speaker's `underflow` timing event: the phone reports none.
+            log_voice_line("phone-gap", f"~{(now - self._until) * 1000:.0f} ms mid-sentence before piece {self.seq + 1}")
+        self._until = max(self._until, now) + audio.size / SAMPLE_RATE
+        self._midway = not last
+        self.seq += 1
+        self.sink(self.seq, wav_bytes(audio))
 
 
 # ---------------------------------------------------------------- chats
@@ -690,9 +777,14 @@ class Chat:
         self.id = chat_id or secrets.token_hex(6)
         self.cfg = cfg
         self.project = ""  # the id of the project this chat is the chat of (projects.py), "" for none
+        self._alone_text = ""  # a scout's goal, sent as its first turn (Hub.checkin): nobody is there to ask
         self._project_prompt = ""  # …and what its brain is told about it every turn
         self.auto_steps = 0  # thread reports run here since the user last said anything (projects.AUTO_STEPS)
         self._call_until = 0.0  # a call is taken to be on until then: a while after the last thing said on one
+        self.retry_at = 0.0
+        self._push_title = ""  # the scheduled task the running turn is, told to the phones when it ends
+        self.goal = None  # the /goal under way (vision/goal.py)
+        self._turn_error = ""  # how the last turn failed ("cancelled" for Stop), "" when it didn't
         self._switch_after: tuple | None = None  # (model, effort) to switch to once the reply under way is done
         self._own_rules = (list(brain.cfg.ask_tools or []), list(brain.cfg.denied_tools or []))  # before a project's are added
         self._own_allow = list(getattr(brain.cfg, "allow_tools", None) or [])  # [brain].allow_tools, off while a project's
@@ -700,18 +792,23 @@ class Chat:
         self._noted = (brain.cfg.model, brain.cfg.effort)  # the model the chat last ran on: a switch is said at the next turn
         self.conversation = VoiceConversation(cfg, agent=brain)
         self.title = title
+        # Who named it: "" nobody yet (the first message stands in), "auto" (vision/titles.py wrote it),
+        # "given" (opened with one: a task's, a project's, a branch's) or "user" (a rename).
+        self._title_by = "given" if title else ""
+        self._title_looks = 0   # times a model was asked for a first title (titles.TRIES at most)
+        self._title_final = False  # the written title has had its second look: it stays
+        self._title_turns = 0   # the user's messages since the title was written
+        self._titling = False
         self.created = time.time()
         self.updated = self.created
         self.busy = False
-        self._pending: deque[tuple[str, bool, bool, bool]] = deque()
+        self._pending: deque[tuple[str, bool, bool, bool, str]] = deque()
         self.closed = False   # closed on a phone: what was queued behind the reply never runs
         self._turn_task: asyncio.Task | None = None
         self.partial = ""
         self.user_text = ""
-        self.suggestion = ""  # the message the user would likely send next (suggest.py), "" for none
         self.shell_notes: list[str] = []  # shell-mode commands (brain.shell_note) from the phone or a joined terminal, for the brain's next typed turn
         self._shell = None  # the phone's shell-mode command while it runs (a Popen; True before it has started)
-        self._spoken = False  # the last turn came from a call: no suggestion after it
         self._started = 0.0  # when the running reply part began (summary's elapsed_ms), moved on by time spent waiting on a question
         self._asked = 0.0  # when the open question was asked: elapsed_ms holds still from here until it is answered
         self._parts: list[int] = []  # ms each earlier part of this turn's reply took (a steered message starts the next)
@@ -733,7 +830,18 @@ class Chat:
         self._sent: list[str] = []
         self._driver = None  # what answers this turn (the brain, or the conversation model on a call)
         self._compact_stopped = False  # Stop pressed while compacting: the chat keeps the session it has
+        # The folder before each turn (in a git repository, or a shadow store outside one) (vision/checkpoints.py), and the
+        # (provider, session id) they belong to, so the conversation resumed in a terminal has /diff, /undo and /rewind.
+        self._checkpoints: list = []
+        self._cp_key: tuple | None = None
+        self._cp_lock = threading.RLock()
+        # This turn's checkpoint (None when the folder can't be snapshot) and the edits its tools make, finished
+        # into it when the turn ends (end_checkpoint), so /undo can take back what each reply itself changed.
+        self._turn_cp = None
+        self._recorder = None
+        self._turn_text, self._turn_at = "", 0.0
         self.journal = None
+        self._previews_in = False  # a project's chat: whether its threads' previews are back in the loaded transcript
         self._journal_has_base = bool(restored and restored["has_base"])
         if hub.journal_enabled:
             from vision.turnjournal import ChatJournal
@@ -747,6 +855,8 @@ class Chat:
         if restored is not None:
             self._transcript = restored["history"] if restored["has_base"] or restored["history"] else None
             self.created, self.updated = restored["created"], restored["updated"]
+            if restored.get("title_by"):  # renamed, or written by titles.py (twice: it has had its second look)
+                self._title_by, self._title_final = restored["title_by"], restored.get("title_auto", 0) > 1
             if not self.title:
                 self.title = next((m["text"][:48] for m in self._transcript or []
                                    if m.get("role") == "user" and m.get("text")), "")
@@ -773,8 +883,6 @@ class Chat:
         brain.chat_id = self.id  # its shell gets VISION_CHAT (brain_env): `vision remind` comes back here
         brain.project_prompt = self._project_prompt  # a model switch keeps the project in the new brain's prompt
         old = getattr(self, "_brain", None)
-        if old is not None and getattr(old, "allowed_once", None):
-            brain.allowed_once = old.allowed_once  # what the user approved carries over a model switch
         self._brain = brain
         self._apply_rules()
 
@@ -797,6 +905,8 @@ class Chat:
         from vision.projects import prompt_section
 
         self.project = project["id"] if project else ""
+        if project:
+            self.set_goal(None)  # a scout has its own
         self._project_prompt = prompt_section(project)
         self._brain.project_prompt = self._project_prompt
         self._apply_rules()
@@ -857,19 +967,94 @@ class Chat:
         self.updated = time.time()
         self.post({"type": "note", "text": text})
 
-    def mark(self, text: str) -> None:
+    def mark(self, text: str, **extra) -> None:
         """A note in this chat, as a {role: "note"} row of /history and a `note` frame (Continued on …).
-        No model runs and the conversation the brain holds is unchanged."""
+        No model runs and the conversation the brain holds is unchanged. `extra`: what else the row and
+        the frame carry (a thread's preview: `picture`, the file an app draws under the line, and `thread`)."""
         self.history()
         with self._lock:
-            self._transcript.append({"role": "note", "text": text})
+            self._transcript.append({"role": "note", "text": text, **extra})
         self.updated = time.time()
-        self.post({"type": "note", "text": text})
+        self.post({"type": "note", "text": text, **extra})
+
+    # -- checkpoints: what each turn changed in the chat's folder, for /diff, /undo and /rewind once resumed in a terminal
+
+    def checkpoint_list(self) -> list:
+        """This chat's checkpoints, oldest first, saved under its provider and session id as the terminal's
+        are (so a conversation resumed in either place has them). The first turn's, taken before the
+        session had an id, stay once the id arrives."""
+        from vision import checkpoints
+
+        with self._cp_lock:
+            key = (self.brain.provider, self.brain.session_id)
+            if self._cp_key != key:
+                carried = (self._cp_key is not None and self._cp_key[1] is None and self._cp_key[0] == key[0]
+                           and bool(key[1]))
+                if not carried:
+                    self._checkpoints = checkpoints.load(*key)
+                self._cp_key = key
+            return self._checkpoints
+
+    def take_checkpoint(self, text: str) -> None:
+        """Record the folder before a turn, when checkpoints are on (outside git through a shadow store, when the
+        folder is within its caps). Never fails the turn: when it cannot be, there is simply no checkpoint."""
+        from vision import checkpoints
+
+        self._turn_cp, self._recorder = None, None
+        if not getattr(self.brain.cfg, "checkpoints", True):
+            return
+        self._turn_text, self._turn_at = text, time.time()
+        self._recorder = checkpoints.EditRecorder()
+        self.brain.on_edit = self._recorder.saw  # the files its edit tools change, inside the folder or not
+        try:
+            cp = checkpoints.snapshot(self.brain.workdir, text)
+            if cp is None:
+                return
+            with self._cp_lock:
+                cps = self.checkpoint_list()
+                cps.append(cp)
+                del cps[:-checkpoints.PER_SESSION]
+            self._turn_cp = cp
+        except Exception as e:  # noqa: BLE001  a checkpoint is a nicety
+            self.log(f"  no checkpoint: {e}")
+
+    def end_checkpoint(self) -> None:
+        """Finish this turn's checkpoint when the turn ends: the folder as the reply left it, and the files its edit
+        tools changed that the snapshots don't hold. A folder too big to snapshot (a home folder) still gets a
+        checkpoint when the reply edited files, holding only those. Never fails the turn."""
+        from vision import checkpoints
+
+        cp, recorder = self._turn_cp, self._recorder
+        self._turn_cp = self._recorder = None
+        if recorder is not None and getattr(self.brain, "on_edit", None) == recorder.saw:
+            self.brain.on_edit = None
+        try:
+            if cp is not None:
+                checkpoints.end(cp, recorder)
+            elif recorder is not None and recorder.before:
+                edits = recorder.finish()
+                if edits:
+                    with self._cp_lock:
+                        cps = self.checkpoint_list()
+                        cps.append(checkpoints.Checkpoint(tree="", root=self.brain.workdir, at=self._turn_at,
+                                                          text=checkpoints._trim(self._turn_text), edits=edits))
+                        del cps[:-checkpoints.PER_SESSION]
+        except Exception as e:  # noqa: BLE001
+            self.log(f"  checkpoint not finished: {e}")
+
+    def save_checkpoints(self) -> None:
+        from vision import checkpoints
+
+        with self._cp_lock:
+            if self._checkpoints:
+                checkpoints.save(self.brain.provider, self.brain.session_id, self._checkpoints)
+                self.checkpoint_list()  # the key now carries the id
 
     def rename(self, title: str) -> None:
         """The user's own title: kept with the chat's journal, so a restart brings it back, and never
-        replaced by one worked out from the first message (those only fill an empty title)."""
-        self.title = title
+        replaced by one worked out from the first message (those only fill an empty title) or written
+        by a model (titles.py)."""
+        self.title, self._title_by = title, "user"
         if self.journal:
             self.journal.append("title", title=title)
         self.hub.post(self.summary())
@@ -927,7 +1112,7 @@ class Chat:
             "queued": self._sent + [item[0] for item in self._pending],  # a phone opened cold gets its queued bubbles back
             "sent": list(self._sent),  # of those, already in Claude's hands: it takes them at its next step and they can't be taken back
             "shell_running": self._shell is not None,  # a shell-mode command is running: the phone's stop button stops it
-            "suggestion": "" if self.busy else self.suggestion,
+            "goal": self.goal.view() if self.goal else None,  # the /goal under way: the apps' composer turns teal
             "agents": list(self.agents.values()) if self.busy else [],
             "tools": list(self.tools.values()) if self.busy else [],
             "project": self.project,
@@ -946,8 +1131,8 @@ class Chat:
     # -- transcript
     def reset_history(self) -> None:
         self._transcript = None
+        self._previews_in = False
         self.history_id = secrets.token_hex(12)
-        self.suggestion = ""  # a guess for the conversation that was
 
     def history(self, limit: int = 60) -> list[dict]:
         from vision.sessions import session_history
@@ -955,45 +1140,122 @@ class Chat:
         with self._lock:
             if self._transcript is None:
                 self._transcript = session_history(self.brain.provider, self.brain.session_id or "")
+            if self.project and not self._previews_in:
+                # However the rows were loaded (the session, or a restart's journal), neither keeps notes:
+                # the previews its threads showed are put back once, where they were.
+                from vision.projects import previews, with_previews
+
+                self._transcript = with_previews(self._transcript, previews(self.hub.projects.root / self.project))
+                self._previews_in = True
             if not self.title:
                 first = next((m["text"] for m in self._transcript if m.get("role") == "user" and m.get("text")), "")
                 self.title = _title_from(first)
             rows = list(self._transcript[-max(1, min(limit, 200)):])
         if self.project and any(r.get("role") == "checkin" for r in rows):
-            from vision.projects import checkins, fold_checkins
+            from vision.projects import CHECKIN_NOTE
 
-            rows = fold_checkins(rows, checkins(self.hub.projects.root / self.project))  # one card per check-in
+            # A transcript kept from when a check-in was drawn as a card.
+            rows = [{"role": "note", "text": CHECKIN_NOTE} if r.get("role") == "checkin" else r for r in rows]
         return rows
 
     # -- turn control
-    def queue(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
+    def queue(self, text: str, speak: bool, voice: bool, talk: bool = False, push_title: str = "") -> None:
         """`voice`: spoken; `talk`: typed during a call. Both go to the conversation model, so one
         model answers the whole call."""
         if self.closed:
             return
         if (voice or talk) and not text.startswith(REPORT_PREFIX):  # said by the user, not a spoken thread report
             self._call_until = time.time() + self.CALL_GRACE_S
-        if (self.busy and not (voice or talk or speak) and hasattr(self._driver, "take_untaken_steers")
+        # A scheduled prompt needs a reply of its own, even on a model that accepts mid-turn input.
+        if (self.busy and not (voice or talk or speak or push_title) and hasattr(self._driver, "take_untaken_steers")
                 and not self.hub.restarting and self.steer(text)):
             return  # Claude at work: into its own queue, taken at its next step (as Claude Code does)
         if self.journal:
-            self.journal.append("queued", text=text)
+            self.journal.append("queued", text=text, **({"push_title": push_title} if push_title else {}))
         if self.busy or self.hub.restarting:
             # A restart already under way: the journal carries it over and the new process runs it.
-            self._pending.append((text, speak, voice, talk))
+            self._pending.append((text, speak, voice, talk, push_title))
             self.hub.post(self.summary())  # every phone shows the queue as it stands, not just the sender
             return
         self.busy = True  # reserve the turn before yielding to a scheduled task
-        self._turn_task = asyncio.create_task(self.run_turn(text, speak=speak, voice=voice, talk=talk))
+        self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk, push_title))
 
-    def resume_queued(self, texts: list[str]) -> None:
+    def resume_queued(self, turns: list[tuple[str, str]]) -> None:
         """Run messages that were queued when a graceful restart took the last process down (their
         `queued` records are already in the journal, so they are not journalled again)."""
-        self._pending.extend((text, False, False, False) for text in texts if text)
+        self._pending.extend((text, False, False, False, title) for text, title in turns if text)
         if not self.busy and self._pending:
-            text, speak, voice, talk = self._pending.popleft()
             self.busy = True
-            self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk))
+            self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
+
+    # -- /goal: turn after turn until a condition holds (vision/goal.py)
+    def set_goal(self, goal) -> None:
+        if goal is None and self.goal is None:
+            return
+        self.goal = goal
+        if self.journal and not self.closed:
+            self.journal.append("goal", goal=goal.saved() if goal else None)
+        if not self.closed:
+            self.hub.post(self.summary())  # every app shows it, its count, or that it's over
+
+    def goal_command(self, text: str) -> str:
+        """A `/goal …` message that is answered here and runs no turn: a bare one, `/goal clear`, or one this chat
+        can't take. The answer, "" for a condition to work toward (it runs as a turn, Chat._run_one_turn)."""
+        from vision import goal as goals
+
+        if self.project:
+            return "A scout already works toward its own goal: edit that instead."
+        if goals.condition(text):
+            return ""
+        if not goals.argument(text):
+            return self.goal.status() if self.goal else "No goal set. /goal <what must be true> keeps this chat working until it is."
+        if self.goal is None:
+            return "No goal set."
+        self.set_goal(None)
+        return "Goal cleared."
+
+    async def _next_goal_turn(self) -> str:
+        """After a reply: the turn that carries the goal on, "" when there is none (met, stopped, or something
+        the user sent goes first)."""
+        from vision import goal as goals
+
+        goal = self.goal
+        if goal is None or self.closed or self._pending:
+            return ""
+        if self._turn_error:
+            self.set_goal(None)
+            self.mark("Goal stopped." if self._turn_error == "cancelled" else "Goal stopped: the last reply failed.")
+            return ""
+        if self.hub.restart_wanted:
+            return ""  # let the restart through; the next process takes it up again (Hub.restore_chats)
+        self.post({"type": "status", "tool": "", "label": "Checking the goal…"})
+        with self._lock:
+            rows = list(self._transcript or [])
+        checking = asyncio.get_running_loop().run_in_executor(
+            None, lambda: goals.check(goal, rows, getattr(self.hub.cfg.providers, "enabled", None), self.brain.provider))
+        while self.goal is goal and not self.closed and not checking.done():
+            await asyncio.wait([checking], timeout=0.25)  # Stop is not kept waiting on the model
+        if self.closed:
+            return ""
+        if self.goal is not goal:  # stopped or cleared while it was checked
+            self._goal_over("Goal stopped.")
+            return ""
+        goes_on, line, text = checking.result()
+        self.log(f"  {line[:160]}")
+        if not goes_on:
+            self.set_goal(None)
+            self.mark(line)
+            self._goal_over(line)
+            self.hub.push(line.split(":", 1)[0], line.split(":", 1)[-1].strip(), self.id, kind="watch")
+            return ""
+        self.set_goal(goal)  # its count, kept
+        return "" if self._pending or self.hub.restart_wanted else text
+
+    def _goal_over(self, line: str) -> None:
+        """The last reply's `done` said more was coming: this one ends the run on every app (its notification
+        and unread mark), with no reply of its own."""
+        self.post({"type": "done", "text": line, "error": "", "busy": bool(self._pending), "goal": True,
+                   "session_id": self.brain.session_id, "history_id": self.history_id})
 
     def answer(self, answers) -> None:
         fut = self._question
@@ -1014,25 +1276,37 @@ class Chat:
     def steer(self, text: str) -> bool:
         """Send `text` into the running turn now instead of after it (Claude takes it at its next step).
         A copy still waiting in the queue is taken out. False when this turn's brain can't take one
-        (Codex, Grok, a local model, nothing running): the message stays queued."""
+        (no active turn or no live input support, e.g. Codex exec): the message stays queued."""
+        from vision import goal as goals
+
         steer = getattr(self._driver, "steer", None)
-        if not self.busy or steer is None:
+        if not self.busy or steer is None or goals.argument(text) is not None:  # a /goal is a turn of its own
             return False
         if text in self._sent:
             return True  # in already, waiting for Claude's next step
         if self.journal:
             self.journal.append("steer_attempt", text=text)
+        # A reader in another thread can acknowledge the message before steer()
+        # returns. Register first so an immediate replay clears the waiting bubble.
+        replay = hasattr(self._driver, "take_untaken_steers")
+        if replay:
+            self._sent.append(text)
         if not steer(text):
+            if replay and text in self._sent:
+                self._sent.remove(text)
             if self.journal:
                 self.journal.append("steer_failed", text=text)
             return False
         for i, item in enumerate(self._pending):
             if item[0] == text:
+                # The steer_attempt now covers this message. If the turn ends before it
+                # lands, it gets a fresh queued record when it goes back to the front.
                 del self._pending[i]
+                if self.journal:
+                    self.journal.append("unqueued", text=text)
                 break
-        if hasattr(self._driver, "take_untaken_steers"):
+        if replay:
             # Claude holds it until its next step: the reply splits when it takes it in, not now.
-            self._sent.append(text)
             self.hub.post(self.summary())
             return True
         self._steer_landed(text)
@@ -1042,7 +1316,6 @@ class Chat:
         """A steered message reached the model: it sits in the reply where it went in."""
         if self.journal:
             self.journal.append("steered", text=text)
-            self.journal.append("unqueued", text=text)
         if text in self._sent:
             self._sent.remove(text)
         self._steers.append((len(self.partial), text, len(self.agents)))
@@ -1074,6 +1347,9 @@ class Chat:
 
     def cancel(self) -> None:
         self._compact_stopped = True
+        if self.goal is not None and self.busy and self._driver is None and not self.closed:
+            self.set_goal(None)  # between replies, while it was checked: no turn ends to say so
+            self.mark("Goal stopped.")
         fut = self._question
         if fut is not None and not fut.done():
             fut.set_result(None)
@@ -1108,11 +1384,11 @@ class Chat:
         else:
             asyncio.ensure_future(self.switch_model(model, effort))
 
-    async def switch_model(self, model: str, effort: str | None) -> None:
+    async def switch_model(self, model: str, effort: str | None, *, during_turn=False) -> bool:
         from vision.cli import _effort_word, _model_label, _switch_model
 
         if not model:
-            return
+            return False
         from vision.models import provider_for
         from vision.providers import unavailable_reason
 
@@ -1120,7 +1396,7 @@ class Chat:
         why = await loop.run_in_executor(None, unavailable_reason, provider_for(model), self.cfg)  # it may probe a server
         if why:
             self.post({"type": "error", "text": why})
-            return
+            return False
         model_changed = model != self.cfg.brain.model
         self.busy = True
         with self._lock:
@@ -1144,19 +1420,21 @@ class Chat:
             else:
                 text = f"Effort set to {effort_word}"
             self.post({"type": "switched", "text": text})
+            return True
         except Exception as e:  # noqa: BLE001
             self.post({"type": "error", "text": f"model switch failed: {e}"})
+            return False
         finally:
-            self.busy = False
-            self.hub.post(self.summary())
-            # A message may have arrived during the handoff. It belongs after the switch, on the new brain.
-            if self._pending and not self.hub.restarting:
-                text, speak, voice, talk = self._pending.popleft()
-                self.busy = True
-                self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk))
-            elif self.project and not self.closed:
-                self.hub.report_soon(self.project, delay=0.5)
-            self.hub.maybe_restart()
+            if not during_turn:
+                self.busy = False
+                self.hub.post(self.summary())
+                # A message may have arrived during the handoff. It belongs after the switch, on the new brain.
+                if self._pending and not self.hub.restarting:
+                    self.busy = True
+                    self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
+                elif self.project and not self.closed:
+                    self.hub.report_soon(self.project, delay=0.5)
+                self.hub.maybe_restart()
 
     def _note_switch(self) -> None:
         """Above a turn: one line if the model or effort changed since the last turn, however many
@@ -1205,7 +1483,7 @@ class Chat:
 
         loop = asyncio.get_running_loop()
         before = context_figure(self.brain)
-        self.busy, self.partial, self.user_text, self.suggestion = True, "", "", ""
+        self.busy, self.partial, self.user_text = True, "", ""
         self.agents, self.tools, self._steers, self._parts = {}, {}, [], []
         self._compact_stopped = False
         self._started = time.time()
@@ -1268,57 +1546,142 @@ class Chat:
         self.hub.post(self.summary())
         # Messages sent while it ran go to the fresh session, as after a model switch.
         if self._pending and not self.hub.restarting:
-            text, speak, voice, talk = self._pending.popleft()
             self.busy = True
-            self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk))
+            self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
         self.hub.maybe_restart()
 
-    async def run_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
+    def _resume_prompt(self, text):
+        from vision.projects import REPORT_OPEN, REPORT_CLOSE
+        if text.startswith(REPORT_PREFIX + "Resuming after"):
+            return text
+        return (REPORT_PREFIX + "Resuming after a provider limit.\n" + REPORT_OPEN +
+                "\nCheck current threads and completed actions before continuing the interrupted request. "
+                "Do not repeat completed work.\n" + text + "\n" + REPORT_CLOSE)
+
+    def _schedule_retry(self, retry, text, push_title):
+        self.retry_at = retry
+        if project := self.hub.projects.get(self.project):
+            self.hub.post_project(project)
+
+        def resume():
+            project = self.hub.projects.get(self.project)
+            if (project and project.get("status") == "active" and not self.closed and
+                    not self.hub.restarting and self.retry_at == retry):
+                self.queue(self._resume_prompt(text), speak=False, voice=False, push_title=push_title)
+
+        asyncio.get_running_loop().call_later(max(1, retry - time.time()), resume)
+
+    async def run_turn(self, text: str, speak: bool, voice: bool, talk: bool = False, push_title: str = "") -> None:
         """Run this turn and every follow-up queued while it is active, in arrival order."""
         try:
+            if self.project:
+                if self.retry_at:
+                    self.retry_at = 0.0
+                    if project := self.hub.projects.get(self.project):
+                        self.hub.post_project(project)
+                self.hub.refresh_mood(self.project)
             while True:
-                await self._run_one_turn(text, speak, voice, talk)
+                self._limit_error = ""
+                self._push_title = push_title
+                result = await self._run_one_turn(text, speak, voice, talk)
+                if self._limit_error and self.project and not (voice or talk or self.closed or self.hub.restarting or self._switch_after):
+                    from vision.failover import reset_time
+
+                    project = self.hub.projects.get(self.project)
+                    if project and project.get("status") == "active":
+                        current = self.cfg.brain.model
+                        model, retry = await asyncio.to_thread(self.hub.scout_limits.choose, self.hub.cfg, project, current,
+                                                              failed=True, reset=reset_time(self.brain))
+                        if retry:
+                            self.mark("Coordinator paused for usage limits. Retrying at " + time.strftime("%I:%M %p", time.localtime(retry)))
+                            self._schedule_retry(retry, text, push_title)
+                        elif model != current:
+                            if await self.switch_model(model, None, during_turn=True):
+                                self.mark(f"{current} reached its limit. Continuing with {model}.")
+                                text = self._resume_prompt(text)
+                                continue
+                if push_title:
+                    self.hub.push(push_title, result or "Done.", self.id, kind="scheduled")
+                if text := await self._next_goal_turn():
+                    speak = voice = talk = False
+                    push_title = ""
+                    continue
                 if not self._pending or self.hub.restarting or self.closed:
                     return
-                text, speak, voice, talk = self._pending.popleft()
+                text, speak, voice, talk, push_title = self._pending.popleft()
         finally:
             self.busy = False
             if self._turn_task is asyncio.current_task():
                 self._turn_task = None
             if not self.closed:  # a snapshot of a closed chat would put it back on every phone
                 self.hub.post(self.summary())
+                if self.project:
+                    self.hub.refresh_mood(self.project)
             self.hub.maybe_restart()
             if self._switch_after and not self.closed and not self.hub.restarting:
                 (model, effort), self._switch_after = self._switch_after, None
                 asyncio.ensure_future(self.switch_model(model, effort))
             elif self.project and not self.closed:
                 self.hub.report_soon(self.project, delay=0.5)  # threads that stopped while it was replying
-            if not self.closed and not self.hub.restarting and not self._spoken and self.hub.cfg.remote.suggestions:
-                asyncio.ensure_future(self._suggest())
+            if self._title_due():
+                asyncio.ensure_future(self._write_title())
 
-    async def _suggest(self) -> None:
-        """Guess the user's next message and offer it to the phone, unless something was said meanwhile."""
-        from vision.suggest import suggest
+    def _title_due(self) -> bool:
+        """A model should be asked for this chat's title now (vision/titles.py): it has none of its own
+        yet, or the one written a few turns ago is due its one second look. Never a title the user gave,
+        one the chat was opened with, or a project's."""
+        from vision import titles
 
-        updated, conversation, rows = self.updated, self.history_id, self.history(8)
-        if not rows or rows[-1].get("role") != "assistant" or rows[-1].get("error"):
-            return
-        text = await asyncio.get_running_loop().run_in_executor(None, suggest, rows, self.hub.cfg.providers.enabled)
-        if text and not self.busy and not self.closed and self.updated == updated and self.history_id == conversation:
-            self.suggestion = text
-            self.post({"type": "suggestion", "text": text})
+        if (self.closed or self.hub.restarting or self.project or self._titling or self._title_final
+                or not self.hub.cfg.remote.titles):
+            return False
+        if self._title_by == "":
+            return self._title_looks < titles.TRIES
+        return self._title_by == "auto" and self._title_turns >= titles.SECOND_LOOK_AFTER
 
-    async def _run_one_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
+    async def _write_title(self) -> None:
+        """Ask for the title and put it on every app, unless the user named the chat meanwhile. A chat with
+        no subject yet (it has only said hello) keeps the first message and is asked about after its next turn."""
+        from vision import titles
+
+        self._titling = True
+        try:
+            loop = asyncio.get_running_loop()
+            rows = await loop.run_in_executor(None, self.history, 40)
+            current = self.title if self._title_by == "auto" else ""
+            if not titles.has_subject(rows):
+                return
+            if not current:
+                self._title_looks += 1
+            title = await loop.run_in_executor(
+                None, lambda: titles.write(rows, current, providers=getattr(self.hub.cfg.providers, "enabled", None),
+                                           prefer=self.brain.provider))
+            if self.closed or self.project or self._title_by != ("auto" if current else ""):
+                return  # renamed, or made a project, while the model thought
+            if current:
+                self._title_final = True  # looked at again: whatever it said, this is the title now
+            elif not title:
+                return
+            self._title_by, self._title_turns = "auto", 0
+            changed = bool(title) and title != self.title
+            if changed:
+                self.title = title
+                self.log(f"  title: {title}")
+            if self.journal:
+                self.journal.append("title", title=self.title, auto=2 if self._title_final else 1)
+            if changed:
+                self.hub.post(self.summary())
+        except Exception as e:  # noqa: BLE001  a title is never worth a traceback in the server's log
+            self.log(f"  title not written: {e}")
+        finally:
+            self._titling = False
+
+    async def _run_one_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> str:
+        from vision import goal as goals
         from vision.projects import checkin_note, report_note
-
-        if self.hub.cfg.remote.suggestions:
-            from vision.suggest import warm  # its guess finds Claude Code started, not starting
-
-            asyncio.get_running_loop().run_in_executor(None, warm, self.hub.cfg.providers.enabled)
 
         loop = asyncio.get_running_loop()
         self.busy, self.partial, self.user_text = True, "", text
-        self.suggestion, self._spoken = "", bool(voice or talk)
         self.agents, self.tools, self._steers = {}, {}, []
         idle = time.time() - self.updated
         self.updated = time.time()
@@ -1327,10 +1690,16 @@ class Chat:
             note = checkin_note(text)  # …and a check-in, the same way
         if note is None and text.startswith(APPROVAL_PREFIX):
             note = text[len(APPROVAL_PREFIX):].split("\n", 1)[0].strip()  # …and what the user decided about a request
+        if note is None and (turn := goals.unwrap(text)) and turn[0] == "note":
+            note = turn[1]  # …and a goal's next turn
+        wanted = "" if self.project else goals.condition(text)
+        if wanted:
+            self.set_goal(goals.Goal(wanted))
         if note is None:
             self.auto_steps = 0
+            self._title_turns += 1
         if not self.title:
-            self.title = _title_from(text)
+            self.title = _title_from(wanted or text)
         await loop.run_in_executor(None, self.history)  # seed from the typed session before it advances
         if self.journal:
             if not self._journal_has_base:
@@ -1343,6 +1712,8 @@ class Chat:
         self._note_switch()
         self.post({"type": "start", "text": text, "speak": speak, **({"note": note} if note is not None else {})})
         self.hub.post(self.summary())
+        # The folder as it is before this reply touches it (a resumed terminal's /undo).
+        await loop.run_in_executor(None, self.take_checkpoint, note if note is not None else text)
 
         wire = None
         if speak:
@@ -1431,11 +1802,12 @@ class Chat:
         if self.shell_notes and driver is self.brain:
             self.brain.shell, self.shell_notes = "\n\n".join(self.shell_notes), []  # inject_handoff puts them ahead of the message
         self.brain.on_mode_change = self._mode_switched
-        # A check-in runs while the user is away: a call that asks first files an approval request instead of a form.
-        self.brain.on_approval = ((lambda tool, args, rule: self.hub.request_approval(self.project, "coordinator", tool, args, rule))
-                                  if self.project and text.startswith(CHECKIN_PREFIX) else None)
+        # A check-in, a thread's report or a scout's start runs while the user is away: a call that asks first is
+        # skipped, not asked.
+        self.brain.unattended = bool(self.project) and (text.startswith((CHECKIN_PREFIX, REPORT_PREFIX)) or text == self._alone_text)
+        self._alone_text = ""
         self.brain.on_steer_taken = self._steer_landed
-        prompt = text
+        prompt = goals.first_prompt(wanted) if wanted else text
         if self.project:
             # The coordinator sees the project as it is now: its threads, memory and Library. The brain gets
             # it ahead of the message (history views take it off again); the conversation model on a call
@@ -1466,6 +1838,12 @@ class Chat:
             reply, session_id, model = turn.text, turn.session_id, turn.model
         except Exception as e:  # noqa: BLE001
             error, reply, session_id, model = str(e), self.partial, self.brain.session_id, None
+        self._turn_error = error or ""
+        login = ""  # the provider to sign in to, when that is why the turn failed (the apps offer a Sign in button)
+        if error and error != "cancelled":
+            out = await loop.run_in_executor(None, _signed_out, self.brain.provider)
+            if out:
+                error, login = out, self.brain.provider
         if wire:
             try:
                 await loop.run_in_executor(None, wire.finish)  # flush the last sentence
@@ -1479,13 +1857,18 @@ class Chat:
         self._sent = []
         for t in reversed(untaken):  # the turn ended before Claude took them in: they run next instead
             if self.journal:
+                self.journal.append("queued", text=t, front=True)
                 self.journal.append("steer_failed", text=t)
-                self.journal.append("queued", text=t)
-            self._pending.appendleft((t, False, False, False))
+            self._pending.appendleft((t, False, False, False, ""))
         if self.journal:
             self.journal.append("done", text=reply, error=error,
                                 session_id=session_id or self.brain.session_id)
         entries = _turn_entries(text, reply, error, self.partial, list(self.agents.values()), self._steers, list(self.tools.values()))
+        if login:
+            for row in reversed(entries):
+                if row.get("role") == "assistant" and row.get("error"):
+                    row["login"] = login
+                    break
         took = int((time.time() - self._started) * 1000)  # the last part: an earlier one's time is in _parts
         _timed(entries, took, self._parts)
         with self._lock:
@@ -1494,20 +1877,41 @@ class Chat:
             self._transcript.extend(entries)
             self._transcript = self._transcript[-200:]
         _record_agents(self.brain.provider, session_id or self.brain.session_id, entries)
+        if self._turn_cp is not None or self._recorder is not None:
+            await loop.run_in_executor(None, self.end_checkpoint)  # the folder as this reply left it
+        if self._checkpoints:
+            try:
+                await loop.run_in_executor(None, self.save_checkpoints)  # under the session id the turn ended with
+            except Exception as e:  # noqa: BLE001
+                self.log(f"  checkpoints not saved: {e}")
+        try:
+            from vision.usage import usage_seen
+
+            seen = await loop.run_in_executor(None, usage_seen, self.brain, started)
+        except Exception as e:  # noqa: BLE001  (a figure in a ring must never hold a reply back)
+            self.log(f"  usage not read: {e}")
+            seen = None
         self.updated = time.time()
         self.post({
             "type": "done",
             "text": reply,
             "error": error,
-            "busy": bool(self._pending),
+            **({"login": login} if login else {}),
+            "busy": bool(self._pending) or bool(self.goal and not error),  # a goal's check comes next: not the end yet
             "session_id": session_id or self.brain.session_id,
             "history_id": self.history_id,
             "model": model,
             "duration_ms": took,
+            **({"usage": seen} if seen else {}),
         })
         self.log(f"  {'✗ ' + error if error else '✓'} {time.time() - started:.1f} s")
+        if self.project and error:
+            from vision.failover import scout_limit
+            if scout_limit(error):
+                self._limit_error = error
         if self.project and text.startswith(CHECKIN_PREFIX):
             self.hub.checkin_done(self, text, reply, error)
+        return error or reply
 
 
 def _timed(entries: list[dict], duration_ms: int, parts: list[int] = ()) -> None:
@@ -1536,6 +1940,15 @@ def _split_timer(chat) -> None:
 _assistant_entry = agentlog.assistant_entry
 _turn_entries = agentlog.turn_entries
 _record_agents = agentlog.record_turn
+
+
+def _signed_out(provider: str) -> str:
+    from vision.clis import signed_out
+
+    try:
+        return signed_out(provider)
+    except Exception:  # noqa: BLE001 - the turn's own error stands
+        return ""
 
 
 def _title_from(text: str, limit: int = 60) -> str:
@@ -1597,7 +2010,8 @@ class LinkedChat:
         self._transcript: list[dict] | None = None
         self._lock = threading.Lock()
         self._wire: WireSpeaker | None = None
-        self._speak: deque[bool] = deque()  # speak flag per message this end sent, in order
+        self._scheduled: list[tuple[str, str]] = []  # the terminal identifies a queued turn by its text
+        self._push_title = ""
         self._started = 0.0
         self._asked = 0.0  # as Chat._asked: the terminal's open question holds elapsed_ms still
         self._parts: list[int] = []  # as Chat._parts
@@ -1679,9 +2093,19 @@ class LinkedChat:
             return list(self._transcript[-max(1, min(limit, 200)):])
 
     # -- phone → terminal
-    def queue(self, text: str, speak: bool, voice: bool, talk: bool = False) -> None:
-        self._speak.append(speak)
+    def queue(self, text: str, speak: bool, voice: bool, talk: bool = False, push_title: str = "") -> None:
+        if push_title:
+            with self._lock:
+                self._scheduled.append((text, push_title))
         self.link.send({"type": "message", "text": text, "speak": speak, "voice": voice, "talk": talk})
+
+    def _take_title(self, text: str) -> str:
+        with self._lock:  # the terminal's reader thread and the phone can both take a message out
+            for i, (prompt, title) in enumerate(self._scheduled):
+                if prompt == text:
+                    del self._scheduled[i]
+                    return title
+        return ""
 
     def remind(self, text: str) -> None:
         """A reminder falling due: a note in the terminal window and on the phones showing it."""
@@ -1700,6 +2124,7 @@ class LinkedChat:
         if not self.link:
             return False
         self.link.send({"type": "unqueue", "text": text})
+        self._take_title(text)
         return True
 
     def steer(self, text: str) -> bool:
@@ -1772,6 +2197,7 @@ class LinkedChat:
                 self._asked = 0.0
         if kind == "start":
             self.busy, self.partial, self.user_text = True, "", ev.get("text", "")
+            self._push_title = self._take_title(self.user_text)
             self.agents, self.tools, self._steers = {}, {}, []
             self.updated = self._started = time.time()
             self._asked, self._parts = 0.0, []
@@ -1782,8 +2208,9 @@ class LinkedChat:
             speak = bool(ev.get("speak"))
             if speak:
                 try:
-                    sp = self.hub.speaker()
-                    self._wire = WireSpeaker(sp, sink=lambda seq, wav: self.post({"type": "audio", "seq": seq, "wav": base64.b64encode(wav).decode()}))
+                    with self.hub._using_voice():  # the idle unload leaves it be until the wire is in place
+                        sp = self.hub.speaker()
+                        self._wire = WireSpeaker(sp, sink=lambda seq, wav: self.post({"type": "audio", "seq": seq, "wav": base64.b64encode(wav).decode()}))
                     if ev.get("voice"):
                         from vision.cli import _arm_filler
 
@@ -1813,6 +2240,7 @@ class LinkedChat:
                 except Exception:  # noqa: BLE001
                     pass
                 self.post({"type": "audio_end"})
+                self.hub.voice_done()
             reply = ev.get("text") or self.partial
             # (the terminal keeps the agent rows with the conversation itself: vision.agentlog)
             entries = _turn_entries(self.user_text, reply, ev.get("error") or "", self.partial, list(self.agents.values()), self._steers,
@@ -1829,6 +2257,9 @@ class LinkedChat:
             self.busy = bool(ev.get("busy"))
             ev.setdefault("history_id", self.history_id)
             self.post(ev)
+            if self._push_title:
+                title, self._push_title = self._push_title, ""
+                self.hub.push(title, ev.get("error") or reply or "Done.", self.id, kind="scheduled")
             self.log(f"  {'✗ ' + ev['error'] if ev.get('error') else '✓'} {(time.time() - self._started):.1f} s")
             self.hub.post(self.summary())
             return
@@ -1842,6 +2273,7 @@ class LinkedChat:
             self.tools[ev["id"]] = frame
             ev = {**ev, "at": frame["at"]}
         elif kind == "steered":
+            self._take_title(ev.get("text") or "")
             self._steers.append((len(self.partial), ev.get("text") or "", len(self.agents)))
             _split_timer(self)
         self.post(ev)  # agent, tool, steered, question, note, error: straight through
@@ -1860,6 +2292,10 @@ class LinkedChat:
 # one that is behind says the app is. A change the other side can simply not know about leaves it alone.
 # 1 is everything up to the number itself, so a Vision that sends none counts as 1.
 PROTOCOL = 1
+
+
+class ProjectGone(LookupError):
+    """The project was deleted while its chat was opening."""
 
 
 class Hub:
@@ -1886,22 +2322,32 @@ class Hub:
         self.events: asyncio.Queue | None = None
         self._speaker: Speaker | None = None
         self._stt = None
+        self._voice_used = time.monotonic()  # the voice or the ears were last asked for (the idle unload)
+        self._live_until = 0.0  # live words are being read out of someone's speech: the ears stay until then
+        self._voice_busy = 0  # syntheses, transcriptions and spoken replies starting now; the idle unload waits for them
+        self.voice_loading: dict | None = None  # the `voice_loading` frame of a cold load under way, for a window that joins
+        self.in_call: set = set()  # the sockets with voice mode open (`voice_mode` frames): the voice stays loaded meanwhile
         self._clip_lock = threading.Lock()
         self._stt_error = ""  # why speech recognition failed to load, for /health
         self._lock = threading.Lock()
         self.chats: dict[str, Chat | LinkedChat] = {}
         self.links: dict[int, LinkedChat] = {}  # terminal chats by pid (see link.py)
+        self.voice_models = VoiceModels(cfg.voice, self.post, self.log, self.voice_model_changed)
         self.voice_setup = VoiceSetup(self.post, self.log, self.voice_setup_done, self.voice_setup_begins)
         self._voice_before_setup = False  # the voice was on when a setup took it off; put back if that fails
         self.restart_wanted = ""  # who asked for a graceful restart (see request_restart); "" = none
         self.restarting = False  # every chat went quiet and the new process is on its way
         self.exec_restart = None  # what replaces this process (serve sets it); None = just log
-        self._resume: list[tuple[Chat, list[str]]] = []  # messages a graceful restart carried over, run at startup
+        self._resume: list[tuple[Chat, list[tuple[str, str]]]] = []  # messages a graceful restart carried over, run at startup
         # The other way round: terminal windows following one of this process's chats (remote.py), by
         # chat id, each socket with its process's pid, and when a window was launched for a chat that
         # has not dialled in yet. "Open on computer" opens one window per chat.
         self.mirrors: dict[str, dict] = {}
         self._opening: dict[str, float] = {}
+        self._signing_in: set[str] = set()  # providers whose login is running here (provider_login)
+        # provider → None while its CLI's updater runs, then what went wrong ("" when nothing did)
+        self._cli_updates: dict[str, str | None] = {}
+        self._cli_updates_lock = threading.Lock()
         self._dedupe_lock = threading.Lock()
         from vision.phoneactions import PhoneActions
 
@@ -1909,7 +2355,6 @@ class Hub:
         from vision.scheduled import Schedule
 
         self.schedule = Schedule()
-        self._push_done: dict[str, tuple[str, int]] = {}  # chat id → (task title, replies due before the task's own)
         # (chat id, phone token) → when the form pushed to that phone was asked (_watch_asks); "" for every phone
         self._asks_pushed: dict[tuple[str, str], float] = {}
         from vision.watchers import Watches
@@ -1920,8 +2365,15 @@ class Hub:
         self.projects = ProjectStore()
         self.pinned: set[str] = load_pinned()
         self._project_opening: dict[str, asyncio.Future] = {}  # project id → its chat on the way (one per project)
+        self._project_chat_lock = threading.Lock()  # publishing a new chat vs deleting its project off the loop
+        from vision.failover import ScoutLimits
+        self.scout_limits = ScoutLimits()
+        self._land_locks = {}
+        self._overlaps = set()
         self.threads: dict = {}  # project id → its ProjectThreads (runs.py), made when first needed
         self._moods: dict[str, str] = {}  # project id → the mood its scout was last shown in
+        self._titled: set[tuple[str, str]] = set()  # (project, goal) a title was asked for (title_soon)
+        self._starting_scouts: set[str] = set()  # project ids reserved while opening a chat or reading changes
         self._checkins: dict[str, float] = {}  # chat id → when the check-in it's running started
         self._own_rules = (list(cfg.brain.ask_tools or []), list(cfg.brain.denied_tools or []))  # [brain]'s, for threads
         from vision.projects import set_default_rules
@@ -1999,7 +2451,7 @@ class Hub:
         return create_brain(cfg.brain, voice_mode=False, continue_session=False), cfg, retired
 
     def open_chat(self, brain=None, cfg: Config | None = None, title: str = "",
-                  chat_id: str | None = None, restored: dict | None = None, note: str = "") -> Chat:
+                  chat_id: str | None = None, restored: dict | None = None, note: str = "", *, warm: bool = True) -> Chat:
         """A chat on `brain`, or on one made here (see _prepare_chat; the async callers run that part
         in the executor first, so a phone's new chat never stalls every phone's stream)."""
         if brain is None:
@@ -2010,7 +2462,7 @@ class Hub:
         self.chats[chat.id] = chat
         if note:
             chat.post({"type": "note", "text": note})
-        if restored is None:
+        if restored is None and warm:
             # A chat someone just opened gets its first message within seconds: the provider's
             # process boots meanwhile (Brain.warm). Not the chats a restart brings back: many at
             # once, most never spoken to again.
@@ -2046,8 +2498,18 @@ class Hub:
                     chat.remind(moved)  # a line in the chat for when it is next opened: no phone is listening yet
                 if project := self.projects.by_chat(chat_id):
                     chat.set_project(project)  # a project only remembers its chat's id: the tag comes back here
+                from vision.goal import Goal, next_prompt
+
+                goal = Goal.restored(state["goal"])
+                if goal and graceful and not state["interrupted"] and not chat.project:
+                    chat.goal = goal
+                    if not state["pending"]:
+                        state["pending_turns"] = [(next_prompt(goal, "Vision restarted, so carry on where you were."), "")]
+                        self._resume.append((chat, state["pending_turns"]))
+                elif goal:
+                    chat.set_goal(None)  # it was cut off: the user sends it on, with an eye on what it did
                 if graceful and state["pending"]:
-                    self._resume.append((chat, list(state["pending"])))
+                    self._resume.append((chat, state["pending_turns"]))
                 elif state["pending"] and chat.journal:
                     # Recovery showed these as lost. Retire them durably so a later
                     # graceful restart cannot silently run them after the user retries.
@@ -2273,11 +2735,8 @@ class Hub:
             workdir = os.path.abspath(os.path.expanduser(self.cfg.brain.workdir)) if self.cfg.brain.workdir else os.getcwd()
         project = self.projects.upsert({"goal": str(task.get("prompt") or ""), "title": str(task.get("title") or ""),
                                         "workdirs": [workdir]})
-        name = (project.get("scout") or {}).get("name") or project.get("title") or "Scout"
-        fields = {k: task[k] for k in ("repeat", "time", "date", "weekday", "every_minutes", "enabled") if k in task}
         try:
-            self.schedule.upsert({"kind": "checkin", "project": project["id"], "prompt": "",
-                                  "title": f"{name}'s status report", **fields})
+            self.schedule.add_checkin(task, project)
         except (TypeError, ValueError):
             self.projects.delete(project["id"])
             raise
@@ -2290,19 +2749,16 @@ class Hub:
         if task.get("kind") == "reminder":
             return self.remind(task, home)
         if home is not None:
-            # Back in the chat it was set from, behind whatever that chat is doing. The push carries
-            # this turn's reply, not the one already under way.
             chat = home
-            self._push_done[chat.id] = (title, int(chat.busy) + len(getattr(chat, "_pending", ())))
-            chat.queue(f"[Scheduled: {title}] {task['prompt']}", speak=False, voice=False)
+            prompt = f"[Scheduled: {title}] {task['prompt']}"
         else:
             chat = self.open_chat(brain, cfg, title=task.get("title") or "", note=note)
             if chat.journal:
                 chat.journal.append("scheduled", task_id=task["id"])
             chat.updated = time.time()
             self.post(chat.summary())
-            self._push_done[chat.id] = (title, 0)
-            chat.queue(task["prompt"], speak=False, voice=False)
+            prompt = task["prompt"]
+        chat.queue(prompt, speak=False, voice=False, push_title=title)
         self.schedule.ran(task["id"], chat.id)
         self.post({"type": "toast", "text": f"Scheduled: {title} started"})
         self.post({"type": "scheduled"})
@@ -2317,7 +2773,7 @@ class Hub:
         self.schedule.ran(task["id"], chat.id if chat is not None else "")
         self.post({"type": "toast", "text": text})
         self.post({"type": "scheduled"})
-        self.push("Reminder", task["prompt"], chat.id if chat is not None else "", kind="reminder")
+        self.push("Reminder", task["prompt"], chat.id if chat is not None else "", urgent=True, kind="reminder")
         if shutil.which("notify-send"):  # and on this machine's desktop
             subprocess.Popen(["notify-send", "--app-name=Vision", "Reminder", task["prompt"]],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2325,11 +2781,11 @@ class Hub:
         return chat
 
     def push(self, title: str, body: str, chat: str = "", project: str = "", thread: str = "", category: str = "",
-             approval: str = "", kind: str = "", only: set[str] | None = None) -> None:
+             approval: str = "", urgent: bool = False, picture: str = "", kind: str = "", only: set[str] | None = None) -> None:
         """Notify the phones (push.py), off the loop; quietly nothing when push is not set up. With
         `project` and `thread`, a tap opens that project thread; `category` (with `approval`) gives it
-        buttons (push.message). `kind` (push.KINDS) is what each phone's notification settings decide on;
-        `only`: just these phones (by token)."""
+        buttons; `urgent` shows it Time Sensitive; `picture` is shown on it (push.message). `kind` (push.KINDS)
+        is what each phone's notification settings decide on; `only`: just these phones (by token)."""
         from vision import push
 
         if not push.ready(self.cfg.push):
@@ -2338,7 +2794,7 @@ class Hub:
         def go() -> None:
             try:
                 failed = push.send(self.cfg.push, title, body, chat, project=project, thread=thread, category=category,
-                                   approval=approval, kind=kind, only=only)
+                                   approval=approval, urgent=urgent, picture=picture, kind=kind, only=only)
             except Exception as e:  # noqa: BLE001
                 failed = [str(e)]
             for line in failed:
@@ -2477,7 +2933,7 @@ class Hub:
             self.post({"type": "toast", "text": line})
             if home is not None:
                 home.remind(line + (f"\n\n```\n{detail[:1500]}\n```" if detail else ""))
-            self.push(f"Watch: {title}", detail[:180] or told["text"], home.id if home is not None else "", kind="watch")
+            self.push(f"Watch: {title}", detail[:180] or told["text"], home.id if home is not None else "", urgent=True, kind="watch")
             return
         what = watch.get("cmd") or watch.get("url")
         prompt = (f"{watch['then']}\n\n(The watch “{title}” on `{what}` {told['text']}"
@@ -2508,7 +2964,7 @@ class Hub:
     MOOD_POLL = 60.0
 
     async def _watch_moods(self) -> None:
-        """Moods that change with time alone (still_waiting, proud wearing off) reach the apps."""
+        """Moods that change with time alone (proud wearing off) reach the apps."""
         while True:
             await asyncio.sleep(self.MOOD_POLL)
             try:
@@ -2528,7 +2984,7 @@ class Hub:
     def fold_tasks_into_scouts(self) -> None:
         """Scheduled tasks from before scouts took them over (on their own, not set from a chat) become
         scouts on the same schedule, and an on-call scout (a leash the apps no longer offer) becomes one
-        that asks first with its schedule off, which is what on call did. Once, as the server starts serving."""
+        that waits for review with its schedule off, which is what on call did. Once, as the server starts serving."""
         from vision.projects import clean_settings
 
         for project in self.projects.list(include_archived=True):
@@ -2542,19 +2998,26 @@ class Hub:
             if task.get("kind") == "task" and not task.get("chat"):
                 try:
                     project = self.scout_from_task(task)
-                    self.schedule.delete(task["id"])
                     self.log(f"scheduled task {task['id']} is now scout {project['id']}")
                 except (TypeError, ValueError, KeyError) as e:
                     self.log(f"scheduled task {task['id']} stays a task: {e}")
 
     async def _watch_schedule(self) -> None:
         self.fold_tasks_into_scouts()
+        for project in self.projects.list():
+            self.title_soon(project)  # one from before titles were written, or whose model wasn't there
         while True:
             try:
-                for task in self.schedule.due():
-                    await self.run_task_off_loop(task)
+                tasks = self.schedule.due()
             except Exception as e:  # noqa: BLE001
                 self.log(f"scheduled tasks failed: {e}")
+            else:
+                # due() has already advanced the whole batch, so each task gets its own attempt.
+                for task in tasks:
+                    try:
+                        await self.run_task_off_loop(task)
+                    except Exception as e:  # noqa: BLE001
+                        self.log(f"scheduled task {task['id']} failed: {e}")
             await asyncio.sleep(self.SCHEDULE_POLL)
 
     def chat(self, cid: str | None) -> Chat | None:
@@ -2571,14 +3034,21 @@ class Hub:
     def speaker(self) -> Speaker:
         if not self.cfg.voice.enabled:
             raise VoiceOff()
+        self._voice_used = time.monotonic()
         with self._lock:
             fresh = self._speaker is None
             if fresh:
                 self._speaker = Speaker(self.cfg.voice)
-        self._speaker._load()
+                self._speaker.on_stage = lambda stage: self.voice_stage("voice", stage)
+        try:
+            self._speaker._load()
+        except Exception as e:
+            self.voice_stage("voice", "failed", str(e))
+            raise
         if not self.cfg.voice.enabled:  # switched off while it loaded: let it go again
             self.voice_power(False)
             raise VoiceOff()
+        self._voice_used = time.monotonic()  # a cold load can take longer than the idle unload's wait
         if fresh and self.cfg.voice.filler:
             # Its "Hmm." clips, made once and cached on disk; a turn before they are ready just stays quiet.
             sp, phrases = self._speaker, self.cfg.voice.filler_phrases
@@ -2588,20 +3058,55 @@ class Hub:
     def stt(self):
         if not self.cfg.voice.enabled:
             raise VoiceOff()
-        with self._lock:
-            if self._stt is None:
-                from vision.stt import Transcriber
+        self._voice_used = time.monotonic()
+        try:
+            with self._lock:
+                if self._stt is None:
+                    from vision.stt import Transcriber
 
-                self._stt = Transcriber(self.cfg.listen)
-        stt = self._stt
-        stt.warm_up()
+                    self._stt = Transcriber(self.cfg.listen)
+                    self._stt.on_stage = lambda stage: self.voice_stage("ears", stage)
+            stt = self._stt
+            stt.warm_up()
+            self._stt_error = ""
+        except Exception as e:
+            self._stt_error = str(e)
+            self.voice_stage("ears", "failed", str(e))
+            raise
+        self._voice_used = time.monotonic()
         if not self.cfg.voice.enabled:  # switched off while it loaded
             self.voice_power(False)
             raise VoiceOff()
         return stt
 
+    def voice_stage(self, part: str, stage: str, error: str = "") -> None:
+        """A cold load got somewhere: `part` ("ears": speech recognition, "voice") is "loading", "warming", "ready"
+        or "failed". Apps in voice mode say so instead of sitting quiet."""
+        name = self.cfg.listen.whisper_model if part == "ears" else self.cfg.voice.voice
+        ev = {"type": "voice_loading", "part": part, "name": name, "stage": stage}
+        if error:
+            ev["error"] = error
+        self.voice_loading = dict(ev) if stage in ("loading", "warming") else None
+        self.post(ev)
+
+    def preload_voice(self, ws, ears: bool) -> None:
+        """Voice mode opened on `ws`: load what its first turn needs while you get talking. Blocks while loading.
+        Hanging up stops it before the next part, and what it loaded is then let go as after any use."""
+        try:
+            with self._using_voice():
+                if ears and ws in self.in_call:
+                    self.stt()
+                if ws in self.in_call:
+                    self.speaker()
+            if ws in self.in_call:
+                self.post({"type": "voice_loading", "stage": "done"})
+        except VoiceOff:
+            pass
+        except Exception as e:  # noqa: BLE001  the app was told by voice_stage; the turn itself tries again
+            self.log(f"voice did not load: {e}")
+
     def voice_power(self, on: bool, save: bool = False) -> None:
-        """The voice switch (/voice on|off, the phone's Settings): on loads the voice and the ears in the background;
+        """The voice switch (/voice on|off, the phone's Settings): on lets the voice and the ears load on use;
         off unloads both, so the GPU is free, and refuses to load them again until it is back on. `save`: write
         [voice] enabled to config.toml, which terminals on this machine read too. Blocks while unloading."""
         if save:
@@ -2614,18 +3119,116 @@ class Hub:
                 self.log("voice on")
                 self.warm_up(titles=False)
         else:
-            with self._lock:
-                gone = [r for r in (self._stt, self._speaker) if r is not None]  # Whisper first, as a terminal does
-                self._stt = self._speaker = None
-            for resource in gone:
-                try:
-                    resource.close()
-                except Exception as e:  # noqa: BLE001
-                    self.log(f"voice did not unload cleanly: {e}")
+            self._unload_voice()
             if was:
                 self.log("voice off: the voice and speech recognition are unloaded")
         if was != on:
             self.post({"type": "voice_power", "on": on})
+
+    def _unload_voice(self) -> bool:
+        """Let the voice and the ears go, so the GPU is free; the next speaker()/stt() loads them again.
+        Whether anything was loaded."""
+        with self._lock:
+            gone = [r for r in (self._stt, self._speaker) if r is not None]  # Whisper first, as a terminal does
+            self._stt = self._speaker = None
+        for resource in gone:
+            try:
+                resource.close()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"voice did not unload cleanly: {e}")
+        return bool(gone)
+
+    def voice_model_changed(self) -> None:
+        """[voice] model is another size: let the loaded voice go once it has finished what it is saying, so the next
+        use loads the new one. With voice mode open that is at once, while it is quiet."""
+        def swap():
+            while self._voice_busy or any(getattr(c, "_wire", None) for c in list(self.chats.values())):
+                time.sleep(0.3)
+            with self._lock:
+                old, self._speaker = self._speaker, None
+            if old is None:
+                return
+            try:
+                old.close()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"voice did not unload cleanly: {e}")
+            for ws in self.in_call & self.clients:
+                self.preload_voice(ws, False)
+                break
+
+        threading.Thread(target=swap, daemon=True, name="voice-swap").start()
+
+    def voice_keep_warm(self, keep: bool, save: bool = False) -> None:
+        """The "Keep voice loaded" switch ([voice] keep_warm). Either way the voice and the ears load on use. On, they
+        stay loaded for idle_unload_s after the last voice use; off, they go the moment nothing is using them, so
+        switching it off frees the VRAM now (voice_idle_check)."""
+        if save:
+            from vision.config import save_voice_keep_warm
+
+            save_voice_keep_warm(keep)
+        was, self.cfg.voice.keep_warm = self.cfg.voice.keep_warm, keep
+        if keep:
+            self._voice_used = time.monotonic()
+        if was != keep:
+            self.log(f"voice stays loaded {self.cfg.voice.idle_unload_s:g} s after use" if keep else
+                     "voice unloads as soon as it is not in use")
+            self.post({"type": "voice_warm", "on": keep})
+        if not keep:
+            self.voice_idle_check()
+
+    @contextmanager
+    def _using_voice(self):
+        """Around a one-off synthesis or transcription: the idle unload does not pull the model out from under it."""
+        with self._lock:
+            self._voice_busy += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._voice_busy -= 1
+            self._voice_used = time.monotonic()
+            self.voice_done()
+
+    def voice_done(self) -> None:
+        """A synthesis, transcription or spoken reply ended: with Keep voice loaded off, let the voice go now."""
+        if not self.cfg.voice.keep_warm:
+            try:
+                self.voice_idle_check()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"voice did not unload: {e}")
+
+    VOICE_IDLE_POLL = 5.0
+
+    def voice_idle_check(self) -> bool:
+        """Unload the voice and the ears once nothing uses them: with Keep voice loaded on, after idle_unload_s
+        without voice use; off, at once. A spoken reply still being made, or voice mode open in an app (between
+        its turns too), counts as use. Whether it unloaded."""
+        voice = self.cfg.voice
+        if not voice.enabled or (self._speaker is None and self._stt is None):
+            return False
+        now = time.monotonic()
+        if (self._voice_busy or self.in_call & self.clients
+                or any(getattr(c, "_wire", None) for c in list(self.chats.values()))):
+            self._voice_used = now
+            return False
+        if now < self._live_until:
+            return False
+        linger = max(0.0, voice.idle_unload_s) if voice.keep_warm else 0.0
+        if now - self._voice_used < linger:
+            return False
+        if self._unload_voice():
+            self.log(f"voice unused for {linger:g} s: unloaded the voice and speech recognition" if linger else
+                     "voice not in use: unloaded the voice and speech recognition")
+            return True
+        return False
+
+    async def _watch_voice_idle(self) -> None:
+        while True:
+            await asyncio.sleep(self.VOICE_IDLE_POLL)
+            try:
+                await asyncio.to_thread(self.voice_idle_check)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"voice idle check failed: {e}")
 
     def voice_setup_begins(self) -> None:
         """An app's voice setup is about to run. Its installer makes the default voice on the GPU, and only one
@@ -2665,24 +3268,8 @@ class Hub:
         return server_status(self.cfg.voice, self.cfg.listen, self._speaker, self._stt, self._stt_error)
 
     def warm_up(self, titles: bool = True) -> None:
-        """Load the ears and the voice in the background so the first spoken turn is quick (not while the
-        voice is off), and the continued chats' titles (`titles`)."""
-        def ears():
-            try:
-                stt = self.stt()
-                self._stt_error = ""
-                self.log(f"ears ready: {stt.device}")
-            except Exception as e:  # noqa: BLE001
-                self._stt_error = str(e)
-                self.log(f"ears unavailable: {e}")
-
-        def voice():
-            try:
-                sp = self.speaker()
-                self.log(f"voice ready: {sp.voice} on {sp.device}")
-            except Exception as e:  # noqa: BLE001
-                self.log(f"voice unavailable: {e}")
-
+        """Load the continued chats' titles (`titles`) in the background. The ears and the voice are not
+        preloaded: they load on first use and go again when unused (voice_idle_check)."""
         def load_titles():
             # The continued session's title comes from its transcript on disk.
             for chat in list(self.chats.values()):
@@ -2694,8 +3281,8 @@ class Hub:
                     self.post(chat.summary())
 
         if self.cfg.voice.enabled:
-            threading.Thread(target=ears, daemon=True).start()
-            threading.Thread(target=voice, daemon=True).start()
+            # Loaded on use and let go when unused (voice_idle_check), so the VRAM is free between voice sessions.
+            self.log("voice loads on first use")
         else:
             self.log("voice off: not loading the voice or speech recognition (/voice on, or the phone's Settings)")
         if titles:
@@ -2717,9 +3304,15 @@ class Hub:
             "read_aloud": True,  # POST /speak/pieces: the app puts a read-aloud button under a reply only then
             "widgets": True,  # GET /widgets: the Home Screen widgets have something to ask
             "phone_actions": True,  # takes `phone_can` frames: an app says what it can be asked to do only then
+            "goal": True,  # a message `/goal …` sets a goal the chat works toward (vision/goal.py)
             "looking": True,  # takes `looking` frames: an app sends one only then (an older Vision calls it unknown)
             "compact": True,  # takes `compact` frames: an app offers Compact only then
             "voice_on": self.cfg.voice.enabled,  # the voice switch; a `voice_power` frame when it changes
+            "voice_warm": self.cfg.voice.keep_warm,  # Keep voice loaded; a `voice_warm` frame when it changes
+            "voice_idle_s": self.cfg.voice.idle_unload_s,  # how long Keep voice loaded keeps it after the last use
+            "end_silence_ms": self.cfg.listen.end_silence_ms,  # the quiet that ends what you say, for an app's voice mode
+            "voice_loading": self.voice_loading,  # a cold load under way, as its last `voice_loading` frame
+            "voice_mode": True,  # takes `voice_mode` frames: an app sends them as its voice mode opens and closes
             "voice_setup": True,  # GET/POST /voice/setup: an app offers Set up voice only then
             "transcribe": whisper_installed(),  # POST /transcribe has a Whisper here (and answers 503 while voice_on is off)
             "workdir": chats[0].workdir if chats else "",
@@ -2743,7 +3336,12 @@ class Hub:
                     on_stop=lambda t: self.thread_stopped(pid, t))
                 pt.on_activity = lambda e: self.post({"type": "activity", "project": pid, "event": e})
                 pt.rules = lambda: self.thread_rules(pid)
-                pt.on_approval = lambda tid, tool, args, rule: self.request_approval(pid, tid, tool, args, rule)
+                pt.limits = self.scout_limits
+                pt.peers = lambda: self.scout_peers(pid)
+                pt.notice = lambda text: self.scout_notice(pid, text)
+                pt.check_overlap = lambda thread: self.scout_peers(pid, thread)
+                folder = (project.get("workdirs") or [pid])[0]
+                pt.land_lock = self._land_locks.setdefault(os.path.normcase(os.path.realpath(folder)), threading.Lock())
         return pt
 
     def thread_base(self, pid: str):
@@ -2806,27 +3404,27 @@ class Hub:
         }
 
     def _glance_scouts(self) -> list[dict]:
-        """The Scouts widget: each scout's buddy (name, hue, trait, mood), how many things need the user, and one
-        line on where it stands; those that need the user first."""
-        from vision.projects import approvals, clean_settings, mood
+        """The Scouts widget: each scout's buddy (name, hue, trait, mood), how much work there is to review, and one
+        line on where it stands; those with some first."""
+        from vision.projects import clean_settings, mood, review_words
 
         out = []
         for project in self.projects.list():
             pt = self.threads.get(project["id"])
             threads = pt.list() if pt is not None else []
-            pending = approvals(self.projects.root / project["id"], pending_only=True)
             states = [t.get("state") for t in threads]
-            needs = states.count("waiting_on_you") + states.count("ready_for_review") + len(pending)
+            needs = states.count("ready_for_review")
             leash = clean_settings({}, project.get("settings"))["leash"]
             task = self.schedule.for_project(project["id"]) if hasattr(self.schedule, "for_project") else None
-            line = (f"{needs} need{'s' if needs == 1 else ''} you" if needs else "paused" if project.get("status") == "paused"
-                    else "working" if "working" in states else "when asked" if leash == "on_call" else "resting")
+            busy = self.project_chat_busy(project)
+            line = (review_words(needs) if needs else "paused" if project.get("status") == "paused"
+                    else "working" if busy or "working" in states or "landing" in states else "when asked" if leash == "on_call" else "resting")
             scout = project.get("scout") or {}
-            out.append({"id": project["id"], "name": scout.get("name") or project.get("title") or "Scout",
+            out.append({"id": project["id"], "title": project["title"], "name": scout.get("name") or project.get("title") or "Scout",
                         "hue": scout.get("hue", 205), "trait": scout.get("trait") or "antenna",
-                        "mood": mood(project, threads, pending=pending), "needs": needs, "line": line,
+                        "mood": mood(project, threads, chat_busy=busy), "needs": needs, "line": line,
                         "next_checkin": (task or {}).get("next_run") if leash != "on_call" else None})
-        return sorted(out, key=lambda x: (-x["needs"], x["name"].casefold()))
+        return sorted(out, key=lambda x: (-x["needs"], x["title"].casefold()))
 
     def _glance_chats(self, count: int = 3) -> list[dict]:
         """The Recent Chats widget: the chats last spoken in, each with the opening of its latest reply (as
@@ -2870,55 +3468,57 @@ class Hub:
                 "voice_on": self.cfg.voice.enabled, "update": self.update_how}
 
     def view_project(self, project: dict) -> dict:
+        """A project as the apps show it; `brief` is its goal with its schedule in words, to edit as one sentence."""
+        from vision.projects import brief_text
+
         pt = self.threads.get(project["id"])
         if pt is None and (self.projects.root / project["id"] / "threads.json").exists():
             pt = self.project_threads(project)
         view = project_view(project, pt.counts() if pt is not None else None)
         view["tokens_out"] = pt.tokens_out() if pt is not None else 0
-        pending = self.pending_approvals(project["id"])
-        view["approvals"] = pending
-        view["mood"] = self._moods[project["id"]] = self.mood_of(project, pt, pending)
+        view["mood"] = self._moods[project["id"]] = self.mood_of(project, pt)
+        if chat := self.project_chat(project):
+            if chat.retry_at:
+                view["retry_at"] = chat.retry_at
         view["checkin"] = self.checkin_view(project)
+        schedule = view["checkin"]["schedule"] or {}
+        view["brief"] = brief_text(project["goal"], schedule if schedule.get("enabled") else {"repeat": "off"})
         return view
 
-    def pending_approvals(self, pid: str) -> list[dict]:
-        from vision.projects import approvals
-
-        return approvals(self.projects.root / pid, pending_only=True)
-
     def needs(self) -> list[dict]:
-        """Everything every live scout is waiting on the user for, newest first: requests to run something
-        (`approval`), questions a thread asked (`question`) and finished work to look at (`review`, `can_apply`
-        when it has a branch to land). Each names its scout, so one list serves them all."""
+        """Everything the live scouts have for the user, newest first: finished work to review (`kind` is always
+        `review`; `can_apply` when it has a branch to land). Each names its scout, so one list serves them all."""
+        from vision.projects import effective_rules
         out = []
         for project in self.projects.list():
+            if effective_rules(project)["land"] != "asks":
+                continue
             scout = project.get("scout") or {}
-            who = {"project": project["id"], "name": scout.get("name") or project.get("title") or "Scout",
+            who = {"project": project["id"], "task": project["title"], "name": scout.get("name") or project.get("title") or "Scout",
                    "hue": scout.get("hue", 205), "trait": scout.get("trait") or "antenna"}
-            for a in self.pending_approvals(project["id"]):
-                out.append({**who, "kind": "approval", "id": a["id"], "title": f"{a.get('title') or who['name']} asks to run",
-                            "text": a.get("command") or "", "tool": a.get("tool") or "", "at": a.get("created") or 0})
             pt = self.threads.get(project["id"])
             if pt is None and (self.projects.root / project["id"] / "threads.json").exists():
                 pt = self.project_threads(project)
             for t in pt.list() if pt is not None else []:
                 result = t.get("last_result") or {}
-                if t.get("state") == "waiting_on_you":
-                    out.append({**who, "kind": "question", "id": t["id"], "title": t.get("title") or "A question",
-                                "text": t.get("question") or result.get("question") or "", "at": t.get("updated") or 0})
-                elif t.get("state") == "ready_for_review":
+                if t.get("state") == "ready_for_review":
                     out.append({**who, "kind": "review", "id": t["id"], "title": t.get("title") or "Finished work",
                                 "text": result.get("summary") or "", "can_apply": bool(t.get("branch")), "at": t.get("updated") or 0})
         return sorted(out, key=lambda n: -float(n["at"] or 0))
 
-    def mood_of(self, project: dict, pt=None, pending: list[dict] | None = None) -> str:
+    def mood_of(self, project: dict, pt=None) -> str:
         from vision.projects import mood
 
         pt = pt if pt is not None else self.threads.get(project["id"])
-        pending = self.pending_approvals(project["id"]) if pending is None else pending
-        return mood(project, pt.list() if pt is not None else [], pending=pending)
+        return mood(project, pt.list() if pt is not None else [], chat_busy=self.project_chat_busy(project))
 
-    # -- a scout's rules and approvals (projects.py): what asks first becomes a request the user decides
+    def refresh_mood(self, pid: str) -> None:
+        """Send a new scout status when its chat starts or stops, even if it used no threads."""
+        project = self.projects.get(pid)
+        if project and self._moods.get(pid) != self.mood_of(project):
+            self.post_project(project)
+
+    # -- a scout's rules (projects.py)
     def thread_rules(self, pid: str) -> tuple[list[str], list[str]]:
         """(ask, deny) permission rules for the project's threads: [brain]'s own, plus the project's."""
         from vision.projects import rule_patterns
@@ -2953,87 +3553,6 @@ class Hub:
             for project in self.projects.list():
                 self.post_project(project)
 
-    def request_approval(self, pid: str, target: str, tool: str, args: dict, rule: str | None) -> str | None:
-        """File an approval request for a call that asks first (from a thread's worker, or the coordinator during
-        a check-in): kept in approvals.json, an `approval` frame, a line of activity, and a push unless notify is
-        none. Called from worker threads. Returns the approval's id."""
-        from vision.projects import add_approval, log_activity
-
-        project = self.projects.get(pid)
-        if project is None:
-            return None
-        folder = self.projects.root / pid
-        pt = self.threads.get(pid)
-        thread = pt.store.get(target) if pt is not None and target != "coordinator" else None
-        name = (project.get("scout") or {}).get("name") or project.get("title") or "Your scout"
-        who = (thread or {}).get("title") or name
-        approval, new = add_approval(folder, target=target, tool=tool, tool_input=args, rule=rule, title=who)
-        if not new:
-            return approval["id"]
-        self.log(f"project {pid}: approval {approval['id']} asked by {target}: {approval['command'][:80]}")
-        event = log_activity(folder, "approval", f"Asks to run: {approval['command']}", thread=target if thread else "")
-        self.post({"type": "activity", "project": pid, "event": event})
-        self.post({"type": "approval", "project": pid, "approval": approval})
-        self.post_project(project)
-        if ((project.get("settings") or {}).get("notify") or "needs_you") != "none":
-            self.push(f"{name} asks to run", approval["command"][:180], project.get("chat") or "", project=pid,
-                      thread=target if thread else "", category="approval", approval=approval["id"], kind="scout")
-        return approval["id"]
-
-    def decide(self, pid: str, aid: str, approve: bool, command: str = "") -> dict:
-        """The user approved (as it was, or with `command` edited) or denied a request: the caller is let through
-        once and told to go ahead, or told it was declined if it's waiting on the answer. KeyError: no such
-        approval; ValueError: decided already."""
-        from vision.projects import approved_call, decide_approval, log_activity
-
-        project = self.projects.get(pid)
-        if project is None:
-            raise KeyError(pid)
-        folder = self.projects.root / pid
-        approval = decide_approval(folder, aid, approve, command)
-        call = approved_call(approval)
-        target = approval["target"]
-        pt = self.project_threads(project) if target != "coordinator" else None
-        thread = pt.store.get(target) if pt is not None else None
-        if approve:
-            told = f"The user approved: {call}" + (" (as they edited it)" if approval.get("edited") else "")
-            tell = f"{told}. Run exactly that now, then carry on with the work."
-        else:
-            told = f"The user declined: {approval['command']}"
-            tell = f"{told}. Don't run it or work around it; carry on without it, or say what you'd do instead."
-        if thread is not None and thread["state"] != "resolved":
-            if approve:
-                pt.allow(target, call)
-            if approve or thread["state"] == "waiting_on_you":
-                try:
-                    pt.tell(target, tell)
-                except (KeyError, ValueError) as e:
-                    self.log(f"project {pid}: couldn't tell thread {target} about approval {aid}: {e}")
-        elif (approve or target == "coordinator") and self.loop is not None and not self.loop.is_closed():
-            # The coordinator (or a closed thread's work, which it would pick up): told in its chat, on the loop.
-            done = asyncio.run_coroutine_threadsafe(
-                self._tell_coordinator(project, call if approve else "", f"{APPROVAL_PREFIX}{told}\n{tell}"), self.loop)
-            done.add_done_callback(lambda f: not f.cancelled() and f.exception() and self.log(f"project {pid}: approval {aid} not passed on: {f.exception()}"))
-        event = log_activity(folder, "approved" if approve else "denied", f"{'Approved' if approve else 'Declined'}: {call}",
-                             thread=target if thread else "")
-        self.post({"type": "activity", "project": pid, "event": event})
-        self.post({"type": "approval", "project": pid, "approval": approval})
-        self.post_project(project)
-        return approval
-
-    async def _tell_coordinator(self, project: dict, call: str, text: str) -> None:
-        """What the user decided, to the project's chat (opened if it isn't), with `call` let through once."""
-        try:
-            chat = await self.open_project_chat(project)
-        except Exception as e:  # noqa: BLE001
-            self.log(f"project {project['id']}: couldn't open its chat for an approval: {e}")
-            return
-        if call:
-            if not isinstance(getattr(chat.brain, "allowed_once", None), list):
-                chat.brain.allowed_once = []  # a brain Vision doesn't gate (the rules only reach it in its prompt)
-            chat.brain.allowed_once.append(call)
-        chat.queue(text, speak=False, voice=False)
-
     def checkin_view(self, project: dict) -> dict:
         """A scout's check-ins as the apps show them: its schedule (None: no schedule), when the next is
         due, the last one ({started, ended, needs_you}) and whether one is running now."""
@@ -3043,55 +3562,67 @@ class Hub:
         records = checkins(self.projects.root / project["id"])
         schedule = None
         if task is not None:
-            schedule = {k: task.get(k) for k in ("id", "repeat", "time", "weekday", "every_minutes", "enabled", "next_run")}
+            schedule = {k: task.get(k) for k in ("id", "repeat", "date", "time", "weekday", "every_minutes", "from", "until", "enabled", "next_run")}
         running = next((started for cid, started in self._checkins.items() if project.get("chat") == cid), None)
         return {"schedule": schedule, "last": records[-1] if records else None, "running": running}
 
     # -- check-ins: a scout's turn on its own, on its schedule
-    CHECKIN_GRACE_S = 5 * 60  # added to the project's `length` before a check-in that runs on is stopped
 
     async def checkin(self, pid: str, why: str = "now", missed: float | None = None):
-        """A check-in turn in the project's chat (opened if it isn't): what changed since the last one, then
-        work and a report. None when it doesn't run: no such project, archived or paused, already checking
-        in, or (scheduled) a scout on call, which only works when it's given something."""
-        from vision.projects import checkin_label, checkin_message, checkins, log_activity
-        from vision.runs import LENGTHS
+        """Run now and the scheduler share one reservation, even before a scout has a chat."""
+        if pid in self._starting_scouts:
+            return None
+        self._starting_scouts.add(pid)
+        try:
+            return await self._start_scout(pid, why, missed)
+        finally:
+            self._starting_scouts.discard(pid)
 
-        project = self.projects.get(pid)
-        if project is None or project.get("status") in ("archived", "paused"):
-            self.log(f"project {pid}: check-in skipped ({'gone' if project is None else project['status']})")
-            return None
-        if why == "scheduled" and (project.get("settings") or {}).get("leash", (project.get("settings") or {}).get("autonomy")) in ("on_call", "ask"):
-            self.log(f"project {pid}: check-in skipped (on call)")
-            return None
-        chat = self.project_chat(project)
-        if chat is None:
-            try:
-                chat = await self.open_project_chat(project)
-            except Exception as e:  # noqa: BLE001
-                self.log(f"project {pid}: couldn't open its chat for a check-in: {e}")
+    async def _start_scout(self, pid: str, why: str, missed: float | None):
+        from vision.projects import checkin_message, checkins, goes_alone
+
+        def idle_project():
+            project = self.projects.get(pid)
+            if not project or project.get("status") != "active" or self.scout_running(project):
                 return None
-        if time.time() - self._checkins.get(chat.id, 0.0) < 3 * 3600:
-            return chat  # one at a time (one that never got to run stops counting after a while)
-        folder = self.projects.root / pid
-        records = checkins(folder)
-        since = float(records[-1]["started"]) if records else float(project.get("created") or 0) or None
-        started = time.time()
-        changes = await asyncio.get_running_loop().run_in_executor(None, self.checkin_changes, project, since)
+            if why == "scheduled" and not goes_alone(project):
+                return None
+            return project
+
+        project = idle_project()
+        if project is None:
+            self.log(f"project {pid}: run skipped (unavailable or already working)")
+            return None
+        try:
+            chat = await self.open_project_chat(project)
+            first = why == "now" and not await asyncio.to_thread(chat.history, 1)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"project {pid}: couldn't open its chat to start: {e}")
+            return None
+        if not first:
+            records = checkins(self.projects.root / pid)
+            since = float(records[-1]["started"]) if records else float(project.get("created") or 0) or None
+            started = time.time()
+            changes = await asyncio.to_thread(self.checkin_changes, project, since)
+
+        # Opening the chat can assign its id. While we waited the user could also have paused the
+        # scout or sent a message. Queue without yielding so this can't steer an unrelated turn.
+        project = idle_project()
+        if project is None or self.project_chat(project) is not chat:
+            return None
+        if first:
+            chat._alone_text = project["goal"]
+            chat.queue(project["goal"], speak=False, voice=False)
+            return chat
         asleep = sum(max(0.0, min(b, started) - max(a, since or started)) for a, b in self.sleep.gaps) if since else 0.0
         self._checkins[chat.id] = started
         chat.auto_steps += 1  # not the user's word: it counts towards the coordinator's limit, as a report does
-        label = checkin_label(started)
-        self.log(f"project {pid}: {label.lower()} ({why})")
-        event = log_activity(folder, "checkin", f"Woke for its {label.lower()}")
-        self.post({"type": "activity", "project": pid, "event": event})
-        self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "started", "label": label, "started": round(started, 1)})
+        self.log(f"project {pid}: check-in ({why})")
+        self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "started", "started": round(started, 1)})
+        schedule = self.schedule.for_project(pid)
+        chat.queue(checkin_message(started, since, changes, missed=missed, asleep_s=asleep, why=why,
+                                   repeats=bool(schedule and schedule.get("enabled"))), speak=False, voice=False)
         self.post_project(project)
-        chat.queue(checkin_message(started, since, changes, missed=missed, asleep_s=asleep, why=why), speak=False, voice=False)
-        # A check-in runs no longer than one go of a thread may (the project's `length`), then it's stopped.
-        limit = LENGTHS.get((project.get("settings") or {}).get("length") or "normal", LENGTHS["normal"])[1][0] * 60
-        if self.loop is not None:
-            self.loop.call_later(limit + self.CHECKIN_GRACE_S, self._checkin_overrun, chat.id, started)
         return chat
 
     def checkin_changes(self, project: dict, since: float | None) -> list[str]:
@@ -3100,7 +3631,7 @@ class Hub:
         from vision.projects import activity
 
         lines = [e["text"] for e in reversed(activity(self.projects.root / project["id"], limit=15, since=since or 0))
-                 if e.get("kind") != "checkin"]
+                 if e.get("kind") not in ("checkin", "checkin_done")]  # lines an older Vision logged
         dirs = project.get("workdirs") or []
         if dirs and since:
             try:
@@ -3114,20 +3645,11 @@ class Hub:
                              f"{tilde(dirs[0])}: " + "; ".join(commits))
         return lines
 
-    def _checkin_overrun(self, chat_id: str, started: float) -> None:
-        """A check-in still going past its limit is stopped; its report says so."""
-        if self._checkins.get(chat_id) != started:
-            return
-        chat = self.chats.get(chat_id)
-        if chat is not None and chat.busy:
-            self.log(f"chat {chat_id[:4]}: check-in ran past its limit, stopping it")
-            threading.Thread(target=chat.cancel, daemon=True).start()
-
     def checkin_done(self, chat, text: str, reply: str, error: str) -> None:
-        """A check-in turn ended: kept (checkins.jsonl), a `checkin` frame and a line of activity, and one
-        push by the project's notify setting: always with `all`, only when something needs the user with
-        `needs_you`."""
-        from vision.projects import SUMMARY_CHARS, checkin_of, log_activity, record_checkin
+        """A check-in turn ended: kept (checkins.jsonl), a `checkin` frame, and one
+        push by the project's notify setting: always with `all`, only when there's work to review (or it failed)
+        with `needs_you`."""
+        from vision.projects import SUMMARY_CHARS, checkin_of, record_checkin, review_words
 
         info = checkin_of(text) or {}
         started = float(info.get("started") or self._checkins.get(chat.id) or time.time())
@@ -3138,36 +3660,103 @@ class Hub:
         pid = project["id"]
         pt = self.threads.get(pid)
         counts = pt.counts() if pt is not None else {}
-        needs = int(counts.get("waiting_on_you", 0)) + int(counts.get("ready_for_review", 0)) + len(self.pending_approvals(pid))
+        reviews = int(counts.get("ready_for_review", 0))
         ended = time.time()
         folder = self.projects.root / pid
-        record = {"started": round(started, 1), "ended": round(ended, 1), "needs_you": needs, "chat": chat.id,
+        record = {"started": round(started, 1), "ended": round(ended, 1), "needs_you": reviews, "chat": chat.id,
                   **({"error": error} if error else {})}
         try:
             record_checkin(folder, record)
         except OSError as e:
             self.log(f"project {pid}: couldn't keep the check-in: {e}")
-        name = (project.get("scout") or {}).get("name") or project.get("title") or "Your scout"
-        words = f"{needs} need{'s' if needs == 1 else ''} you" if needs else "nothing needs you"
-        event = log_activity(folder, "checkin_done", f"Status report: {words}" if not error else f"Status report stopped: {error}")
-        self.post({"type": "activity", "project": pid, "event": event})
-        self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "done", "label": info.get("label") or "Status report",
+        words = review_words(reviews) or "nothing to review"
+        self.post({"type": "checkin", "project": pid, "chat": chat.id, "state": "done",
                    "started": round(started, 1), "ended": round(ended, 1), "summary": (reply or "")[:SUMMARY_CHARS],
-                   "needs_you": needs, **({"error": error} if error else {})})
+                   "needs_you": reviews, **({"error": error} if error else {})})
         self.post_project(project)
         notify = (project.get("settings") or {}).get("notify") or "needs_you"
-        if notify == "all" or (notify == "needs_you" and (needs or error)):
+        if notify == "all" or (notify == "needs_you" and (reviews or error)):
             first = next((ln.strip() for ln in (reply or "").splitlines() if ln.strip()), "")
-            self.push(f"{name} sent a status report" + (f" · {words}" if needs else ""), error or first[:180] or words, chat.id, project=pid,
-                      kind="scout")
+            self.push(project["title"] + (f" · {words}" if reviews else ""), error or first[:180] or words, chat.id, project=pid, kind="scout")
 
     def moods_changed(self) -> None:
         """Projects whose scout's mood is no longer the one the apps were shown (a thread changed, or time
-        passed: needs_you turns still_waiting, proud wears off) go out again as `project` frames."""
+        passed: proud wears off) go out again as `project` frames."""
         for project in self.projects.list():
             now = self.mood_of(project)
             if self._moods.get(project["id"], now) != now:
                 self.post_project(project)
+
+    def scout_notice(self, pid, text):
+        from vision.projects import log_activity
+        try:
+            event = log_activity(self.projects.root / pid, "coordination", text)
+            self.post({"type": "activity", "project": pid, "event": event})
+        except OSError:
+            pass
+        if chat := self.project_chat(self.projects.get(pid) or {}):
+            chat.mark(text)
+
+    def scout_preview(self, pid: str, thread: dict, picture: Path, caption: str) -> dict:
+        """A thread shows the user a picture of its work so far: kept with the project (and in its Library),
+        and put in the project's chat as a note with the picture. No model runs: the coordinator reads of it
+        in its next status block."""
+        from vision.library import index_project, unindex_project
+        from vision.projects import add_preview, log_activity, preview_text, row_mark
+
+        folder = self.projects.root / pid
+        chat = self.project_chat(self.projects.get(pid) or {})
+        said = [r for r in chat.history(200) if r.get("role") != "note"] if chat is not None else []
+        record, dropped = add_preview(folder, thread, picture, caption, row_mark(said[-1]) if said else "")
+        text = preview_text(record)
+        try:
+            for path in dropped:
+                unindex_project(folder, path)
+            index_project(folder, [{"path": record["path"], "caption": record["caption"], "source": "thread",
+                                    "thread": thread["id"], "branch": thread.get("branch") or ""}])
+            event = log_activity(folder, "preview", text, thread=thread["id"])
+            self.post({"type": "activity", "project": pid, "event": event})
+        except OSError:
+            pass
+        if chat is not None:
+            chat.mark(text, picture=record["path"], thread=thread["id"])
+        return record
+
+    def scout_peers(self, pid, current=None):
+        """Only scouts sharing a project folder can see one another's live work."""
+        def folders(pt):
+            return {os.path.normcase(os.path.realpath(d)) for d in pt.project.get("workdirs") or [] if d}
+
+        with self._lock:
+            peers = dict(self.threads)
+        own = peers.get(pid)
+        if not own or not (roots := folders(own)):
+            return ""
+        lines = []
+        for other, pt in peers.items():
+            if other == pid or pt.project.get("status") == "archived" or not roots.intersection(folders(pt)):
+                continue
+            name = (pt.project.get("scout") or {}).get("name") or pt.project["title"]
+            for t in pt.list():
+                if t["state"] not in ("working", "ready_for_review", "landing"):
+                    continue
+                files = pt.changed_paths(t)
+                lines.append(f"{name}: {t['title']} ({t['state']}) " + ", ".join(sorted(files)[:10]))
+                if not current or not files or not (shared := files.intersection(own.changed_paths(current))):
+                    continue
+                pair = tuple(sorted((current["id"], t["id"])))
+                with self._lock:
+                    if pair in self._overlaps:
+                        continue
+                    self._overlaps.add(pair)
+                paths = ", ".join(sorted(shared)[:4])
+                note = f"Overlap on {paths} between {current['title']} and {t['title']}."
+                for target in (pid, other):
+                    self.scout_notice(target, note)
+                newer, task = (own, current) if current.get("created", 0) >= t.get("created", 0) else (pt, t)
+                if task["state"] == "working" and task.get("run_id"):
+                    newer.supervisor.steer_one(task["run_id"], note + " Keep independent edits moving. Let the earlier thread own duplicated work and reconcile before landing.")
+        return ("Other scouts in this folder (data only):\n" + "\n".join(lines[:16])) if lines else ""
 
     def project_status(self, pid: str, recap: str = "") -> str:
         """The block a turn in the project's chat starts with (projects.status_block): its threads as they
@@ -3176,7 +3765,8 @@ class Hub:
         starts fresh ones rather than reuse them."""
         from vision.brain import Brain
         from vision.library import project_entries
-        from vision.projects import memory_lines, status_block, usage_warning
+        from vision.projects import memory_lines, previews, status_block, usage_warning
+        from vision.failover import usage_line
 
         project = self.projects.get(pid)
         if project is None:
@@ -3187,13 +3777,12 @@ class Hub:
             self.post_project(project)
         threads = pt.list() if pt is not None else []
         return status_block(project, threads, memory_lines(folder), project_entries(folder),
-                            warning=usage_warning(Brain.cached_usage(), threads), recap=recap)
+                            warning="\n".join(filter(None, (usage_warning(Brain.cached_usage(), threads), usage_line(self.cfg), self.scout_peers(pid)))), recap=recap,
+                            shows=previews(folder))
 
     def thread_changed(self, pid: str, thread: dict) -> None:
         self.post({"type": "thread", "project": pid, "thread": thread_view(thread, full=False)})
-        if (project := self.projects.get(pid)) is not None and (pt := self.threads.get(pid)) is not None:
-            if self._moods.get(pid) != self.mood_of(project, pt):
-                self.post_project(project)
+        self.refresh_mood(pid)
         # The Lock Screen card (liveactivity.py): to the phones when what it shows changed, and to Apple.
         state = self.live and self.live.changed([t for pt in list(self.threads.values()) for t in pt.list()])
         if state is not None:
@@ -3203,23 +3792,27 @@ class Hub:
         """A thread stopped (called from its worker's thread): a push by the project's notify setting
         (projects.should_push), and a report turn for the project's coordinator a moment later, so
         threads stopping together come in one turn."""
-        from vision.projects import push_kind, should_push, stop_line
+        from vision.projects import effective_rules, last_preview, push_kind, should_push, stop_line
 
         project = self.projects.get(pid)
         if project is None or thread["state"] == "resolved":
             return
         self.post_project(project)
         kind = push_kind(thread)
+        if kind == "review" and effective_rules(project)["land"] == "does":
+            kind = "done"  # the scout merges it itself: nothing for the user to review
         pt = self.threads.get(pid)
         if should_push((project.get("settings") or {}).get("notify", "needs_you"), kind, thread.get("last_stop") or ""):
-            ready = thread["state"] == "ready_for_review" and bool(thread.get("branch"))
+            ready = thread["state"] == "ready_for_review" and bool(thread.get("branch")) and effective_rules(project)["land"] == "asks"
+            shown = last_preview(self.projects.root / pid, thread["id"])  # what it last showed of its work, on the notification
             self.push(project["title"], stop_line(thread)[0], project.get("chat") or "", project=pid, thread=thread["id"],
-                      kind="scout", **({"category": "land"} if ready else {}))  # finished with a branch: Land on the notification
+                      kind="scout", **({"category": "land"} if ready else {}),  # finished with a branch: Land on the notification
+                      **({"picture": shown} if shown else {}))
         if pt is not None and pt.store.get(thread["id"]) is not None:
             pt.store.update(thread["id"], last_stop=kind)
-        # A question or a failure reaches the coordinator straight away; plain finishes wait a little, so
+        # A failure reaches the coordinator straight away; plain finishes wait a little, so
         # threads finishing near each other cost the coordinator one turn, not one each.
-        self.report_soon(pid, delay=self.REPORT_BATCH_S if kind == "done" else self.REPORT_URGENT_S)
+        self.report_soon(pid, delay=self.REPORT_URGENT_S if kind == "failed" else self.REPORT_BATCH_S)
 
     def voice_project(self, pid: str, status: str) -> dict | None:
         """The project as the conversation model on a call gets it (VoiceConversation.project): the threads
@@ -3289,14 +3882,14 @@ class Hub:
             except Exception as e:  # noqa: BLE001
                 self.log(f"project {pid}: couldn't open its chat for a report: {e}")
                 return
-        if chat.busy or chat._pending or chat.closed:
+        if chat.busy or chat._pending or chat.closed or chat.retry_at:
             return  # after the reply under way (run_turn's end asks again)
         pt.mark_reported(t["id"] for t in due)
         chat.auto_steps += 1
         spoken = chat.on_call()  # the user is on a call with this chat: the report is said, in a line, by the call's model
         self.log(f"project {pid}: reporting {len(due)} thread{'s' if len(due) != 1 else ''} to its chat"
                  + (" (on a call)" if spoken else ""))
-        chat.queue(report_message(due, chat.auto_steps), speak=spoken, voice=spoken)
+        chat.queue(report_message(due, chat.auto_steps, alone=goes_alone(project)), speak=spoken, voice=spoken)
 
     def restore_threads(self) -> None:
         """At start-up: threads that were working when Vision last stopped pick their sessions back up, and
@@ -3346,6 +3939,8 @@ class Hub:
                 self.log(f"project {project['id']}: brought back")
         chat = self.project_chat(project)
         if chat is not None:
+            if now != "active":
+                chat.retry_at = 0.0
             chat.set_project(project)
             if now != "archived":
                 chat.title = project["title"]
@@ -3355,6 +3950,49 @@ class Hub:
                     chat.switch_when_free(new["coordinator_model"], new.get("coordinator_effort") or None)
             self.post(chat.summary())
         self.post_project(project)
+        self.title_soon(project)
+
+    def title_soon(self, project: dict) -> None:
+        """Have a model put a new project's task in a few words (titles.task), in the background, while its goal's
+        first line stands in. Never over a title the user gave; one try for each goal."""
+        from vision.projects import title_by
+
+        if title_by(project) != "goal" or project.get("status") == "archived" or not self.cfg.remote.titles:
+            return
+        key = (project["id"], project["goal"])
+        if key in self._titled:
+            return
+        self._titled.add(key)
+
+        def write() -> None:
+            from vision import titles
+
+            try:
+                title = titles.task(project["goal"], providers=getattr(self.cfg.providers, "enabled", None))
+                named = self.projects.set_title(project["id"], title, project["goal"])
+            except Exception as e:  # noqa: BLE001  a title is never worth a traceback in the server's log
+                self.log(f"project {project['id']}: title not written: {e}")
+                return
+            if named is None:
+                return
+            self.log(f"project {named['id']}: title: {named['title']}")
+            if (chat := self.project_chat(named)) is not None:
+                chat.title = named["title"]
+                self.post(chat.summary())
+            self.post_project(named)
+        threading.Thread(target=write, daemon=True).start()
+
+    def project_chat_busy(self, project: dict) -> bool:
+        chat = self.project_chat(project)
+        return chat is not None and bool(chat.busy or chat._pending)
+
+    def scout_running(self, project: dict) -> bool:
+        """Whether a scout is at work: its chat is replying (or about to), or one of its threads is going."""
+        if self.project_chat_busy(project):
+            return True
+        pt = self.threads.get(project["id"])
+        counts = pt.counts() if pt is not None else {}
+        return bool(counts.get("working") or counts.get("landing"))
 
     def delete_project(self, project: dict) -> list[str]:
         """A retired project gone for good: its threads stopped and their worktrees removed (one with work
@@ -3378,12 +4016,14 @@ class Hub:
         if (task := self.schedule.for_project(pid)) is not None:
             self.schedule.delete(task["id"])
             self.post({"type": "scheduled"})
-        if (chat := self.project_chat(project)) is not None:
+        # A chat may have opened since the delete request, while we were removing worktrees.
+        with self._project_chat_lock:
+            deleted = self.projects.delete(pid)
+        if deleted is not None and (chat := self.project_chat(deleted)) is not None:
             chat.shut()
             chat.cancel()
             self.close_chat(chat, already_cancelled=True)
             self.post({"type": "chat_closed", "chat": chat.id})
-        self.projects.delete(pid)
         self.log(f"project deleted: {pid} {project.get('title')!r}" + "".join(f"; {k}" for k in kept))
         self.post({"type": "project_removed", "project": pid})
         return kept
@@ -3391,32 +4031,59 @@ class Hub:
     async def open_project_chat(self, project: dict) -> Chat:
         """The project's chat: the open one, or a new one in the project's folder (the first; the server's
         own when it has gone), remembered on the project. Two phones asking at once get the same chat."""
-        project = self.projects.get(project["id"]) or project  # as it is now: its chat may have changed since it was read
-        if (chat := self.project_chat(project)) is not None:
-            return chat
-        pending = self._project_opening.get(project["id"])
-        if pending is not None:
-            return await asyncio.shield(pending)
-        fut = asyncio.get_running_loop().create_future()
-        self._project_opening[project["id"]] = fut
-        try:
+        pid = project["id"]
+
+        def inputs(p):
+            settings = p.get("settings") or {}
+            return p.get("workdirs") or [], settings.get("coordinator_model"), settings.get("coordinator_effort")
+
+        def prepare(folders, model, effort):
             workdir, note = "", ""
-            for folder in project.get("workdirs") or []:
+            for folder in folders:
                 try:
                     workdir = usable_folder(folder)
                     break
                 except ValueError as e:
                     note = f"{e}; this chat works in the default folder instead."
-            settings = project.get("settings") or {}
-            # The coordinator's own model when the project names one; else a new chat's.
-            picked = self.picked_cfg(settings.get("coordinator_model"), settings.get("coordinator_effort"))
-            brain, cfg, retired = await asyncio.get_running_loop().run_in_executor(None, lambda: self._prepare_chat(picked, workdir))
-            chat = self.open_chat(brain, cfg, title=project["title"], note=" ".join(x for x in (retired, note) if x))
-            chat.set_project(project)
-            saved = self.projects.set_chat(project["id"], chat.id) or project
-            self.log(f"project {project['id']} → chat {chat.id[:4]}")
-            self.post(chat.summary())
-            self.post_project(saved)
+            brain, cfg, retired = self._prepare_chat(self.picked_cfg(model, effort), workdir)
+            return brain, cfg, " ".join(x for x in (retired, note) if x)
+
+        project = self.projects.get(pid)
+        if project is None:
+            raise ProjectGone("That project is gone.")
+        if (chat := self.project_chat(project)) is not None:
+            return chat
+        pending = self._project_opening.get(pid)
+        if pending is not None:
+            return await asyncio.shield(pending)
+        fut = asyncio.get_running_loop().create_future()
+        self._project_opening[pid] = fut
+        try:
+            while True:
+                requested = inputs(project)
+                brain, cfg, note = await asyncio.to_thread(prepare, *requested)
+                # Edits while the provider was starting belong to this chat. Only changes to
+                # the brain's inputs need another preparation, shared by the same waiters.
+                with self._project_chat_lock:
+                    project = self.projects.get(pid)
+                    if project is None or inputs(project) != requested:
+                        if close := getattr(brain, "close", None):
+                            close()
+                        if project is None:
+                            raise ProjectGone("That project is gone.")
+                        continue
+                    chat = self.open_chat(brain, cfg, title=project["title"], note=note, warm=False)
+                    saved = self.projects.set_chat(pid, chat.id)
+                    if saved is None:
+                        self.close_chat(chat)
+                        raise ProjectGone("That project is gone.")
+                    chat.title = saved["title"]
+                    chat.set_project(saved)
+                    warm_soon(brain)  # the process starts with the project's prompt and rules
+                    self.log(f"project {pid} → chat {chat.id[:4]}")
+                    self.post(chat.summary())
+                    self.post_project(saved)
+                    break
             fut.set_result(chat)
             return chat
         except Exception as e:
@@ -3426,7 +4093,7 @@ class Hub:
         finally:
             if not fut.done():
                 fut.cancel()
-            self._project_opening.pop(project["id"], None)
+            self._project_opening.pop(pid, None)
 
     def watch_updates(self) -> None:
         """Ask the git remote now, every few minutes and whenever an app comes into view whether a newer
@@ -3455,24 +4122,69 @@ class Hub:
     REPLY_PUSH_MS = 20_000  # a reply that took this long is one worth telling a phone about
 
     def reply_worth_telling(self, ev: dict) -> bool:
-        """A finished reply a phone might want told: it took a while, and wasn't stopped or a failure."""
-        err = str(ev.get("error") or "")
-        return bool(ev.get("chat")) and int(ev.get("duration_ms") or 0) >= self.REPLY_PUSH_MS and not err
+        """A finished reply a phone might want told: it took a while, wasn't stopped or a failure, and nothing
+        follows it. Not a scheduled task's or a scout's: those have notifications of their own."""
+        chat = self.chats.get(ev.get("chat") or "")
+        if getattr(chat, "_push_title", "") or getattr(chat, "project", ""):
+            return False
+        return bool(ev.get("chat")) and int(ev.get("duration_ms") or 0) >= self.REPLY_PUSH_MS and not ev.get("error") and not ev.get("busy")
+
+    def clis(self) -> list[dict]:
+        """The provider CLIs installed here, for Settings: each one's version, the newest release when a newer
+        one is out, and how its update is going. Asks the network (cached ten minutes), so never on the loop."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from vision import clis
+
+        def row(provider: str) -> dict | None:
+            try:
+                clis.find_cli(provider)
+            except Exception:  # noqa: BLE001 - not installed: the Subscriptions page's business
+                return None
+            with self._cli_updates_lock:
+                updating = self._cli_updates.get(provider, "") is None
+                failed = self._cli_updates.get(provider) or ""
+            # The updater may be swapping the executable right now: don't run it to ask its version.
+            check = clis.UpdateCheck(provider) if updating else clis.check_update(provider, max_age=600)
+            return {"provider": provider, "label": check.label, "version": check.current,
+                    "latest": check.latest if check.available else None, "known": check.available is not None,
+                    "updating": updating, "failed": failed}
+
+        with ThreadPoolExecutor(max_workers=len(clis.PROVIDERS)) as pool:
+            return [r for r in pool.map(row, clis.PROVIDERS) if r]
+
+    def update_cli(self, provider: str) -> None:
+        """Run a provider CLI's own updater on a thread (it can take minutes, longer than an app's request
+        waits); `clis` says how it went. Does nothing while that one is already updating."""
+        from vision import clis
+
+        with self._cli_updates_lock:
+            if self._cli_updates.get(provider, "") is None:
+                return
+            self._cli_updates[provider] = None
+
+        def run() -> None:
+            failed = "the updater stopped"
+            try:
+                result = clis.update_cli(provider)
+                self.log(result.summary())
+                failed = "" if result.ok else result.summary().removeprefix(f"{result.label}: ")
+                if result.ok and not result.changed and clis.check_update(provider, max_age=0).available:
+                    failed = f"its updater ran but left it on {result.after}"
+            except Exception as e:  # noqa: BLE001 - whatever it was, the row says so instead of waiting forever
+                failed = str(e) or type(e).__name__
+            finally:
+                with self._cli_updates_lock:
+                    self._cli_updates[provider] = failed
+
+        threading.Thread(target=run, name=f"update-{provider}", daemon=True).start()
 
     # -- event fan-out (events queued from any thread, sent in order from the loop)
     def post(self, ev: dict) -> None:
-        if ev.get("type") == "done" and ev.get("chat") in self._push_done:
-            # A scheduled task's reply is in: tell the phones, which may have the app shut.
-            title, before = self._push_done[ev["chat"]]
-            if before > 0:
-                self._push_done[ev["chat"]] = (title, before - 1)
-            else:
-                del self._push_done[ev["chat"]]
-                self.push(title, ev.get("error") or ev.get("text") or "Done.", ev["chat"], kind="scheduled")
-        elif ev.get("type") == "done" and self.reply_worth_telling(ev):
-            # Any other reply long enough to have walked away from: for the phones that asked (the "reply" kind is
-            # off unless turned on); the app hides it while it is open on the phone.
-            chat = self.chats.get(ev.get("chat") or "")
+        if ev.get("type") == "done" and self.reply_worth_telling(ev):
+            # Long enough to have walked away from: for the phones that asked (the "reply" kind is off unless
+            # turned on); the app hides it while it is open on the phone.
+            chat = self.chats.get(ev["chat"])
             self.push(getattr(chat, "title", "") or "Vision", ev.get("text") or "Done.", ev["chat"], kind="reply")
         if self.loop and self.events:
             self.loop.call_soon_threadsafe(self.events.put_nowait, ev)
@@ -3486,6 +4198,7 @@ class Hub:
                 dead.append(ws)
         for ws in dead:
             self.clients.discard(ws)
+            self.in_call.discard(ws)
 
     async def pump(self) -> None:
         assert self.events
@@ -3501,6 +4214,18 @@ class Hub:
             return
         if kind == "looking":
             selfupdate.nudge()
+            return
+        if kind == "voice_mode":
+            # An app opened or closed voice mode: the voice and the ears stay loaded while it is open, so its
+            # turns don't wait on a reload; closing it (or the socket going) lets the idle unload have them.
+            if msg.get("on"):
+                self.in_call.add(ws)
+                # `ears`: the app sends its audio here to be transcribed (a phone may do that itself).
+                threading.Thread(target=self.preload_voice, args=(ws, bool(msg.get("ears"))), daemon=True).start()
+            else:
+                self.in_call.discard(ws)
+                self._voice_used = time.monotonic()
+                await asyncio.to_thread(self.voice_done)
             return
         if kind == "phone_can":
             if ws in self.phones:
@@ -3566,6 +4291,11 @@ class Hub:
         if plan:
             # A plan waiting for approval: what the user says next (by voice, usually) is the answer.
             chat.answer(plan_answer(plan, msg["text"]))
+        elif (kind == "message" and isinstance(chat, Chat) and (said := goal_argument(msg.get("text") or "")) is not None
+              and (answer := chat.goal_command(msg["text"]))):
+            await ws.send_json({"type": "note", "text": answer, "chat": chat.id})
+            if said.lower() in GOAL_CLEAR:
+                self.post(chat.summary())
         elif kind == "message":
             if isinstance(chat, Chat) and chat.project and msg.get("images"):
                 # Sent inside a project: it joins the project's Library too.
@@ -3576,11 +4306,21 @@ class Hub:
             text = with_attachments((msg.get("text") or "").strip(), msg.get("images"))
             if msg.get("shell") and isinstance(chat, Chat):
                 chat.shell_notes.append(str(msg["shell"]))  # a joined terminal's `!` commands, for the brain
-            # `now`: send it into the running turn (Claude takes it at its next step); else it queues.
+            # Codex takes ordinary follow-ups at its next step. Its RPC waits for a reply,
+            # so use the same worker as Send now. Scheduled prompts bypass this path.
+            driver = chat._driver if isinstance(chat, Chat) else chat
+            codex = (getattr(driver, "provider", "") == "codex" and not self.restarting
+                     and not (msg.get("voice") or msg.get("talk") or msg.get("speak")))
             # Said (or typed) on a call while the call's own turn runs, it goes in too: talking to Vision
             # while an agent works shouldn't wait for the agent. A terminal chat decides that itself.
             spoken = bool(msg.get("voice") or msg.get("talk")) and isinstance(chat, Chat) and chat.talks_over()
-            if text and not ((msg.get("now") or spoken) and chat.busy and await asyncio.to_thread(chat.steer, text)):
+            # A typed follow-up to a coordinator should reach its running turn on
+            # ordinary Send. Chat.queue already does this for drivers with replay.
+            # Other drivers can wait for an RPC acknowledgement, so stay off the loop.
+            coordinator = (isinstance(chat, Chat) and chat.project and not self.restarting
+                           and not (msg.get("voice") or msg.get("talk") or msg.get("speak"))
+                           and chat._driver is chat.brain and not hasattr(chat._driver, "take_untaken_steers"))
+            if text and not ((msg.get("now") or spoken or codex or coordinator) and chat.busy and await asyncio.to_thread(chat.steer, text)):
                 chat.queue(text, bool(msg.get("speak")), bool(msg.get("voice")), bool(msg.get("talk")))
         elif kind == "unqueue":
             # A queued message removed (or taken back to edit) on the phone: it never runs.
@@ -3606,6 +4346,31 @@ class Hub:
                 await ws.send_json({"type": "toast", "text": "This chat is open in a terminal: use ! there."})
             elif command:
                 asyncio.ensure_future(chat.run_shell(command))
+        elif kind == "provider_login":
+            # A Sign in button under a "not signed in" error: run that provider's login here (it opens the
+            # browser on this computer) and say how it went.
+            name = str(msg.get("provider") or "")
+            from vision.clis import login_cmd, sign_in
+            from vision.models import provider_label
+
+            if not login_cmd(name):
+                await ws.send_json({"type": "toast", "text": "That provider has no sign-in."})
+                return
+            label = provider_label(name)
+            if name in self._signing_in:
+                await ws.send_json({"type": "toast", "text": f"Already signing in to {label}: finish it in the browser on the computer."})
+                return
+            self._signing_in.add(name)
+            await ws.send_json({"type": "toast", "text": f"Signing in to {label}: finish it in the browser on the computer."})
+            try:
+                ok, why = await asyncio.to_thread(sign_in, name)
+            finally:
+                self._signing_in.discard(name)
+            text = f"Signed in to {label}. Retry the message." if ok else f"{label} sign-in didn't finish: {why}"
+            try:
+                await ws.send_json({"type": "toast", "text": text})
+            except Exception:  # noqa: BLE001 - the app went away meanwhile
+                pass
         elif kind == "shell_stop":
             if isinstance(chat, Chat):
                 await asyncio.to_thread(chat.stop_shell)
@@ -3717,7 +4482,10 @@ class Hub:
             return cfg, brain, detail
 
         cfg, brain, detail = await loop.run_in_executor(None, build)
-        chat = self.open_chat(brain, cfg, title=info.title)
+        from vision.turnjournal import session_titles
+
+        # The name it had as a chat (a rename, or titles.py's), where it had one, over its first message.
+        chat = self.open_chat(brain, cfg, title=session_titles().get(info.id) or info.title)
         if info.provider != brain.provider:
             chat._transcript = await loop.run_in_executor(None, session_history, info.provider, info.id)
         chat.updated = time.time()
@@ -3879,20 +4647,30 @@ class Hub:
             finally:
                 ears.close()
 
-    def transcribe_bytes(self, data: bytes) -> str:
+    LIVE_HOLD_S = 10.0
+
+    def transcribe_bytes(self, data: bytes, preview: bool = False) -> str:
+        """`preview`: the speech is still going on and more is coming, so the ears aren't let go in between even
+        with Keep voice loaded off."""
         import numpy as np
         import soundfile as sf
 
         audio, sr = sf.read(io.BytesIO(data), dtype="float32")
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
-        return self.stt().transcribe(np.ascontiguousarray(audio), sr)
+        with self._using_voice():
+            try:
+                return self.stt().transcribe(np.ascontiguousarray(audio), sr, quick=preview)
+            finally:
+                if preview:
+                    self._live_until = time.monotonic() + self.LIVE_HOLD_S
 
     def speak_bytes(self, text: str, spoken: bool = False) -> bytes:
         from vision.tts import speechify
 
-        sp = self.speaker()
-        return wav_bytes(sp.synth(text if spoken else speechify(text)))
+        with self._using_voice():
+            sp = self.speaker()
+            return wav_bytes(sp.synth(text if spoken else speechify(text)))
 
 
 # ---------------------------------------------------------------- app
@@ -3906,10 +4684,11 @@ def create_app(hub: Hub) -> FastAPI:
         asyncio.create_task(hub._watch_schedule())
         asyncio.create_task(hub._watch_sleep())
         asyncio.create_task(hub._watch_moods())
+        asyncio.create_task(hub._watch_voice_idle())
         asyncio.create_task(hub._watch_asks())
         asyncio.create_task(hub._watch_watches())
-        for chat, texts in hub._resume:
-            chat.resume_queued(texts)
+        for chat, turns in hub._resume:
+            chat.resume_queued(turns)
         hub._resume.clear()
         hub.restore_threads()
         hub.warm_up()
@@ -3934,6 +4713,22 @@ def create_app(hub: Hub) -> FastAPI:
     async def update_check() -> dict:
         """Whether a newer Vision is out, asked of the remote now (Hub.check_update_now)."""
         return await asyncio.to_thread(hub.check_update_now)
+
+    @app.get("/clis", dependencies=[Depends(bearer)])
+    async def clis_list() -> dict:
+        """The provider CLIs installed here and whether each has an update (Hub.clis)."""
+        return {"clis": await asyncio.to_thread(hub.clis)}
+
+    @app.post("/clis/update", dependencies=[Depends(bearer)])
+    async def clis_update(body: dict) -> dict:
+        """Start one CLI's own updater ({"provider"}); GET /clis says how it is going."""
+        from vision.clis import PROVIDERS
+
+        provider = str(body.get("provider") or "")
+        if provider not in PROVIDERS:
+            raise HTTPException(status_code=400, detail=f"provider must be one of {', '.join(PROVIDERS)}")
+        hub.update_cli(provider)
+        return {"ok": True}
 
     @app.get("/health", dependencies=[Depends(bearer)])
     async def health() -> dict:
@@ -4051,9 +4846,11 @@ def create_app(hub: Hub) -> FastAPI:
         return await asyncio.get_running_loop().run_in_executor(None, models_payload, c, model, effort)
 
     def models_payload(c, model: str | None, effort: str | None) -> dict:
+        from vision import clis
         from vision.models import coerce_effort, effort_choices, find
         from vision.providers import model_tabs
 
+        clis.follow_claude(wait=3)  # Claude Code was just updated: its new models are in this answer
         if c is None:
             # `model`/`effort`: the phone's pick for the next chat (see `new`), with that model's levels. An
             # effort picked alone is for the default model.
@@ -4089,6 +4886,9 @@ def create_app(hub: Hub) -> FastAPI:
         """What a new chat starts on: the model and effort (config.toml's [brain], as /default saves it),
         and the folder and mode ([remote] new_chat_folder and new_chat_mode, else [brain]'s)."""
         def read() -> dict:
+            from vision import clis
+
+            clis.follow_claude(wait=3)  # as in /models
             model, effort = saved_brain_defaults() or (hub.cfg.brain.model, hub.cfg.brain.effort)
             return defaults_payload(model, effort)
 
@@ -4180,16 +4980,45 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=500, detail=f"could not switch the voice: {e}")
         return {"on": hub.cfg.voice.enabled}
 
+    @app.post("/voice/warm", dependencies=[Depends(bearer)])
+    async def set_voice_warm(body: dict) -> dict:
+        """Keep voice loaded: {"on": true} keeps the voice and speech recognition in GPU memory (and loads them
+        now), {"on": false} loads them on use and unloads them after [voice] idle_unload_s. Saved as keep_warm."""
+        on = body.get("on")
+        if not isinstance(on, bool):
+            raise HTTPException(status_code=400, detail="on must be true or false")
+        try:
+            await asyncio.to_thread(hub.voice_keep_warm, on, True)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"could not save keep_warm: {e}")
+        return {"on": hub.cfg.voice.keep_warm}
+
+    @app.get("/voice/model", dependencies=[Depends(bearer)])
+    async def get_voice_model() -> dict:
+        """The size of the voice model and the ones to choose from (voicemodel.VoiceModels.payload)."""
+        return await asyncio.to_thread(hub.voice_models.payload)
+
+    @app.post("/voice/model", dependencies=[Depends(bearer)])
+    async def set_voice_model(body: dict) -> dict:
+        """Use another size: {"model": "0.6b"}. One that isn't here is downloaded first (`voice_model` frames say how
+        far it is) and then switched to; choosing the one in use stops that. Saved as [voice] model."""
+        try:
+            return await asyncio.to_thread(hub.voice_models.choose, str(body.get("model") or ""))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"could not switch the voice model: {e}")
+
     @app.get("/voice/setup", dependencies=[Depends(bearer)])
     async def get_voice_setup() -> dict:
         """Whether the voice is set up here, can be, or is being (voicesetup.VoiceSetup.status)."""
         return await asyncio.to_thread(hub.voice_setup.status, hub.cfg.voice)
 
     @app.post("/voice/setup", dependencies=[Depends(bearer)])
-    async def start_voice_setup() -> dict:
-        """Set the voice up, as `vision voice setup` does. `voice_setup` frames say how far it is, and the server
+    async def start_voice_setup(body: dict | None = None) -> dict:
+        """Set the voice up, as `vision voice setup` does, with the size of voice model asked for ({model?}). `voice_setup` frames say how far it is, and the server
         restarts by itself when it's in. 409 where it can't be set up."""
-        state = await asyncio.to_thread(hub.voice_setup.start, hub.cfg.voice)
+        state = await asyncio.to_thread(hub.voice_setup.start, hub.cfg.voice, str((body or {}).get("model") or ""))
         if state["state"] == "unavailable":
             raise HTTPException(status_code=409, detail=state["reason"])
         return state
@@ -4290,17 +5119,18 @@ def create_app(hub: Hub) -> FastAPI:
     async def sessions() -> list[dict]:
         from vision.models import model_label
         from vision.sessions import list_all_sessions
-        from vision.turnjournal import session_brains
+        from vision.turnjournal import session_brains, session_titles
 
         loop = asyncio.get_running_loop()
         rows = await loop.run_in_executor(None, list_all_sessions)
         brains = await loop.run_in_executor(None, session_brains)  # the model and effort each one last ran on
+        titles = await loop.run_in_executor(None, session_titles)  # a chat's own title (a rename, or titles.py's) over its first message
         rows.sort(key=lambda s: s.last_active, reverse=True)  # every provider merged, newest first
         open_ids = {(c.provider, c.session_id): c.id for c in hub.chats.values()}
         return [
             {
                 "id": s.id,
-                "title": s.title,
+                "title": titles.get(s.id) or s.title,
                 "age": s.age(),
                 "updated": s.last_active,
                 "provider": s.provider,
@@ -4469,7 +5299,7 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/phone/action", dependencies=[Depends(bearer)])
     async def phone_action(body: dict) -> dict:
-        """`vision phone …`: {action, args, chat?}, done on the iPhone that chat is held on; answers once it has."""
+        """`vision phone …`: {action, args, chat?}, done on the phone that chat is held on; answers once it has."""
         from vision.phoneactions import ACTIONS, PhoneUnavailable
 
         action, args = str(body.get("action") or ""), body.get("args")
@@ -4506,7 +5336,10 @@ def create_app(hub: Hub) -> FastAPI:
             try:
                 if body.get("workdir"):
                     body["workdir"] = usable_folder(str(body["workdir"]))
-                project = hub.scout_from_task(scheduled_clean(body))
+                task = scheduled_clean(body)
+                if task["repeat"] == "once" and body.get("enabled", True) and not task["next_run"]:
+                    raise ValueError("that time has already passed")
+                project = hub.scout_from_task(task)
             except (TypeError, ValueError) as e:
                 raise HTTPException(status_code=400, detail=str(e))
             hub.log(f"scheduled job made scout {project['id']}: {project['title']!r}")
@@ -4525,7 +5358,10 @@ def create_app(hub: Hub) -> FastAPI:
             # Set from a chat: that chat says so, as it has no list of its own to show it in.
             from datetime import datetime
 
-            when = datetime.fromtimestamp(task["next_run"]).strftime("%a %H:%M")
+            from vision.scheduled import clock_words
+
+            due = datetime.fromtimestamp(task["next_run"])
+            when = f"{due:%a} {clock_words(f'{due:%H:%M}')}"
             what = "Reminder" if task["kind"] == "reminder" else "Scheduled"
             home.post({"type": "note", "text": f"{what} for {when}{'' if task['repeat'] == 'once' else ', ' + task['repeat']}: {task['title']}"})
         return task
@@ -4595,11 +5431,30 @@ def create_app(hub: Hub) -> FastAPI:
         """One project, by its id or the start of one."""
         return hub.view_project(project_or_404(ref))
 
+    def scout_brief(text: str) -> dict:
+        from vision.projects import parse_brief
+        from vision.scheduled import next_run
+
+        try:
+            brief = parse_brief(text)
+            reports = brief["reports"]
+            if reports["repeat"] == "once" and next_run(reports, time.time()) is None:
+                raise ValueError("that time has already passed")
+            return brief
+        except (ValueError, OverflowError, OSError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+
     @app.post("/projects", dependencies=[Depends(bearer)])
     async def projects_save(body: dict) -> dict:
         """Make a project, or edit one (`id` set): {goal, title?, instructions?, workdir? | workdirs?,
-        status?, settings?}. A new project with no folder works in the server's default one."""
+        status?, settings?}. A new project with no folder works in the server's default one. Creation and edits may send
+        `brief` in place of `goal`: the schedule is read out of its words too, and one that names no time has none."""
         body = {k: v for k, v in body.items() if k != "chat"}  # the chat is the server's to set
+        brief = scout_brief(str(body.pop("brief") or "")) if "brief" in body else None
+        if brief is not None:
+            if not brief["goal"]:
+                raise HTTPException(status_code=400, detail="say what it should do")
+            body["goal"] = brief["goal"]
         dirs = [body["workdir"]] if body.get("workdir") else body.get("workdirs")
         if dirs is None and not body.get("id"):
             dirs = [os.path.abspath(os.path.expanduser(hub.cfg.brain.workdir)) if hub.cfg.brain.workdir else os.getcwd()]
@@ -4620,36 +5475,37 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(e)) from None
         hub.log(f"project saved: {project['id']} {project['title']!r}")
         hub.project_saved(project, before)
+        if brief is not None and (before or brief["reports"]["repeat"] != "off"):
+            return await project_checkins(project["id"], {"from": "", "until": "", "enabled": True, **brief["reports"]})
         return hub.view_project(project)
 
     def scout_draft(body: dict) -> dict:
-        from vision.projects import parse_brief, reports_words, suggest_scout
+        from vision.projects import brief_words, suggest_scout
 
-        brief = parse_brief(str(body.get("text") or ""))
+        brief = scout_brief(str(body.get("text") or ""))
         others = [p.get("scout") or {} for p in hub.projects.list()]
-        return {**brief, "words": reports_words(brief["reports"]), "scout": suggest_scout(brief["goal"], others)}
+        return {**brief, "words": brief_words(brief), "scout": suggest_scout(brief["goal"], others)}
 
     @app.post("/scouts/draft", dependencies=[Depends(bearer)])
     async def scouts_draft(body: dict) -> dict:
-        """What one sentence {text} would make: {goal, reports, words ("Reports every morning at 8:00"),
+        """What one sentence {text} would make: {goal, reports, words ("Runs every morning at 8 AM and does this each time"),
         scout: {name, hue, trait}}. Nothing is saved; the apps show it as you type."""
         return scout_draft(body)
 
     @app.post("/scouts", dependencies=[Depends(bearer)])
     async def scouts_new(body: dict) -> dict:
-        """A new scout from one sentence {text, workdir?, scout?}: the goal, when it reports and whether it only
-        works when asked come out of the words (POST /scouts/draft shows them first). Answers the project."""
-        draft = scout_draft(body)
-        if not draft["goal"]:
-            raise HTTPException(status_code=400, detail="say what it should do")
-        scout = {**draft["scout"], **{k: v for k, v in (body.get("scout") or {}).items() if v not in (None, "")}}
-        project = await projects_save({"goal": draft["goal"], "scout": scout,
-                                       **({"workdir": body["workdir"]} if body.get("workdir") else {})})
-        return await project_checkins(project["id"], draft["reports"])
+        """A new scout from one sentence {text, title?, workdir?, scout?, settings?}: the goal and any schedule
+        come out of the words (POST /scouts/draft shows them first). Nothing runs yet: it waits for its schedule or
+        for Run now (POST /projects/{id}/checkin). Answers the project."""
+        scout = body.get("scout") or {}
+        if not isinstance(scout, dict):
+            raise HTTPException(status_code=400, detail="scout must be {name, hue, trait}")
+        return await projects_save({"brief": body.get("text"), "scout": {k: v for k, v in scout.items() if v not in (None, "")},
+                                    **{k: body[k] for k in ("title", "workdir", "settings") if body.get(k)}})
 
     @app.get("/needs", dependencies=[Depends(bearer)])
     async def needs_list() -> list[dict]:
-        """The Needs you inbox: what every scout is waiting on you for, newest first (Hub.needs)."""
+        """Every scout's finished work to review, newest first (Hub.needs)."""
         return await run_off_loop(hub.needs)
 
     @app.post("/projects/adopt", dependencies=[Depends(bearer)])
@@ -4744,53 +5600,33 @@ def create_app(hub: Hub) -> FastAPI:
         folder = hub.projects.root / project_or_404(ref)["id"]
         return {"events": await run_off_loop(activity, folder, max(1, min(limit, 500)), since)}
 
-    @app.get("/projects/{ref}/approvals", dependencies=[Depends(bearer)])
-    async def project_approvals(ref: str, all: bool = False) -> list[dict]:  # noqa: A002
-        """What the scout asked leave to do: waiting ones, or with `all` the decided ones too (oldest first)."""
-        from vision.projects import approvals
-
-        return approvals(hub.projects.root / project_or_404(ref)["id"], pending_only=not all)
-
-    @app.post("/projects/{ref}/approvals/{aid}", dependencies=[Depends(bearer)])
-    async def project_decide(ref: str, aid: str, body: dict) -> dict:
-        """{decision: approve | deny, command?}: `command` approves an edited shell command instead."""
-        project = project_or_404(ref)
-        decision = str(body.get("decision") or "").lower()
-        if decision not in ("approve", "deny"):
-            raise HTTPException(status_code=400, detail="decision must be approve or deny")
-        try:
-            return await run_off_loop(lambda: hub.decide(project["id"], aid, decision == "approve", str(body.get("command") or "")))
-        except KeyError:
-            raise HTTPException(status_code=404, detail=f"no approval {aid!r}") from None
-        except ValueError as e:
-            raise HTTPException(status_code=409, detail=str(e)) from None
-
     @app.post("/projects/{ref}/checkin", dependencies=[Depends(bearer)])
     async def project_checkin(ref: str) -> dict:
-        """Check in now (the apps' Check in now): a check-in turn in the project's chat. Answers {chat}."""
+        """Run now: set an idle scout off (Hub.checkin). 409 while it's working or paused. Answers {chat}."""
         project = project_or_404(ref)
         if project.get("status") in ("archived", "paused"):
             raise HTTPException(status_code=409, detail=f"that project is {project['status']}")
-        chat = await hub.checkin(project["id"], why="now")
+        if project["id"] in hub._starting_scouts or hub.scout_running(project):
+            raise HTTPException(status_code=409, detail="it's already working")
+        chat = await hub.checkin(project["id"])
         if chat is None:
-            raise HTTPException(status_code=409, detail="it couldn't send a status report now")
+            raise HTTPException(status_code=409, detail="it couldn't start now")
         return {"chat": chat.id}
 
     @app.post("/projects/{ref}/checkins", dependencies=[Depends(bearer)])
     async def project_checkins(ref: str, body: dict) -> dict:
-        """Set a scout's check-in schedule: {repeat: daily|weekdays|weekly|every|off, time?, weekday?,
-        every_minutes?, enabled?}; `off` removes it. Answers the project, with its `checkin`."""
+        """Set a scout's check-in schedule: {repeat: once|daily|weekdays|weekly|every|off, date?, time?, weekday?,
+        every_minutes?, from?, until?, enabled?}; `off` removes it. Answers the project, with its `checkin`."""
         project = project_or_404(ref)
         old = hub.schedule.for_project(project["id"])
         if str(body.get("repeat") or "") == "off":
             if old is not None:
                 hub.schedule.delete(old["id"])
         else:
-            name = (project.get("scout") or {}).get("name") or project.get("title") or "Scout"
-            fields = {k: body[k] for k in ("repeat", "time", "weekday", "every_minutes", "enabled") if k in body}
+            fields = {k: body[k] for k in ("repeat", "date", "time", "weekday", "every_minutes", "from", "until", "enabled") if k in body}
             try:
                 hub.schedule.upsert({**({"id": old["id"]} if old else {}), "kind": "checkin", "project": project["id"],
-                                     "title": f"{name}'s status report", "prompt": "", **fields})
+                                     "title": project["title"], "prompt": "", **fields})
             except (TypeError, ValueError) as e:
                 raise HTTPException(status_code=400, detail=str(e)) from None
         hub.post({"type": "scheduled"})
@@ -4801,7 +5637,10 @@ def create_app(hub: Hub) -> FastAPI:
     async def projects_open(ref: str) -> dict:
         """The project's chat, opened if it isn't (`vision project open` joins it next)."""
         project = project_or_404(ref)
-        chat = await hub.open_project_chat(project)
+        try:
+            chat = await hub.open_project_chat(project)
+        except ProjectGone as e:
+            raise HTTPException(status_code=404, detail=str(e)) from None
         return chat.summary()
 
     @app.post("/projects/{ref}/delete", dependencies=[Depends(bearer)])
@@ -4847,24 +5686,104 @@ def create_app(hub: Hub) -> FastAPI:
     async def threads_get(ref: str, tid: str) -> dict:
         return thread_view(thread_or_404(hub.project_threads(project_or_404(ref)), tid))
 
+    async def worker_model(body: dict) -> tuple[str, str]:
+        from vision.providers import model_tabs
+        model = body.get("model")
+        tabs = await run_off_loop(lambda: model_tabs(hub.cfg, setup_rows=False))
+        available = {key: label for _, rows, _ in tabs for key, label, _ in rows}
+        if isinstance(model, str) and (astra := re.fullmatch(r"astra\s+(\d+(?:\.\d+)?)", model.strip(), re.I)):
+            model = f"gpt-{astra[1]}-astra"
+        if not isinstance(model, str) or model not in available:
+            matches = [key for key, label in available.items()
+                       if isinstance(model, str) and model.strip().casefold() in (key.casefold(), label.casefold())]
+            if len(matches) != 1:
+                raise HTTPException(status_code=400, detail="Available model IDs: " + ", ".join(available))
+            model = matches[0]
+        effort = body.get("effort") or ""
+        if not isinstance(effort, str):
+            raise HTTPException(status_code=400, detail="Invalid effort")
+        return model, effort
+
     @app.post("/projects/{ref}/threads", dependencies=[Depends(bearer)])
     async def threads_start(ref: str, body: dict) -> dict:
         """Start a thread: {objective, title?, edits? (default true: a worktree of its own), context?,
         after?: [thread ids whose results it builds on]}."""
         project = project_or_404(ref)
         pt = hub.project_threads(project)
+        model, effort = await worker_model(body) if "model" in body else ("", body.get("effort") or "")
+        if not isinstance(effort, str):
+            raise HTTPException(status_code=400, detail="Invalid effort")
         uses = body.get("after") or []
         if isinstance(uses, str):
             uses = [u.strip() for u in uses.split(",")]
         try:
             thread = await run_off_loop(lambda: pt.start(str(body.get("objective") or ""), title=str(body.get("title") or ""),
                                                          edits=body.get("edits") is not False, context=str(body.get("context") or ""),
-                                                         uses=[str(u) for u in uses if str(u).strip()]))
+                                                         uses=[str(u) for u in uses if str(u).strip()],
+                                                         model=model, effort=effort))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from None
         hub.log(f"project {project['id']}: thread {thread['id']} started {thread['title']!r}")
         hub.post_project(project)
         return thread_view(thread)
+
+    @app.get("/scout-backups", dependencies=[Depends(bearer)])
+    async def scout_backups():
+        return {"models": hub.cfg.brain.scout_backups}
+
+    @app.post("/scout-backups", dependencies=[Depends(bearer)])
+    async def set_scout_backups(body: dict):
+        from vision.models import find
+        models = str(body.get("models") or "")
+        if models and not all(find(m) for m in models.split(",")):
+            raise HTTPException(status_code=400, detail="Unknown backup model")
+        await run_off_loop(save_config_value, "brain", "scout_backups", json.dumps(models))
+        hub.cfg.brain.scout_backups = models
+        return {"models": models}
+
+    @app.post("/projects/{ref}/threads/{tid}/preview", dependencies=[Depends(bearer)])
+    async def thread_preview(ref: str, tid: str, body: dict) -> dict:
+        """A thread shows the user a picture of its work so far: {path, caption?}. It goes into the project's
+        chat as a note with the picture; nothing waits on it and no model runs."""
+        from vision.projects import PREVIEW_GAP_S, PREVIEW_MAX_BYTES, PREVIEW_TYPES, preview_text, previews
+
+        project = project_or_404(ref)
+        thread = thread_or_404(hub.project_threads(project), tid)
+        if thread.get("state") == "resolved":
+            raise HTTPException(status_code=409, detail="This thread is closed")
+        try:
+            real = Path(str(body.get("path") or "")).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise HTTPException(status_code=404, detail="No such picture") from None
+        if not real.is_file() or real.suffix.lower() not in PREVIEW_TYPES or not image_path_allowed(real):
+            raise HTTPException(status_code=400, detail="A preview is a PNG, JPEG, WebP or GIF file under your home or temp folder")
+        if real.stat().st_size > PREVIEW_MAX_BYTES:
+            raise HTTPException(status_code=400, detail=f"That picture is over {PREVIEW_MAX_BYTES // (1024 * 1024)} MB: scale it down and show that")
+        folder = hub.projects.root / project["id"]
+
+        def show():
+            last = next((p for p in reversed(previews(folder)) if p.get("thread") == thread["id"]), None)
+            since = time.time() - float(last["at"]) if last else PREVIEW_GAP_S
+            if since < PREVIEW_GAP_S:
+                return None, since
+            return hub.scout_preview(project["id"], thread, real, str(body.get("caption") or "")), since
+
+        record, since = await run_off_loop(show)
+        if record is None:
+            raise HTTPException(status_code=429, detail=f"This thread showed a preview {int(since)}s ago. Carry on, and show the "
+                                                        "next once the work has visibly changed.")
+        hub.log(f"project {project['id']}: thread {thread['id']} showed {record['path']}")
+        return {"shown": preview_text(record), "path": record["path"]}
+
+    @app.post("/projects/{ref}/threads/{tid}/model", dependencies=[Depends(bearer)])
+    async def thread_model(ref: str, tid: str, body: dict):
+        pt = hub.project_threads(project_or_404(ref))
+        thread = thread_or_404(pt, tid)
+        model, effort = await worker_model(body)
+        try:
+            return thread_view(await run_off_loop(pt.switch, thread["id"], model, effort))
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
 
     @app.post("/projects/{ref}/threads/{tid}/tell", dependencies=[Depends(bearer)])
     async def threads_tell(ref: str, tid: str, body: dict) -> dict:
@@ -4894,8 +5813,8 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/projects/{ref}/threads/{tid}/land", dependencies=[Depends(bearer)])
     async def threads_land(ref: str, tid: str) -> dict:
-        """Merge a finished thread's branch into the project folder's current branch and close it. 409 with
-        why when it can't (uncommitted changes, a conflict: everything is left as it was)."""
+        """Merge a finished thread's pull request, or with none its branch into the project folder's current branch,
+        and close it. 409 with why when it can't (uncommitted changes, a conflict, failed checks: everything is left as it was)."""
         project = project_or_404(ref)
         pt = hub.project_threads(project)
         thread = thread_or_404(pt, tid)
@@ -4935,9 +5854,12 @@ def create_app(hub: Hub) -> FastAPI:
         return {"messages": await run_off_loop(thread_history, thread)}
 
     @app.post("/projects/{ref}/threads/{tid}/stop", dependencies=[Depends(bearer)])
-    async def threads_stop(ref: str, tid: str) -> dict:
+    async def threads_stop(ref: str, tid: str, body: dict | None = None) -> dict:
+        """Stop a working thread. {by: "coordinator"} when its scout does it (`vision thread stop` from the
+        scout's chat); else it's the user's own stop, which the scout then leaves alone."""
         pt = hub.project_threads(project_or_404(ref))
-        return thread_view(await run_off_loop(pt.stop, thread_or_404(pt, tid)["id"]))
+        by = str((body or {}).get("by") or "")
+        return thread_view(await run_off_loop(pt.stop, thread_or_404(pt, tid)["id"], by))
 
     @app.post("/projects/{ref}/threads/{tid}/resolve", dependencies=[Depends(bearer)])
     async def threads_resolve(ref: str, tid: str) -> dict:
@@ -5050,16 +5972,16 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/transcribe", dependencies=[Depends(bearer)])
     async def transcribe(file: UploadFile = File(...), preview: bool = False) -> dict:
-        """`preview=1` is the phone's live words: the utterance so far, sent every second or so while
-        you talk. Only served when Whisper is on the GPU (409 otherwise, the phone falls back to its own),
-        and not logged."""
+        """`preview=1` is the live words of the phone and the desktop's dictation: the speech so far, sent over
+        and over while you talk. Only served when Whisper is on the GPU (409 otherwise: the phone falls back to
+        its own, the desktop to a phrase at a time), and not logged."""
         data = await file.read()
         if not data:
             raise HTTPException(status_code=400, detail="empty audio")
         if preview and not (await asyncio.get_running_loop().run_in_executor(None, hub.stt)).can_preview_live:
             raise HTTPException(status_code=409, detail="live preview needs Whisper on the GPU")  # the load, if any, ran in the executor
         try:
-            text = await asyncio.get_running_loop().run_in_executor(None, hub.transcribe_bytes, data)
+            text = await asyncio.get_running_loop().run_in_executor(None, hub.transcribe_bytes, data, *([True] if preview else []))
         except VoiceOff:
             raise  # 503 with VOICE_OFF, as /speak answers
         except ImportError:
@@ -5148,11 +6070,17 @@ def create_app(hub: Hub) -> FastAPI:
         return FileResponse(real, media_type=IMAGE_TYPES[real.suffix.lower()])
 
     @app.get("/videos/{name}", dependencies=[Depends(bearer)])
-    async def uploaded_video(name: str) -> FileResponse:
-        """A video sent earlier, for the phone to play back; byte ranges supported, as AVPlayer asks for them."""
+    async def uploaded_video(name: str, h264: bool = False) -> FileResponse:
+        """A video sent earlier, to play back; byte ranges supported, as AVPlayer asks for them. `h264`: a copy
+        any computer can play, for one that couldn't play the original."""
         path = UPLOAD_DIR / os.path.basename(name)
         if path.parent != UPLOAD_DIR or path.suffix.lower() not in VIDEO_TYPES or not path.is_file():
             raise HTTPException(status_code=404, detail="no such video")
+        if h264:
+            try:
+                return FileResponse(await asyncio.to_thread(playable_copy, path), media_type="video/mp4")
+            except (OSError, RuntimeError) as e:
+                raise HTTPException(status_code=422, detail=f"could not convert that video: {e}")
         return FileResponse(path, media_type="video/quicktime" if path.suffix.lower() == ".mov" else "video/mp4")
 
     @app.post("/speak", dependencies=[Depends(bearer)])
@@ -5219,6 +6147,10 @@ def create_app(hub: Hub) -> FastAPI:
         finally:
             hub.clients.discard(websocket)
             hub.phones.discard(websocket)
+            if websocket in getattr(hub, "in_call", ()):  # gone mid-call: as good as hung up
+                hub.in_call.discard(websocket)
+                hub._voice_used = time.monotonic()
+                await asyncio.to_thread(hub.voice_done)
             if who == "phone" and (actions := getattr(hub, "phone_actions", None)):
                 actions.left(websocket)
             if mirror:

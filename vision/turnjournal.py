@@ -149,14 +149,14 @@ def saved_chats(directory: Path | None = None) -> list[tuple[str, list[dict]]]:
     return chats
 
 
-_BRAINS_CACHE: dict[Path, tuple[float, int, dict[str, tuple[str, str]]]] = {}
+_BRAINS_CACHE: dict[Path, tuple[float, int, dict[str, tuple[str, str]], dict[str, str]]] = {}
 
 
-def session_brains(directory: Path | None = None) -> dict[str, tuple[str, str]]:
-    """The model and effort each provider session last ran on, from every chat's journal: {session_id: (model,
-    effort)}. A file is re-read only when it has changed since the last call."""
+def _session_facts(directory: Path | None, which: int) -> dict:
+    """What every chat's journal says of the provider sessions it ran: their models (`which` 2) or their
+    titles (3). A file is re-read only when it has changed since the last call."""
     root = directory or JOURNAL_DIR
-    out: dict[str, tuple[str, str]] = {}
+    out: dict = {}
     if not root.exists():
         return out
     for path in root.glob("*.jsonl"):
@@ -165,18 +165,35 @@ def session_brains(directory: Path | None = None) -> dict[str, tuple[str, str]]:
             hit = _BRAINS_CACHE.get(path)
             if not hit or hit[:2] != (st.st_mtime, st.st_size):
                 found: dict[str, tuple[str, str]] = {}
-                model = effort = ""
+                sids: list[str] = []
+                model = effort = title = ""
                 for r in ChatJournal(path.stem, root).read():
                     if r.get("event") in ("chat", "model"):
                         model, effort = r.get("model") or model, r.get("effort") or ""
+                    if r.get("event") == "title":
+                        title = r.get("title") or title
                     sid = r.get("session_id")
-                    if sid and model and r.get("event") in ("done", "model"):
-                        found[sid] = (model, effort)
-                hit = _BRAINS_CACHE[path] = (st.st_mtime, st.st_size, found)
+                    if sid and r.get("event") in ("done", "model"):
+                        sids.append(sid)
+                        if model:
+                            found[sid] = (model, effort)
+                hit = _BRAINS_CACHE[path] = (st.st_mtime, st.st_size, found, {sid: title for sid in sids} if title else {})
         except (OSError, ValueError):
             continue
-        out.update(hit[2])
+        out.update(hit[which])
     return out
+
+
+def session_brains(directory: Path | None = None) -> dict[str, tuple[str, str]]:
+    """The model and effort each provider session last ran on, from every chat's journal: {session_id: (model,
+    effort)}."""
+    return _session_facts(directory, 2)
+
+
+def session_titles(directory: Path | None = None) -> dict[str, str]:
+    """The title a chat gave each provider session it ran, where it has one of its own (the user's rename, or
+    the one vision/titles.py wrote): {session_id: title}. The session's file only knows its first message."""
+    return _session_facts(directory, 3)
 
 
 def interrupted_journals(directory: Path | None = None) -> list[tuple[str, dict]]:
@@ -226,7 +243,14 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
 
     meta = records[0]
     history: list[dict] = []
-    pending: list[str] = []
+    pending_turns: list[tuple[str, str]] = []  # text, scheduled notification title
+
+    def take_pending(text: str) -> None:
+        for i, (prompt, _) in enumerate(pending_turns):
+            if prompt == text:
+                del pending_turns[i]
+                return
+
     steer_attempts: list[str] = []
     active: dict | None = None
     has_base = False
@@ -235,6 +259,8 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     effort = meta.get("effort")
     mode = ""  # auto or plan, once the phone has set it ("" = the configured one)
     title = meta.get("title") or ""
+    title_by, title_auto = ("given" if title else ""), 0  # who named it (server.Chat._title_by), and titles.py's count
+    goal = None  # the /goal under way (goal.Goal.saved)
     handoff = ""  # compacted since the last turn: the summary the next fresh session starts from
     updated = meta.get("at") or time.time()
     for record in records[1:]:
@@ -245,12 +271,13 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             history = list(record.get("history") or [])
             has_base = True
         elif kind == "queued":
-            pending.append(record.get("text") or "")
+            turn = (record.get("text") or "", record.get("push_title") or "")
+            if record.get("front"):
+                pending_turns.insert(0, turn)
+            else:
+                pending_turns.append(turn)
         elif kind == "unqueued":
-            try:
-                pending.remove(record.get("text") or "")
-            except ValueError:
-                pass
+            take_pending(record.get("text") or "")
         elif kind == "steer_attempt":
             steer_attempts.append(record.get("text") or "")
         elif kind in ("steered", "steer_failed"):
@@ -263,8 +290,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             if active:
                 history.extend(_interrupted(active))
             text = record.get("text") or ""
-            if text in pending:
-                pending.remove(text)
+            take_pending(text)
             active = {"text": text, "partial": "", "agents": {}, "tools": {}, "steers": []}
         elif active and kind == "delta":
             active["partial"] += record.get("text") or ""
@@ -291,8 +317,12 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             session_id = record.get("session_id")
         elif kind == "mode":
             mode = record.get("mode") or mode
+        elif kind == "goal":
+            goal = record.get("goal")
         elif kind == "title":
-            title = record.get("title") or title  # renamed by the user
+            title = record.get("title") or title  # renamed by the user, or written by titles.py (`auto`)
+            title_auto = int(record.get("auto") or 0)
+            title_by = "auto" if title_auto else "user"
         elif kind == "compacted":
             session_id, handoff = None, record.get("handoff") or ""
             if record.get("row"):
@@ -300,19 +330,25 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     recovery_start = len(history)
     if active:
         history.extend(_interrupted(active))
-    pending.extend(text for text in steer_attempts if text and text not in pending)
-    from vision.projects import report_note
+    pending = [text for text, _ in pending_turns]
+    for text in steer_attempts:
+        if text and text not in pending:
+            pending_turns.append((text, ""))
+            pending.append(text)
+    from vision.projects import unwrap_turn
 
     for text in [] if requeue else pending:
-        if report_note(text) is not None:
-            continue  # a project's threads reporting in, not something the user asked: nothing to send again
+        if unwrap_turn(text)[0] == "note":
+            continue  # a project's threads reporting in (or a goal's next turn), not something the user asked: nothing to send again
         history.extend(({"role": "user", "text": text},
                         {"role": "assistant", "text": "", "error": "Queued when Vision stopped. Send this again to run it."}))
     return {"history": history, "session_id": session_id, "model": model, "effort": effort, "mode": mode,
-            "title": title, "workdir": meta.get("workdir") or "",  # "" in journals from before it was saved
+            "title": title, "title_by": title_by, "title_auto": title_auto,
+            "workdir": meta.get("workdir") or "",  # "" in journals from before it was saved
             "created": meta.get("at") or updated,
             "updated": updated, "interrupted": bool(active), "pending": pending, "has_base": has_base,
-            "recovery_rows": history[recovery_start:], "handoff": handoff}
+            "pending_turns": pending_turns, "recovery_rows": history[recovery_start:], "handoff": handoff,
+            "goal": goal}
 
 
 def _interrupted(active: dict) -> list[dict]:

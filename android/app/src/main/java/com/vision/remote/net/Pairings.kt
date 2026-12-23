@@ -26,6 +26,8 @@ data class Pairing(
     /** Its address on the computer's Wi-Fi, when `url` is another: tried when `url` doesn't answer. */
     val local: String?,
     val token: String,
+    /** The computer's own id (hello's and the pairing code's `machine`); null until it is reached, or from an older Vision. */
+    val machine: String? = null,
 ) {
     /** The main address first, then the Wi-Fi one if the pairing code had it. */
     val addresses: List<String> get() = listOfNotNull(Address.normalize(url), local?.let(Address::normalize)).distinct()
@@ -51,6 +53,7 @@ class Pairings(context: Context) {
             name = code.name ?: known?.name ?: Address.host(code.url) ?: code.url,
             local = code.local ?: known?.local,
             token = code.token,
+            machine = code.machine ?: known?.machine,
         )
         all = if (known == null) all + pairing else all.map { if (it.id == known.id) pairing else it }
         if (!kept) current = pairing
@@ -69,6 +72,14 @@ class Pairings(context: Context) {
         save()
     }
 
+    /** The computer's own id, once it has said it. */
+    fun identify(id: String, machine: String) {
+        if (all.none { it.id == id && it.machine != machine }) return
+        all = all.map { if (it.id == id) it.copy(machine = machine) else it }
+        current = all.firstOrNull { it.id == current?.id }
+        save()
+    }
+
     fun remove(id: String) {
         all = all.filterNot { it.id == id }
         if (current?.id == id) current = all.firstOrNull()
@@ -77,7 +88,7 @@ class Pairings(context: Context) {
 
     private fun save() = prefs.edit {
         putString("all", all.map { p ->
-            mapOf("id" to p.id, "url" to p.url, "name" to p.name, "local" to p.local, "token" to Seal.close(p.token))
+            mapOf("id" to p.id, "url" to p.url, "name" to p.name, "local" to p.local, "token" to Seal.close(p.token), "machine" to p.machine)
         }.toJson().toString())
         putString("current", current?.id)
     }
@@ -86,7 +97,7 @@ class Pairings(context: Context) {
         val o = row as? JsonObject ?: return@mapNotNull null
         // A key that no longer opens (the phone's keystore was reset) is a pairing to make again.
         val token = o.string("token")?.let(Seal::open) ?: return@mapNotNull null
-        Pairing(o.string("id") ?: return@mapNotNull null, o.string("url").orEmpty(), o.string("name").orEmpty(), o.string("local"), token)
+        Pairing(o.string("id") ?: return@mapNotNull null, o.string("url").orEmpty(), o.string("name").orEmpty(), o.string("local"), token, o.string("machine"))
     }
 }
 

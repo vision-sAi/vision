@@ -23,6 +23,7 @@ CHIP_INK, CHIP_BG = "#d2c6ff", "#2c2742"  # inline `code`, commands named in pro
 SELECTION = "#3b3070"  # a mouse selection over the transcript
 CARD_EDGE = "#564696"   # the open card's and the wizards' quiet border, the accent half into the card colour
 SHELL = "#fd5db1"      # shell mode (`!`): its prompt, border and mark stay pink, the cue that it's a shell
+GOAL = "#2dd4bf"       # a /goal, typed or under way: the box's border and the line over it
 VISION_HUE = 248.0     # Vision's own buddy, as the apps draw it (ios Buddy.swift VisionFace)
 VISION_TRAIT = "sprout"
 

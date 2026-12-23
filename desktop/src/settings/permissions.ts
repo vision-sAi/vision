@@ -178,18 +178,19 @@ export function describe(rule: string): Node[] {
   return spec ? words("Use ", [tool], " on ", [spec]) : words("Use ", [tool]);
 }
 
-/** Every scout's default per action: follow its leash, or the same for all. A scout's own setting still wins. */
+/** Every scout's default per action: follow whether it waits for review, or the same for all. A scout's own setting still wins. */
 function scoutsSection(data: Json, save: (change: Json) => void): HTMLElement {
   const box = section("Scouts");
   box.classList.add("perm-scouts");
   box.append(el("div", "dim small perm-hint",
     "What every scout does on its own, unless you set it differently on the scout itself. Scouts keep to their own rules: " +
     "the exceptions above don't apply to them."));
-  const word: Record<string, string> = { does: "does it", asks: "asks", never: "never" };
+  const word: Record<string, string> = { does: "does this", asks: "leaves this to you", never: "never does this" };
   for (const s of data.scouts ?? []) {
-    const leash = `Leash: ${word[s.leash?.checkins] ?? "asks"} on Check-ins, ${word[s.leash?.autonomous] ?? "asks"} on Autonomous.`;
+    const [waits, merges] = [s.leash?.checkins, s.leash?.autonomous].map((r) => word[r] ?? word.asks);
+    const leash = waits === merges ? `By default it ${waits}.` : `By default it ${waits} when it waits for review, and ${merges} when it doesn't.`;
     const row = setRow(s.label, leash, segmented(
-      [["default", "Leash"], ["does", "Does it"], ["asks", "Asks"], ["never", "Never"]], s.rule || "default",
+      [["default", "Default"], ["does", "Does it"], ["asks", "Leaves it to me"], ["never", "Never"]], s.rule || "default",
       (v) => save({ scouts: { [s.action]: v } })));
     row.dataset.action = s.action;
     box.append(row);

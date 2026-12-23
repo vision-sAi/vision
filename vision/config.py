@@ -19,6 +19,7 @@ from vision.models import THINKING_OFF, provider_for
 from vision.providers import PROVIDER_NAMES, REGISTRY, load_plugins, register_endpoints
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "vision"
+TOKEN_FILE = CONFIG_DIR / "remote_token"
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "vision"
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "vision"
 MACHINE_ID_FILE = STATE_DIR / "machine_id"
@@ -60,6 +61,9 @@ VOICES_DIR = DATA_DIR / "voices"
 # invents a voice from a text description. Both come from the Hugging Face hub into its cache.
 QWEN_TTS_BASE = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 QWEN_TTS_DESIGN = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+# The sizes of the voice model to choose from ([voice] model), largest first. Every saved voice works with each:
+# a voice is a clip, and the model takes its likeness from that as it loads.
+VOICE_MODELS = {"1.7b": QWEN_TTS_BASE, "0.6b": "Qwen/Qwen3-TTS-12Hz-0.6B-Base"}
 # The same models converted for MLX, used on Apple Silicon (the voice-mac build). Best first: `vision setup`
 # times each on the Mac and keeps the first that runs comfortably faster than real time.
 MLX_TTS_TIERS = (
@@ -319,9 +323,19 @@ approval = ["Bash(git push:*)", "Bash(pip install:*)", "Bash(uv pip install:*)",
 # dictation and the wake word wait until it is back on. `/voice off|on` in the terminal or the switch in the
 # phone's Settings change it, for the background service and every terminal at once.
 enabled = true
-# Speech engine: "qwen3" (Qwen3-TTS 1.7B: cloned or designed voices, the most natural) or
+# The background service loads the voice and speech recognition on first use. true: they stay in GPU memory
+# for idle_unload_s after the last voice use, so the next turn of a voice session starts at once. false: they
+# are let go the moment nothing uses them, so the VRAM is free between turns (each one waits a few seconds).
+# The "Keep voice loaded" switch in the apps' Settings changes it.
+keep_warm = true
+idle_unload_s = 60
+# Speech engine: "qwen3" (Qwen3-TTS: cloned or designed voices, the most natural) or
 # "orpheus" (Orpheus 3B via llama.cpp, eight built-in voices).
 engine = "qwen3"
+# qwen3: the size of the voice model, "1.7b" (the most natural) or "0.6b" (quicker and about 2 GB less VRAM,
+# for a smaller or busier GPU). Every saved voice works with both. `vision voice model 0.6b` or the apps'
+# Settings switch it, downloading it first if need be.
+model = "1.7b"
 # qwen3: the name of a voice under ~/.local/share/vision/voices (make one with `vision voice design jarvis`
 # or `vision voice add <name> --from clip.wav`), or a path to a WAV clip to imitate.
 # orpheus: a preset ("friday") or one of tara, leah, jess, leo, dan, mia, zac, zoe.
@@ -359,12 +373,14 @@ output_device = ""
 # talking (transcription and the model's own thinking time), the voice says a short "hmm" instead of
 # leaving dead air, then the reply follows. The phrases are made in the current voice at warm-up and kept
 # under ~/.local/state/vision/fillers, so they cost nothing on the turn. With several listed, one is picked
-# at random, never the same one twice running. false turns the filler off.
-filler = true
+# at random, never the same one twice running. Off by default: true turns it on.
+filler = false
 filler_after_ms = 700
 filler_phrases = ["Hmm."]
 
 [listen]
+# F4 in the terminal: whisper or claude (Windows).
+dictation_engine = "whisper"
 # Input device index or name substring (a PipeWire source name such as "Snowball" works too).
 # Empty = system default (on Linux, your PipeWire default source).
 input_device = ""
@@ -439,13 +455,15 @@ port = 8765
 # The https:// address the phone should use away from home (your tunnel hostname).
 # Empty = detect Tailscale, else the LAN address.
 public_url = ""
-# After a reply, guess your next message (one small Haiku call) and offer it in the phone's empty composer.
-suggestions = true
 # The folder a chat started from the phone or the desktop app begins in (their Settings > New chats sets it).
 # Empty = [brain] workdir, else the folder `vision serve` was started in. The terminal keeps to [brain].
 new_chat_folder = ""
 # The mode such a chat starts in: "auto" or "plan". Empty = [brain] mode.
 new_chat_mode = ""
+# A chat is named after what it is about: once it has a subject a small quick model (Haiku, or the
+# smallest of whichever provider is on) writes a few words, and looks once more a few turns later.
+# false = a chat keeps its first message as its title. A title you give a chat yourself always stays.
+titles = true
 
 [weather]
 # Live weather. When a spoken request is about the weather, Vision fetches the report while the voice
@@ -603,6 +621,7 @@ class BrainConfig:
     # A turn failing on the provider's usage limit: "ask" (offer the other providers), "off", or a
     # provider order like ["codex", "grok"] to switch to the first ready one unasked (failover.py).
     failover: object = "ask"
+    scout_backups: str = ""  # ordered, comma-separated model ids, empty disables automatic handoffs
     # Percent of the tightest window left at which the corner's quota figure turns yellow and a note warns.
     quota_warn_pct: float = 15
     codex: CodexConfig = field(default_factory=CodexConfig, repr=False)
@@ -665,7 +684,10 @@ ROUTER_MODES = ("off", "audit", "on")
 @dataclass
 class VoiceConfig:
     enabled: bool = True  # off: no voice or speech recognition loaded anywhere (/voice off, the phone's Settings)
+    keep_warm: bool = True  # on: loaded voice stays idle_unload_s after use; off: unloaded as soon as unused
+    idle_unload_s: float = 60
     engine: str = "qwen3"
+    model: str = "1.7b"  # a key of VOICE_MODELS
     voice: str = "jarvis"
     language: str = "English"
     clone_mode: str = "embedding"
@@ -677,13 +699,14 @@ class VoiceConfig:
     output_device: str = ""
     port: int = 8766
     # Something to say while the reply is still coming: see [voice] filler in DEFAULT_CONFIG.
-    filler: bool = True
+    filler: bool = False
     filler_after_ms: int = 700
     filler_phrases: list[str] = field(default_factory=lambda: list(FILLER_PHRASES))
 
 
 @dataclass
 class ListenConfig:
+    dictation_engine: str = "whisper"
     input_device: str = ""
     whisper_model: str = "large-v3-turbo"
     device: str = "auto"
@@ -725,10 +748,10 @@ class RemoteConfig:
     host: str = "0.0.0.0"
     port: int = 8765
     public_url: str = ""
-    suggestions: bool = True
     # Where a chat opened from the phone or desktop starts, and in which mode; "" = [brain] workdir / mode.
     new_chat_folder: str = ""
     new_chat_mode: str = ""
+    titles: bool = True  # a model names each chat after its subject (vision/titles.py); False = its first message
 
 
 @dataclass
@@ -1124,6 +1147,11 @@ def voice_enabled() -> bool:
 def save_voice_enabled(enabled: bool) -> None:
     """Persist `[voice] enabled` in config.toml."""
     save_config_value("voice", "enabled", "true" if enabled else "false")
+
+
+def save_voice_keep_warm(keep: bool) -> None:
+    """Persist `[voice] keep_warm` in config.toml."""
+    save_config_value("voice", "keep_warm", "true" if keep else "false")
 
 
 def save_wake_enabled(enabled: bool) -> None:

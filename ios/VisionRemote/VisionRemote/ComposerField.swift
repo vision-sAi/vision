@@ -1,15 +1,38 @@
 import SwiftUI
 import UIKit
 
+/// The message field's caret, for words that don't come from the keyboard (dictation).
+@MainActor
+final class ComposerCaret {
+    fileprivate(set) weak var view: UITextView?
+
+    /// Puts the words at the caret, over what is selected, as typing does. False when the caret isn't in the field.
+    func insert(_ words: String) -> Bool {
+        guard let view, view.isFirstResponder, view.isEditable, let text = view.text,
+              let range = Range(view.selectedRange, in: text) else { return false }
+        let after = text[..<range.lowerBound].last
+        let before = text[range.upperBound...].first
+        view.insertText(Self.spaced(words, after: after, before: before))
+        return true
+    }
+
+    /// The words a space apart from the characters they land between (nil: the start or the end of the message).
+    static func spaced(_ words: String, after: Character?, before: Character?) -> String {
+        let lead = after.map { !$0.isWhitespace } ?? false
+        let tail = before.map { !$0.isWhitespace && !".,;:!?)]}…".contains($0) } ?? false
+        return (lead ? " " : "") + words + (tail ? " " : "")
+    }
+}
+
 /// Growing message field backed by UITextView.  Return inserts a new line (the key reads "return"),
 /// sending is the button's job.
 struct ComposerField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
+    var caret: ComposerCaret? = nil
     var placeholder: String
-    /// The machine's guess at the next message, shown as the placeholder: tapping into the empty field puts it
-    /// in, selected, so it can be changed or typed straight over.
-    var suggestion = ""
+    /// A chat switch is under way: a new placeholder fades through in step with the transcript.
+    var fadesPlaceholder = false
     /// Speech preview is drawn in the field without altering the editable typed draft.
     var liveText = ""
     /// Live voice: no blinking caret, which sat on top of the speech preview and looked glitchy.
@@ -57,6 +80,7 @@ struct ComposerField: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let view = PlaceholderTextView()
         view.delegate = context.coordinator
+        caret?.view = view
         view.font = theme.uiFont(size: 18)
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
@@ -82,6 +106,7 @@ struct ComposerField: UIViewRepresentable {
         let font = theme.uiFont(size: 18)
         if view.font != font { view.font = font }   // a theme picked in Settings restyles the draft too
         if view.text != text { view.text = text }
+        (view as? PlaceholderTextView)?.fadesPlaceholder = fadesPlaceholder
         (view as? PlaceholderTextView)?.placeholder = placeholder
         (view as? PlaceholderTextView)?.liveText = liveText
         (view as? PlaceholderTextView)?.hidesCaret = hidesCaret
@@ -205,7 +230,7 @@ struct ComposerField: UIViewRepresentable {
 
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             if parent.inert { parent.onInertKey(); return false }
-            // `!` on an empty field, or over all of it (a suggestion tapped in, still selected), is shell mode.
+            // `!` on an empty field, or over all of it (all of it selected), is shell mode.
             let whole = range.location == 0 && range.length == (view.text as NSString).length
             if text == "!", whole, let bang = parent.onBang {
                 view.text = ""
@@ -236,11 +261,6 @@ struct ComposerField: UIViewRepresentable {
 
         func textViewDidBeginEditing(_ view: UITextView) {
             parent.focused = true
-            let guess = parent.suggestion
-            guard !guess.isEmpty, view.text.isEmpty else { return }
-            view.text = guess
-            parent.text = guess
-            DispatchQueue.main.async { view.selectedRange = NSRange(location: 0, length: (guess as NSString).length) }
         }
         func textViewDidEndEditing(_ view: UITextView) { parent.focused = false }
     }
@@ -270,8 +290,30 @@ private final class KeyboardLid: UIView {
 private final class PlaceholderTextView: UITextView {
     private let label = UILabel()
 
+    /// Set before `placeholder`: its next change fades through (out, then the new words in) on the chat swap's
+    /// timing, so the model line doesn't change ahead of the transcript above it.
+    var fadesPlaceholder = false
+    private var swaps = 0
+
     var placeholder: String = "" {
-        didSet { refresh() }
+        didSet {
+            guard fadesPlaceholder, placeholder != oldValue, !oldValue.isEmpty, !label.isHidden, liveText.isEmpty,
+                  window != nil else {
+                refresh()
+                return
+            }
+            swaps += 1
+            let swap = swaps
+            UIView.animate(withDuration: ChatView.swapOut, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+                self.label.alpha = 0
+            } completion: { _ in
+                guard swap == self.swaps else { return }   // a newer swap brings the words in
+                self.refresh()
+                UIView.animate(withDuration: ChatView.swapIn, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                    self.label.alpha = 1
+                }
+            }
+        }
     }
 
     var liveText: String = "" {
@@ -343,7 +385,7 @@ private final class PlaceholderTextView: UITextView {
     }
 
     func displayHeight(for width: CGFloat) -> CGFloat {
-        guard !label.isHidden, !(label.text ?? "").isEmpty else { return 0 }  // a suggestion can wrap too
+        guard !label.isHidden, !(label.text ?? "").isEmpty else { return 0 }  // a long placeholder can wrap too
         return label.sizeThatFits(CGSize(width: width - 2 * ComposerField.handleRoom, height: .greatestFiniteMagnitude)).height
     }
 }

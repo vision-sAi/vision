@@ -39,6 +39,7 @@ struct SessionsView: View {
                     }
                 }
         }
+        .presentationBackground(Color(.secondarySystemBackground))   // the model sheet's colour
         .task { await load() }
     }
 
@@ -74,7 +75,7 @@ struct SessionsView: View {
                 .padding(.bottom, 28)
                 .animation(.smooth, value: filter)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Color(.secondarySystemBackground))
             .overlay {
                 if rows != nil, shown.isEmpty {
                     if query.isEmpty {
@@ -131,7 +132,7 @@ struct SessionsView: View {
             .padding(.horizontal, 12)
             .frame(height: 32)
             .foregroundStyle(selected ? AnyShapeStyle(Color(.systemBackground)) : AnyShapeStyle(.primary))
-            .background(selected ? AnyShapeStyle(Color(.label)) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)),
+            .background(selected ? AnyShapeStyle(Color(.label)) : AnyShapeStyle(Color(.tertiarySystemBackground)),
                         in: Capsule())
             .contentShape(Capsule())
         }
@@ -196,13 +197,13 @@ struct SessionsView: View {
             }
             VStack(spacing: 0) {
                 ForEach(rows.indices, id: \.self) { i in
-                    if i > 0 { Divider().padding(.leading, 56) }
+                    if i > 0 { Divider() }
                     if let r = rows[i] { row(r) } else { placeholderRow }
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 4)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 2)
+            .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .padding(.horizontal, 16)
         }
         .padding(.top, 14)
@@ -213,40 +214,40 @@ struct SessionsView: View {
             client.resume(sessionID: s.id, provider: s.provider)
             dismiss()
         } label: {
-            HStack(spacing: 12) {
-                ProviderBadge(provider: s.provider, size: 30)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(s.displayTitle)
-                        .themeFont(.subheadline, weight: .semibold)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 5) {
-                        Text(s.brainLabel)
-                        Text("·")
-                        Text(Self.stamp(s)).monospacedDigit()
                         if s.hasAttachment {
-                            Image(systemName: "paperclip")
-                                .imageScale(.small)
+                            Image(systemName: "photo")
+                                .themeFont(.caption, weight: .semibold)
+                                .foregroundStyle(.secondary)
                                 .accessibilityLabel("Attachment")
                         }
+                        Text(s.displayTitle)
+                            .themeFont(.subheadline, weight: .semibold)
+                            .foregroundStyle(.primary)
+                    }
+                    .lineLimit(1)
+                    // The provider as a small tinted glyph by the model, not a tile on every row.
+                    HStack(spacing: 5) {
+                        Image(systemName: ProviderStyle.icon(s.provider))
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(ProviderStyle.tint(s.provider))
+                            .accessibilityHidden(true)
+                        Text(s.modelLabel)
+                        Spacer(minLength: 6)
+                        // Already open as a chat: a green dot by its time.
+                        if s.current {
+                            Circle().fill(.green).frame(width: 6, height: 6).accessibilityLabel("Open")
+                        }
+                        Text(Self.stamp(s)).monospacedDigit()
                     }
                     .themeFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 }
-                Spacer(minLength: 4)
-                if s.current {
-                    HStack(spacing: 4) {
-                        Circle().fill(.green).frame(width: 6, height: 6)
-                        Text("Open")
-                    }
-                    .themeFont(.caption2, weight: .semibold)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Color(.tertiarySystemFill), in: Capsule())
-                }
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 11)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -255,13 +256,12 @@ struct SessionsView: View {
 
     private var placeholderRow: some View {
         HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(.tertiarySystemFill)).frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("A conversation title that runs").themeFont(.subheadline, weight: .semibold)
                 Text("Claude · 2:14 PM").themeFont(.caption)
             }
             Spacer()
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 11)
     }
 }

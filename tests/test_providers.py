@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -81,7 +82,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(provider_for("opus"), "claude")
         self.assertEqual(provider_for("gpt-6-astra"), "codex")
         self.assertEqual(provider_for("o9-preview"), "codex")
-        self.assertEqual(provider_for("grok-4.6"), "grok")
+        self.assertEqual(provider_for("grok-4.7"), "grok")
         self.assertEqual(provider_for("grok"), "grok")
         self.assertEqual(provider_for("grok-experimental"), "grok")
 
@@ -94,9 +95,8 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(coerce_effort("haiku", "")[0], "")
         self.assertEqual(coerce_effort("opus", "")[0], "medium")  # the default a Claude model rests at
         self.assertEqual(coerce_effort("gpt-6-astra", "")[0], "low")
-        self.assertEqual(coerce_effort("grok-4.6", "ultra")[0], "xhigh")
-        self.assertEqual(coerce_effort("grok-4.5", "xhigh")[0], "high")
-        self.assertEqual(coerce_effort("grok-4.6", "")[0], "high")
+        self.assertEqual(coerce_effort("grok-4.7", "ultra")[0], "xhigh")
+        self.assertEqual(coerce_effort("grok-4.7", "")[0], "medium")
 
     def test_local_models_offer_thinking_off(self):
         # The local models' levels are the thinking switch: off (default) and high; low/medium land on off,
@@ -119,7 +119,7 @@ class ModelTests(unittest.TestCase):
             self.assertIsInstance(create_brain(cfg), CodexBrain)
             self.assertEqual(cfg.effort, "xhigh")
         with patch("vision.grok.find_grok", return_value="grok"):
-            self.assertIsInstance(create_brain(_cfg("grok-4.6")), GrokBrain)
+            self.assertIsInstance(create_brain(_cfg("grok-4.7")), GrokBrain)
             self.assertIsInstance(create_brain(_cfg("grok")), GrokBrain)
 
     def test_fast_argument_toggle_and_validation(self):
@@ -403,7 +403,7 @@ class GrokProtocolTests(unittest.TestCase):
              patch("vision.grok.LAST_SESSION_FILE", Path(td) / "last"), \
              patch("vision.grok.USAGE_FILE", Path(td) / "usage"), \
              patch("vision.grok.subprocess.Popen", side_effect=popen):
-            brain = GrokBrain(_cfg("grok-4.6"))
+            brain = GrokBrain(_cfg("grok-4.7"))
             turn1 = brain.ask("hello there")
             turn2 = brain.ask("follow up")
 
@@ -416,7 +416,7 @@ class GrokProtocolTests(unittest.TestCase):
         self.assertNotIn("--resume", seen_commands[0])
         self.assertIn("--always-approve", seen_commands[0])
         self.assertEqual(seen_commands[0][seen_commands[0].index("--sandbox") + 1], "off")
-        self.assertEqual(seen_commands[0][seen_commands[0].index("--model") + 1], "grok-4.6")
+        self.assertEqual(seen_commands[0][seen_commands[0].index("--model") + 1], "grok-4.7")
         self.assertEqual(brain.last_usage["last"]["input_tokens"], 10)
         self.assertEqual(brain.last_usage["turns"], 2)
 
@@ -427,19 +427,19 @@ class GrokProtocolTests(unittest.TestCase):
         self.assertEqual(sandbox_for(BrainConfig(mode="auto", grok=GrokConfig())), "off")
         self.assertEqual(sandbox_for(BrainConfig(mode="auto", grok=GrokConfig(sandbox="workspace"))), "workspace")
         with patch("vision.grok.find_grok", return_value="grok"):
-            cmd = GrokBrain(_cfg("grok-4.6"))._command("/tmp/p")
+            cmd = GrokBrain(_cfg("grok-4.7"))._command("/tmp/p")
         self.assertIn("--always-approve", cmd)
         self.assertIn("--no-plan", cmd)
-        cfg = _cfg("grok-4.6")
+        cfg = _cfg("grok-4.7")
         cfg.mode = "plan"
         with patch("vision.grok.find_grok", return_value="grok"):
             cmd = GrokBrain(cfg)._command("/tmp/p")
         self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
 
-    def test_grok_nickname_becomes_grok_4_6(self):
+    def test_grok_nickname_becomes_grok_4_7(self):
         with patch("vision.grok.find_grok", return_value="grok"):
             cmd = GrokBrain(_cfg("grok"))._command("/tmp/p")
-        self.assertEqual(cmd[cmd.index("--model") + 1], "grok-4.6")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "grok-4.7")
 
     def test_tool_calls_surface_as_status_and_join_text(self):
         events = [
@@ -456,7 +456,7 @@ class GrokProtocolTests(unittest.TestCase):
              patch("vision.grok.LAST_SESSION_FILE", Path(td) / "last"), \
              patch("vision.grok.USAGE_FILE", Path(td) / "usage"), \
              patch("vision.grok.subprocess.Popen", return_value=_Process(events)):
-            turn = GrokBrain(_cfg("grok-4.6")).ask("go", on_status=statuses.append)
+            turn = GrokBrain(_cfg("grok-4.7")).ask("go", on_status=statuses.append)
         self.assertEqual(turn.text, "done")  # "looking" was narration before the tool: dropped
         self.assertEqual(turn.tools_used, ["Read"])
         self.assertEqual(statuses, ["Read", "reading"])
@@ -478,7 +478,7 @@ class GrokProtocolTests(unittest.TestCase):
              patch("vision.grok.LAST_SESSION_FILE", Path(td) / "last"), \
              patch("vision.grok.USAGE_FILE", Path(td) / "usage"), \
              patch("vision.grok.subprocess.Popen", return_value=_Process(events)):
-            turn = GrokBrain(_cfg("grok-4.6")).ask("go", on_status=statuses.append)
+            turn = GrokBrain(_cfg("grok-4.7")).ask("go", on_status=statuses.append)
         self.assertEqual(turn.text, "Cloudy, 65.")
         self.assertEqual(statuses, ["thinking", "Read", "reading", "thinking"])
 
@@ -498,7 +498,7 @@ class GrokProtocolTests(unittest.TestCase):
              patch("vision.grok.LAST_SESSION_FILE", Path(td) / "last"), \
              patch("vision.grok.USAGE_FILE", Path(td) / "usage"), \
              patch("vision.grok.subprocess.Popen", return_value=_Process(events)):
-            turn = GrokBrain(_cfg("grok-4.6")).ask("go", on_text=streamed.append)
+            turn = GrokBrain(_cfg("grok-4.7")).ask("go", on_text=streamed.append)
         self.assertEqual(turn.text, warning + "\n\nDone.")
         self.assertEqual("".join(streamed), turn.text)
 
@@ -506,7 +506,7 @@ class GrokProtocolTests(unittest.TestCase):
         proc = _Process([{"type": "text", "data": "partial"}], returncode=-15)
         with patch("vision.grok.find_grok", return_value="grok"), \
              patch("vision.grok.subprocess.Popen", return_value=proc):
-            turn = GrokBrain(_cfg("grok-4.6")).ask("stop")
+            turn = GrokBrain(_cfg("grok-4.7")).ask("stop")
         self.assertEqual(turn.text, "partial")
         self.assertTrue(turn.is_error)
         self.assertEqual(turn.error, "cancelled")
@@ -549,7 +549,7 @@ class GrokProtocolTests(unittest.TestCase):
             usage = Path(td) / "usage"
             usage.write_text(json.dumps({
                 "provider": "grok",
-                "model": "grok-4.6",
+                "model": "grok-4.7",
                 "last": {
                     "input_tokens": 10,
                     "output_tokens": 4,
@@ -565,7 +565,7 @@ class GrokProtocolTests(unittest.TestCase):
                  patch("vision.grok.GROK_SETTINGS_CACHE", str(settings)), \
                  patch("vision.grok.USAGE_FILE", usage), \
                  patch("vision.grok.urllib.request.urlopen", return_value=_Resp()):
-                brain = GrokBrain(_cfg("grok-4.6"))
+                brain = GrokBrain(_cfg("grok-4.7"))
                 buf = io.StringIO()
                 Console(file=buf, force_terminal=False, width=120, color_system=None).print(brain.usage_renderable())
                 text = buf.getvalue()
@@ -680,7 +680,7 @@ class ModelTranscriptTests(unittest.TestCase):
 
         for cls, finder, old, new in (
             (CodexBrain, "vision.codex.find_codex", "gpt-6-astra", "gpt-5.6-sol"),
-            (GrokBrain, "vision.grok.find_grok", "grok-4.6", "grok-4.5"),
+            (GrokBrain, "vision.grok.find_grok", "grok-4.7", "grok-4.5"),
         ):
             with self.subTest(provider=cls.provider):
                 cfg = Config()
@@ -807,7 +807,7 @@ class ModelTranscriptTests(unittest.TestCase):
         with patch("vision.sessions.session_history", return_value=hist) as hist_fn, \
              patch("vision.brain.subprocess.Popen") as popen, \
              patch("vision.grok.find_grok", return_value="grok"):
-            brain2, detail = _switch_model(cfg, brain, "grok-4.6", voice_mode=False)
+            brain2, detail = _switch_model(cfg, brain, "grok-4.7", voice_mode=False)
             popen.assert_not_called()
             hist_fn.assert_called_once_with("claude", "s-old", limit=0, include_context=True)
         self.assertIsInstance(brain2, GrokBrain)
@@ -819,7 +819,7 @@ class ModelTranscriptTests(unittest.TestCase):
         from vision.config import Config
 
         cfg = Config()
-        cfg.brain.model = "grok-4.6"
+        cfg.brain.model = "grok-4.7"
         with patch("vision.grok.find_grok", return_value="grok"):
             brain = GrokBrain(cfg.brain, session_id="g-old")
         with patch("vision.sessions.session_history", return_value=[{"role": "user", "text": "keep going"}]), \
@@ -999,6 +999,37 @@ class SubagentTests(unittest.TestCase):
         self.assertEqual([(t.text, t.active, t.status) for t in tasks], [("Add backups", "Adding backups", "in_progress"), ("Write docs", "", "pending")])
         brain.session_id = "s2"  # another conversation: its own list
         self.assertEqual(checklist_of(brain).items(), [])
+
+    def test_edit_results_reach_on_edit_from_the_main_conversation_and_subagents(self):
+        A = self.AGENT
+
+        def use(tid, name, args, parent=None):
+            return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": args}]},
+                    "parent_tool_use_id": parent}
+
+        edit = {"filePath": "/home/x/elsewhere/a.toml", "structuredPatch": [{"oldStart": 1, "newStart": 1, "lines": ["-a", "+b"]}]}
+        made = {"type": "create", "filePath": "/home/x/elsewhere/new.txt", "content": "hi"}
+        events = [
+            {"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-x"},
+            self._tool_start("t1", "Edit"), use("t1", "Edit", {"file_path": edit["filePath"]}),
+            {**self._tool_result("t1"), "tool_use_result": edit},
+            self._tool_start("t2", "Read"), use("t2", "Read", {"file_path": "/home/x/r.txt"}),
+            {**self._tool_result("t2"), "tool_use_result": {"type": "text", "file": {"filePath": "/home/x/r.txt"}}},
+            self._tool_start(A, "Agent"),
+            {"type": "system", "subtype": "task_started", "task_id": "k1", "tool_use_id": A, "description": "Write it", "subagent_type": "general-purpose"},
+            use("c1", "Write", {"file_path": made["filePath"]}, parent=A),
+            {**self._tool_result("c1", parent=A), "tool_use_result": made},
+            {"type": "system", "subtype": "task_notification", "task_id": "k1", "tool_use_id": A, "status": "completed", "summary": "ok"},
+            self._tool_result(A, text="ok"),
+            {"type": "result", "subtype": "success", "session_id": "s1", "result": "done"},
+        ]
+        seen = []
+        brain = self._brain()
+        brain.on_edit = seen.append
+        with patch("subprocess.Popen", return_value=_Process(events)), patch("vision.brain.Brain._remember_session"):
+            turn = brain.ask("go")
+        self.assertEqual(turn.text, "done")
+        self.assertEqual(seen, [edit, made], "a Read's result is not an edit")
 
     def test_subagent_steps_are_tracked_and_its_text_stays_out_of_the_reply(self):
         A = self.AGENT
@@ -1403,6 +1434,39 @@ class SubagentTests(unittest.TestCase):
         self.assertEqual(closes, [])  # a steered reply waits a moment for the queued message instead of closing at once
         self.assertFalse(brain.steer("after the turn"))
 
+    def test_refused_background_requests_leave_the_original_work_and_message_intact(self):
+        brain = self._brain()
+        brain.cfg.keep_alive_s = 0
+        events = [
+            self._tool_start("batch", "Bash"),
+            {"type": "system", "subtype": "task_started", "task_id": "b", "tool_use_id": "batch",
+             "task_type": "local_bash", "is_backgrounded": False},
+            self._tool_start("agent", "Agent"),
+            {"type": "system", "subtype": "task_started", "task_id": "a", "tool_use_id": "agent",
+             "task_type": "local_agent", "is_backgrounded": False},
+            {"type": "control_response", "response": {"subtype": "error", "error": "disabled"}},
+            {"type": "control_response", "response": {"subtype": "success", "response": {"backgrounded": False}}},
+            {"type": "system", "subtype": "task_notification", "task_id": "b", "status": "completed"},
+            self._tool_result("batch"),
+            {"type": "system", "subtype": "task_notification", "task_id": "a", "tool_use_id": "agent", "status": "completed"},
+            self._tool_result("agent"),
+            {"type": "user", "isReplay": True, "message": {"role": "user", "content": "why?"}},
+            *self._text("For consistency."),
+            {"type": "result", "subtype": "success", "result": "For consistency."},
+        ]
+        proc = _Process(events)
+        proc.returncode = None
+        taken, held = [], []
+        brain.on_steer_taken, brain.on_background = taken.append, held.append
+        with patch("subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"):
+            turn = brain.ask("go", on_agent=lambda run: brain.steer("why?") if not run.done else None)
+        messages = [json.loads(line) for line in proc.stdin.value.splitlines()]
+        self.assertEqual([m["message"]["content"] for m in messages if m["type"] == "user"], ["go", "why?"])
+        self.assertCountEqual([m["request"]["tool_use_id"] for m in messages if m["type"] == "control_request"], ["batch", "agent"])
+        self.assertEqual((taken, held, brain.take_untaken_steers()), (["why?"], [], []))
+        self.assertEqual(turn.text, "For consistency.")
+        self.assertTrue(proc.stdin.closed)
+
     def test_a_task_worker_takes_an_update_and_its_last_result_stands(self):
         brain = self._brain()
         brain.task_mode = True
@@ -1631,6 +1695,53 @@ class KeepAliveTests(unittest.TestCase):
             self.assertNotIn("--resume", popen.call_args.args[0])
             self.assertEqual(brain.session_id, "s2")
 
+    LIMIT = "You've hit your 5-hour limit · resets 6:20am (America/New_York)"
+
+    def _limit_said(self, **extra):
+        return {"type": "assistant", "parent_tool_use_id": None, **extra,
+                "message": {"role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": self.LIMIT}]}}
+
+    def test_a_limit_claude_sits_silent_on_ends_the_turn_as_the_limit_not_a_stall(self):
+        # With a background command still running, Claude Code says the limit is hit and then stays up,
+        # waiting on the command, with no `result`: that is out of usage, never a hung turn.
+        from vision.failover import scout_limit
+
+        proc = _LiveProcess([[{"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-x"}, self._limit_said()]])
+        brain = self._brain()
+        brain.cfg.stall_s = 900
+        began = time.monotonic()
+        with patch("vision.brain.subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"), \
+             patch("vision.brain.LIMIT_QUIET_S", 0.2):
+            turn = brain.ask("go")
+        self.assertLess(time.monotonic() - began, 30)  # not the 900 s a hung turn is given
+        self.assertTrue(turn.is_error)
+        self.assertEqual(turn.error, self.LIMIT)
+        self.assertTrue(scout_limit(turn.error))  # so a scout's thread waits for the reset or moves model
+        self.assertEqual(proc.returncode, -15)  # and the process is not kept
+        self.assertEqual(brain.session_id, "s1")
+
+    def test_only_claude_codes_own_notice_counts_as_the_limit(self):
+        from vision.brain import limit_notice
+
+        self.assertEqual(limit_notice(self._limit_said()), self.LIMIT)
+        said = {"type": "assistant", "message": {"model": "claude-x", "content": [{"type": "text", "text": self.LIMIT}]}}
+        self.assertEqual(limit_notice(said), "")  # the model quoting it (a log it read, say) is not the CLI saying it
+        self.assertEqual(limit_notice({**said, "error": "rate_limit"}), self.LIMIT)
+        other = {"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}]}}
+        self.assertEqual(limit_notice(other), "")
+
+    def test_a_limit_notice_the_model_then_speaks_past_is_no_longer_the_limit(self):
+        # The notice, then real output (the window reset while a command ran): the turn is alive again.
+        events = [{"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-x"}, self._limit_said(),
+                  {"type": "assistant", "parent_tool_use_id": None, "message": {"role": "assistant", "model": "claude-x", "content": [{"type": "text", "text": "Carrying on."}]}}]
+        proc = _LiveProcess([events])
+        brain = self._brain()
+        brain.cfg.stall_s = 0.6
+        with patch("vision.brain.subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"), \
+             patch("vision.brain.LIMIT_QUIET_S", 0.1):
+            turn = brain.ask("go")
+        self.assertEqual(turn.error, "the brain stalled: no output for 1s")  # silent after that: an ordinary stall
+
     def test_an_idle_process_is_closed_after_keep_alive_s(self):
         proc = _LiveProcess([self._events("One.")])
         brain = self._brain(keep=0.05)
@@ -1692,6 +1803,70 @@ class KeepAliveTests(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdin.value.splitlines()[-1]).keys() >= {"uuid"}, True)
         self.assertEqual(turn.text, "Working. Blue it is.")
         self.assertEqual(brain.take_untaken_steers(), [])
+
+    def test_followup_unblocks_a_quiet_batch_and_its_completion_still_reaches_the_chat(self):
+        import threading
+
+        task = {"type": "system", "task_id": "b1", "tool_use_id": "batch", "task_type": "local_bash"}
+        start = [SubagentTests._tool_start("batch", "Bash"), dict(task, subtype="task_started", is_backgrounded=False)]
+        question = "Why five runs?"
+        for early in (False, True):
+            with self.subTest(before_task_started=early):
+                brain = self._brain()
+                ready = threading.Event()
+                # A second tool's row tells the test the reader saw task_started.
+                marker = SubagentTests._tool_start("read", "Read")
+                proc = _LiveProcess([[marker] if early else [*start, marker], start if early else []])
+                taken, held, requests = [], [], []
+                brain.on_steer_taken = taken.append
+
+                def write(line):
+                    proc._write(line)
+                    msg = json.loads(line)
+                    if msg["type"] == "control_request":
+                        requests.append(msg["request"])
+                        for ev in [
+                            {"type": "system", "subtype": "task_updated", "task_id": "b1", "patch": {"is_backgrounded": True}},
+                            {"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"],
+                                                                      "response": {"backgrounded": True}}},
+                            SubagentTests._tool_result("batch", text="Running in background."),
+                            SubagentTests._tool_result("read"),
+                            {"type": "user", "isReplay": True, "message": {"role": "user", "content": question}},
+                            *self._events("To check consistency."),
+                        ]:
+                            proc.q.put(json.dumps(ev))
+
+                def background(status):
+                    held.append(status)
+                    if status:
+                        # The batch is still running when the question gets its answer.
+                        for ev in [dict(task, subtype="task_notification", status="completed"), *self._events("All five passed.")]:
+                            proc.q.put(json.dumps(ev))
+
+                brain.on_background = background
+                proc.stdin.write = write
+
+                def send():
+                    if ready.wait(2):
+                        brain.steer(question)
+
+                sender = threading.Thread(target=send)
+                timeout = threading.Timer(4, proc.terminate)
+                sender.start()
+                timeout.start()
+                try:
+                    with patch("vision.brain.subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"):
+                        turn = brain.ask("go", on_tool=lambda call: ready.set() if call.id == "read" else None)
+                finally:
+                    timeout.cancel()
+                    sender.join()
+                    brain.close()
+                self.assertEqual(requests, [{"subtype": "background_tasks", "tool_use_id": "batch"}])
+                self.assertEqual(proc.messages, ["go", question])
+                self.assertEqual(taken, [question])
+                self.assertEqual(held, ["1 background job still running…", ""])
+                self.assertEqual(turn.text, "To check consistency.\n\nAll five passed.")
+                self.assertEqual(brain.take_untaken_steers(), [])
 
     def test_a_steered_message_never_taken_comes_back_and_the_process_is_dropped(self):
         import threading
@@ -2562,7 +2737,7 @@ class ClaudeCatalogueTests(unittest.TestCase):
 
         saved, live = {p: list(models._LISTS[p]) for p in models._LISTS}, set(models.LIVE)
         try:
-            self.assertEqual(models.find("grok").alias, "grok-4.6")
+            self.assertEqual(models.find("grok").alias, "grok-4.7")
             models._swap("grok", [ModelInfo("grok", "grok-4.10", "Grok 4.10", "d", ("low", "high"))])
             self.assertEqual((models.find("grok").alias, models.provider_default("grok")), ("grok-4.10", "grok-4.10"))
             self.assertEqual([r[0] for r in models.MODEL_TABS[2][1]], ["grok-4.10"])
@@ -2702,3 +2877,36 @@ class RetiredModelTests(unittest.TestCase):
         cfg.brain.model = "grok-4.6"  # a --model on the command line is the user's call, not a saved default
         models.replace_retired_models(cfg, brain=False)
         self.assertEqual(cfg.brain.model, "grok-4.6")
+
+
+class GrokCacheTests(unittest.TestCase):
+    """Grok 2.x keeps its model list under agent-host/ in Cursor's AvailableModels shape; 1.x kept its
+    own shape at the top of GROK_HOME. Both read the same."""
+
+    def _write(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+    def test_agent_host_cache_wins_and_is_read(self):
+        from vision import models
+
+        with tempfile.TemporaryDirectory() as home:
+            new, old = os.path.join(home, "agent-host", "models_cache.json"), os.path.join(home, "models_cache.json")
+            self._write(old, {"models": {"grok-4.6": {"info": {"name": "Grok 4.6", "reasoning_efforts": ["high"]}}}})
+            self._write(new, {"origin": "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels", "models": {"0000": {
+                "name": "grok-4.7", "serverModelName": "grok-4.7", "clientDisplayName": "Grok 4.7", "contextTokenLimit": 256000,
+                "parameterDefinitions": [{"id": "reasoning_effort", "parameterType": {"enumParameter": {
+                    "values": [{"value": "medium"}]}}}],
+                "variants": [{"parameterValues": [{"id": "context", "value": "256k"}, {"id": "reasoning_effort", "value": "medium"}],
+                              "tooltipData": {"markdownContent": "**Grok 4.7**<br />SpaceXAI's most powerful model.<br /><br />256k"}}],
+            }}})
+            with patch.object(models, "GROK_AGENT_MODELS_CACHE", new), patch.object(models, "GROK_MODELS_CACHE", old), \
+                    patch.object(models, "CATALOGUES_ON", True):
+                rows = models._grok_models_from_cache()
+                self.assertEqual([(m.alias, m.label, m.efforts, m.default_effort) for m in rows],
+                                 [("grok-4.7", "Grok 4.7", ("medium",), "medium")])
+                self.assertEqual(rows[0].description, "spaceXAI's most powerful model")
+                self.assertEqual(dict(models.grok_cache_rows())["grok-4.7"]["context_window"], 256000)
+                os.remove(new)  # 1.x layout still read when it's all there is
+                self.assertEqual([m.alias for m in models._grok_models_from_cache()], ["grok-4.6"])

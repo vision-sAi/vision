@@ -14,8 +14,8 @@ import _nopush  # noqa: F401  (keeps the suite off the real phones)
 from test_projects import _Brain
 
 from vision import projects
-from vision.projects import (ACTIVITY_KEEP, CHECKIN_PREFIX, PROUD_S, SCOUT_NAMES, STILL_WAITING_S, TRAITS, ProjectStore,
-                             activity, checkin_message, checkin_of, checkins, clean, fold_checkins, log_activity, mood,
+from vision.projects import (ACTIVITY_KEEP, CHECKIN_PREFIX, PROUD_S, SCOUT_NAMES, TRAITS, ProjectStore,
+                             activity, checkin_message, checkin_of, checkins, clean, log_activity, mood,
                              record_checkin, suggest_scout, thread_event, unwrap_turn)
 from vision.runs import ProjectThreads
 
@@ -47,26 +47,97 @@ class SuggestTest(unittest.TestCase):
 
 
 class BriefTest(unittest.TestCase):
-    def test_when_it_reports_comes_out_of_the_sentence(self):
+    def test_when_it_runs_comes_out_of_the_sentence(self):
         cases = {
             "Keep the server tests green, check every morning": ("Keep the server tests green", {"repeat": "daily", "time": "08:00"}),
             "Triage new issues every 2 hours": ("Triage new issues", {"repeat": "every", "every_minutes": 120}),
+            "Create 1 new feature every day at 8pm": ("Create 1 new feature", {"repeat": "daily", "time": "20:00"}),
+            "Add a feature every 6 hours starting at 8pm": ("Add a feature", {"repeat": "every", "every_minutes": 360, "from": "20:00"}),
+            "Every hour from 9am to 11pm, check the site": ("Check the site", {"repeat": "every", "every_minutes": 60, "from": "09:00", "until": "23:00"}),
+            "Triage issues hourly between 9 and 5": ("Triage issues", {"repeat": "every", "every_minutes": 60, "from": "09:00", "until": "17:00"}),
+            "Every 2 hours from 3 sites gather prices": ("From 3 sites gather prices", {"repeat": "every", "every_minutes": 120}),
+            "Read the news weekday mornings": ("Read the news", {"repeat": "weekdays", "time": "08:00"}),
+            "Review changes at 9": ("Review changes", {"repeat": "daily", "time": "09:00"}),
             "Summarise HN every weekday at 7:30": ("Summarise HN", {"repeat": "weekdays", "time": "07:30"}),
             "Digest new Rust crates every friday at 5pm": ("Digest new Rust crates", {"repeat": "weekly", "weekday": 4, "time": "17:00"}),
             "Ping me every evening at 6 with what changed": ("Ping me with what changed", {"repeat": "daily", "time": "18:00"}),
             "Every morning, read the news and give me three stories": ("Read the news and give me three stories", {"repeat": "daily", "time": "08:00"}),
             "Fix the flaky tests only when I ask": ("Fix the flaky tests", {"repeat": "off"}),
-            "watch this page for a price drop": ("Watch this page for a price drop", {"repeat": "daily", "time": "08:00"}),
+            "watch this page for a price drop": ("Watch this page for a price drop", {"repeat": "off"}),  # no time said: no schedule
         }
         for text, (goal, reports) in cases.items():
             self.assertEqual(projects.parse_brief(text), {"goal": goal, "reports": reports}, text)
 
+    def test_numbers_and_descriptions_in_the_goal_are_not_schedules(self):
+        for text in ("Look at 3 sites for bugs", "Look at 10 open issues", "Review the daily build", "Fix the weekly report",
+                     "Check the service at 10.10.10.1", "Read daily news", "Check the weekday report", "Compare hourly rates", "Fix everyday bugs"):
+            self.assertEqual(projects.parse_brief(text), {"goal": text, "reports": {"repeat": "off"}})
+        self.assertEqual(projects.parse_brief("Review the weekly report every day at 8pm"),
+                         {"goal": "Review the weekly report", "reports": {"repeat": "daily", "time": "20:00"}})
+
+    def test_one_off_times_stay_on_the_requested_day(self):
+        from datetime import datetime
+
+        with patch("time.time", return_value=datetime(2026, 12, 31, 12).timestamp()):
+            for words, day, clock in (("tonight at 9", "2026-12-31", "21:00"),
+                                      ("today at 4 PM", "2026-12-31", "16:00"),
+                                      ("tomorrow at 8 AM", "2027-01-01", "08:00"),
+                                      ("tomorrow evening at 6", "2027-01-01", "18:00"),
+                                      ("once at 9 AM", "2027-01-01", "09:00"),
+                                      ("at 7:30 tomorrow", "2027-01-01", "07:30"),
+                                      ("on 2027-01-03 at noon", "2027-01-03", "12:00")):
+                with self.subTest(words=words):
+                    brief = projects.parse_brief("Check the build " + words)
+                    self.assertEqual(brief, {"goal": "Check the build",
+                                             "reports": {"repeat": "once", "date": day, "time": clock}})
+                    self.assertEqual(projects.parse_brief(projects.brief_text(**brief)), brief)
+
     def test_the_words_the_apps_show(self):
-        w = projects.reports_words
-        self.assertEqual(w({"repeat": "daily", "time": "08:00"}), "Reports every morning at 8:00")
-        self.assertEqual(w({"repeat": "every", "every_minutes": 60}), "Reports every hour")
-        self.assertEqual(w({"repeat": "weekly", "weekday": 4, "time": "17:00"}), "Reports every Friday at 17:00")
-        self.assertEqual(w({"repeat": "off"}), "Works only when you ask")
+        w = lambda text: projects.brief_words(projects.parse_brief(text))  # noqa: E731
+        self.assertEqual(w("Fix the tray icon"), "Runs when you start it")
+        self.assertEqual(w("Read the news every morning"), "Runs every morning at 8 AM and does this each time")
+        self.assertEqual(w("Triage issues hourly"), "Runs every hour (up to 24 times a day) and does this each time")
+        self.assertEqual(w("Add a feature every 6 hours from 8pm"), "Runs every 6 hours, starting at 8 PM (up to 4 times a day) and does this each time")
+        self.assertEqual(w("Check it every hour from 9am to 11:30pm"),
+                         "Runs every hour from 9 AM to 11:30 PM (up to 15 times a day) and does this each time")
+        self.assertEqual(w("Digest crates every friday at 5pm"), "Runs every Friday at 5 PM and does this each time")
+        self.assertEqual(w("Fix the tests when I ask"), "Runs when you start it")
+
+    def test_the_sentence_to_edit_reads_back_the_same(self):
+        for text in ("Add a feature every day at 8pm", "Tidy up every weekday at 7:30", "Digest crates every friday at noon",
+                     "Triage issues hourly", "Check it every 45 minutes", "Add one every 6 hours from 8pm",
+                     "Watch the site every 2 hours from 9am to 11:30pm", "Back it up every night at 2am", "Fix the tray icon",
+                     "Every morning, read the news. Give me three stories."):
+            brief = projects.parse_brief(text)
+            again = projects.brief_text(brief["goal"], brief["reports"])
+            self.assertEqual(projects.parse_brief(again)["reports"], brief["reports"], again)
+            self.assertEqual(projects.parse_brief(again)["goal"], brief["goal"], again)
+        self.assertEqual(projects.brief_text("Add a feature", {"repeat": "daily", "time": "20:00"}), "Add a feature, every evening at 8 PM")
+
+    def test_the_title_is_the_goals_until_one_is_written_or_given(self):
+        p = clean({"goal": "Look into why the tray icon goes missing after the computer sleeps, and fix it"})
+        self.assertEqual(p["title_by"], "goal")
+        self.assertTrue(p["title"].startswith("Look into why") and p["title"].endswith("…"))
+        self.assertEqual(clean({"goal": "Fix the menu"}, p)["title"], "Fix the menu")
+        auto = {**p, "title": "Fix the tray icon", "title_by": "auto"}
+        self.assertEqual(clean({"instructions": "be brief"}, auto)["title"], "Fix the tray icon")
+        self.assertEqual(clean({"goal": "Fix the menu"}, auto)["title_by"], "goal")  # another job: named again
+        own = clean({"title": "Tray"}, auto)
+        self.assertEqual((own["title_by"], clean({"goal": "Fix the menu"}, own)["title"]), ("user", "Tray"))
+        old = {k: v for k, v in p.items() if k != "title_by"}  # from before titles were written
+        self.assertEqual(projects.title_by(old), "goal")
+        self.assertEqual(projects.title_by({**old, "title": "Mine"}), "user")
+
+    def test_a_written_title_never_replaces_the_users(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = ProjectStore(Path(d))
+            p = s.upsert({"goal": "Look into why the tray icon goes missing"})
+            self.assertIsNone(s.set_title(p["id"], "Fix the tray", "another goal"))
+            self.assertIsNone(s.set_title(p["id"], "", p["goal"]))
+            self.assertEqual(s.set_title(p["id"], "Fix the tray", p["goal"])["title"], "Fix the tray")
+            self.assertIsNone(s.set_title(p["id"], "Again", p["goal"]))
+            mine = s.upsert({"goal": "Look into it", "title": "Mine"})
+            self.assertIsNone(s.set_title(mine["id"], "Theirs", mine["goal"]))
 
 
 class StoreTest(unittest.TestCase):
@@ -115,9 +186,10 @@ class MoodTest(unittest.TestCase):
             ([_t("working", activity="inspecting the workspace", id="a"), _t("working", activity="editing files", id="b")], "focused"),
             ([_t("working", activity="running tests"), _t("resolved", landed=self.NOW)], "focused"),
             ([_t("working", paused=True, activity="paused")], "asleep"),
-            ([_t("ready_for_review", updated=self.NOW - 60), _t("working")], "needs_you"),
-            ([_t("waiting_on_you", updated=self.NOW - STILL_WAITING_S)], "still_waiting"),
-            ([_t("waiting_on_you", updated=self.NOW, id="a"), _t("idle", error="boom", id="b")], "worried"),
+            ([_t("ready_for_review", updated=self.NOW - 60), _t("working")], "focused"),
+            ([_t("ready_for_review", updated=self.NOW - 24 * 3600)], "proud"),  # done, not stuck
+            ([_t("ready_for_review", updated=self.NOW, id="a"), _t("idle", error="boom", id="b")], "proud"),
+            ([_t("idle", error="boom"), _t("working", activity="editing files")], "focused"),
             ([_t("idle", last_result={"status": "blocked"})], "worried"),
             ([_t("idle", last_result={"status": "done"})], "asleep"),
             ([_t("resolved", error="boom")], "asleep"),  # closed: no longer anyone's worry
@@ -149,8 +221,6 @@ class ActivityTest(unittest.TestCase):
         self.assertIsNone(thread_event("working", _t("working")))
         self.assertIsNone(thread_event("working", _t("landing")))
         self.assertEqual(thread_event("idle", _t("working", title="Tray"))[0], "continued")
-        kind, text = thread_event("working", _t("waiting_on_you", title="Tray", question="Push it?"))
-        self.assertEqual((kind, text), ("needs_you", "“Tray” needs you: Push it?"))
         self.assertEqual(thread_event("working", _t("ready_for_review", last_result={"summary": "fixed"}))[0], "ready")
         self.assertEqual(thread_event("working", _t("idle", error="boom"))[0], "failed")
         self.assertEqual(thread_event("working", _t("idle", last_result={"summary": "looked"}))[0], "finished")
@@ -164,9 +234,9 @@ class ActivityTest(unittest.TestCase):
         log = ProjectThreads._log_change
         log(pt, _t("working", id="new", title="New"))
         log(pt, _t("working", id="new", title="New", activity="editing files"))  # a tool call: no line
-        log(pt, _t("waiting_on_you", id="old", title="Old", question="ok?"))
-        self.assertEqual([e["kind"] for e in seen], ["started", "needs_you"])
-        self.assertEqual([e["kind"] for e in activity(self.folder)], ["needs_you", "started"])
+        log(pt, _t("ready_for_review", id="old", title="Old"))
+        self.assertEqual([e["kind"] for e in seen], ["started", "ready"])
+        self.assertEqual([e["kind"] for e in activity(self.folder)], ["ready", "started"])
         self.assertEqual(seen[1]["thread"], "old")
 
 
@@ -174,6 +244,7 @@ class _Threads:
     """Enough of a ProjectThreads for the hub: a list of threads."""
 
     def __init__(self, threads):
+        self.project = {"workdirs": []}
         self.threads = threads
 
     def list(self):
@@ -187,6 +258,9 @@ class _Threads:
 
     def tokens_out(self):
         return 0
+
+    def unreported(self):
+        return []
 
     def sweep(self):
         return False
@@ -228,27 +302,27 @@ class ServerTest(unittest.TestCase):
             self.assertIn(p["scout"]["name"], SCOUT_NAMES)
             self.assertEqual(tc.post("/projects", json={"id": p["id"], "scout": {"trait": "wings"}}, headers=self.auth).status_code, 400)
 
-            # A thread starts asking: the project goes out again with its new mood.
+            # A thread finishes: the project goes out again with its new mood.
             pid = p["id"]
-            self.hub.threads[pid] = _Threads([_t("waiting_on_you", updated=time.time())])
-            self.hub.thread_changed(pid, _t("waiting_on_you"))
+            self.hub.threads[pid] = _Threads([_t("ready_for_review", updated=time.time())])
+            self.hub.thread_changed(pid, _t("ready_for_review"))
             frame = None
             for _ in range(20):
                 frame = ws.receive_json()
-                if frame["type"] == "project" and frame["project"]["mood"] == "needs_you":
+                if frame["type"] == "project" and frame["project"]["mood"] == "proud":
                     break
-            self.assertEqual(frame["project"]["mood"], "needs_you")
-            # Time alone can change it: hours later it's still waiting.
-            self.hub.threads[pid] = _Threads([_t("waiting_on_you", updated=time.time() - STILL_WAITING_S - 5)])
+            self.assertEqual(frame["project"]["mood"], "proud")
+            # Time alone can change it: an hour after landing, it rests.
+            self.hub.threads[pid] = _Threads([_t("resolved", landed=time.time() - PROUD_S - 5)])
             self.hub.moods_changed()
             for _ in range(20):
                 frame = ws.receive_json()
                 if frame["type"] == "project":
                     break
-            self.assertEqual(frame["project"]["mood"], "still_waiting")
+            self.assertEqual(frame["project"]["mood"], "asleep")
 
             log_activity(self.hub.projects.root / pid, "started", "Started “A”", at=10)
-            log_activity(self.hub.projects.root / pid, "needs_you", "“A” needs you: ok?", at=20)
+            log_activity(self.hub.projects.root / pid, "ready", "“A” is ready for review: ok", at=20)
             events = tc.get(f"/projects/{pid}/activity", headers=self.auth).json()["events"]
             self.assertEqual([e["at"] for e in events], [20, 10])
             self.assertEqual(len(tc.get(f"/projects/{pid}/activity", params={"since": 15}, headers=self.auth).json()["events"]), 1)
@@ -269,41 +343,33 @@ class CheckinTurnTest(unittest.TestCase):
         self.assertIn("- “Tray” finished: fixed", text)
         info = checkin_of(text)
         self.assertEqual((info["started"], info["why"]), (started, "scheduled"))
-        self.assertTrue(info["label"].endswith("status report"))
-        self.assertIn("This is its first status report", checkin_message(started, None, []))
+        self.assertIn("This is its first run on the schedule", checkin_message(started, None, []))
+        self.assertIn("do it afresh now", text)  # on a schedule, the goal is each run's
+        self.assertNotIn("do it afresh now", checkin_message(started, None, [], why="now", repeats=False))
         self.assertIsNone(checkin_of("hello"))
-        self.assertEqual(unwrap_turn(text)[0], "checkin")
+        self.assertEqual(unwrap_turn(text), ("note", "Scheduled run"))
 
-    def test_history_folds_a_checkin_and_its_reply_into_one_card(self):
+    def test_a_checkin_is_recorded(self):
         with tempfile.TemporaryDirectory() as d:
-            folder = Path(d)
-            text = checkin_message(500.0, None, [])
-            record_checkin(folder, {"started": 500.0, "ended": 530.0, "needs_you": 2})
-            rows = [{"role": "user", "text": "hi"}, {"role": "assistant", "text": "hello"},
-                    {"role": "checkin", "text": text}, {"role": "assistant", "text": "Fixed the tray.", "duration_ms": 30000},
-                    {"role": "checkin", "text": checkin_message(900.0, 500.0, [])}]
-            folded = fold_checkins(rows, checkins(folder))
-            self.assertEqual([r["role"] for r in folded], ["user", "assistant", "checkin", "checkin"])
-            card = folded[2]
-            self.assertEqual((card["text"], card["started"], card["ended"], card["needs_you"], card["duration_ms"]),
-                             ("Fixed the tray.", 500.0, 530.0, 2, 30000))
-            self.assertEqual(folded[3]["text"], "")  # still running
-            self.assertNotIn("Status report", projects.recap(rows[:2]))
+            record_checkin(Path(d), {"started": 500.0, "ended": 530.0, "needs_you": 2})
+            self.assertEqual([r["needs_you"] for r in checkins(Path(d))], [2])
 
     def test_turn_entries_mark_the_checkin(self):
         from vision.agentlog import turn_entries
 
         rows = turn_entries(checkin_message(500.0, None, []), "Did it.", "", "Did it.", [], [])
-        self.assertEqual([r["role"] for r in rows], ["checkin", "assistant"])
+        self.assertEqual([(r["role"], r["text"]) for r in rows], [("note", "Scheduled run"), ("assistant", "Did it.")])
 
 
 class _Reporter(_Brain):
     """A coordinator that answers a check-in with a short report."""
 
     prompts: list = []
+    alone: list = []  # whether each ran with nobody there to ask
 
     def ask(self, prompt, **_):
         _Reporter.prompts.append(prompt)
+        _Reporter.alone.append(getattr(self, "unattended", False))
         self.session_id = "s1"
         return SimpleNamespace(text="Fixed the tray icon on its branch.\nThe change is ready for your review.", session_id="s1",
                                model="m", error="", is_error=False)
@@ -347,7 +413,78 @@ class CheckinServerTest(unittest.TestCase):
                 return ev
         raise AssertionError("never came")
 
-    def test_check_in_now_runs_a_turn_and_makes_a_card(self):
+    def _idle(self, chat: str) -> None:
+        end = time.time() + 10
+        while (self.hub.chats[chat].busy or self.hub.chats[chat]._pending) and time.time() < end:
+            time.sleep(0.02)
+
+    def test_a_scout_at_work_isnt_started_again(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/projects", json={"goal": "Inbox", "workdir": self.dir.name}, headers=self.auth).json()
+            for state in ("working", "landing"):
+                self.hub.threads[p["id"]] = _Threads([_t(state, updated=time.time())])
+                self.assertEqual(tc.post(f"/projects/{p['id']}/checkin", headers=self.auth).status_code, 409, state)
+
+    def test_a_scheduled_run_leaves_a_busy_chat_alone(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/scouts", json={"text": "Triage issues hourly", "workdir": self.dir.name}, headers=self.auth).json()
+            chat = asyncio_run(self.hub, self.hub.open_project_chat(p))
+            with patch.object(chat, "busy", True), patch.object(chat, "queue") as queue:
+                self.assertIsNone(asyncio_run(self.hub, self.hub.checkin(p["id"], why="scheduled")))
+                queue.assert_not_called()
+                self.assertEqual(tc.get(f"/projects/{p['id']}", headers=self.auth).json()["mood"], "focused")
+                self.assertEqual(self.hub._glance_scouts()[0]["line"], "working")
+            self.assertEqual(tc.get(f"/projects/{p['id']}", headers=self.auth).json()["mood"], "asleep")
+            self.assertIsNone(self.hub.checkin_view(self.hub.projects.get(p["id"]))["running"])
+
+    def test_a_run_reserves_the_scout_and_rechecks_it_after_reading_changes(self):
+        import asyncio
+
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/scouts", json={"text": "Triage issues hourly", "workdir": self.dir.name}, headers=self.auth).json()
+            pid = p["id"]
+            chat = asyncio_run(self.hub, self.hub.open_project_chat(p))
+            reading, release = threading.Event(), threading.Event()
+
+            def changes(*args):
+                if not reading.is_set():
+                    reading.set()
+                    release.wait(5)
+                return []
+
+            with patch.object(self.hub, "checkin_changes", changes), patch.object(chat, "queue") as queue:
+                first = asyncio.run_coroutine_threadsafe(self.hub.checkin(pid, why="scheduled"), self.hub.loop)
+                try:
+                    self.assertTrue(reading.wait(5))
+                    self.assertEqual(tc.post(f"/projects/{pid}/checkin", headers=self.auth).status_code, 409)
+                    tc.post(f"/projects/{pid}/pause", headers=self.auth)
+                finally:
+                    release.set()
+                self.assertIsNone(first.result(5))
+                queue.assert_not_called()
+            tc.post(f"/projects/{pid}/resume", headers=self.auth)
+            self.assertEqual(tc.post(f"/projects/{pid}/checkin", headers=self.auth).status_code, 200)
+            self._idle(chat.id)
+
+    def test_a_scheduled_run_is_skipped_while_the_last_ones_threads_work(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/projects", json={"goal": "Inbox", "workdir": self.dir.name}, headers=self.auth).json()
+            tc.post(f"/projects/{p['id']}/checkins", json={"repeat": "every", "every_minutes": 60}, headers=self.auth)
+            run = lambda: asyncio_run(self.hub, self.hub.run_task_off_loop(self.hub.schedule.for_project(p["id"])))  # noqa: E731
+            self.hub.threads[p["id"]] = _Threads([_t("working", updated=time.time())])
+            self.assertIsNone(run())
+            self.hub.threads[p["id"]] = _Threads([_t("ready_for_review", updated=time.time())])
+            self.assertIsNotNone(run())
+
+    def test_check_in_now_runs_a_turn_like_any_other(self):
         from fastapi.testclient import TestClient
 
         with TestClient(self.server.create_app(self.hub)) as tc, tc.websocket_connect("/ws", headers=self.auth) as ws:
@@ -357,23 +494,27 @@ class CheckinServerTest(unittest.TestCase):
             self.hub.threads[p["id"]] = _Threads([_t("ready_for_review", updated=time.time())])
             r = tc.post(f"/projects/{p['id']}/checkin", headers=self.auth)
             self.assertEqual(r.status_code, 200, r.text)
+            first = self._until(ws, lambda ev: ev["type"] == "start")  # the first run is the goal itself
+            self.assertEqual((first["text"], first.get("note")), ("Triage issues", None))
+            self._until(ws, lambda ev: ev["type"] == "done")
+            self._idle(r.json()["chat"])
+            r = tc.post(f"/projects/{p['id']}/checkin", headers=self.auth)
+            self.assertEqual(r.status_code, 200, r.text)
             started = self._until(ws, lambda ev: ev["type"] == "checkin")
             self.assertEqual(started["state"], "started")
             begun = self._until(ws, lambda ev: ev["type"] == "start")
-            self.assertTrue(begun["note"].endswith("status report"))  # shown as a note, not as the user's words
+            self.assertEqual(begun["note"], "You started a run")  # shown as a note, not as the user's words
             done = self._until(ws, lambda ev: ev["type"] == "checkin")
             self.assertEqual((done["state"], done["needs_you"]), ("done", 1))
             self.assertIn("Fixed the tray icon", done["summary"])
             self.assertIn(CHECKIN_PREFIX, _Reporter.prompts[-1])
             self.assertIn("<vision-project>", _Reporter.prompts[-1])  # with the project's status, like any turn
-            # Kept: the history has it as one card, the project knows its last check-in, the activity says so.
+            # The history has a quiet line and an ordinary reply; the project knows its last check-in.
             rows = tc.get("/history", params={"chat": r.json()["chat"]}, headers=self.auth).json()
-            self.assertEqual([(x["role"], x.get("needs_you")) for x in rows], [("checkin", 1)])
+            self.assertEqual([x["role"] for x in rows], ["user", "assistant", "note", "assistant"])
             self.assertEqual(tc.get(f"/projects/{p['id']}", headers=self.auth).json()["checkin"]["last"]["needs_you"], 1)
-            kinds = [e["kind"] for e in tc.get(f"/projects/{p['id']}/activity", headers=self.auth).json()["events"]]
-            self.assertEqual(kinds[:2], ["checkin_done", "checkin"])
-            # One push, because something needs the user (notify is needs_you).
-            self.assertEqual(self.pushed, [("Atlas sent a status report · 1 needs you", "Fixed the tray icon on its branch.")])
+            # One push, because there's work to review (notify is needs_you).
+            self.assertEqual(self.pushed, [("Triage issues · 1 to review", "Fixed the tray icon on its branch.")])
 
     def test_schedule_skips_and_catch_up(self):
         from fastapi.testclient import TestClient
@@ -389,6 +530,8 @@ class CheckinServerTest(unittest.TestCase):
             run = lambda **kw: asyncio_run(self.hub, self.hub.run_task_off_loop(task, **kw))  # noqa: E731
             self.assertIsNone(run())  # on call: a scheduled check-in doesn't run
             self.assertIsNotNone(run(why="now"))  # asked for, it does
+            view = tc.post(f"/projects/{pid}/checkins", json={"repeat": "every", "every_minutes": 360, "from": "20:00"}, headers=self.auth).json()
+            self.assertEqual((view["checkin"]["schedule"]["from"], view["checkin"]["schedule"]["until"]), ("20:00", ""))
             tc.post(f"/projects/{pid}/pause", headers=self.auth)
             self.assertEqual(tc.post(f"/projects/{pid}/checkin", headers=self.auth).status_code, 409)
             self.assertIsNone(run(why="now"))
@@ -426,6 +569,57 @@ class CheckinServerTest(unittest.TestCase):
                                      headers=self.auth).status_code, 400)
             self.assertEqual(len(self.hub.projects.list()), 2)  # the bad one left no scout behind
 
+    def test_conversion_keeps_an_overdue_one_off(self):
+        from datetime import datetime
+
+        due = datetime(2026, 10, 5, 9).timestamp()
+        with patch("time.time", return_value=due - 3600):
+            self.hub.schedule.upsert({"prompt": "Check build", "repeat": "once", "date": "2026-10-05", "time": "09:00"})
+        with patch("time.time", return_value=due + 60):
+            self.hub.fold_tasks_into_scouts()
+            self.hub.fold_tasks_into_scouts()
+            self.assertEqual([t["kind"] for t in self.hub.schedule.due()], ["checkin"])
+            self.assertEqual(self.hub.schedule.due(), [])
+
+    def test_conversion_respects_the_catch_up_cutoff_and_disabled_tasks(self):
+        from datetime import datetime
+
+        due = datetime(2026, 10, 5, 9).timestamp()
+        with patch("time.time", return_value=due - 3600):
+            for minute, enabled in (("08:59", True), ("09:00", True), ("09:01", False)):
+                self.hub.schedule.upsert({"prompt": "Run at " + minute, "repeat": "daily", "time": minute, "enabled": enabled})
+        with patch("time.time", return_value=due + 1800):
+            self.hub.fold_tasks_into_scouts()
+            self.assertEqual([t["time"] for t in self.hub.schedule.due()], ["09:00"])
+        tasks = {t["time"]: t for t in self.hub.schedule.list()}
+        self.assertGreater(tasks["08:59"]["next_run"], due + 1800)
+        self.assertFalse(tasks["09:01"]["enabled"])
+
+    def test_conversion_keeps_the_interval_anchor(self):
+        from vision.scheduled import Schedule
+
+        with patch("time.time", return_value=1000000):
+            old = self.hub.schedule.upsert({"prompt": "Check build", "repeat": "every", "every_minutes": 60})
+        with patch("time.time", return_value=1000900):
+            self.hub.fold_tasks_into_scouts()
+        schedule = Schedule(self.hub.schedule.path)
+        task, = schedule.list()
+        self.assertEqual(task["kind"], "checkin")
+        self.assertEqual(task["next_run"], old["next_run"])
+        self.assertEqual(len(schedule.due(old["next_run"])), 1)
+        self.assertEqual(schedule.get(task["id"])["next_run"], old["next_run"] + 3600)
+
+    def test_a_job_made_into_a_scout_keeps_its_hours(self):
+        from fastapi.testclient import TestClient
+
+        body = {"prompt": "Check overnight", "repeat": "every", "every_minutes": 120,
+                "from": "22:00", "until": "04:00"}
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            r = tc.post("/scheduled", json=body, headers=self.auth)
+            self.assertEqual(r.status_code, 200, r.text)
+            task = self.hub.schedule.for_project(r.json()["project"])
+            self.assertEqual((task["from"], task["until"]), ("22:00", "04:00"))
+
     def test_on_call_becomes_its_schedule_off(self):
         from fastapi.testclient import TestClient
 
@@ -439,26 +633,150 @@ class CheckinServerTest(unittest.TestCase):
 class QuickScoutTest(unittest.TestCase):
     setUp = CheckinServerTest.setUp
 
+    def _said(self, project: dict) -> str:
+        """The first thing said in a project's chat, once its turn has run."""
+        chat = self.hub.chats[self.hub.projects.get(project["id"])["chat"]]
+        end = time.time() + 30
+        while time.time() < end:  # queued before it runs, so an idle chat with nothing in it hasn't got there yet
+            if not chat.busy and (said := [r["text"] for r in chat.history() if r["role"] == "user"]):
+                return said[0]
+            time.sleep(0.02)
+        self.fail("nothing was said in its chat")
+
+    def test_cli_creates_edits_and_runs_the_same_scout_as_desktop(self):
+        from fastapi.testclient import TestClient
+        from typer.testing import CliRunner
+
+        from vision import cli
+
+        def serve(path, body=None, method="", **kwargs):
+            response = tc.request(method or ("GET" if body is None else "POST"), path, json=body, headers=self.auth)
+            response.raise_for_status()
+            return response.json()
+
+        def run(*args):
+            result = CliRunner().invoke(cli.app, ["project", *args])
+            self.assertEqual(result.exit_code, 0, (result.output, result.exception))
+            return result.output
+
+        with TestClient(self.server.create_app(self.hub)) as tc, patch.object(cli, "_serve_call", serve):
+            run("new", "Triage issues every day at 8pm", "--dir", self.dir.name, "--instructions", "Only read")
+            p, = self.hub.projects.list()
+            pid = p["id"]
+            self.assertEqual((p["goal"], p["instructions"], p["chat"]), ("Triage issues", "Only read", ""))
+            self.assertIn("every evening at 8 PM", run("show", pid))
+            run("edit", pid, "--title", "Triage")
+            self.assertEqual(self.hub.schedule.for_project(pid)["time"], "20:00")
+            run("edit", pid, "--goal", "Triage issues every hour")
+            due = self.hub.schedule.for_project(pid)["next_run"]
+            run("run", pid[:5])
+            self.assertEqual(self._said(p), "Triage issues")
+            self.assertEqual(self.hub.schedule.for_project(pid)["next_run"], due)
+            run("edit", pid, "--goal", "Triage issues")
+            self.assertIsNone(self.hub.schedule.for_project(pid))
+
+    def test_a_long_goal_gets_a_short_title(self):
+        from fastapi.testclient import TestClient
+
+        with patch("vision.titles.ask", return_value="Fix the tray icon"), TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/scouts", json={"text": "Look into why the tray icon goes missing after sleep and fix it"}, headers=self.auth).json()
+            chat = tc.post(f"/projects/{p['id']}/open", headers=self.auth).json()["chat"]
+            end = time.time() + 5
+            while self.hub.projects.get(p["id"])["title_by"] != "auto" and time.time() < end:
+                time.sleep(0.02)
+            self.assertEqual(self.hub.projects.get(p["id"])["title"], "Fix the tray icon")
+            self.assertEqual(self.hub.chats[chat].title, "Fix the tray icon")
+
     def test_one_sentence_makes_a_scout_with_its_schedule(self):
         from fastapi.testclient import TestClient
 
         with TestClient(self.server.create_app(self.hub)) as tc:
             draft = tc.post("/scouts/draft", json={"text": "Tidy the notes every weekday at 9"}, headers=self.auth).json()
-            self.assertEqual((draft["goal"], draft["words"]), ("Tidy the notes", "Reports weekdays at 9:00"))
+            self.assertEqual((draft["goal"], draft["words"]), ("Tidy the notes", "Runs weekdays at 9 AM and does this each time"))
             self.assertIn(draft["scout"]["name"], SCOUT_NAMES)
             p = tc.post("/scouts", json={"text": "Tidy the notes every weekday at 9", "workdir": self.dir.name}, headers=self.auth).json()
             self.assertEqual((p["goal"], p["scout"]["name"]), ("Tidy the notes", draft["scout"]["name"]))
             task = self.hub.schedule.for_project(p["id"])
             self.assertEqual((task["repeat"], task["time"]), ("weekdays", "09:00"))
+            self.assertEqual(p["chat"], "")  # nothing has run
+            self.assertEqual(tc.post(f"/projects/{p['id']}/checkin", headers=self.auth).status_code, 200)
+            self.assertEqual(self._said(p), "Tidy the notes")  # Run now: its goal is the first message
+            self.assertTrue(_Reporter.alone[-1])  # with nobody there to ask
+            once = tc.post("/scouts", json={"text": "Fix the tray icon", "title": "Tray"}, headers=self.auth).json()
+            self.assertEqual((once["title"], once["chat"]), ("Tray", ""))
+            self.assertIsNone(self.hub.schedule.for_project(once["id"]))  # nothing said about when: no schedule
             asked = tc.post("/scouts", json={"text": "Fix the flaky test when I ask", "scout": {"name": "Bo"}}, headers=self.auth).json()
+            self.assertEqual(asked["chat"], "")
             self.assertEqual(asked["scout"]["name"], "Bo")
             self.assertIsNone(self.hub.schedule.for_project(asked["id"]))
+            self.assertEqual(asked["leash"], "checkins")
+            alone = tc.post("/scouts", json={"text": "Fix the flaky test", "settings": {"leash": "autonomous"}}, headers=self.auth).json()
+            self.assertEqual(alone["leash"], "autonomous")
             self.assertEqual(tc.post("/scouts", json={"text": "every morning"}, headers=self.auth).status_code, 400)
 
-    def test_needs_gathers_every_scouts_asks(self):
+    def test_editing_a_one_off_keeps_it_a_one_off(self):
         from fastapi.testclient import TestClient
 
-        from vision.projects import add_approval
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            job = tc.post("/scheduled", json={"prompt": "Check the build that runs every Friday.", "repeat": "once", "date": "2099-01-02",
+                                              "time": "20:30"}, headers=self.auth).json()
+            pid = job["project"]
+            brief = tc.get(f"/projects/{pid}", headers=self.auth).json()["brief"]
+            changed = brief.replace("the build", "the release")
+            draft = tc.post("/scouts/draft", json={"text": changed}, headers=self.auth).json()
+            edit = tc.post("/projects", json={"id": pid, "brief": changed}, headers=self.auth).json()
+            task = self.hub.schedule.for_project(pid)
+            self.assertEqual(task["repeat"], "once", brief)
+            self.assertEqual(task["next_run"], job["next_run"])
+            self.assertEqual(edit["goal"], "Check the release that runs every Friday.")
+            self.assertEqual(edit["checkin"]["schedule"]["date"], "2099-01-02")
+            self.assertEqual(draft["words"], "Runs once on 2099-01-02 at 8:30 PM")
+            self.assertEqual(len(self.hub.schedule.due(job["next_run"])), 1)
+            self.assertEqual(self.hub.schedule.due(job["next_run"] + 86400), [])
+
+    def test_past_task_creates_no_scout(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            job = {"prompt": "Check the build", "repeat": "once", "date": "2000-01-01", "time": "08:00"}
+            res = tc.post("/scheduled", json=job, headers=self.auth)
+            self.assertEqual(res.status_code, 400)
+            self.assertEqual(self.hub.projects.list(), [])
+            self.assertEqual(self.hub.schedule.list(), [])
+
+    def test_invalid_schedule_does_not_change_the_project(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/scouts", json={"text": "Check the build hourly"}, headers=self.auth).json()
+            original = self.hub.schedule.for_project(p["id"])
+            for text in ("Every morning.", "Run checks on 2099-02-30 at noon", "Run checks on 2000-01-01 at 9 AM",
+                         "Run checks every day at 9:99 AM"):
+                with self.subTest(text=text):
+                    r = tc.post("/projects", json={"id": p["id"], "brief": text}, headers=self.auth)
+                    self.assertEqual(r.status_code, 400)
+                    self.assertEqual(self.hub.projects.get(p["id"])["goal"], p["goal"])
+                    self.assertEqual(self.hub.schedule.for_project(p["id"]), original)
+
+    def test_the_schedule_is_changed_in_the_goals_words(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(self.server.create_app(self.hub)) as tc:
+            post = lambda path, body: tc.post(path, json=body, headers=self.auth)  # noqa: E731
+            p = post("/scouts", {"text": "Add 1 feature every day at 8pm", "workdir": self.dir.name}).json()
+            self.assertEqual((p["goal"], p["brief"]), ("Add 1 feature", "Add 1 feature, every evening at 8 PM"))
+            p = post("/projects", {"id": p["id"], "brief": "Add 1 feature, every 6 hours from 9am to 11pm"}).json()
+            self.assertEqual((p["goal"], p["brief"]), ("Add 1 feature", "Add 1 feature, every 6 hours from 9 AM to 11 PM"))
+            p = post("/projects", {"id": p["id"], "brief": "Add 1 feature every 2 hours"}).json()
+            self.assertEqual(p["checkin"]["schedule"]["from"], "")  # the hours went with the words
+            p = post("/projects", {"id": p["id"], "goal": "Add 2 features"}).json()  # an older app: the schedule stays
+            self.assertEqual(p["brief"], "Add 2 features, every 2 hours")
+            p = post("/projects", {"id": p["id"], "brief": "Add 1 feature"}).json()
+            self.assertEqual((p["brief"], p["checkin"]["schedule"]), ("Add 1 feature", None))
+            self.assertEqual(post("/projects", {"id": p["id"], "brief": "every morning"}).status_code, 400)
+
+    def test_needs_gathers_every_scouts_work_to_review(self):
+        from fastapi.testclient import TestClient
 
         with TestClient(self.server.create_app(self.hub)) as tc:
             a = tc.post("/projects", json={"goal": "Ship it", "workdir": self.dir.name, "scout": {"name": "Atlas"}}, headers=self.auth).json()
@@ -469,14 +787,12 @@ class QuickScoutTest(unittest.TestCase):
                  "workdir": self.dir.name, "last_result": {"summary": "Fixed the tray"}},
                 {"id": "t2", "title": "Icons", "state": "working", "updated": now, "workdir": self.dir.name}]))
             (self.hub.projects.root / b["id"] / "threads.json").write_text(json.dumps([
-                {"id": "t3", "title": "Style", "state": "waiting_on_you", "question": "British or US spelling?",
+                {"id": "t3", "title": "Style", "state": "ready_for_review", "last_result": {"summary": "British spelling"},
                  "updated": now - 30, "workdir": self.dir.name}]))
-            approval, _ = add_approval(self.hub.projects.root / a["id"], target="coordinator", tool="Bash",
-                                       tool_input={"command": "git push"}, rule="Bash(git push:*)", title="Atlas")
             needs = tc.get("/needs", headers=self.auth).json()
             self.assertEqual([(n["kind"], n["name"], n["id"]) for n in needs],
-                             [("approval", "Atlas", approval["id"]), ("question", "Wren", "t3"), ("review", "Atlas", "t1")])
-            self.assertEqual((needs[1]["text"], needs[2]["can_apply"]), ("British or US spelling?", True))
+                             [("review", "Wren", "t3"), ("review", "Atlas", "t1")])
+            self.assertEqual((needs[0]["text"], needs[0]["can_apply"], needs[1]["can_apply"]), ("British spelling", False, True))
 
 
 def asyncio_run(hub, coro):

@@ -51,6 +51,8 @@ def voice_status(cfg: VoiceConfig, speaker=None) -> tuple[dict, list[str]]:
                 parts.append(f"{rtf:.2f} s per second of speech")
                 if rtf > 1:
                     problems.append("The voice is made slower than it plays, so speech will break up.")
+    elif cfg.engine == "qwen3" and tts.voice_size(cfg) != "1.7b":
+        parts.append(_model_name(tts.voice_repo(cfg)))
 
     state = OFF
     if speaker is not None:

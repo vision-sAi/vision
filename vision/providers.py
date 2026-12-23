@@ -186,6 +186,8 @@ def _load(target: str):
 
 # Claude Code's own installer: what to type (in PowerShell on Windows), and the line setup runs for it.
 _CLAUDE_INSTALL = "irm https://claude.ai/install.ps1 | iex" if WINDOWS else "curl -fsSL https://claude.ai/install.sh | bash"
+# xAI's own installer for the Grok CLI: into ~/.grok/bin (GROK_HOME), on the user's PATH, no admin.
+_GROK_INSTALL = "irm https://x.ai/cli/unified/install.ps1 | iex" if WINDOWS else "curl -fsSL https://x.ai/cli/unified/install.sh | bash"
 
 REGISTRY: dict[str, Provider] = {p.name: p for p in (
     Provider(
@@ -236,6 +238,7 @@ REGISTRY: dict[str, Provider] = {p.name: p for p in (
         "vision.grok:GrokBrain", "Grok",
         cli="grok", home_env="GROK_HOME", install_hint="https://x.ai/cli, then run `grok login`", models_args=("models",),
         install_url="https://x.ai/cli", login_cmd=("grok", "login"),
+        install_cmd=f'powershell -NoProfile -Command "{_GROK_INSTALL}"' if WINDOWS else _GROK_INSTALL,
         turn_env=(("GROK_MEMORY", "0"), ("GROK_DISABLE_AUTOUPDATER", "1")),  # Vision's MEMORY.md is the shared store
         has_usage=True, title_scanner="_scan_grok", icon="bolt.fill", tint="#5C6680",
         hooks={
@@ -495,8 +498,10 @@ def model_tabs(cfg, *, setup_rows: bool = True) -> list[tuple[str, list, str]]:
     """/model's tabs: every enabled provider, its models when it is ready, else (setup_rows) one row that
     says how to set it up. Without setup_rows (the phone, which cannot install anything) a provider
     that is not ready is left out."""
+    from vision import clis
     from vision.models import MODEL_TABS
 
+    clis.follow_claude()
     rows_by_label = {tab: (rows, note) for tab, rows, note in MODEL_TABS}
     tabs = []
     for p in enabled(cfg):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import threading
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -185,6 +186,8 @@ class SpeakEndpointTests(unittest.TestCase):
                 return np.zeros(10, dtype=np.float32)
 
         hub = server.Hub.__new__(server.Hub)
+        hub._lock, hub._voice_busy = threading.Lock(), 0  # speak_bytes holds the voice against the idle unload
+        hub.voice_done = lambda: None
         hub.speaker = lambda: Voice()
         with patch("vision.tts.speechify", lambda t: f"speechified {t}"):
             hub.speak_bytes("**bold** 50%")

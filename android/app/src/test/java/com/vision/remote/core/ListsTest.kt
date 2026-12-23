@@ -50,4 +50,38 @@ class ListsTest {
         assertEquals(-1, said.lastHolding("deploy"))
         assertEquals(-1, said.lastHolding(" "))
     }
+
+    @Test
+    fun attachmentTagsLeaveTheTitleWhereverTheySit() {
+        fun title(raw: String) = SavedChat("s", "claude", raw, "", null, "", false).title
+        assertEquals("what is this", title("[Attached image: /tmp/a.jpg] what is this"))
+        assertEquals("why is it red", title("why is it [Attached image: C:/x/a.jpg] red"))
+        assertEquals("look", title("look [Attached image: /very/long/path/cut"))
+        assertEquals("File", title("[Attached file: /tmp/a.pdf]"))
+        assertEquals("Photo", title("[Attached image: /tmp/a.jpg]"))
+        assertEquals("Untitled", title(""))
+    }
+
+    @Test
+    fun pairingCodesCarryTheComputersOwnId() {
+        assertEquals("abc123", PairingCode.parse("""{"url":"https://pc.ts.net","token":"t","machine":"abc123"}""")?.machine)
+        assertNull(PairingCode.parse("""{"url":"https://pc.ts.net","token":"t"}""")?.machine)
+    }
+
+    @Test fun `a glance at a chat is the last two things said and what came back`() {
+        fun says(role: Role, text: String) = Message(role, text)
+        val chat = listOf(
+            says(Role.User, "one"), says(Role.Assistant, "1"), says(Role.User, "two"), says(Role.Note, "Scheduled run"), says(Role.Assistant, "2"), says(Role.User, "three"),
+        )
+        assertEquals(listOf("two", "2", "three"), chat.lastExchanges().map { it.text })
+        assertEquals(listOf("Morning"), listOf(says(Role.Assistant, "Morning")).lastExchanges().map { it.text })
+    }
+
+    @Test fun `a folder by its own name`() {
+        assertEquals(listOf("vision", "src", "~", "/", null), listOf("~/src/vision", "C:\\src\\", "~", "/", "").map(::folderName))
+    }
+
+    @Test fun `how far into a video`() {
+        assertEquals(listOf("0:00", "0:07", "12:05", "1:02:03"), listOf(999, 7_400, 725_000, 3_723_000).map(::playTime))
+    }
 }

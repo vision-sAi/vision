@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vision import clis, config, procs, providers, theme
-from vision.config import load_config, save_provider_table
+from vision.config import load_config, save_config_value, save_provider_table
 
 SERVER, HOSTED, AGENT = "_server", "_hosted", "_agent"
 CUSTOM = "_custom"
@@ -721,6 +721,16 @@ def voice_step(io, *, asked: bool = False, heading: bool = True) -> bool:
     if io.pick("Want voice?", rows) != "yes":
         io.say("  [dim]Text only for now. `vision voice setup` adds the voice whenever you want it.[/dim]")
         return False
+    if backend == "nvidia" and load_config().voice.engine == "qwen3":  # a Mac's setup times the sizes and picks
+        from vision.voicemodel import choices
+
+        best = install.suggested_model(what)
+        size = io.pick("Which voice model?", [
+            (c["id"], c["name"], c["note"] + (" · suggested for this card" if c["id"] == best else "")) for c in choices()
+        ], current=best) or best
+        if size != load_config().voice.model:
+            save_config_value("voice", "model", f'"{size}"')
+        io.say("  [dim]`vision voice model` switches it later. Every voice works with both.[/dim]")
     cmd = install.voice_install_cmd(backend)
     if cmd is None:  # a bare pip install: no checkout to sync
         io.say(f"  Install it with:  [bold]{install.setup_hint(backend)}[/bold]  then `vision setup` for the speech models.")

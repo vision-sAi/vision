@@ -70,7 +70,7 @@ KINDS = ("reminder", "scheduled", "ask", "watch", "scout", "reply")
 OFF_BY_DEFAULT = ("reply",)
 # With the words hidden, what a notification of each kind says instead.
 HIDDEN = {"reminder": "A reminder", "scheduled": "A scheduled task finished", "ask": "A chat is waiting on you",
-          "watch": "Something you're watching changed", "scout": "A scout has news", "reply": "A reply is in"}
+          "watch": "Something you're watching changed or ended", "scout": "A scout has news", "reply": "A reply is in"}
 
 
 def _clock(value, fallback: str) -> str:
@@ -268,12 +268,13 @@ def unregister(token: str, path: Path | None = None) -> bool:
 
 # -- sealing
 def message(title: str, body: str, chat: str = "", project: str = "", thread: str = "", category: str = "",
-            approval: str = "", level: str = "") -> dict:
-    """What the phone shows, before it is sealed: {title, body, chat, machine, project?, thread?, category?, approval?}
+            approval: str = "", urgent: bool = False, picture: str = "", level: str = "") -> dict:
+    """What the phone shows, before it is sealed: {title, body, chat, machine, project?, thread?, category?, approval?,
+    urgent?, picture?, level?} (`picture`: a file here the phone fetches (GET /image) and shows on the notification: the
+    last preview of a thread that stopped; `urgent`: the app shows it Time Sensitive, through Focus and summaries: a reminder, a watch that fired)
     (the app opens `chat` on a tap; with `project` and `thread`, that project thread's view; `machine`: this
     computer's machine_id, so a phone paired with several opens it on the right one). `category` puts
-    buttons on it, answered without opening the app: "approval" (Approve / Deny `approval`, a scout's request)
-    or "land" (Land `thread`, finished and ready for review), or "permission" (Allow / Allow for this turn / Deny
+    buttons on it, answered without opening the app: "land" (Land `thread`, finished and ready for review) or "permission" (Allow / Allow for this turn / Deny
     on a chat's Yes / No form, `approval` saying which asking it is: POST /chats/{chat}/answer)."""
     body = " ".join(body.split())
     if len(body) > BODY_MAX:
@@ -293,6 +294,10 @@ def message(title: str, body: str, chat: str = "", project: str = "", thread: st
         # The relay rebuilds what Apple carries, so how loud it is travels sealed and the phone applies it:
         # "passive" arrives without a sound or lighting the screen, "timeSensitive" breaks through a Focus.
         msg["level"] = level
+    if urgent:
+        msg["urgent"] = True
+    if picture:
+        msg["picture"] = picture
     return msg
 
 
@@ -457,8 +462,8 @@ HELD_SHOWN = 4  # sent one by one when quiet hours end; any more come as one sum
 
 def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path | None = None,
          post=_post, timeout: float = 10, project: str = "", thread: str = "", category: str = "",
-         approval: str = "", kind: str = "", only: set[str] | None = None, now: float | None = None,
-         force: bool = False) -> list[str]:
+         approval: str = "", urgent: bool = False, picture: str = "", kind: str = "", only: set[str] | None = None,
+         now: float | None = None, force: bool = False) -> list[str]:
     """Notify every registered phone (`only`: just these tokens) that wants this `kind` (push.KINDS; "" or
     "test" goes to all, muted or not); returns one line per phone that did not get it (empty = all did, or there
     are none). A phone in quiet hours set to hold gets it when they end (flush_held). `force`: past the phone's
@@ -485,11 +490,12 @@ def send(cfg: PushConfig, title: str, body: str = "", chat: str = "", path: Path
             quiet = quiet_now(p, now) and not (kind == "ask" and p["quiet"]["asks"])
             if quiet and p["quiet"]["mode"] == "hold":
                 hold(dev["token"], kind, {"title": title, "body": body, "chat": chat, "project": project, "thread": thread,
-                                          "category": category, "approval": approval}, now)
+                                          "category": category, "approval": approval, "picture": picture}, now)
                 continue
         label = dev.get("name") or dev["token"][:8]
         t, b, c, level = shaped(p, kind, title, body, category, quiet)
-        msg = message(t, b, chat, project, thread, c, approval if c else "", level)
+        # Quiet hours win over `urgent`, and a phone that hides the words isn't shown the picture either.
+        msg = message(t, b, chat, project, thread, c, approval if c else "", urgent and not quiet, picture if p["preview"] else "", level)
         data = json.dumps(payload(seal(dev["key"], msg)), separators=(",", ":"))
         via = {"relay": dev["relay"]} if dev.get("relay") else {}
         try:

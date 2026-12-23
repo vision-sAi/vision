@@ -5,7 +5,8 @@ struct MemoryFact: Codable, Identifiable, Hashable {
     let line: String
     let date: String            // YYYY-MM-DD, "" when the line carries none
     let text: String
-    var id: String { line }
+    var topic: String? = nil    // search hits only: the file it is in ("" = the profile)
+    var id: String { (topic ?? "") + "\u{1F}" + line }
 
     private static let stored: DateFormatter = {
         let f = DateFormatter()
@@ -69,12 +70,59 @@ struct MemoryView: View {
     @EnvironmentObject private var client: VisionClient
     @State private var page: MemoryPage?
     @State private var error: String?
+    @State private var query = ""
+    @State private var hits: [MemoryFact]?
+    @State private var searches = 0   // a fact changed from the results: look again
+
+    private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        content
+        Group { if words.isEmpty { content } else { results } }
             .navigationTitle("Memory")
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search memory")
+            .task(id: "\(searches)|" + words) {
+                guard !words.isEmpty else { hits = nil; return }
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled else { return }
+                do {
+                    let found = try await client.searchMemory(words)
+                    if !Task.isCancelled { hits = found }
+                } catch {
+                    if !Task.isCancelled { client.toast = error.localizedDescription }
+                }
+            }
             .onAppear { Task { await load() } }   // also on the way back from a file: its date may have changed
+    }
+
+    /// Every fact with the words typed, under the file it's in.
+    @ViewBuilder private var results: some View {
+        if let hits, hits.isEmpty {
+            ContentUnavailableView.search(text: words)
+        } else if let hits {
+            List {
+                ForEach(files(in: hits), id: \.self) { name in
+                    Section {
+                        ForEach(hits.filter { ($0.topic ?? "") == name }) { fact in
+                            MemoryFactRow(fact: fact, topic: name) { searches += 1 }
+                        }
+                    } header: {
+                        header(title(name))
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+        } else {
+            ProgressView()
+        }
+    }
+
+    private func files(in hits: [MemoryFact]) -> [String] {
+        hits.reduce(into: []) { if !$0.contains($1.topic ?? "") { $0.append($1.topic ?? "") } }
+    }
+
+    private func title(_ name: String) -> String {
+        MemoryFile(name: name, about: page?.topics.first { $0.name == name }?.about ?? "", updated: nil).title
     }
 
     @ViewBuilder private var content: some View {
@@ -144,7 +192,7 @@ struct MemoryView: View {
     }
 }
 
-/// One file's facts, pushed from the list: long-press forgets a fact, + adds one.
+/// One file's facts, pushed from the list: long-press rewords or forgets a fact, + adds one.
 private struct MemoryFileView: View {
     @EnvironmentObject private var client: VisionClient
     let file: MemoryFile
@@ -176,7 +224,7 @@ private struct MemoryFileView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         ForEach(facts) { fact in
-                            MemoryFactRow(fact: fact) { Task { await forget(fact) } }
+                            MemoryFactRow(fact: fact, topic: file.name) { Task { await load() } }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -226,21 +274,17 @@ private struct MemoryFileView: View {
             client.toast = error.localizedDescription
         }
     }
-
-    private func forget(_ fact: MemoryFact) async {
-        do {
-            try await client.forget(fact, topic: file.name)
-            await load()
-        } catch {
-            client.toast = error.localizedDescription
-        }
-    }
 }
 
-/// A fact as a bullet point, its words in full. Long-press to copy or forget it.
+/// A fact as a bullet point, its words in full. Long-press to copy, reword or forget it.
 private struct MemoryFactRow: View {
+    @EnvironmentObject private var client: VisionClient
     let fact: MemoryFact
-    let onForget: () -> Void
+    let topic: String
+    /// It was reworded or forgotten: the list it's in is out of date.
+    let onChange: () -> Void
+    @State private var editing = false
+    @State private var text = ""
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -251,8 +295,42 @@ private struct MemoryFactRow: View {
         .contentShape(Rectangle())
         .contextMenu {
             Button { UIPasteboard.general.string = fact.text } label: { Label("Copy", systemImage: "doc.on.doc") }
-            Button(role: .destructive, action: onForget) { Label("Forget", systemImage: "trash") }
+            Button { text = fact.text; editing = true } label: { Label("Edit", systemImage: "pencil") }
+            Button(role: .destructive) { change { try await client.forget(fact, topic: topic) } } label: { Label("Forget", systemImage: "trash") }
             if !fact.day.isEmpty { Text("Saved \(fact.day)") }
+        }
+        .sheet(isPresented: $editing) { editor }
+    }
+
+    /// A fact runs to a few lines, more than an alert's one-line field shows.
+    private var editor: some View {
+        NavigationStack {
+            Form {
+                TextField("Fact", text: $text, axis: .vertical)
+                    .lineLimit(3...14)
+                    .accessibilityLabel("Fact")
+            }
+            .navigationTitle("Edit fact")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = false } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let said = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+                        editing = false
+                        if said != fact.text { change { try await client.reword(fact, to: said, topic: topic) } }
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func change(_ work: @escaping () async throws -> Void) {
+        Task {
+            do { try await work(); onChange() } catch { client.toast = error.localizedDescription }
         }
     }
 }

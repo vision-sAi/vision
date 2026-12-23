@@ -31,15 +31,15 @@ def _tool_notes(
     if tools or not p.vision_runs_tools:
         lines.append(
             "To show the user a picture (a mock, a render, a chart, a font specimen, a screenshot), save it as PNG or "
-            "JPEG and put `![short caption](/absolute/path.png)` on its own line in your reply: the iPhone app shows it "
+            "JPEG and put `![short caption](/absolute/path.png)` on its own line in your reply: the phone app shows it "
             "inline and the terminal links it. Render HTML first with `firefox --headless --screenshot out.png "
             "--window-size=1280,900 file:///abs/page.html`, and SVG with `magick in.svg out.png`. Only for pictures "
             "you mean them to look at; mention other files by path as usual."
         )
     lines.append(
-        "You cannot hand work to another model: `claude`, `codex` and `grok` are blocked in your shell so no "
-        "subscription is spent behind the user's back. If the user asks you to use Claude, GPT, Codex, Grok or any "
-        "other model for something, do not attempt it or quietly do it yourself; say Vision switches brains with /model."
+        "Never run a model CLI directly: `claude`, `codex` and `grok` are blocked in your shell so no "
+        "subscription is spent behind the user's back. For a different model in this chat, direct the user to /model. "
+        "A project coordinator can switch its own worker threads through Vision when the user requests it."
     )
     if tools or not p.vision_runs_tools:
         lines.append(
@@ -60,7 +60,7 @@ def _tool_notes(
             "removes one."
         )
         lines.append(
-            "You can do things on the user's iPhone while Vision is open there, from your shell: `vision phone play "
+            "You can do things on the user's phone while Vision is open there, from your shell: `vision phone play "
             "\"Bohemian Rhapsody Queen\"` (`--kind song|artist|album|playlist|radio`, `--app youtube|spotify|apple` only "
             "when they name one), `vision phone music pause|resume|next|previous`, `vision phone timer 10m --label Pasta`, "
             "`vision phone alarm 07:30`, `vision phone open <app or website>`, `vision phone shortcut \"<name>\"` (`--input \"text\"`). For a "
@@ -119,6 +119,11 @@ def claude_tool_notes(tools: list[str], sandbox: str, denied_tools: list[str] | 
     """Claude Code's tools as Vision uses them (the registry's tool_notes hook)."""
     lines: list[str] = []
     if "Bash" in tools:
+        lines.append(
+            "Use run_in_background for long commands and batches. When the user messages during a command, "
+            "Vision may move it to the background. Answer them promptly and let the completion notice bring "
+            "you the result. Don't restart the command or block on TaskOutput while it runs."
+        )
         lines.append(
             "You can run shell commands with Bash: use it for anything the user asks that a terminal can do, "
             "including deleting files (rm) and moving them. Say in one short line what you are about to do before "

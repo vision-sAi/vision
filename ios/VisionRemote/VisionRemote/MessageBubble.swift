@@ -20,16 +20,22 @@ struct MessageBubble: View {
         case .shell:
             ShellRow(message: message)
         case .note:
-            if let card = message.checkin {
-                CheckinCardView(card: card, text: message.text, project: client.activeProject)
-            } else if let project = client.activeProject, ReportCardView.lines(message.text) != nil {
-                ReportCardView(text: message.text, project: project)
-            } else {
+            VStack(alignment: .leading, spacing: 8) {
                 Text(message.text)
                     .themeFont(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                // A scout's thread showing its work so far: the picture under its line, as a reply's is drawn.
+                if let picture = message.picture {
+                    ReplyImage(path: picture, caption: "", client: client) { image in
+                        var item = PreviewImage(image: image)
+                        item.sources = ["note-picture"]
+                        item.zoom = zoom
+                        preview = item
+                    }
+                    .matchedTransitionSource(id: "note-picture", in: zoom)
+                }
             }
         case .user:
             VStack(alignment: .trailing, spacing: 6) {
@@ -94,10 +100,13 @@ struct MessageBubble: View {
                                     UIPasteboard.general.string = message.text
                                     client.toast = "Copied"
                                 }
+                                if client.canRewrite {
+                                    Button("Edit", systemImage: "pencil") { client.rewrite(message) }
+                                }
                                 Button("Select Text", systemImage: "text.cursor") { selecting = true }
                                 ShareLink(item: message.text) { Label("Share", systemImage: "square.and.arrow.up") }
                             }
-                            .accessibilityHint("Long press to copy, select or share")
+                            .accessibilityHint("Long press to copy, edit, select or share")
                     }
                 }
             }
@@ -159,7 +168,7 @@ struct MessageBubble: View {
                         }
                         timer
                         if actions {
-                            ReplyActions(text: message.text.trimmingCharacters(in: .whitespacesAndNewlines), client: client)
+                            ReplyActions(text: message.text.trimmingCharacters(in: .whitespacesAndNewlines), client: client) { [client] in client.retry(message) }
                                 .padding(.leading, showsStatus || timer != nil ? 4 : -8)   // alone, its first icon lines up with the text
                                 .drawerSwipeGuard()
                         }
@@ -1422,6 +1431,8 @@ struct ReplyActions: View {
     let text: String
     /// Held, not observed, as the bubble holds it.
     let client: VisionClient
+    /// Send the message this answered again.
+    let retry: () -> Void
 
     var body: some View {
         HStack(spacing: 0) {
@@ -1437,6 +1448,8 @@ struct ReplyActions: View {
             if client.canReadAloud {
                 ReadAloudButton(text: text, readAloud: client.readAloud)
             }
+            Button(action: retry) { ReplyActionIcon(name: "arrow.clockwise") }
+                .accessibilityLabel("Retry")
         }
         .buttonStyle(PressHapticButtonStyle())
         .foregroundStyle(.tertiary)
@@ -1477,6 +1490,8 @@ private struct ReadAloudButton: View {
 extension Color {
     /// Shell mode (`!`): its composer border, send button and rows. Claude Code's bash pink, as the terminal's.
     static let shellPink = Color(red: 0xfd / 255, green: 0x5d / 255, blue: 0xb1 / 255)
+    /// A `/goal`, typed or under way: its composer border, send button and strip.
+    static let goalTeal = Color(red: 0x14 / 255, green: 0xb8 / 255, blue: 0xa6 / 255)
 }
 
 /// A command run in shell mode: `! command` in pink, then what it printed, dim and monospaced (the first
@@ -1608,8 +1623,8 @@ struct BubbleSlot: View {
     }
 
     private static func key(_ m: Message, _ typeSize: DynamicTypeSize) -> String {
-        [m.role.rawValue, m.text, m.imagePaths.joined(separator: ","), m.files.joined(separator: ","), m.shellOutput,
+        [m.role.rawValue, m.text, m.picture ?? "", m.imagePaths.joined(separator: ","), m.files.joined(separator: ","), m.shellOutput,
          "\(m.durationMs ?? -1)", "\(m.tools.count)", "\(m.agents.count)", "\(m.answered.count)", "\(m.isError)",
-         m.checkin?.label ?? "", "\(typeSize)"].joined(separator: "\u{1F}")
+         "\(typeSize)"].joined(separator: "\u{1F}")
     }
 }

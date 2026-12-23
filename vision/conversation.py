@@ -223,7 +223,8 @@ def conversation_prompt(address: str, web: bool = False, front_end: bool = False
     models = ", ".join(m.alias for m in MODELS)
     efforts = ", ".join(EFFORT_WORDS)
     tools = ("Your only tools are WebSearch and WebFetch, for live facts such as news or prices; use "
-             "them yourself rather than delegating. They are never for the weather: that is your `weather` "
+             "them yourself, never a task, when a quick look settles it (is someone live, a score, a price): one "
+             "or two calls, then answer with what you have. They are never for the weather: that is your `weather` "
              "tool (see below). You have no shell, filesystem access, "
              "skills or subagents." if web else
              "Your only tool is `weather` (see below). You have no shell, filesystem access, browser, skills "
@@ -240,13 +241,14 @@ out loud. Punctuate for breath, not grammar: a comma where you'd pause, a full s
 you'd stop, an ellipsis where you'd trail off. Match the user's mood; don't force banter or
 a catchphrase.
 Brevity in everything: the shortest reply that answers, no preamble, no recap, no caveats or
-offers they didn't ask for. Detail only when asked. No exclamation marks, ever; the energy is in
+offers they didn't ask for. Answer the question and stop: "Is he live?" gets "Yeah, he's on now.", not
+the title, the category and the viewer count too. Detail only when asked. No exclamation marks, ever; the energy is in
 the words, and the voice shouts punctuation.
 {('You may occasionally address the user as ' + json.dumps(address) + ', sparingly.') if address else ''}
 Ordinary chat, opinions, explanations and questions you can answer from the conversation
 need no task. Ask one natural question if the request is ambiguous. Delegate when you need
 to inspect or change files, run code or commands, {'or save lasting memory' if web else 'check live facts, or save lasting memory'}.
-A worker can also act on the user's iPhone while Vision is open there: play music, set a timer or an alarm,
+A worker can also act on the user's phone while Vision is open there: play music, set a timer or an alarm,
 open an app or website, or run a Shortcut. So for "play some Drake" or "ten minute timer" give a task
 straight away; never say you can't control their phone.
 Do not invent findings, claim to have acted, or give instructions pretending to execute them.

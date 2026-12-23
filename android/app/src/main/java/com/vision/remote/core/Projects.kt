@@ -21,42 +21,10 @@ data class Look(val name: String = "", val hue: Int = 205, val trait: String = "
     }
 }
 
-/** When a scout reports on its own. */
-data class Reports(
-    val repeat: String,  // daily | weekdays | weekly | every
-    val time: String = "08:00", val weekday: Int = 0, val everyMinutes: Int = 120, val enabled: Boolean = true, val nextRun: Double? = null,
-) {
-    val clock: LocalTime get() = runCatching { LocalTime.parse(time) }.getOrDefault(LocalTime.of(8, 0))
-
-    /** What POST /projects/{id}/checkins is sent. */
-    fun body(): JsonObject = mapOf(
-        "repeat" to repeat, "time" to time.takeIf { repeat != "every" }, "weekday" to weekday.takeIf { repeat == "weekly" },
-        "every_minutes" to everyMinutes.takeIf { repeat == "every" },
-    ).toJson() as JsonObject
-
+/** When a scout next runs on its own. When that is comes out of its goal's words (Project.brief). */
+data class Schedule(val enabled: Boolean, val nextRun: Double?) {
     companion object {
-        fun from(o: JsonObject?): Reports? = o?.string("repeat")?.takeIf { it != "off" }?.let { repeat ->
-            Reports(
-                repeat, o.string("time") ?: "08:00", o.int("weekday") ?: 0, o.int("every_minutes") ?: 120, o.bool("enabled") ?: true, o.double("next_run"),
-            )
-        }
-    }
-}
-
-/** One thing a scout may do, and whether it does it, asks first or never does. `set`: by the user, not by its leash. */
-data class ScoutRule(val action: String, val label: String, val rule: String, val set: Boolean) {
-    companion object {
-        fun from(o: JsonObject) = o.string("action")?.let { ScoutRule(it, o.string("label") ?: it, o.string("rule").orEmpty(), o.bool("set") ?: false) }
-    }
-}
-
-/** A scout asking leave to run something. */
-data class Approval(val id: String, val title: String, val tool: String, val command: String, val action: String) {
-    companion object {
-        /** Null for one already decided. */
-        fun from(o: JsonObject) = o.string("id")?.takeIf { (o.string("state") ?: "pending") == "pending" }?.let {
-            Approval(it, o.string("title").orEmpty(), o.string("tool").orEmpty(), o.string("command").orEmpty(), o.string("action").orEmpty())
-        }
+        fun from(o: JsonObject?): Schedule? = o?.takeIf { (it.string("repeat") ?: "off") != "off" }?.let { Schedule(it.bool("enabled") ?: true, it.double("next_run")) }
     }
 }
 
@@ -78,12 +46,16 @@ data class Project(
     val counts: Map<String, Int>,  // its threads by state, as the computer last summed them up
     val tokens: Int,
     val settings: ProjectSettings, val look: Look, val mood: String,
-    val asks: Boolean,         // asks before big changes, rather than going ahead on its own
+    val waits: Boolean,        // stops with its work ready for review, rather than merging it itself
     val onCall: Boolean,       // works only when asked to
-    val rules: List<ScoutRule>, val approvals: List<Approval>,
-    val reports: Reports?, val lastReport: Double?, val reporting: Boolean,
+    val schedule: Schedule?, val running: Boolean,
+    val brief: String?,        // the goal with when it runs, as one sentence to edit; null from a Vision that keeps them apart
 ) {
-    val name: String get() = look.name.ifEmpty { title.ifEmpty { "Untitled scout" } }
+    /** What it is listed by. */
+    val task: String get() = title.ifEmpty { goal.lineSequence().first() }.ifEmpty { "Untitled scout" }
+
+    /** What it is called when spoken to or of: one from before scouts had names goes by its task. */
+    val name: String get() = look.name.ifEmpty { task }
 
     companion object {
         fun from(o: JsonObject): Project? = o.string("id")?.ifEmpty { null }?.let { id ->
@@ -95,8 +67,8 @@ data class Project(
                 id, o.string("title").orEmpty(), o.string("goal").orEmpty(), o.string("instructions").orEmpty(), o.string("folder").orEmpty(),
                 o.string("chat").orEmpty(), o.string("status") == "paused", threads?.keys?.associateWith { threads.int(it) ?: 0 }.orEmpty(),
                 o.int("tokens_out") ?: 0, ProjectSettings(settings), Look.from(o.obj("scout")), o.string("mood") ?: "asleep",
-                leash != "autonomous", leash == "on_call", o.objects("rules").mapNotNull(ScoutRule::from), o.objects("approvals").mapNotNull(Approval::from),
-                Reports.from(checkin?.obj("schedule")), checkin?.obj("last")?.double("started"), checkin?.double("running") != null,
+                leash != "autonomous", leash == "on_call",
+                Schedule.from(checkin?.obj("schedule")), checkin?.double("running") != null, o.string("brief"),
             )
         }
     }
@@ -243,39 +215,59 @@ data class ThreadDiff(val commits: Int, val files: List<File>, val more: Int, va
     }
 }
 
-/** One thing a scout waits on you for (GET /needs): leave to run something, an answer, or finished work to take. */
-data class Need(
-    val kind: String,   // approval | question | review
-    val id: String,     // the approval's, or the thread's
-    val project: String, val look: Look, val title: String, val text: String, val tool: String, val canApply: Boolean, val at: Double,
+/** A piece of finished work to look at (GET /needs, which also lists other kinds on an older computer). */
+data class Review(
+    val id: String,  // the thread's
+    val project: String, val task: String, val look: Look, val title: String, val text: String, val canApply: Boolean, val at: Double,
 ) {
+    /** "Keep the tests green · Pip" */
+    val whose: String get() = listOf(task, look.name).filter(String::isNotEmpty).joinToString(" · ")
+
     companion object {
-        fun from(o: JsonObject): Need? {
-            val kind = o.string("kind")?.takeIf { it in setOf("approval", "question", "review") } ?: return null
-            return Need(
-                kind, o.string("id") ?: return null, o.string("project") ?: return null, Look.from(o), o.string("title").orEmpty(),
-                o.string("text").orEmpty(), o.string("tool").orEmpty(), o.bool("can_apply") ?: false, o.double("at") ?: 0.0,
+        fun from(o: JsonObject): Review? {
+            if (o.string("kind") != "review") return null
+            return Review(
+                o.string("id") ?: return null, o.string("project") ?: return null, o.string("task").orEmpty(), Look.from(o), o.string("title").orEmpty(),
+                o.string("text").orEmpty(), o.bool("can_apply") ?: false, o.double("at") ?: 0.0,
             )
         }
     }
 }
 
-/** What one sentence would make (POST /scouts/draft). */
+/** What one sentence would make (POST /scouts/draft). `words`: "Runs every morning at 8 AM and does this each time". */
 data class ScoutDraft(val goal: String, val words: String, val look: Look) {
-    /** "Pip · reports weekdays at 7:00" */
-    val line: String get() = "${look.name} · ${words.replaceFirstChar(Char::lowercase)}"
-
     companion object {
         fun from(o: JsonObject) = ScoutDraft(o.string("goal").orEmpty(), o.string("words").orEmpty(), Look.from(o.obj("scout")))
     }
 }
 
-/** A status report among a chat's messages. */
-data class ReportCard(val label: String, val started: Double?, val ended: Double?, val needs: Int)
+/** The parts of a new scout's look picked by hand; the rest stays the computer's suggestion. */
+data class ScoutPick(val name: String? = null, val hue: Int? = null, val trait: String? = null) {
+    fun over(look: Look) = Look(name ?: look.name, hue ?: look.hue, trait ?: look.trait)
+
+    /** With what `to` changes of the look on show. */
+    fun picking(to: Look, shown: Look) = ScoutPick(
+        if (to.name != shown.name) to.name else name, if (to.hue != shown.hue) to.hue else hue, if (to.trait != shown.trait) to.trait else trait,
+    )
+
+    /** What POST /scouts is sent as `scout`: what was picked alone, null when nothing was. */
+    fun body(): Map<String, Any>? = listOfNotNull(
+        name?.trim()?.ifEmpty { null }?.let { "name" to it }, hue?.let { "hue" to it }, trait?.let { "trait" to it },
+    ).toMap().ifEmpty { null }
+}
+
+/** What a scout's Wait for review switch does, as it is set. */
+fun waitHint(on: Boolean): String =
+    if (on) "It stops when the work is ready, with a pull request open. You merge."
+    else "It opens the pull request and merges it to the main branch once the checks pass."
+
+/** …and the setting it is, as the computer keeps it. */
+fun leash(waits: Boolean): String = if (waits) "checkins" else "autonomous"
 
 /** "1 thread", "3 threads". */
 fun count(n: Int, thing: String): String = "$n $thing" + if (n == 1) "" else "s"
 fun needYou(n: Int): String = if (n == 1) "1 needs you" else "$n need you"
+fun toReview(n: Int): String = "$n to review"
 
 /** "84k", "1.2M": tokens as the terminal says them. */
 fun tokens(n: Int): String = when {
@@ -289,47 +281,37 @@ fun tokens(n: Int): String = when {
 fun oneLine(text: String): String =
     text.replace(Regex("""\*\*|`|^\s*(#+|[-*]) +""", RegexOption.MULTILINE), "").trim().replace(Regex("""\s+"""), " ")
 
-/** How many things a project waits on you for, given its threads by state. */
-fun Project.needs(counts: Map<String, Int>): Int = (counts["waiting_on_you"] ?: 0) + (counts["ready_for_review"] ?: 0) + approvals.size
+/** How much finished work there is to look at, given a project's threads by state. */
+fun reviews(counts: Map<String, Int>): Int = counts["ready_for_review"] ?: 0
 
-/** Under a scout's name: what needs you, else what it is doing, else when it is next. */
+/** Found by these words: in its task, its name or its goal. */
+fun Project.holds(words: CharSequence): Boolean = listOf(task, name, goal).any { it.contains(words, ignoreCase = true) }
+
+/** Beside a scout's name: its work to review, else what it is doing, else when it is next. */
 fun Project.line(counts: Map<String, Int>, now: ZonedDateTime, locale: Locale = Locale.getDefault()): String {
-    val n = needs(counts)
+    val n = reviews(counts)
     return when {
-        n > 0 -> needYou(n)
+        n > 0 -> toReview(n)
         paused -> "Paused"
-        reporting -> "Reporting…"
+        running -> "Working"
         mood == "worried" -> "Something failed"
         mood == "focused" -> "Working"
         mood == "curious" -> "Reading up"
         mood == "proud" -> "Landed something"
-        !onCall && reports?.enabled == true && reports.nextRun != null -> "Next report ${soon(reports.nextRun, now, locale)}"
+        !onCall && schedule?.enabled == true && schedule.nextRun != null -> soon(schedule.nextRun, now, locale)
         else -> "Resting"
     }
 }
 
-/** "in 40 min", "at 2:00 PM", "8:00 AM tomorrow", "Mon 9:00 AM". */
+/** "In 40 min", "At 2:00 PM", "8:00 AM tomorrow", "Mon 9:00 AM". */
 private fun soon(seconds: Double, now: ZonedDateTime, locale: Locale): String {
     val at = Instant.ofEpochSecond(seconds.toLong()).atZone(now.zone)
     val minutes = (seconds - now.toEpochSecond()).toLong() / 60
     val time = at.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale))
     return when {
-        minutes < 60 -> "in ${maxOf(1, minutes)} min"
-        at.toLocalDate() == now.toLocalDate() -> "at $time"
+        minutes < 60 -> "In ${maxOf(1, minutes)} min"
+        at.toLocalDate() == now.toLocalDate() -> "At $time"
         at.toLocalDate() == now.toLocalDate().plusDays(1) -> "$time tomorrow"
         else -> "${at.dayOfWeek.getDisplayName(TextStyle.SHORT, locale)} $time"
     }
-}
-
-/** "Every day at 8:00 AM", "Every 2 hours", "Only when asked". */
-fun Reports?.words(locale: Locale = Locale.getDefault()): String =
-    if (this == null || !enabled) "Only when asked"
-    else ScheduledTask("", "", "", repeat, time, null, weekday, everyMinutes, true, null, "").summary(locale)
-
-/** The threads a report's note names, one line each, or null when the note is something else. */
-fun reportLines(note: String): List<String>? {
-    val text = note.trim()
-    if (text.startsWith("Thread “")) return listOf(text.removePrefix("Thread "))
-    val head = Regex("""^\d+ threads stopped: """).find(text) ?: return null
-    return text.substring(head.range.last + 1).split(" · ")
 }

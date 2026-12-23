@@ -11,25 +11,30 @@ import * as agents from "./agents";
 import * as scouts from "./scouts";
 import * as schedules from "./schedules";
 import * as usage from "./usage";
+import * as history from "./history";
 import * as settings from "./settings";
 import { selfUpdates } from "./settings/about";
 import * as notifications from "./settings/notifications";
 import * as voicePage from "./settings/voice";
+import * as drafts from "./drafts";
+import type { Attachment } from "./drafts";
+import * as unread from "./unread";
 import * as mic from "./mic";
-import { buddy } from "./buddy";
+import * as call from "./call";
+import * as devices from "./devices";
+import { buddy, visionFace } from "./buddy";
 import { IconName, icon, placeIcons } from "./icons";
 import { closeSetup, firstRun, setupInit, step } from "./setup";
 import { initFind, openFind, refreshFind } from "./find";
 import { initCompact, setCompactAvailable } from "./compact";
 import {
-  Agent, Json, Msg, agentOf, drawMsg, el, markdown, planOf, setPictureLoader, setPictureViewer, splitAttachments, toolOf,
+  Json, Msg, agentOf, drawMsg, el, markdown, planOf, playMark, setPictureLoader, setPictureViewer, setVideoPlayer, splitAttachments, toolOf, VIDEO_TYPES,
   placeFixed, updateAgent, updateTool,
 } from "./render";
 
 interface Question { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }
 /** A new chat not yet on the server: it is opened there when its first message goes. */
-interface Draft { workdir: string; folder: string; model?: string; effort?: string; modelLabel: string; mode: string }
-interface Attachment { id: number; name: string; path?: string; error?: string; preview?: string }
+interface Draft { workdir: string; folder: string; model?: string; effort?: string; provider?: string; modelLabel: string; mode: string }
 
 const chats = new Map<string, Json>();          // chat id → its latest summary (`chat` frame)
 const transcripts = new Map<string, Msg[]>();   // chat id → what the window shows
@@ -41,8 +46,13 @@ let draft: Draft | null = null;
 let machine = "";
 let readAloudOn = false;                        // hello.read_aloud: POST /speak/pieces is there
 let shellOn = false;                            // hello.shell: the computer runs `!` commands
+let goalOn = false;                             // hello.goal: a message `/goal …` keeps a chat working
 let lookingOn = false;                          // hello.looking: the server takes `looking` frames
+let voiceIdle = 60;                             // hello.voice_idle_s: how long Keep voice loaded keeps it after use
+let voiceModeFrames = false;                    // hello.voice_mode: the server takes `voice_mode` frames
+let voiceModeSent = false;                      // what this connection last told it: voice mode is open
 let voiceOn = false;                            // hello.voice_on, then `voice_power` frames
+let voiceWarm: boolean | null = null;           // hello.voice_warm (null: a Vision without Keep voice loaded), then `voice_warm` frames
 let serverVersion = "";
 let updateHow: string | null = null;            // hello.update: what to run, when a newer Vision is out
 let serverProtocol: number | null = null;
@@ -50,11 +60,13 @@ const PROTOCOL = 1;                             // vision/server.py PROTOCOL thi
 let system: Json = {};                          // the system's appearance (lib.rs `appearance`)
 const closing = new Set<string>();             // chats closed here: closing the one on screen moves to the newest
 let wantNew = false;                            // a `new` went out: switch to the chat it opens
-let pendingSend: { text: string; images: string[]; mode: string } | null = null; // the draft's first message
+let resuming = false;                            // a `resume` went out (History): switch to the chat it opens
+let pendingSend: { text: string; images: string[]; mode: string; spoken?: boolean } | null = null; // the draft's first message
 let paired: { url: string; name: string } | null = null; // the computer this window talks to
 let repairedLocal = false;                      // the local key was refreshed once after a refusal
-let attachments: Attachment[] = [];
-let nextAttachment = 1;
+const EARLY = "early";                           // where typing goes until the first chat is on screen
+let unsentAt = EARLY;                           // whose unsent message the composer holds (drafts.ts `place`)
+let unsent = drafts.at(EARLY);                  // that message
 let renaming: { chat: string; where: "side" | "head"; input: HTMLInputElement } | null = null; // a chat's name being edited
 let branching: { text: string; images: string[]; earlier: Msg[] } | null = null; // an edited message went out: switch to the chat it opens
 let redrawingSidebar = false;
@@ -71,11 +83,11 @@ function row(r: Json): Msg {
   if (r.role === "shell") {
     return { ...blank("shell", r.text ?? ""), shellRunning: !!r.running, shellOutput: r.output ?? "", shellCode: r.running ? undefined : r.code ?? null };
   }
-  if (r.role === "checkin") return { ...blank("note", r.text ?? ""), checkin: r, durationMs: r.duration_ms };
-  const role = r.role === "user" || r.role === "assistant" ? r.role : "note";
+  const role = r.role === "checkin" ? "assistant" : r.role === "user" || r.role === "assistant" ? r.role : "note";  // (checkin: an older server's)
   const sent = role === "user" ? splitAttachments(r.text ?? "") : { text: r.text ?? "", images: [] };
   return {
-    role, text: sent.text, images: sent.images, durationMs: r.duration_ms, error: r.error || undefined,
+    role, text: sent.text, images: sent.images, picture: role === "note" && typeof r.picture === "string" && r.picture ? r.picture : undefined,
+    durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
     tools: Array.isArray(r.tools) ? r.tools.map(toolOf) : [],
     agents: Array.isArray(r.agents) ? r.agents.map(agentOf) : [],
   };
@@ -97,7 +109,7 @@ async function prefetch(chat: string) {
 async function prefetchRecent() {
   const scoutChats = new Set(projects.map((p) => p.chat));
   const recent = [...chats.values()].filter((c) => !scoutChats.has(c.chat) && !c.project)
-    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 8);
+    .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 8);
   for (const c of recent) await prefetch(c.chat);
 }
 
@@ -193,6 +205,20 @@ function streamingMsg(chat: string): Msg | undefined {
   return undefined;
 }
 
+/** The live bubble a step's row is in, to be drawn afresh: one that began before a message was sent into the reply stays in the
+ * part above it. Only the running turn is searched, as a helper woken in a later turn keeps its id. */
+function holding(chat: string, has: (m: Msg) => boolean): Msg | undefined {
+  const m = (transcripts.get(chat) ?? []).slice(liveStart.get(chat) ?? 0).reverse().find((m) => m.role === "assistant" && has(m));
+  if (m) rendered.delete(m);
+  return m;
+}
+
+/** A new step's row, placed in this bubble: the server counts `at` from the start of the whole reply. */
+function placed<T extends { at?: number }>(step: T, m: Msg): T {
+  if (step.at !== undefined) step.at = Math.max(0, step.at - (m.from ?? 0));
+  return step;
+}
+
 const blank = (role: Msg["role"], text = ""): Msg => ({ role, text, tools: [], agents: [] });
 
 function handle(ev: Json) {
@@ -203,10 +229,19 @@ function handle(ev: Json) {
       machine = ev.name ?? "";
       readAloudOn = !!ev.read_aloud;
       shellOn = !!ev.shell;
+      goalOn = !!ev.goal;
       lookingOn = !!ev.looking;
       setCompactAvailable(!!ev.compact);
       voiceOn = !!ev.voice_on;
+      voiceWarm = typeof ev.voice_warm === "boolean" ? ev.voice_warm : null;
+      voiceIdle = typeof ev.voice_idle_s === "number" ? ev.voice_idle_s : 60;
+      call.endSilence(ev.end_silence_ms);
+      call.voiceLoading(ev.voice_loading ?? null);
+      voiceModeFrames = !!ev.voice_mode;
+      voiceModeSent = false;  // a new connection: a call still open says so again
+      syncVoiceMode();
       mic.server(voiceOn, ev.transcribe ?? null);
+      call.refresh();
       serverVersion = ev.version ?? "";
       updateHow = ev.update ?? null;
       serverProtocol = typeof ev.protocol === "number" ? ev.protocol : null;
@@ -220,15 +255,17 @@ function handle(ev: Json) {
       for (const c of ev.chats ?? []) {
         if (c.waiting && c.questions?.length) questions.set(c.chat, c.questions); else questions.delete(c.chat);
       }
+      for (const c of ev.chats ?? []) if (!ofScout(c)) unread.caughtUp(placeOf(c.chat), !!c.busy, !!c.busy && !!c.user_text); // (a compaction is busy with no words of yours)
       agents.setAsleep(ev.asleep ?? []);
       agents.loadAll();
       if (view === "scout" && !scouts.project(scouts.current)) view = "chat";
-      if (active && !chats.has(active)) { active = null; if (view !== "scout") startDraft(); } // gone while away: never another chat in its place
+      if (active && !chats.has(active)) { const was = placeOf(active); active = null; if (view === "scout") carryUnsent(was, placeOf(null)); else startDraft(was); } // gone while away: never another chat in its place
       if (view === "scout" && scouts.current && !active) { openScout(scouts.current); return; }
       if (!active && !draft) { active = newestChat(); if (!active) startDraft(); }
       if (active) loadHistory(active, true);
       drawAll();
       prefetchRecent();
+      usage.refreshRing();
       return;
     }
     case "chat": {
@@ -236,18 +273,22 @@ function handle(ev: Json) {
       if (ev.waiting && ev.questions?.length) questions.set(ev.chat, ev.questions);
       if (ev.opened && branching) { openedBranch(ev.chat); return; }
       if (ev.opened && wantNew) { wantNew = false; opened(ev.chat); return; }
+      if (ev.opened && resuming) { resuming = false; select(ev.chat); return; }
       drawSidebar();
-      if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); }
+      if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); drawScout(); }
       return;
     }
     case "chat_closed":
       chats.delete(ev.chat); transcripts.delete(ev.chat); fetched.delete(ev.chat); liveStart.delete(ev.chat); questions.delete(ev.chat);
+      if (ev.moved_to && chats.has(ev.moved_to)) carryUnsent(placeOf(ev.chat), placeOf(ev.moved_to));
       // The chat on screen: closed here, the newest takes its place; moved (its conversation opened in a
       // terminal), follow it; gone any other way, a new chat rather than someone else's.
       if (active === ev.chat) {
         const next = ev.moved_to && chats.has(ev.moved_to) ? ev.moved_to : closing.has(ev.chat) ? newestChat() : null;
-        if (next) { active = next; loadHistory(next); } else { active = null; startDraft(); }
+        if (next) { active = next; loadHistory(next); } else { active = null; startDraft(closing.has(ev.chat) ? undefined : placeOf(ev.chat)); }
       }
+      drafts.drop(placeOf(ev.chat));
+      unread.drop(placeOf(ev.chat)); // moved too: it was opened in a terminal, and seen there
       closing.delete(ev.chat);
       drawAll();
       return;
@@ -257,18 +298,11 @@ function handle(ev: Json) {
     case "activity":
       scouts.onActivity(ev.project, ev.event ?? {});
       return;
-    case "approval":
-      scouts.onApproval(ev.project, ev.approval ?? {});
-      if (ev.approval?.state === "pending" && !document.hasFocus()) {
-        const p = scouts.project(ev.project);
-        if (p) notify(`${scouts.nameOf(p)} asks to run`, String(ev.approval.command ?? "").slice(0, 160), "approvals");
-      }
-      return;
     case "checkin":
       scouts.onCheckin(ev);
       if (ev.state === "done" && !document.hasFocus()) {
         const p = scouts.project(ev.project);
-        if (p) notify(`${scouts.nameOf(p)} sent a status report`, ev.needs_you ? `${ev.needs_you} need${ev.needs_you === 1 ? "s" : ""} you` : String(ev.summary ?? "").split("\n")[0].slice(0, 160), "reports");
+        if (p) notify(scouts.taskOf(p), ev.needs_you ? `${ev.needs_you} to review` : String(ev.summary ?? "").split("\n")[0].slice(0, 160), "reports");
       }
       return;
     case "thread":
@@ -297,13 +331,26 @@ function handle(ev: Json) {
     case "voice_setup":
       voicePage.onSetup(ev);
       return;
+    case "voice_model":
+      voicePage.onModel(ev);
+      return;
+    case "voice_loading":
+      call.voiceLoading(ev);
+      return;
+    case "voice_warm":
+      if (voiceWarm === !!ev.on) return;  // this window's own switch: it already shows it
+      voiceWarm = !!ev.on;
+      settings.refresh("voice");
+      return;
     case "voice_power":
+      if (voiceOn === !!ev.on) return;
       voiceOn = !!ev.on;
       mic.server(voiceOn);
+      call.refresh();
       settings.refresh();
       return;
     case "error":
-      branching = null;  // an edit that couldn't open its chat: the next chat that opens isn't it
+      branching = null; resuming = false;  // an edit or History pick that couldn't open its chat: the next chat that opens isn't it
       toast(ev.text ?? "");
       return;
     case "toast":
@@ -311,12 +358,14 @@ function handle(ev: Json) {
       return;
   }
   if (!chat) return;
+  call.frame(kind, ev);
   const list = transcripts.get(chat);
   switch (kind) {
     case "start": {
       const c = chats.get(chat);
-      if (c) { c.busy = true; c.suggestion = ""; }
-      if (chat === active) drawDock();
+      if (c) { c.busy = true; }
+      if (c && !ofScout(c) && (ev.text || ev.note === undefined)) unread.began(placeOf(chat)); // a note alone: compacting, not a reply
+      if (chat === active) { drawDock(); drawScout(); }
       if (!list) break;
       let from = list.length;
       if (ev.note) list.push(blank("note", ev.note));
@@ -341,7 +390,7 @@ function handle(ev: Json) {
       settle(m);
       m.streaming = false; m.status = "";
       list.push(blank("user", ev.text ?? ""));
-      list.push({ ...blank("assistant"), streaming: true, status: "Working…" });
+      list.push({ ...blank("assistant"), streaming: true, status: "Working…", from: (m.from ?? 0) + Array.from(m.text).length });
       // It sits in the reply now, so its queued bubble goes (an older server doesn't resend the queue).
       const c = chats.get(chat);
       if (c?.queued) {
@@ -355,15 +404,15 @@ function handle(ev: Json) {
     case "tool": {
       const m = streamingMsg(chat);
       if (!m) break;
-      const t = m.tools.find((x) => x.id === ev.id);
-      if (t) updateTool(t, ev); else m.tools.push(toolOf(ev));
+      const t = holding(chat, (x) => x.tools.some((y) => y.id === ev.id))?.tools.find((x) => x.id === ev.id);
+      if (t) updateTool(t, ev); else m.tools.push(placed(toolOf(ev), m));
       break;
     }
     case "agent": {
       const m = streamingMsg(chat);
       if (!m) break;
-      const a: Agent | undefined = m.agents.find((x) => x.id === ev.id);
-      if (a) updateAgent(a, ev); else m.agents.push(agentOf(ev));
+      const a = holding(chat, (x) => x.agents.some((y) => y.id === ev.id))?.agents.find((x) => x.id === ev.id);
+      if (a) updateAgent(a, ev); else m.agents.push(placed(agentOf(ev), m));
       break;
     }
     case "question":
@@ -383,22 +432,27 @@ function handle(ev: Json) {
         m.streaming = false; m.status = "";
         if (!m.text && ev.text) m.text = ev.text;
         m.error = ev.error || undefined;
+        m.login = ev.login || undefined;
         m.durationMs = ev.duration_ms;
       }
       const c = chats.get(chat);
       if (c) c.busy = !!ev.busy;
+      if (c && !ofScout(c) && !ev.busy && ev.compacted === undefined) unread.ended(placeOf(chat), inFront(chat));
       questions.delete(chat);
       if (!document.hasFocus() && !ev.busy && !ev.compacted) {
         const said = String(ev.text ?? "").replace(/[#*`>_\[\]]/g, "").split("\n").find((l) => l.trim()) ?? "";
         notify(c?.title || "Vision", ev.error ? `Stopped: ${ev.error}` : said.slice(0, 160) || "Replied", "replies");
       }
       if (!ev.busy) loadHistory(chat);  // the server's transcript is the one to keep (it times each part)
+      // What the reply said of its limits moves the ring at once; one that said nothing has them read again.
+      if (!usage.seen(ev.usage) && !ev.busy && chat === active) usage.refreshRing();
       drawSidebar();
-      if (chat === active) { drawQuestion(); drawDock(); }
+      if (chat === active) { drawQuestion(); drawDock(); drawScout(); }
       break;
     }
     case "note":
-      list?.push(blank("note", ev.text ?? ""));
+      // A scout thread's preview is a note with a picture under it.
+      list?.push({ ...blank("note", ev.text ?? ""), picture: typeof ev.picture === "string" && ev.picture ? ev.picture : undefined });
       break;
     case "shell": {
       // A `!` command: a frame when it starts, then one with what it printed when it ends.
@@ -414,10 +468,6 @@ function handle(ev: Json) {
       if (running) running.shellOutput = ev.output ?? "";
       break;
     }
-    case "suggestion":
-      { const c = chats.get(chat); if (c) c.suggestion = ev.text ?? ""; }
-      if (chat === active) drawDock();
-      return;
     default:
       return;
   }
@@ -433,7 +483,8 @@ function sameTurn(sent: string, echoed: string | undefined) {
 function keepProject(p: Json) {
   projects = [...projects.filter((x) => x.id !== p.id), p];
   drawSidebar();
-  if (view === "scout" && p.id === scouts.current) drawScout();
+  if (p.id === scouts.current || view === "agents") agents.redraw();
+  drawBadge();
 }
 
 /** The hello frame has the live scouts only; the retired ones come from the full list. */
@@ -452,10 +503,45 @@ function newestChat(): string | null {
   return all[0]?.chat ?? null;
 }
 
+// ---------------------------------------------------------------- unsent messages
+
+/** Where this window's unsent message for `chat` is kept; null: the new-chat page, or a scout's chat not open yet. */
+const placeOf = (chat: string | null) =>
+  drafts.place(paired?.url ?? "", chat ?? (view === "scout" ? `scout:${scouts.current}` : ""));
+
+/** The composer shows the unsent message of the chat on screen: called by every redraw, it acts on a change of chat. */
+function syncComposer() {
+  if (!active && !draft && view !== "scout") return; // not connected yet
+  const here = placeOf(active);
+  if (here === unsentAt) return;
+  if (unsentAt === EARLY) drafts.move(EARLY, here);
+  unsentAt = here;
+  unsent = drafts.at(here);
+  const input = $<HTMLTextAreaElement>("input");
+  if (input.value !== unsent.text) { mic.leave(); input.value = unsent.text; }
+  grow(input);
+  drawShellMode();
+  for (const a of unsent.files) loadPreview(a);
+  drawAttachments();
+}
+
+/** One place's unsent message goes on at another (the new chat it was typed for opened, or its chat moved). */
+function carryUnsent(from: string, to: string) {
+  drafts.move(from, to);
+  if (unsentAt === from) unsentAt = ""; // the next redraw takes it up again
+}
+
+/** A scout's own chat, or one of its threads': those say what needs you their own way (scouts.ts). */
+const ofScout = (c: Json) => !!c.project || projects.some((p) => p.chat === c.chat);
+
+/** The user is looking at this chat: it's on screen, in the window they're using. */
+const inFront = (chat: string) => chat === active && !draft && (view === "chat" || view === "scout") && document.hasFocus();
+
 function select(chat: string) {
   active = chat;
   draft = null;
   view = "chat";
+  unread.read(placeOf(chat), !!chats.get(chat)?.busy);
   scouts.setCurrent(null);
   drawAll();
   loadHistory(chat);
@@ -465,20 +551,24 @@ function select(chat: string) {
 // ---------------------------------------------------------------- new chats
 
 /** A new chat, kept here until its first message: the folder and model are picked first, as in the phone app. */
-async function startDraft() {
+let lastDefaults: Partial<Draft> & { modelLabel: string } = { modelLabel: "" };  // the server's newest new-chat defaults
+async function startDraft(unsentFrom?: string) {
   view = "chat";
+  if (unsentFrom) carryUnsent(unsentFrom, placeOf(null)); // its chat is gone: what was typed there isn't
   const keepFolder = draft?.workdir ? draft : null;
-  draft = { workdir: keepFolder?.workdir ?? "", folder: keepFolder?.folder ?? "", modelLabel: "", mode: "auto" };
+  // The last defaults show straight away, so the model pill doesn't flash "Model" while the server answers.
+  draft = { workdir: keepFolder?.workdir ?? "", folder: keepFolder?.folder ?? "", mode: "auto", ...lastDefaults };
   active = null;
   drawAll();
   $("input").focus();
   try {
-    const folders = await http("GET", "folders");
+    const [folders, defaults] = await Promise.all([http("GET", "folders"), http("GET", "defaults")]);  // not "models": with no chat named that is the latest chat's
     if (draft && !draft.workdir) { draft.workdir = folders.path; draft.folder = folders.label; }
-    const defaults = await http("GET", "models");
-    if (draft) { draft.model = defaults.current; draft.effort = defaults.effort; draft.modelLabel = modelLabel(defaults, defaults.current, defaults.effort); }
-    if (draft && defaults.mode) draft.mode = defaults.mode;  // Settings > New chats (an older server: auto)
+    // mode: Settings > New chats (an older server: auto)
+    lastDefaults = { model: defaults.current, effort: defaults.effort, provider: modelProvider(defaults, defaults.current), modelLabel: modelLabel(defaults, defaults.current, defaults.effort), ...(defaults.mode ? { mode: defaults.mode } : {}) };
+    if (draft) Object.assign(draft, lastDefaults);
     drawDock();
+    usage.followChat();
     drawWelcome();
   } catch { /* the chips stay blank until the server answers */ }
 }
@@ -489,6 +579,13 @@ function effortTitle(level: string): string {
   return level ? level[0].toUpperCase() + level.slice(1) : "Off";
 }
 
+/** The provider a model runs on, from the tab it is listed under ("Codex"); a server of your own says it in the id ("ollama/qwen3"). */
+function modelProvider(data: Json, model: string): string | undefined {
+  const tab = (data.tabs ?? []).find((t: Json) => (t.models ?? []).some((m: Json) => m.id === model));
+  const name = String(tab?.tab ?? "").toLowerCase();
+  return ["claude", "codex", "grok", "local"].includes(name) ? name : model?.includes("/") ? model.split("/")[0] : undefined;
+}
+
 function modelLabel(data: Json, model: string, effort: string): string {
   for (const tab of data.tabs ?? []) for (const m of tab.models ?? []) if (m.id === model) {
     const e = (data.efforts ?? []).find((x: Json) => x.id && x.id === effort);
@@ -497,7 +594,7 @@ function modelLabel(data: Json, model: string, effort: string): string {
   return [model, effort].filter(Boolean).join(" · ");
 }
 
-/** A scout's page: its project's chat (opened on the server first if it isn't), with its header and rail. */
+/** A scout's page: its project's chat (opened on the server first if it isn't), with its header. */
 function openScout(pid: string) {
   const p = scouts.project(pid);
   if (!p) return;
@@ -513,6 +610,7 @@ function openScout(pid: string) {
 
 /** The server opened the draft's chat (or a scout's): switch to it and send what was typed. */
 function opened(chat: string) {
+  carryUnsent(placeOf(null), placeOf(chat)); // typed while it was opening
   active = chat;
   draft = null;
   if (view === "scout") { drawAll(); loadHistory(chat); return; }
@@ -522,7 +620,7 @@ function opened(chat: string) {
   if (first) {
     if (first.mode !== (chats.get(chat)?.mode ?? "auto")) send({ type: "mode", chat, mode: first.mode });
     transcripts.get(chat)!.push({ ...blank("user", first.text), images: first.images });
-    send({ type: "message", chat, text: first.text, images: first.images.length ? first.images : undefined });
+    send({ type: "message", chat, text: first.text, images: first.images.length ? first.images : undefined, ...spokenFlags(chat, first.spoken) });
   }
   drawAll();
 }
@@ -617,6 +715,7 @@ function fadeIfNew() {
 }
 
 function drawAll() {
+  syncComposer();
   fadeIfNew();
   drawSidebar();
   drawHeader();
@@ -629,52 +728,74 @@ function drawAll() {
 }
 
 /** Which date heading a chat goes under, by when it last changed. */
+/** A sidebar row's corner: how long since it last moved ("now", "12m", "3h", "2d"). A chat that's working
+ *  shows a spinner there instead, one asking you something a dot. */
+function rowStatus(c: Json): string {
+  if (!c.updated) return "";
+  const s = Date.now() / 1000 - c.updated;
+  return s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : s < 7 * 86400 ? `${Math.floor(s / 86400)}d`
+    : new Date(c.updated * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
 function groupOf(updated: number, now = new Date()): string {
+  // Three buckets, so a few chats spread over the days don't spend a heading each (History keeps the finer ones).
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((day(now) - day(new Date(updated * 1000))) / 86400000);
-  if (days <= 0) return "Today";
-  if (days === 1) return "Yesterday";
-  if (days < 7) return "Previous 7 days";
-  if (days < 30) return "Previous 30 days";
-  return "Older";
+  return days <= 0 ? "Today" : days < 7 ? "This week" : "Older";
+}
+
+/** The ring on a busy chat's row. Rows are drawn afresh on every change, so it starts where the last one had got to. */
+function spinner() {
+  const ring = el("span", "spinner chat-busy");
+  ring.style.animationDelay = `-${Math.round(performance.now() % 800)}ms`; // one turn, as in styles.css
+  return ring;
 }
 
 function drawSidebar() {
-  $("machine").textContent = machine || hostOf(paired?.url) || "Vision";
+  if (active && inFront(active)) unread.read(placeOf(active), !!chats.get(active)?.busy); // however it came on screen
+  $("machine").textContent = computerName() || "Vision";
   const nav = $("chats");
   const naming = renaming?.where === "side" ? renaming : null; // a row's name being edited keeps its field, and the caret in it
   const refocus = !!naming && document.activeElement === naming.input;
   redrawingSidebar = true;  // taking the field out mustn't count as leaving it
   nav.replaceChildren();
   redrawingSidebar = false;
-  const query = $<HTMLInputElement>("search").value.trim().toLowerCase();
-
-  scouts.drawSidebar(nav, query, view === "scout");
+  scouts.drawSidebar(nav, "", view === "scout");
   const scoutChats = new Set(projects.map((p) => p.chat).filter(Boolean));
 
   const all = [...chats.values()]
     .filter((c) => !scoutChats.has(c.chat) && !(c.project && projects.some((p) => p.id === c.project)))
-    .filter((c) => !query || `${c.title ?? ""} ${c.folder ?? ""}`.toLowerCase().includes(query))
-    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (b.updated ?? 0) - (a.updated ?? 0));
+    .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
   let heading = "";
   for (const c of all) {
-    const group = c.pinned ? "Pinned" : groupOf(c.updated ?? 0);
+    const group = groupOf(c.updated ?? 0);
     if (group !== heading) { nav.append(el("div", "group", group)); heading = group; }
     const editing = naming && naming.chat === c.chat ? naming.input : null;
-    const item = el("div", "chat-item" + (c.chat === active && view === "chat" ? " active" : "") + (editing ? " renaming" : ""));
-    item.title = [c.title, c.model, c.folder].filter(Boolean).join(" · ");
+    const fresh = !c.waiting && !c.busy && unread.has(placeOf(c.chat)); // a reply nobody has looked at yet
+    const item = el("div", "chat-item" + (c.chat === active && view === "chat" ? " active" : "") + (editing ? " renaming" : "") + (fresh ? " unread" : ""));
+    item.title = [c.title, c.folder].filter(Boolean).join(" · ");
+    // As on the phone: the title with the time (or what it's doing) up beside it, and under it the computer
+    // it's on and its model and effort.
     const text = el("span", "chat-text");
-    text.append(editing ?? el("span", "chat-name", c.title || "New chat"));
-    if (c.folder) text.append(el("span", "chat-folder", c.folder));
+    const top = el("span", "chat-top");
+    top.append(editing ?? el("span", "chat-name", c.title || "New chat"));
+    if (fresh && !editing) {
+      const dot = el("span", "dot unread-dot");
+      dot.title = "Unread";
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", "Unread");
+      top.append(dot);
+    }
+    if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy ? spinner() : el("span", "chat-when", rowStatus(c)));
+    text.append(top);
+    const sub = el("span", "chat-sub");
+    if (!(c.chat === active && view === "chat") && drafts.has(placeOf(c.chat))) sub.append(el("span", "chat-draft", "Draft"));
+    if (c.source === "terminal") sub.append(icon("Terminal", 11));
+    const model = c.model ? c.model + (c.effort ? " " + effortTitle(c.effort) : "") : "";
+    sub.append(el("span", "chat-machine", c.machine || computerName() || "This computer"));
+    if (model) sub.append(el("span", "chat-model", "· " + model));
+    text.append(sub);
     item.append(text);
-    if (c.waiting) item.append(el("span", "dot ask"));
-    else if (c.busy) item.append(el("span", "dot busy"));
-    else if (c.source === "terminal") item.append(el("span", "badge", "terminal"));
-    const pin = el("button", "icon-btn pin" + (c.pinned ? " on" : ""));
-    pin.append(icon(c.pinned ? "PinOff" : "Pin", 13));
-    pin.title = c.pinned ? "Unpin" : "Pin to the top";
-    pin.onclick = (e) => { e.stopPropagation(); setPinned(c.chat, !c.pinned); };
-    item.append(pin);
     const close = el("button", "icon-btn close");
     close.append(icon("X", 14));
     close.title = c.source === "terminal" ? "Quit this chat in its terminal" : "Close this chat";
@@ -686,69 +807,28 @@ function drawSidebar() {
     nav.append(item);
   }
   if (refocus && naming?.input.isConnected) naming.input.focus();
-  const said = query ? messageHits(query, new Set(all.map((c) => c.chat))) : [];
-  if (said.length) {
-    nav.append(el("div", "group", "In messages"));
-    for (const h of said) nav.append(hitRow(h, query));
-  }
-  if (!all.length && !said.length) nav.append(el("div", "empty-list", !query ? "No chats yet." : found.query === query ? "Nothing matches." : "Searching…"));
+  if (!all.length) nav.append(el("div", "empty-list", "No chats yet."));
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=new_chat]")) b.classList.toggle("active", !!draft && view === "chat");
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=agents]")) b.classList.toggle("active", view === "agents");
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=scheduled]")) b.classList.toggle("active", view === "scheduled");
 }
 
-// ---------------------------------------------------------------- search inside chats
+// ---------------------------------------------------------------- History's search hits
 
-let found: { query: string; hits: Json[] } = { query: "", hits: [] }; // the server's answer for the box's words
-let searchTimer = 0;
 let findInChat = "";  // a hit was opened: the words to bring into view once its transcript is drawn
 
-/** The search box changed: titles filter at once, and a moment later the server is asked what was said. */
-function onSearch() {
-  drawSidebar();
-  clearTimeout(searchTimer);
-  const query = $<HTMLInputElement>("search").value.trim().toLowerCase();
-  if (query.length < 2) { found = { query: "", hits: [] }; return; }
-  searchTimer = window.setTimeout(async () => {
-    try {
-      const hits: Json[] = await http("GET", "search", { q: query });
-      if ($<HTMLInputElement>("search").value.trim().toLowerCase() === query) { found = { query, hits }; drawSidebar(); }
-    } catch { /* an older Vision has no /search: titles still filter */ }
-  }, 220);
-}
-
-/** The server's hits for `query` that a title match above doesn't already show. */
-function messageHits(query: string, shown: Set<string>): Json[] {
-  if (found.query !== query) return [];
-  return found.hits.filter((h) => h.role !== "title" && !shown.has(h.chat) && chats.has(h.chat));
-}
-
-/** One hit: the chat's title, and the line that matched with the words picked out. */
-function hitRow(h: Json, query: string): HTMLElement {
-  const c = chats.get(h.chat);
-  const p = projects.find((x) => x.chat === h.chat);
-  const item = el("div", "chat-item hit" + (h.chat === active ? " active" : ""));
-  const text = el("span", "chat-text");
-  text.append(el("span", "chat-name", p ? scouts.nameOf(p) : c?.title || h.title || "Chat"));
-  const line = el("span", "hit-line");
-  const words = query.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const parts = String(h.snippet ?? "").split(new RegExp(`(${words.join("|")})`, "ig"));
-  parts.forEach((part, i) => line.append(i % 2 ? el("mark", "", part) : document.createTextNode(part)));
-  text.append(line);
-  item.append(text);
-  item.title = h.snippet ?? "";
-  item.onclick = () => {
-    findInChat = query;
-    if (p) openScout(p.id); else select(h.chat);
-  };
-  return item;
+/** A History search hit in an open chat: its transcript, with the newest message holding the words in view. */
+function openHit(chat: string, query: string) {
+  findInChat = query;
+  const p = projects.find((x) => x.chat === chat);
+  if (p) openScout(p.id); else select(chat);
 }
 
 /** After a hit is opened: the newest message holding the words scrolls into view and flashes. */
 function bringFoundIntoView() {
   if (!findInChat) return;
   const words = findInChat.split(/\s+/).filter(Boolean);
-  const msgs = [...$("transcript").querySelectorAll<HTMLElement>(".msg, .report-card, .checkin-card")];
+  const msgs = [...$("transcript").querySelectorAll<HTMLElement>(".msg")];
   const hit = msgs.reverse().find((m) => { const t = (m.textContent ?? "").toLowerCase(); return words.every((w) => t.includes(w)); });
   if (!hit) return;
   hit.scrollIntoView({ block: "center" });
@@ -758,11 +838,10 @@ function bringFoundIntoView() {
   hit.classList.add("found");
 }
 
-/** Pin a chat to the top of the list, or unpin it: the server keeps it, so the phone shows the same. */
-function setPinned(chat: string, on: boolean) {
-  const c = chats.get(chat);
-  if (c) { c.pinned = on; drawSidebar(); }
-  send({ type: "pin", chat, pinned: on });
+/** What this window calls the computer it talks to: the name given it here (Settings › Computer), else the one it
+ *  gives itself, else its address. */
+function computerName(): string {
+  return paired?.name?.trim() || machine || hostOf(paired?.url);
 }
 
 function projectName(p: Json): string {
@@ -783,7 +862,7 @@ function drawNotice() {
   const local = isLocal(paired?.url);
   let text = "";
   let urgent = false;
-  if (serverProtocol === null || serverProtocol < PROTOCOL) { text = `Vision on ${machine || "that computer"} is older than this app, so some things won't work.`; urgent = true; }
+  if (serverProtocol === null || serverProtocol < PROTOCOL) { text = `Vision on ${computerName() || "that computer"} is older than this app, so some things won't work.`; urgent = true; }
   else if (serverProtocol > PROTOCOL) { text = "This app is older than Vision: get the newest app so everything works."; urgent = true; }
   else if (updateHow) text = "A new version of Vision is out.";
   box.hidden = !text || localStorage.getItem("notice-hidden") === text + updateHow;
@@ -799,7 +878,7 @@ function drawNotice() {
     box.append(b);
   } else {
     const how = updateHow || "vision upgrade";
-    box.append(el("code", "", how), el("span", "dim small", `on ${machine || "that computer"}`));
+    box.append(el("code", "", how), el("span", "dim small", `on ${computerName() || "that computer"}`));
   }
   const x = el("button", "icon-btn");
   x.append(icon("X", 14));
@@ -857,6 +936,7 @@ function drawAppUpdate() {
 
 /** The board or a chat: the main pane shows one at a time. */
 function drawView() {
+  agents.checkThreadOrigin(view, active);
   const board = view === "agents";
   $("agents").hidden = !board;
   $("main").classList.toggle("is-agents", board);
@@ -868,19 +948,12 @@ function drawView() {
   if (coming) schedules.draw($("scheduled"));
 }
 
-/** A scout's header and rail, when its page is on screen. */
+/** A scout's header, when its page is on screen. */
 function drawScout() {
   const p = view === "scout" ? scouts.project(scouts.current) : undefined;
   $("scout-head").hidden = !p;
-  $("scout-rail").hidden = !p;
   document.querySelector(".title-wrap")!.classList.toggle("hidden-for-scout", !!p);
-  $("app").classList.toggle("with-rail", !!p);
-  if (!p) return;
-  scouts.drawHead($("scout-head"), p);
-  // Redrawing the rail would throw away what's being typed into it.
-  const rail = $("scout-rail");
-  const typing = rail.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement!.tagName);
-  if (!typing) scouts.drawRail(rail, p);
+  if (p) scouts.drawHead($("scout-head"), p);
 }
 
 let asked = false; // the system was asked for permission once (Settings › Notifications can ask again)
@@ -900,19 +973,22 @@ function drawBadge() {
   invoke("set_tray_status", { text: agents.summary() }).catch(() => {});
   const c = agents.counts();
   const badge = $("agents-badge");
-  const n = c.needs || c.working;
+  const n = c.review || c.working;
   badge.hidden = !n;
   badge.textContent = String(n);
-  badge.className = "pill " + (c.asks ? "ask" : c.review ? "ready" : "busy");
+  badge.className = "pill " + (c.review ? "ready" : "busy");
   if (view === "agents") drawHeader();
 }
 
 function drawHeader() {
-  $("open-terminal").hidden = true;  // a chat's own button; the scout page and the board have their own header
+  $("usage-ring").hidden = view !== "chat" && view !== "scout";  // top right in a chat, a scout's too, as on the phone
+  usage.followChat();  // another chat may run on another brain
   $("chat-title").title = "";
+  $("chat-folder").classList.remove("head-folder");
+  $("chat-folder").title = "";
   if (view === "scout") {
     const p = scouts.project(scouts.current);
-    $("chat-title").textContent = p ? scouts.nameOf(p) : "";
+    $("chat-title").textContent = p ? scouts.taskOf(p) : "";
     $("chat-folder").textContent = "";
     return;
   }
@@ -931,10 +1007,21 @@ function drawHeader() {
   if (!naming) $("chat-title").textContent = c ? c.title || "New chat" : "";
   else if (naming.parentElement !== $("chat-title")) $("chat-title").replaceChildren(naming);
   $("chat-title").title = c && !draft && !naming ? "Double-click to rename" : "";
-  $("chat-folder").textContent = c?.folder ?? "";
-  // As on the phone: the chat in a terminal window on its computer, `vision --join` (one already in a
-  // terminal has nowhere to go).
-  $("open-terminal").hidden = !c || !!draft || c.source === "terminal";
+  // Its folder, as the new chat's chip named it: a folder icon and "Home" or the folder's name, the path on hover.
+  const head = $("chat-folder");
+  head.replaceChildren();
+  if (c?.folder) {
+    head.classList.add("head-folder");
+    head.title = c.folder;
+    head.append(icon("Folder", 13), el("span", "", folderChip(c.folder)));
+  }
+}
+
+/** A folder as the composer's chip names it: "Home" for the home folder, else its last part. */
+function folderChip(path?: string): string {
+  if (!path) return "Folder";
+  if (path === "~" || path === "~/" || path === "~\\") return "Home";
+  return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
 }
 
 function greeting(): string {
@@ -942,51 +1029,15 @@ function greeting(): string {
   return h < 5 ? "Up late" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 }
 
-const STARTERS: [IconName, string, string][] = [
-  ["FileText", "Review today's changes", "Review what changed in this folder today"],
-  ["Lightbulb", "Plan something", "Help me plan something"],
-  ["Search", "Find a bug", "Find and fix a bug"],
-];
-
-/** The new-chat page: a greeting, the composer in the middle, and a few ways to start. */
+/** The new-chat page: Vision's face (pet it) and a greeting; the composer stays at the bottom, as in a chat. */
 function drawWelcome() {
   const on = !!draft && view === "chat";
   $("welcome").hidden = !on;
   $("transcript").hidden = on;
   $("main").classList.toggle("is-welcome", on);
-  const composer = $("composer");
-  if (on && composer.parentElement !== $("welcome-slot")) $("welcome-slot").append(composer);
-  if (!on && composer.parentElement !== $("dock")) $("dock").append(composer);
   if (!on) return;
   $("greeting").textContent = greeting();
-  const chips = $("chips");
-  chips.replaceChildren();
-  for (const [glyph, label, text] of STARTERS) {
-    const b = el("button", "chip");
-    b.append(icon(glyph, 14), el("span", "", label));
-    b.onclick = () => { const i = $<HTMLTextAreaElement>("input"); i.value = text; grow(i); i.focus(); };
-    chips.append(b);
-  }
-  scouts.drawHome($("home-scouts"));
-  drawRecent();
-}
-
-/** The home page's last few chats, to pick one back up. */
-function drawRecent() {
-  const box = $("home-recent");
-  box.replaceChildren();
-  const recent = [...chats.values()]
-    .filter((c) => c.title && !(c.project && projects.some((p) => p.id === c.project)))
-    .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 3);
-  if (!recent.length) return;
-  const list = el("div", "home-recent");
-  for (const c of recent) {
-    const row = el("button", "home-chat");
-    row.append(icon("MessageSquare", 15), el("span", "home-chat-title", c.title), el("span", "dim small", agents.ago(c.updated ?? 0)));
-    row.onclick = () => select(c.chat);
-    list.append(row);
-  }
-  box.append(el("div", "home-label", "Pick up where you left off"), list);
+  if (!$("home-face").firstChild) $("home-face").append(visionFace(84));
 }
 
 const rendered = new WeakMap<Msg, HTMLElement>(); // finished messages drawn once, reused while a reply streams
@@ -1002,6 +1053,8 @@ $("transcript").addEventListener("scroll", (e) => { stuck = nearBottom(e.current
 function msgActions() {
   return {
     retry: retryFrom, readAloud: readAloudOn ? readAloud : undefined,
+    // Runs the provider's login on the computer Vision is on (its browser opens there); a toast says how it went.
+    signIn: (provider: string) => active && send({ type: "provider_login", chat: active, provider }),
     stopShell: () => active && send({ type: "shell_stop", chat: active }),
     // Not in a scout's chat: its check-ins and reports don't make a plain chat.
     editable: (m: Msg) => { const r = rowAt.get(m); return !!r && !chats.get(r.chat)?.project && !projects.some((p) => p.chat === r.chat); },
@@ -1030,6 +1083,7 @@ function warm(chat: string) {
 }
 
 function drawTranscript(jump: boolean) {
+  agents.checkThreadOrigin(view, active);
   const box = $("transcript");
   const pinned = jump || stuck;
   const typing = box.contains(document.activeElement) ? document.activeElement as HTMLElement : null; // a message being edited
@@ -1039,7 +1093,7 @@ function drawTranscript(jump: boolean) {
   if (scout && active && transcripts.has(active) && !list.length) {
     const empty = el("div", "scout-empty");
     empty.append(el("h3", "", `${scouts.nameOf(scout)} is ready`),
-      el("p", "dim", "Tell it what to do first, or just say hello. It keeps working on its goal in the background and reports back here."));
+      el("p", "dim", "It works on its goal in the background and reports back here."));
     box.append(empty);
   }
   const actions = msgActions();
@@ -1048,9 +1102,6 @@ function drawTranscript(jump: boolean) {
   list.forEach((m, i) => {
     const live = m.streaming || m.shellRunning;
     let node = live ? undefined : rendered.get(m);
-    const owner = scout ?? (active ? projects.find((p) => p.chat === active) : undefined);
-    if (!node && owner && m.checkin) node = scouts.checkinCard(m.checkin, owner);
-    if (!node && scout && m.role === "note") node = scouts.reportCard(m.text, scout) ?? undefined;
     if (!node) {
       node = drawMsg(m, actions);
       if (!live) rendered.set(m, node);
@@ -1062,6 +1113,7 @@ function drawTranscript(jump: boolean) {
     box.append(node);
   });
   drawQueued();
+  drawThreads();
   stuck = pinned;
   if (pinned) box.scrollTop = box.scrollHeight;
   follow.disconnect();
@@ -1070,6 +1122,80 @@ function drawTranscript(jump: boolean) {
   if (typing?.isConnected) typing.focus({ preventScroll: true });  // its drawn bubble was put back: so is the caret
   bringFoundIntoView();
   refreshFind();
+}
+
+let runningClock = 0; // ticks the running threads' times while any show
+
+/** The time and tokens at the end of a running thread's row. */
+function drawSpent(row: HTMLElement, t: Json) {
+  const { text, title } = agents.spent(t), at = row.querySelector<HTMLElement>(".running-spent")!;
+  const elapsed = t.queued ? "" : text.split(" · ")[0];
+  if (at.textContent !== elapsed) at.textContent = elapsed;
+  at.title = title;
+}
+
+const runningRows = new Map<string, HTMLElement>(); // "<scout>/<thread>" → its row, kept so an update only changes its words
+
+/** Keep all active work in the dock, independently of transcript scroll. */
+function drawThreads() {
+  const p = view === "scout" ? scouts.project(scouts.current) : undefined;
+  const box = $("dock");
+  const list = p ? agents.runningIn(p.id) : [];
+  const reviews = p ? agents.reviewsIn(p.id) : [];
+  const recent = p ? agents.threadsOf(p.id).filter(t => t.landed && Date.now() / 1000 - t.landed < 5) : [];
+  const total = list.length + reviews.length + recent.length;
+  let wrap = box.querySelector<HTMLDetailsElement>(":scope > .running-threads");
+  const keys = new Set(list.map((t) => `${p!.id}/${t.id}`));
+  for (const k of runningRows.keys()) if (!keys.has(k)) runningRows.delete(k);
+  clearInterval(runningClock);
+  if (!total) { wrap?.remove(); return; }
+  runningClock = window.setInterval(() => {
+    if (recent.some(t => Date.now() / 1000 - t.landed >= 5)) { drawThreads(); return; }
+    for (const t of list) {
+      const row = runningRows.get(p!.id + "/" + t.id);
+      if (row) drawSpent(row, t);
+    }
+  }, 1000);
+  if (!wrap) {
+    wrap = document.createElement("details");
+    wrap.className = "running-threads";
+    wrap.open = localStorage.getItem("threads-folded") !== "yes";
+    wrap.ontoggle = () => localStorage.setItem("threads-folded", wrap!.open ? "no" : "yes");
+    wrap.append(el("summary"), el("div", "running-list"));
+    box.prepend(wrap);
+  }
+  const summary = wrap.querySelector("summary")!;
+  summary.textContent = agents.disconnected() ? "Reconnecting…" : total + (total === 1 ? " thread" : " threads");
+  const container = wrap.lastElementChild!;
+  const rows = list.map((t) => {
+    const k = `${p!.id}/${t.id}`;
+    let row = runningRows.get(k);
+    if (!row) {
+      row = el("div", "running-row");
+      const stop = el("button", "icon-btn running-stop");
+      stop.append(icon("Square", 12));
+      stop.title = "Stop it";
+      stop.onclick = () => agents.stop(t);
+      const open = el("button", "running-open");
+      open.onclick = () => agents.openThread(t);
+      open.append(el("span", "state"), el("span", "running-title"), el("span", "running-doing"), el("span", "running-spent"));
+      row.append(open, stop);
+      runningRows.set(k, row);
+    }
+    row.querySelector(".state")!.className = "state " + (t.queued ? "waiting" : "running");
+    row.querySelector(".running-title")!.textContent = t.title || "Thread";
+    row.querySelector(".running-doing")!.textContent = agents.doing(t);
+    drawSpent(row, t);
+    return row;
+  });
+  rows.push(...reviews.map(agents.reviewCard));
+  for (const t of recent) {
+    const merged = el("button", "running-open merged");
+    merged.append(icon("Check", 15), el("span", "running-title", t.title), el("span", "", "Merged"));
+    merged.onclick = () => agents.openThread(t);
+    rows.push(merged);
+  }
+  if (rows.length !== container.children.length || rows.some((r, i) => container.children[i] !== r)) container.replaceChildren(...rows);
 }
 
 /** Messages waiting for the running reply to finish, as the server lists them. */
@@ -1208,78 +1334,159 @@ function drawContext(ctx: { tokens: number; window: number } | null | undefined)
 
 /** The composer's buttons, as the chat (or draft) stands. */
 function drawDock() {
+  syncComposer();
   const c = active ? chats.get(active) : undefined;
   const busy = !!c?.busy;
   $("stop").hidden = !busy;
+  $("composer").classList.toggle("busy", busy);
   const scout = view === "scout" ? scouts.project(scouts.current) : undefined;
-  suggested = !draft && !busy ? c?.suggestion ?? "" : "";
   $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : busy ? "Queue a message"
-    : suggested || (scout ? `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision");
-  $("folder-text").textContent = draft ? draft.folder || "Folder" : c?.folder || "";
-  $("folder").hidden = !draft && !c?.folder;
-  $("folder").classList.toggle("fixed", !draft);
-  $("folder").title = draft ? "Choose the folder this chat works in" : "A chat stays in the folder it started in";
-  $("model-text").textContent = draft ? draft.modelLabel || "Model" : [c?.model, c?.effort].filter(Boolean).join(" · ") || "Model";
+    : scout ? agents.waitsForReview(scout) && agents.reviewsIn(scout.id).length ? "Ask about it, or say what to change…" : `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
+  // A new chat's folder is a chip in the composer's bar ("Home" for ~, else the folder's own name; the full path
+  // on hover); an open chat's shows in the header and the + menu.
+  $("folder-text").textContent = draft ? folderChip(draft.folder) : "";
+  $("folder").title = draft?.folder ? `Works in ${draft.folder}. Click to choose another folder` : "Choose the folder this chat works in";
+  $("folder").hidden = !draft;
+  $("model-text").replaceChildren();
+  const [name, ...rest] = (draft ? draft.modelLabel || "Model" : [c?.model, c?.effort && effortTitle(c.effort)].filter(Boolean).join(" · ") || "Model").split(" · ");
+  $("model-text").append(el("b", "", name));
+  if (rest.length) $("model-text").append(el("span", "model-effort", " · " + rest.join(" · ")));
   $("model").hidden = !draft && !c;
-  drawContext(draft ? undefined : c?.context);
-  // Model and mode hold still while a reply runs: the chips grey out rather than refuse a click.
-  for (const id of ["model", "mode"]) $<HTMLButtonElement>(id).disabled = busy && !draft;
+  drawContext(draft || view !== "chat" ? undefined : c?.context);
+  // Model and mode hold still while a reply runs: they grey out rather than refuse a click.
+  $<HTMLButtonElement>("model").disabled = busy && !draft;
+  $<HTMLButtonElement>("mode").disabled = busy && !draft;
   $("model").title = busy && !draft ? "Switch models once this reply has finished" : "Model and effort";
-  const mode = draft ? draft.mode : c?.mode ?? "auto";
-  $("mode").classList.toggle("on", mode === "plan");
-  $("mode").setAttribute("aria-pressed", String(mode === "plan"));
-  if ($("mode-text").textContent !== (mode === "plan" ? "Plan" : "Auto")) {
-    $("mode-text").textContent = mode === "plan" ? "Plan" : "Auto";
-    $("mode-icon").replaceChildren(icon(mode === "plan" ? "ListTodo" : "Zap"));
-  }
-  $("mode").hidden = !draft && !c;
-  $("mode").title = busy && !draft ? "Switch modes once this reply has finished"
-    : "Auto runs tools as it goes; Plan proposes a plan first (Shift+Tab)";
+  // Auto is the norm and shows nothing; Plan, which changes what a send does, is a green chip by the + and the
+  // composer glows green, as on the phone.
+  const plan = (draft ? draft.mode : c?.mode ?? "auto") === "plan";
+  $("mode").hidden = !plan || (!draft && !c);
+  $("mode").setAttribute("aria-pressed", String(plan));
+  $("composer").classList.toggle("plan", plan && !!(draft || c));
+  $<HTMLButtonElement>("plus").disabled = !draft && !c;
+  $<HTMLButtonElement>("attach").disabled = !draft && !c;
   drawSendReady();
   drawAttachments();
 }
 
+/** Whether Plan is on for what the composer sends to. */
+function planOn(): boolean {
+  const c = active ? chats.get(active) : undefined;
+  return (draft ? draft.mode : c?.mode ?? "auto") === "plan";
+}
+
+/** The "+" menu's Threads at once, in a scout's chat: a row that isn't a button, as its − and + are. */
+function threadsItem(stepper: HTMLElement): HTMLElement {
+  const row = el("div", "menu-item round-item fixed threads-item"), ic = el("span", "round-ic");
+  ic.append(icon("Layers", 17));
+  row.append(ic, el("span", "menu-text", "Threads at once"), stepper);
+  return row;
+}
+
+/** The "+": attach, paste, the folder and plan mode, in a menu that blooms out of it. */
+function openPlus() {
+  const plus = $("plus");
+  if (!$("popover").hidden && popAnchor === plus) { closePopover(); return; }
+  const c = active ? chats.get(active) : undefined;
+  if (!draft && !c) return;
+  const box = el("div", "menu plus-menu");
+  const row = (glyph: IconName, label: string, onclick: (() => void) | null, opts: { sub?: string; key?: string; trailing?: IconName; on?: boolean; cls?: string } = {}) => {
+    const b = el("button", "menu-item round-item" + (opts.on ? " on" : "") + (opts.cls ? " " + opts.cls : ""));
+    const ic = el("span", "round-ic");
+    ic.append(icon(glyph, 17));
+    const text = el("span", "menu-text");
+    text.append(el("span", "", label));
+    if (opts.sub) text.append(el("span", "menu-sub", opts.sub));
+    b.append(ic, text);
+    if (opts.key) b.append(el("span", "menu-key", opts.key));
+    if (opts.trailing) b.append(icon(opts.trailing, 15));
+    if (onclick) b.onclick = (ev) => { ev.stopPropagation(); onclick(); };
+    else { (b as HTMLButtonElement).disabled = true; b.classList.add("fixed"); }
+    box.append(b);
+    return b;
+  };
+  const plan = planOn();
+  const busy = !!c?.busy && !draft;
+  const p = row("CirclePause", "Plan mode", busy ? null : () => { closePopover(); setMode(plan ? "auto" : "plan"); },
+    { key: "Shift+Tab", trailing: "Check", on: plan, cls: "plan-item" });
+  p.title = busy ? "Switch modes once this reply has finished" : plan ? "Back to Auto: Vision runs tools as it goes" : "Vision proposes a plan and waits for your yes";
+  const threads = !draft && c?.project ? scouts.liveThreads(c.project) : null;
+  if (threads) box.append(threadsItem(threads));
+  popover(plus, box, 300, "left");
+}
+
+/** What goes with the next message, above the text as on the phone: pictures as thumbnails, other files as a
+ * card with their name and kind, each with a round ✕ on its corner. */
 function drawAttachments() {
   const box = $("attachments");
-  box.hidden = !attachments.length;
+  box.hidden = !unsent.files.length;
   box.replaceChildren();
-  for (const a of attachments) {
-    const chip = el("div", "attachment" + (a.error ? " failed" : a.path ? "" : " uploading"));
-    if (a.preview) { const img = el("img") as HTMLImageElement; img.src = a.preview; chip.append(img); }
-    else chip.append(icon("Paperclip", 14));
-    chip.append(el("span", "", a.name));
-    chip.title = a.error ?? (a.path ? a.path : "Uploading…");
+  for (const a of unsent.files) {
+    const video = VIDEO_TYPES.test(a.name);
+    const picture = !!a.preview || PICTURE.test(a.name) || (video && !!a.path);
+    const tile = el("div", "attachment" + (picture ? " thumb" : " file") + (a.error ? " failed" : a.path ? "" : " uploading"));
+    tile.dataset.name = a.name;
+    if (a.preview) { const img = el("img") as HTMLImageElement; img.src = a.preview; img.alt = a.name; tile.append(img); }
+    else if (picture && !video) tile.append(icon("Image", 22));
+    else {
+      const ic = el("span", "file-ic");
+      ic.append(icon(a.error ? "CircleAlert" : "Paperclip", 17));
+      const text = el("span", "file-text");
+      text.append(el("span", "file-name", a.name), el("span", "file-kind", a.error ? "Failed" : a.path ? kindOf(a.name) : "Uploading…"));
+      tile.append(ic, text);
+    }
+    if (picture && video) tile.append(playMark(12));
+    tile.title = a.error ?? (a.path ? `${a.name}\n${a.path}` : "Uploading…");
     const x = el("button", "x");
-    x.append(icon("X", 12));
-    x.onclick = () => { attachments = attachments.filter((b) => b.id !== a.id); drawAttachments(); };
-    chip.append(x);
-    box.append(chip);
+    (x as HTMLButtonElement).type = "button";
+    x.title = "Remove";
+    x.append(icon("X", 11));
+    x.onclick = () => { unsent.files = unsent.files.filter((b) => b.id !== a.id); drawAttachments(); };
+    tile.append(x);
+    box.append(tile);
   }
   drawSendReady();
+}
+
+/** A file's kind from its name, as the card's second line: "LOG", "PDF". */
+function kindOf(name: string): string {
+  const ext = name.includes(".") ? name.split(".").pop()!.toUpperCase() : "";
+  return ext && ext.length <= 5 ? ext : "File";
 }
 
 /** Files picked up natively (dropped from a file manager, or pasted from the clipboard): the native side has
  * already uploaded them; a picture's preview comes back from the Vision computer. */
 async function attachUploaded(pending: Promise<Json[]>, names: string[]) {
-  const shown: Attachment[] = names.map((name) => ({ id: nextAttachment++, name }));
-  attachments.push(...shown);
+  const into = unsent; // the chat it was dropped in, if another is on screen by the time it's uploaded
+  const shown: Attachment[] = names.map((name) => ({ id: drafts.newId(), name }));
+  into.files.push(...shown);
+  into.at = Date.now();
   drawAttachments();
   try {
     const done = await pending;
-    attachments = attachments.filter((a) => !shown.includes(a));
+    into.files = into.files.filter((a) => !shown.includes(a));
     for (const f of done) {
-      const a: Attachment = { id: nextAttachment++, name: f.name, path: f.path };
-      if (PICTURE.test(f.name)) {
-        invoke<ArrayBuffer>("fetch_bytes", { path: "image", query: { path: f.path } })
-          .then((bytes) => { a.preview = URL.createObjectURL(new Blob([bytes])); drawAttachments(); }).catch(() => {});
-      }
-      attachments.push(a);
+      const a: Attachment = { id: drafts.newId(), name: f.name, path: f.path };
+      loadPreview(a);
+      into.files.push(a);
     }
   } catch (e) {
     for (const a of shown) a.error = String(e);
     toast(String(e));
   }
   drawAttachments();
+}
+
+/** A picture that came without its bytes (uploaded natively, or kept from an earlier run): fetched back to show.
+ * A video shows its first frame. */
+function loadPreview(a: Attachment) {
+  if (!a.preview && a.path && VIDEO_TYPES.test(a.name)) {
+    poster(a.path).then((src) => { if (src) { a.preview = src; drawAttachments(); } });
+    return;
+  }
+  if (a.preview || !a.path || !PICTURE.test(a.name)) return;
+  invoke<ArrayBuffer>("fetch_bytes", { path: "image", query: { path: a.path } })
+    .then((bytes) => { a.preview = URL.createObjectURL(new Blob([bytes])); drawAttachments(); }).catch(() => {});
 }
 
 const PICTURE = /\.(png|jpe?g|gif|webp|heic|bmp|tiff?)$/i;
@@ -1308,16 +1515,44 @@ function toast(text: string) {
 let popAnchor: HTMLElement | null = null;
 
 function closePopover() {
-  $("popover").hidden = true;
+  const pop = $("popover");
+  if (!pop.hidden && !reducedMotion()) {
+    // It shrinks back into its button: a copy plays that out, so the real one is shut (and free) at once.
+    const ghost = pop.cloneNode(true) as HTMLElement;
+    ghost.removeAttribute("id");
+    ghost.classList.remove("bloom");
+    ghost.classList.add("ghost");
+    ghost.style.transformOrigin = pop.style.transformOrigin;
+    document.body.append(ghost);
+    ghost.addEventListener("animationend", () => ghost.remove());
+    setTimeout(() => ghost.remove(), 400);
+  }
+  pop.hidden = true;
+  pop.classList.remove("bloom");
+  popAnchor?.classList.remove("open");
   popAnchor = null;
 }
 
-/** A menu above (or below) the button that opened it. */
-function popover(anchor: HTMLElement, content: HTMLElement, width = 320) {
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** A menu above (or below) the button that opened it, blooming out of that button. */
+function popover(anchor: HTMLElement, content: HTMLElement, width = 320, align: "left" | "right" = "left") {
   const pop = $("popover");
+  if (popAnchor !== anchor) popAnchor?.classList.remove("open");
   popAnchor = anchor;
+  anchor.classList.add("open");
   pop.replaceChildren(content);
-  placeFixed(pop, anchor, { width });
+  pop.scrollTop = 0;
+  pop.classList.remove("bloom");
+  // From the composer's buttons it opens above the composer, not over its top edge.
+  const box = anchor.closest("#composer");
+  const gap = box ? anchor.getBoundingClientRect().top - box.getBoundingClientRect().top + 8 : 8;
+  placeFixed(pop, anchor, { width, align, gap });
+  const k = pop.getBoundingClientRect().width / pop.offsetWidth || 1;
+  const a = anchor.getBoundingClientRect(), b = pop.getBoundingClientRect();
+  pop.style.transformOrigin = `${(a.left + a.width / 2 - b.left) / k}px ${(a.top + a.height / 2 - b.top) / k}px`;
+  void pop.offsetWidth;
+  pop.classList.add("bloom");
 }
 
 /**
@@ -1375,18 +1610,62 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     efforts.append(track);
     show();
   };
-  for (const tab of data.tabs ?? []) {
-    box.append(el("div", "menu-label", tab.tab));
+  // One provider at a time, as on the phone: tabs on top with a marker that slides between them, the shown
+  // provider's models under them, and the popup easing to each list's height. Picking a tab picks no model.
+  const tabs: Json[] = (data.tabs ?? []).filter((t: Json) => t.models?.length);
+  const lists = el("div", "model-lists");
+  const listOf: HTMLElement[] = [];
+  const tabBtns: HTMLElement[] = [];
+  const bar = el("div", "provider-tabs");
+  const marker = el("span", "tab-marker");
+  bar.append(marker);
+  let shown = Math.max(0, tabs.findIndex((t) => t.models.some((m: Json) => m.id === model)));
+  const placeMarker = () => {
+    const b = tabBtns[shown];
+    if (!b) return;
+    marker.style.left = `${b.offsetLeft}px`;
+    marker.style.width = `${b.offsetWidth}px`;
+    b.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  const show = (i: number) => {
+    if (i === shown) return;
+    const from = lists.offsetHeight, dir = i > shown ? "from-right" : "from-left";
+    listOf[shown].hidden = true;
+    tabBtns[shown].classList.remove("on");
+    shown = i;
+    tabBtns[i].classList.add("on");
+    const list = listOf[i];
+    list.hidden = false;
+    list.classList.remove("from-right", "from-left");
+    void list.offsetWidth;
+    list.classList.add(dir);
+    placeMarker();
+    const to = lists.offsetHeight;
+    if (!reducedMotion() && Math.abs(to - from) > 1) {
+      lists.style.height = `${from}px`;
+      void lists.offsetHeight;
+      lists.style.height = `${to}px`;
+      setTimeout(() => { lists.style.height = ""; }, 340);
+    }
+  };
+  tabs.forEach((tab, i) => {
+    const t = el("button", "provider-tab" + (i === shown ? " on" : ""), tab.tab);
+    t.onclick = (ev) => { ev.stopPropagation(); show(i); };
+    bar.append(t);
+    tabBtns.push(t);
+    const list = el("div", "model-list");
+    list.hidden = i !== shown;
     for (const m of tab.models ?? []) {
       const b = el("button", "menu-item model-item" + (m.id === model ? " on" : ""));
       const text = el("span", "menu-text");
       text.append(el("span", "", m.label));
-      if (m.description) b.title = m.description;
-      b.append(text, icon("Check", 14));
+      if (m.description) text.append(el("span", "menu-sub", m.description));
+      b.append(text, icon("Check", 16));
       b.onclick = async (ev) => {
         ev.stopPropagation();
+        if (m.id === model) return;
         model = m.id;
-        box.querySelectorAll(".menu-item").forEach((x) => x.classList.remove("on"));
+        box.querySelectorAll(".model-item").forEach((x) => x.classList.remove("on"));
         b.classList.add("on");
         try {
           const next = await levels(model);
@@ -1396,12 +1675,20 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
         } catch { /* keep the old levels */ }
         apply();
       };
-      box.append(b);
+      list.append(b);
     }
-  }
+    lists.append(list);
+    listOf.push(list);
+  });
+  if (tabs.length > 1) box.append(bar);
+  box.append(lists);
   box.append(efforts);
   drawEfforts(lastEfforts);
-  popover(anchor, box, 340);
+  box.classList.add("model-menu");
+  popover(anchor, box, 360, anchor.id === "model" ? "right" : "left");
+  placeMarker();
+  void marker.offsetWidth;
+  marker.classList.add("ready");
 }
 
 /** The composer's model button: the open chat's model, or the draft's. */
@@ -1419,8 +1706,9 @@ async function openModels() {
   modelMenu($("model"), data, (model) => http("GET", "models", forDraft ? { model } : { chat: chat!, model }), (model, effort, label) => {
     if (forDraft) {
       if (!draft) return;
-      draft.model = model; draft.effort = effort; draft.modelLabel = label;
+      draft.model = model; draft.effort = effort; draft.modelLabel = label; draft.provider = modelProvider(data, model);
       drawDock();
+      usage.followChat();  // the ring is the picked model's
     } else if (model !== data.current || effort !== data.effort) {
       send({ type: "model", chat, model, effort });
       data.current = model; data.effort = effort;
@@ -1428,9 +1716,9 @@ async function openModels() {
   });
 }
 
-async function openFolders(path = "") {
+async function openFolders(path = "", anchor = $("folder")) {
   if (!draft) return;
-  folderMenu($("folder"), draft.workdir, (p, label) => {
+  folderMenu(anchor, draft.workdir, (p, label) => {
     if (draft) { draft.workdir = p; draft.folder = label; }
     drawDock();
     drawWelcome();
@@ -1480,6 +1768,7 @@ async function playLine(text: string) {
   const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
   try {
     const audio = new Audio(url);
+    await devices.route(audio);
     await new Promise<void>((done, fail) => {
       audio.onended = () => done();
       audio.onerror = () => fail(new Error("This computer couldn't play it."));
@@ -1504,6 +1793,7 @@ async function readAloud(m: Msg) {
       const wav = await invoke<ArrayBuffer>("speak", { text: piece });
       if (stopped) break;
       audio = new Audio(URL.createObjectURL(new Blob([wav], { type: "audio/wav" })));
+      await devices.route(audio);
       await new Promise<void>((done) => { audio!.onended = () => done(); audio!.onerror = () => done(); audio!.play().catch(() => done()); });
     }
   } catch (e) {
@@ -1525,9 +1815,76 @@ setPictureLoader((path) => {
   return pictures.get(path)!;
 });
 
-setPictureViewer((src, caption) => {
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+/** A sent video's first frame, which the server cut when it was uploaded. */
+function poster(path: string): Promise<string> {
+  const key = `poster:${path}`;
+  if (!pictures.has(key)) {
+    pictures.set(key, invoke<ArrayBuffer>("fetch_bytes", { path: `uploads/${encodeURIComponent(fileName(path))}` })
+      .then((bytes) => URL.createObjectURL(new Blob([bytes])))
+      .catch(() => { pictures.delete(key); return ""; }));
+  }
+  return pictures.get(key)!;
+}
+
+let playing = ""; // the open video's blob URL: let go when the viewer closes, as a clip can be 100 MB
+let viewing = 0; // which opening of the viewer this is, for a video that arrives after it was closed
+
+function closeViewer() {
   const view = $("viewer");
+  viewing++;
+  view.hidden = true;
+  view.querySelector("video")?.pause();
   view.replaceChildren();
+  if (playing) URL.revokeObjectURL(playing);
+  playing = "";
+}
+
+setVideoPlayer(poster, async (path) => {
+  closeViewer();
+  const view = $("viewer");
+  const mine = viewing;
+  const failed = (words: string) => { if (mine === viewing) view.replaceChildren(el("div", "viewer-caption", words)); };
+  view.append(el("div", "viewer-caption", "Loading video…"));
+  view.hidden = false;
+  const open = async (converted: boolean) => {
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await invoke<ArrayBuffer>("fetch_bytes", { path: `videos/${encodeURIComponent(fileName(path))}`, query: converted ? { h264: "1" } : {} });
+    } catch (e) {
+      failed(converted ? `Couldn't convert this video: ${e}` : `Couldn't load this video: ${e}`);
+      return;
+    }
+    if (mine !== viewing) return;
+    if (playing) URL.revokeObjectURL(playing);
+    // Called MP4 whatever its name: Chromium turns down "video/quicktime" unread, though it plays what is inside.
+    playing = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
+    const video = el("video") as HTMLVideoElement;
+    video.controls = true;
+    video.autoplay = true;
+    video.onclick = (e) => e.stopPropagation(); // its own controls, not the click that closes the viewer
+    // A phone camera's HEVC, on a computer without that codec: the Vision computer makes a copy that plays.
+    const unplayable = () => {
+      video.onerror = video.onloadedmetadata = null;
+      if (mine !== viewing) return;
+      if (converted) return failed("This computer can't play this video's format.");
+      video.pause();
+      view.replaceChildren(el("div", "viewer-caption", "Converting video…"));
+      open(true);
+    };
+    video.onerror = unplayable;
+    video.onloadedmetadata = () => { if (!video.videoWidth) unplayable(); }; // only its sound would play
+    video.src = playing;
+    view.replaceChildren(video);
+    video.focus();
+  };
+  open(false);
+});
+
+setPictureViewer((src, caption) => {
+  closeViewer();
+  const view = $("viewer");
   const img = el("img") as HTMLImageElement;
   img.src = src;
   view.append(img);
@@ -1538,14 +1895,17 @@ setPictureViewer((src, caption) => {
 // ---------------------------------------------------------------- attachments
 
 async function attach(files: FileList | File[]) {
+  const into = unsent;
   for (const file of Array.from(files)) {
-    const a: Attachment = { id: nextAttachment++, name: file.name || "pasted image.png" };
+    const a: Attachment = { id: drafts.newId(), name: file.name || "pasted image.png" };
     if (file.type.startsWith("image/")) a.preview = URL.createObjectURL(file);
-    attachments.push(a);
+    into.files.push(a);
+    into.at = Date.now();
     drawAttachments();
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       a.path = await invoke<string>("upload", bytes, { headers: { "x-name": encodeURIComponent(a.name) } });
+      loadPreview(a);
     } catch (e) {
       a.error = String(e);
       toast(`${a.name}: ${e}`);
@@ -1578,23 +1938,109 @@ function hidePairing() {
 }
 
 async function connect(url: string, token: string, name: string) {
-  const pasted = url.trim().startsWith("{") ? safeJson(url) : null;
-  if (pasted) { url = pasted.url ?? ""; token = pasted.token ?? ""; name = pasted.name ?? ""; }
   try {
-    await invoke("pair", { url, token, name });
-    chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; machine = "";
-    paired = await invoke<{ url: string; name: string } | null>("saved");
-    $("pair").hidden = true;
-    showApp();
+    await pairWith(url, token, name);
   } catch (e) {
     showPairing(String(e));
   }
 }
 
+/** Pair and start over on it; a pasted `vision pair` code in `url` brings its own key and name. Throws. */
+async function pairWith(url: string, token: string, name = "") {
+  const pasted = url.trim().startsWith("{") ? safeJson(url) : null;
+  if (pasted) { url = pasted.url ?? ""; token = pasted.token ?? ""; name = pasted.name ?? ""; }
+  await invoke("pair", { url, token, name });
+  await cameOnline();
+}
+
+/** Saved computers, without keys; `current` is the one this window talks to. */
+interface Computer { url: string; name: string; current: boolean }
+
+/** Talk to another saved computer: its chats, scouts and settings take the window's place. */
+async function switchComputer(url: string) {
+  if (url === paired?.url) return;
+  try {
+    await invoke("switch_computer", { url });
+    await cameOnline();
+  } catch (e) {
+    toast(`Couldn't switch: ${e}`);
+  }
+}
+
+/** Forget a saved computer (the current one when no `url`). Losing the current one moves to the next saved,
+ *  else asks for one. */
+async function forgetComputer(url?: string) {
+  const wasCurrent = !url || url === paired?.url;
+  const gone = url ?? paired?.url;
+  await invoke("forget", { url: url ?? null });
+  if (gone) { drafts.dropComputer(gone); unread.dropComputer(gone); }
+  if (wasCurrent) unsentAt = ""; // what the composer holds went with it
+  if (!wasCurrent) { drawComputers(); return; }
+  const next = (await invoke<Computer[]>("computers"))[0];
+  if (next) { await invoke("switch_computer", { url: next.url }); await cameOnline(); return; }
+  forgetAll();
+  paired = null;
+  settings.closeSettings();  // nothing left to set
+  $("app").hidden = true;
+  showPairing();
+}
+
+/** What one computer showed goes, before another's comes in. */
+function forgetAll() {
+  usage.forget();
+  chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; machine = ""; lastDefaults = { modelLabel: "" };
+}
+
+/** Just connected (paired, switched or forgotten into another): start the window over on it. */
+async function cameOnline() {
+  forgetAll();
+  paired = await invoke<{ url: string; name: string } | null>("saved");
+  syncComposer(); // its chats may have come in before its address did
+  $("pair").hidden = true;
+  showApp();
+  drawComputers();
+  settings.refresh("computer");  // Settings stays open over a switch, an add or a removal: show the list as it is now
+}
+
+/** The sidebar's footer names the computer; with several saved, a little chevron says it switches. */
+async function drawComputers() {
+  const all = await invoke<Computer[]>("computers").catch(() => [] as Computer[]);
+  $("computer").classList.toggle("several", all.length > 1);
+}
+
+/** The footer's menu: every saved computer to switch to, then add another or manage them. */
+async function computerMenu(anchor: HTMLElement) {
+  const all = await invoke<Computer[]>("computers").catch(() => [] as Computer[]);
+  const box = el("div", "menu");
+  box.append(el("div", "menu-label", "Computers"));
+  for (const c of all) {
+    const b = el("button", "menu-item" + (c.current ? " on" : ""));
+    const text = el("span", "menu-text");
+    text.append(el("span", "", (c.current ? computerName() : c.name) || placeName(c.url)), el("span", "dim small menu-sub", placeName(c.url)));
+    b.append(icon("Monitor", 15), text);
+    if (c.current) b.append(icon("Check", 14));
+    b.onclick = (e) => { e.stopPropagation(); closePopover(); switchComputer(c.url); };
+    box.append(b);
+  }
+  const add = el("button", "menu-item");
+  add.append(icon("Plus", 15), el("span", "menu-text", "Add a computer…"));
+  add.onclick = (e) => { e.stopPropagation(); closePopover(); settings.addComputer(); };
+  const manage = el("button", "menu-item");
+  manage.append(icon("Settings", 15), el("span", "menu-text", "Manage computers…"));
+  manage.onclick = (e) => { e.stopPropagation(); closePopover(); settings.open("computer"); };
+  box.append(add, manage);
+  popover(anchor, box, 280);
+}
+
+/** Where a computer is, in words: "This computer" for one on this machine, else its host name. */
+function placeName(url: string): string {
+  return isLocal(url) ? "This computer" : hostOf(url) || url;
+}
+
 /** On launch: the computer this window was last connected to, else a Vision running right here. */
 async function start() {
   paired = await invoke<{ url: string; name: string } | null>("saved");
-  if (paired && (await invoke<boolean>("resume"))) { showApp(); return; }
+  if (paired && (await invoke<boolean>("resume"))) { showApp(); drawComputers(); return; }
   const local = await invoke<Json | null>("local_vision");
   if (local) { await connect(local.url, local.token, ""); return; }
   firstRun();
@@ -1628,8 +2074,9 @@ function setConnection(state: string, detail: string) {
   $("conn").className = `conn ${state}`;
   const where = isLocal(paired?.url) ? "This computer" : hostOf(paired?.url);
   $("conn-text").textContent = state === "online" ? where : CONN_TEXT[state] ?? state;
-  $("computer").title = detail || `${where} · change computer`;
+  $("computer").title = detail || `${where} · switch computer`;
   if (state === "online") repairedLocal = false;
+  agents.setOffline(state !== "online");
 }
 
 // ---------------------------------------------------------------- appearance and commands
@@ -1643,6 +2090,8 @@ function applyAppearance(a: Json = system) {
   const pinned = localStorage.getItem("appearance");
   const scheme = pinned === "light" || pinned === "dark" ? pinned : a.scheme;
   if (scheme) root.dataset.theme = scheme; else delete root.dataset.theme;
+  const dark = scheme ? scheme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  invoke("title_bar", { pinned: pinned === "light" || pinned === "dark" ? pinned : null, dark }).catch(() => {});
   // Violet is Vision's own colour: the system accent (a.accent) is not taken over it.
 }
 
@@ -1655,12 +2104,10 @@ function toggleSidebar() {
 function act(action: string) {
   switch (action) {
     case "new_chat": startDraft(); break;
-    case "connect": showPairing(); break;
+    case "connect": if (paired && !$("app").hidden) settings.addComputer(); else showPairing(); break;
     case "find": openFind(); break;
-    case "search":
-      if (document.documentElement.classList.contains("collapsed")) toggleSidebar();
-      $("search").focus();
-      break;
+    case "search": history.open(); break;
+    case "history": history.open(); break;
     case "toggle_sidebar": toggleSidebar(); break;
     case "model": openModels(); break;
     case "stop": if (active && chats.get(active)?.busy) send({ type: "cancel", chat: active }); break;
@@ -1681,14 +2128,39 @@ function act(action: string) {
 
 // ---------------------------------------------------------------- settings
 
+/** Tell the computer whether voice mode is open here, so it keeps the voice loaded between the call's turns. */
+function syncVoiceMode() {
+  const open = call.on();
+  if (!voiceModeFrames || open === voiceModeSent) return;
+  voiceModeSent = open;
+  send(open ? { type: "voice_mode", on: true, ears: true } : { type: "voice_mode", on: false });
+}
+
 settings.setHost({
   http, toast, modelMenu, speak: playLine, modelLabel, showPairing, applyAppearance: () => applyAppearance(),
   paired: () => paired,
   local: () => isLocal(paired?.url),
-  machine: () => machine || hostOf(paired?.url),
+  machine: () => computerName(),
+  renameComputer: async (url, name) => {
+    await invoke("rename_computer", { url, name });
+    if (paired && paired.url === url) paired = { ...paired, name: name.trim() };
+    drawSidebar();
+    drawHeader();
+  },
+  computerKey: (url) => invoke<string | null>("saved_key", { url }),
+  computers: () => invoke<Computer[]>("computers"),
+  switchComputer,
+  forgetComputer: (url) => forgetComputer(url),
+  pairComputer: (url: string, token: string) => pairWith(url, token),
+  localVision: () => invoke<{ url: string; token: string } | null>("local_vision"),
+  ownName: () => machine,
+  placeName,
   serverVersion: () => serverVersion,
   voiceOn: () => voiceOn,
-  setVoiceOn: (on) => { voiceOn = on; mic.server(voiceOn); },
+  setVoiceOn: (on) => { voiceOn = on; mic.server(voiceOn); call.refresh(); },
+  voiceWarm: () => voiceWarm,
+  voiceIdle: () => voiceIdle,
+  setVoiceWarm: (on) => { voiceWarm = on; },
   hasTray: () => hasTray,
   defaultsChanged: () => { if (draft && !$<HTMLTextAreaElement>("input").value.trim()) { draft.workdir = ""; startDraft(); } },
   folderMenu: (anchor, current, pick) => folderMenu(anchor, current, pick),
@@ -1703,12 +2175,6 @@ settings.setHost({
     updateHow = r.update ?? null;
     drawNotice();
     return { update: updateHow, known: !!r.known, why: r.why ?? "" };
-  },
-  disconnect: async () => {
-    await invoke("forget");
-    chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; paired = null;
-    $("app").hidden = true;
-    showPairing();
   },
   checkAppUpdate: async () => {
     if (installKind === "dev") return null;
@@ -1731,10 +2197,19 @@ function setMode(mode: string) {
   send({ type: "mode", chat: active, mode });
 }
 
-/** Send a message: into the open chat, or open the draft's chat with it first. */
-function sendText(text: string, images: string[]) {
+/** What a message carries during a call (call.ts): `voice` when it was said, `talk` when typed, and either way
+ * the reply is spoken. The first message of a new chat is the call's too: the call takes the chat up as it opens. */
+function spokenFlags(chat: string | null, spoken?: boolean): Json {
+  if (!call.on() || (call.chat() ?? chat) !== chat) return {};
+  // Vision's voice muted on the call: the reply is asked for in text only.
+  const speak = !call.silent();
+  return spoken ? { speak, voice: true, talk: true } : { speak, talk: true };
+}
+
+/** Send a message: into the open chat, or open the draft's chat with it first. `spoken`: said on a call. */
+function sendText(text: string, images: string[], spoken = false) {
   if (draft) {
-    pendingSend = { text, images, mode: draft.mode };
+    pendingSend = { text, images, mode: draft.mode, spoken };
     wantNew = true;
     send({ type: "new", workdir: draft.workdir || undefined, model: draft.model, effort: draft.effort });
     return;
@@ -1745,7 +2220,7 @@ function sendText(text: string, images: string[]) {
     transcripts.get(active)?.push({ ...blank("user", text), images });
     drawTranscript(true);
   }
-  send({ type: "message", chat: active, text, images: images.length ? images : undefined });
+  send({ type: "message", chat: active, text, images: images.length ? images : undefined, ...spokenFlags(active, spoken) });
 }
 
 /** `!command` in an open chat: run on the computer, in the chat's folder (the terminal's shell mode). */
@@ -1755,6 +2230,7 @@ function shellCommand(text: string): string | null {
 }
 
 function submit() {
+  if (mic.busy()) { mic.finish().then((ok) => { if (ok) submit(); }); return; } // the last words are still coming
   const input = $<HTMLTextAreaElement>("input");
   const text = input.value.trim();
   const command = shellCommand(text);
@@ -1765,14 +2241,27 @@ function submit() {
     drawShellMode();
     return;
   }
-  if (attachments.some((a) => !a.path && !a.error)) { toast("Still uploading…"); return; }
-  const images = attachments.filter((a) => a.path).map((a) => a.path!);
+  if (unsent.files.some((a) => !a.path && !a.error)) { toast("Still uploading…"); return; }
+  const images = unsent.files.filter((a) => a.path).map((a) => a.path!);
   if (!text && !images.length) return;
   sendText(text, images);
   input.value = "";
-  attachments = [];
+  unsent.files = [];
   grow(input);
   drawAttachments();
+}
+
+/** A /goal: the composer turns teal while one is typed or under way, and a strip over it says which turn it's on. */
+function drawGoal() {
+  const c = active && !draft ? chats.get(active) : undefined;
+  const goal = c?.goal;
+  const typed = goalOn && !c?.project && /^\s*\/goal(\s|$)/i.test($<HTMLTextAreaElement>("input").value);
+  $("composer").classList.toggle("goal-mode", !!goal || typed);
+  $("goal").hidden = !goal;
+  if (!goal) return;
+  $("goal-turn").textContent = `Turn ${goal.turn} of ${goal.max}`;
+  $("goal-text").textContent = goal.condition;
+  $("goal-text").title = goal.condition;
 }
 
 /** The composer turns into a command line while what's typed starts with `!`. */
@@ -1782,19 +2271,27 @@ function drawShellMode() {
   $("send").title = on ? "Run on the computer (Return)" : "Send (Return)";
 }
 
-/** The send button greys out while there's nothing to send. */
+/** The send button greys out while there's nothing to send. Every change to the composer ends here, so it's also
+ *  where the unsent message is kept. */
 function drawSendReady() {
-  const empty = !$<HTMLTextAreaElement>("input").value.trim() && !attachments.length;
-  $("composer").classList.toggle("blank", empty);
+  const text = $<HTMLTextAreaElement>("input").value;
+  if (text !== unsent.text) { unsent.text = text; unsent.at = Date.now(); }
+  drafts.save();
+  drawGoal();
+  const empty = !text.trim() && !unsent.files.length;
+  const composer = $("composer");
+  composer.classList.toggle("blank", empty);
+  // Nothing to send and nothing running: the round button is a call (the phone's), else it sends.
+  const busy = !!(active && !draft && chats.get(active)?.busy);
+  composer.classList.toggle("offers-call", empty && !busy && !call.on() && mic.offered());
 }
-
-/** The reply Vision suggests for the active chat: the empty composer's placeholder, typed in by Tab. */
-let suggested = "";
 
 function grow(t: HTMLTextAreaElement) {
   drawSendReady();
   t.style.height = "auto";
   t.style.height = Math.min(t.scrollHeight, 240) + "px";
+  // A scrollbar only once the text outgrows the box: below that a pixel of rounding drew Windows' arrows.
+  t.classList.toggle("overflowing", t.scrollHeight > 240);
 }
 
 scouts.setHost({
@@ -1808,9 +2305,10 @@ scouts.setHost({
   showBoard: () => act("agents"),
   changed: () => { drawSidebar(); drawScout(); },
 });
-agents.onRedraw(() => { if (view === "scout") drawScout(); });
+agents.onRedraw(() => { drawSidebar(); if (view === "scout") { drawScout(); drawThreads(); drawDock(); } });
 
 agents.setHost({
+  origin: () => [view, active],
   http, toast, projectName, projects: () => projects,
   openChat: (chat) => { if (chats.has(chat)) select(chat); else { active = chat; view = "chat"; } },
   changed: drawBadge,
@@ -1827,7 +2325,15 @@ schedules.setHost({
   changed: () => { if (view === "scheduled") drawHeader(); },
 });
 
-usage.setHost({ http, chat: () => (view === "chat" || view === "scout" ? active : null) });
+usage.setHost({
+  http, chat: () => (view === "chat" || view === "scout" ? active : null),
+  provider: () => (draft ? draft.provider ?? null : active ? chats.get(active)?.provider ?? null : null),
+});
+history.setHost({
+  http, openHit, scoutName: (chat) => { const p = projects.find((x) => x.chat === chat); return p ? scouts.taskOf(p) : null; },
+  title: (chat) => (chats.has(chat) ? chats.get(chat)!.title || "New chat" : null),
+  resume: (id, provider) => { resuming = true; send({ type: "resume", session_id: id, ...(provider ? { provider } : {}) }); },
+});
 
 let hasTray = false;
 if ((window as any).SCENES) (window as any).__buddy = buddy; // the screenshot harness draws every mood with it
@@ -1848,6 +2354,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   if (localStorage.getItem("sidebar") === "hidden") document.documentElement.classList.add("collapsed");
   await listen<Json>("appearance", (e) => applyAppearance(e.payload));
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyAppearance());  // repaints the title bar
   await listen<string>("menu", (e) => act(e.payload));
   await listen<Json>("frame", (e) => handle(e.payload));
   await listen<Json>("connection", (e) => {
@@ -1859,10 +2366,11 @@ window.addEventListener("DOMContentLoaded", async () => {
   for (const b of document.querySelectorAll<HTMLElement>("[data-action]")) b.onclick = () => act(b.dataset.action!);
   initFind({ chat: () => active, scrolled: () => { stuck = nearBottom($("transcript")); } });
   initCompact({ chat: () => (active && !draft ? chats.get(active) : undefined), send, popover, closePopover });
-  $("computer").onclick = () => showPairing();
-  $("viewer").onclick = () => ($("viewer").hidden = true);
+  $("computer").onclick = () => computerMenu($("computer"));
+  $("viewer").onclick = closeViewer;
   $("settings").onclick = (e) => { if (e.target === $("settings")) $("settings").hidden = true; };
   $("pair-close").onclick = hidePairing;
+  $("pair").onclick = (e) => { if (e.target === $("pair") && !$("pair-close").hidden) hidePairing(); };
   $("pair-form").onsubmit = (e) => {
     e.preventDefault();
     connect($<HTMLInputElement>("pair-url").value, $<HTMLInputElement>("pair-token").value, "");
@@ -1870,12 +2378,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   // Coming to the front: the server looks for a newer Vision now (it does on connect too), so a merge
   // shows up as soon as the window is looked at. Quiet when it can't be sent: nothing is waiting on it.
   window.addEventListener("focus", () => { if (lookingOn) invoke("send", { frame: { type: "looking" } }).catch(() => {}); });
-  $("search").addEventListener("input", onSearch);
-  $("search").addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.preventDefault(); ($("search") as HTMLInputElement).value = ""; onSearch(); $("input").focus(); }
-    if (e.key === "Enter") $("chats").querySelector<HTMLElement>(".chat-item")?.click();
-  });
-  $("chat-title").addEventListener("dblclick", () => { if (view === "chat" && active && !draft) startRename(active, "head"); });
+  window.addEventListener("focus", () => { if (active && unread.has(placeOf(active))) drawSidebar(); }); // back to the chat that replied meanwhile
+  $("usage-ring").onclick = () => usage.open();
+  $("chat-title").addEventListener("dblclick",() => { if (view === "chat" && active && !draft) startRename(active, "head"); });
 
   $("composer").onsubmit = (e) => { e.preventDefault(); submit(); };
   const input = $<HTMLTextAreaElement>("input");
@@ -1887,15 +2392,13 @@ window.addEventListener("DOMContentLoaded", async () => {
       if (!document.execCommand("insertText", false, "\n")) input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
       grow(input);
     }
-    if (e.key === "Tab" && e.shiftKey && !$("mode").hidden) { e.preventDefault(); $("mode").click(); }
-    if (e.key === "Tab" && !e.shiftKey && suggested && !input.value) {
+    if (e.key === "Tab" && e.shiftKey && (draft || (active && chats.get(active)))) {
       e.preventDefault();
-      input.value = suggested;
-      grow(input);
-      drawShellMode();
+      if (!$<HTMLButtonElement>("mode").disabled) setMode(planOn() ? "auto" : "plan");
     }
   });
   input.addEventListener("input", () => { grow(input); drawShellMode(); });
+  $("goal-clear").addEventListener("click", () => { if (active) send({ type: "message", chat: active, text: "/goal clear" }); });
   input.addEventListener("paste", (e) => {
     const data = e.clipboardData;
     const files = data?.files;
@@ -1914,14 +2417,28 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("stop").onclick = () => act("stop");
   $("model").onclick = (e) => { e.stopPropagation(); openModels(); };
   $("folder").onclick = (e) => { e.stopPropagation(); if (draft) openFolders(); };
+  $("plus").onclick = (e) => { e.stopPropagation(); openPlus(); };
   $("attach").onclick = () => $("file").click();
   mic.setup({ toast });
+  call.setup({
+    toast, send,
+    chat: () => (view === "agents" || view === "scheduled" ? null : draft ? null : active),
+    busy: (chat) => !!chats.get(chat)?.busy,
+    // What was said takes the files attached meanwhile (the "+" works on a call too).
+    say: (text) => {
+      const images = unsent.files.filter((a) => a.path).map((a) => a.path!);
+      unsent.files = unsent.files.filter((a) => !a.path);
+      drawAttachments();
+      sendText(text, images, true);
+    },
+    changed: () => { drawDock(); syncVoiceMode(); },
+  });
   $("file").addEventListener("change", () => {
     const f = $<HTMLInputElement>("file");
     if (f.files?.length) attach(f.files);
     f.value = "";
   });
-  $("mode").onclick = () => setMode($("mode").classList.contains("on") ? "auto" : "plan");
+  $("mode").onclick = () => setMode("auto");
 
   // ⌘+ / ⌘− / ⌘0 zoom the whole window, and the level is kept between launches.
   let zoom = Number(localStorage.getItem("zoom")) || 1;
@@ -1971,16 +2488,24 @@ window.addEventListener("DOMContentLoaded", async () => {
     e.preventDefault();
     if (/^(https?|mailto):/i.test(a.href)) openUrl(a.href).catch((err) => toast(String(err)));
   });
+  // Clicking the button of the menu that's open closes it, rather than opening it again (caught before the
+  // button's own handler runs).
+  document.addEventListener("click", (e) => {
+    if ($("popover").hidden || !popAnchor?.contains(e.target as Node)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    closePopover();
+  }, true);
   document.addEventListener("click", (e) => {
     if (!$("popover").hidden && !$("popover").contains(e.target as Node)) closePopover();
   });
   window.addEventListener("resize", closePopover);
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented) return;
-    if (!$("viewer").hidden) $("viewer").hidden = true;
+    if (!$("viewer").hidden) closeViewer();
+    else if (!$("pair").hidden && paired) hidePairing();  // over Settings when adding a computer: it goes first
     else if (!$("settings").hidden && $("popover").hidden) $("settings").hidden = true;
     else if (!$("popover").hidden) closePopover();
-    else if (!$("pair").hidden && paired) hidePairing();
     else act("stop");
   });
 

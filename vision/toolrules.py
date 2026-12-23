@@ -154,33 +154,17 @@ def declined_message(tool: str, tool_input: dict | None) -> str:
 
 def gate(brain, tool: str, tool_input: dict | None, rule: str | None) -> tuple[bool, str] | None:
     """What a scout's rules (projects.py) settle about a call that asks first, before anyone is asked:
-    (True, "") to run it, because the user approved this very call (`brain.allowed_once`, used up as it runs)
-    or because it's an `rm -r` that stays inside the brain's own folder; (False, message) when the brain
-    files an approval request instead of asking now (`brain.on_approval`, set for threads and for check-ins,
-    when the user isn't there). None: ask as usual."""
-    from vision.projects import RM_RULES, inside_rm
+    (True, "") to run it, because it's an `rm -r` that stays inside the brain's own folder, or a curl that only
+    opens a pull request for a scout that may publish; (False, message) to skip it, when the user isn't there
+    (`brain.unattended`, set for threads, check-ins and report turns). None: ask as usual."""
+    from vision.projects import CURL_RULES, RM_RULES, inside_rm, opens_pr
 
     args = tool_input if isinstance(tool_input, dict) else {}
-    allowed = getattr(brain, "allowed_once", None)
-    call = summary(tool, args)
-    if allowed and call in allowed:
-        allowed.remove(call)
-        if (used := getattr(brain, "on_allowed_used", None)) is not None:
-            used(call)
-        return True, ""
     if rule in RM_RULES and inside_rm(str(args.get("command") or ""), getattr(brain, "workdir", "") or ""):
         return True, ""
-    ask = getattr(brain, "on_approval", None)
-    if ask is None:
+    if rule in CURL_RULES and opens_pr(str(args.get("command") or "")):
+        return True, ""
+    if not getattr(brain, "unattended", False):
         return None
-    try:
-        approval = ask(tool, args, rule)
-    except Exception:  # noqa: BLE001  (no approval could be filed: refuse it, as a worker always was)
-        approval = None
-    if not approval:
-        return False, (f"{tool} needs the user's approval, which couldn't be asked for: carry on without it, and say what "
-                       "you would have run.")
-    return False, (f"Running this needs the user's approval ({rule or 'it asks first'}), so Vision has asked them "
-                   f"(approval {approval}): {call}. Don't retry it or work around it. Carry on with the rest of the work; "
-                   "if nothing else can be done without it, finish and say you're waiting on that approval. Once they "
-                   "approve, you'll be told to run it.")
+    return False, (f"{tool} is the user's to run ({rule or 'it asks first'}) and nobody is there to ask: skip "
+                   "this, don't work around it, finish everything else, and list in your report what you would have run.")

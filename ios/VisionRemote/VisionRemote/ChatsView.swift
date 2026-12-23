@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// The side drawer, laid out like the ChatGPT app's: the title, a column of plain icon rows (Projects, Library,
-/// Scheduled, Usage), then every other chat (earlier conversations from the clock by the Chats title) open on the machine. Tap a chat to switch to
-/// it, long-press it for a preview and Close; the floating Chat pill starts a new one and the gear opens Settings. A chat
-/// open in a terminal on the machine is listed too (terminal icon); it closes from its own window. A project's chat
-/// isn't listed: it opens from the Projects page.
+/// The side drawer, laid out like the ChatGPT app's: the title, a column of plain icon rows (Library, Chat history),
+/// the scouts, then every other chat open on the machine. Tap a chat to switch to it, long-press it for a preview and
+/// Close; the floating Chat pill starts a new one and the gear opens Settings. A chat open in a terminal on the machine
+/// is listed too (terminal icon); it closes from its own window.
+/// Scouts (every project is one) have no screen of their own: they are a section here, each a row that opens its
+/// chat, with + for a new one, what there is to review beside the title and the retired ones as the last row. A
+/// scout's chat isn't listed with the chats too.
 struct ChatsView: View, Equatable {
     @EnvironmentObject private var client: VisionClient
     @Environment(\.theme) private var theme
@@ -22,31 +24,44 @@ struct ChatsView: View, Equatable {
     @State private var hits: [SearchHit] = []
     @FocusState private var searchFocused: Bool
     /// A chat being carried on on another computer: that computer's folder picker is up.
+    @State private var renaming: ChatInfo?   // the chat whose new title is being typed
+    @State private var newTitle = ""
     @State private var continuing: Continuing?
     struct Continuing: Identifiable {
         let chat: ChatInfo
         let target: SavedConnection
         var id: String { chat.id + target.id.uuidString }
     }
-    /// The main screen is the Projects screen rather than a chat: its row is lit.
-    var projectsShown = false
-    /// Put the Projects screen in the chat's place (true), or the chat back (false: a chat or a new one picked here).
-    var showProjects: (Bool) -> Void = { _ in }
-    /// A scout tapped in the drawer: its page, over the Scouts screen.
-    var openScout: (ProjectInfo) -> Void = { _ in }
+    /// The retired scouts, counted on the last row of the Scouts section and listed in its sheet.
+    @State private var retired: [ProjectInfo] = []
     /// Set when shown in the side drawer; a sheet falls back to `dismiss`.
     var onClose: (() -> Void)? = nil
 
     enum Sheet: String, Identifiable {
-        case library, scheduled, sessions, usage, settings
+        case library, scheduled, sessions, settings, newScout, retired, review
         var id: String { rawValue }
+        /// Settings, New scout and To review sit at full height and don't resize; Retired is a short list.
+        var detents: Set<PresentationDetent> {
+            switch self {
+            case .settings, .newScout, .review: [.large]
+            case .retired: [.medium, .large]
+            default: [.fraction(0.88), .large]
+            }
+        }
+        var grabber: Visibility {
+            switch self {
+            case .settings, .newScout: .hidden
+            case .review: .automatic
+            default: .visible
+            }
+        }
     }
 
     /// Alike unless what's shown differs (the client's changes count on their own). Closures can't be compared, so
     /// without this every pass over the drawer rebuilt the list below, and its UICollectionView re-diffed and
     /// reconfigured its rows: a hitch at the start of each open and close.
     static func == (a: ChatsView, b: ChatsView) -> Bool {
-        a.projectsShown == b.projectsShown && (a.onClose == nil) == (b.onClose == nil)
+        (a.onClose == nil) == (b.onClose == nil)
     }
 
     private func close() {
@@ -54,7 +69,7 @@ struct ChatsView: View, Equatable {
     }
 
     private var listed: [ChatInfo] {
-        // A project's chat lives on the Projects page; an archived project's chat (no longer listed) comes back here.
+        // A scout's chat is its row in the Scouts section; a retired scout's chat (no longer listed there) comes back here.
         let projectChats = Set(client.projects.map(\.chat))
         // The other paired computers' chats join in (light links), each labelled with its computer.
         return (client.chats.filter { !closed.contains($0.id) && !projectChats.contains($0.id) } + client.otherChats)
@@ -84,7 +99,6 @@ struct ChatsView: View, Equatable {
     private func elsewhereRow(_ chat: ChatInfo) -> some View {
         let away = chat.machine.map { client.unreachableMachines.contains($0) } ?? false
         let openIt = {
-            showProjects(false)
             client.open(elsewhere: chat)
             DispatchQueue.main.async { close() }
         }
@@ -113,13 +127,14 @@ struct ChatsView: View, Equatable {
         } label: {
             row(chat)
         }
-        .buttonStyle(DrawerRowStyle(selected: !projectsShown && chat.id == client.active?.id, flashed: flashed == "chat:" + chat.id))
+        .buttonStyle(DrawerRowStyle(selected: chat.id == client.active?.id, flashed: flashed == "chat:" + chat.id))
         // Long-press lifts a preview of the chat with its actions, as in the ChatGPT app; a tap on the
         // preview opens the chat. Laid over the row, it takes the row's plain taps too.
         .overlay(ChatRowMenu(client: client, chat: chat) {
             flash("chat:" + chat.id) { open(chat) }
         } open: { open(chat) } closing: { fading = chat.id } close: { closeChat(chat.id) }
-          continueOn: { target in continuing = Continuing(chat: chat, target: target) })
+          continueOn: { target in continuing = Continuing(chat: chat, target: target) }
+          rename: { newTitle = chat.title; renaming = chat })
         .opacity(fading == chat.id ? 0 : 1)
         .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
         .listRowBackground(Color.clear)
@@ -132,13 +147,12 @@ struct ChatsView: View, Equatable {
                 header
                     .padding(.top, 8)
                     .padding(.bottom, 10)
-                searchField
-                    .padding(.bottom, 6)
                 if !searching {
-                    projectsRow
-                    ForEach(drawerScouts) { scout in scoutRow(scout) }
                     navRow("Library", icon: "books.vertical", sheet: .library)
-                    navRow("Usage", icon: "gauge.with.dots.needle.67percent", sheet: .usage)
+                    navRow("Chat history", icon: "bubble.left.and.bubble.right", sheet: .sessions)
+                    scoutsTitle
+                    ForEach(drawerScouts) { scout in scoutRow(scout) }
+                    if !retired.isEmpty { retiredRow }
                 }
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
@@ -154,7 +168,7 @@ struct ChatsView: View, Equatable {
             }
 
             Group {
-                if searching { if !rows.isEmpty { sectionTitle("Chats") } } else { chatsTitle }
+                if !searching || !rows.isEmpty { sectionTitle("Recents") }
                 if searching && titled.isEmpty && messageHits.isEmpty {
                     Text("Nothing matches")
                         .themeFont(.body)
@@ -201,6 +215,11 @@ struct ChatsView: View, Equatable {
             closed.formIntersection(ids)
             if let f = fading, !ids.contains(f) { fading = nil }
         }
+        // One retired or brought back, here or elsewhere, changes both lists.
+        .task(id: "\(client.connection == .online)|" + client.projects.map(\.id).sorted().joined(separator: ",")) {
+            guard client.connection == .online, let list = try? await client.fetchRetired() else { return }
+            retired = list
+        }
         #if DEBUG
         .task {
             // Development: `--drawer-sheet library|scheduled|…` opens one of the drawer's pages (simulator screenshots).
@@ -217,13 +236,20 @@ struct ChatsView: View, Equatable {
                 case .library: LibraryView()
                 case .scheduled: ScheduledView()
                 case .sessions: SessionsView()
-                case .usage: UsageView()
                 case .settings: SettingsView()
+                // Made, its chat opens on the machine and takes the screen once it arrives.
+                case .newScout: NewScoutSheet { sheet = nil; close() }
+                case .retired: RetiredScoutsView(scouts: $retired) { scout in sheet = nil; open(scout) }
+                case .review: NeedsInboxView { scout in sheet = nil; open(scout) }
                 }
             }
-            // Settings sits at full height and doesn't resize.
-            .presentationDetents(which == .settings ? [.large] : [.fraction(0.88), .large])
-            .presentationDragIndicator(which == .settings ? .hidden : .visible)
+            .presentationDetents(which.detents)
+            .presentationDragIndicator(which.grabber)
+        }
+        .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { chat in
+            TextField("Title", text: $newTitle)
+            Button("Save") { client.rename(chat.id, newTitle) }
+            Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $continuing) { job in
             // The folder it works in over there: the paths here mean nothing on the other computer.
@@ -234,7 +260,6 @@ struct ChatsView: View, Equatable {
                     if let problem = await client.continueChat(job.chat, on: job.target, folder: folder) {
                         client.toast = problem
                     } else {
-                        showProjects(false)
                         close()
                     }
                 }
@@ -253,62 +278,154 @@ struct ChatsView: View, Equatable {
         pageRow(title, icon: icon, id: target.rawValue) { sheet = target }
     }
 
-    /// Projects isn't a sheet: it takes the chat's place on the main screen, and its row stays lit while it's there.
-    private var projectsRow: some View {
-        pageRow("Scouts", icon: "sparkles", id: "projects", selected: projectsShown, badge: projectsWaiting) {
-            showProjects(true)
-            close()
+    /// The Scouts section's title, as Recents', with what there is to review beside it (a tap lists it all) and
+    /// + for a new scout at the end.
+    private var scoutsTitle: some View {
+        HStack(spacing: 10) {
+            Text("Scouts")
+                .themeFont(size: 17, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+            if projectsWaiting > 0 {
+                Button { sheet = .review } label: {
+                    Text("\(projectsWaiting) to review")
+                        .themeFont(size: 12, weight: .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .frame(height: 20)
+                        .background(theme.accent ?? Color.accentColor, in: Capsule())
+                        .contentShape(Capsule().inset(by: -8))
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityIdentifier("needs-banner")
+            }
+            Spacer(minLength: 0)
+            Button { sheet = .newScout } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 28, height: 28)
+                    .background(Color.primary.opacity(0.08), in: Circle())
+                    .contentShape(Circle().inset(by: -8))
+            }
+            .buttonStyle(PressScaleStyle())
+            .disabled(client.connection != .online)
+            .opacity(client.connection == .online ? 1 : 0.4)
+            .accessibilityLabel("New scout")
+        }
+        .padding(.top, 22)
+        .padding(.bottom, 4)
+        .padding(.horizontal, 12)
+    }
+
+    /// The scouts, each with its buddy, task and what it's up to: the ones with work to review first.
+    private var drawerScouts: [ProjectInfo] {
+        client.projects.filter { $0.status != "archived" }.sorted { a, b in
+            let (x, y) = (ScoutWords.reviews(client.threadCounts(a)), ScoutWords.reviews(client.threadCounts(b)))
+            return x != y ? x > y : a.task.localizedCaseInsensitiveCompare(b.task) == .orderedAscending
         }
     }
 
-    /// The scouts under their row, each with its buddy and what it's up to: the ones waiting on you first.
-    private var drawerScouts: [ProjectInfo] {
-        let live = client.projects.filter { $0.status != "archived" }
-        return Array(live.sorted { a, b in
-            let (x, y) = (ScoutWords.needs(a, counts: client.threadCounts(a)), ScoutWords.needs(b, counts: client.threadCounts(b)))
-            return x != y ? x > y : a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
-        }.prefix(6))
+    /// What a scout's row says under its task, and the mark at its end.
+    private func state(_ scout: ProjectInfo) -> (line: String, mark: ScoutMark) {
+        let chat = client.chats.first { $0.id == scout.chat }
+        let reviews = ScoutWords.reviews(client.threadCounts(scout))
+        if chat?.waiting == true { return ("Needs your answer", .asking) }
+        let line = ScoutWords.line(scout, counts: client.threadCounts(scout))
+        if reviews > 0 { return (line, .reviews(reviews)) }
+        if scout.isPaused { return (line, .none) }
+        if chat?.busy == true || scout.checkin?.running != nil || ["focused", "curious", "waking"].contains(scout.mood) {
+            return (line == "Resting" ? "Working" : line, .working)
+        }
+        return (line, scout.mood == "worried" ? .failed : .none)
     }
 
+    /// A scout: laid out as a chat's row (the task, a quiet line under it), its buddy where the icons above sit.
+    /// The line stays grey whatever it says; a mark at the end says what wants a look, as a busy chat's dot does.
     private func scoutRow(_ scout: ProjectInfo) -> some View {
-        let counts = client.threadCounts(scout)
-        let line = ScoutWords.line(scout, counts: counts)
+        let (line, mark) = state(scout)
         return Button {
-            flash("scout:" + scout.id) {
-                showProjects(true)
-                openScout(scout)
-                close()
-            }
+            flash("scout:" + scout.id) { open(scout) }
         } label: {
-            HStack(spacing: 10) {
-                ScoutBuddy(project: scout, size: 30)
-                Text(scout.name).themeFont(size: 16, weight: .semibold).lineLimit(1).layoutPriority(1)
-                Text(line).themeFont(size: 13, weight: ScoutWords.needs(scout, counts: counts) > 0 ? .semibold : .regular)
-                    .foregroundStyle(toneColor(scout, counts: counts)).lineLimit(1)
+            HStack(spacing: 16) {
+                ScoutBuddy(project: scout, size: 28)
+                    .frame(width: 26)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(scout.task).themeFont(size: 17).foregroundStyle(.primary).lineLimit(1)
+                    Text([scout.scout.name, line].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .themeFont(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                switch mark {
+                case .reviews(let n):
+                    Text("\(n)")
+                        .themeFont(size: 12, weight: .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 18, minHeight: 18)
+                        .background(theme.accent ?? Color.accentColor, in: Capsule())
+                case .asking: Circle().fill(Color.purple).frame(width: 8, height: 8)
+                case .working: Circle().fill(Color.orange).frame(width: 8, height: 8)
+                case .failed: Circle().fill(Color.red).frame(width: 8, height: 8)
+                case .none: EmptyView()
+                }
+            }
+            .padding(.trailing, 10)   // the mark under a busy chat's dot
+            .frame(height: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(DrawerRowStyle(selected: client.activeProject?.id == scout.id, flashed: flashed == "scout:" + scout.id))
+        .contextMenu {
+            Button { retire(scout) } label: { Label("Retire", systemImage: "archivebox") }
+        } preview: {
+            ProjectPreview(project: scout)
+        }
+        .accessibilityLabel([scout.task, scout.scout.name, line].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityHint("Opens the scout's chat")
+    }
+
+    /// The retired ones, a quiet last row of the section: brought back or deleted for good in its sheet.
+    private var retiredRow: some View {
+        Button { flash("retired") { sheet = .retired } } label: {
+            HStack(spacing: 16) {
+                Image(systemName: "archivebox")
+                    .font(.system(size: 16))
+                    .frame(width: 26)
+                Text("Retired").themeFont(size: 15)
+                Text("\(retired.count)").themeFont(size: 15).monospacedDigit().foregroundStyle(.tertiary)
                 Spacer(minLength: 0)
             }
+            .foregroundStyle(.secondary)
             .frame(height: 40)
-            .padding(.leading, 6)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "scout:" + scout.id))
-        .accessibilityLabel("\(scout.name), \(line)")
+        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "retired"))
+        .accessibilityLabel("Retired, \(retired.count)")
+        .accessibilityIdentifier("retired-scouts")
     }
 
-    /// The colour of a scout's state: amber when it needs you, the accent while it works, green once it has
-    /// landed something, red when something failed; grey otherwise.
-    private func toneColor(_ scout: ProjectInfo, counts: [String: Int]) -> Color {
-        if ScoutWords.needs(scout, counts: counts) > 0 { return .adaptive(light: "#C88400", dark: "#FFC46B") }
-        switch scout.mood {
-        case "focused", "curious", "waking": return theme.accent ?? .accentColor
-        case "proud", "found_it": return .adaptive(light: "#1FA86A", dark: "#5BE3A0")
-        case "worried": return .red
-        default: return .secondary
+    /// A scout's chat, in the chat's place: one already open is switched to; otherwise the machine opens it and it
+    /// takes the screen as it arrives.
+    private func open(_ scout: ProjectInfo) {
+        client.openProject(scout)
+        DispatchQueue.main.async { close() }
+    }
+
+    private func retire(_ scout: ProjectInfo) {
+        Task {
+            do {
+                try await client.archiveProject(scout.id)
+            } catch {
+                client.toast = "Couldn't retire \(scout.name): \(SettingsView.explain(error))"
+            }
         }
     }
 
-    /// `badge`: a count to show small on the right, in the theme's accent (projects' threads that need you).
-    private func pageRow(_ title: String, icon: String, id: String, selected: Bool = false, badge: Int = 0,
-                         action: @escaping () -> Void) -> some View {
+    private func pageRow(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
         Button { flash(id, then: action) } label: {
             HStack(spacing: 16) {
                 Image(systemName: icon)
@@ -317,27 +434,16 @@ struct ChatsView: View, Equatable {
                 Text(title)
                     .themeFont(size: 17, weight: .medium)
                 Spacer(minLength: 0)
-                if badge > 0 {
-                    Text("\(badge)")
-                        .themeFont(size: 12, weight: .semibold)
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .frame(minWidth: 18, minHeight: 18)
-                        .background(theme.accent ?? Color.accentColor, in: Capsule())
-                        .accessibilityLabel("\(badge) need\(badge == 1 ? "s" : "") you")
-                }
             }
             .foregroundStyle(.primary)
             .frame(height: 46)
         }
-        .buttonStyle(DrawerRowStyle(selected: selected, flashed: flashed == id))
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == id))
     }
 
-    /// Across every scout: threads waiting on an answer or a look from you, and requests to run something.
+    /// Across every scout: finished work waiting on a look from you.
     private var projectsWaiting: Int {
-        client.projects.reduce(0) { $0 + ScoutWords.needs($1, counts: client.threadCounts($1)) }
+        client.projects.reduce(0) { $0 + ScoutWords.reviews(client.threadCounts($1)) }
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -347,24 +453,6 @@ struct ChatsView: View, Equatable {
             .padding(.bottom, 4)
             .padding(.horizontal, 12)
             .accessibilityAddTraits(.isHeader)
-    }
-
-    /// The Chats title, with earlier conversations a small clock button at its end.
-    private var chatsTitle: some View {
-        HStack(alignment: .lastTextBaseline) {
-            sectionTitle("Chats")
-            Spacer()
-            Button { sheet = .sessions } label: {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 4)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Earlier conversations")
-        }
     }
 
     private var searchField: some View {
@@ -438,7 +526,6 @@ struct ChatsView: View, Equatable {
         // The new transcript lands a tick before the drawer moves: inside the drawer's animated transaction
         // every bubble faded and slid in with it. The transcripts cross-fade (ChatView animates that swap, and
         // keeps the bubbles inside still).
-        showProjects(false)
         client.select(chat: chat.id)
         DispatchQueue.main.async { close() }
     }
@@ -472,7 +559,6 @@ struct ChatsView: View, Equatable {
     private var bottomBar: some View {
         HStack {
             Button {
-                showProjects(false)
                 client.startNewChat()
                 close()
             } label: {
@@ -524,17 +610,35 @@ struct ChatsView: View, Equatable {
 
     private func row(_ chat: ChatInfo) -> some View {
         HStack(spacing: 10) {
-            if chat.busy || chat.waiting {
+            if chat.waiting {
                 Circle()
-                    .fill(chat.waiting ? Color.purple : Color.orange)
+                    .fill(Color.purple)
                     .frame(width: 8, height: 8)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(chat.title.isEmpty ? "New chat" : chat.title)
-                    .themeFont(size: 17)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                // The time sits up beside the title, as in Messages: the line under it then has room for the
+                // computer and the model.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(chat.title.isEmpty ? "New chat" : chat.title)
+                        .themeFont(size: 17)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    // A running chat shows a dot where the time goes, not a word.
+                    if chat.busy && !chat.waiting {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 8, height: 8)
+                            .accessibilityLabel("Working")
+                    } else {
+                        Text(status(chat))
+                            .themeFont(.caption)
+                            .foregroundStyle(chat.waiting ? AnyShapeStyle(Color.purple) : AnyShapeStyle(.tertiary))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
                 HStack(spacing: 5) {
                     if chat.isTerminal {
                         Image(systemName: "terminal").imageScale(.small)
@@ -542,8 +646,8 @@ struct ChatsView: View, Equatable {
                         Image(systemName: "iphone").imageScale(.small)
                             .accessibilityLabel("On this iPhone")
                     }
-                    // With more than one computer paired, every row says which computer it's on, in place of the
-                    // model: the drawer has room for one name and the time, no more.
+                    // With more than one computer paired, every row says which computer it's on first; the model
+                    // and effort follow, and give way first when the line runs short.
                     if client.hasOtherMachines {
                         if chat.source == "phone" {
                             Text("iPhone")
@@ -553,13 +657,21 @@ struct ChatsView: View, Equatable {
                                 .truncationMode(.tail)
                                 .layoutPriority(-1)
                         }
-                        Text("·")
-                    } else if !chat.model.isEmpty {
-                        Text(chat.model + (chat.effort.isEmpty ? "" : " \(chat.effort)"))
-                            .layoutPriority(-1)
-                        Text("·")
+                        if !chat.model.isEmpty { Text("·") }
                     }
-                    Text(status(chat))
+                    if !chat.model.isEmpty {
+                        Text(chat.model + (chat.effort.isEmpty ? "" : " " + ModelPickerState.effortTitle(chat.effort)))
+                            .truncationMode(.tail)
+                            .layoutPriority(-2)
+                    }
+                    // The folder it works in, last: the first to give way when the line runs short.
+                    if let folder = Self.folderName(chat.folder) {
+                        if !chat.model.isEmpty || client.hasOtherMachines { Text("·") }
+                        Image(systemName: "folder").imageScale(.small)
+                        Text(folder)
+                            .truncationMode(.tail)
+                            .layoutPriority(-3)
+                    }
                 }
                 .themeFont(.footnote)
                 .foregroundStyle(.secondary)
@@ -571,14 +683,28 @@ struct ChatsView: View, Equatable {
         .contentShape(Rectangle())
     }
 
+    /// The chat's folder by its own name ("~" for home); nil when the server doesn't say.
+    static func folderName(_ folder: String) -> String? {
+        let parts = folder.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        guard !folder.isEmpty else { return nil }
+        return parts.last.map(String.init) ?? folder
+    }
+
     private func status(_ chat: ChatInfo) -> String {
-        if chat.waiting { return "needs your answer" }
+        if chat.waiting { return "needs you" }
         if chat.busy { return "working…" }
-        guard chat.updated > 0 else { return "idle" }
+        guard chat.updated > 0 else { return "" }
         let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .short
+        f.unitsStyle = .abbreviated
         return f.localizedString(for: Date(timeIntervalSince1970: chat.updated), relativeTo: Date())
     }
+}
+
+/// The mark at the end of a scout's row: how much there is to review, or a dot for a question waiting on you
+/// (purple, as a chat's), work under way (orange, as a chat's) or something that failed (red).
+private enum ScoutMark {
+    case none, working, asking, failed
+    case reviews(Int)
 }
 
 /// UIKit's context menu, laid over a drawer row: SwiftUI's own has no way to act on a tap on the preview.
@@ -595,6 +721,8 @@ private struct ChatRowMenu: UIViewRepresentable {
     let close: () -> Void
     /// Continue on another paired computer (the drawer shows that computer's folder picker).
     var continueOn: (SavedConnection) -> Void = { _ in }
+    /// Nil: a chat that can't be renamed from here (another computer's).
+    var rename: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -667,7 +795,10 @@ private struct ChatRowMenu: UIViewRepresentable {
                         }
                     }),
                 ]
-                return UIMenu(children: elsewhere + [
+                let rename: [UIMenuElement] = row.rename.map { rename in
+                    [UIAction(title: "Rename", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.after = rename }]
+                } ?? []
+                return UIMenu(children: elsewhere + rename + [
                     UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in
                         if row.chat.isElsewhere { row.client.setPinned(elsewhere: row.chat, !pinned) }
                         else { row.client.setPinned(row.chat.id, !pinned) }
@@ -858,68 +989,68 @@ struct FolderPickerView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if choosesComputer {
-                    computers
-                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-                if !recent.isEmpty {
-                    Section {
-                        ForEach(recent) { place in
-                            Button { pick(place.path) } label: {
-                                PlaceRow(symbol: "clock.arrow.circlepath", name: Self.name(of: place.label),
-                                         detail: Self.parent(of: place.label))
-                            }
-                            .foregroundStyle(.primary)
-                            .accessibilityLabel(place.label)
-                        }
-                    } header: {
-                        sectionHeader("Recent")
-                    }
-                }
-                if let listing {
-                    Section {
-                        ForEach(listing.folders) { folder in
-                            Button { open(folder.path) } label: {
-                                HStack(spacing: 0) {
-                                    PlaceRow(symbol: "folder.fill", name: folder.name, detail: nil)
-                                    Spacer(minLength: 8)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
-                                        .accessibilityHidden(true)
+            // The computers above a plain scroll of rows. A pinned inset (or a list row) left a large empty band
+            // under the title in this sheet: the scroll took the bar's height again on top of it.
+            VStack(spacing: 0) {
+            if choosesComputer { computers.padding(.top, 4).padding(.bottom, 6) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    if !recent.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            sectionHeader("Recent")
+                            rows(recent) { place in
+                                Button { pick(place.path) } label: {
+                                    PlaceRow(symbol: "clock", name: Self.name(of: place.label),
+                                             detail: Self.parent(of: place.label))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
                                 }
+                                .buttonStyle(PlaceButtonStyle())
+                                .accessibilityLabel(place.label)
                             }
-                            .foregroundStyle(.primary)
                         }
-                        if listing.folders.isEmpty {
-                            Text("No folders in here")
-                                .themeFont(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                        }
-                        if let more = listing.more, more > 0 {
-                            Text("and \(more) more").themeFont(.subheadline).foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        browseHeader(listing)
                     }
-                } else if let error {
-                    ContentUnavailableView("Can't see the folders", systemImage: "folder.badge.questionmark",
-                                           description: Text(error))
-                        .listRowBackground(Color.clear)
-                } else {
-                    HStack { Spacer(); ProgressView(); Spacer() }
-                        .padding(.vertical, 24)
-                        .listRowBackground(Color.clear)
+                    if let listing {
+                        VStack(alignment: .leading, spacing: 4) {
+                            browseHeader(listing)
+                            rows(listing.folders) { folder in
+                                Button { open(folder.path) } label: {
+                                    HStack(spacing: 0) {
+                                        PlaceRow(symbol: "folder.fill", name: folder.name, detail: nil)
+                                        Spacer(minLength: 8)
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(.tertiary)
+                                            .accessibilityHidden(true)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PlaceButtonStyle())
+                            }
+                            if listing.folders.isEmpty {
+                                Text("No folders in here")
+                                    .themeFont(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 16)
+                            }
+                            if let more = listing.more, more > 0 {
+                                Text("and \(more) more").themeFont(.subheadline).foregroundStyle(.secondary).padding(.top, 6)
+                            }
+                        }
+                    } else if let error {
+                        ContentUnavailableView("Can't see the folders", systemImage: "folder.badge.questionmark",
+                                               description: Text(error))
+                    } else {
+                        HStack { Spacer(); ProgressView(); Spacer() }
+                            .padding(.vertical, 24)
+                    }
                 }
+                .padding(.horizontal, 22)
+                .padding(.top, choosesComputer ? 8 : 4)
             }
-            .listSectionSpacing(18)
-            .scrollContentBackground(.hidden)
             .contentMargins(.bottom, 96, for: .scrollContent)
+            }
             .themeFont(.body)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -938,6 +1069,16 @@ struct FolderPickerView: View {
         .presentationBackground(Color(.secondarySystemBackground))   // solid: the glass let the chat wash it out
     }
 
+    /// Rows with a hairline between each, inset to the text like a list's.
+    private func rows<Item: Identifiable, Row: View>(_ items: [Item], @ViewBuilder row: @escaping (Item) -> Row) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                if i > 0 { Divider().padding(.leading, 36) }
+                row(item).padding(.vertical, 9)
+            }
+        }
+    }
+
     private var choosesComputer: Bool { onPickOn != nil && client.hasOtherMachines }
 
     private func sectionHeader(_ text: String) -> some View {
@@ -949,15 +1090,15 @@ struct FolderPickerView: View {
 
     /// Where the browse list is: a back chevron to the folder above, then this folder's name over its path.
     private func browseHeader(_ listing: FolderListing) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             if !listing.parent.isEmpty {
                 Button { open(listing.parent) } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .bold))
-                        .frame(width: 28, height: 28)
-                        .background(Color(.tertiarySystemFill), in: Circle())
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 22, height: 28)
+                        .contentShape(Rectangle())
                 }
-                .foregroundStyle(.primary)
+                .foregroundStyle(.tint)
                 .accessibilityLabel("Up one level")
             }
             VStack(alignment: .leading, spacing: 1) {
@@ -1026,13 +1167,13 @@ struct FolderPickerView: View {
                         HStack(spacing: 7) {
                             Image(systemName: Self.symbol(for: saved.name))
                                 .font(.system(size: 14, weight: .semibold))
-                            Text(saved.name).themeFont(.subheadline, weight: .semibold).lineLimit(1)
+                            Text(Self.shortName(saved.name)).themeFont(.subheadline, weight: .semibold).lineLimit(1)
                             if away {
                                 Circle().fill(.orange).frame(width: 6, height: 6)
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
                         .foregroundStyle(on ? Color.white : Color.primary)
                         .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color(.tertiarySystemFill)),
                                     in: Capsule())
@@ -1048,6 +1189,18 @@ struct FolderPickerView: View {
             .animation(.snappy(duration: 0.2), value: target?.id)
         }
         .sensoryFeedback(.selection, trigger: target?.id)
+    }
+
+    /// A computer's name as a chip shows it: Windows' made-up "DESKTOP-2OE17TV" is just "Desktop",
+    /// "doms-Mac-mini.local" is "doms Mac mini".
+    static func shortName(_ name: String) -> String {
+        var n = name
+        if n.hasSuffix(".local") { n = String(n.dropLast(6)) }
+        for (prefix, word) in [("DESKTOP-", "Desktop"), ("LAPTOP-", "Laptop")] where n.uppercased().hasPrefix(prefix) {
+            let tail = n.dropFirst(prefix.count)
+            if tail.count >= 6, tail.allSatisfy({ $0.isUppercase || $0.isNumber }) { return word }
+        }
+        return n.replacingOccurrences(of: "-", with: " ")
     }
 
     /// A laptop for a name that says so, a Mac for a Mac, a desktop otherwise.
@@ -1107,19 +1260,29 @@ struct FolderPickerView: View {
 
 
 /// A folder in the picker: its glyph in a soft accent tile, the name, and where it is in smaller type underneath.
+/// A folder row's press: the row dims a little, as a list row would highlight.
+private struct PlaceButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.primary)
+            .opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}
+
 private struct PlaceRow: View {
-    let symbol: String
+    let symbol: String?
     let name: String
     let detail: String?
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.tint)
-                .frame(width: 30, height: 30)
-                .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .accessibilityHidden(true)
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(.tint)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(name).lineLimit(1)
                 if let detail, !detail.isEmpty {

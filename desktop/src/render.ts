@@ -23,19 +23,22 @@ export interface Msg {
   streaming?: boolean;
   status?: string;
   error?: string;
+  login?: string;           // the error is that this provider isn't signed in: offer to sign in
   durationMs?: number;
   tools: Tool[];
   agents: Agent[];
+  from?: number;            // the part of a running reply after a message sent into it: how many characters came before
   images?: string[];
+  picture?: string;         // a note with a picture: a scout thread showing its work so far (a file on the Vision computer)
   shellRunning?: boolean;   // a `!` command: still running,
   shellOutput?: string;     // what it printed (the end of it),
   shellCode?: number | null; // and how it exited (null: stopped)
-  checkin?: Json;           // a scout's check-in, as GET /history has it ({label, started, ended, needs_you, text})
 }
 
 /** What a reply's buttons do (main.ts owns the chat they act on). */
 export interface MsgActions {
   retry?: (m: Msg) => void;
+  signIn?: (provider: string) => void;
   readAloud?: (m: Msg) => void;
   stopShell?: () => void;
   editable?: (m: Msg) => boolean;          // a sent message that can be edited and sent again…
@@ -72,7 +75,10 @@ export function placeFixed(box: HTMLElement, anchor: HTMLElement,
   const left = Math.min(Math.max(8, align === "left" ? a.left : a.right - w), W - w - 8);
   const up = prefer === "above" ? h <= above || above >= below : !(h <= below || below >= above);
   box.style.left = `${left}px`;
-  box.style.top = `${up ? a.top - h - gap : a.bottom + gap}px`;
+  // Opening upward it hangs from its bottom edge, so content that grows or shrinks later (a tab switched
+  // in the model menu) keeps it sitting by the anchor instead of floating off.
+  box.style.top = up ? "auto" : `${a.bottom + gap}px`;
+  box.style.bottom = up ? `${H - (a.top - gap)}px` : "auto";
 }
 
 export function toolOf(t: Json): Tool {
@@ -120,6 +126,37 @@ export function setPictureLoader(load: (path: string) => Promise<string>) {
 let showPicture: (src: string, caption: string) => void = () => {};
 export function setPictureViewer(show: (src: string, caption: string) => void) {
   showPicture = show;
+}
+/** A sent video's first frame as a blob URL ("" when there is none), and playing it full size. */
+let loadPoster: (path: string) => Promise<string> = async () => "";
+let playVideo: (path: string) => void = () => {};
+export function setVideoPlayer(poster: (path: string) => Promise<string>, play: (path: string) => void) {
+  loadPoster = poster;
+  playVideo = play;
+}
+
+/** The play mark over a video's first frame. */
+export function playMark(size: number): HTMLElement {
+  const mark = el("span", "play-mark");
+  mark.append(icon("Play", size));
+  return mark;
+}
+
+/** A sent video: its first frame with a play mark; a click plays it. */
+function sentVideo(path: string): HTMLElement {
+  const tile = el("button", "sent-picture sent-video") as HTMLButtonElement;
+  tile.type = "button";
+  tile.title = "Play video";
+  tile.append(playMark(16));
+  loadPoster(path).then((src) => {
+    if (!src) return;
+    const img = el("img") as HTMLImageElement;
+    img.src = src;
+    img.alt = "";
+    tile.prepend(img);
+  });
+  tile.onclick = () => playVideo(path);
+  return tile;
 }
 
 function picture(path: string, caption = "", cls = "picture"): HTMLElement {
@@ -169,6 +206,8 @@ export function splitAttachments(text: string): { text: string; images: string[]
 }
 
 const PICTURE_TYPES = /\.(png|jpe?g|gif|webp|heic|bmp)$/i;
+/** The clips the server takes as videos (vision/server.py VIDEO_TYPES). */
+export const VIDEO_TYPES = /\.(mp4|mov|m4v)$/i;
 
 /** A code block: its language and a copy button above it, and its syntax coloured. */
 function decorateCode(pre: HTMLElement) {
@@ -482,9 +521,10 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
       const files = el("div", "sent-files");
       for (const p of m.images) {
         if (PICTURE_TYPES.test(p)) files.append(picture(p, "", "sent-picture"));
+        else if (VIDEO_TYPES.test(p)) files.append(sentVideo(p));
         else {
           const chip = el("span", "file-chip");
-          chip.append(icon("Paperclip", 13), document.createTextNode(p.split("/").pop()?.replace(/^\d{8}-\d{6}-[0-9a-f]{6}-/, "") ?? p));
+          chip.append(icon("Paperclip", 13), document.createTextNode(p.split(/[\\/]/).pop()?.replace(/^\d{8}-\d{6}-[0-9a-f]{6}-/, "") ?? p));
           files.append(chip);
         }
       }
@@ -509,6 +549,7 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
   }
   if (m.role === "note") {
     box.append(el("div", "note-text", m.text));
+    if (m.picture) box.append(picture(m.picture, m.text, "picture preview"));
     return box;
   }
   // A turn that failed before saying anything (a usage limit) arrives with its error as its text too:
@@ -526,6 +567,11 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
   if (m.error) {
     const e = el("div", "reply-error");
     e.append(icon("CircleAlert", 15), el("span", "", m.error));
+    if (m.login && actions.signIn) {
+      const b = el("button", "chip-btn bordered sign-in", "Sign in");
+      b.onclick = () => actions.signIn!(m.login!);
+      e.append(b);
+    }
     box.append(e);
   }
   if (!m.streaming && (m.text || m.error)) {

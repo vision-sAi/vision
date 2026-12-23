@@ -10,6 +10,7 @@ data class ChatInfo(
     val title: String = "",
     val model: String = "",
     val modelId: String = "",
+    val provider: String = "",       // whose brain it is ("claude", "codex"…): the top bar's usage ring reads that one
     val effort: String = "",
     val folder: String = "",        // where it works on the computer, home written as ~
     val historyId: String = "",
@@ -25,11 +26,25 @@ data class ChatInfo(
     val contextTokens: Int = 0,     // what the model read on its last call, and its window: the composer's gauge
     val contextWindow: Int = 0,     // 0 until the computer has said
     val mode: String = "",          // "auto", or "plan": it proposes and waits for a yes
-    val suggestion: String = "",    // what the computer guesses the user says next
     val shellRunning: Boolean = false,
+    /**
+     * Listed from another paired computer than the one in use (the drawer's light links): which one (its pairing's id),
+     * its name, and the chat's id there. `id` is then made unique across computers; null for the one in use and the phone.
+     */
+    val machine: String? = null,
+    val machineName: String = "",
+    val machineChat: String = "",
 ) {
     /** With a model on the phone itself: the computer has no part in it. */
     val onPhone: Boolean get() = isPhoneChat(id)
+
+    val isElsewhere: Boolean get() = machine != null
+
+    /** This chat as a row from another computer: an id no other computer's chat can share. */
+    fun elsewhere(pairing: String, name: String) = copy(id = "$pairing/$id", machine = pairing, machineName = name, machineChat = id)
+
+    /** Such a row as that computer's own chat again, once it comes into use: it stands in until the computer says hello. */
+    fun landed() = copy(id = machineChat, machine = null, machineName = "", machineChat = "")
 
     companion object {
         fun from(ev: JsonObject): ChatInfo? = ev.string("chat")?.let { id ->
@@ -39,6 +54,7 @@ data class ChatInfo(
                 title = ev.string("title").orEmpty(),
                 model = ev.string("model").orEmpty(),
                 modelId = ev.string("model_id").orEmpty(),
+                provider = ev.string("provider").orEmpty(),
                 effort = ev.string("effort").orEmpty(),
                 folder = ev.string("folder").orEmpty(),
                 historyId = ev.string("history_id").orEmpty(),
@@ -54,7 +70,6 @@ data class ChatInfo(
                 contextTokens = ev.obj("context")?.int("tokens") ?: 0,
                 contextWindow = ev.obj("context")?.int("window") ?: 0,
                 mode = ev.string("mode").orEmpty(),
-                suggestion = ev.string("suggestion").orEmpty(),
                 shellRunning = ev.bool("shell_running") ?: false,
             )
         }

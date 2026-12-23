@@ -135,7 +135,7 @@ struct SideDrawer<Drawer: View, Content: View>: View {
 
     var body: some View {
         GeometryReader { geo in
-            let width = min(geo.size.width * 0.72, 312)
+            let width = min(geo.size.width * 0.84, 360)
             let offset = max(0, min(width, (isOpen ? width : 0) + drag))
             let progress = offset / width
             // The display's own curve from the first point of the swipe, so the border hugs it; at rest the

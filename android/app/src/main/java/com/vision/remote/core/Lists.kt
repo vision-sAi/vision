@@ -42,14 +42,23 @@ data class SavedChat(
     val updated: Double?,   // seconds; absent from an older computer, which tells only its `age`
     val age: String, val open: Boolean,
 ) {
-    val hasAttachment: Boolean get() = rawTitle.startsWith("[Attached")
+    val hasAttachment: Boolean get() = "[Attached" in rawTitle
 
-    /** One begun with a photo is titled "[Attached image: /long/path…]" on the computer: what it was, and the words with it. */
+    /**
+     * One begun with a photo is titled "[Attached image: /long/path…]" on the computer: the words with it, wherever the tag
+     * sits ("why [Attached image: C:\…]" too, and one cut off by the title's length without its closing bracket), else what it was.
+     */
     val title: String
         get() {
             if (!hasAttachment) return rawTitle.ifEmpty { "Untitled" }
-            val kind = if (rawTitle.startsWith("[Attached file")) "File" else "Photo"
-            return rawTitle.substringAfter(']', "").trim().ifEmpty { kind }
+            var rest = rawTitle
+            while (true) {
+                val start = rest.indexOf("[Attached").takeIf { it >= 0 } ?: break
+                val end = rest.indexOf(']', start).let { if (it < 0) rest.length else it + 1 }
+                rest = rest.replaceRange(start, end, " ")
+            }
+            val words = rest.split(Regex("\\s+")).filter(String::isNotEmpty).joinToString(" ")
+            return words.ifEmpty { if (rawTitle.startsWith("[Attached file")) "File" else "Photo" }
         }
 
     /** The time for today and yesterday, the weekday within the week, the date beyond. */
@@ -105,4 +114,21 @@ data class SearchHit(val chat: String, val inTitle: Boolean, val snippet: String
 fun List<Message>.lastHolding(query: String): Int {
     val words = query.lowercase().split(Regex("\\s+")).filter(String::isNotEmpty)
     return if (words.isEmpty()) -1 else indexOfLast { m -> m.text.lowercase().let { text -> words.all(text::contains) } }
+}
+
+/** The last two things you said in a chat and what came back, for a look at it without opening it. */
+fun List<Message>.lastExchanges(): List<Message> {
+    val said = filter { it.role != Role.Note && it.text.isNotBlank() }
+    val asked = said.indices.filter { said[it].role == Role.User }
+    return said.drop(asked.takeLast(2).firstOrNull() ?: 0).takeLast(6)
+}
+
+/** A folder by its own name ("src", "~" for home), for a row with no room for its whole path; null when there is none to say. */
+fun folderName(folder: String): String? = folder.trimEnd('/', '\\').let { if (it.isEmpty()) folder.ifEmpty { null } else Message.baseName(it) }
+
+/** How far into a video, or how long it is: "0:07", "1:02:03". */
+fun playTime(ms: Int): String {
+    val seconds = ms / 1000
+    val rest = "${(seconds / 60 % 60).toString().padStart(if (seconds >= 3600) 2 else 1, '0')}:${(seconds % 60).toString().padStart(2, '0')}"
+    return if (seconds >= 3600) "${seconds / 3600}:$rest" else rest
 }

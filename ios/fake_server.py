@@ -8,7 +8,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "projects": [project…], "threads": {project: [thread…]}, "memory": {project: [line…]},
                 "library": {project or "": [item…]}, "files": {path: text}, "thread_history": {thread: [{role, text}…]},
                 "diffs": {thread: {commits, files: [{path, added, removed}…], patches: {path: text}}},
-                "activity": {project: [event…]} (a project may carry scout, mood, leash, rules, approvals, checkin),
+                "activity": {project: [event…]} (a project may carry scout, mood, leash, checkin; status "archived": a retired one),
                 "protocol": n or null, "update": "what to run", "shell": bool, "voice_on": bool, "read_aloud": bool,
                 "voice_setup": {state, …} (GET/POST /voice/setup; None: a Vision from before it),
                 "transcribe": bool, "heard": "the words POST /transcribe answers",
@@ -25,6 +25,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
 Two of these on two ports stand for two paired computers (the app's light links, Continue on…). HTTP calls the
 app makes that a test checks (push/register, chats/continue, chats/{id}/note) land in /_frames as "_http" frames.
   POST /_push  {frame}                                               send a frame to every connected app
+  POST /_history {"chat": id, "rows": [item…]}                       add rows to a chat's history, telling no app
   GET  /_frames                                                      every frame the app sent, oldest first
 Everything else answers the way the app expects enough of for the screen to draw (history, uploads).
 """
@@ -78,7 +79,10 @@ async def set_scene(request: Request) -> dict:
     scene["machine"] = body.get("machine", "")  # hello's "machine": its id, which notifications name
     scene["continue"] = body.get("continue", False)  # hello's "continue": takes a chat from another computer
     scene["shell"] = body.get("shell", False)  # hello's "shell": the computer runs shell-mode commands
+    scene["goal"] = body.get("goal", False)  # hello's "goal": a message `/goal …` keeps a chat working
     scene["voice_on"] = body.get("voice_on")  # hello's "voice_on" (None: a Vision from before the voice switch)
+    scene["voice_warm"] = body.get("voice_warm")  # hello's "voice_warm": Keep voice loaded (None: a Vision from before it)
+    scene["voice_mode"] = body.get("voice_mode", True)  # hello's "voice_mode": takes `voice_mode` frames
     scene["voice_setup"] = body.get("voice_setup")  # what GET /voice/setup answers (None: a Vision from before it)
     scene["read_aloud"] = body.get("read_aloud", False)  # hello's "read_aloud": /speak/pieces is there
     scene["transcribe"] = body.get("transcribe")  # hello's "transcribe" (None: a Vision from before it)
@@ -133,10 +137,10 @@ async def _compact(chat_id: str) -> None:
     if chat is None:
         return
     before = (chat.get("context") or {}).get("tokens", 0)
-    await _send_all({**chat, "busy": True})
     await _send_all({"type": "start", "chat": chat_id, "text": "", "note": "Compacting the conversation"})
     await _send_all({"type": "status", "chat": chat_id, "tool": "", "label": "Summarising the conversation…"})
-    await asyncio.sleep(0.5)
+    await _send_all({"type": "chat", **chat, "busy": True})
+    await asyncio.sleep(3)  # long enough for a test to see it under way
     scene["history"].setdefault(chat_id, []).append(
         {"role": "note", "text": f"Compacted the conversation ({before // 1000}k tokens) into a summary; Vision carries on from it in a fresh session.",
          "compacted": True, "summary": "", "duration_ms": 500})
@@ -144,7 +148,7 @@ async def _compact(chat_id: str) -> None:
         chat["context"] = {**chat["context"], "tokens": 3900}
     await _send_all({"type": "done", "chat": chat_id, "text": "", "error": "", "busy": False, "compacted": True,
                      "session_id": None, "duration_ms": 500})
-    await _send_all({**chat, "busy": False})
+    await _send_all({"type": "chat", **chat, "busy": False})
 
 
 async def _changed(thread: dict) -> None:
@@ -163,6 +167,15 @@ async def voice_power(request: Request) -> dict:
     scene["voice_on"] = bool(body.get("on"))
     await _send_all({"type": "voice_power", "on": scene["voice_on"]})
     return {"on": scene["voice_on"]}
+
+
+@app.post("/voice/warm")
+async def voice_warm(request: Request) -> dict:
+    body = await request.json()
+    frames.append({"type": "_voice_warm", **body})
+    scene["voice_warm"] = bool(body.get("on"))
+    await _send_all({"type": "voice_warm", "on": scene["voice_warm"]})
+    return {"on": scene["voice_warm"]}
 
 
 @app.get("/voice/setup")
@@ -199,6 +212,15 @@ async def set_voice_setup(request: Request) -> dict:
     else:
         await _send_all({"type": "voice_setup", **body})
     return body
+
+
+@app.post("/_history")
+async def add_history(request: Request) -> dict:
+    """Rows the machine gained while the app wasn't listening (a thread's preview): in /history, in no frame."""
+    body = await request.json()
+    rows = scene["history"].setdefault(body.get("chat", ""), [])
+    rows.extend(body.get("rows") or [])
+    return {"rows": len(rows)}
 
 
 @app.post("/_push")
@@ -316,7 +338,9 @@ async def search(q: str = "", limit: int = 30) -> list[dict]:
 
 @app.get("/providers")
 async def providers() -> dict:
-    return {"providers": []}
+    return {"providers": [{"name": row["provider"], "label": row["label"], "source": "builtin",
+                           "icon": "sparkles", "tint": "#6161ED", "enabled": True, "has_usage": True}
+                          for row in scene.get("usage", [])]}
 
 
 @app.get("/sessions")
@@ -338,7 +362,9 @@ MODELS = {"tabs": [{"tab": "Claude", "models": [{"id": "opus", "label": "Opus 5.
 
 @app.get("/models")
 async def models(chat: str = "", model: str = "", effort: str = "") -> dict:
-    """The model picker's list (the desktop app asks it; the phone's UI tests don't)."""
+    """The model picker's list. As the real server does, asked about no chat and no pick it answers for the latest chat."""
+    if not (chat or model or effort) and scene["chats"]:
+        chat = scene["chats"][-1].get("chat")
     current = model or next((c.get("model_id") for c in scene["chats"] if c.get("chat") == chat), None) or "opus"
     return {**MODELS, "current": current, "effort": effort or "high", **({} if chat else _new_chat())}
 
@@ -564,9 +590,14 @@ async def scheduled_run(tid: str) -> JSONResponse:
     return JSONResponse({})
 
 
+def _live() -> list[dict]:
+    """The projects that aren't retired."""
+    return [p for p in scene.get("projects", []) if p.get("status") != "archived"]
+
+
 @app.get("/projects")
-async def projects_list() -> list[dict]:
-    return [_counted(p) for p in scene.get("projects", [])]
+async def projects_list(all: bool = False) -> list[dict]:  # noqa: A002  (the query parameter's name)
+    return [_counted(p) for p in (scene.get("projects", []) if all else _live())]
 
 
 @app.post("/projects")
@@ -583,21 +614,16 @@ async def projects_save(request: Request) -> dict:
         if body.get("scout"):
             project["scout"] = {**(project.get("scout") or {}), **body["scout"]}
         settings = dict(body.get("settings") or {})
-        rules = settings.pop("rules", None)
         project["settings"] = {**(project.get("settings") or {}), **settings}
         if "leash" in settings:
             project["leash"] = settings["leash"]
-        for action, rule in (rules or {}).items():  # as the real server answers: each action's rule, and whether it was set
-            for r in project.get("rules") or []:
-                if r["action"] == action:
-                    r["rule"], r["set"] = (r.get("default", "asks"), False) if rule == "default" else (rule, True)
         await _send_all({"type": "project", "project": _counted(project)})
         return _counted(project)
     project = {"id": f"p{len(scene.setdefault('projects', [])) + 1}", "title": body.get("title") or body.get("goal", "")[:60],
                "goal": body.get("goal", ""), "instructions": body.get("instructions", ""), "chat": "", "status": "active",
                "workdirs": [body["workdir"]] if body.get("workdir") else [], "folder": body.get("workdir", ""), "updated": 0,
                "scout": {"name": "Pip", "hue": 205, "trait": "antenna", **(body.get("scout") or {})}, "mood": "asleep",
-               "leash": (body.get("settings") or {}).get("leash", "checkins"), "approvals": [], "rules": []}
+               "leash": (body.get("settings") or {}).get("leash", "checkins")}
     scene["projects"].insert(0, project)
     return project
 
@@ -605,25 +631,28 @@ async def projects_save(request: Request) -> dict:
 @app.post("/scouts/draft")
 async def scouts_draft(request: Request) -> dict:
     """What one sentence would make, read as the real server reads it (projects.parse_brief)."""
-    from vision.projects import parse_brief, reports_words
+    from vision.projects import brief_words, parse_brief
 
     brief = parse_brief((await request.json()).get("text", ""))
     taken = {(p.get("scout") or {}).get("name") for p in scene.get("projects", [])}
     name = next(n for n in ("Atlas", "Pip", "Wren", "Fern", "Moss") if n not in taken)
-    return {**brief, "words": reports_words(brief["reports"]), "scout": {"name": name, "hue": 340, "trait": "ears"}}
+    return {**brief, "words": brief_words(brief), "scout": {"name": name, "hue": 340, "trait": "ears"}}
 
 
 @app.post("/scouts")
 async def scouts_new(request: Request) -> JSONResponse:
-    """A new scout from one sentence: a project made from the draft, its schedule recorded as `_checkins`."""
+    """A new scout from one sentence: a project made from the draft, with a schedule (recorded as `_checkins`) only
+    when the words name one. Nothing runs it in the fake; the app opens its chat next."""
     body = await request.json()
     frames.append({"type": "_post_scouts", **body})
     draft = await scouts_draft(_Body(body))
     if not draft["goal"]:
         return JSONResponse({"detail": "say what it should do"}, status_code=400)
-    project = await projects_save(_Body({"goal": draft["goal"], "scout": draft["scout"],
-                                          **({"workdir": body["workdir"]} if body.get("workdir") else {})}))
-    frames.append({"type": "_checkins", "project": project["id"], **draft["reports"]})
+    look = {**draft["scout"], **{k: v for k, v in (body.get("scout") or {}).items() if v not in (None, "")}}
+    project = await projects_save(_Body({"goal": draft["goal"], "scout": look,
+                                         **{k: body[k] for k in ("title", "workdir", "settings") if body.get(k)}}))
+    if draft["reports"]["repeat"] != "off":
+        await checkins_set(project["id"], _Body(draft["reports"]))
     return JSONResponse(project)
 
 
@@ -639,39 +668,16 @@ class _Body:
 
 @app.get("/needs")
 async def needs() -> list[dict]:
-    """Every scout's asks, as the real server gathers them: waiting approvals, questions and finished work."""
+    """Every live scout's finished work to review, as the real server gathers it."""
     out = []
-    for p in scene.get("projects", []):
+    for p in _live():
         scout = p.get("scout") or {}
-        who = {"project": p["id"], "name": scout.get("name") or p.get("title", ""), "hue": scout.get("hue", 205), "trait": scout.get("trait", "antenna")}
-        for a in p.get("approvals") or []:
-            if a.get("state", "pending") == "pending":
-                out.append({**who, "kind": "approval", "id": a["id"], "title": f"{a.get('title') or who['name']} asks to run",
-                            "text": a.get("command", ""), "tool": a.get("tool", ""), "at": a.get("created", 0)})
-        for t in _threads(p["id"]):
-            if t["state"] == "waiting_on_you":
-                out.append({**who, "kind": "question", "id": t["id"], "title": t["title"], "text": t.get("question") or "", "at": t.get("updated", 0)})
-            elif t["state"] == "ready_for_review":
-                out.append({**who, "kind": "review", "id": t["id"], "title": t["title"], "text": (t.get("last_result") or {}).get("summary", ""),
-                            "can_apply": bool(t.get("branch")), "at": t.get("updated", 0)})
+        who = {"project": p["id"], "task": p.get("title", ""), "name": scout.get("name") or p.get("title", ""),
+               "hue": scout.get("hue", 205), "trait": scout.get("trait", "antenna")}
+        out += [{**who, "kind": "review", "id": t["id"], "title": t["title"], "text": (t.get("last_result") or {}).get("summary", ""),
+                 "can_apply": bool(t.get("branch")), "at": t.get("updated", 0)}
+                for t in _threads(p["id"]) if t["state"] == "ready_for_review"]
     return sorted(out, key=lambda n: -n["at"])
-
-
-@app.post("/projects/{pid}/approvals/{aid}")
-async def approvals_decide(pid: str, aid: str, request: Request) -> JSONResponse:
-    """A scout's request approved or denied: gone from its project's `approvals`, as the real server does."""
-    body = await request.json()
-    project = _project(pid)
-    approval = next((a for a in (project or {}).get("approvals") or [] if a["id"] == aid), None)
-    if approval is None:
-        return JSONResponse({"detail": f"no approval {aid!r}"}, status_code=404)
-    frames.append({"type": "_decide", "project": pid, "approval": aid, **body})
-    project["approvals"] = [a for a in project["approvals"] if a["id"] != aid]
-    decided = {**approval, "state": "approved" if body.get("decision") == "approve" else "denied",
-               **({"edited": body["command"]} if body.get("command") else {})}
-    await _send_all({"type": "approval", "project": pid, "approval": decided})
-    await _send_all({"type": "project", "project": _counted(project)})
-    return JSONResponse(decided)
 
 
 @app.post("/projects/{pid}/checkin")
@@ -703,12 +709,13 @@ async def activity(pid: str) -> dict:
 
 @app.delete("/projects/{pid}")
 async def projects_archive(pid: str) -> JSONResponse:
-    project = next((p for p in scene.get("projects", []) if p["id"] == pid), None)
+    """Retires it: gone from the list, and among `all` until it is brought back or deleted."""
+    project = next((p for p in _live() if p["id"] == pid), None)
     if project is None:
         return JSONResponse({"detail": "no such project"}, status_code=404)
-    scene["projects"].remove(project)
+    project["status"] = "archived"
     frames.append({"type": "_delete_project", "project": pid})
-    return JSONResponse({**project, "status": "archived"})
+    return JSONResponse(_counted(project))
 
 
 @app.get("/projects/{pid}/threads")
@@ -868,8 +875,14 @@ async def vision_forget(action: str, request: Request) -> JSONResponse:
 
 @app.post("/projects/{pid}/{action}")  # after every other POST under a project: it takes any last segment
 async def projects_pause(pid: str, action: str) -> JSONResponse:
-    """pause and resume."""
+    """pause, resume (a retired one comes back by it) and delete (a retired one, for good)."""
     project = _project(pid)
+    if project is not None and action == "delete":
+        if project.get("status") != "archived":
+            return JSONResponse({"detail": "retire it first"}, status_code=409)
+        scene["projects"].remove(project)
+        frames.append({"type": "_project_delete", "project": pid})
+        return JSONResponse({"deleted": pid, "kept": []})
     if project is None or action not in ("pause", "resume"):
         return JSONResponse({"detail": "not in the fake"}, status_code=404)
     project["status"] = "paused" if action == "pause" else "active"
@@ -934,7 +947,7 @@ async def _rename(msg: dict) -> None:
     chat = next((c for c in scene["chats"] if c["chat"] == msg.get("chat")), None)
     if chat is not None and title:
         chat["title"] = title
-        await _send_all(chat)
+        await _send_all({"type": "chat", **chat})
 
 
 async def _branch(websocket: WebSocket, msg: dict) -> None:
@@ -946,7 +959,7 @@ async def _branch(websocket: WebSocket, msg: dict) -> None:
         await websocket.send_json({"type": "error", "text": "That message is no longer in this chat. Open the chat again and retry."})
         return
     text = str(msg.get("text") or "").strip()
-    new = {**chat, "chat": f"{chat['chat']}-edit{len(scene['chats'])}", "title": f"{chat.get('title') or 'Chat'} (edit)",
+    new = {"type": "chat", **chat, "chat": f"{chat['chat']}-edit{len(scene['chats'])}", "title": f"{chat.get('title') or 'Chat'} (edit)",
            "busy": False, "pinned": False}
     scene["chats"].append(new)
     scene["history"][new["chat"]] = list(rows[:at])
@@ -965,9 +978,11 @@ async def ws(websocket: WebSocket) -> None:
     sockets.add(websocket)
     try:
         hello = {"type": "hello", "chats": scene["chats"], "update": scene.get("update"),
-                 "projects": [_counted(p) for p in scene.get("projects", [])]}
+                 "projects": [_counted(p) for p in _live()]}
         if scene.get("shell"):
             hello["shell"] = True
+        if scene.get("goal"):
+            hello["goal"] = True
         if scene.get("read_aloud"):
             hello["read_aloud"] = True
         if scene.get("compact"):
@@ -976,6 +991,10 @@ async def ws(websocket: WebSocket) -> None:
             hello["phone_actions"] = True
         if scene.get("voice_on") is not None:
             hello["voice_on"] = scene["voice_on"]
+        if scene.get("voice_warm") is not None:
+            hello["voice_warm"] = scene["voice_warm"]
+        if scene.get("voice_mode"):
+            hello["voice_mode"] = True
         if scene.get("voice_setup"):
             hello["voice_setup"] = True
         if scene.get("transcribe") is not None:

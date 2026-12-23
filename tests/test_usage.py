@@ -150,6 +150,16 @@ class CodexLiveUsageTests(unittest.TestCase):
         self.assertIn("No Codex usage yet", text)
 
 
+class CodexWindowLabelTests(unittest.TestCase):
+    def test_a_limit_is_named_by_its_length(self):
+        from vision.usage import _codex_window_label
+
+        self.assertEqual(_codex_window_label(300), "Current session")
+        self.assertEqual(_codex_window_label(10080), "Current week")
+        self.assertEqual(_codex_window_label(43200), "Current month")  # the Free plan's only limit
+        self.assertEqual(_codex_window_label(2880), "Current window")
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -358,6 +368,37 @@ class UsageQuestionTests(unittest.TestCase):
         with patch.object(usage_ui, "usage_data") as data:
             self.assertIsNone(usage_ui.prefetch("cfg", brain, "tell me a joke"))
         data.assert_not_called()
+
+
+class UsageSeenTests(unittest.TestCase):
+    """What a reply itself says of its limits, sent with its "done" frame."""
+
+    class Claude:
+        provider = "claude"
+        last_usage = {"at": 100.0, "info": {"unifiedWindows": {"five_hour": {"utilization": 0.05, "resetsAt": 500},
+                                                              "seven_day": {"utilization": 0.28, "resetsAt": 900}}}}
+
+    def test_claude_reply(self):
+        seen = usage_ui.usage_seen(self.Claude(), since=90)
+        self.assertEqual((seen["provider"], seen["at"]), ("claude", 100.0))
+        self.assertEqual([(w["label"], round(w["used_percent"]), w["resets_at"]) for w in seen["windows"]],
+                         [("Current session", 5, 500), ("Current week", 28, 900)])
+
+    def test_an_earlier_replys_figures_are_not_passed_off_as_this_ones(self):
+        self.assertIsNone(usage_ui.usage_seen(self.Claude(), since=101))
+
+    def test_codex_reply_reads_its_rollout(self):
+        class Codex:
+            provider = "codex"
+
+            def _rollout_rate_limits(self):
+                return {"at": 100.0, "rate_limits": {"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 5}}}
+
+        self.assertEqual([w["used_percent"] for w in usage_ui.usage_seen(Codex(), since=90)["windows"]], [12.0])
+
+    def test_nothing_said(self):
+        self.assertIsNone(usage_ui.usage_seen(type("B", (), {"provider": "claude", "last_usage": None})()))
+        self.assertIsNone(usage_ui.usage_seen(type("B", (), {"provider": "grok"})()))
 
 
 class ClaudeUsageReportTests(unittest.TestCase):

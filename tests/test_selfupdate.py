@@ -272,7 +272,7 @@ class WatchTests(unittest.TestCase):
             except StopIteration:
                 done.set()
                 threading.Event().wait()  # parked for good: with every=0 a thread let go would spin on the real check,
-                # and land in later tests' patches (test_suggest's subprocess fakes, a minute on)
+                # and land in later tests' patches (another test's subprocess fakes, a minute on)
 
         with patch.object(selfupdate, "behind", side_effect=behind):
             selfupdate.watch(lambda c: said.append(c.available), every=0, retry=0)
@@ -305,11 +305,13 @@ class HelloTests(unittest.TestCase):
 
     def hub(self):
         from vision import server
+        from vision.config import ListenConfig, VoiceConfig
 
         hub = server.Hub.__new__(server.Hub)
         hub.chats, hub.posted, hub.logged = {}, [], []
         hub.projects = SimpleNamespace(list=lambda: [])  # hello lists the projects too
-        hub.cfg = SimpleNamespace(voice=SimpleNamespace(enabled=True))  # …and the voice switch
+        hub.cfg = SimpleNamespace(voice=VoiceConfig(), listen=ListenConfig())  # …and the voice settings
+        hub.voice_loading = None
         hub.post = hub.posted.append
         hub.log = hub.logged.append
         return hub

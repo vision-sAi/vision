@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var defaults: ModelCatalogue?
     @State private var voiceRate: Double?
     @State private var voices: VoiceCatalogue?
+    @State private var showingScheduled = false
 
     var body: some View {
         NavigationStack {
@@ -63,6 +64,20 @@ struct SettingsView: View {
                         } label: {
                             SettingsLabel("Memory", systemImage: "brain", tint: .pink)
                         }
+                        NavigationLink {
+                            PermissionsView()
+                        } label: {
+                            SettingsLabel("Permissions", systemImage: "checkmark.shield", tint: .green)
+                        }
+                        Button { showingScheduled = true } label: {
+                            SettingsLabel("Coming up", systemImage: "clock", tint: .orange)
+                        }
+                        .tint(.primary)
+                        .sheet(isPresented: $showingScheduled) {
+                            ScheduledView()
+                                .presentationDetents([.large])
+                                .presentationDragIndicator(.hidden)
+                        }
                     }
                 }
 
@@ -84,6 +99,9 @@ struct SettingsView: View {
                     Section {
                         if client.canSwitchVoice, !voiceMissing {
                             VoiceSwitchRow(status: $serverStatus)
+                            if client.voiceOn, client.voiceWarm != nil {
+                                KeepLoadedRow()
+                            }
                         }
                         if showsServer, !voiceMissing {
                             ServerRows(status: serverStatus, rate: $voiceRate, voices: $voices)
@@ -766,6 +784,7 @@ private struct DefaultsRows: View {
     @EnvironmentObject private var client: VisionClient
     @Binding var catalogue: ModelCatalogue?
     @State private var saving = false
+    @State private var pickingFolder = false
 
     var body: some View {
         Group {
@@ -790,9 +809,46 @@ private struct DefaultsRows: View {
                     }
                     .pickerStyle(.menu)
                 }
+                // Missing from a Vision before they could be set from here.
+                if let mode = catalogue.mode {
+                    Picker(selection: Binding(get: { mode }, set: { new in saveNewChats { try await client.saveNewChats(mode: new) } })) {
+                        Text("Auto").tag("auto")
+                        Text("Plan").tag("plan")
+                    } label: {
+                        SettingsLabel("New chats' mode", systemImage: "bolt", tint: .orange)
+                    }
+                    .pickerStyle(.menu)
+                }
+                if let folder = catalogue.folder {
+                    Button { pickingFolder = true } label: {
+                        LabeledContent {
+                            Text(folder).lineLimit(1).truncationMode(.head)
+                        } label: {
+                            SettingsLabel("New chats' folder", systemImage: "folder", tint: .blue)
+                        }
+                    }
+                    .tint(.primary)
+                    .accessibilityIdentifier("default-folder")
+                }
             }
         }
         .disabled(saving)
+        .sheet(isPresented: $pickingFolder) {
+            FolderPickerView(title: "New chats start in", pickLabel: "Use this folder") { path in
+                pickingFolder = false
+                saveNewChats { try await client.saveNewChats(folder: path) }
+            }
+            .presentationDetents([.fraction(0.88), .large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func saveNewChats(_ work: @escaping () async throws -> ModelCatalogue) {
+        saving = true
+        Task {
+            defer { saving = false }
+            do { catalogue = try await work() } catch { client.toast = "Couldn't save the default: \(SettingsView.explain(error))" }
+        }
     }
 
     private func save(model: String, effort: String) {
@@ -1358,32 +1414,177 @@ struct EffortPickerOverlay: View {
     }
 }
 
+/// Tells its sheet's owner the moment the person dismisses it (a tap outside, or a swipe down let go). SwiftUI's
+/// binding only turns false once the sheet has finished leaving. The sheet's own delegate keeps every other call.
+/// `closing` (the owner no longer wants the sheet) slides it away at once, ahead of a keyboard coming back up.
+struct SheetDismissWatcher: UIViewControllerRepresentable {
+    var closing = false
+    /// How long the sheet takes to drop off the bottom once closed: the keyboard waits this long to come back.
+    static let slideDuration: Double = 0.26
+    let onWillDismiss: () -> Void
+
+    func makeUIViewController(context: Context) -> Watcher { Watcher(onWillDismiss) }
+    func updateUIViewController(_ vc: Watcher, context: Context) {
+        vc.proxy.onWillDismiss = onWillDismiss
+        if closing { vc.slideOut() }
+    }
+
+    final class Watcher: UIViewController {
+        let proxy: Proxy
+        init(_ onWillDismiss: @escaping () -> Void) {
+            proxy = Proxy(onWillDismiss)
+            super.init(nibName: nil, bundle: nil)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        /// The sheet drops off the bottom on a slide of its own, quicker than the system's. A keyboard rising under a
+        /// closing sheet makes UIKit lay the sheet out again above the keys: on the phone it stopped dead for most of
+        /// a second, its top showing over the keys, and then blinked out. The slide is a whole screen long, so the
+        /// sheet is gone wherever that layout puts its frame, and it is an animation on the layer alone, added to
+        /// whatever UIKit does. Setting the view's own transform went wrong: UIKit lays the sheet out by its frame,
+        /// which takes the transform back off the centre, so the sheet jumped a screen up and fell in from the top.
+        /// Touches go through to the chat meanwhile.
+        private var sliding = false
+        func slideOut() {
+            guard !sliding else { return }
+            var top: UIViewController = self
+            while let p = top.parent { top = p }
+            guard let pc = top.presentationController, let container = pc.containerView,
+                  let sheet = pc.presentedView else { return }
+            sliding = true
+            container.isUserInteractionEnabled = false
+            let slide = CABasicAnimation(keyPath: "transform.translation.y")
+            slide.fromValue = 0
+            slide.toValue = container.bounds.height
+            slide.duration = SheetDismissWatcher.slideDuration
+            slide.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            slide.isAdditive = true
+            // Held at the end until the sheet's view is taken away.
+            slide.fillMode = .forwards
+            slide.isRemovedOnCompletion = false
+            sheet.layer.add(slide, forKey: "vision.slideOut")
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            var top: UIViewController = self
+            while let p = top.parent { top = p }
+            guard let pc = top.presentationController, !(pc.delegate === proxy) else { return }
+            proxy.original = pc.delegate
+            pc.delegate = proxy
+        }
+    }
+
+    final class Proxy: NSObject, UISheetPresentationControllerDelegate {
+        weak var original: UIAdaptivePresentationControllerDelegate?
+        var onWillDismiss: () -> Void
+        init(_ onWillDismiss: @escaping () -> Void) { self.onWillDismiss = onWillDismiss }
+
+        override func responds(to sel: Selector!) -> Bool {
+            super.responds(to: sel) || (original?.responds(to: sel) ?? false)
+        }
+        override func forwardingTarget(for sel: Selector!) -> Any? { original }
+
+        func presentationControllerWillDismiss(_ pc: UIPresentationController) {
+            // A drag down is only a dismissal once the finger lets go, and it may be let go to stay: said at the
+            // start of the drag, the keyboard came up and the sheet shot away under a finger still holding it.
+            if let coordinator = pc.presentedViewController.transitionCoordinator, coordinator.isInteractive {
+                coordinator.notifyWhenInteractionChanges { [weak self] context in
+                    if !context.isCancelled { self?.onWillDismiss() }
+                }
+            } else {
+                onWillDismiss()
+            }
+            original?.presentationControllerWillDismiss?(pc)
+        }
+    }
+}
+
 /// The model sheet, as in the Claude app: it slides up from the bottom with a grabber, an X and "Model" at the
-/// top, each provider's models in a rounded group with a tick on the one in use, and the effort slider under them.
+/// top, a provider switcher under that, the shown provider's models in a rounded group with a tick on the one in
+/// use, and the effort slider under them. One provider at a time: switching tabs only browses, a row switches.
 struct ModelSheet: View {
     @ObservedObject var state: ModelPickerState
     @Binding var isPresented: Bool
     @EnvironmentObject private var client: VisionClient
     @State private var picks = 0
-    /// Where the second provider's heading ends in the list, and how tall the effort card is: together they size the
-    /// opening height so the first provider shows whole with the next one's heading under it, never sliced in half.
-    @State private var peekY: CGFloat?
-    @State private var effortHeight: CGFloat?
-    @State private var detent: PresentationDetent = .medium
+    /// The provider on show; opens on the one in use.
+    @State private var viewing: String?
+    @State private var tabTaps = 0
+    @Namespace private var tabSpace
+    /// Each provider's list height and the effort card's: the sheet is cut to the provider on show, the effort right
+    /// under its last row with no dead space, and glides to the next provider's height as the tabs change. Kept
+    /// across openings and launches (`Measured`), so the sheet rises straight to its height instead of rising short
+    /// and then growing once it has measured itself; the very first opening goes on an estimate.
+    @State private var listHeights: [String: CGFloat] = Measured.lists
+    @State private var effortHeight: CGFloat? = Measured.effort
+    /// The detent the sheet sits at: the shown provider's fitted height, or full height once pulled up.
+    @State private var selection: PresentationDetent?
+    private var atLarge: Bool { selection == .large }
 
-    private var fitted: PresentationDetent? {
-        guard let peekY, let effortHeight else { return nil }
-        return .height(Self.headerHeight + peekY + 14 + effortHeight + 16)
+    private func listHeight(_ tab: String?) -> CGFloat {
+        if let tab, let h = listHeights[tab] { return h }
+        // About a two-line row each, until measured.
+        let rows = state.providers.first { $0.tab == tab }?.models.count ?? 4
+        return CGFloat(max(rows, 1)) * 72
+    }
+
+    private func fittedHeight(_ tab: String?) -> CGFloat {
+        (Self.headerHeight + (showsSwitcher ? Self.switcherHeight : 0) + listHeight(tab) + 18
+                + (effortHeight ?? GlassChoiceSlider.height + 40) + 16)
+    }
+
+    /// Every provider's fitted height is on offer all along, so a tab change only moves the selection, which the
+    /// sheet animates; a new set of detents each time made it snap, and one detent resized underneath fell a step
+    /// behind. A drag that settles on another provider's height is taken back to the shown one's.
+    private var detents: Set<PresentationDetent> {
+        Set(state.providers.map { .height(fittedHeight($0.tab)) } + [.height(fittedHeight(shown)), .large])
+    }
+
+    private var detent: Binding<PresentationDetent> {
+        Binding(get: { selection ?? .height(fittedHeight(shown)) }, set: { selection = $0 })
+    }
+
+    /// Where the sheet should rest: full height if pulled up, else the shown provider's height.
+    private func settle() {
+        let fit = PresentationDetent.height(fittedHeight(shown))
+        guard selection != .large, selection != fit else { return }
+        withAnimation(.smooth(duration: 0.3)) { selection = fit }
+    }
+
+    private var showsSwitcher: Bool { state.providers.count > 1 }
+    private var shown: String? {
+        state.providers.contains { $0.tab == viewing } ? viewing : (state.tab ?? state.providers.first?.tab)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if showsSwitcher { switcher }
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         if state.catalogue != nil {
-                            ForEach(state.providers) { provider in section(provider) }
+                            // Every provider laid out on top of each other, the shown one alone visible, each
+                            // measured on its own; the stack is cut to the shown one's height so the effort sits
+                            // right under it.
+                            ZStack(alignment: .topLeading) {
+                                ForEach(state.providers) { provider in
+                                    let on = provider.tab == shown
+                                    section(provider)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                                            guard h > 0, listHeights[provider.tab] != h else { return }
+                                            listHeights[provider.tab] = h
+                                            Measured.lists[provider.tab] = h
+                                        }
+                                        .opacity(on ? 1 : 0)
+                                        .allowsHitTesting(on)
+                                        .accessibilityHidden(!on)
+                                }
+                            }
+                            .frame(height: listHeight(shown), alignment: .top)
+                            .animation(.smooth(duration: 0.2), value: shown)
                         } else if let error = state.error {
                             Button("Retry loading models") { Task { await state.load(client) } }
                                 .foregroundStyle(.primary)
@@ -1395,16 +1596,37 @@ struct ModelSheet: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 18)
-                    .coordinateSpace(.named(Self.listSpace))
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize)
-                .onAppear { proxy.scrollTo(selectedRow, anchor: .center) }
+                // Short, the list holds still on the model in use and a swipe anywhere on it moves the sheet. The
+                // system only hands a list's swipe to the sheet while the list is at its top, and this one opens
+                // scrolled down to its tick: a swipe up bounced the list instead of lifting the sheet.
+                .scrollDisabled(!atLarge)
+                .onAppear { viewing = state.tab; proxy.scrollTo(selectedRow, anchor: .center) }
+                .onChange(of: atLarge) { _, large in
+                    if !large { withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo(selectedRow, anchor: .center) } }
+                }
+                // Another provider starts at its top, or at its tick if it holds the model in use.
+                .onChange(of: shown) { _, new in
+                    withAnimation(.smooth(duration: 0.25)) {
+                        if new == state.tab { proxy.scrollTo(selectedRow, anchor: .center) }
+                        else if let first = state.providers.first(where: { $0.tab == new })?.models.first {
+                            proxy.scrollTo("\(new ?? ""):\(first.id)", anchor: .top)
+                        }
+                    }
+                }
+                // The computer moving the model (a reload) brings its provider to the front.
+                .onChange(of: state.tab) { _, new in viewing = new }
             }
             // Pinned under the list rather than its last row: swiping through the models leaves it where it is.
             // Down into the home-bar area, the same 16 from the sheet's bottom edge as from its sides.
             effort
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { effortHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                    guard h > 0, effortHeight != h else { return }
+                    effortHeight = h
+                    Measured.effort = h
+                }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 16)
         }
@@ -1413,18 +1635,20 @@ struct ModelSheet: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .ignoresSafeArea(.container, edges: .bottom)
-        // Half height to start, like Claude's; pulled up, it goes full height and the list gets the room.
-        // Measured once: after that the sheet stays put rather than jumping as the list or the levels change.
-        .presentationDetents(fitted.map { [$0, .large] } ?? [.medium, .large], selection: $detent)
+        // Cut to the shown provider's models and the effort; pulled up, it goes full height and the list gets the room.
+        .presentationDetents(detents, selection: detent)
+        .onAppear { selection = .height(fittedHeight(shown)) }
+        .onChange(of: fittedHeight(shown)) { _, _ in settle() }
+        .onChange(of: selection) { _, _ in DispatchQueue.main.async { settle() } }
         // As in Claude: a swipe up on the list first pulls the sheet to full height, and only then scrolls the models.
         .presentationContentInteraction(.resizes)
-        .onChange(of: fitted) { old, new in
-            if old == nil, let new, detent == .medium { detent = new }
-        }
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(32)
         .presentationBackground(Color(.secondarySystemBackground))
         .sensoryFeedback(.selection, trigger: picks)
+        // A tap above the sheet or a swipe down: say so as it starts to go, not once it has gone, so it slides away
+        // on the same quick drop as the X.
+        .background(SheetDismissWatcher(closing: !isPresented) { isPresented = false })
         .onChange(of: client.busy) { _, busy in if busy { isPresented = false } }
         .onChange(of: client.activeChatID) { _, _ in isPresented = false }
         #if DEBUG
@@ -1433,7 +1657,72 @@ struct ModelSheet: View {
     }
 
     private static let headerHeight: CGFloat = 76
-    private static let listSpace = "modelList"
+    private static let switcherHeight: CGFloat = 58
+
+    /// One tab per provider in a track cut from the same cloth as the model group, the lit one sliding between
+    /// them; picking one shows its models without switching to any of them. While they fit, the tabs share the
+    /// width evenly (with their marks, then without); once even the names don't, each keeps its natural width and
+    /// the row scrolls sideways, keeping the lit one in view.
+    private var switcher: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { tabs(icons: true, even: true) }.padding(4)
+            HStack(spacing: 0) { tabs(icons: false, even: true) }.padding(4)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) { tabs(icons: false, even: false) }
+                        .padding(.vertical, 4)
+                }
+                .contentMargins(.horizontal, 4, for: .scrollContent)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .onAppear { if let shown { proxy.scrollTo(shown, anchor: .center) } }
+                .onChange(of: shown) { _, new in
+                    guard let new else { return }
+                    withAnimation(.smooth(duration: 0.28)) { proxy.scrollTo(new, anchor: .center) }
+                }
+            }
+        }
+        .frame(height: 44)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(.tertiarySystemBackground)))
+        .sensoryFeedback(.selection, trigger: tabTaps)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Provider")
+        .padding(.horizontal, 16)
+        .frame(height: Self.switcherHeight, alignment: .top)
+    }
+
+    private func tabs(icons: Bool, even: Bool) -> some View {
+        ForEach(state.providers) { provider in
+            let on = provider.tab == shown
+            Button {
+                guard !on else { return }
+                tabTaps += 1
+                withAnimation(.smooth(duration: 0.28)) { viewing = provider.tab }
+            } label: {
+                HStack(spacing: 6) {
+                    if icons {
+                        Image(systemName: provider.tab == "iPhone" ? "iphone" : ProviderStyle.icon(provider.tab.lowercased()))
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    Text(provider.tab).lineLimit(1).fixedSize()
+                }
+                .themeFont(.subheadline, weight: on ? .semibold : .medium)
+                .foregroundStyle(on ? .primary : .secondary)
+                .padding(.horizontal, even ? 6 : 14)
+                .frame(maxWidth: even ? .infinity : nil, maxHeight: .infinity)
+                .background {
+                    if on {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color.primary.opacity(0.1))
+                            .matchedGeometryEffect(id: "tab", in: tabSpace)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .id(provider.tab)
+            .accessibilityAddTraits(on ? .isSelected : [])
+        }
+    }
 
     private var header: some View {
         ZStack {
@@ -1474,43 +1763,25 @@ struct ModelSheet: View {
             // The levels are the model's own: when the computer answers with another set (or none), the track
             // crossfades to it rather than swapping under the finger.
             .animation(.smooth(duration: 0.25), value: effortShape)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .modifier(SheetGroup())
+            .padding(.horizontal, 4)
+            .padding(.vertical, 8)
     }
 
     private var effortShape: String { hasEffort ? state.efforts.map(\.id).joined(separator: ",") : "" }
 
     private var selectedRow: String { "\(state.tab ?? ""):\(state.model ?? "")" }
 
-    /// One provider: a small heading (only when there's more than one) over a rounded group of rows split by hairlines.
+    /// One provider's models: a rounded group of rows split by hairlines.
     private func section(_ provider: ModelCatalogue.Tab) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if state.providers.count > 1 {
-                HStack(spacing: 6) {
-                    Image(systemName: provider.tab == "iPhone" ? "iphone" : ProviderStyle.icon(provider.tab.lowercased()))
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(provider.tab.uppercased())
-                        .font(.system(size: 12, weight: .semibold))
-                        .tracking(0.6)
+        VStack(spacing: 0) {
+            ForEach(Array(provider.models.enumerated()), id: \.element.id) { index, entry in
+                if index > 0 {
+                    Divider().overlay(Color.primary.opacity(0.08)).padding(.leading, 18)
                 }
-                .foregroundStyle(.secondary)
-                .padding(.leading, 16)
-                .accessibilityAddTraits(.isHeader)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.listSpace)).maxY } action: { y in
-                    if peekY == nil, provider.id == state.providers.dropFirst().first?.id { peekY = y }
-                }
+                row(entry, in: provider.tab).id("\(provider.tab):\(entry.id)")
             }
-            VStack(spacing: 0) {
-                ForEach(Array(provider.models.enumerated()), id: \.element.id) { index, entry in
-                    if index > 0 {
-                        Divider().overlay(Color.primary.opacity(0.08)).padding(.leading, 18)
-                    }
-                    row(entry, in: provider.tab).id("\(provider.tab):\(entry.id)")
-                }
-            }
-            .modifier(SheetGroup())
         }
+        .modifier(SheetGroup())
     }
 
     private func pick(_ entry: ModelCatalogue.Entry, in tab: String) {
@@ -1581,6 +1852,19 @@ struct ModelSheet: View {
         .buttonStyle(ModelRowStyle())
         .disabled(client.busy)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The model sheet's measured list and effort heights, kept across launches so it opens at its height.
+private enum Measured {
+    private static let key = "modelSheetHeights"
+    static var lists: [String: CGFloat] {
+        get { (UserDefaults.standard.dictionary(forKey: key) as? [String: Double])?.mapValues { CGFloat($0) } ?? [:] }
+        set { UserDefaults.standard.set(newValue.mapValues { Double($0) }, forKey: key) }
+    }
+    static var effort: CGFloat? {
+        get { (UserDefaults.standard.object(forKey: key + ".effort") as? Double).map { CGFloat($0) } }
+        set { UserDefaults.standard.set(newValue.map { Double($0) }, forKey: key + ".effort") }
     }
 }
 
@@ -1843,6 +2127,37 @@ private struct ChoiceGlass: ViewModifier {
             content
                 .background(.regularMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
+        }
+    }
+}
+
+/// Keep voice loaded ([voice] keep_warm on the computer): the voice and the ears load on use either way; on keeps
+/// them in its GPU memory a minute after the last use so the next turn starts at once, off frees the GPU as soon as
+/// they are done.
+private struct KeepLoadedRow: View {
+    @EnvironmentObject private var client: VisionClient
+    @State private var saving = false
+
+    var body: some View {
+        let on = client.voiceWarm ?? true
+        Toggle(isOn: Binding(get: { on }, set: { save($0) })) {
+            SettingsLabel("Keep voice loaded",
+                          subtitle: on ? "Stays loaded a minute after use" : "Unloads as soon as it's done",
+                          systemImage: "memorychip", tint: .teal)
+        }
+        .disabled(saving)
+        .accessibilityIdentifier("voiceWarmSwitch")
+    }
+
+    private func save(_ on: Bool) {
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                _ = try await client.setVoiceWarm(on)
+            } catch {
+                client.toast = "Couldn't change Keep voice loaded: \(error.localizedDescription)"
+            }
         }
     }
 }

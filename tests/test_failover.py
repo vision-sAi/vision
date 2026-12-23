@@ -54,7 +54,7 @@ class CandidateTests(unittest.TestCase):
         cfg = _cfg("ask")
         with patch("vision.providers.enabled", return_value=self._enabled("claude", "codex", "grok")), \
              patch("vision.providers.ready", side_effect=lambda n, c: n != "grok"), \
-             patch("vision.models.provider_default", side_effect=lambda n: {"claude": "opus", "codex": "gpt-6-astra", "grok": "grok-4.6"}[n]):
+             patch("vision.models.provider_default", side_effect=lambda n: {"claude": "opus", "codex": "gpt-6-astra", "grok": "grok-4.7"}[n]):
             options = failover.candidates(cfg, "claude")
         self.assertEqual([m for m, _ in options], ["gpt-6-astra"])
         self.assertTrue(options[0][1].startswith("Codex · "))
@@ -63,17 +63,17 @@ class CandidateTests(unittest.TestCase):
         cfg = _cfg(["grok", "codex"])
         with patch("vision.providers.enabled", return_value=self._enabled("claude", "codex", "grok")), \
              patch("vision.providers.ready", return_value=True), \
-             patch("vision.models.provider_default", side_effect=lambda n: {"claude": "opus", "codex": "gpt-6-astra", "grok": "grok-4.6"}[n]):
-            self.assertEqual([m for m, _ in failover.candidates(cfg, "claude")], ["grok-4.6", "gpt-6-astra"])
+             patch("vision.models.provider_default", side_effect=lambda n: {"claude": "opus", "codex": "gpt-6-astra", "grok": "grok-4.7"}[n]):
+            self.assertEqual([m for m, _ in failover.candidates(cfg, "claude")], ["grok-4.7", "gpt-6-astra"])
             self.assertEqual([m for m, _ in failover.candidates(cfg, "grok", tried={"claude"})], ["gpt-6-astra"])
 
     def test_the_form_and_the_pick(self):
-        options = [("gpt-6-astra", "Codex · GPT-6 Astra"), ("grok-4.6", "Grok · Grok 4.6")]
+        options = [("gpt-6-astra", "Codex · GPT-6 Astra"), ("grok-4.7", "Grok · Grok 4.7")]
         q = failover.question("Claude", options)
         self.assertIn("Claude's usage limit is hit", q["question"])
-        self.assertEqual([o["label"] for o in q["options"]], ["Codex · GPT-6 Astra", "Grok · Grok 4.6", failover.STAY])
+        self.assertEqual([o["label"] for o in q["options"]], ["Codex · GPT-6 Astra", "Grok · Grok 4.7", failover.STAY])
         self.assertEqual(q["options"][0]["description"], "continue on Codex from the transcript so far")
-        self.assertEqual(failover.chosen({q["question"]: "Grok · Grok 4.6"}, q, options), "grok-4.6")
+        self.assertEqual(failover.chosen({q["question"]: "Grok · Grok 4.7"}, q, options), "grok-4.7")
         self.assertIsNone(failover.chosen({q["question"]: failover.STAY}, q, options))
         self.assertIsNone(failover.chosen(None, q, options))
 

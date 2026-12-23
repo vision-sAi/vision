@@ -129,6 +129,19 @@ class SendTests(unittest.TestCase):
         self.assertEqual(self.send(kind="ask", now=_at("23:00"))["bb"]["level"], "passive")   # asks not let through
         self.assertNotIn("level", self.send(kind="reminder", now=_at("12:00"))["bb"])
 
+    def test_quiet_hours_win_over_urgent_and_hidden_words_hide_the_picture(self):
+        self.phone("aa", preview=False, quiet={"on": True, "start": "22:00", "end": "07:00", "mode": "silent"})
+        night = self.send(kind="reminder", urgent=True, picture="/tmp/a.png", now=_at("23:00"))["aa"]
+        self.assertEqual(night["level"], "passive")
+        self.assertNotIn("urgent", night)
+        self.assertNotIn("picture", night)
+        self.assertTrue(self.send(kind="reminder", urgent=True, now=_at("12:00"))["aa"]["urgent"])
+        self.phone("bb", quiet={"on": True, "start": "22:00", "end": "07:00", "mode": "hold"})
+        self.assertNotIn("bb", self.send(kind="scout", picture="/tmp/a.png", now=_at("23:00")))
+        self.sent.clear()
+        push.flush_held(self.cfg, self.path, post=self.post, now=_at("07:30"))
+        self.assertEqual(self.sent[0][1]["picture"], "/tmp/a.png")  # let out in the morning with its picture
+
     def test_held_in_quiet_hours_then_let_out(self):
         self.phone("aa", quiet={"on": True, "start": "22:00", "end": "07:00", "mode": "hold"})
         self.assertEqual(self.send(kind="reminder", now=_at("23:00")), {})
@@ -208,6 +221,10 @@ class HubTests(unittest.TestCase):
         self.assertTrue(hub.reply_worth_telling({"chat": "c1", "duration_ms": 45_000}))
         self.assertFalse(hub.reply_worth_telling({"chat": "c1", "duration_ms": 3_000}))
         self.assertFalse(hub.reply_worth_telling({"chat": "c1", "duration_ms": 45_000, "error": "cancelled"}))
+        self.assertFalse(hub.reply_worth_telling({"chat": "c1", "duration_ms": 45_000, "busy": True}))  # more is coming (a /goal)
+        for told in ({"_push_title": "Nightly build", "project": ""}, {"_push_title": "", "project": "p1"}):
+            hub.chats["c1"] = Mock(**told)  # a scheduled task or a scout: told in their own way
+            self.assertFalse(hub.reply_worth_telling({"chat": "c1", "duration_ms": 45_000}))
 
 
 if __name__ == "__main__":

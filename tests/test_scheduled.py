@@ -64,12 +64,36 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(s.due(task["next_run"] + CATCH_UP + 60), [])
         self.assertGreater(s.get(task["id"])["next_run"], task["next_run"])
 
+    def test_sleeping_through_yesterday_does_not_skip_today(self):
+        s = Schedule(self.path)
+        task = s.upsert({"kind": "reminder", "prompt": "tea", "repeat": "daily", "time": "08:00"})
+        today = next_run(task, task["next_run"])
+        now = today + CATCH_UP
+        self.assertEqual([t["id"] for t in s.due(now)], [task["id"]])
+        self.assertEqual(Schedule(self.path).due(now + 1), [])
+        self.assertEqual(s.get(task["id"])["next_run"], next_run(task, now))
+
+    def test_interval_catches_up_once_and_only_inside_the_window(self):
+        s = Schedule(self.path)
+        task = s.upsert({"prompt": "check", "chat": "c1", "repeat": "every", "every_minutes": 60})
+        recent = task["next_run"] + 3 * 3600
+        self.assertEqual(s.due(recent + CATCH_UP + 1), [])
+        self.assertEqual([t["id"] for t in s.due(recent + 7200 + 60)], [task["id"]])
+        self.assertEqual(s.get(task["id"])["next_run"], recent + 10800)
+
     def test_once_switches_off_after_running(self):
         s = Schedule(self.path)
         tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
         task = s.upsert({"prompt": "x", "repeat": "once", "time": "08:00", "date": tomorrow})
         self.assertEqual(len(s.due(task["next_run"])), 1)
         self.assertFalse(s.get(task["id"])["enabled"])
+
+    def test_stale_one_off_stays_skipped(self):
+        s = Schedule(self.path)
+        tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+        task = s.upsert({"prompt": "x", "repeat": "once", "time": "08:00", "date": tomorrow})
+        self.assertEqual(s.due(task["next_run"] + CATCH_UP + 1), [])
+        self.assertFalse(Schedule(self.path).get(task["id"])["enabled"])
 
     def test_edit_and_delete(self):
         s = Schedule(self.path)
@@ -105,7 +129,7 @@ class CheckinScheduleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             clean({"kind": "checkin", "repeat": "daily", "time": "08:00"})
         t = clean({"kind": "checkin", "project": "p1", "repeat": "daily", "time": "08:00"})
-        self.assertEqual((t["title"], t["prompt"], t["project"]), ("Status report", "", "p1"))
+        self.assertEqual((t["title"], t["prompt"], t["project"]), ("Scout", "", "p1"))
 
     def test_a_folder_is_optional_and_kept_through_an_edit(self):
         news = clean({"prompt": "USA news brief", "repeat": "daily", "time": "07:00"})
@@ -113,6 +137,23 @@ class CheckinScheduleTest(unittest.TestCase):
         t = clean({"prompt": "check the build", "repeat": "daily", "time": "08:00", "workdir": "/tmp/repo"})
         self.assertEqual(clean({"time": "09:00"}, t)["workdir"], "/tmp/repo")
         self.assertEqual(clean({"workdir": ""}, t)["workdir"], "")
+
+    def test_an_interval_can_start_at_a_time_and_keep_to_hours(self):
+        import datetime as dt
+
+        at = lambda d, h, m=0: dt.datetime(2026, 12, d, h, m).timestamp()  # noqa: E731
+        body = {"kind": "checkin", "project": "p", "repeat": "every"}
+        six = clean({**body, "every_minutes": 360, "from": "8pm"})
+        self.assertEqual([next_run(six, at(16, h, 1)) for h in (1, 2, 13, 20)], [at(16, 2), at(16, 8), at(16, 14), at(17, 2)])
+        day = clean({**body, "every_minutes": 60, "from": "09:00", "until": "23:00"})
+        self.assertEqual([next_run(day, at(16, h)) for h in (3, 9, 22, 23)], [at(16, 9), at(16, 10), at(16, 23), at(17, 9)])
+        night = clean({**body, "every_minutes": 120, "from": "22:00", "until": "04:00"})
+        self.assertEqual([next_run(night, at(16, h)) for h in (1, 4, 22)], [at(16, 2), at(16, 22), at(17, 0)])
+        self.assertEqual(clean({"every_minutes": 120}, day)["until"], "23:00")  # an edit that leaves the hours out keeps them
+        self.assertEqual(clean({"from": "", "until": ""}, day)["from"], "")
+        self.assertNotIn("from", clean({"repeat": "daily", "time": "08:00"}, day))
+        with self.assertRaises(ValueError):
+            clean({**body, "every_minutes": 2880, "from": "09:00"})
 
     def test_every_n_minutes_counts_from_when_it_was_set(self):
         with self.assertRaises(ValueError):
@@ -184,29 +225,90 @@ class FiringTest(unittest.TestCase):
         hub.push = lambda title, body, chat="", **kw: hub.pushed.append((title, body, chat))
         return hub
 
+    def test_one_failed_task_does_not_drop_the_rest_of_the_batch(self):
+        import asyncio
+        from unittest.mock import Mock, patch
+
+        with tempfile.TemporaryDirectory() as d, patch("vision.server.shutil.which", return_value=None):
+            hub = self._hub(d)
+            chat = Mock(id="c1", closed=False)
+            chat.remind.side_effect = OSError("chat disconnected")
+            hub.chats = {"c1": chat}
+            reminder = {"kind": "reminder", "repeat": "daily", "time": "08:00"}
+            hub.schedule.upsert({**reminder, "prompt": "one", "chat": "c1"})
+            second = hub.schedule.upsert({**reminder, "prompt": "two"})
+            batch = hub.schedule.due(second["next_run"])
+            with patch.object(hub.schedule, "due", return_value=batch), \
+                    patch("asyncio.sleep", side_effect=asyncio.CancelledError), self.assertRaises(asyncio.CancelledError):
+                asyncio.run(hub._watch_schedule())
+            chat.remind.assert_called_once()
+            self.assertEqual(hub.pushed, [("Reminder", "two", "")])
+
     def test_a_task_runs_in_its_chat_and_pushes_that_reply(self):
         from unittest.mock import Mock, patch
 
+        from vision.server import LinkedChat
+
         with tempfile.TemporaryDirectory() as d:
             hub = self._hub(d)
-            chat = Mock(id="c1", closed=False, busy=True, _pending=[])
-            hub.chats = {"c1": chat}
-            task = hub.schedule.upsert({"prompt": "check the build", "repeat": "daily", "time": "08:00", "chat": "c1"})
+            chat = LinkedChat(hub, {"pid": 1})
+            chat.link = Mock()
+            hub.chats = {chat.id: chat}
+            chat.on_event({"type": "start", "text": "earlier"})
+            task = hub.schedule.upsert({"prompt": "check the build", "repeat": "daily", "time": "08:00", "chat": chat.id})
             self.assertIs(hub.run_task(task), chat)
-            chat.queue.assert_called_once_with(f"[Scheduled: {task['title']}] check the build", speak=False, voice=False)
-            self.assertEqual(hub.schedule.get(task["id"])["last_chat"], "c1")
-            hub.post({"type": "done", "chat": "c1", "text": "the reply already under way"})
+            prompt = chat.link.send.call_args.args[0]["text"]
+            self.assertEqual(prompt, f"[Scheduled: {task['title']}] check the build")
+            self.assertEqual(hub.schedule.get(task["id"])["last_chat"], chat.id)
+            chat.on_event({"type": "done", "text": "the reply already under way"})
+            chat.on_event({"type": "start", "text": "unrelated"})
+            chat.on_event({"type": "done", "text": "another reply"})
             self.assertEqual(hub.pushed, [])
-            hub.post({"type": "done", "chat": "c1", "text": "build is green"})
-            hub.post({"type": "done", "chat": "c1", "text": "a later turn"})
-            self.assertEqual(hub.pushed, [(task["title"], "build is green", "c1")])
+            chat.on_event({"type": "start", "text": prompt})
+            chat.on_event({"type": "done", "text": "build is green"})
+            hub.run_task(task)
+            self.assertTrue(chat.unqueue(prompt))
+            chat.on_event({"type": "start", "text": prompt})
+            chat.on_event({"type": "done", "text": "a later turn"})
+            self.assertEqual(hub.pushed, [(task["title"], "build is green", chat.id)])
             # Its chat has gone: a fresh one, as a task from the phone's form gets.
             hub.chats = {}
             fresh = Mock(id="c2", journal=None, title="t")
             with patch.object(hub, "open_chat", return_value=fresh) as opened:
                 self.assertIs(hub.run_task(task, brain=Mock(), cfg=hub.cfg), fresh)
             opened.assert_called_once()
-            fresh.queue.assert_called_once_with("check the build", speak=False, voice=False)
+            fresh.queue.assert_called_once_with("check the build", speak=False, voice=False, push_title=task["title"])
+
+    def test_each_scheduled_turn_pushes_its_own_reply_in_a_busy_chat(self):
+        import asyncio
+        from unittest.mock import Mock, patch
+
+        from tests.test_server import _StubBrain
+
+        async def run(hub):
+            hub.cfg.brain.checkpoints = False
+            brain = _StubBrain(hub.cfg.brain, delay=0)
+            chat = hub.open_chat(brain, hub.cfg, title="Builds")
+            chat.queue("in progress", speak=False, voice=False)
+            for title in ("first", "removed", "last"):
+                task = hub.schedule.upsert({"prompt": title, "chat": chat.id, "repeat": "daily", "time": "08:00"})
+                hub.run_task(task)
+                chat.queue("ordinary", speak=False, voice=False)
+            self.assertTrue(chat.unqueue("[Scheduled: removed] removed"))
+            await chat._turn_task
+            self.assertEqual(hub.pushed, [(t, f"echo: [Scheduled: {t}] {t}", chat.id) for t in ("first", "last")])
+
+            # A scheduled task needs a separate reply even when this model accepts mid-turn input.
+            chat.queue("busy", speak=False, voice=False)
+            chat._driver = Mock()
+            hub.run_task(task)
+            chat._driver.steer.assert_not_called()
+            await chat._turn_task
+            self.assertEqual(hub.pushed[2:], [("last", "echo: [Scheduled: last] last", chat.id)])
+
+        with tempfile.TemporaryDirectory() as d, patch("vision.server.warm_soon"), \
+                patch("vision.usage.usage_seen", return_value=None), patch("vision.server._record_agents"):
+            asyncio.run(run(self._hub(d)))
 
     def test_a_reminder_notes_its_chat_and_pushes_without_a_turn(self):
         from unittest.mock import Mock, patch

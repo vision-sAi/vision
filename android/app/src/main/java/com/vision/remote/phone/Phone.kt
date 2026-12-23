@@ -20,7 +20,12 @@ class Phone(context: Context, scope: CoroutineScope) {
     /** What the chats have to say, as frames. */
     var onFrame: (JsonObject) -> Unit = {}
 
-    private val runner = Runner(scope, models, Tools(context, asking, { inFront }, { models.musicApp }))
+    private val actions = Actions(context) { models.musicApp }
+
+    /** What a computer asks of the phone. */
+    val remote = Remote(actions) { inFront }
+
+    private val runner = Runner(scope, models, Tools(context, asking, actions) { inFront })
     val chats = PhoneVision(runner, Kept(File(context.filesDir, "phone-chats.json")), scope) { onFrame(it) }
 
     fun delete(entry: Models.Entry) {

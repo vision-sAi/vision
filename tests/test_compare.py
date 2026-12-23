@@ -19,9 +19,9 @@ def _print(renderable, width: int) -> str:
 
 class ParseTests(unittest.TestCase):
     def test_models_with_efforts_then_the_prompt(self):
-        picks, prompt, err = parse("opus:high gpt-6-astra:medium grok-4.6 which of these is right?", "medium")
+        picks, prompt, err = parse("opus:high gpt-6-astra:medium grok-4.7 which of these is right?", "medium")
         self.assertEqual(err, "")
-        self.assertEqual(picks, [Pick("opus", "high"), Pick("gpt-6-astra", "medium"), Pick("grok-4.6", "medium")])
+        self.assertEqual(picks, [Pick("opus", "high"), Pick("gpt-6-astra", "medium"), Pick("grok-4.7", "medium")])
         self.assertEqual(prompt, "which of these is right?")
 
     def test_missing_effort_is_the_sessions_fitted_to_the_model(self):
@@ -31,9 +31,9 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(prompt, "")
 
     def test_unsupported_effort_is_refused(self):
-        picks, _, err = parse("grok-4.6:max opus", "medium")
+        picks, _, err = parse("grok-4.7:max opus", "medium")
         self.assertEqual(picks, [])
-        self.assertIn("Grok 4.6 doesn't take effort max", err)
+        self.assertIn("Grok 4.7 doesn't take effort max", err)
 
     def test_one_model_is_not_a_comparison(self):
         picks, _, err = parse("opus:high tell me", "medium")
@@ -58,7 +58,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(Pick("opus", "high").label(), "Opus 5 (high)")
         self.assertEqual(Pick("haiku", "").label(), "Haiku 4.5")
         self.assertEqual(Pick("opus", "high").spec(), "opus:high")
-        self.assertEqual(compare.armed_label([Pick("opus", "high"), Pick("grok-4.6", "low")]), "Opus 5 (high) · Grok 4.6 (low)")
+        self.assertEqual(compare.armed_label([Pick("opus", "high"), Pick("grok-4.7", "low")]), "Opus 5 (high) · Grok 4.7 (low)")
 
 
 class FakeBrain:
@@ -187,7 +187,7 @@ class ViewTests(unittest.TestCase):
 
     def test_errors_and_cancels_show_in_the_cells(self):
         a = compare.Answer(Pick("opus", "high"), error="no login", elapsed=0.1, done=True)
-        b = compare.Answer(Pick("grok-4.6", "low"), text="half an", error="cancelled", elapsed=1.0, done=True)
+        b = compare.Answer(Pick("grok-4.7", "low"), text="half an", error="cancelled", elapsed=1.0, done=True)
         text = _print(CompareView([a, b], "q"), width=120)
         self.assertIn("could not answer: no login", text)
         self.assertIn("cancelled", text)

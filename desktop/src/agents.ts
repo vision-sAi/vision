@@ -1,11 +1,12 @@
 // The All activity board: every project's threads (vision/runs.py) by what they need, the scheduled tasks, and
-// when this computer slept; a click opens a thread beside the board. main.ts owns the connection and
+// when this computer slept; a click opens a thread in its own page. main.ts owns the connection and
 // hands frames in (onThread, onScheduled, onSlept); this module keeps what it is told and draws it.
 
 import { icon } from "./icons";
 import { Json, el, markdown } from "./render";
 
 export interface AgentsHost {
+  origin: () => [string, string | null];
   http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
   toast: (text: string) => void;
   projectName: (p: Json) => string;
@@ -14,15 +15,13 @@ export interface AgentsHost {
   /** The board's counts changed (the sidebar badge). */
   changed: () => void;
   /** A desktop notification. */
-  notify: (title: string, body: string, kind: "asks" | "review") => void;
+  notify: (title: string, body: string, kind: "review") => void;
 }
 
 let host: AgentsHost;
 const threads = new Map<string, Json>(); // "<project>/<thread>" → the thread as the server last sent it
 let scheduled: Json[] = [];
 let asleep: { from: number; to: number }[] = [];
-let selected: string | null = null; // the thread open beside the board
-let tab: "conversation" | "changes" = "conversation";
 let root: HTMLElement | null = null; // where the board is drawn while it is on screen
 
 export function setHost(h: AgentsHost) {
@@ -30,34 +29,59 @@ export function setHost(h: AgentsHost) {
 }
 
 const key = (pid: string, tid: string) => `${pid}/${tid}`;
+const activeProjects = (): string[] => host.projects().filter((p) => p.status !== "archived").map((p) => p.id);
+let latestLoad = 0;
 
 /** Load every project's threads and the scheduled tasks (on connecting, and when the board opens). */
 export async function loadAll() {
-  const lists = await Promise.all(host.projects().filter((p) => p.status !== "archived").map(async (p) => {
-    try { return { pid: p.id, list: await host.http("GET", `projects/${p.id}/threads`) as Json[] }; } catch { return { pid: p.id, list: [] }; }
-  }));
-  threads.clear();
-  for (const { pid, list } of lists) for (const t of list) threads.set(key(pid, t.id), { ...t, project: pid });
-  await loadScheduled();
+  const load = ++latestLoad;
+  const before = new Map(threads);
+  const lists = new Map<string, Json[]>();
+  const requests = activeProjects().map(async (pid) => {
+    try { lists.set(pid, await host.http("GET", `projects/${pid}/threads`)); }
+    catch { /* Keep this project's threads until its list comes through. */ }
+  });
+  await Promise.all([...requests, loadScheduled()]);
+  if (load !== latestLoad) return;
+
+  // onThread replaces the object on every change. Only replace untouched threads from successful
+  // lists, including when a list is empty. A scout may also have been retired while we waited.
+  const active = new Set(activeProjects());
+  for (const [k, t] of threads) {
+    if (!active.has(t.project) || (lists.has(t.project) && before.get(k) === t)) threads.delete(k);
+  }
+  for (const [pid, list] of lists) {
+    if (!active.has(pid)) continue;
+    for (const t of list) {
+      const k = key(pid, t.id);
+      if (!threads.has(k)) threads.set(k, { ...t, project: pid });
+    }
+  }
   host.changed();
   redraw();
 }
 
+let latestSchedule = 0; // also refreshed on its own by onScheduled
 async function loadScheduled() {
-  try { scheduled = await host.http("GET", "scheduled"); } catch { scheduled = []; }
+  const load = ++latestSchedule;
+  let list: Json[];
+  try { list = await host.http("GET", "scheduled"); } catch { list = []; }
+  if (load === latestSchedule) scheduled = list;
 }
 
 export function onThread(pid: string, thread: Json) {
   const k = key(pid, thread.id);
   const before = threads.get(k);
+  if (before?.updated && thread.updated && thread.updated < before.updated) return;
   const now: Json = { ...before, ...thread, project: pid };
   threads.set(k, now);
-  // Turning to need the user, or finishing with something to look at, is worth a notification.
-  if (before && before.state !== now.state && (NEEDS.includes(now.state) || REVIEW.includes(now.state))) {
+  if (!REVIEW.includes(now.state)) { refused.delete(k); cards.delete(k); }
+  // Finishing with something to look at is worth a notification.
+  if (before && before.state !== now.state && now.state === "ready_for_review" && manual(now)) {
     const project = host.projects().find((p) => p.id === pid);
     const where = project ? host.projectName(project) : "Agents";
-    host.notify(now.state === "waiting_on_you" ? `${where}: needs you` : `${where}: ready for review`,
-      `${now.title || "A thread"}${lineOf(now) ? ` · ${lineOf(now)}` : ""}`, NEEDS.includes(now.state) ? "asks" : "review");
+    host.notify(`${where}: ready for review`,
+      `${now.title || "A thread"}${lineOf(now) ? ` · ${lineOf(now)}` : ""}`, "review");
   }
   host.changed();
   redraw();
@@ -78,27 +102,32 @@ export function onSlept(gap: { from: number; to: number }) {
   redraw();
 }
 
-const NEEDS = ["waiting_on_you"];
 const REVIEW = ["ready_for_review", "landing"];
 const WORKING = ["working"];
 
-/** What waits on the user, one count everywhere (the sidebar, a scout's row and rail, this badge, the tray):
- * a thread's question, its work to review, and a scout's request to run something. `review` and `asks` are
- * the parts of it, for the badge's colour. */
-export function counts(): { needs: number; working: number; review: number; asks: number } {
-  let asks = 0, working = 0, review = 0;
+/** One count everywhere (the sidebar, a scout's row, this badge, the tray): work to review, and what's running. */
+export function waitsForReview(p?: Json): boolean {
+  const rule = p?.rules?.find((r: Json) => r.action === "land")?.rule;
+  return rule ? rule === "asks" : p?.leash !== "autonomous";
+}
+
+function manual(t: Json) {
+  return waitsForReview(host.projects().find(p => p.id === t.project));
+}
+
+export function counts(): { working: number; review: number } {
+  let working = 0, review = 0;
   for (const t of threads.values()) {
-    if (NEEDS.includes(t.state)) asks++;
-    else if (REVIEW.includes(t.state)) review++;
+    if (t.state === "ready_for_review" && manual(t)) review++;
+    else if (REVIEW.includes(t.state)) working++;
     else if (WORKING.includes(t.state) || t.queued) working++;
   }
-  for (const p of host.projects()) if (p.status !== "archived") asks += p.approvals?.length ?? 0;
-  return { needs: asks + review, working, review, asks };
+  return { working, review };
 }
 
 export function summary(): string {
   const c = counts();
-  return [c.needs && `${c.needs} need${c.needs === 1 ? "s" : ""} you`, c.working && `${c.working} working`].filter(Boolean).join(" · ");
+  return [c.review && `${c.review} to review`, c.working && `${c.working} working`].filter(Boolean).join(" · ");
 }
 
 // ---------------------------------------------------------------- drawing
@@ -121,24 +150,31 @@ function span(seconds: number): string {
 }
 
 const STATE: Record<string, [string, string]> = {
-  waiting_on_you: ["Needs you", "ask"], ready_for_review: ["Ready for review", "ready"], landing: ["Landing", "ready"],
+  ready_for_review: ["Ready for review", "ready"], landing: ["Merging", "ready"],
   working: ["Working", "busy"], idle: ["Idle", "idle"], resolved: ["Done", "idle"],
 };
 
 function stateOf(t: Json): [string, string] {
-  if (t.queued && t.state !== "working") return ["Queued", "busy"];
+  if (offline) return ["Reconnecting…", "idle"];
+  if (t.landed) return ["Merged", "ready"];
+  if (t.state === "ready_for_review" && /conflict/i.test(t.note || "")) return ["Merge conflict", "ask"];
+  if (t.retry_at) return ["Paused · usage limit", "idle"];
+  if (t.state === "ready_for_review" && !manual(t)) return ["With scout", "busy"];
+  if (t.paused) return ["Paused", "idle"];
+  if (t.queued) return ["Queued", "busy"];
+  if (t.state === "idle" && ["blocked", "failed"].includes(t.last_result?.status)) return ["Couldn't finish", "ask"];
   return STATE[t.state] ?? [t.state, "idle"];
 }
 
-/** What a thread's card says under its title: its question, its result, or what it is doing. */
+/** What a thread's card says under its title: its result, or what it is doing. */
 function lineOf(t: Json): string {
-  if (t.state === "waiting_on_you") return t.question || t.last_result?.question || "Waiting for you";
+  if (t.state === "working") return doing(t);
   if (REVIEW.includes(t.state)) return t.last_result?.summary || "Finished; ready to look at";
   if (t.error) return t.error;
   return t.activity || t.last_result?.summary || t.objective || "";
 }
 
-let redrawn: (() => void) | null = null; // the scout page, which shows threads and this panel too
+let redrawn: (() => void) | null = null; // the scout page, which shows threads in its chat
 
 /** Something else that draws threads: told whenever the board would redraw. */
 export function onRedraw(fn: () => void) {
@@ -148,6 +184,7 @@ export function onRedraw(fn: () => void) {
 export function redraw() {
   if (root?.isConnected) draw(root);
   redrawn?.();
+  page?.refresh();
 }
 
 /** A project's threads as the server last sent them, newest change first. */
@@ -155,33 +192,140 @@ export function threadsOf(pid: string): Json[] {
   return [...threads.values()].filter((t) => t.project === pid).sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
 }
 
-/** Open a thread's panel (or close it: tid null), wherever it is shown. */
-export function selectThread(pid: string, tid: string | null) {
-  selected = tid ? key(pid, tid) : null;
-  tab = "conversation";
+/** A project's threads that are running or waiting their turn, in the order they were started. */
+export function runningIn(pid: string): Json[] {
+  return threadsOf(pid).filter((t) => WORKING.includes(t.state) || (t.queued && !REVIEW.includes(t.state)))
+    .sort((a, b) => Number(!!a.queued) - Number(!!b.queued) || (a.created ?? 0) - (b.created ?? 0) || String(a.id).localeCompare(String(b.id)));
+}
+
+/** What a running thread is doing, in a few words. */
+export function doing(t: Json): string {
+  if (offline) return "Reconnecting…";
+  if (t.retry_at) return "Usage limit · retry at " + clock(t.retry_at);
+  if (t.next_model) return "Switching model";
+  if (t.paused) return "Paused";
+  if (t.queued) return "Waiting to start";
+  if (t.activity === "starting" && t.last_result?.status === "failed") return "Retrying";
+  if (t.activity === "starting" && /conflict/i.test(t.note || "")) return "Checking conflict";
+  const now = String(t.activity || "working");
+  return now[0].toUpperCase() + now.slice(1);
+}
+
+/** How long a thread has worked, the go under way included: "45s", "4m 12s", "1h 5m". "" before it starts. */
+function workedFor(t: Json): string {
+  const going = t.began_at && !t.queued ? Math.max(0, Date.now() / 1000 - t.began_at) : 0;
+  const s = Math.floor((t.worked_s ?? 0) + going);
+  if (!s && !t.began_at) return "";
+  if (s < 60) return `${s}s`;
+  return s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
+}
+
+const short = (n: number) => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n).toLowerCase().replace("m", "M");
+
+/** A running thread's time and tokens, read (↑) and written (↓), with the words for its tooltip. */
+export function spent(t: Json): { text: string; title: string } {
+  const read = t.tokens_in ?? 0, wrote = t.tokens_out ?? 0, time = workedFor(t);
+  return {
+    text: [time, read || wrote ? `↑${short(read)} ↓${short(wrote)}` : ""].filter(Boolean).join(" · "),
+    title: [time && `Worked for ${time}`, (read || wrote) && `Read ${read.toLocaleString()} tokens, cache included`,
+      (read || wrote) && `Wrote ${wrote.toLocaleString()} tokens`].filter(Boolean).join("\n"),
+  };
+}
+
+/** Stop a running thread; telling its scout to carry on starts it again. */
+export async function stop(t: Json) {
+  try { onThread(t.project, await host.http("POST", `projects/${t.project}/threads/${t.id}/stop`)); } catch (e) { host.toast(String(e)); }
+}
+
+// ---------------------------------------------------------------- finished work, in its scout's chat
+
+/** A project's finished threads waiting for the user, the newest last (nearest the composer). */
+export function reviewsIn(pid: string): Json[] {
+  return threadsOf(pid).filter((t) => REVIEW.includes(t.state)).reverse();
+}
+
+const refused = new Map<string, string>();     // thread → why its merge didn't go through
+const pendingReview = new Map<string, string>();
+
+function reviewProgress(t: Json): string {
+  if (t.state === "resolved") return "";
+  return pendingReview.get(key(t.project, t.id)) || (t.state === "landing" ? "Merging…" : "");
+}
+
+export async function finishReview(t: Json, path: "land" | "resolve"): Promise<boolean> {
+  const k = key(t.project, t.id);
+  const current = threads.get(k) ?? t;
+  if (pendingReview.has(k) || ["working", "landing", "resolved"].includes(current.state)) return false;
+  pendingReview.set(k, path === "land" ? "Merging…" : "Closing…");
+  refused.delete(k);
   redraw();
+  try {
+    const now = await host.http("POST", "projects/" + t.project + "/threads/" + t.id + "/" + path, undefined, {});
+    pendingReview.delete(k);
+    onThread(t.project, now);
+    host.toast((path === "land" ? "Merged" : "Closed") + " “" + (t.title || "Thread") + "”");
+    return true;
+  } catch (e) {
+    pendingReview.delete(k);
+    refused.set(k, String(e));
+    redraw();
+    host.toast(String(e));
+    return false;
+  }
 }
 
-/** The thread open in the panel, if it belongs to this project. */
-export function selectedIn(pid: string): Json | null {
-  const t = selected ? threads.get(selected) : undefined;
-  return t && t.project === pid ? t : null;
+const cards = new Map<string, HTMLElement>();  // thread → its card, reused while nothing on it changed
+
+/** The pull request a thread's result names. */
+function pullOf(t: Json): { url: string; number: string } | null {
+  const r = t.last_result ?? {};
+  const said = [r.summary, ...(r.changes ?? []), ...(r.findings ?? []), ...(r.decisions ?? [])].join("\n");
+  const m = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)/.exec(said);
+  return m && { url: m[0], number: m[1] };
 }
 
-/** The panel for the open thread, to show beside something other than the board. */
-export function threadPanel(t: Json): HTMLElement {
-  return panel(t);
-}
+/** A finished row opens the thread for its summary and file changes. */
+export function reviewCard(t: Json): HTMLElement {
+  const k = key(t.project, t.id);
+  const busy = reviewProgress(t);
+  const label = busy || stateOf(t)[0];
+  const look = JSON.stringify([t.title, t.last_result, t.branch, label, manual(t), refused.get(k)]);
+  const old = cards.get(k);
+  if (old?.dataset.look === look) return old;
+  const card = el("div", "review-card");
+  card.dataset.look = look;
+  const title = el("button", "running-open");
+  title.onclick = () => openThread(t);
+  title.append(busy ? el("span", "state running") : icon("Check", 15),
+    el("span", "review-title", t.title || "Thread"), el("span", "running-doing", label));
+  card.append(title);
+  if (refused.has(k)) card.append(el("span", "error small review-error", refused.get(k)));
 
-/** Whether the board is what's on screen (the scout page shows the panel otherwise). */
-export function boardShown(): boolean {
-  return !!root?.isConnected && !!root.offsetParent;
+  const row = el("div", "review-actions");
+  if (t.branch && manual(t) && !busy) {
+    const merge = el("button", "primary land", "Merge");
+    merge.onclick = () => finishReview(t, "land");
+    row.append(merge);
+  }
+  const pull = pullOf(t);
+  if (pull) {
+    const a = el("a", "chip-btn bordered", `PR #${pull.number}`) as HTMLAnchorElement;
+    a.href = pull.url;
+    row.append(a);
+  }
+  const close = el("button", "chip-btn review-close", "Close") as HTMLButtonElement;
+  close.title = t.branch ? "Put it away without merging. Its branch is kept" : "Put it away";
+  close.onclick = () => finishReview(t, "resolve");
+  if (manual(t) && !busy) row.append(close);
+  card.append(row);
+  cards.set(k, card);
+  return card;
 }
 
 export function draw(box: HTMLElement) {
   root = box;
   box.replaceChildren();
-  const board = el("div", "board" + (selected ? " with-panel" : ""));
+  const board = el("div", "board");
   const lanes = el("div", "lanes");
   board.append(lanes);
   box.append(board);
@@ -203,13 +347,14 @@ export function draw(box: HTMLElement) {
     lanes.append(section);
   };
   if (all.length) {
-    lane("Needs you", "ask", all.filter((t) => NEEDS.includes(t.state)), "Nothing waiting on you.");
-    lane("Ready for review", "ready", all.filter((t) => REVIEW.includes(t.state)), "Nothing to look at yet.");
-    lane("Working", "busy", all.filter((t) => WORKING.includes(t.state) || (t.queued && !NEEDS.includes(t.state) && !REVIEW.includes(t.state))), "Nothing running.");
-    lane("Idle", "idle", all.filter((t) => t.state === "idle" && !t.queued), "Finished, with nothing to land.");
+    lane("Ready for review", "ready", all.filter(t => t.state === "ready_for_review" && manual(t)), "Nothing to look at yet.");
+    lane("Working", "busy", all.filter((t) => t.state === "landing" || (t.state === "ready_for_review" && !manual(t)) || WORKING.includes(t.state) || (t.queued && !REVIEW.includes(t.state))), "Nothing running.");
+    lane("Idle", "idle", all.filter((t) => t.state === "idle" && !t.queued), "Finished, with nothing to merge.");
   }
 
-  if (!all.length) {
+  const history = [...threads.values()].filter(t => t.state === "resolved").sort((a, b) => b.updated - a.updated);
+  if (history.length) lane("Finished", "idle", history, "");
+  if (!all.length && !history.length) {
     const empty = el("div", "board-empty");
     empty.append(icon("Bot", 28), el("h3", "", "No agents running"),
       el("p", "dim", "This is what your scouts' threads are doing: work that runs in the background, on this computer, while you do something else. Send a scout from the sidebar to get one going."));
@@ -217,8 +362,6 @@ export function draw(box: HTMLElement) {
   }
 
   lanes.append(scheduledSection());
-  if (selected && threads.has(selected)) board.append(panel(threads.get(selected)!));
-  else selected = null;
 }
 
 /** A sleep that ended in the last twelve hours: say that work paused, so a stalled thread doesn't look stuck. */
@@ -239,9 +382,8 @@ function sleepBanner(): HTMLElement | null {
 }
 
 function threadCard(t: Json): HTMLElement {
-  const k = key(t.project, t.id);
   const [label, tone] = stateOf(t);
-  const card = el("button", `thread-card tone-${tone}` + (selected === k ? " selected" : ""));
+  const card = el("button", `thread-card tone-${tone}`);
   const top = el("div", "thread-top");  // its column says the state; the card says when
   top.append(el("span", "thread-when dim small", ago(t.updated ?? 0)));
   card.title = label;
@@ -249,7 +391,7 @@ function threadCard(t: Json): HTMLElement {
   const where = el("div", "thread-project dim small");
   where.append(icon("Layers", 12), document.createTextNode(project ? host.projectName(project) : t.project));
   card.append(top, el("div", "thread-title", t.title || t.objective || "Thread"), el("div", "thread-line", lineOf(t)), where);
-  card.onclick = () => { selected = selected === k ? null : k; tab = "conversation"; redraw(); };
+  card.onclick = () => openThread(t);
   return card;
 }
 
@@ -311,122 +453,237 @@ function whenOf(task: Json): string {
   return [`${day} ${at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`, repeat].filter(Boolean).join(" · ");
 }
 
-// ---------------------------------------------------------------- one thread, beside the board
+// A thread keeps its own composer and scroll position as activity arrives.
+let offline = false;
+export const disconnected = () => offline;
+export function setOffline(value: boolean) {
+  if (value === offline) return;
+  offline = value;
+  redraw();
+}
 
-const conversations = new Map<string, Json[]>(); // thread → its history, once fetched
-const diffs = new Map<string, Json>();           // thread → what landing it would bring in
+let page: { close: () => void; refresh: () => void; origin: [string, string | null] } | undefined;
 
-function panel(t: Json): HTMLElement {
-  const k = key(t.project, t.id);
-  const base = `projects/${t.project}/threads/${t.id}`;
-  const box = el("aside", "thread-panel");
-  const head = el("div", "panel-head");
-  const close = el("button", "icon-btn");
-  close.append(icon("X", 16));
-  close.onclick = () => { selected = null; redraw(); };
-  const [label, tone] = stateOf(t);
-  const titles = el("div", "panel-titles");
-  titles.append(el("span", `pill ${tone}`, label), el("h2", "", t.title || "Thread"));
-  head.append(titles, close);
-  box.append(head);
+export function checkThreadOrigin(view: string, active: string | null) {
+  if (page && (page.origin[0] !== view || page.origin[1] !== active)) page.close();
+}
 
-  const meta = el("div", "panel-meta dim small");
-  meta.append(...[t.folder, t.branch && `branch ${t.branch}`, t.model && [t.model, t.effort].filter(Boolean).join(" · "), t.tools ? `${t.tools} tools` : ""]
-    .filter(Boolean).map((x) => el("span", "", x)));
-  box.append(meta);
+export function openThread(thread: Json) {
+  page?.close();
+  const k = key(thread.project, thread.id);
+  const base = `projects/${thread.project}/threads/${thread.id}`;
+  const main = document.getElementById("main")!;
+  const box = el("section", "thread-page");
+  const head = el("header", "thread-heading");
+  const back = el("button", "icon-btn thread-back");
+  back.title = "Back";
+  back.append(icon("ChevronRight", 20));
+  const titles = el("div", "thread-titles");
+  const status = el("div", "dim small");
+  titles.append(el("h2", "", thread.title || "Thread"), status);
+  const actions = el("div", "thread-actions");
+  const more = el("details", "thread-more") as HTMLDetailsElement;
+  const dots = el("summary", "icon-btn");
+  dots.title = "Thread details";
+  dots.append(icon("Ellipsis", 18));
+  const meta = el("div", "thread-meta");
+  const picker = document.createElement("select");
+  picker.className = "model-choice";
+  picker.title = "Switch thread model";
+  picker.onchange = async () => {
+    picker.disabled = true;
+    try {
+      onThread(thread.project, await host.http("POST", base + "/model", undefined, { model: picker.value }));
+      more.open = false;
+    } catch (e) { host.toast(String(e)); picker.value = current().model; }
+    finally { picker.disabled = false; }
+  };
+  more.ontoggle = async () => {
+    if (!more.open || picker.options.length || current().state === "resolved") return;
+    try {
+      const data = await host.http("GET", "defaults");
+      for (const tab of data.tabs) for (const m of tab.models) picker.add(new Option(tab.tab + " / " + m.label, m.id));
+      picker.value = current().model;
+    } catch (e) { host.toast(String(e)); }
+  };
+  more.append(dots, meta);
+  head.append(back, titles, actions, more);
 
-  const body = el("div", "panel-body");
-  if (t.state === "waiting_on_you") {
-    const q = el("div", "panel-question");
-    q.append(el("div", "q-header", "It asks"), markdown(t.question || t.last_result?.question || "It's waiting for you."));
-    body.append(q);
-  }
-  if (t.error) { const e = el("div", "reply-error"); e.append(icon("CircleAlert", 15), el("span", "", t.error)); body.append(e); }
-  if (t.activity && t.state === "working") {
-    const a = el("div", "panel-activity");
-    a.append(el("span", "state running"), el("span", "", t.activity));
-    body.append(a);
-  }
-  const r = t.last_result;
-  if (r?.summary) {
-    const res = el("div", "panel-section");
-    res.append(el("h4", "", "Result"), markdown([r.summary, ...(["changes", "findings", "decisions"] as const)
-      .filter((f) => r[f]?.length).map((f) => `**${f[0].toUpperCase() + f.slice(1)}**\n${r[f].map((x: string) => `- ${x}`).join("\n")}`)].join("\n\n")));
-    body.append(res);
-  }
-  const goal = el("details", "panel-section") as HTMLDetailsElement;
-  goal.append(el("summary", "", "Objective"), markdown(t.objective || ""));
-  if (!r?.summary) goal.open = true;
-  body.append(goal);
-
-  const tabs = el("div", "segmented panel-tabs");
-  for (const [id, name] of [["conversation", "Conversation"], ["changes", "Changes"]] as const) {
-    const b = el("button", tab === id ? "on" : "", name);
-    b.onclick = () => { tab = id; redraw(); };
-    tabs.append(b);
-  }
-  body.append(tabs);
-  const pane = el("div", "panel-pane");
-  body.append(pane);
-  if (tab === "conversation") drawConversation(pane, k, base);
-  else drawChanges(pane, k, base);
-  box.append(body);
-
-  // Talk to it, and the buttons for what can be done with it now.
-  const foot = el("div", "panel-foot");
-  const msg = el("textarea", "plan-changes") as HTMLTextAreaElement;
+  const body = el("div", "thread-body");
+  const history = el("div", "thread-history");
+  const progress = el("div", "thread-progress");
+  const result = el("div", "thread-result");
+  body.append(history, progress, result);
+  const foot = el("div", "dock");
+  const composer = el("form", "composer thread-compose") as HTMLFormElement;
+  const msg = document.createElement("textarea");
   msg.rows = 1;
-  msg.placeholder = t.state === "waiting_on_you" ? "Answer it…" : t.state === "working" ? "Steer it…" : "Tell it what to do next…";
-  const sendIt = async () => {
+  msg.placeholder = "Message this thread…";
+  const send = el("button", "primary") as HTMLButtonElement;
+  send.title = "Send";
+  send.append(icon("ArrowUp", 17));
+  composer.append(msg, send);
+  foot.append(composer);
+  box.append(head, body, foot);
+  main.append(box);
+
+  const current = () => threads.get(k) ?? thread;
+  const showTime = () => {
+    const t = current();
+    status.textContent = [reviewProgress(t) || stateOf(t)[0], !offline && workedFor(t)].filter(Boolean).join(" · ");
+  };
+  const timer = window.setInterval(showTime, 1000);
+  const close = () => {
+    clearInterval(timer);
+    box.remove();
+    page = undefined;
+  };
+  back.onclick = close;
+  box.onkeydown = e => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      if (more.open) more.open = false;
+      else close();
+    }
+  };
+  let request = 0;
+  const follow = () => body.scrollHeight - body.scrollTop - body.clientHeight < 48;
+  async function loadHistory() {
+    const token = ++request;
+    const data = await host.http("GET", base + "/history").catch(() => null);
+    if (!box.isConnected || token !== request || !data?.messages?.length) return;
+    const pinned = follow();
+    history.replaceChildren();
+    for (const m of data.messages) {
+      if (!m.text || m.text === current().last_result?.summary) continue;
+      const row = el("div", m.role === "user" ? "thread-request" : "thread-answer");
+      row.append(markdown(m.text));
+      history.append(row);
+    }
+    if (!history.childElementCount) history.append(objective);
+    if (pinned) body.scrollTop = body.scrollHeight;
+  }
+  const objective = el("div", "thread-request");
+  objective.append(markdown(thread.objective || thread.title || ""));
+  history.append(objective);
+  composer.onsubmit = async e => {
+    e.preventDefault();
     const text = msg.value.trim();
-    if (!text) return;
-    msg.value = "";
-    try { onThread(t.project, await host.http("POST", `${base}/message`, undefined, { text })); conversations.delete(k); } catch (e) { host.toast(String(e)); }
+    if (!text || send.disabled) return;
+    send.disabled = true;
+    try {
+      const next = await host.http("POST", base + "/message", undefined, { text });
+      onThread(thread.project, next);
+      if (!box.isConnected) return;
+      if (msg.value.trim() === text) msg.value = "";
+      if (next.id !== thread.id) {
+        openThread({ ...next, project: thread.project });
+        return;
+      }
+      request++;
+      history.append(el("div", "thread-request", text));
+      body.scrollTop = body.scrollHeight;
+    } catch (e) { host.toast(String(e)); }
+    finally { send.disabled = false; }
   };
-  msg.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendIt(); } });
-  const buttons = el("div", "panel-buttons");
-  const action = (label: string, path: string, cls = "chip-btn bordered") => {
-    const b = el("button", cls, label);
-    b.onclick = async () => {
-      try { onThread(t.project, await host.http("POST", `${base}/${path}`)); } catch (e) { host.toast(String(e)); }
-    };
-    buttons.append(b);
+  msg.onkeydown = e => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      composer.requestSubmit();
+    }
   };
-  if (t.state === "working") action("Stop", "stop");
-  if (REVIEW.includes(t.state) && t.branch) action("Land", "land", "primary land");
-  if (t.state !== "resolved") action("Close", "resolve");
-  const send = el("button", "primary", "Send");
-  send.onclick = sendIt;
-  buttons.append(send);
-  foot.append(msg, buttons);
-  box.append(foot);
-  return box;
+
+  let previous = "";
+  let phase = "";
+  function refresh() {
+    if (!threads.has(k)) { close(); return; }
+    const t = current();
+    showTime();
+    const live = t.state === "working" || t.queued;
+    const pinned = follow();
+    const busy = reviewProgress(t);
+    const signature = JSON.stringify([busy, t.state, t.updated, t.next_model, t.model, t.activity, t.error, t.last_result, t.note, t.queued, t.paused, t.landed, manual(t), offline]);
+    if (previous === signature) return;
+    previous = signature;
+    if (phase !== t.state) {
+      phase = t.state;
+      loadHistory();
+    }
+    meta.replaceChildren(...[t.folder, t.branch, t.model, spent(t).title].filter(Boolean).map(x => el("div", "", x)));
+    if (!busy && t.state !== "resolved") {
+      picker.value = t.next_model || t.model;
+      meta.append(picker);
+    }
+    actions.replaceChildren();
+    if (busy) {
+      more.open = false;
+      const indicator = el("span", "state running");
+      indicator.setAttribute("role", "status");
+      indicator.setAttribute("aria-label", busy);
+      actions.append(indicator);
+    } else if (live) {
+      const stopButton = el("button", "chip-btn bordered", "Stop") as HTMLButtonElement;
+      stopButton.onclick = async () => {
+        stopButton.disabled = true;
+        await stop(t);
+        stopButton.disabled = false;
+      };
+      actions.append(stopButton);
+    } else if (t.state !== "resolved") {
+      const closeThread = el("button", "chip-btn bordered", "Close thread");
+      closeThread.onclick = () => finishReview(t, "resolve");
+      meta.append(closeThread);
+    }
+    const expanded = progress.querySelector("details")?.open;
+    progress.replaceChildren();
+    const earlier = (t.steps ?? []).slice(0, live ? -1 : undefined);
+    if (t.handoff) progress.append(el("div", "dim small", t.handoff));
+    if (earlier.length) {
+      const steps = document.createElement("details");
+      steps.open = !!expanded;
+      steps.append(el("summary", "dim small", "Recent steps"));
+      for (const step of earlier) steps.append(el("div", "dim", step));
+      progress.append(steps);
+    }
+    result.replaceChildren();
+    if (live) {
+      const line = el("div", "thread-live");
+      line.append(el("span", "state " + (t.paused || t.queued || offline ? "waiting" : "running")), el("span", "", doing(t)));
+      progress.append(line);
+    } else {
+      if (t.state === "ready_for_review" && t.note) result.append(el("div", "dim small", t.note));
+      if (t.error) result.append(el("div", "reply-error", t.error));
+      if (t.last_result?.summary) result.append(markdown(t.last_result.summary));
+      if (t.question) result.append(el("p", "", t.question));
+      if (t.branch && !t.landed) {
+        const files = document.createElement("details");
+        files.append(el("summary", "dim", "File changes"));
+        files.ontoggle = () => {
+          if (files.open && files.childElementCount === 1) drawChanges(files, base);
+        };
+        result.append(files);
+      }
+      if (t.state === "ready_for_review" && t.branch && manual(t) && !busy) {
+        const merge = el("button", "primary land", "Merge");
+        merge.onclick = () => finishReview(t, "land");
+        result.append(merge);
+      }
+      if (t.landed) result.append(el("div", "dim small", "Merged"));
+    }
+    if (pinned) body.scrollTop = body.scrollHeight;
+  }
+  page = { close, refresh, origin: host.origin() };
+  refresh();
+  box.tabIndex = -1;
+  box.focus();
 }
 
-function drawConversation(pane: HTMLElement, k: string, base: string) {
-  const list = conversations.get(k);
-  if (!list) {
-    pane.append(el("div", "dim small pad", "Loading…"));
-    host.http("GET", `${base}/history`).then((r) => { conversations.set(k, r.messages ?? []); redraw(); })
-      .catch(() => { conversations.set(k, []); redraw(); });
-    return;
-  }
-  if (!list.length) { pane.append(el("div", "dim small pad", "Its conversation can't be read; the result above says what it did.")); return; }
-  for (const m of list) {
-    const row = el("div", `convo ${m.role === "user" ? "from-vision" : "from-thread"}`);
-    row.append(el("div", "convo-who", m.role === "user" ? "Vision asked" : "It answered"), markdown(m.text ?? ""));
-    pane.append(row);
-  }
-}
-
-function drawChanges(pane: HTMLElement, k: string, base: string) {
-  const d = diffs.get(k);
-  if (!d) {
-    pane.append(el("div", "dim small pad", "Loading…"));
-    host.http("GET", `${base}/diff`).then((r) => { diffs.set(k, r); redraw(); })
-      .catch((e) => { diffs.set(k, { error: String(e) }); redraw(); });
-    return;
-  }
+async function drawChanges(pane: HTMLElement, base: string) {
+  const loading = el("div", "dim small pad", "Loading…");
+  pane.append(loading);
+  const d = await host.http("GET", base + "/diff").catch(e => ({ error: String(e) }));
+  loading.remove();
+  if (d.files) pane.querySelector("summary")!.textContent = d.files.length + (d.files.length === 1 ? " file changed" : " files changed");
   if (d.error) { pane.append(el("div", "dim small pad", /409|branch/.test(d.error) ? "It works in the project's folder, so there's no branch to compare." : d.error)); return; }
   pane.append(el("div", "dim small pad", `${d.commits} commit${d.commits === 1 ? "" : "s"} on top of ${d.base || "the project's branch"}`));
   for (const f of d.files ?? []) {

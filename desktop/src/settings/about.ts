@@ -1,11 +1,11 @@
-// About: which versions are running, and updating both: this app (from GitHub's releases) and Vision on
-// the computer (`vision upgrade`, run from here when that computer is this one).
+// About: which versions are running, and updating them: this app (from GitHub's releases), Vision on the
+// computer (`vision upgrade`, run from here when that computer is this one) and the provider CLIs there.
 
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { icon } from "../icons";
-import { el } from "../render";
+import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
 import { section, setRow } from "./ui";
 
@@ -31,7 +31,7 @@ export const page: Page = {
       button.onclick = () => openUrl(url).catch((err) => host.toast(String(err)));
       return setRow(label, hint, button);
     };
-    body.append(appSection(version, kind, host), serverSection(host), section("Links",
+    body.append(appSection(version, kind, host), serverSection(host), cliSection(host), section("Links",
       link("Release notes", "Every version of Vision and this app, and what changed.", RELEASES),
       link("Guide", "How Vision works: its settings, commands and the apps.", GUIDE)));
   },
@@ -84,6 +84,45 @@ function appSection(version: string, kind: string, host: SettingsHost): HTMLElem
     }
   };
   return section("This app", row);
+}
+
+/** Claude Code, Codex and Grok on the computer: each one's version, and a button only when a newer one is
+ *  out. The computer runs the update itself, so it carries on with Settings closed; this looks in on it. */
+function cliSection(host: SettingsHost): HTMLElement {
+  const box = el("div");
+  const load = async () => {
+    const rows: Json[] = (await host.http("GET", "clis")).clis;
+    box.replaceChildren(...(rows.length ? [section("Command-line tools", ...rows.map(cliRow))] : []));
+    if (rows.some((r) => r.updating)) setTimeout(poll, 2000);
+  };
+  // A missed look (the connection dropped for a moment) mustn't leave a row on "Updating…" for good.
+  const poll = () => { if (box.isConnected) load().catch(() => setTimeout(poll, 5000)); };
+  const cliRow = (r: Json) => {
+    const button = el("button", "chip-btn bordered", r.updating ? "Updating…" : r.failed ? "Try again" : "Update") as HTMLButtonElement;
+    button.disabled = !!r.updating;
+    button.onclick = async () => {
+      button.disabled = true;
+      button.textContent = "Updating…";
+      try {
+        await host.http("POST", "clis/update", undefined, { provider: r.provider });
+      } catch (err) {
+        host.toast(`Couldn't update ${r.label}: ${err}`);
+        button.textContent = "Try again";
+        button.disabled = false;
+        return;
+      }
+      poll();
+    };
+    const hint = r.updating ? "Getting the newest version."
+      : r.latest && r.failed ? `The update didn't finish: ${r.failed}`
+      : r.latest ? `${r.latest} is out.`
+      : r.known ? "Up to date." : "Couldn't check for updates.";
+    const row = setRow(r.version ? `${r.label} ${r.version}` : r.label, hint, button);
+    if (!r.updating && !r.latest) button.remove();
+    return row;
+  };
+  load().catch(() => {});  // a Vision from before this has no such list: no section
+  return box;
 }
 
 /** Why the computer couldn't say whether its Vision is up to date, and what to do about it. */

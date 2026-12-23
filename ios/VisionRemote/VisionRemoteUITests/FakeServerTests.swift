@@ -98,6 +98,137 @@ final class FakeServerTests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
     }
 
+
+    // PROBE-TEMP
+    func testProbeLongReply() throws {
+        let para = "The sheet was taking the height of the tab you'd just left, one step behind. That's why Codex had a dead gap and the iPhone tab was too short and clipped. "
+        var rows: [[String: Any]] = []
+        for i in 0..<9 {
+            rows.append(["role": "user", "text": "Question number \(i), do better"])
+            rows.append(["role": "assistant", "text": "Answer \(i). " + String(repeating: para, count: 2 + i % 3), "duration_ms": 9000])
+        }
+        try call("_scene", ["chats": [["chat": "c1", "title": "Long one", "busy": false, "history_id": "h1"]], "history": ["c1": rows]])
+        let app = launch(["--no-push"])
+        XCTAssertTrue(text(app, containing: "Question number 8").waitForExistence(timeout: 10))
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["Don’t Allow", "Don't Allow"] where board.buttons[label].waitForExistence(timeout: 2) { board.buttons[label].tap() }
+        Thread.sleep(forTimeInterval: 2)
+        let input = app.textViews["messageInput"]
+        input.tap()
+        input.typeText("A new turn")
+        app.buttons["Send"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        var reply = ""
+        for i in 0..<8 {
+            reply += "Part \(i). " + para + para + "\n\n"
+            try call("_push", ["type": "delta", "chat": "c1", "text": "Part \(i). " + para + para + "\n\n"])
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        reply += "FINALMARK the end."
+        try call("_push", ["type": "delta", "chat": "c1", "text": "FINALMARK the end."])
+        try call("_push", ["type": "done", "chat": "c1", "text": reply, "error": "", "busy": false, "duration_ms": 916500])
+        Thread.sleep(forTimeInterval: 1.5)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()   // keyboard away
+        Thread.sleep(forTimeInterval: 1.5)
+        for _ in 0..<4 { app.swipeUp(velocity: .fast); Thread.sleep(forTimeInterval: 0.8) }
+        Thread.sleep(forTimeInterval: 2)
+        let mark = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "916")).firstMatch
+        print("PROBE footer exists \(mark.exists)")
+        let anchor = mark.exists ? mark : app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "copy")).allElementsBoundByIndex.last!
+        func y() -> CGFloat { anchor.frame.minY }
+        print("PROBE at end: footer y \(y()) screen \(app.frame.height) composer \(input.frame.minY)")
+        func close(_ how: String) {
+            if how == "tap" { app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap() }
+            else {
+                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+                from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: -260, dy: 0)))
+            }
+            Thread.sleep(forTimeInterval: 1.2)
+        }
+        func run(_ name: String, open: () -> Void, how: String) {
+            let before = y()
+            open()
+            Thread.sleep(forTimeInterval: 1.2)
+            let out = y()
+            close(how)
+            print("PROBE \(name): before \(before) open \(out) after \(y()) shift \(y() - before)")
+        }
+        let swipe = {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 260, dy: 0)))
+        }
+        let slow = {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 200, dy: 30)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        let button = { app.buttons["Chats"].firstMatch.tap() }
+        run("swipe, tap shut", open: swipe, how: "tap")
+        run("button, tap shut", open: button, how: "tap")
+        run("slow swipe, tap shut", open: slow, how: "tap")
+        run("button, swipe shut", open: button, how: "swipe")
+        run("swipe, swipe shut", open: swipe, how: "swipe")
+    }
+
+    // PROBE-TEMP
+    func testProbeDrawerShift() throws {
+        let para = "The sheet was taking the height of the tab you'd just left, one step behind. That's why Codex had a dead gap and the iPhone tab was too short and clipped. "
+        var rows: [[String: Any]] = []
+        for i in 0..<9 {
+            rows.append(["role": "user", "text": "Question number \(i), do better"])
+            rows.append(["role": "assistant", "text": "Answer \(i). " + String(repeating: para, count: 2 + i % 3), "duration_ms": 9000])
+        }
+        try call("_scene", ["chats": [["chat": "c1", "title": "Long one", "busy": false, "history_id": "h1"]], "history": ["c1": rows]])
+        let app = launch(["--no-push"])
+        let mark = text(app, containing: "Question number 8")
+        XCTAssertTrue(mark.waitForExistence(timeout: 10))
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["Don’t Allow", "Don't Allow"] where board.buttons[label].waitForExistence(timeout: 2) { board.buttons[label].tap() }
+        Thread.sleep(forTimeInterval: 4)   // settled: past the opening hold
+        func y() -> CGFloat { mark.frame.minY }
+        func pull(_ name: String, dy: CGFloat, press: TimeInterval = 0.05) {
+            let before = y()
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.45))
+            start.press(forDuration: press, thenDragTo: start.withOffset(CGVector(dx: 260, dy: dy)))
+            Thread.sleep(forTimeInterval: 1.2)
+            let open = y()
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            Thread.sleep(forTimeInterval: 1.2)
+            print("PROBE \(name): before \(before) open \(open) after \(y()) shift \(y() - before)")
+        }
+        pull("flat at bottom", dy: 0)
+        pull("down-right at bottom", dy: 60)
+        pull("up-right at bottom", dy: -60)
+        // Scrolled up a little, as after reading back.
+        let mid = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        mid.press(forDuration: 0.05, thenDragTo: mid.withOffset(CGVector(dx: 0, dy: 120)))
+        Thread.sleep(forTimeInterval: 1.5)
+        pull("flat scrolled up", dy: 0)
+        pull("down-right scrolled up", dy: 60)
+        pull("up-right scrolled up", dy: -60)
+        // A turn sent from here: pinned to the top, the reply under it.
+        let input = app.textViews["messageInput"]
+        input.tap()
+        input.typeText("A new turn")
+        app.buttons["Send"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 3)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()   // keyboard away
+        Thread.sleep(forTimeInterval: 1.5)
+        let turn = text(app, containing: "A new turn")
+        print("PROBE pinned turn exists \(turn.exists) at \(turn.exists ? turn.frame.minY : -1)")
+        func pull2(_ name: String, dy: CGFloat) {
+            let before = turn.frame.minY
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 260, dy: dy)))
+            Thread.sleep(forTimeInterval: 1.2)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            Thread.sleep(forTimeInterval: 1.2)
+            print("PROBE \(name): before \(before) after \(turn.frame.minY) shift \(turn.frame.minY - before)")
+        }
+        pull2("pinned flat", dy: 0)
+        pull2("pinned down-right", dy: 60)
+        pull2("pinned up-right", dy: -60)
+    }
+
     private static let file = "/u/20260930-000000-aaaaaa-notes.md"
     private static let photo = "/u/20260930-000001-bbbbbb.jpg"
     private static let withAttachments = "Look at this\n\n[Attached file: \(file)]\n[Attached image: \(photo)]"
@@ -168,29 +299,6 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(element(app, label: "Took 12.3s").exists, "the earlier one keeps its own")
     }
 
-    /// The machine's guess at the next message: grey in the empty composer, sent by the faded arrow, or put in
-    /// the composer (selected, to type over or change) by tapping it.
-    func testASuggestionIsSentFromTheArrowOrEditedFirst() throws {
-        try call("_scene", ["chats": [["chat": "g1", "title": "Guess", "busy": false, "history_id": "h1", "suggestion": "yes, move it"]],
-                            "history": ["g1": [["role": "user", "text": "Why does my loop run once?"],
-                                               ["role": "assistant", "text": "The return is inside it. Want me to move it?"]]]])
-        let app = launch()
-        let arrow = app.buttons["Send suggestion: yes, move it"]
-        XCTAssertTrue(arrow.waitForExistence(timeout: 10))
-        shoot(app, "suggestion-shown")
-        app.textViews["messageInput"].tap()
-        Thread.sleep(forTimeInterval: 1.5)
-        shoot(app, "suggestion-edit")
-        XCTAssertEqual(app.textViews["messageInput"].value as? String, "yes, move it")
-        app.textViews["messageInput"].typeText("no")
-        XCTAssertEqual(app.textViews["messageInput"].value as? String, "no", "typing goes over the selected guess")
-
-        app.textViews["messageInput"].clearText()
-        XCTAssertTrue(arrow.waitForExistence(timeout: 3), "emptied, the guess is back")
-        arrow.tap()
-        XCTAssertNotNil(try frame { $0["type"] as? String == "message" && $0["text"] as? String == "yes, move it" })
-    }
-
     /// The first key typed into the empty composer, and the draft cleared again, leave it where it was: one line
     /// of text is as tall as the empty field.
     func testTheComposerHoldsStillAsTheFirstKeyGoesIn() throws {
@@ -213,6 +321,40 @@ final class FakeServerTests: XCTestCase {
         shoot(app, "composer-cleared")
         XCTAssertEqual(typed, empty, "the first key moved the field: \(empty) → \(typed)")
         XCTAssertEqual(cleared, empty, "clearing the draft moved the field: \(empty) → \(cleared)")
+    }
+
+    /// Dictated words land where the caret is, a space apart on both sides; on the end when the field isn't being typed in.
+    func testDictatedWordsLandAtTheCaret() throws {
+        let chat = "d-\(UUID().uuidString)"   // the app keeps a chat's unsent words: an earlier run's would be there still
+        try call("_scene", ["chats": [["chat": chat, "title": "Caret", "busy": false, "history_id": "h1"]],
+                            "history": [chat: [["role": "user", "text": "Hi"], ["role": "assistant", "text": "Hello."]]],
+                            "voice_on": true, "transcribe": true, "heard": "buy milk"])
+        let app = launch(["--no-push", "--no-mic"])
+        let input = app.textViews["messageInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        func dictate() {
+            // The composer's, not the keyboard's own microphone.
+            let mic = app.buttons.matching(identifier: "Dictate").allElementsBoundByIndex.first { $0.frame.minY < app.keyboards.firstMatch.frame.minY }
+            mic?.tap()
+            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+            if allow.waitForExistence(timeout: 2) { allow.tap() }
+            XCTAssertTrue(app.buttons["Done dictating"].waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 1)
+            app.buttons["Done dictating"].tap()
+            XCTAssertTrue(app.buttons["Done dictating"].waitForNonExistence(timeout: 8))
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        input.tap()
+        Thread.sleep(forTimeInterval: 1.5)   // the keyboard up and settled
+        input.typeText("Please today")
+        // On the last letter of "Please": the caret goes to the word's end.
+        input.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 14 + 48, dy: 10)).tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        dictate()
+        XCTAssertEqual(input.value as? String, "Please buy milk today")
+        input.typeText("!")
+        XCTAssertEqual(input.value as? String, "Please buy milk! today", "the caret is left after the words")
+        shoot(app, "dictated-at-caret")
     }
 
     /// After a model or effort switch the machine says so just before the next turn starts, after the phone has
@@ -239,45 +381,18 @@ final class FakeServerTests: XCTestCase {
         XCTAssertLessThan(note.frame.minY, bubbles.firstMatch.frame.minY, "the switch is said above the message it came before")
     }
 
-    /// A suggestion tapped in is all selected; its start handle, flush with the field's left edge, can be dragged
-    /// right to take in less, as the end handle can be dragged left.
-    func testTheStartHandleOfATappedInSuggestionMoves() throws {
-        try call("_scene", ["chats": [["chat": "g1", "title": "Guess", "busy": false, "history_id": "h1",
-                                       "suggestion": "yes, move it out of the loop"]],
-                            "history": ["g1": [["role": "user", "text": "Why does my loop run once?"],
-                                               ["role": "assistant", "text": "The return is inside it. Want me to move it?"]]]])
-        let app = launch()
-        let input = app.textViews["messageInput"]
-        XCTAssertTrue(app.buttons["Send suggestion: yes, move it out of the loop"].waitForExistence(timeout: 10))
-        input.tap()
-        Thread.sleep(forTimeInterval: 1.5)   // the keyboard up, the guess in and selected, its handles drawn
-        XCTAssertEqual(input.value as? String, "yes, move it out of the loop")
-        shoot(app, "suggestion-selected")
-        // Where a finger lands on the start handle: on its bar, a hair left of the first letter, which sits 14 pt in
-        // from the field's edge (ComposerField.handleRoom).
-        let handle = input.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 12, dy: 0))
-        handle.press(forDuration: 0.3, thenDragTo: handle.withOffset(CGVector(dx: 60, dy: 0)))
-        Thread.sleep(forTimeInterval: 1)
-        shoot(app, "suggestion-start-handle-dragged")
-        input.typeText("Z")   // replaces whatever is still selected
-        let value = input.value as? String ?? ""
-        XCTAssertNotEqual(value, "Z", "the start handle didn't move: the whole guess was still selected")
-        XCTAssertTrue(value.hasPrefix("y") && value.hasSuffix("Z"), "the start of the guess kept, the rest replaced: \(value)")
-    }
-
     /// `!` in the empty composer turns it into a shell prompt; the command goes to the computer, and its row
     /// shows what it printed.
     func testBangRunsACommandOnTheComputer() throws {
-        try call("_scene", ["chats": [["chat": "sh1", "title": "Shell", "busy": false, "history_id": "h1", "suggestion": "thanks"]],
+        try call("_scene", ["chats": [["chat": "sh1", "title": "Shell", "busy": false, "history_id": "h1"]],
                             "history": ["sh1": [["role": "user", "text": "Hi"], ["role": "assistant", "text": "Hello."]]],
                             "shell": true])
         let app = launch()
         let input = app.textViews["messageInput"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
-        input.tap()   // the suggestion comes in, selected
+        input.tap()
         Thread.sleep(forTimeInterval: 1)
-        XCTAssertEqual(input.value as? String, "thanks")
-        input.typeText("!")   // over the selected suggestion: shell mode all the same
+        input.typeText("!")
         XCTAssertEqual(input.value as? String ?? "", "", "the ! switches the mode; it isn't typed")
         input.typeText("git status")   // (the simulator's typing never auto-capitalises, so `Pwd` can't be caught here)
         shoot(app, "shell-typing")
@@ -303,6 +418,30 @@ final class FakeServerTests: XCTestCase {
         input.typeText(XCUIKeyboardKey.delete.rawValue)  // Backspace on the empty box leaves shell mode
         input.typeText("hello")
         XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 3), "a message again, not a command")
+    }
+
+    /// `/goal` turns the composer teal, and while one runs a strip over it says which turn it's on, with Clear.
+    func testAGoalShowsOverTheComposerAndCanBeCleared() throws {
+        let chat: [String: Any] = ["chat": "g1", "title": "Tests", "busy": false, "history_id": "h1"]
+        try call("_scene", ["chats": [chat], "history": ["g1": [["role": "user", "text": "Hi"], ["role": "assistant", "text": "Hello."]]], "goal": true])
+        let app = launch()
+        let input = app.textViews["messageInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        Thread.sleep(forTimeInterval: 1)
+        input.typeText("/goal the tests pass")
+        shoot(app, "goal-typing")
+        app.buttons["Send"].tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "message" && $0["text"] as? String == "/goal the tests pass" })
+
+        let running = chat.merging(["type": "chat", "busy": true, "goal": ["condition": "the tests pass", "turn": 3, "max": 30]]) { $1 }
+        try call("_push", running)
+        XCTAssertTrue(text(app, containing: "Turn 3 of 30").waitForExistence(timeout: 5))
+        shoot(app, "goal-running")
+        app.buttons["Clear goal"].tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "message" && $0["text"] as? String == "/goal clear" })
+        try call("_push", chat.merging(["type": "chat"]) { $1 })
+        XCTAssertTrue(app.buttons["Clear goal"].waitForNonExistence(timeout: 5), "over: the strip goes")
     }
 
     /// The voice switch: off on the computer, the call button says so instead of starting a call; Settings'
@@ -337,6 +476,22 @@ final class FakeServerTests: XCTestCase {
         // Counted on the sheet only: the chat underneath has its own.
         let named = settings.staticTexts.matching(NSPredicate(format: "label == %@", "Voice")).allElementsBoundByIndex.filter(\.isHittable)
         XCTAssertEqual(named.count, 1, "one row called Voice")
+    }
+
+    /// Keep voice loaded: says what each side does, and the switch changes it on the computer.
+    func testKeepVoiceLoadedSaysWhatItDoesAndSwitches() throws {
+        try call("_scene", ["chats": [["chat": "v1", "title": "Voice", "busy": false, "history_id": "h1"]],
+                            "voice_on": true, "voice_warm": true])
+        let settings = launch(["--open", "settings"])
+        let toggle = settings.switches["voiceWarmSwitch"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertTrue(text(settings, containing: "Stays loaded a minute after use").waitForExistence(timeout: 5))
+        shoot(settings, "voice-warm-on")
+        toggle.switches.firstMatch.exists ? toggle.switches.firstMatch.tap() : toggle.tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_voice_warm" && $0["on"] as? Bool == false })
+        XCTAssertTrue(text(settings, containing: "Unloads as soon as it's done").waitForExistence(timeout: 5))
+        shoot(settings, "voice-warm-off")
+        XCTAssertTrue(try sent("voice_mode").isEmpty, "no call, so no voice_mode frame")
     }
 
     private func voiceSetupScene(_ setup: [String: Any]) throws {
@@ -564,6 +719,41 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Nothing scheduled").exists)
     }
 
+    func testDraftUsageFollowsDefaultProvider() throws {
+        try call("_scene", ["chats": [], "usage": [
+            ["provider": "claude", "label": "Claude", "notes": [], "windows": [["label": "Current session", "used_percent": 12.0]]],
+            ["provider": "codex", "label": "Codex", "notes": [], "windows": [["label": "Current session", "used_percent": 74.0]]]
+        ]])
+        try call("defaults", ["model": "gpt-5.5-codex"])
+        let app = launch(["--no-push"])
+        let ring = app.buttons["Usage, 74 percent used"]
+        XCTAssertTrue(ring.waitForExistence(timeout: 12))
+        ring.tap()
+        XCTAssertTrue(app.images["Selected model provider"].waitForExistence(timeout: 5))
+        XCTAssertLessThan(app.staticTexts["Codex"].firstMatch.frame.minY, app.staticTexts["Claude"].firstMatch.frame.minY)
+    }
+
+    /// A reply that says its own limits as it ends moves the usage ring at once, in a scout's chat too; the windows it
+    /// didn't speak of stay, and nothing is read again for it.
+    func testAReplyMovesTheUsageRing() throws {
+        try call("_scene", [
+            "chats": [["chat": "pc1", "title": "Ship the app", "busy": false, "history_id": "h1", "project": "p1", "provider": "claude"]],
+            "projects": [["id": "p1", "title": "Ship the app", "goal": "Ship the app", "chat": "pc1", "status": "active"]],
+            "usage": [["provider": "claude", "label": "Claude", "plan": "Max", "notes": [], "windows": [
+                ["label": "Current session", "used_percent": 12.0], ["label": "Fable", "used_percent": 40.0]]]],
+        ])
+        let app = launch(["--no-push", "-activeChatID", "pc1"])
+        XCTAssertTrue(app.buttons["Usage, 12 percent used"].waitForExistence(timeout: 15))
+        try call("_push", ["type": "start", "chat": "pc1", "text": "go"])
+        try call("_push", ["type": "done", "chat": "pc1", "text": "Done.", "error": "", "busy": false,
+                           "usage": ["provider": "claude", "at": 1, "windows": [["label": "Current session", "used_percent": 63.0]]]])
+        let ring = app.buttons["Usage, 63 percent used"]
+        XCTAssertTrue(ring.waitForExistence(timeout: 3))
+        shoot(app, "usage-ring")
+        ring.tap()
+        XCTAssertTrue(text(app, containing: "40%").waitForExistence(timeout: 5), "the window the reply didn't name is still there")
+    }
+
     /// `vision phone …` on the computer: the app does it and says how it went, even when that puts another app in front
     /// (which closes its socket).
     func testTheComputerOpensSomethingOnThePhone() throws {
@@ -630,7 +820,7 @@ final class FakeServerTests: XCTestCase {
         let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Tax return")).firstMatch
         XCTAssertTrue(pinned.waitForExistence(timeout: 10))
         XCTAssertTrue(text(app, containing: "Pinned").exists)
-        XCTAssertTrue(pinned.label.contains("~/code/vision"), "its row says where it works: \(pinned.label)")
+        XCTAssertTrue(pinned.label.contains("vision"), "its row says the folder it works in: \(pinned.label)")
         XCTAssertLessThan(pinned.frame.minY, other.frame.minY, "pinned first, though the other moved last")
         other.press(forDuration: 1.0)
         let pin = app.buttons["Pin"]
@@ -769,6 +959,20 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Second chat's reply.").waitForExistence(timeout: 5))
     }
 
+    /// A reply from a Windows computer names its pictures by drive: they draw like any other, not as a bare caption.
+    func testPicturesFromAWindowsComputerAreDrawn() throws {
+        let paths = ["Forward": "C:/Users/me/shots/one.jpg", "Back": #"C:\Users\me\shots\two.png"#,
+                     "Link": "file:///C:/Users/me/shots/three.png", "Home": "~/shots/four.png", "Unix": "/tmp/five.png"]
+        for (caption, path) in paths {
+            try call("_scene", ["chats": [["chat": "c1", "title": "Shots", "busy": false, "history_id": "h1"]],
+                                "history": ["c1": [["role": "user", "text": "Show me"],
+                                                   ["role": "assistant", "text": "Here it is:\n\n![\(caption)](\(path))", "duration_ms": 900]]]])
+            let app = launch(["--no-push"])
+            XCTAssertTrue(element(app, label: "\(caption), tap to preview").waitForExistence(timeout: 10), path)
+            app.terminate()
+        }
+    }
+
     /// A code block in a reply says its language and copies just its code, ready to paste.
     func testACodeBlockCopiesJustItsCode() throws {
         let reply = "Move the return out:\n\n```python\nfor x in items:\n    total += x\nreturn total\n```\n\nThat's it."
@@ -880,6 +1084,171 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Copied").waitForExistence(timeout: 3))
     }
 
+    private let talked: [[String: Any]] = [["role": "user", "text": "What is the capital of France?"],
+                                           ["role": "assistant", "text": "Paris.", "duration_ms": 900],
+                                           ["role": "user", "text": "And of Spain?"],
+                                           ["role": "assistant", "text": "Madrid.", "duration_ms": 900]]
+
+    /// Edit on a sent message puts it back in the composer, and sending it carries on from there in a new chat.
+    func testASentMessageIsEditedAndSentAgain() throws {
+        try call("_scene", ["chats": [["chat": "e1", "title": "Capitals", "busy": false, "history_id": "h1"]], "history": ["e1": talked]])
+        let app = launch()
+        let mine = text(app, containing: "And of Spain?")
+        XCTAssertTrue(mine.waitForExistence(timeout: 10))
+        mine.press(forDuration: 1.0)
+        let edit = app.buttons["Edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        XCTAssertTrue(text(app, containing: "Sends as a new chat from here").waitForExistence(timeout: 5))
+        let input = app.textViews["messageInput"]
+        XCTAssertEqual(input.value as? String, "And of Spain?")
+        app.buttons["Stop editing"].tap()
+        XCTAssertTrue(text(app, containing: "Sends as a new chat from here").waitForNonExistence(timeout: 5), "the way out")
+
+        mine.press(forDuration: 1.0)
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        XCTAssertTrue(text(app, containing: "Sends as a new chat from here").waitForExistence(timeout: 5))
+        input.typeText(" And Italy?")
+        app.buttons["Send"].tap()
+        let branch = try frame { $0["type"] as? String == "branch" }
+        XCTAssertEqual(branch?["chat"] as? String, "e1")
+        XCTAssertEqual(branch?["at"] as? Int, 2, "the row it stands at")
+        XCTAssertEqual(branch?["text"] as? String, "And of Spain? And Italy?")
+        XCTAssertTrue(text(app, containing: "Here is the answer to the edited message").waitForExistence(timeout: 8), "the new chat is on screen")
+        XCTAssertFalse(text(app, containing: "Madrid").exists, "with what came after the message left behind")
+        XCTAssertTrue(text(app, containing: "Paris").exists)
+    }
+
+    /// Retry under a reply sends the message it answered again, in the same chat.
+    func testAReplyIsRetried() throws {
+        try call("_scene", ["chats": [["chat": "r1", "title": "Capitals", "busy": false, "history_id": "h1"]], "history": ["r1": talked]])
+        let app = launch()
+        XCTAssertTrue(text(app, containing: "Madrid").waitForExistence(timeout: 10))
+        let retries = app.buttons.matching(NSPredicate(format: "label == %@", "Retry"))
+        XCTAssertEqual(retries.count, 2, "one under each reply")
+        retries.allElementsBoundByIndex.max { $0.frame.minY < $1.frame.minY }?.tap()
+        let again = try frame { $0["text"] as? String == "What is the capital of France?" || $0["text"] as? String == "And of Spain?" }
+        XCTAssertEqual(again?["chat"] as? String, "r1")
+        XCTAssertEqual(again?["text"] as? String, "And of Spain?")
+    }
+
+    func testAChatIsRenamedFromTheDrawer() throws {
+        try call("_scene", ["chats": [["chat": "n1", "title": "Groceries", "busy": false, "history_id": "h1"]], "history": ["n1": []]])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Groceries")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.press(forDuration: 1.0)
+        let rename = app.buttons["Rename"]
+        XCTAssertTrue(rename.waitForExistence(timeout: 5))
+        rename.tap()
+        let field = app.alerts["Rename chat"].textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Groceries")
+        field.typeText(" for Friday")
+        app.alerts.buttons["Save"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "rename" }?["title"] as? String, "Groceries for Friday")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Groceries for Friday")).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// The context gauge's menu compacts the conversation, where the computer says it can.
+    func testTheConversationIsCompactedFromTheGauge() throws {
+        try call("_scene", ["chats": [["chat": "k1", "title": "Long one", "busy": false, "history_id": "h1", "source": "server",
+                                       "context": ["tokens": 160_000, "window": 200_000]]],
+                            "history": ["k1": talked], "compact": true])
+        let app = launch()
+        XCTAssertTrue(text(app, containing: "Madrid").waitForExistence(timeout: 10))
+        app.textViews["messageInput"].tap()   // the gauge is in the composer's row once it's open
+        let gauge = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "context")).firstMatch
+        XCTAssertTrue(gauge.waitForExistence(timeout: 5))
+        gauge.tap()
+        let compact = app.buttons["Compact the conversation"]
+        XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        compact.tap()
+        XCTAssertTrue(text(app, containing: "Summarising the conversation").waitForExistence(timeout: 5), "what it's doing meanwhile")
+        XCTAssertEqual(try frame { $0["type"] as? String == "compact" }?["chat"] as? String, "k1")
+        XCTAssertTrue(text(app, containing: "Compacted the conversation").waitForExistence(timeout: 8), "it says so in the chat")
+    }
+
+    /// Settings › Permissions: the rules in words, a command added to a list, and what scouts do on their own.
+    func testPermissionsAreReadAndChanged() throws {
+        try call("_scene", ["chats": [], "permissions": [
+            "allow": ["Bash(git push:*)"], "ask": [], "deny": ["Read(.env)"], "builtin": ["Read(.env)"],
+            "scouts": [["action": "publish", "label": "Push or open a pull request", "rule": "",
+                        "leash": ["checkins": "asks", "autonomous": "does"]]]]])
+        let app = launch(["--open", "settings"])
+        let row = app.buttons["Permissions"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(text(app, containing: "Run commands starting with git push").waitForExistence(timeout: 5), "a rule in words")
+        let typed = app.textFields["new-rule"]
+        for _ in 0..<4 where !typed.isHittable { app.swipeUp() }
+        typed.tap()
+        typed.typeText("npm publish")
+        app.buttons["Add"].tap()
+        let end = Date().addingTimeInterval(6)
+        var ask: [String] = []
+        repeat {
+            ask = (try call("permissions") as? [String: Any])?["ask"] as? [String] ?? []
+            Thread.sleep(forTimeInterval: 0.3)
+        } while ask.isEmpty && Date() < end
+        XCTAssertEqual(ask, ["Bash(npm publish:*)"], "a command typed plainly becomes a rule")
+    }
+
+    /// Coming up's plus sets a reminder without asking in a chat first.
+    func testAReminderIsSetFromComingUp() throws {
+        try call("_scene", ["chats": [["chat": "c1", "title": "Groceries", "busy": false, "history_id": "h1"]], "history": ["c1": []]])
+        let app = launch(["--open", "settings"])
+        let row = app.buttons["Coming up"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Coming up"].waitForExistence(timeout: 10))
+        app.navigationBars["Coming up"].buttons["New reminder"].tap()
+        let prompt = app.descendants(matching: .any).matching(identifier: "scheduled-prompt").firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.tap()
+        prompt.typeText("Call the dentist")
+        app.buttons["Save"].tap()
+        let saved = try frame { $0["type"] as? String == "_scheduled_save" }
+        XCTAssertEqual(saved?["prompt"] as? String, "Call the dentist")
+        XCTAssertEqual(saved?["kind"] as? String, "reminder")
+        XCTAssertEqual(saved?["repeat"] as? String, "once")
+        XCTAssertTrue(text(app, containing: "Call the dentist").waitForExistence(timeout: 5), "and it's listed")
+    }
+
+    /// Memory is searched across its files, and a fact reworded where it stands.
+    func testMemoryIsSearchedAndAFactEdited() throws {
+        try call("_scene", ["chats": [], "vision_memory": [
+            "": ["about": "", "facts": ["- 2026-10-01: Likes tea"]],
+            "homelab": ["about": "the homelab", "facts": ["- 2026-10-02: The NAS is at home", "- 2026-10-03: Backups run weekly"]]]])
+        let app = launch(["--open", "settings"])
+        let row = app.buttons["Memory"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("NAS")
+        let hit = text(app, containing: "The NAS is at home")
+        XCTAssertTrue(hit.waitForExistence(timeout: 5), "a hit from a topic's file")
+        XCTAssertFalse(text(app, containing: "Backups run weekly").exists)
+        hit.press(forDuration: 1.0)
+        app.buttons["Edit"].tap()
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Fact")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(" office")
+        app.buttons["Save"].tap()
+        let edited = try frame { $0["type"] as? String == "_vision_edit" }
+        XCTAssertEqual(edited?["line"] as? String, "- 2026-10-02: The NAS is at home")
+        XCTAssertEqual(edited?["topic"] as? String, "homelab")
+        XCTAssertTrue((edited?["text"] as? String ?? "").contains("office"))
+    }
+
     /// A new chat is a draft until its first message, and says where it will work. That line opens the
     /// machine's folders: the recent ones, and the rest to walk through. The draft takes the one picked,
     /// and the first message asks the machine for a new chat there.
@@ -892,21 +1261,21 @@ final class FakeServerTests: XCTestCase {
         try call("_scene", ["chats": [["chat": "f1", "title": "Here", "busy": false, "history_id": "h1", "folder": "~/code/vision"]],
                             "history": ["f1": []], "folders": ["": home, "/home/me/code": code]])
         let app = launch()
-        XCTAssertTrue(element(app, label: "Working in ~/code/vision").waitForExistence(timeout: 10), "an empty chat says where it works")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "working in ~/code/vision")).firstMatch.waitForExistence(timeout: 10), "an empty chat says where it works")
 
         app.buttons["Chats"].tap()
         let newChat = app.buttons["New chat"]
         XCTAssertTrue(newChat.waitForExistence(timeout: 5))
         newChat.tap()
         // The draft starts in the folder last picked on this phone, whatever that was: its line opens the picker.
-        let line = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Working in")).firstMatch
+        let line = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "working in")).firstMatch
         XCTAssertTrue(line.waitForExistence(timeout: 5), "a draft says where it will work")
         line.tap()
         XCTAssertTrue(app.buttons["~/code/vision"].waitForExistence(timeout: 5), "the recent folder")
         app.buttons["code"].tap()
         XCTAssertTrue(app.buttons["vision"].waitForExistence(timeout: 5), "inside the folder that was tapped")
         app.buttons["Start chat here"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Working in", "code")).firstMatch
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND label ENDSWITH %@", "working in", "code")).firstMatch
             .waitForExistence(timeout: 5), "the draft takes the folder")
         XCTAssertTrue(try sent("new").isEmpty, "nothing is opened on the machine until there is a message")
 
@@ -918,9 +1287,52 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(opened?["workdir"] as? String, "/home/me/code")
     }
 
-    /// Scouts (every project is one) is a screen of its own, picked in the drawer, and a scout's chat isn't listed
-    /// with the chats. A tap on one whose chat isn't open asks the machine for it; New scout makes one there and
-    /// opens its chat.
+    /// A new chat starts on the saved default, whatever the chat before it runs on or an unsent new chat had picked;
+    /// a folder picked for the new chat on screen leaves its model alone.
+    func testANewChatStartsOnTheDefaultModel() throws {
+        let home: [String: Any] = ["path": "/home/me", "label": "~", "parent": "/home", "folders": [], "recent": [], "more": 0]
+        try call("_scene", ["chats": [["chat": "m1", "title": "Earlier", "busy": false, "history_id": "h1", "folder": "~",
+                                       "model": "Opus 5.5", "model_id": "opus", "effort": "high"]],
+                            "history": ["m1": []], "folders": ["": home]])
+        try call("defaults", ["model": "sonnet", "effort": "low"])   // after the scene, which puts the defaults back
+        let app = launch()
+        let pill = app.buttons["Choose model and provider"]
+        func shows(_ name: String, _ why: String) {
+            let is_ = NSPredicate(format: "value CONTAINS %@", name)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: is_, evaluatedWith: pill)], timeout: 8), .completed,
+                           "\(why): \(String(describing: pill.value))")
+        }
+        func newChat() {
+            onScreen(app.buttons.matching(identifier: "Chats"), timeout: 10).tap()
+            onScreen(app.buttons.matching(identifier: "New chat")).tap()
+            Thread.sleep(forTimeInterval: 1)
+            app.textViews["messageInput"].tap()
+        }
+        newChat()
+        shows("Sonnet", "the default, not the last chat's model")
+
+        pill.tap()
+        onScreen(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Opus 5.5"))).tap()
+        onScreen(app.buttons.matching(identifier: "Close")).tap()
+        shows("Opus", "a pick shows on the new chat")
+        Thread.sleep(forTimeInterval: 1.5)   // the sheet gone and the keyboard back up: the folder line has stopped moving
+        onScreen(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "working in"))).tap()
+        XCTAssertTrue(app.buttons["Start chat here"].waitForExistence(timeout: 5))
+        app.buttons["Start chat here"].tap()
+        shows("Opus", "a folder for the same new chat keeps the pick")
+
+        newChat()
+        shows("Sonnet", "the pick went with the chat that was never sent")
+        app.textViews["messageInput"].typeText("hello")
+        app.buttons["Send"].tap()
+        let opened = try XCTUnwrap(try frame { $0["type"] as? String == "new" })
+        XCTAssertNil(opened["model"], "the computer opens it on the default")
+        XCTAssertNil(opened["effort"])
+    }
+
+    /// Scouts (every project is one) are a section of the drawer, with no screen of their own, and a scout's chat
+    /// isn't listed with the chats. A tap on one opens its chat in the chat's place (one whose chat isn't open is
+    /// asked of the machine); + makes one there and opens its chat.
     func testProjectsAreListedApartFromChatsAndCanBeStarted() throws {
         let projects: [[String: Any]] = [
             ["id": "p1", "title": "Flaky tests", "goal": "Fix the flaky tests", "folder": "~/code/vision", "chat": "pc1", "status": "active"],
@@ -936,30 +1348,29 @@ final class FakeServerTests: XCTestCase {
         let app = launch()
         app.buttons["Chats"].tap()
         XCTAssertTrue(text(app, containing: "Groceries").waitForExistence(timeout: 10))
-        // Scouts are listed under their row with their buddies, not among the chats; a scout's own chat isn't a chat row.
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Widget,")).firstMatch.exists, "the scout is in the drawer")
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Flaky tests")).count, 1,
-                       "a project's chat isn't listed with the chats too")
+        // Scouts are listed in their section with their buddies, not among the chats; a scout's own chat isn't a chat row.
+        XCTAssertTrue(app.staticTexts["Scouts"].exists, "the section has its title")
+        XCTAssertFalse(app.buttons["Scouts"].exists, "and no screen of its own to go to")
+        let widget = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Widget,")).firstMatch
+        XCTAssertTrue(widget.exists, "the scout is in the drawer")
+        let flaky = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Flaky tests"))
+        XCTAssertEqual(flaky.count, 1, "a project's chat isn't listed with the chats too")
 
-        app.buttons["Scouts"].tap()
-        XCTAssertTrue(text(app, containing: "Widget").waitForExistence(timeout: 5))
-        // One whose chat is open: pushed over the Projects screen, and back returns to it. The drawer, away under the
-        // screen, lists the scouts too: the one on screen is tapped.
-        onScreen(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Flaky tests"))).tap()
-        XCTAssertTrue(app.buttons["Threads"].waitForExistence(timeout: 5), "the project's chat is pushed")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(text(app, containing: "Widget").waitForExistence(timeout: 5), "back on the Projects screen")
+        // One whose chat is open: it takes the chat's place, the drawer's button still in its corner.
+        flaky.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Threads"].waitForExistence(timeout: 5), "the scout's chat is on screen")
+        XCTAssertEqual(app.navigationBars.count, 0, "with no screen under it to go back to")
 
-        // One whose chat isn't open: pushed at once, opening while the machine opens its chat. The fake never does,
-        // and back returns to the Projects screen. The drawer lists it too, so the one on screen is tapped.
-        onScreen(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Widget"))).tap()
-        let opening = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Opening project")).firstMatch
-        XCTAssertTrue(opening.waitForExistence(timeout: 5), "pushed before the machine answers")
+        // One whose chat isn't open: the machine is asked for it.
+        app.buttons["Chats"].tap()
+        XCTAssertTrue(widget.waitForExistence(timeout: 5))
+        widget.tap()
         let opened = try frame { $0["type"] as? String == "new" }
         XCTAssertEqual(opened?["project"] as? String, "p2")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // New scout is one sentence: when it reports comes out of the words, shown before it's sent.
+        // New scout is one sentence: nothing runs when it's made, and any schedule comes out of the words, shown before that.
+        Thread.sleep(forTimeInterval: 1)   // the drawer has closed behind the tap
+        app.buttons["Chats"].tap()
         let newScout = app.buttons["New scout"]
         XCTAssertTrue(newScout.waitForExistence(timeout: 5))
         newScout.tap()
@@ -969,7 +1380,7 @@ final class FakeServerTests: XCTestCase {
         ask.typeText("Tidy the docs every weekday at 9")
         let when = app.staticTexts["quick-scout-when"]
         XCTAssertTrue(when.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Atlas · reports weekdays at 9:00"].waitForExistence(timeout: 5), "one line says who and when: \(when.label)")
+        XCTAssertTrue(app.staticTexts["Runs weekdays at 9 AM and does this each time"].waitForExistence(timeout: 5), "one line says when: \(when.label)")
         XCTAssertTrue(app.buttons["Create"].isEnabled, "a sentence is enough: the folder is optional")
         app.buttons["Folder"].tap()
         XCTAssertTrue(app.buttons["code"].waitForExistence(timeout: 5))
@@ -985,140 +1396,268 @@ final class FakeServerTests: XCTestCase {
         XCTAssertNotNil(openedNew, "the new scout's chat is opened")
     }
 
-    /// More options on the one-sentence sheet opens the full form with the goal, name and schedule carried over.
-    func testMoreOptionsCarriesTheSentenceOver() throws {
+    /// An idle scout has Run now on its page, which sets it off and shows its chat; one at work has none.
+    func testRunNowSetsAnIdleScoutOff() throws {
+        try call("_scene", ["chats": [["chat": "pj1", "title": "Widget", "busy": false, "history_id": "h1", "project": "p1", "folder": "~/code/app"]],
+                            "history": ["pj1": []], "projects": [
+            ["id": "p1", "title": "Widget", "goal": "Ship the widget", "folder": "~/code/app", "chat": "pj1", "status": "active",
+             "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"]]]])
+        let app = launch()
+        let strip = app.buttons["Threads"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 10))
+        strip.tap()
+        let run = app.buttons["Run now"]
+        XCTAssertTrue(run.waitForExistence(timeout: 5))
+        run.tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_checkin" }?["project"] as? String, "p1")
+        XCTAssertTrue(run.waitForNonExistence(timeout: 5), "back on its chat")
+        try call("_push", ["type": "start", "chat": "pj1", "text": "Ship the widget", "speak": false])
+        strip.tap()
+        XCTAssertTrue(app.buttons["New thread"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(run.exists, "it's working")
+    }
+
+    /// With no time in the words there is no schedule, and Name and look opens in place with what was suggested.
+    func testANewScoutsNameAndLookArePickedInPlace() throws {
         try call("_scene", ["chats": [], "history": [:], "projects": [
             ["id": "p1", "title": "Widget", "goal": "Ship the widget", "folder": "~/code/app", "chat": "", "status": "active",
              "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"]]]])
         let app = launch()
         app.buttons["Chats"].tap()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scouts")).firstMatch.tap()
         let newScout = app.buttons["New scout"]
         XCTAssertTrue(newScout.waitForExistence(timeout: 5))
         newScout.tap()
         let ask = app.textFields["quick-scout-text"]
         XCTAssertTrue(ask.waitForExistence(timeout: 5))
         ask.tap()
-        ask.typeText("Tidy the docs every 2 hours")
-        XCTAssertTrue(app.staticTexts["Pip · reports every 2 hours"].waitForExistence(timeout: 5))
-        app.buttons["More options"].tap()
-        let goal = app.textFields["Goal"]
-        XCTAssertTrue(goal.waitForExistence(timeout: 5))
-        XCTAssertEqual(goal.value as? String, "Tidy the docs", "the goal, without the schedule's words")
-        app.buttons["More options"].tap()
+        ask.typeText("Tidy the docs")
+        XCTAssertTrue(app.staticTexts["Runs when you start it"].waitForExistence(timeout: 5), "no time named, no schedule")
+        XCTAssertFalse(text(app, containing: "report").exists, "nothing about reports")
+        app.buttons["Name and look"].tap()
         let name = app.textFields["Scout's name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
         XCTAssertEqual(name.value as? String, "Pip", "the name the draft suggested, none of the others'")
         name.tap()
         name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "Quill")
         app.buttons["sprout"].tap()
         app.buttons["Create"].tap()
-        let made = try frame { $0["type"] as? String == "_post_projects" }
-        XCTAssertEqual(made?["goal"] as? String, "Tidy the docs")
+        let made = try frame { $0["type"] as? String == "_post_scouts" }
+        XCTAssertEqual(made?["text"] as? String, "Tidy the docs")
         let scout = made?["scout"] as? [String: Any]
         XCTAssertEqual(scout?["name"] as? String, "Quill")
         XCTAssertEqual(scout?["trait"] as? String, "sprout")
-        let scheduled = try frame { $0["type"] as? String == "_checkins" }
-        XCTAssertEqual(scheduled?["repeat"] as? String, "every")
-        XCTAssertEqual(scheduled?["every_minutes"] as? Int, 120)
+        XCTAssertNotNil(try frame { $0["type"] as? String == "new" && $0["project"] as? String == "p2" }, "its chat is opened")
+        XCTAssertTrue(try sent("_checkins").isEmpty, "nothing is scheduled")
     }
 
-    /// Needs you: one list of what every scout waits on you for, each answered right there.
-    func testNeedsYouGathersEveryScoutsAsks() throws {
+    /// To review: one list of every scout's finished work, landed right there. A question isn't in it: that is asked
+    /// in the scout's chat.
+    func testToReviewGathersEveryScoutsFinishedWork() throws {
         let projects: [[String: Any]] = [
             ["id": "p1", "title": "Desktop app", "goal": "Keep the desktop app moving", "folder": "~/code/vision", "chat": "", "status": "active",
-             "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "mood": "needs_you",
-             "approvals": [["id": "ap1", "target": "t1", "title": "Tray fix", "tool": "Bash", "command": "git push origin tray",
-                            "action": "publish", "state": "pending", "created": 30]]],
+             "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "mood": "proud"],
             ["id": "p2", "title": "Homelab", "goal": "Keep the homelab tidy", "folder": "~", "chat": "", "status": "active",
-             "scout": ["name": "Juniper", "hue": 32, "trait": "sprout"], "mood": "needs_you"],
+             "scout": ["name": "Juniper", "hue": 32, "trait": "sprout"], "mood": "asleep"],
         ]
-        let threads: [String: Any] = ["p2": [["id": "t2", "title": "Old images", "objective": "Clear old Docker images", "state": "waiting_on_you",
-                                               "question": "Keep the ones tagged latest?", "updated": 20, "created": 1, "edits": false]]]
+        let threads: [String: Any] = [
+            "p1": [["id": "t1", "title": "Tray fix", "objective": "Fix the tray", "state": "ready_for_review", "branch": "vision/tray-t1",
+                    "last_result": ["status": "completed", "summary": "The tray icon follows the theme"], "updated": 30, "created": 1]],
+            "p2": [["id": "t2", "title": "Old images", "objective": "Clear old Docker images", "state": "waiting_on_you",
+                    "question": "Keep the ones tagged latest?", "updated": 20, "created": 1, "edits": false]]]
         try call("_scene", ["chats": [], "history": [:], "projects": projects, "threads": threads])
         let app = launch()
         app.buttons["Chats"].tap()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scouts")).firstMatch.tap()
         let banner = app.buttons["needs-banner"]
         XCTAssertTrue(banner.waitForExistence(timeout: 10))
+        XCTAssertTrue(banner.label.contains("1 to review"), "finished work is all it counts: \(banner.label)")
         banner.tap()
-        XCTAssertTrue(text(app, containing: "git push origin tray").waitForExistence(timeout: 5), "Atlas's request")
-        XCTAssertTrue(text(app, containing: "Keep the ones tagged latest?").exists, "Juniper's question, in the same list")
-        let answer = app.textFields["Answer…"]
-        answer.tap()
-        answer.typeText("Yes, keep those")
-        app.buttons["Send"].tap()
-        let told = try frame { $0["type"] as? String == "_thread_message" }
-        XCTAssertEqual(told?["thread"] as? String, "t2")
-        XCTAssertEqual(told?["text"] as? String, "Yes, keep those")
-        XCTAssertTrue(text(app, containing: "Keep the ones tagged latest?").waitForNonExistence(timeout: 5), "answered, it leaves")
-        app.buttons["Approve"].tap()
-        let decided = try frame { $0["type"] as? String == "_decide" }
-        XCTAssertEqual(decided?["approval"] as? String, "ap1")
-        XCTAssertTrue(text(app, containing: "Nothing needs you").waitForExistence(timeout: 5))
+        XCTAssertTrue(text(app, containing: "The tray icon follows the theme").waitForExistence(timeout: 5))
+        XCTAssertFalse(text(app, containing: "Keep the ones tagged latest?").exists)
+        app.buttons["Merge"].firstMatch.tap()
+        let landed = try frame { $0["type"] as? String == "_thread_land" }
+        XCTAssertEqual(landed?["thread"] as? String, "t1")
+        XCTAssertTrue(text(app, containing: "Nothing to review").waitForExistence(timeout: 5))
     }
 
-    /// A scout: its buddy and what needs you in the list, a request to run something approved from
-    /// its sheet as edited, a check-in shown as a card in its chat, and its leash and rules changed from settings.
-    func testAScoutsRequestIsApprovedAndItsLeashChanged() throws {
-        let rules: [[String: Any]] = [
-            ["action": "land", "label": "Land a branch into the project folder", "rule": "asks", "set": false],
-            ["action": "publish", "label": "Push or open a pull request", "rule": "asks", "set": false],
-        ]
+    /// A scout's page is its chat: listed by its task with its name under it, a scheduled run a line like any note,
+    /// no report cards. Its settings hold the task, Wait for review and the goal, whose words say when it runs.
+    func testAScoutIsListedByItsTaskAndItsPageIsItsChat() throws {
         let projects: [[String: Any]] = [
             ["id": "p1", "title": "Desktop app", "goal": "Keep the desktop app moving", "folder": "~/code/vision", "chat": "sc1",
-             "status": "active", "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "mood": "needs_you", "leash": "checkins",
-             "settings": ["leash": "checkins", "autonomy": "balanced"], "rules": rules,
-             "approvals": [["id": "ap1", "target": "t1", "title": "Tray fix", "tool": "Bash", "command": "git push origin tray",
-                            "action": "publish", "state": "pending", "created": 1]],
-             "checkin": ["schedule": ["id": "k1", "repeat": "daily", "time": "08:00", "enabled": true], "last": NSNull(), "running": NSNull()]],
+             "brief": "Keep the desktop app moving, every 6 hours from 9 AM to 9 PM",
+             "status": "active", "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "mood": "proud", "leash": "checkins",
+             "settings": ["leash": "checkins", "autonomy": "balanced"],
+             "checkin": ["schedule": ["id": "k1", "repeat": "every", "every_minutes": 360, "from": "09:00", "until": "21:00", "enabled": true], "last": NSNull(), "running": NSNull()]],
         ]
+        let threads: [[String: Any]] = [
+            ["id": "t1", "title": "Tray fix", "objective": "Fix the tray", "state": "ready_for_review", "branch": "vision/tray-t1",
+             "last_result": ["status": "completed", "summary": "The tray icon follows the theme"], "updated": 30, "created": 1]]
         let history: [[String: Any]] = [
-            ["role": "checkin", "label": "Morning check-in", "started": 1_790_000_000, "ended": 1_790_002_340, "needs_you": 1,
-             "text": "Fixed the tray icon on its own branch. The push needs you."],
+            ["role": "note", "text": "Scheduled run"],
+            ["role": "assistant", "text": "Fixed the tray icon on its own branch.", "duration_ms": 900],
         ]
         try call("_scene", ["chats": [["chat": "sc1", "title": "Desktop app", "busy": false, "history_id": "h1", "project": "p1",
                                        "folder": "~/code/vision"],
                                       ["chat": "c9", "title": "Groceries", "busy": false, "history_id": "h9"]],
-                            "history": ["sc1": history, "c9": []], "projects": projects])
+                            "history": ["sc1": history, "c9": []], "projects": projects, "threads": ["p1": threads]])
         let app = launch()
         app.buttons["Chats"].tap()
-        let scouts = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scouts")).firstMatch
-        XCTAssertTrue(scouts.waitForExistence(timeout: 10))
-        // The count arrives with the scout's threads, a moment after the row.
-        XCTAssertTrue(app.buttons["Scouts, 1 needs you"].waitForExistence(timeout: 5), "the drawer counts what waits on you: \(scouts.label)")
-        // The scout is right there in the drawer, its line leading with what needs you; a tap opens its page.
-        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Atlas,")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        XCTAssertTrue(row.label.contains("1 needs you"), "its line leads with what needs you: \(row.label)")
+        // The count arrives with the scout's threads, a moment after the section.
+        let toReview = app.buttons["needs-banner"]
+        XCTAssertTrue(toReview.waitForExistence(timeout: 10), "the Scouts title has what's to review beside it")
+        XCTAssertEqual(toReview.label, "1 to review")
+        let row = app.buttons["Desktop app, Atlas, 1 to review"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "its task leads, its name and what's to review under it")
         row.tap()
 
-        XCTAssertTrue(text(app, containing: "Morning check-in").waitForExistence(timeout: 5), "a check-in is a card in its chat")
-        XCTAssertTrue(text(app, containing: "The push needs you").exists)
+        XCTAssertTrue(text(app, containing: "Scheduled run").waitForExistence(timeout: 5))
+        XCTAssertTrue(text(app, containing: "Fixed the tray icon").exists, "what it said is a plain reply")
         app.buttons["Threads"].tap()
-        XCTAssertTrue(text(app, containing: "git push origin tray").waitForExistence(timeout: 5), "the request waits on its sheet")
-        app.buttons["Edit"].tap()
-        let field = app.alerts.textFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.typeText(" --dry-run")
-        app.alerts.buttons["Approve edited"].tap()
-        let decided = try frame { $0["type"] as? String == "_decide" }
-        XCTAssertEqual(decided?["approval"] as? String, "ap1")
-        XCTAssertEqual(decided?["decision"] as? String, "approve")
-        XCTAssertEqual(decided?["command"] as? String, "git push origin tray --dry-run")
-        XCTAssertTrue(text(app, containing: "git push origin tray").waitForNonExistence(timeout: 5), "decided, the card goes")
+        XCTAssertTrue(app.navigationBars["Desktop app"].waitForExistence(timeout: 5), "its sheet goes by its task")
 
         app.buttons["Project settings"].tap()
-        let leash = app.buttons["Schedule"]
-        XCTAssertTrue(leash.waitForExistence(timeout: 5))
-        leash.tap()
-        app.switches["Ask me before big changes"].firstMatch.switches.firstMatch.tap()
+        let task = app.textFields["Task"]
+        XCTAssertTrue(task.waitForExistence(timeout: 5))
+        XCTAssertEqual(task.value as? String, "Desktop app")
+        app.switches["scout-wait"].firstMatch.switches.firstMatch.tap()
+        XCTAssertTrue(text(app, containing: "merges it to the main branch").waitForExistence(timeout: 5), "what the switch means is under it")
+        app.buttons["scout-threads-Increment"].firstMatch.tap()
+        XCTAssertEqual(app.steppers["scout-threads"].label, "Threads at once, 4", "one more than the usual 3")
+        // When it runs is in the goal's words, and changes with them.
+        let goal = app.textFields["Goal"]
+        XCTAssertEqual(goal.value as? String, "Keep the desktop app moving, every 6 hours from 9 AM to 9 PM")
+        let when = app.staticTexts["scout-when"]
+        XCTAssertTrue(when.waitForExistence(timeout: 5))
+        XCTAssertTrue(when.label.hasPrefix("Runs every 6 hours from 9 AM to 9 PM"), when.label)
+        goal.tap()
+        goal.press(forDuration: 1.2)
+        app.menuItems["Select All"].tap()
+        goal.typeText("Keep the desktop app moving every day at 8pm")
+        XCTAssertTrue(app.staticTexts["Runs every evening at 8 PM and does this each time"].waitForExistence(timeout: 5))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertFalse(app.buttons["Schedule"].exists, "nothing else sets it")
+        app.buttons["Save"].tap()
         let changed = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["leash"] as? String == "autonomous" }
-        XCTAssertNotNil(changed, "the leash is saved as it's changed")
-        app.buttons["Does it"].firstMatch.tap()
-        let rule = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["rules"] != nil }
-        XCTAssertEqual((rule?["settings"] as? [String: Any])?["rules"] as? [String: String], ["land": "does"])
-        app.buttons["Status report now"].tap()
-        XCTAssertNotNil(try frame { $0["type"] as? String == "_checkin" })
+        XCTAssertNotNil(changed, "Wait for review, off, is saved as the leash that merges")
+        XCTAssertEqual(changed?["brief"] as? String, "Keep the desktop app moving every day at 8pm")
+        XCTAssertEqual((changed?["settings"] as? [String: Any])?["max_threads"] as? Int, 4)
+    }
+
+    /// A retired one can be brought back or deleted for good.
+    func testARetiredScoutComesBackOrIsDeletedForGood() throws {
+        func retired(_ id: String, _ title: String, _ name: String) -> [String: Any] {
+            ["id": id, "title": title, "goal": title, "folder": "~", "chat": "", "status": "archived",
+             "scout": ["name": name, "hue": 205, "trait": "antenna"]]
+        }
+        try call("_scene", ["chats": [["chat": "c1", "title": "Groceries", "busy": false, "history_id": "h1"]], "history": ["c1": []],
+                            "projects": [["id": "p1", "title": "Widget", "goal": "Ship the widget", "folder": "~", "chat": "", "status": "active",
+                                          "scout": ["name": "Moss", "hue": 32, "trait": "sprout"]],
+                                         retired("p2", "Old site", "Fern"), retired("p3", "Photo sort", "Wren")]])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        let row = app.buttons["retired-scouts"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertEqual(row.label, "Retired, 2")
+        row.tap()
+        app.buttons["Photo sort options"].tap()
+        app.buttons["Delete for good"].tap()
+        let sure = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(sure.waitForExistence(timeout: 5), "it asks first")
+        sure.tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_project_delete" }?["project"] as? String, "p3")
+        XCTAssertTrue(app.buttons["Photo sort options"].waitForNonExistence(timeout: 5))
+        app.buttons["Old site options"].tap()
+        app.buttons["Bring back"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_project_resume" }?["project"] as? String, "p2")
+        XCTAssertEqual(try frame { $0["type"] as? String == "new" }?["project"] as? String, "p2", "back, its chat opens")
+    }
+
+    /// A scout's chat keeps its threads just above the composer, as the desktop does: what is running and for
+    /// how long, what waits its turn, and finished work with Merge and Close. A thread's preview is a line with
+    /// its picture under it, from history and as it arrives.
+    func testAScoutsChatKeepsItsThreadsInSightAndShowsTheirPreviews() throws {
+        let now = Date().timeIntervalSince1970
+        let projects: [[String: Any]] = [
+            ["id": "p1", "title": "Zombie models", "goal": "Make the zombies look real", "folder": "~/HouseAlwaysWins", "chat": "zc1",
+             "status": "active", "scout": ["name": "Bramble", "hue": 140, "trait": "curl"], "mood": "focused", "leash": "checkins",
+             "settings": ["leash": "checkins", "autonomy": "balanced"]],
+        ]
+        let threads: [[String: Any]] = [
+            ["id": "t1", "title": "The Dealer", "objective": "Build the Dealer", "state": "working", "activity": "rendering the face",
+             "branch": "vision/dealer-t1", "began_at": now - 250, "worked_s": 0, "created": 1, "updated": 5],
+            ["id": "t2", "title": "Hair and cloth", "objective": "Hair that moves", "state": "working", "queued": true,
+             "branch": "vision/hair-t2", "created": 2, "updated": 4],
+            ["id": "t3", "title": "Real stumps", "objective": "Stumps where limbs came off", "state": "ready_for_review",
+             "branch": "vision/stumps-t3", "last_result": ["status": "completed", "summary": "Stumps show bone and torn cloth"],
+             "created": 1, "updated": 3],
+            ["id": "t4", "title": "Old lighting pass", "objective": "Light the dead", "state": "resolved", "created": 1, "updated": 1],
+        ]
+        let shot = "C:\\Users\\me\\.local\\share\\vision\\projects\\p1\\previews\\1797800000000-t1.png"
+        let history: [[String: Any]] = [
+            ["role": "user", "text": "make the dealer look like he's been dead a week"],
+            ["role": "assistant", "text": "On it. One thread is on the Dealer's skin and eyes.", "duration_ms": 5200],
+            ["role": "note", "text": "The Dealer: first skin pass", "picture": shot, "thread": "t1"],
+        ]
+        try call("_scene", ["chats": [["chat": "zc1", "title": "Zombie models", "busy": false, "history_id": "h1", "project": "p1",
+                                       "folder": "~/HouseAlwaysWins"]],
+                            "history": ["zc1": history], "projects": projects, "threads": ["p1": threads]])
+        let app = launch(["--no-push", "-activeChatID", "zc1"])
+
+        let head = app.buttons["3 threads"]
+        XCTAssertTrue(head.waitForExistence(timeout: 10), "open threads are counted above the composer; a closed one isn't")
+        let dealer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "The Dealer, ")).firstMatch
+        XCTAssertTrue(dealer.waitForExistence(timeout: 5))
+        XCTAssertEqual(dealer.label, "The Dealer, Rendering the face", "a running thread says what it is doing")
+        XCTAssertTrue((dealer.value as? String ?? "").hasPrefix("4m "), "and for how long: \(dealer.value ?? "")")
+        XCTAssertTrue(app.buttons["Hair and cloth, Waiting to start"].exists, "one waiting its turn says so")
+        XCTAssertTrue(app.buttons["Real stumps, Ready for review"].exists)
+        XCTAssertTrue(app.buttons["Merge Real stumps"].exists, "finished work can be merged from the chat")
+        XCTAssertTrue(app.buttons["Close Real stumps"].exists)
+        XCTAssertFalse(app.buttons["Merge The Dealer"].exists, "nothing merges while it works")
+
+        // The preview: its line, and the picture under it.
+        XCTAssertTrue(text(app, containing: "The Dealer: first skin pass").waitForExistence(timeout: 5))
+        let pictures = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Picture, tap to preview"))
+        XCTAssertTrue(pictures.firstMatch.waitForExistence(timeout: 8), "a preview from history draws its picture")
+        try call("_push", ["type": "note", "chat": "zc1", "text": "The Dealer: eyes clouded, jaw slack",
+                           "picture": shot.replacingOccurrences(of: "1797800000000", with: "1797800600000"), "thread": "t1"])
+        XCTAssertTrue(text(app, containing: "eyes clouded").waitForExistence(timeout: 5), "one that arrives is added")
+        let both = expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: pictures)
+        wait(for: [both], timeout: 8)
+        shoot(app, "scout-dock-open")
+
+        // One shown while the phone was away: the machine has it and no reply came with it. Back in the app it
+        // is there, after the ones already on screen, and those aren't drawn twice.
+        XCUIDevice.shared.press(.home)
+        try call("_history", ["chat": "zc1", "rows": [["role": "note", "text": "The Dealer: wounds along the jaw",
+                                                         "picture": shot.replacingOccurrences(of: "1797800000000", with: "1797801200000"), "thread": "t1"]]])
+        app.activate()
+        XCTAssertTrue(text(app, containing: "wounds along the jaw").waitForExistence(timeout: 10), "a preview shown while the phone was away")
+        let three = expectation(for: NSPredicate(format: "count == 3"), evaluatedWith: pictures)
+        wait(for: [three], timeout: 8)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "The Dealer: first skin pass")).count, 1)
+
+        // Merge takes the row away and says so.
+        app.buttons["Merge Real stumps"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_thread_land" }?["thread"] as? String, "t3")
+        XCTAssertTrue(text(app, containing: "Merged “Real stumps”").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["2 threads"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Merge Real stumps"].exists)
+
+        // Folded, it is the count and what it's made of.
+        app.buttons["2 threads"].tap()
+        XCTAssertEqual(app.buttons["2 threads"].value as? String, "1 working, 1 waiting")
+        XCTAssertFalse(dealer.exists, "the rows fold away")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))   // the fold has settled
+        shoot(app, "scout-dock-folded")
+        app.buttons["2 threads"].tap()
+
+        // A row opens the thread's own page.
+        XCTAssertTrue(dealer.waitForExistence(timeout: 5))
+        dealer.tap()
+        XCTAssertTrue(app.textFields["Message this thread"].waitForExistence(timeout: 8), "the thread's page, with its field")
     }
 
     /// A project's chat with open threads shows one small pill saying so; a tap lists them, each with where
@@ -1232,13 +1771,14 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Ready for review"].waitForExistence(timeout: 5), "threads are grouped by state")
         XCTAssertTrue(app.staticTexts["Working"].exists)
 
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Storage")).firstMatch.tap()
+        // The row on the sheet: the chat under it lists the thread too, above its composer.
+        onScreen(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Storage"))).tap()
         let decided = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Decided")).firstMatch
         XCTAssertTrue(decided.waitForExistence(timeout: 5))
         decided.tap()   // folded until asked for
         XCTAssertTrue(text(app, containing: "Dates are stored in UTC").waitForExistence(timeout: 5), "its decisions")
-        app.buttons["Land"].firstMatch.tap()
-        app.sheets.buttons["Land"].firstMatch.tap()
+        app.buttons["Merge"].firstMatch.tap()
+        app.sheets.buttons["Merge"].firstMatch.tap()
         let landed = try frame { $0["type"] as? String == "_thread_land" }
         XCTAssertEqual(landed?["thread"] as? String, "t1")
         XCTAssertTrue(app.textFields["Message to carry it on"].waitForExistence(timeout: 5), "landed, it is closed")
@@ -1253,7 +1793,9 @@ final class FakeServerTests: XCTestCase {
         app.buttons["Project settings"].tap()
         XCTAssertTrue(app.textFields["Goal"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["Goal"].value as? String, "Add a calendar", "its goal, in its settings")
-        app.buttons["Pause"].tap()
+        let pause = app.buttons["Pause"]
+        for _ in 0..<3 where !pause.isHittable { app.swipeUp() }
+        pause.tap()
         XCTAssertNotNil(try frame { $0["type"] as? String == "_project_pause" })
         XCTAssertTrue(app.buttons["Resume"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
@@ -1316,6 +1858,29 @@ final class FakeServerTests: XCTestCase {
         row.tap()
         let back = try frame { $0["type"] as? String == "mode" && $0["mode"] as? String == "auto" }
         XCTAssertEqual(back?["chat"] as? String, "m1")
+    }
+
+    /// A scout's chat has its Threads at once in the "+" menu: it stays open while it's tapped, and saves once.
+    func testAScoutsThreadsAtOnceIsSetFromThePlusMenu() throws {
+        try call("_scene", ["chats": [["chat": "sc1", "title": "Desktop app", "busy": false, "history_id": "h1", "project": "p1", "mode": "auto"]],
+                            "history": ["sc1": []],
+                            "projects": [["id": "p1", "title": "Desktop app", "goal": "Keep it moving", "folder": "~", "chat": "sc1", "status": "active",
+                                          "scout": ["name": "Atlas", "hue": 205, "trait": "antenna"], "settings": ["max_threads": 9]]]])
+        let app = launch()
+        let plus = app.buttons["Add attachment"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 10))
+        plus.tap()
+        let more = app.buttons["More threads"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        more.tap()
+        XCTAssertTrue(app.staticTexts["Threads at once, 11"].waitForExistence(timeout: 3))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "scout-plus"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let saved = try frame { $0["type"] as? String == "_post_projects" }
+        XCTAssertEqual((saved?["settings"] as? [String: Any])?["max_threads"] as? Int, 11, "only where it ended up is sent")
     }
 
     /// A Vision from before modes says nothing about one, and the menu has no plan row.

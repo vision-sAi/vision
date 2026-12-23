@@ -29,7 +29,7 @@ struct Message: Identifiable, Equatable {
     var shellOutput = ""                 // a shell row: what the command printed (the end of it)
     var shellCode: Int?                  // …its exit code; nil while it runs, or when it was stopped
     var shellRunning = false
-    var checkin: CheckinCard?            // a scout's check-in (role note): drawn as a card with `text` as its report
+    var picture: String?                 // a note with a picture: a scout's thread showing its work so far (a file on the machine)
 
     init(id: UUID = UUID(), role: Role, text: String, status: String = "", streaming: Bool = false, isError: Bool = false,
          images: [UIImage] = [], imagePaths: [String] = [], files: [String] = []) {
@@ -461,9 +461,9 @@ enum ReplyPart: Hashable {
 }
 
 extension Message {
-    /// `![caption](/abs/path.png)` (or `~/…`, `file:///…`): a picture on the machine the reply wants shown.
+    /// `![caption](/abs/path.png)` (or `~/…`, `C:\…`, `file:///…`): a picture on the machine the reply wants shown.
     private static let replyImage = try! NSRegularExpression(
-        pattern: #"!\[([^\]\n]*)\]\(\s*<?(?:file://)?((?:/|~/)[^)>\n]+?\.(?:png|jpe?g|gif|webp|heic))>?\s*\)"#,
+        pattern: #"!\[([^\]\n]*)\]\(\s*<?(?:file:///(?=[A-Za-z]:)|file://)?((?:/|~/|[A-Za-z]:[/\\])[^)>\n]+?\.(?:png|jpe?g|gif|webp|heic))>?\s*\)"#,
         options: [.caseInsensitive])
 
     /// The reply split into prose, pictures and settled question forms, in order. While it streams, a picture still being
@@ -569,6 +569,25 @@ struct QuestionForm: Identifiable {
     let questions: [Question]
 }
 
+/// A `/goal` a chat is working toward (vision/goal.py): what must be true, and which reply it is on.
+struct ChatGoal: Equatable {
+    let condition: String
+    let turn: Int
+    let max: Int
+
+    init?(_ ev: [String: Any]?) {
+        guard let ev, let condition = ev["condition"] as? String, let turn = ev["turn"] as? Int, let max = ev["max"] as? Int else { return nil }
+        self.condition = condition
+        self.turn = turn
+        self.max = max
+    }
+
+    /// Whether what's typed is a `/goal` message (not `/goals …`).
+    static func typed(_ text: String) -> Bool {
+        text.range(of: #"^\s*/goal(\s|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
 /// One chat as the machine reports it (the `chat` frame / an entry of `hello.chats`).
 struct ChatInfo: Identifiable, Equatable {
     private(set) var id: String
@@ -591,7 +610,7 @@ struct ChatInfo: Identifiable, Equatable {
     var userText: String
     var queued: [String]       // messages waiting behind the reply on the machine, oldest first
     var shellRunning = false   // a shell-mode command is running in this chat's folder: the stop button stops it
-    var suggestion = ""        // the message the machine guesses comes next (vision/suggest.py): the empty composer's grey text
+    var goal: ChatGoal?        // the /goal under way: the composer turns teal
     var project = ""           // the project this is the chat of ("" for an ordinary chat, or from an older Vision)
     var pinned = false         // pinned to the top of the list, the same on every app (the machine keeps it)
     var created: Double
@@ -649,8 +668,8 @@ struct ChatInfo: Identifiable, Equatable {
         elapsedMs = ev["elapsed_ms"] as? Int ?? 0
         userText = ev["user_text"] as? String ?? ""
         queued = ev["queued"] as? [String] ?? []
-        suggestion = ev["suggestion"] as? String ?? ""
         shellRunning = ev["shell_running"] as? Bool ?? false
+        goal = ChatGoal(ev["goal"] as? [String: Any])
         project = ev["project"] as? String ?? ""
         pinned = ev["pinned"] as? Bool ?? false
         created = ev["created"] as? Double ?? 0
@@ -692,12 +711,16 @@ struct ProjectInfo: Identifiable, Equatable {
     var mood: String
     /// on_call | checkins | autonomous (its autonomy, from an older Vision).
     var leash: String
-    var rules: [ScoutRule]
-    /// What it asked leave to run, still waiting on you.
-    var approvals: [ScoutApproval]
     var checkin: ScoutCheckins?
+    /// The goal with when it runs, as one sentence to edit; nil from a Vision that keeps them apart.
+    var brief: String?
 
     var isPaused: Bool { status == "paused" }
+    /// What it's for, in a few words: what the lists call it.
+    var task: String {
+        let said = title.isEmpty ? goal.components(separatedBy: "\n").first ?? "" : title
+        return said.isEmpty ? "Untitled scout" : said
+    }
     /// The scout's name, or the project's title before scouts.
     var name: String { scout.name.isEmpty ? (title.isEmpty ? "Untitled scout" : title) : scout.name }
 
@@ -717,9 +740,8 @@ struct ProjectInfo: Identifiable, Equatable {
         scout = ScoutLook(ev["scout"] as? [String: Any] ?? [:])
         mood = ev["mood"] as? String ?? "asleep"
         leash = ev["leash"] as? String ?? settings.leash
-        rules = (ev["rules"] as? [[String: Any]] ?? []).compactMap(ScoutRule.init)
-        approvals = (ev["approvals"] as? [[String: Any]] ?? []).compactMap(ScoutApproval.init)
         checkin = (ev["checkin"] as? [String: Any]).map(ScoutCheckins.init)
+        brief = ev["brief"] as? String
     }
 }
 
@@ -748,101 +770,44 @@ struct ScoutLook: Equatable {
 /// What one sentence would make as a scout (POST /scouts/draft).
 struct ScoutDraft: Equatable {
     var goal: String
-    /// "Reports every morning at 8:00", "Works only when you ask".
+    /// "Runs every morning at 8 AM and does this each time", "Runs when you start it".
     var words: String
     var look: ScoutLook
-    /// When it reports; nil: only when asked.
-    var reports: ScoutCheckins.Schedule?
-    /// What POST …/checkins takes, as the draft has it.
-    var reportsJSON: [String: Any] {
-        guard let r = reports else { return ["repeat": "off"] }
-        var body: [String: Any] = ["repeat": r.repeatKind]
-        if r.repeatKind == "every" { body["every_minutes"] = r.everyMinutes } else { body["time"] = r.time }
-        if r.repeatKind == "weekly" { body["weekday"] = r.weekday }
-        return body
-    }
 
     init(_ d: [String: Any]) {
         goal = d["goal"] as? String ?? ""
         words = d["words"] as? String ?? ""
         look = ScoutLook(d["scout"] as? [String: Any] ?? [:])
-        if let r = d["reports"] as? [String: Any], let kind = r["repeat"] as? String, kind != "off" {
-            reports = .init(repeatKind: kind, time: r["time"] as? String ?? "08:00", everyMinutes: r["every_minutes"] as? Int ?? 120,
-                            enabled: true, weekday: r["weekday"] as? Int ?? 0)
-        }
     }
 }
 
-/// One thing a scout is waiting on you for (GET /needs): a request to run something, a question, or finished work.
+/// A piece of a scout's finished work (GET /needs), for To review.
 struct NeedItem: Equatable, Identifiable {
-    enum Kind: String { case approval, question, review }
-    let kind: Kind
-    /// The approval's id, or the thread's.
+    /// The thread's id.
     let id: String
     var project: String
+    /// What the scout is for, in a few words ("" from an older Vision).
+    var task: String
     var look: ScoutLook
     var title: String
     var text: String
-    var tool: String
     var canApply: Bool
     var at: Double
 
+    /// nil for anything but finished work: an older Vision also lists requests and questions.
     init?(_ d: [String: Any]) {
-        guard let kind = Kind(rawValue: d["kind"] as? String ?? ""), let id = d["id"] as? String, let project = d["project"] as? String else { return nil }
-        (self.kind, self.id, self.project) = (kind, id, project)
+        guard d["kind"] as? String == "review", let id = d["id"] as? String, let project = d["project"] as? String else { return nil }
+        (self.id, self.project) = (id, project)
+        task = d["task"] as? String ?? ""
         look = ScoutLook(d)
         title = d["title"] as? String ?? ""
         text = d["text"] as? String ?? ""
-        tool = d["tool"] as? String ?? ""
         canApply = d["can_apply"] as? Bool ?? false
         at = (d["at"] as? NSNumber)?.doubleValue ?? 0
     }
 }
 
-/// One action a scout may take, and whether it does it, asks first or never does (projects.py ACTIONS).
-struct ScoutRule: Equatable, Identifiable {
-    let action: String
-    var label: String
-    /// does | asks | never
-    var rule: String
-    /// Set by the user, not the leash's default.
-    var set: Bool
-    var id: String { action }
-
-    init?(_ d: [String: Any]) {
-        guard let action = d["action"] as? String else { return nil }
-        self.action = action
-        label = d["label"] as? String ?? action
-        rule = d["rule"] as? String ?? "asks"
-        set = d["set"] as? Bool ?? false
-    }
-}
-
-/// A scout asking leave to run something a rule says asks first (projects.py approvals).
-struct ScoutApproval: Equatable, Identifiable {
-    let id: String
-    /// The thread that asked, or "coordinator" (the scout itself).
-    var target: String
-    /// Who asks: the thread's title, or the scout's name.
-    var title: String
-    var tool: String
-    var command: String
-    var action: String
-    var created: Double
-
-    init?(_ d: [String: Any]) {
-        guard let id = d["id"] as? String, (d["state"] as? String ?? "pending") == "pending" else { return nil }
-        self.id = id
-        target = d["target"] as? String ?? ""
-        title = d["title"] as? String ?? ""
-        tool = d["tool"] as? String ?? ""
-        command = d["command"] as? String ?? ""
-        action = d["action"] as? String ?? ""
-        created = d["created"] as? Double ?? 0
-    }
-}
-
-/// When a scout checks in: its schedule (nil: none), the last check-in, and when the running one started.
+/// A scout's schedule (nil: none), when it last ran on it, and when the run under way started.
 struct ScoutCheckins: Equatable {
     struct Schedule: Equatable {
         /// daily | weekdays | weekly | every
@@ -852,33 +817,45 @@ struct ScoutCheckins: Equatable {
         var enabled: Bool
         var nextRun: Double?
         var weekday: Int = 0   // 0 = Monday, weekly only
+        /// every: when it starts each day and when it stops ("HH:MM"; "" for any time).
+        var from = ""
+        var until = ""
+
+        /// "20:00" as this phone writes times: "8:00 PM".
+        static func clock(_ hhmm: String) -> String {
+            let parts = hhmm.split(separator: ":").compactMap { Int($0) }
+            let at = Calendar.current.date(bySettingHour: parts.first ?? 8, minute: parts.count > 1 ? parts[1] : 0, second: 0, of: Date())
+            return (at ?? Date()).formatted(date: .omitted, time: .shortened)
+        }
     }
 
     var schedule: Schedule?
     var lastStarted: Double?
-    var lastNeeds: Int
     var running: Double?
 
     init(_ d: [String: Any]) {
         if let s = d["schedule"] as? [String: Any] {
             schedule = Schedule(repeatKind: s["repeat"] as? String ?? "daily", time: s["time"] as? String ?? "08:00",
                                 everyMinutes: s["every_minutes"] as? Int ?? 120, enabled: s["enabled"] as? Bool ?? true,
-                                nextRun: s["next_run"] as? Double, weekday: s["weekday"] as? Int ?? 0)
+                                nextRun: s["next_run"] as? Double, weekday: s["weekday"] as? Int ?? 0,
+                                from: s["from"] as? String ?? "", until: s["until"] as? String ?? "")
         }
         let last = d["last"] as? [String: Any]
         lastStarted = last?["started"] as? Double
-        lastNeeds = last?["needs_you"] as? Int ?? 0
         running = d["running"] as? Double
     }
 
-    /// "every morning at 8:00", "weekdays at 9:00", "every 2 hours", "off".
+    /// "every morning at 8:00 AM", "weekdays at 9:00 AM", "every 2 hours from 9:00 AM to 11:00 PM", "off".
     var words: String {
         guard let s = schedule, s.enabled else { return "off" }
-        let at = s.time.hasPrefix("0") ? String(s.time.dropFirst()) : s.time
+        let at = Schedule.clock(s.time)
         switch s.repeatKind {
         case "every":
             let m = s.everyMinutes
-            return m % 60 != 0 ? "every \(m) minutes" : m == 60 ? "every hour" : "every \(m / 60) hours"
+            let often = m % 60 != 0 ? "every \(m) minutes" : m == 60 ? "every hour" : "every \(m / 60) hours"
+            if s.from.isEmpty { return often }
+            return s.until.isEmpty ? "\(often), starting at \(Schedule.clock(s.from))"
+                : "\(often) from \(Schedule.clock(s.from)) to \(Schedule.clock(s.until))"
         case "weekdays": return "weekdays at \(at)"
         case "weekly": return "weekly at \(at)"
         default:
@@ -968,13 +945,24 @@ struct ProjectThread: Codable, Identifiable, Hashable {
     var paused: Bool
     /// What the user last told it directly (the phone's field, a terminal), until it next stops.
     var told: String?
+    /// When the go under way began (0: none is), and the seconds it worked in the goes before.
+    var beganAt: Double
+    var workedS: Double
+    var tokensIn: Int
+    /// Out of usage: when it tries again (0: it isn't waiting).
+    var retryAt: Double
+    /// The model it is being moved to.
+    var nextModel: String?
+    /// When its work was merged (0: it wasn't).
+    var landed: Double
     /// Every run so far, oldest first: only in the full views (GET), never in a frame.
     var runs: [ThreadRun]?
 
     enum CodingKeys: String, CodingKey {
         case id, project, title, objective, state, queued, edits, provider, model, effort, workdir, folder, branch, worktree,
-             created, updated, activity, tools, question, error, note, runs, paused, told
+             created, updated, activity, tools, question, error, note, runs, paused, told, landed
         case runID = "run_id", sessionID = "session_id", lastResult = "last_result", tokensOut = "tokens_out"
+        case beganAt = "began_at", workedS = "worked_s", tokensIn = "tokens_in", retryAt = "retry_at", nextModel = "next_model"
     }
 
     var isOpen: Bool { state != "resolved" }
@@ -1014,6 +1002,12 @@ struct ProjectThread: Codable, Identifiable, Hashable {
         tokensOut = c.lenient(.tokensOut, 0)
         paused = c.lenient(.paused, false)
         told = c.lenient(.told)
+        beganAt = c.lenient(.beganAt, 0)
+        workedS = c.lenient(.workedS, 0)
+        tokensIn = c.lenient(.tokensIn, 0)
+        retryAt = c.lenient(.retryAt, 0)
+        nextModel = c.lenient(.nextModel)
+        landed = c.lenient(.landed, 0)
         runs = c.lenient(.runs)
     }
 
@@ -1254,18 +1248,7 @@ struct HistoryItem: Decodable {
     let output: String?        // a shell row: what the command printed
     let code: Int?             // …and its exit code (null: stopped)
     let running: Bool?
-    let label: String?         // a check-in row: "Morning check-in"…
-    let started: Double?
-    let ended: Double?
-    let needs_you: Int?
-}
-
-/// A scout's check-in as the chat shows it.
-struct CheckinCard: Equatable {
-    var label: String
-    var started: Double?
-    var ended: Double?
-    var needsYou: Int
+    let picture: String?       // a note: the picture a scout's thread showed with it
 }
 
 /// A tool call as the machine keeps it with a past reply (the same fields as a live `tool` frame).
@@ -1363,6 +1346,10 @@ struct ModelCatalogue: Decodable {
     let efforts: [Entry]
     let current: String
     let effort: String
+    /// GET /defaults only: where new chats start (its path, and as it reads) and their mode, "auto" or "plan".
+    var workdir: String? = nil
+    var folder: String? = nil
+    var mode: String? = nil
 }
 
 /// The voices the machine can speak in now ("designed", "cloned" or nothing as the note) and the one in use.
@@ -1398,15 +1385,27 @@ struct SessionRow: Decodable, Identifiable {
 
     /// A photo sent as the first message titles the chat "[Attached image: /long/path…]"; show
     /// "Photo" or "File" (plus whatever was typed with it) instead of the machine's file path.
+    /// Wherever the attachment sits ("why [Attached image: C:\…]" too), and a tag cut off by the
+    /// title's length limit, without its closing bracket, goes as well.
     var displayTitle: String {
-        guard title.hasPrefix("[Attached") else { return title.isEmpty ? "Untitled" : title }
-        let kind = title.hasPrefix("[Attached file") ? "File" : "Photo"
-        guard let end = title.firstIndex(of: "]") else { return kind }
-        let rest = title[title.index(after: end)...].trimmingCharacters(in: .whitespaces)
-        return rest.isEmpty ? kind : rest
+        guard hasAttachment else { return title.isEmpty ? "Untitled" : title }
+        var rest = title
+        while let start = rest.range(of: "[Attached") {
+            let end = rest[start.upperBound...].firstIndex(of: "]").map { rest.index(after: $0) } ?? rest.endIndex
+            rest.replaceSubrange(start.lowerBound..<end, with: " ")
+        }
+        let words = rest.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if !words.isEmpty { return words }
+        return title.hasPrefix("[Attached file") ? "File" : "Photo"
     }
 
-    var hasAttachment: Bool { title.hasPrefix("[Attached") }
+    var hasAttachment: Bool { title.contains("[Attached") }
+
+    /// "Opus 5.5" for the row: the effort is left to the chat itself.
+    var modelLabel: String {
+        guard let model, !model.isEmpty else { return ProviderStyle.title(provider) }
+        return model
+    }
 
     /// Epoch seconds for ordering: the timestamp, else estimated from the age text an older
     /// machine sends ("just now", "12 min ago", "3 h ago", "yesterday", "4 days ago", "Sep 12").
@@ -1502,12 +1501,27 @@ struct UsageReport: Decodable {
         let provider: String
         let label: String
         let plan: String?
-        let windows: [Window]
+        var windows: [Window]
         var banked: Banked? = nil  // absent from older machines
         let notes: [String]
-        let source: String?
+        var source: String?
         let at: Double?
-        let error: String?
+        var error: String?
+    }
+
+    /// Windows a reply said the fill of (a "done" frame's usage), in place of the ones read before; the rest stay.
+    mutating func take(seen windows: [Window], of provider: String) -> Bool {
+        guard !windows.isEmpty, let i = providers.firstIndex(where: { $0.provider == provider }) else { return false }
+        for window in windows {
+            if let j = providers[i].windows.firstIndex(where: { $0.label == window.label }) {
+                providers[i].windows[j] = window
+            } else {
+                providers[i].windows.append(window)
+            }
+        }
+        providers[i].source = "live"
+        providers[i].error = nil
+        return true
     }
 
     var providers: [Provider]
@@ -1551,13 +1565,14 @@ struct ScheduledTask: Codable, Identifiable, Hashable {
     var lastChat: String? = nil
     var workdir: String? = nil         // the folder a run works in; nil or "" is the machine's default
     var kind: String? = nil            // "reminder": the words come back as they are, no model runs (set from a chat);
-                                       // "checkin": a scout's status report, kept and edited on the scout, not here
+                                       // "checkin": a scout's schedule, kept and edited on the scout, not here
+    var chat: String? = nil            // the chat it was set from: it fires there while that chat is open
 
     var isReminder: Bool { kind == "reminder" }
-    var isScoutReport: Bool { kind == "checkin" }
+    var isScoutRun: Bool { kind == "checkin" }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, prompt, time, date, weekday, enabled, kind, workdir
+        case id, title, prompt, time, date, weekday, enabled, kind, chat, workdir
         case repeatRule = "repeat", lastRun = "last_run", nextRun = "next_run", lastChat = "last_chat"
     }
 
@@ -1565,6 +1580,8 @@ struct ScheduledTask: Codable, Identifiable, Hashable {
         var b: [String: Any] = ["title": title, "prompt": prompt, "repeat": repeatRule, "time": time, "enabled": enabled,
                                 "workdir": workdir ?? ""]
         if !id.isEmpty { b["id"] = id }
+        if id.isEmpty, let kind { b["kind"] = kind }
+        if id.isEmpty, let chat { b["chat"] = chat }
         if let date { b["date"] = date }
         if let weekday { b["weekday"] = weekday }
         return b
@@ -1615,7 +1632,7 @@ enum ClientError: LocalizedError {
     }
 }
 
-/// A queued message taken back to edit: its text and attachments, for the composer.
+/// A message taken back to edit: its text and attachments, for the composer.
 struct EditDraft: Equatable {
     let text: String
     let attachments: [Attachment]

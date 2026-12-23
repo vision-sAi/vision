@@ -36,6 +36,7 @@ class CleanTest(unittest.TestCase):
         self.assertEqual((edited["id"], edited["title"], edited["goal"], edited["instructions"]), (p["id"], "T", "g", ""))
         self.assertEqual(edited["settings"]["max_threads"], 5)
         self.assertEqual(edited["settings"]["notify"], "needs_you")
+        self.assertEqual(clean({"settings": {"max_threads": 40}}, p)["settings"]["max_threads"], 40, "no upper limit")
 
     def test_bad_settings_and_status_are_refused(self):
         for body in ({"goal": "g", "settings": {"max_threads": 0}}, {"goal": "g", "settings": {"notify": "loud"}},
@@ -50,7 +51,7 @@ class PromptSectionTest(unittest.TestCase):
         self.assertEqual(prompt_section(None), "")
         p = clean({"goal": "Fix the build", "title": "Build", "instructions": "Never push.", "workdirs": ["/a", "/b"]})
         text = prompt_section(p)
-        self.assertIn('project "Build"', text)
+        self.assertNotIn("Build", text)  # the title can be written while the first turn runs: it mustn't restart it
         self.assertIn("Goal: Fix the build", text)
         self.assertIn("Never push.", text)
         self.assertIn(f"{A}, {B}", text)
@@ -72,24 +73,39 @@ class CoordinatorTest(unittest.TestCase):
         self.assertIn("is set to `When asked`", ask)
         self.assertIn("at most 5 at once", ask)
         self.assertIn("vision thread land", ask)
-        self.assertIn("Land only when the user has said to", ask)
+        self.assertIn("Don't land or merge anything on your own", ask)
         free = prompt_section(clean({"goal": "g", "settings": {"autonomy": "free", "updates": "needs_you"}}))
-        self.assertIn("is set to `On its own`", free)
-        self.assertIn("Land only when the user has said to", free)  # landing asks first on every leash by default
+        self.assertIn("You're set to `Merge when done`", free)
+        self.assertIn("merge it yourself", free)
+        waits = prompt_section(clean({"goal": "g"}))
+        self.assertIn("You're set to `Wait for review`", waits)
+        self.assertIn("Don't land or merge anything on your own", waits)
+        for text in (free, waits):  # neither stops to ask
+            self.assertIn("Never end a turn with a question", text)
+            self.assertIn("Nobody needs to answer for you to go on", text)
+            self.assertNotIn("reports in a row without a word", text)
+        self.assertNotIn("Never end a turn with a question", ask)
+        self.assertIn(f"After {projects.AUTO_STEPS} reports in a row without a word", ask)
+        for text in (ask, free):  # what every scout is told, whatever it may do alone
+            self.assertIn("Do what the goal says, then stop.", text)
+            self.assertIn("Work is run before it's pushed or becomes a pull request", text)
+            self.assertIn("is yours to get going again", text)
+            self.assertIn("stopped by hand stays stopped", text)
+            self.assertIn("Use as few threads as the work needs.", text)
         landing = prompt_section(clean({"goal": "g", "settings": {"autonomy": "free", "rules": {"land": "does"}}}))
-        self.assertIn("Land a thread once its checks passed", landing)
+        self.assertIn("merge it yourself", landing)
         self.assertIn("Updates are `needs_you`", free)
 
     def test_the_status_block_lists_threads_memory_and_library(self):
         p = clean({"goal": "g"})
         threads = [{"id": "a1", "title": "Tests", "state": "working", "activity": "running pytest", "branch": "vision/x/tests-a1"},
-                   {"id": "b2", "title": "Docs", "state": "waiting_on_you", "question": "Which style?", "told": "use the old one"},
+                   {"id": "b2", "title": "Docs", "state": "idle", "error": "Which style?", "told": "use the old one"},
                    {"id": "c3", "title": "Old", "state": "resolved"}]
         block = projects.status_block(p, threads, ["- 2026-10-11: SQLite, not Postgres (thread Storage)"],
                                       [{"name": "plan.md", "path": "/w/plan.md"}])
         self.assertTrue(block.startswith(projects.STATUS_OPEN) and block.endswith(projects.STATUS_CLOSE))
         self.assertIn("- a1 · working (running pytest) · Tests · vision/x/tests-a1", block)
-        self.assertIn("b2 · waiting on you · Docs · Which style?", block)
+        self.assertIn("b2 · idle · Docs · Which style?", block)
         self.assertIn("the user told it directly: “use the old one”", block)
         self.assertIn("Closed: 1 (Old)", block)
         self.assertIn("SQLite, not Postgres", block)
@@ -103,10 +119,10 @@ class CoordinatorTest(unittest.TestCase):
     def test_a_report_shows_one_line_and_carries_the_results(self):
         done = {"id": "a1", "title": "Tests", "state": "ready_for_review", "branch": "vision/x/tests-a1",
                 "last_result": {"status": "completed", "summary": "All green.", "changes": ["a.py"], "question": None}}
-        asks = {"id": "b2", "title": "Docs", "state": "waiting_on_you", "question": "Which style?"}
-        text = projects.report_message([done, asks], step=1)
+        stuck = {"id": "b2", "title": "Docs", "state": "idle", "error": "Which style?"}
+        text = projects.report_message([done, stuck], step=1)
         note = projects.report_note(text)
-        self.assertEqual(note, "2 threads stopped: “Tests” is ready for review: All green. · “Docs” needs you: Which style?")
+        self.assertEqual(note, "2 threads stopped: “Tests” is ready for review · “Docs” stopped: Which style?")
         self.assertIn('"branch": "vision/x/tests-a1"', text)
         self.assertIn('"changes": [', text)
         self.assertNotIn('"question": null', text)  # empty fields stay out
@@ -115,6 +131,9 @@ class CoordinatorTest(unittest.TestCase):
         self.assertIsNone(projects.report_note("[Thread] not one"))
         capped = projects.report_message([done], step=projects.AUTO_STEPS)
         self.assertIn("don't start or continue any thread now", capped)
+        alone = projects.report_message([done], step=projects.AUTO_STEPS + 5, alone=True)
+        self.assertNotIn("don't start or continue any thread now", alone)  # left on its own, it isn't stopped to ask
+        self.assertIn("Review this and decide what's next", alone)
 
     def test_reports_read_back_from_a_session_as_notes(self):
         from vision.sessions import _append_turn
@@ -137,15 +156,15 @@ class CoordinatorTest(unittest.TestCase):
         self.assertIn(warning, projects.status_block(clean({"goal": "g"}), working, [], warning=warning))
 
     def test_the_push_rule(self):
-        self.assertTrue(projects.should_push("needs_you", "needs_you"))
+        self.assertTrue(projects.should_push("needs_you", "review"))
         self.assertTrue(projects.should_push("needs_you", "failed"))
         self.assertFalse(projects.should_push("needs_you", "failed", last="failed"))  # still failing: once is enough
         self.assertTrue(projects.should_push("needs_you", "failed", last="done"))
         self.assertFalse(projects.should_push("needs_you", "done"))
         self.assertTrue(projects.should_push("all", "done"))
-        self.assertFalse(projects.should_push("none", "needs_you"))
+        self.assertFalse(projects.should_push("none", "review"))
         self.assertEqual(projects.push_kind({"state": "idle", "last_result": {"status": "blocked"}}), "failed")
-        self.assertEqual(projects.push_kind({"state": "ready_for_review"}), "done")
+        self.assertEqual(projects.push_kind({"state": "ready_for_review"}), "review")
 
     def test_memory_is_dated_deduped_capped_and_forgettable(self):
         with tempfile.TemporaryDirectory() as d:
@@ -168,6 +187,73 @@ class CoordinatorTest(unittest.TestCase):
                 shown = projects.memory_shown(lines)
             self.assertEqual(shown[-1], lines[-1])
             self.assertLess(len(shown), len(lines))
+
+
+class PreviewsTest(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.folder = Path(d.name) / "p1"
+        self.shot = Path(d.name) / "shot.png"
+        self.shot.write_bytes(b"png")
+
+    def test_two_kept_in_the_same_instant_have_files_of_their_own(self):
+        with patch.object(projects.time, "time", return_value=1_797_800_000.0):
+            kept = [projects.add_preview(self.folder, {"id": "aa", "title": "Dealer"}, self.shot, str(n))[0] for n in range(3)]
+        self.assertEqual(len({p["path"] for p in kept}), 3)
+        self.assertTrue(all(Path(p["path"]).is_file() for p in kept))
+
+    def test_kept_copies_are_capped_and_the_oldest_go(self):
+        with patch.object(projects, "PREVIEW_KEEP", 2):
+            first, dropped = projects.add_preview(self.folder, {"id": "aa", "title": "Dealer"}, self.shot, "  one\n two ")
+            self.assertEqual((first["caption"], dropped), ("one two", []))
+            projects.add_preview(self.folder, {"id": "aa", "title": "Dealer"}, self.shot, "two")
+            _, dropped = projects.add_preview(self.folder, {"id": "bb", "title": "Chaser"}, self.shot, "")
+        self.assertEqual(dropped, [first["path"]])
+        self.assertFalse(Path(first["path"]).exists())
+        kept = projects.previews(self.folder)
+        self.assertEqual([(p["thread"], p["caption"]) for p in kept], [("aa", "two"), ("bb", "")])
+        self.assertTrue(all(Path(p["path"]).is_file() for p in kept))
+        self.assertEqual(projects.preview_text(kept[1]), "Chaser")
+
+    def test_a_reloaded_chat_gets_its_previews_back_where_they_were(self):
+        rows = [{"role": "user", "text": "make him  look dead"}, {"role": "assistant", "text": "On it."},
+                {"role": "user", "text": "and the eyes"}, {"role": "assistant", "text": "Clouding them."}]
+        now = 1_000_000.0
+        recs = [dict(at=now - 50, thread="aa", title="Dealer", caption="skin", path=str(self.shot), after=projects.row_mark(rows[1])),
+                dict(at=now - 40, thread="aa", title="Dealer", caption="eyes", path=str(self.shot) + "2", after=projects.row_mark(rows[1])),
+                dict(at=now - 30, thread="aa", title="Dealer", caption="gone", path=str(self.shot) + "-missing", after=""),
+                dict(at=now - 20, thread="bb", title="Chaser", caption="run", path=str(self.shot) + "3", after="user:not-in-this-chat"),
+                dict(at=now - 3 * 86400, thread="bb", title="Chaser", caption="old", path=str(self.shot) + "4", after="user:not-in-this-chat")]
+        for n in "234":
+            Path(str(self.shot) + n).write_bytes(b"png")
+        out = projects.with_previews(rows, recs, now=now)
+        self.assertEqual([r.get("text") for r in out],
+                         ["make him  look dead", "On it.", "Dealer: skin", "Dealer: eyes", "and the eyes", "Clouding them.", "Chaser: run"])
+        self.assertEqual(out[2], {"role": "note", "text": "Dealer: skin", "picture": str(self.shot), "thread": "aa"})
+        self.assertEqual(projects.with_previews(out, recs, now=now), out)  # one already there isn't added twice
+        # Whitespace laid out differently by a reload still finds its row.
+        self.assertEqual(projects.row_mark({"role": "user", "text": "make him look\n dead"}), projects.row_mark(rows[0]))
+
+    def test_the_coordinator_is_told_the_newest_few(self):
+        now = 1_000_000.0
+        recs = [dict(at=now - 2 * 86400, thread="aa", title="Dealer", caption="stale", path="/p/0.png")]
+        recs += [dict(at=now - 120 * (7 - n), thread="aa", title="Dealer", caption=f"pass {n}", path=f"/p/{n}.png") for n in range(1, 8)]
+        lines = projects.previews_shown(recs, now=now)
+        self.assertEqual(lines[0], "- aa · Dealer · “pass 7” · just now · /p/7.png")
+        self.assertEqual(lines[1], "- aa · Dealer · “pass 6” · 2 min ago · /p/6.png")
+        self.assertEqual(len(lines), 5)
+        self.assertFalse(any("stale" in line for line in lines))
+        with patch.object(projects.time, "time", return_value=now):
+            block = projects.status_block({"id": "p1"}, [], [], [{"name": "7.png", "path": "/p/7.png"}, {"name": "plan.md", "path": "/p/plan.md"}], shows=recs)
+        self.assertIn("- aa · Dealer · “pass 7” · just now · /p/7.png", block)
+        self.assertIn("Library (newest): plan.md (/p/plan.md)", block)
+        self.assertNotIn("7.png (/p/7.png)", block)
+
+    def test_the_coordinator_is_told_what_to_do_with_a_reaction(self):
+        text = prompt_section({"id": "p1", "title": "Cast", "goal": "Dress the dealer", "settings": dict(SETTINGS)})
+        self.assertIn("Threads show the user previews as they work", text)
+        self.assertIn("pass it on to that thread at once with `vision thread tell <id>", text)
 
 
 class StoreTest(unittest.TestCase):
@@ -434,6 +520,31 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(both, [second, second])
         self.assertEqual(second.workdir, os.getcwd())  # the folder went: the default one
 
+    def test_send_reaches_a_busy_coordinator_and_queues_once_if_it_cannot_take_it(self):
+        import asyncio
+        from unittest.mock import Mock
+
+        p = self.hub.projects.upsert({"goal": "Check the build", "workdir": str(self.tmp / "work")})
+
+        async def go():
+            chat = await self.hub.open_project_chat(p)
+            chat.busy, chat._driver = True, chat.brain
+            chat.brain.steer = Mock(side_effect=[True, False])
+            with patch.object(chat, "post") as post, patch.object(self.hub, "post"):
+                for text in ("Why five runs?", "Check the last log too"):
+                    await self.hub.handle(None, {"type": "message", "chat": chat.id, "text": text})
+                self.assertEqual([c.args[0] for c in chat.brain.steer.call_args_list], ["Why five runs?", "Check the last log too"])
+                post.assert_called_once_with({"type": "steered", "text": "Why five runs?"})
+                self.assertEqual(chat.summary()["queued"], ["Check the last log too"])
+                # A driver with replay can acknowledge before its write returns.
+                chat.brain.take_untaken_steers = lambda: []
+                chat.brain.steer = lambda text: chat._steer_landed(text) or True
+                await self.hub.handle(None, {"type": "message", "chat": chat.id, "text": "How far along?"})
+                self.assertEqual(chat.summary()["sent"], [])
+                self.assertEqual(chat.summary()["queued"], ["Check the last log too"])
+
+        asyncio.run(go())
+
     def test_two_phones_opening_at_once_get_one_chat(self):
         import asyncio
 
@@ -445,6 +556,84 @@ class ServerTest(unittest.TestCase):
         a, b = asyncio.run(go())
         self.assertIs(a, b)
         self.assertEqual(len(self.hub.chats), 1)
+
+    def _open_while_editing(self, project, *edits):
+        """One edit just before each preparation returns. The last edit needs no retry."""
+        import asyncio
+
+        prepare = self.hub._prepare_chat
+        changes = iter(edits)
+
+        def edited(*args):
+            ready = prepare(*args)
+            if change := next(changes, None):
+                self.hub.projects.upsert({"id": project["id"], **change})
+            return ready
+
+        async def go():
+            return await asyncio.gather(self.hub.open_project_chat(project), self.hub.open_project_chat(project))
+
+        warmed = []
+        with patch.object(self.hub, "_prepare_chat", side_effect=edited) as preparing, \
+                patch("vision.providers.settle", return_value=""), \
+                patch("vision.server.warm_soon", lambda brain: warmed.append((brain, brain.project_prompt))):
+            a, b = asyncio.run(go())
+        self.assertIs(a, b)
+        self.assertEqual(list(self.hub.chats), [a.id])
+        saved = self.hub.projects.get(project["id"])
+        self.assertEqual((a.id, a.title), (saved["chat"], saved["title"]))
+        self.assertEqual(preparing.call_count, len(edits))
+        self.assertEqual(warmed, [(a.brain, prompt_section(saved))])
+        return a
+
+    def test_opening_chat_takes_edits_to_the_title_prompt_and_rules(self):
+        p = self.hub.projects.upsert({"title": "Old", "goal": "Old goal", "instructions": "Old instructions"})
+        chat = self._open_while_editing(p, {"title": "New", "goal": "New goal", "instructions": "New instructions",
+                                            "settings": {"rules": {"land": "never"}}})
+        self.assertEqual(chat.brain.project_prompt, prompt_section(self.hub.projects.get(p["id"])))
+        self.assertIn(projects.LAND_RULE, chat.brain.cfg.denied_tools)
+        self.assertNotIn(projects.LAND_RULE, chat.brain.cfg.ask_tools)
+
+    def test_opening_chat_retries_for_folder_model_and_effort_edits(self):
+        p = self.hub.projects.upsert({"goal": "g", "workdir": str(self.tmp),
+                                      "settings": {"coordinator_model": "opus", "coordinator_effort": "low"}})
+        work = str(self.tmp / "work")
+        chat = self._open_while_editing(p, {"workdir": work}, {"settings": {"coordinator_model": "sonnet"}},
+                                        {"settings": {"coordinator_effort": "high"}}, {"title": "Ready"})
+        self.assertEqual((chat.workdir, chat.brain.cfg.model, chat.brain.cfg.effort, chat.title),
+                         (work, "sonnet", "high", "Ready"))
+
+    def test_deleted_while_opening_leaves_no_chat(self):
+        import asyncio
+
+        from fastapi.testclient import TestClient
+
+        p = self.hub.projects.upsert({"goal": "g", "status": "archived"})
+        prepare = self.hub._prepare_chat
+
+        def deleted(*args):
+            ready = prepare(*args)
+            self.hub.delete_project(p)
+            return ready
+
+        with TestClient(self.server.create_app(self.hub)) as tc, patch.object(self.hub, "_prepare_chat", deleted), \
+                patch("vision.server.warm_soon") as warm:
+            response = tc.post(f"/projects/{p['id']}/open", headers=self.auth)
+            self.assertEqual(response.status_code, 404, response.text)
+            warm.assert_not_called()
+        with self.assertRaises(LookupError):
+            asyncio.run(self.hub.open_project_chat(p))
+        self.assertFalse(self.hub.chats)
+        self.assertFalse(self.hub._project_opening)
+
+    def test_delete_closes_a_chat_opened_since_the_delete_request(self):
+        import asyncio
+
+        p = self.hub.projects.upsert({"goal": "g", "status": "archived"})
+        chat = asyncio.run(self.hub.open_project_chat(p))
+        self.hub.delete_project(p)
+        self.assertTrue(chat.closed)
+        self.assertFalse(self.hub.chats)
 
 
 class RestoreTest(unittest.TestCase):
@@ -492,7 +681,8 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         path, body, _ = calls[0]
         self.assertEqual(path, "/projects")
-        self.assertEqual((body["goal"], body["title"], body["workdir"]), ("Fix it", "Fix it", os.getcwd()))
+        self.assertEqual((body["brief"], body["title"], body["workdir"]), ("Fix it", "Fix it", os.getcwd()))
+        self.assertIn("vision project run ab12", result.output)
         self.assertIn("vision project open ab12", result.output)
 
     def test_list_edit_and_archive(self):
@@ -512,12 +702,12 @@ class CliTest(unittest.TestCase):
 
     def test_list_shows_each_scout_and_what_it_is_up_to(self):
         scout = {"id": "cd34", "title": "Ship it", "folder": "/s", "status": "active", "updated": 0, "leash": "on_call",
-                 "scout": {"name": "Atlas", "hue": 210, "trait": "antenna"}, "mood": "needs_you", "threads": {},
-                 "approvals": [{"command": "git push"}], "checkin": {"schedule": None}}
+                 "scout": {"name": "Atlas", "hue": 210, "trait": "antenna"}, "mood": "proud", "threads": {"ready_for_review": 2},
+                 "checkin": {"schedule": None}}
         plain = {"id": "ab12", "title": "Fix it", "folder": "/w", "status": "active", "updated": 0, "mood": "worried"}
         result, _ = self._run("list", answers=[[scout, plain]])
         self.assertEqual(result.exit_code, 0, result.output)
-        for words in ("Atlas", "needs you: git", "on call", "Ship it", "Fix it", "something failed", "ab12"):
+        for words in ("Atlas", "2 to review", "on call", "Ship it", "Fix it", "something failed", "ab12"):
             self.assertIn(words, result.output)
 
 

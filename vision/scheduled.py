@@ -6,7 +6,7 @@ to its next time (a one-off is switched off). Times are local wall-clock times.
 
 A task: {id, title, prompt, repeat: once|daily|weekdays|weekly, time: "HH:MM", date: "YYYY-MM-DD"
 (once), weekday: 0-6 (weekly, Monday = 0), enabled, created, last_run, next_run, last_chat,
-kind: task|reminder|checkin, chat, project, every_minutes, anchor}.
+kind: task|reminder|checkin, chat, project, every_minutes, anchor, from, until}.
 
 `kind` "reminder" runs no model: the prompt is the words handed back to the user (a push to the
 phone, a note in the chat). `chat` is the chat a task was set from (`vision remind`, `vision
@@ -17,12 +17,15 @@ turn itself (Hub.checkin), so the prompt may be empty. Each project has at most 
 A check-in missed while the computer slept or Vision was down runs once when it's back, however late,
 rather than being skipped (or piling up): `due` hands it back with `missed`, when it was due.
 
-`repeat` "every" runs every `every_minutes`, counted from `anchor` (when the interval was set).
+`repeat` "every" runs every `every_minutes`, counted from `anchor` (when the interval was set). With `from`
+("HH:MM") it counts from that time each day instead, and with `until` too it runs only between the two (past
+midnight when `until` is the earlier one).
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import re
 import secrets
@@ -80,6 +83,30 @@ def when(delay: str = "", clock: str = "", day: str = "", now: float | None = No
     return date.isoformat(), hhmm
 
 
+def clock_words(hhmm: str) -> str:
+    """"20:00" → "8 PM", "07:30" → "7:30 AM"."""
+    hh, mm = _clock(hhmm)
+    return f"{hh % 12 or 12}{f':{mm:02d}' if mm else ''} {'AM' if hh < 12 else 'PM'}"
+
+
+def slots(task: dict) -> list[int]:
+    """The times of day an "every" task with a `from` runs, in minutes after that day's midnight (past 1440: the
+    small hours of the next day). Empty without a `from`."""
+    if not task.get("from"):
+        return []
+    (fh, fm), step = _clock(task["from"]), int(task.get("every_minutes") or 60)
+    start, span = fh * 60 + fm, 24 * 60 - 1
+    if task.get("until"):
+        uh, um = _clock(task["until"])
+        span = (uh * 60 + um - start) % (24 * 60) or span
+    return list(range(start, start + span + 1, step))
+
+
+def runs_a_day(task: dict) -> int:
+    """The most an "every" task runs in a day."""
+    return len(slots(task)) or 24 * 60 // int(task.get("every_minutes") or 60)
+
+
 def _clock(text: str) -> tuple[int, int]:
     hh, mm = (int(x) for x in str(text).split(":")[:2])
     if not (0 <= hh < 24 and 0 <= mm < 60):
@@ -90,6 +117,10 @@ def _clock(text: str) -> tuple[int, int]:
 def next_run(task: dict, after: float) -> float | None:
     """The first time strictly after `after` this task is due, or None (a one-off already past)."""
     repeat = task.get("repeat") or "once"
+    if repeat == "every" and (times := slots(task)):
+        midnight = dt.datetime.combine(dt.datetime.fromtimestamp(after).date(), dt.time())
+        return next(at for day in range(-1, 3) for m in times
+                    if (at := (midnight + dt.timedelta(days=day, minutes=m)).timestamp()) > after)
     if repeat == "every":
         step = int(task.get("every_minutes") or 60) * 60
         anchor = float(task.get("anchor") or after)
@@ -115,7 +146,7 @@ def clean(body: dict, old: dict | None = None) -> dict:
     """A task from the phone's form, checked; `old` supplies what the edit leaves out. Raises ValueError."""
     task = dict(old or {})
     interval_was = (task.get("repeat"), task.get("every_minutes"))
-    for key in ("title", "prompt", "repeat", "time", "date", "weekday", "enabled", "kind", "chat", "project", "every_minutes", "workdir"):
+    for key in ("title", "prompt", "repeat", "time", "date", "weekday", "enabled", "kind", "chat", "project", "every_minutes", "from", "until", "workdir"):
         if key in body:
             task[key] = body[key]
     task["kind"] = task.get("kind") or "task"
@@ -127,11 +158,11 @@ def clean(body: dict, old: dict | None = None) -> dict:
     if task["kind"] == "checkin":
         task["project"] = str(task.get("project") or "")
         if not task["project"]:
-            raise ValueError("a status report needs its project")
+            raise ValueError("a scout's schedule needs its project")
     elif not task["prompt"]:
         raise ValueError("a scheduled task needs a prompt")
     task["title"] = (str(task.get("title") or "").strip()[:80] or task["prompt"].splitlines()[0][:60]
-                     if task["prompt"] else str(task.get("title") or "").strip()[:80] or "Status report")
+                     if task["prompt"] else str(task.get("title") or "").strip()[:80] or "Scout")
     if task.get("repeat") not in REPEATS:
         raise ValueError(f"repeat must be one of {', '.join(REPEATS)}")
     if task["repeat"] == "every":
@@ -143,9 +174,16 @@ def clean(body: dict, old: dict | None = None) -> dict:
             raise ValueError(f"every_minutes must be between {EVERY_MIN} and {EVERY_MAX}")
         if (task["repeat"], task["every_minutes"]) != interval_was or not task.get("anchor"):
             task["anchor"] = time.time()  # counted from when it was set
+        for key in ("from", "until"):
+            task[key] = parse_clock(task[key]) if task.get(key) else ""
+        if task["until"] and not task["from"]:
+            task["from"] = "00:00"
+        if task["from"] and task["every_minutes"] >= 24 * 60:
+            raise ValueError("a start time or hours need it to run more than once a day")
     else:
         task.pop("every_minutes", None)
-        task.pop("anchor", None)
+        for key in ("anchor", "from", "until"):
+            task.pop(key, None)
         _clock(task.get("time") or "")
     if task["repeat"] == "once":
         dt.date.fromisoformat(str(task.get("date") or ""))
@@ -199,6 +237,30 @@ class Schedule:
             self._save()
             return dict(task)
 
+    def add_checkin(self, task: dict, project: dict) -> None:
+        """Turn a new or saved standalone task into a scout schedule. Replace a saved task
+        in one write so a restart can't leave both schedules on disk."""
+        fields = {k: task[k] for k in ("repeat", "time", "date", "weekday", "every_minutes", "from", "until", "enabled")
+                  if k in task}
+        with self._lock:
+            checkin = clean({"kind": "checkin", "project": project["id"], "title": project["title"], **fields})
+            # Cleaning a new schedule counts intervals from now and skips runs already due.
+            # Keep the original cadence and allow the same catch-up the task had before conversion.
+            if task.get("repeat") == "every" and task.get("anchor"):
+                checkin["anchor"] = task["anchor"]
+            if task.get("enabled") and (at := task.get("next_run")):
+                cutoff = time.time() - CATCH_UP
+                if at < cutoff:
+                    at = next_run(checkin, math.nextafter(cutoff, -math.inf))
+                checkin.update(next_run=at, enabled=at is not None)
+            for i, old in enumerate(self._tasks):
+                if old["id"] == task["id"]:
+                    self._tasks[i] = checkin
+                    break
+            else:
+                self._tasks.append(checkin)
+            self._save()
+
     def delete(self, tid: str) -> bool:
         with self._lock:
             before = len(self._tasks)
@@ -213,7 +275,7 @@ class Schedule:
 
     def due(self, now: float | None = None) -> list[dict]:
         """Tasks to run now. Each is moved on to its next time (and saved) before it is handed back, so a
-        crash mid-run never fires it twice; one missed by more than CATCH_UP is skipped."""
+        crash mid-run never fires it twice. Catch up at most once per task, even after a long sleep."""
         now = time.time() if now is None else now
         out = []
         with self._lock:
@@ -223,12 +285,19 @@ class Schedule:
                 if not t.get("enabled") or not at or at > now:
                     continue
                 t["next_run"] = next_run(t, now)
+                changed = True
                 if t["next_run"] is None:
                     t["enabled"] = False
-                changed = True
-                if now - at <= CATCH_UP or t.get("kind") == "checkin":
-                    t["last_run"] = now
-                    out.append({**t, **({"missed": at} if now - at > CATCH_UP else {})})
+                missed = now - at > CATCH_UP
+                if missed and t.get("kind") != "checkin":
+                    # The saved time may be days old even though another occurrence just fell due.
+                    # next_run is strictly after its argument, so include the cutoff itself.
+                    recent = next_run(t, math.nextafter(now - CATCH_UP, -math.inf))
+                    if recent is None or recent > now:
+                        continue
+                    missed = False
+                t["last_run"] = now
+                out.append({**t, **({"missed": at} if missed else {})})
             if changed:
                 self._save()
         return out

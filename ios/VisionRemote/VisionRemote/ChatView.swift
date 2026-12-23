@@ -162,9 +162,6 @@ struct ChatView: View {
     @EnvironmentObject private var client: VisionClient
     @Environment(\.theme) private var theme
     @State private var draft = ""
-    /// The guess a tap on the empty composer filled in (ComposerField), while it stands untouched: it belongs to the
-    /// chat it was guessed for, so it goes when that chat does instead of riding along into the next one.
-    @State private var filledGuess = ""
     @State private var attachments: [Attachment] = []
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var showPhotos = false
@@ -185,8 +182,13 @@ struct ChatView: View {
     #endif
     @State private var showUsage = false
     @State private var contextNote: String?           // the gauge's readout, shown just above the composer
+    @State private var beforeRewrite: String?         // what was typed and not sent when a sent message's Edit took the composer
     /// Live voice mode, inside the chat: the words stream into the transcript and the composer stays live.
     @StateObject private var call = VoiceCall()
+    /// The composer's microphone: dictation into the draft.
+    @StateObject private var dictation = Dictation()
+    /// Where the dictated words land: the field's caret.
+    @State private var composerCaret = ComposerCaret()
     /// Distinguishes a newly started call from an old start task still waiting on a permission prompt.
     @State private var voiceSessionID: UUID?
     /// The model chip was tapped and the sheet is wanted; `modelSheetShown` is the sheet itself, a beat behind when the
@@ -199,19 +201,15 @@ struct ChatView: View {
     @State private var attachFrame: CGRect = .zero    // the "+" in global coordinates; the attach card grows out of it
     @State private var attachHole: CGRect = .zero     // the open menu or card in global coordinates; the lid leaves it live
     @State private var attachMenuSize: CGSize = .zero
+    /// A scout's Threads at once as picked in the "+" menu, until the machine has it.
+    @State private var pickedThreads: (project: String, count: Int)?
+    @State private var savingThreads: Task<Void, Never>?
     @State private var closingFromCard = false
     @State private var cardSize: CGSize = .zero     // the camera / photos card, so the menu's glass can morph to and from it
     /// The menu opened with the keyboard up: it and its cards live in the keyboard's window, over the keys, ChatGPT style.
     @State private var overKeyboard = false
     @State private var screenHeight: CGFloat = 0     // measured by the keyboard layer
     @State private var showChats = false
-    /// The Projects screen is the main screen (the drawer's Projects row), a project's chat pushed on it in `projectPath`.
-    @State private var projectsHome = false
-    @State private var projectPath: [String] = []
-    /// Project opens are pushed optimistically; remember the request so a late machine reply won't undo a swipe back.
-    @State private var pendingProjectOpenID: String?
-    /// Once the user swipes a project away, background chat updates must not push it back over the list.
-    @State private var dismissedProjectIDs: Set<String> = []
     /// The chat screen is sliding for the drawer, until it comes to rest (see SideDrawer.away).
     @State private var drawerAway = false
     @State private var inputFocused = false
@@ -226,6 +224,9 @@ struct ChatView: View {
     @State private var pageBox: CGRect = .zero        // the chat page on the chat card; the attach menu is placed in it
     /// The user message sent from this screen most recently; it gets pinned to the top so the reply reads downward.
     @State private var pinnedTurn: UUID?
+    /// The latest user message already on screen: a turn that was there before (a busy chat opened mid-reply, its
+    /// earlier history landing underneath later) is no send, and never gets pinned.
+    @State private var seenTurn: UUID?
     /// True for a moment after a chat is opened, while its transcript may still be loading.
     @State private var opening = false
     /// Bumped on every chat open, so a timer left over from an earlier open (fast switching) does nothing.
@@ -239,9 +240,8 @@ struct ChatView: View {
     /// The transcript as it last drew before a switch (TranscriptShotter), fading out over the next chat's.
     @State private var swapShot: UIImage?
     @State private var swapShotOpacity = 1.0
-    /// The new chat's transcript waits out the old one's picture, then rises in (see fadeSwapShot).
+    /// The new chat's transcript waits out the old one's picture, then fades in where it stands (see fadeSwapShot).
     @State private var incomingOpacity = 1.0
-    @State private var incomingOffset: CGFloat = 0
     @State private var shotter = TranscriptShotter.Box()
     /// The message a search hit opened the chat at, lit for a moment (see jumpToFound).
     @State private var found: Message.ID?
@@ -264,6 +264,8 @@ struct ChatView: View {
     /// drag still under way counts: an earlier scroll's start kept for a moment glided a swipe straight after it back
     /// to where that scroll began.
     @State private var dragFrom: CGFloat?
+    /// Where the transcript sits, and where it sat as the drawer's trip began (see DrawerHold).
+    @State private var drawerHold = DrawerHold()
     @State private var transcriptScroll = ScrollPosition()
 
     /// The plan approval waiting on the user. It is answered from a bar above the composer, never the
@@ -282,10 +284,8 @@ struct ChatView: View {
     }
 
     var body: some View {
-        // On a project's chat pushed over the Projects screen, the edge swipe goes back rather than out to the drawer.
-        SideDrawer(isOpen: $showChats, away: $drawerAway, swipeEnabled: !pickerExpanded && attach == nil && projectPath.isEmpty) {
-            ChatsView(projectsShown: projectsHome, showProjects: showProjects, openScout: openFromProjects,
-                      onClose: { withAnimation(SideDrawerMotion.animation) { showChats = false } })
+        SideDrawer(isOpen: $showChats, away: $drawerAway, swipeEnabled: !pickerExpanded && attach == nil) {
+            ChatsView(onClose: { withAnimation(SideDrawerMotion.animation) { showChats = false } })
                 .equatable()
         } content: {
             chatScreen
@@ -300,8 +300,12 @@ struct ChatView: View {
             if open { inputFocused = false }
         }
         .onChange(of: client.editDraft) { _, text in
-            // A queued message taken back to edit (long-press → Edit): into the composer, keyboard up.
+            // A message taken back to edit (long-press → Edit): into the composer, keyboard up.
             guard let edit = text else { return }
+            if client.rewriting != nil {
+                if beforeRewrite == nil { beforeRewrite = draft }
+                attachments = []
+            }
             draft = edit.text
             attachments += edit.attachments
             client.editDraft = nil
@@ -314,40 +318,29 @@ struct ChatView: View {
         // Leaving a draft for the chat it was opened over keeps the same chat id: the picture taken of the empty
         // screen must still fade, or it sits over that chat for good.
         .onChange(of: draft) { _, text in
-            let guess = client.chats.first { $0.id == client.activeChatID }?.suggestion ?? ""
-            filledGuess = !guess.isEmpty && text == guess ? text : ""
             // Written as it changes, so a send (which empties it) or the app being closed leaves the store right.
-            ComposerDrafts.put(filledGuess.isEmpty ? text : "", for: composerKey)
+            ComposerDrafts.put(text, for: composerKey)
         }
         .onChange(of: client.draft == nil) { _, left in
             if left, swapShot != nil { fadeSwapShot() }
         }
         // Each chat keeps what was typed in it and not sent: switching away puts it by, switching back brings it back.
         .onChange(of: composerKey) { old, new in
+            if let kept = beforeRewrite {
+                // Left while rewording a sent message: that goes, and what was typed before it stays with its chat.
+                beforeRewrite = nil
+                if client.rewriting != nil { client.cancelRewrite(); attachments = [] }
+                draft = kept
+            }
             stashComposer(for: old)
             draft = ComposerDrafts.take(new)
         }
         .onChange(of: client.activeChatID) { old, new in
             shellMode = false
-            // A call begun on a phone chat's empty draft carries on into the chat its first words opened.
+            // A call begun on an empty draft (phone or machine chat) carries on into the chat its first words opened.
             if old != nil, client.callMovedTo == nil || client.callMovedTo != new { endVoice(chat: old) }
             client.callMovedTo = nil
             if swapShot != nil { fadeSwapShot() }
-            // On the Projects screen: a project's chat arriving (tapped there, just made, or a notification's) is
-            // pushed on it; any other chat takes the screen back.
-            guard projectsHome, client.activeChatID != nil else { return }
-            if let project = client.activeProject {
-                if projectPath == [project.id] {
-                    if pendingProjectOpenID == project.id { pendingProjectOpenID = nil }
-                } else if pendingProjectOpenID == project.id {
-                    pendingProjectOpenID = nil
-                } else if projectPath.isEmpty && !dismissedProjectIDs.contains(project.id) {
-                    projectPath = [project.id]
-                }
-            } else if (client.active?.project ?? "").isEmpty {
-                // A chat of no project's. (One whose project hasn't arrived yet, as on a reconnect, isn't that.)
-                showProjects(false)
-            }
         }
     }
 
@@ -365,51 +358,15 @@ struct ChatView: View {
     /// The camera or photos card is filling the composer's slot.
     private var cardOpen: Bool { attach != nil && attach != .menu }
 
-    /// The main screen: a chat, or the Projects screen in its place with a project's chat pushed on top of it
-    /// (back returns to the list; the edge swipe pops it rather than pulling the drawer out).
+    /// The main screen: the chat, a scout's like any other (its name and threads are the title).
     private var chatScreen: some View {
-        Group {
-            if projectsHome {
-                // The Scouts screen is the drawer's like the chat (plain SwiftUI, see SideDrawer), with the navigation stack
-                // over it only for the scouts' chats pushed on it: inside the stack UIKit hands a screen the safe area
-                // itself, worked out from where the drawer has it on screen. Empty, the stack is see-through and lets
-                // touches through.
-                ZStack {
-                    ProjectsHome(onOpen: openFromProjects)
-                        .topBar { scoutsBar }
-                        .overlay(alignment: .top) { toastView }
-                    NavigationStack(path: $projectPath) {
-                        Color.clear
-                            .containerBackground(.clear, for: .navigation)
-                            .navigationTitle("Scouts")
-                            .toolbar(.hidden, for: .navigationBar)
-                            .navigationDestination(for: String.self) { id in
-                                if client.activeProject?.id == id {
-                                    chatPage(pushed: true)
-                                } else if let project = client.projects.first(where: { $0.id == id }) {
-                                    ProjectOpeningView(title: project.title)
-                                } else {
-                                    ProjectOpeningView(title: "Project")
-                                }
-                            }
-                    }
-                    .allowsHitTesting(!projectPath.isEmpty)
-                }
-            } else {
-                chatPage(pushed: false)
-            }
-        }
+        chatPage
         // While the attach menu or a card is open a window-level lid covers everything but it: nav bar, composer and
         // keyboard look exactly as they do, but nothing highlights or types, a tap or swipe just closes the card.
         .background(TouchLid(active: attach != nil, hole: overKeyboard ? keyboardAttachHole : attachHole) { closeAttach() }.frame(width: 0, height: 0))
         .background(KeyboardLayer(active: inputFocused || (overKeyboard && attach != nil), hole: keyboardAttachHole,
                                   content: keyboardAttachLayer).frame(width: 0, height: 0))
         .onPreferenceChange(AttachHoleKey.self) { attachHole = $0 }
-        .onChange(of: projectPath) { oldPath, newPath in
-            if projectsHome, let id = oldPath.first, newPath.isEmpty {
-                dismissedProjectIDs.insert(id)
-            }
-        }
         .onAppear {
             if draft.isEmpty { draft = ComposerDrafts.take(composerKey) }
             client.willSwitchChat = { swapShot = shotter.take(); swapShotOpacity = 1 }
@@ -443,7 +400,6 @@ struct ChatView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     switch CommandLine.arguments[i + 1] {
                     case "chats": showChats = true
-                    case "projects": showProjects(true)
                     case "scout":
                         // The first scout's chat with its sheet up (simulator screenshots).
                         if let first = client.projects.first { client.open(notifiedProject: first.id, thread: "", chat: first.chat, sheet: true) }
@@ -494,16 +450,6 @@ struct ChatView: View {
                             still.disablesAnimations = true
                             withTransaction(still) { client.select(chat: next) }
                         }
-                    case "project":
-                        // Motion hook: the Projects screen, its first project pushed and popped every four seconds.
-                        showProjects(true)
-                        Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in
-                            if !projectPath.isEmpty {
-                                projectPath = []
-                            } else if let project = client.projects.first {
-                                openFromProjects(project)
-                            }
-                        }
                     case "attach": openAttach()
                     case "attachkb":
                         inputFocused = true
@@ -528,18 +474,21 @@ struct ChatView: View {
         }
     }
 
-    /// The chat itself. `pushed`: on top of the Projects screen, where the system's back button takes the drawer
-    /// button's place.
-    private func chatPage(pushed: Bool) -> some View {
+    /// The chat itself.
+    private var chatPage: some View {
         // The composer floats over the transcript so messages scroll under its translucent card.
         transcript
-            .opacity(incomingOpacity).offset(y: incomingOffset)
+            .opacity(incomingOpacity)
             // Switching chats: the last chat's transcript, as last drawn, goes before the new one comes in.
             .overlay {
                 if let swapShot {
-                    Image(uiImage: swapShot).resizable().aspectRatio(contentMode: .fill)
+                    // The picture is of the whole scroll view, which runs under the bars: laid over all of it, not
+                    // centred in the room between them, where it sat low by half of how much taller the top bar is than
+                    // the bottom one (most with the drawer out), and the old chat dipped as it was tapped away.
+                    Image(uiImage: swapShot)
                         .scaleEffect(0.97 + 0.03 * swapShotOpacity)
-                        .opacity(swapShotOpacity).clipped().allowsHitTesting(false)
+                        .opacity(swapShotOpacity).allowsHitTesting(false)
+                        .ignoresSafeArea()
                 }
             }
             .scrollDisabled(cardOpen)
@@ -550,7 +499,7 @@ struct ChatView: View {
                 }
             }
             .overlay(alignment: .bottom) { note(contextNote, edge: .bottom) { contextNote = nil } }
-            .composerBar { inputBar.modifier(DrawerBottomRoom(on: !pushed)) }
+            .composerBar { inputBar.modifier(DrawerBottomRoom()) }
             .overlay {
                 // The attach menu grows out of the "+" and covers the composer; tap anywhere off it to close.  It
                 // can't hang over the keyboard the way ChatGPT's does: the system draws the keys above every
@@ -588,18 +537,21 @@ struct ChatView: View {
         .toolbar(removing: client.activeProject == nil ? .title : nil)
         .toolbarBackground(.hidden, for: .navigationBar)
         // The main screen fades only the strip under the clock and battery, not down past its buttons.
-        .softScrollEdges(top: pushed)
-        .overlay(alignment: .top) { if !pushed { StatusBarFade() } }
+        .softScrollEdges(top: false)
+        .overlay(alignment: .top) { StatusBarFade() }
         // The model sheet, as in the Claude app: every provider's models as rows, the effort slider under them.
         .sheet(isPresented: $modelSheetShown) { ModelSheet(state: picker, isPresented: $modelsExpanded) }
         // Swiped away: the sheet only says so once it has gone.
         .onChange(of: modelSheetShown) { _, shown in if !shown { modelsExpanded = false } }
         .onChange(of: modelsExpanded) { _, open in
             guard open else {
-                // The keyboard starts back up as the sheet starts down, the two crossing, as in the Claude app; waiting
-                // for the sheet to finish left the composer sitting at the bottom for a beat first.
+                // The sheet drops away at once on its own quick slide (see SheetDismissWatcher) and the keyboard
+                // only starts back once it is off screen: rising under it, UIKit laid the sheet out again above the
+                // keys, and it hung there as a blank slab while the composer bounced mid-screen.
                 modelSheetShown = false
-                if refocusAfterSheet { refocusAfterSheet = false; inputFocused = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + SheetDismissWatcher.slideDuration) {
+                    if refocusAfterSheet && !modelsExpanded { refocusAfterSheet = false; inputFocused = true }
+                }
                 return
             }
             guard inputFocused else { modelSheetShown = true; return }
@@ -611,17 +563,9 @@ struct ChatView: View {
             inputFocused = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if modelsExpanded { modelSheetShown = true } }
         }
-        // On the main screen the buttons are a top bar of the chat's own (`chatBar`), not the navigation bar's, which
-        // under the drawer's shrink laid itself out lower and snapped back as the chat landed. A project's chat pushed
-        // over the Scouts screen keeps the navigation bar, for its back button.
-        .toolbar {
-            if pushed {
-                // A project's chat: its name and threads as the title; a tap opens the project.
-                ToolbarItem(placement: .principal) { ThreadStrip() }
-                ToolbarItem(placement: .topBarTrailing) { terminalButton(glass: false) }
-            }
-        }
-        .topBar(!pushed) { chatBar }
+        // The buttons are a top bar of the chat's own (`chatBar`), not the navigation bar's, which under the drawer's
+        // shrink laid itself out lower and snapped back as the chat landed.
+        .topBar { chatBar }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showPhoneModels) { NavigationStack { PhoneModelsView() } }
         .sheet(isPresented: $showNotifications) { NavigationStack { NotificationsView() } }
@@ -644,7 +588,7 @@ struct ChatView: View {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showUsage) {
-            UsageView()
+            UsageView(selected: usageProvider)
                 .presentationDetents([.fraction(0.88), .large])
                 .presentationDragIndicator(.visible)
         }
@@ -667,11 +611,14 @@ struct ChatView: View {
         .task(id: threadsKey) {
             if let project = client.activeProject?.id, client.connection == .online {
                 await client.refreshThreads(project: project)
+                // What its threads showed while this phone was away came with no reply, so nothing else would
+                // bring it in: the chat's history is read again, and the previews it lacks are added.
+                if let chat = client.activeChatID { await client.fetchHistory(chat: chat) }
             }
         }
     }
 
-    /// A chat's top bar: the drawer, the project's name and threads, and the terminal.
+    /// A chat's top bar: the drawer, the project's name and threads, and the usage ring (the voice settings mid-call).
     private var chatBar: some View {
         ChromeBar {
             drawerButton
@@ -679,42 +626,57 @@ struct ChatView: View {
             // A project's chat: its name and threads as the title; a tap opens the project.
             ThreadStrip()
         } trailing: {
-            // Usage, earlier conversations and settings live in the chats drawer.
-            terminalButton(glass: true)
+            // Mid-call the corner turns to the voice's settings, as in the Claude app.
+            if client.inCall {
+                Button { showSettings = true } label: {
+                    ChromeGlyph { Image(systemName: "gearshape") }.chromeButtonLabel()
+                }
+                .chromeButton()
+                .accessibilityLabel("Settings")
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            } else {
+                usageButton
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
         }
     }
 
-    /// The Scouts screen's top bar: the drawer and its title.
-    private var scoutsBar: some View {
-        ChromeBar {
-            drawerButton
-        } title: {
-            Text("Scouts").themeFont(.headline)
-        } trailing: {
-            EmptyView()
-        }
-    }
-
-    /// ☰: opens the drawer, from a chat or from the Projects screen.
+    /// ☰: opens the drawer.
     private var drawerButton: some View {
         Button { withAnimation(SideDrawerMotion.animation) { showChats = true } } label: { ChromeGlyph { chatsButtonLabel }.chromeButtonLabel() }
             .chromeButton()
             .accessibilityLabel("Chats")
     }
 
-    /// Opens the chat in the computer's terminal: the top bar's glass button, or a plain one in the navigation bar,
-    /// which draws its own glass.
-    @ViewBuilder private func terminalButton(glass: Bool) -> some View {
-        let button = Button { client.openOnMachine() } label: {
-            ChromeGlyph { Image(systemName: "apple.terminal") }.modifier(ChromeLabel(sized: glass))
+    /// The usage ring: how much of this brain's tightest window is spent, as a number in a ring the colour of the
+    /// widgets' (green, yellow, red); a tap opens Usage. Moves as a reply ends when the reply says its limits, else read again,
+    /// at most once every 15 seconds.
+    private var usageButton: some View {
+        Button { showUsage = true } label: {
+            UsageRing(percent: usagePercent).chromeButtonLabel()
         }
-        .accessibilityLabel("Open on computer")
-        .disabled(client.connection != .online || client.activeChat == nil || ["terminal", "phone"].contains(client.activeChat?.source ?? ""))
-        if glass { button.chromeButton() } else { button }
+        .accessibilityLabel(usagePercent.map { "Usage, \(Int($0.rounded())) percent used" } ?? "Usage")
+        .accessibilityHint(usageProvider.map { ProviderStyle.title($0) } ?? "")
+        .task(id: "\(client.connection == .online)-\(client.busy)-\(usageProvider ?? "")") {
+            guard client.connection == .online, !client.busy else { return }
+            await client.refreshUsageForRing(usageProvider)
+        }
+        .chromeButton()
     }
 
-    /// The drawer's Projects row (true) or a chat picked there (false): the main screen swaps at once, still,
-    /// while the drawer slides away.
+    private var usageProvider: String? {
+        if let active = client.active { return active.provider }
+        guard let tab = picker.tab else { return nil }
+        return client.providers.first { $0.label == tab }?.name ?? tab.lowercased()
+    }
+
+    private var usagePercent: Double? {
+        guard let providers = client.usage?.providers else { return nil }
+        let mine = providers.first { $0.provider == usageProvider }
+        let windows = mine?.windows.filter { $0.usedPercent != nil } ?? []
+        return (windows.first { $0.label == "Current session" } ?? windows.first)?.usedPercent
+    }
+
     /// A widget tapped (`vision://…`, see GlanceLink): the screen it was about.
     private func open(link url: URL) {
         guard url.scheme == "vision" else { return }
@@ -726,9 +688,9 @@ struct ChatView: View {
             if let id = url.pathComponents.dropFirst().first, let project = client.projects.first(where: { $0.id == id }) {
                 client.openProject(project)
             } else {
-                showProjects(true)
+                showScouts()
             }
-        case "projects": showProjects(true)
+        case "projects": showScouts()
         case "chat":
             if let id = url.pathComponents.dropFirst().first { client.open(notifiedChat: id) }
         case "chats": showChats = true
@@ -743,27 +705,9 @@ struct ChatView: View {
         inputFocused = true
     }
 
-    private func showProjects(_ on: Bool) {
-        var still = Transaction()
-        still.disablesAnimations = true
-        withTransaction(still) {
-            projectsHome = on
-            projectPath = []
-            pendingProjectOpenID = nil
-            dismissedProjectIDs.removeAll()
-        }
-    }
-
-    /// A project tapped on the Projects screen: its chat, pushed. One already on screen is pushed straight away;
-    /// otherwise the machine opens it and it's pushed once it arrives (see the `activeChatID` watch).
-    private func openFromProjects(_ project: ProjectInfo) {
-        pendingProjectOpenID = project.id
-        dismissedProjectIDs.remove(project.id)
-        // Its chat already open: the push's first frame draws just the latest bubbles (see `stageIn`), not the
-        // whole thread before trimming it, which stalled the start of the slide.
-        if client.activeProject?.id == project.id { heldBack = max(0, shown.count - 12) }
-        projectPath = [project.id]
-        client.openProject(project)
+    /// The scouts are a section of the drawer: a link to them opens it.
+    private func showScouts() {
+        withAnimation(SideDrawerMotion.animation) { showChats = true }
     }
 
     // MARK: transcript
@@ -784,6 +728,12 @@ struct ChatView: View {
         }
     }
 
+    /// One of `transcript`'s earlier bubbles. Apart from it because Xcode 26.6 can't type-check the two as one expression.
+    private func earlierRow(_ message: Message, drawn: Bool) -> some View {
+        BubbleSlot(message: message, client: client, drawn: drawn).id(message.id)
+            .background { FoundFlash(on: found == message.id) }
+    }
+
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -793,8 +743,7 @@ struct ChatView: View {
                     // switching back in builds a screen of bubbles, not the thread. The last few draw at once (on
                     // screen when there is no pinned turn to fill it); the rest within reach follow a frame later.
                     ForEach(Array(earlierMessages.enumerated()), id: \.element.id) { i, message in
-                        BubbleSlot(message: message, client: client, drawn: earlierMessages.count - i <= 3).id(message.id)
-                            .background { FoundFlash(on: found == message.id) }
+                        earlierRow(message, drawn: earlierMessages.count - i <= 3)
                     }
                     // Claude-app style: the sent message scrolls to the top and the reply streams into the space
                     // under it.  The turn is a screen-tall frame rather than a measured spacer, so the reply growing
@@ -843,6 +792,9 @@ struct ChatView: View {
                                   onPlace: { if !drawerAway { showFolders = true } })
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding(.bottom, 40)
+                        // A call's dock is taller than the composer: the scout glides up with it (the dock's own
+                        // spring, see inputBar) instead of leaping to the new middle in one frame.
+                        .animation(.spring(duration: 0.35, bounce: 0.1), value: client.inCall)
                 }
             }
             // Measures an edit's one-line rows, so edits far off screen can stand in at their height undrawn.
@@ -851,17 +803,9 @@ struct ChatView: View {
             // shifting it.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(settling ? .bottom : nil, for: .sizeChanges)
-            // While a chat is opening its content grows above the fold (held-back bubbles, history): follow the
-            // bottom from here, once the growth is laid out.  A scrollTo straight after the state change, even a
-            // main-queue hop later, still runs before layout and aims at the old bottom.
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
-                if opening && pinnedTurn == nil { scrollToBottom(proxy, animated: false) }
-            }
-            // On a push the nav bar's and composer's insets arrive a few frames after the first layout, leaving the
-            // end short of the composer; the settle anchor holds content growing, not the room shrinking.
-            .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, _ in
-                if settling && pinnedTurn == nil { scrollToBottom(proxy, animated: false) }
-            }
+            // While a chat is opening its content grows above the fold (held-back bubbles, history) and its room
+            // changes (insets arriving late, the card sliding home): the offset watch below keeps it on its bottom.
+            // Not a `scrollTo("bottom")` from here: under the card's slide that came up a few points short for a frame.
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
                 // The safe-area composer can share this recogniser; only taps outside it dismiss typing.
@@ -872,15 +816,98 @@ struct ChatView: View {
             })
             // A drag lets go of a followed reply, and of any glide still under way.
             .scrollPosition($transcriptScroll)
-            .onDrawerChange($drawerAway) { away in
-                // A pull that began as a drag on the transcript, claimed by the drawer while the finger is still down.
-                guard away, let from = dragFrom else { return }
-                dragFrom = nil
-                withAnimation(SideDrawerMotion.animation) { transcriptScroll.scrollTo(y: from) }
+            // The drawer never moves the transcript: wherever it sat as the chat left for the drawer, it sits when the
+            // chat is home again. Scrolling is off for the whole trip, so any move meanwhile isn't the reader's: the
+            // scroll view re-settling under the shrink, a point or so each trip and far more on some screens.
+            // (From the top of the content, the insets taken off, which is what `scrollTo(y:)` counts in.)
+            .onScrollGeometryChange(for: [CGFloat].self) {
+                [$0.contentOffset.y + $0.contentInsets.top, max(0, $0.contentSize.height - $0.containerSize.height)]
+            } action: { was, at in
+                let y = at[0], bottom = at[1]
+                drawerHold.y = y
+                if !showChats && !drawerAway { drawerHold.rest = y }
+                PROBELOG("offset \(y) bottom \(bottom) held \(String(describing: drawerHold.held)) gliding \(drawerHold.gliding) open \(showChats) away \(drawerAway) opening \(opening)")
+                // A chat opening has nothing of the drawer's to hold: it sits at its own bottom as its history lands
+                // above. Held there too, in the same measure: under the card's slide home a scroll to the bottom
+                // came up a few points short, and the transcript stepped down as the drawer landed.
+                if settling, pinnedTurn == nil {
+                    guard !drawerHold.putting else { return }
+                    if drawerAway || showChats {
+                        // Under the slide, a real step only: the measure itself wavers by half a point there, and
+                        // chasing that moved text that was standing still.
+                        if abs(y - bottom) > 1.5 { putBottom(bottom) }
+                    } else if abs(y - bottom) > 0.3 {
+                        // Home: the card's last easing-in drags it a point short of its end, a pixel a frame, and
+                        // it is put back as it goes. Left, the whole point was made up in one step as the history
+                        // landed. This scroll takes in the same frame, which a spot by number does not: as the
+                        // history lands the offset stays put, and that frame would show whatever is now there.
+                        drawerHold.putting = true
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                        DispatchQueue.main.async { drawerHold.putting = false }
+                    }
+                    return
+                }
+                // The reader has scrolled off while the rest of the thread is still landing above: each batch pushes
+                // everything down by its height, and left alone the page skipped that far back mid-flick. Moved along
+                // with it on the scroll view itself, which takes in this frame and leaves a flick its speed.
+                if drawerHold.landing, pinnedTurn == nil, was.count == 2 {
+                    let grew = bottom - was[1]
+                    if grew > 1, abs(y - (was[0] + grew)) > grew / 2 { shotter.shift(by: grew) }
+                    return
+                }
+                if opening { return }
+                // On the move it wavers by a fraction of a point a frame, which nobody sees: only a real step is undone.
+                guard let held = drawerHold.held, !drawerHold.gliding, !drawerHold.putting, abs(y - held) > 1 else { return }
+                putBack(held)
             }
+            .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentSize.height, $0.containerSize.height, $0.contentInsets.top, $0.contentInsets.bottom] } action: { _, g in
+                PROBELOG("geometry content \(g[0]) container \(g[1]) insets \(g[2]) \(g[3]) open \(showChats) away \(drawerAway)")
+            }
+            .onDrawerChange($drawerAway) { away in
+                PROBELOG("away \(away) open \(showChats) y \(drawerHold.y) held \(String(describing: drawerHold.held)) dragFrom \(String(describing: dragFrom))")
+                guard away else {
+                    // At rest: out, the hold stays for the way back; home, it lasts out the tail of the snap (the
+                    // spring is still easing in by hundredths of a point, and the transcript crept with it).
+                    guard let held = drawerHold.held else { return }
+                    drawerHold.gliding = false
+                    if abs(drawerHold.y - held) > 0.1 { putBack(held) }
+                    guard !showChats else { return }
+                    drawerHold.trips += 1
+                    let trip = drawerHold.trips
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        guard drawerHold.trips == trip, !showChats, !drawerAway, let held = drawerHold.held else { return }
+                        if abs(drawerHold.y - held) > 0.1 { putBack(held) }
+                        drawerHold.held = nil
+                    }
+                    return
+                }
+                // A pull that began as a drag on the transcript, claimed by the drawer while the finger is still down:
+                // back to where the finger landed, gliding.
+                drawerHold.trips += 1
+                if let from = dragFrom {
+                    dragFrom = nil
+                    drawerHold.held = from
+                    drawerHold.gliding = true
+                    drawerHold.glides += 1
+                    let glide = drawerHold.glides
+                    withAnimation(SideDrawerMotion.animation) { transcriptScroll.scrollTo(y: from) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + SideDrawerMotion.duration + 0.02) {
+                        guard drawerHold.glides == glide, drawerHold.gliding else { return }
+                        drawerHold.gliding = false
+                        if let held = drawerHold.held, abs(drawerHold.y - held) > 0.1 { putBack(held) }
+                    }
+                } else if drawerHold.held == nil, !opening {
+                    // Not for a chat picked in the drawer, on its way in: `rest` is still where the last chat sat.
+                    drawerHold.held = drawerHold.rest
+                }
+            }
+            // A reply riding down, a new turn or another chat moves the transcript for its own reasons.
+            .onChange(of: shown.count) { _, _ in drawerHold.held = nil }
+            .onChange(of: following) { _, _ in drawerHold.held = nil }
             .onScrollPhaseChange { _, phase, context in
                 guard phase == .interacting else { dragFrom = nil; return }
-                dragFrom = context.geometry.contentOffset.y
+                drawerHold.held = nil   // the reader's own scroll
+                dragFrom = context.geometry.contentOffset.y + context.geometry.contentInsets.top   // as `scrollTo(y:)` counts
                 glideGeneration += 1
                 gliding = false
                 following = false
@@ -894,6 +921,7 @@ struct ChatView: View {
             .onChange(of: composerFrame) { _, _ in endMoved(proxy) }
             .onChange(of: shown.count) { _, _ in
                 guard !shown.isEmpty else { return }
+                defer { seenTurn = shown.last(where: { $0.role == .user })?.id }
                 if opening {
                     // History landing for a chat we just opened: stay glued to the bottom, no send choreography.
                     stageIn()
@@ -939,21 +967,50 @@ struct ChatView: View {
     }
 
     /// Fade-through from the chat that was on screen: its picture (taken in `select`, before anything changed) is
-    /// over the new transcript already. It goes first, quickly, and only then does the new one rise in, so two
-    /// screens of text never sit on top of each other half-faded.
+    /// over the new transcript already. It goes first, quickly, and only then does the new one fade in, so two
+    /// screens of text never sit on top of each other half-faded. In place: a rise read as the transcript shifting.
     private func fadeSwapShot() {
         swapShotOpacity = 1
         incomingOpacity = 0
-        incomingOffset = 14
+        // Picked from the drawer, the card is still sliding home: the old picture rides most of that, and the new text
+        // only shows once the card has all but stopped. Faded in sooner, it was seen creeping sideways as it appeared.
+        let hold = showChats || drawerAway ? 0.18 : 0
         DispatchQueue.main.async {
-            withAnimation(.easeIn(duration: Self.swapOut)) { swapShotOpacity = 0 }
-            withAnimation(.easeOut(duration: Self.swapIn).delay(Self.swapOut * 0.6)) {
+            withAnimation(.easeIn(duration: Self.swapOut).delay(hold)) { swapShotOpacity = 0 }
+            withAnimation(.easeOut(duration: hold > 0 ? 0.26 : Self.swapIn).delay(hold + Self.swapOut)) {
                 incomingOpacity = 1
-                incomingOffset = 0
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.swapOut + 0.1) { if swapShotOpacity == 0 { swapShot = nil } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + hold + Self.swapOut + 0.1) { if swapShotOpacity == 0 { swapShot = nil } }
         }
     }
+    /// The transcript back where the drawer found it, in one step.
+    private func putBack(_ y: CGFloat) {
+        PROBELOG("putBack \(y) from \(drawerHold.y)")
+        drawerHold.putting = true
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { transcriptScroll.scrollTo(y: y) }
+        DispatchQueue.main.async { drawerHold.putting = false }
+    }
+
+    /// The transcript on its bottom edge again, in one step (while a chat settles).
+
+    /// The transcript on its bottom again, in one step (while a chat settles): as the history lands above, the
+    /// offset stays where it was and the screen would show whatever is now there. Put there by number, the one
+    /// scroll that lands exactly under the card's slide, and the pin taken off again at once: the scroll view goes
+    /// back to its last pinned spot whenever the card moves, and that spot is stale the moment more lands.
+    private func putBottom(_ y: CGFloat) {
+        PROBELOG("putBottom \(y) from \(drawerHold.y) away \(drawerAway) open \(showChats)")
+        drawerHold.putting = true
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { transcriptScroll.scrollTo(y: y) }
+        DispatchQueue.main.async {
+            withTransaction(still) { transcriptScroll = ScrollPosition() }
+            drawerHold.putting = false
+        }
+    }
+
     static let swapOut: TimeInterval = 0.16
     static let swapIn: TimeInterval = 0.32
 
@@ -961,12 +1018,15 @@ struct ChatView: View {
     /// out, keep snapping there while its history is still arriving from the machine, and hold the bottom still
     /// while its pictures arrive.
     private func openAtBottom(_ proxy: ScrollViewProxy) {
+        drawerHold.held = nil
         stagedChat = client.activeChatID
         stagedEmpty = shown.isEmpty
         pinnedTurn = nil
+        seenTurn = shown.last(where: { $0.role == .user })?.id
         following = false
         // No restore point from the last chat's transcript for this one to land on.
         dragFrom = nil
+        // No pin: the scroll view's own bottom anchor holds it while the chat settles (see putBottom).
         transcriptScroll = ScrollPosition()
         glideGeneration += 1
         gliding = false
@@ -982,7 +1042,20 @@ struct ChatView: View {
             if openGeneration == generation { opening = false; jumpToFound(proxy) }
         }
         // Pictures fetched from the machine can land well after that, over a slow connection especially.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { settle(generation, checks: 0) }
+    }
+
+    /// Lets go of the bottom once the chat has what the machine holds of it. A cold launch draws the transcript it
+    /// kept and hears from the machine seconds later: let go on a timer alone, the news landed under the fold and
+    /// the chat sat short of its end. A touch lets go at once, as ever; with no machine to hear from, half a minute.
+    private func settle(_ generation: Int, checks: Int) {
+        guard openGeneration == generation, settling else { return }
+        guard client.historyLanded(client.activeChatID) || checks >= 54 else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { settle(generation, checks: checks + 1) }
+            return
+        }
+        // A beat more: what just landed is still being laid out.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             if openGeneration == generation { settling = false }
         }
     }
@@ -1004,17 +1077,33 @@ struct ChatView: View {
         }
     }
 
-    /// The last dozen bubbles draw at once and the rest follow once the chats drawer has settled, so laying out a
-    /// long thread never shares frames with the drawer's slide.  The scroll holds its bottom while the earlier
+    /// The last dozen bubbles draw at once and the rest follow once the screen is still (see landWhenStill), so
+    /// laying out a long thread never shares frames with the drawer's slide.  The scroll holds its bottom while the earlier
     /// bubbles land (see `settling`), so nothing visible moves: a scrollTo here ran before their layout and left
     /// the old bottom's offset, near the top of the full thread, on screen for a few frames.
     private func stageIn() {
         heldBack = max(0, shown.count - 12)
+        drawerHold.landing = false
         guard heldBack > 0 else { return }
         // The generation, not the chat id: hopping A → B → A quickly must not let A's first timer land early.
         let generation = openGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + SideDrawerMotion.duration + 0.1) { land(generation) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + SideDrawerMotion.duration + 0.1) { landWhenStill(generation) }
     }
+    /// The landing waits for a still screen: the card home and at rest, the swap's fade done. Building a batch of
+    /// bubbles takes a few frames' worth of time; on a moving screen those frames were dropped, and the last of
+    /// the card's slide and of the fade-in jumped. Back out to the drawer meanwhile, it waits for that trip too.
+    private func landWhenStill(_ generation: Int) {
+        guard openGeneration == generation, heldBack > 0 else { return }
+        guard !drawerAway, swapShot == nil else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { landWhenStill(generation) }
+            return
+        }
+        // A beat past the card's arrival: its spring is still easing in, and the new chat still fading up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            if drawerAway { landWhenStill(generation) } else { land(generation) }
+        }
+    }
+
 
     /// The held-back bubbles, a batch a frame, nearest the bottom first: in one go a long thread stalled the
     /// screen for as long as all of them took to build. Bubbles seen before stand in (BubbleSlot), so a batch of
@@ -1024,9 +1113,12 @@ struct ChatView: View {
         let landed = Perf.begin("Land history")
         var still = Transaction()
         still.disablesAnimations = true
+        drawerHold.landing = true
         withTransaction(still) { heldBack = max(0, heldBack - 16) }
         DispatchQueue.main.async { Perf.end("Land history", landed) }
-        if heldBack > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { land(generation) } }
+        if heldBack > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { land(generation) } } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { if heldBack == 0 { drawerHold.landing = false } }
+        }
     }
 
     /// A user turn that has just landed and is not pinned yet.  Sent from the phone it arrives alone; sent from the
@@ -1035,7 +1127,7 @@ struct ChatView: View {
     private var newTurn: Message.ID? {
         guard let i = shown.lastIndex(where: { $0.role == .user }) else { return nil }
         let turn = shown[i]
-        guard turn.id != pinnedTurn, shown[(i + 1)...].allSatisfy({ $0.streaming }) else { return nil }
+        guard turn.id != pinnedTurn, turn.id != seenTurn, shown[(i + 1)...].allSatisfy({ $0.streaming }) else { return nil }
         return turn.id
     }
 
@@ -1151,6 +1243,11 @@ struct ChatView: View {
     /// Interactive Liquid Glass composer with model and action controls underneath.
     private var inputBar: some View {
         VStack(spacing: 8) {
+            // A scout's chat keeps its threads in sight: what is running, and finished work with Merge.
+            if let project = client.activeProject, ScoutDock.has(client.threads[project.id] ?? []) {
+                ScoutDock(project: project, compact: inputFocused)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             // Messages waiting behind the reply, as faded bubbles just above the composer.
             if client.messages.contains(where: \.queued) {   // no empty slot (and its spacing) when nothing waits
                 QueuedStrip(messages: client.messages.filter(\.queued), client: client)
@@ -1159,15 +1256,29 @@ struct ChatView: View {
                 planBar(plan)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if let goal = client.active?.goal, !client.inCall {
+                goalBar(goal)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if client.rewriting != nil {
+                rewriteBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             Group {
                 if let attach, attach != .menu, !overKeyboard {
                     // One full-width card in the composer's slot: the camera or the recent-photos grid.
                     attachCard(attach)
+                } else if client.inCall {
+                    voiceDock
+                        .transition(.opacity)   // pinned: it fades in where it sits, no slide up
                 } else {
                     composer
+                        .transition(.opacity)
                 }
             }
+            .animation(.spring(duration: 0.35, bounce: 0.1), value: client.inCall)
             .onCardFrame { composerCard = $0 }
+            folderLine
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -1239,10 +1350,10 @@ struct ChatView: View {
             // The field, with the controls row under it; collapsed (`compactComposer`), the row lies alongside it instead.
             ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 14) {
-            ComposerField(text: $draft, focused: $inputFocused,
-                          placeholder: client.inCall ? call.prompt : shellMode ? "Run a command on the computer" : !suggestion.isEmpty ? suggestion
-                              : planMode ? "Plan with Vision" : "Message Vision",
-                          suggestion: suggestion,
+            ComposerField(text: $draft, focused: $inputFocused, caret: composerCaret,
+                          placeholder: client.inCall ? call.prompt : shellMode ? "Run a command on the computer"
+                              : planMode ? "Plan with Vision" : compactComposer ? collapsedPlaceholder : "Message Vision",
+                          fadesPlaceholder: swapShot != nil,
                           liveText: draft.isEmpty ? call.engine.interimTranscript : "",
                           hidesCaret: client.inCall,
                           disabled: uploading,
@@ -1270,7 +1381,7 @@ struct ChatView: View {
                 .padding(.top, compactComposer ? 0 : 6)
                 // Collapsed, it sits between the "+" and the buttons on the right, centred on them.
                 .padding(.leading, compactComposer ? 44 : 0)
-                .padding(.trailing, compactComposer ? 96 : 0)
+                .padding(.trailing, compactComposer ? 140 : 0)
                 .frame(minHeight: compactComposer ? composerRowHeight : nil)
                 if !compactComposer { Color.clear.frame(height: composerRowHeight) }
             }
@@ -1295,23 +1406,36 @@ struct ChatView: View {
                     .allowsHitTesting(!compactComposer)
                     .accessibilityHidden(compactComposer)
                 Spacer(minLength: 0)
-                if !compactComposer, client.connection == .online, !client.inCall, let ctx = client.context {  // a call needs the room
-                    ContextGauge(tokens: ctx.tokens, window: ctx.window)
-                        .fixedSize()
-                        .onTapGesture {
-                            contextNote = "\(tokenText(ctx.tokens)) of \(tokenText(ctx.window)) tokens in context"
+                if client.connection == .online, !client.inCall, let ctx = client.context {  // a call needs the room
+                    // In the row collapsed too, faded like the model: taken out as the composer folds, it was left
+                    // fading where it stood while the row slid away from it.
+                    contextButton(tokens: ctx.tokens, window: ctx.window)
+                        .drawerSwipeGuard()
+                        .animation(compactComposer ? .easeOut(duration: 0.1) : .easeIn(duration: 0.18).delay(0.14)) {
+                            $0.opacity(compactComposer ? 0 : 1)
                         }
+                        .allowsHitTesting(!compactComposer)
+                        .accessibilityHidden(compactComposer)
+                }
+                if dictation.state != .idle {
+                    DictationMeter(dictation: dictation)
+                }
+                // The Claude app's pair: the microphone (dictation), then the voice disc, or send once there's text.
+                if canDictate {
+                    dictationButton
                         .drawerSwipeGuard()
                 }
-                if client.inCall {
-                    CallControls(call: call, onEnd: { endVoice() })
+                if dictation.state == .recording {
+                    finishDictationButton
                         .drawerSwipeGuard()
-                } else if canStartVoice {
+                } else if canStartVoice && dictation.state == .idle {
                     voiceButton
                         .drawerSwipeGuard()
                 }
-                trailingButton
-                    .drawerSwipeGuard()
+                if dictation.state == .idle {
+                    trailingButton
+                        .drawerSwipeGuard()
+                }
             }
             .padding(.leading, 2)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerRowHeight = $0 }
@@ -1337,8 +1461,17 @@ struct ChatView: View {
                 .allowsHitTesting(false)
         }
         .overlay {
+            // A /goal, typed or under way: a teal border, over Plan's green.
+            RoundedRectangle(cornerRadius: theme.composerRadius ?? 30, style: .continuous)
+                .strokeBorder(Color.goalTeal, lineWidth: 1.5)
+                .shadow(color: .goalTeal.opacity(0.6), radius: 6)
+                .opacity(goalLook ? 1 : 0)
+                .animation(.easeInOut(duration: 0.2), value: goalLook)
+                .allowsHitTesting(false)
+        }
+        .overlay {
             PlanGlow(radius: theme.composerRadius ?? 30, active: planMode)
-                .opacity(planMode ? 1 : 0)
+                .opacity(planMode && !goalLook ? 1 : 0)
                 .animation(.easeInOut(duration: 0.45), value: planMode)
         }
         .onChange(of: inputFocused) { _, focused in
@@ -1349,11 +1482,11 @@ struct ChatView: View {
         }
     }
 
-    /// A fresh chat nobody is typing in: the composer is one row, "+", the placeholder and the call button, as
+    /// Any chat nobody is typing in: the composer is one row, "+", the placeholder and the call button, as
     /// in the Claude app; a tap in opens it up with the model under the field. The line under the greeting names
     /// the computer and folder meanwhile.
     private var compactTarget: Bool {
-        shown.isEmpty && !inputFocused && draft.isEmpty && attachments.isEmpty && !client.inCall && !shellMode
+        !inputFocused && draft.isEmpty && attachments.isEmpty && !client.inCall && !shellMode && dictation.state == .idle
             && !pickerExpanded && !refocusAfterSheet && call.engine.interimTranscript.isEmpty
     }
 
@@ -1365,6 +1498,39 @@ struct ChatView: View {
     /// Plan mode, switched from the "+" menu. Auto is the norm and shows nothing; plan, the one that changes
     /// what a send does, turns the composer itself green: its edge glows and the send button follows.
     private var planMode: Bool { client.connection == .online && client.mode == "plan" }
+
+    /// The composer is teal while a `/goal` is typed or under way (never in shell mode, nor for a scout, which has its own goal).
+    private var goalLook: Bool {
+        guard !shellMode else { return false }
+        if client.active?.goal != nil { return true }
+        return client.canGoal && client.active?.source != "phone" && (client.active?.project ?? "").isEmpty && ChatGoal.typed(draft)
+    }
+
+    /// Over the composer while a `/goal` runs: which turn it is on, what must be true, and Clear.
+    private func goalBar(_ goal: ChatGoal) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "target").foregroundStyle(Color.goalTeal).accessibilityHidden(true)
+            Text("Turn \(goal.turn) of \(goal.max)").monospacedDigit().fixedSize()
+            Text(goal.condition)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Clear", action: client.clearGoal)
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.goalTeal)
+                .frame(minHeight: 34)
+                .padding(.horizontal, 10)
+                .contentShape(Rectangle())
+                .accessibilityLabel("Clear goal")
+        }
+        .themeFont(.footnote, weight: .medium)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .background(.regularMaterial, in: Capsule())
+        .overlay { Capsule().strokeBorder(Color.goalTeal.opacity(0.35), lineWidth: 1).allowsHitTesting(false) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("goal-bar")
+    }
 
     /// "+": pops the attach card up out of the button.
     private var attachButton: some View {
@@ -1390,7 +1556,8 @@ struct ChatView: View {
     /// A call is offered whenever the composer is otherwise idle: with something to send, the
     /// trailing slot belongs to sending it.
     private var canStartVoice: Bool {
-        (client.onPhone || client.connection == .online) && !uploading
+        // Not while a reply is running: the row is the microphone and Stop then, no voice disc beside them.
+        (client.onPhone || client.connection == .online) && !uploading && !client.busy
             && attachments.isEmpty && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -1415,12 +1582,85 @@ struct ChatView: View {
         .accessibilityLabel(client.voiceOn || client.onPhone ? "Live voice" : "Live voice, off on the computer")
     }
 
+    /// The call's dock in the composer's place (see VoiceDock): "+" and the model chip work as they do in the composer.
+    private var voiceDock: some View {
+        VoiceDock(call: call, onEnd: { endVoice() }) {
+            attachButton
+        } model: {
+            ModelPickerButton(state: picker, isExpanded: $modelsExpanded, chevron: true)
+        }
+        .drawerSwipeGuard()
+    }
+
+    /// The collapsed composer's placeholder: the model and effort the next message goes to ("Opus 5.5 · High"),
+    /// as the model button that says so is hidden until the composer opens.
+    private var collapsedPlaceholder: String {
+        let model = picker.selectedLabel(fallback: client.modelLabel)
+        guard model != "Model" else { return "Message Vision" }
+        return showsEffort ? "\(model) · \(picker.selectedEffortTitle(fallback: client.effort))" : model
+    }
+
+    /// The microphone sits beside the voice disc whenever nothing is uploading and nothing else has the microphone.
+    private var canDictate: Bool {
+        (client.onPhone || client.connection == .online) && !uploading && !shellMode && !client.inCall
+    }
+
+    /// The composer's microphone: a tap starts dictating; while it records, a tap throws the recording away.
+    private var dictationButton: some View {
+        Button {
+            switch dictation.state {
+            case .idle:
+                if attach != nil { closeAttach() }
+                client.player.stop()
+                Task { if let problem = await dictation.start() { client.toast = problem } }
+            case .recording: dictation.cancel()
+            case .transcribing: break
+            }
+        } label: {
+            Image(systemName: dictation.state == .recording ? "xmark" : "mic")
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(Color.primary)
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color.primary.opacity(dictation.state == .idle ? 0.07 : 0.12)))
+                .contentShape(Circle())
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+        .disabled(dictation.state == .transcribing)
+        .accessibilityLabel(dictation.state == .recording ? "Cancel dictation" : "Dictate")
+    }
+
+    /// ✓ while dictating: the words go into the composer, to read over before sending.
+    private var finishDictationButton: some View {
+        Button {
+            Task {
+                do {
+                    let words = try await dictation.finish(client: client)
+                    guard !words.isEmpty else { client.toast = "Didn't catch anything."; return }
+                    if !composerCaret.insert(words) { draft += ComposerCaret.spaced(words, after: draft.last, before: nil) }
+                } catch {
+                    client.toast = "Couldn't write that down: \(error.localizedDescription)"
+                }
+            }
+        } label: {
+            Image(systemName: "checkmark")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 38, height: 38)
+                .modifier(AccentDisc(style: theme.voiceButton))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Done dictating")
+    }
+
     /// The call runs in this chat, ChatGPT style: what you say and what Vision says stream into the
     /// transcript, and the keyboard still works; anything typed meanwhile is part of the call.
     private func startVoice() {
         guard client.connection == .online || client.onPhone, !client.inCall else { return }
         if attach != nil { closeAttach() }
         client.player.stop()   // the call brings its own engine, and it is about to take the speaker
+        dictation.cancel()
+        inputFocused = false   // no field mid-call: the dock takes the composer's place
         client.inCall = true
         let chatID = client.activeChatID
         let sessionID = UUID()
@@ -1503,10 +1743,11 @@ struct ChatView: View {
                 Divider().padding(.vertical, 6).padding(.horizontal, 6)
                 planModeRow
             }
+            if client.connection == .online, let project = client.activeProject { threadsRow(project) }
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 17)
-        .frame(width: 266, alignment: .leading)
+        .frame(width: client.activeProject == nil ? 266 : 296, alignment: .leading)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { attachMenuSize = $0 }
         .modifier(AttachBloom(progress: open || card ? 1 : 0, cardMix: card ? 1 : 0, menu: menu, plus: plus, card: cardRect,
                               glassShown: !card && !closingFromCard, rowsShown: !card))
@@ -1534,6 +1775,23 @@ struct ChatView: View {
         .buttonStyle(PressHapticButtonStyle())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
+    }
+
+    /// An open chat's folder as one plain line under the composer: always in sight, nothing to tap (a chat stays in
+    /// the folder it started in). An empty chat says it under its greeting instead; a call's dock has no room for it.
+    @ViewBuilder private var folderLine: some View {
+        if !shown.isEmpty, !client.inCall, attach == nil || attach == .menu,
+           let path = client.active?.folder, !path.isEmpty {
+            Text(path)
+                .themeFont(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .frame(maxWidth: .infinity)
+                .padding(.top, -2)
+                .allowsHitTesting(false)
+                .accessibilityLabel("Working in \(path)")
+        }
     }
 
     /// Plan mode as a switch in the "+" menu: a tick and a green icon when it is on. A tap flips it and
@@ -1570,6 +1828,54 @@ struct ChatView: View {
         .accessibilityValue(plan ? "On" : "Off")
         .accessibilityHint(plan ? "Double tap for auto mode, where Vision runs tools without asking."
                                 : "Double tap and Vision proposes a plan and waits for your yes.")
+    }
+
+    /// How many threads the scout may run at once, in its own chat's "+" menu. It saves once the tapping stops.
+    private func threadsRow(_ project: ProjectInfo) -> some View {
+        let count = pickedThreads?.project == project.id ? pickedThreads?.count ?? 3 : project.settings.maxThreads
+        return HStack(spacing: 16) {
+            Image(systemName: "square.stack.3d.up")
+                .font(.system(size: 19, weight: .medium))
+                .frame(width: 42, height: 42)
+                .background(Color(.tertiarySystemFill), in: Circle())
+                .accessibilityHidden(true)
+            Text("Threads").themeFont(size: 21).lineLimit(1).fixedSize()
+                .accessibilityLabel("Threads at once, \(count)")
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                threadsStep("minus", "Fewer threads", to: count - 1, project.id)
+                Text("\(count)").themeFont(.body, weight: .medium).monospacedDigit().lineLimit(1).fixedSize().frame(minWidth: 16)
+                    .accessibilityHidden(true)
+                threadsStep("plus", "More threads", to: count + 1, project.id)
+            }
+            .background(Color(.tertiarySystemFill), in: Capsule())
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 11.5)
+    }
+
+    private func threadsStep(_ symbol: String, _ label: String, to count: Int, _ project: String) -> some View {
+        Button {
+            pickedThreads = (project, count)
+            savingThreads?.cancel()
+            savingThreads = Task {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                do { _ = try await client.saveProject(project, settings: ["max_threads": count]) } catch {
+                    if !Task.isCancelled { client.toast = "Couldn't change threads: \(ThreadWords.explain(error))" }
+                }
+                if !Task.isCancelled { pickedThreads = nil }
+            }
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 34, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressHapticButtonStyle())
+        .disabled(count < 1)
+        .opacity(count < 1 ? 0.35 : 1)
+        .accessibilityLabel(label)
     }
 
     /// A tap on the composer's dead space starts typing.  Ignored while a picker or card owns the slot,
@@ -1640,6 +1946,25 @@ struct ChatView: View {
         .transition(.scale(scale: 0.8, anchor: fromTop ? .topLeading : .bottomLeading).combined(with: .opacity))
     }
 
+    /// The gauge: a tap says the figures, with Compact where the computer can do it for this chat.
+    @ViewBuilder private func contextButton(tokens: Int, window: Int) -> some View {
+        let said = "\(tokenText(tokens)) of \(tokenText(window)) tokens in context"
+        if client.canCompact, client.active?.source == "server" {
+            Menu {
+                Section(said) {
+                    Button("Compact the conversation", systemImage: "arrow.down.right.and.arrow.up.left") { client.compact() }
+                        .disabled(client.busy)
+                }
+            } label: {
+                ContextGauge(tokens: tokens, window: window)
+            }
+            .accessibilityHint("Shows the figures and Compact")
+        } else {
+            ContextGauge(tokens: tokens, window: window)
+                .onTapGesture { contextNote = said }
+        }
+    }
+
     /// How full the chat's context is: a thin ring and the percentage, orange from 70%, red from 90%.
     private struct ContextGauge: View {
         let tokens: Int
@@ -1649,14 +1974,18 @@ struct ChatView: View {
         private var percent: Int { Int((fraction * 100).rounded()) }
         private var tint: Color { fraction >= 0.9 ? .red : fraction >= 0.7 ? .orange : .secondary }
 
+        /// The ring alone when the row is short of room, so the model's name keeps its width.
         var body: some View {
-            ring
+            ViewThatFits(in: .horizontal) {
+                ring(number: true).fixedSize()
+                ring(number: false).fixedSize()
+            }
                 .animation(.snappy(duration: 0.3), value: fraction)
                 .padding(.vertical, 6)
                 .contentShape(Rectangle())
         }
 
-        private var ring: some View {
+        private func ring(number: Bool) -> some View {
             HStack(spacing: 5) {
                 ZStack {
                     Circle().stroke(Color(.tertiarySystemFill), lineWidth: 2.5)
@@ -1666,9 +1995,11 @@ struct ChatView: View {
                         .rotationEffect(.degrees(-90))
                 }
                 .frame(width: 17, height: 17)
-                Text("\(percent)%")
-                    .themeFont(.footnote, digits: true)
-                    .foregroundStyle(fraction >= 0.7 ? tint : .secondary)
+                if number {
+                    Text("\(percent)%")
+                        .themeFont(.footnote, digits: true)
+                        .foregroundStyle(fraction >= 0.7 ? tint : .secondary)
+                }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Context \(percent) percent full, \(tokenText(tokens)) of \(tokenText(window)) tokens")
@@ -1678,19 +2009,9 @@ struct ChatView: View {
     /// Whose words the composer holds: the chat on screen, or "new" for a chat not opened yet.
     private var composerKey: String { client.draft != nil ? "new" : (client.activeChatID ?? "new") }
 
-    /// Put the composer's words by for `key`. A guess filled in by a tap and never touched isn't anyone's words.
+    /// Put the composer's words by for `key`.
     private func stashComposer(for key: String) {
-        let words = !filledGuess.isEmpty && draft == filledGuess ? "" : draft
-        filledGuess = ""
-        ComposerDrafts.put(words, for: key)
-    }
-
-    /// What the machine guesses comes next, offered while the composer is empty and nothing is running.
-    private var suggestion: String {
-        // A new chat's draft has nothing to follow on from: the chat left behind keeps its own guess.
-        guard client.draft == nil, !client.inCall, !client.busy, !uploading, !shellMode, draft.isEmpty, attachments.isEmpty else { return "" }
-        // The chat on screen's own, never another's: `active` falls back to the last chat when none is chosen.
-        return client.chats.first { $0.id == client.activeChatID }?.suggestion ?? ""
+        ComposerDrafts.put(draft, for: key)
     }
 
     @ViewBuilder
@@ -1711,7 +2032,7 @@ struct ChatView: View {
         } else if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty {
             Button { sendDraft() } label: {
                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38)
-                    .foregroundStyle(planMode ? AnyShapeStyle(Color.green) : AnyShapeStyle(.tint))
+                    .foregroundStyle(goalLook ? AnyShapeStyle(Color.goalTeal) : planMode ? AnyShapeStyle(Color.green) : AnyShapeStyle(.tint))
             }
             .accessibilityLabel(client.busy ? "Send, queued until the reply ends" : "Send")
             .contextMenu {
@@ -1725,21 +2046,36 @@ struct ChatView: View {
                 Image(systemName: "stop.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38).foregroundStyle(Color.shellPink)
             }
             .accessibilityLabel("Stop command")
-        } else if !suggestion.isEmpty {
-            // The empty composer's grey text is the machine's guess at the next message: the arrow sends it
-            // (tapping the text puts it in the composer to change, ComposerField).
-            Button { client.send(suggestion) } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38)
-                    .foregroundStyle(planMode ? AnyShapeStyle(Color.green) : AnyShapeStyle(.tint))
-                    .opacity(0.45)
-            }
-            .accessibilityLabel("Send suggestion: \(suggestion)")
         } else if client.busy {
             Button(action: client.cancel) {
                 Image(systemName: "stop.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38)
             }
             .accessibilityLabel("Stop")
         }
+    }
+
+    /// Over the composer while a sent message is being reworded: what sending it does, and a way out.
+    private var rewriteBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "pencil").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text("Sends as a new chat from here")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                client.cancelRewrite()
+                draft = beforeRewrite ?? ""
+                beforeRewrite = nil
+                attachments = []
+            } label: {
+                Image(systemName: "xmark").foregroundStyle(.secondary).frame(width: 34, height: 34).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop editing")
+        }
+        .themeFont(.footnote, weight: .medium)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .background(.regularMaterial, in: Capsule())
+        .accessibilityIdentifier("rewrite-bar")
     }
 
     /// "Go ahead with this plan?" with Change it / Start, answering the plan in one tap. Change it says no and
@@ -1812,9 +2148,10 @@ struct ChatView: View {
         let text = draft
         let photos = attachments
         let chatID = client.activeChatID
+        let rewording = client.rewriting != nil
         guard !photos.isEmpty else {
             draft = ""
-            client.send(text, now: now)
+            if rewording { beforeRewrite = nil; Task { await client.resend(text) } } else { client.send(text, now: now) }
             return
         }
         uploading = true
@@ -1845,7 +2182,13 @@ struct ChatView: View {
                     client.toast = "Chat changed or disconnected. Your attachments are still here; tap Send to retry."
                     return
                 }
-                client.send(text, images: paths, thumbnails: photos.filter { $0.file == nil }.map(\.image), now: now)
+                let thumbnails = photos.filter { $0.file == nil }.map(\.image)
+                if rewording {
+                    beforeRewrite = nil
+                    Task { await client.resend(text, images: paths, thumbnails: thumbnails) }
+                } else {
+                    client.send(text, images: paths, thumbnails: thumbnails, now: now)
+                }
                 draft = ""
                 attachments = []
             } catch {
@@ -1966,26 +2309,13 @@ private enum ChromeBarHeight {
     static let value: CGFloat = 44
 }
 
-/// A top bar button's glyph, sized as the navigation bar's were (`sized`), or left to the navigation bar.
-private struct ChromeLabel: ViewModifier {
-    let sized: Bool
-
-    func body(content: Content) -> some View {
-        if sized {
-            content
-                .font(.system(size: 20, weight: .medium))
-                .frame(width: 30, height: 30)
-                .contentShape(Circle())
-                .drawerSwipeGuard()
-        } else {
-            content.drawerSwipeGuard()
-        }
-    }
-}
-
 extension View {
+    /// A top bar button's glyph, sized as the navigation bar's were.
     fileprivate func chromeButtonLabel() -> some View {
-        modifier(ChromeLabel(sized: true))
+        font(.system(size: 20, weight: .medium))
+            .frame(width: 30, height: 30)
+            .contentShape(Circle())
+            .drawerSwipeGuard()
     }
 
     /// The top bar's round glass button.
@@ -1996,10 +2326,8 @@ extension View {
     /// The main screen's top bar, pinned over the top of the content; on iOS 26 as a bar, which earns the soft scroll
     /// edge under it.
     @ViewBuilder
-    fileprivate func topBar<Bar: View>(_ shown: Bool = true, @ViewBuilder _ bar: () -> Bar) -> some View {
-        if !shown {
-            self
-        } else if #available(iOS 26.0, *) {
+    fileprivate func topBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+        if #available(iOS 26.0, *) {
             safeAreaBar(edge: .top, spacing: 0) { DrawerLifted(content: bar()) }
         } else {
             safeAreaInset(edge: .top, spacing: 0) { DrawerLifted(content: bar()) }
@@ -2047,11 +2375,10 @@ extension View {
 /// Room under the composer for the home indicator, as padding: in the drawer the screen lays out with no safe area
 /// (see SideDrawer).
 private struct DrawerBottomRoom: ViewModifier {
-    let on: Bool
     @Environment(\.drawerBars) private var bars
 
     func body(content: Content) -> some View {
-        content.padding(.bottom, on ? bars?.bottom ?? 0 : 0)
+        content.padding(.bottom, bars?.bottom ?? 0)
     }
 }
 
@@ -2225,6 +2552,46 @@ private struct StatusBarFade: View {
     }
 }
 
+/// The transcript's scroll offset as it changes, and the one it had as the chat left for the drawer (nil at home).
+/// A plain box: written on every scroll frame, it redraws nothing.
+final class DrawerHold {
+    var y: CGFloat = 0
+    /// The last place it sat with the chat home and still.
+    var rest: CGFloat = 0
+    var held: CGFloat?
+    /// The glide back from a pull's wobble is under way: the offset is on its way to `held`.
+    var gliding = false
+    var glides = 0
+    /// Bumped as the chat leaves and as it comes home, so a hold's release left over from an earlier trip does nothing.
+    var trips = 0
+    /// Our own put-back is being applied.
+    var putting = false
+    /// Held-back history is landing above (see `land`): the reader's place is kept as it does.
+    var landing = false
+}
+
+// PROBE-TEMP: what the transcript did, to Documents/probe.log.
+func PROBELOG(_ line: @autoclosure () -> String) {
+    #if DEBUG
+    ProbeLog.shared.add(line())
+    #endif
+}
+#if DEBUG
+final class ProbeLog {
+    static let shared = ProbeLog()
+    private let handle: FileHandle?
+    private let began = CACurrentMediaTime()
+    init() {
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("probe.log")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        handle = try? FileHandle(forWritingTo: url)
+    }
+    func add(_ line: String) {
+        handle?.write(Data(String(format: "%.3f %@\n", CACurrentMediaTime() - began, line).utf8))
+    }
+}
+#endif
+
 /// Where the transcript's latest line ends on screen.  A plain box, so writing it on every scroll frame redraws nothing.
 final class EndMark {
     var y: CGFloat = 0
@@ -2332,6 +2699,17 @@ private struct TranscriptShotter: UIViewRepresentable {
 
         func add(_ view: UIView) { views.add(view) }
 
+        /// The transcript moved down by this much, in place: for content that has just grown above the reader.
+        func shift(by dy: CGFloat) {
+            for view in views.allObjects where view.window != nil {
+                var v = view.superview
+                while let next = v, !(next is UIScrollView) { v = next.superview }
+                guard let scroll = v as? UIScrollView else { continue }
+                scroll.contentOffset.y += dy
+                return
+            }
+        }
+
         func take() -> UIImage? {
             for view in views.allObjects where view.window != nil {
                 var v = view.superview
@@ -2378,4 +2756,31 @@ enum ComposerDrafts {
 enum ComposerMotion {
     /// The system keyboard's own spring, so the card grows exactly as fast as the keys rise under it.
     static let keyboard = Animation.interpolatingSpring(mass: 3, stiffness: 1000, damping: 500)
+}
+
+/// The top bar's usage ring: the percent used inside a ring that fills to it, green under 60, yellow under 85, red past
+/// that (the widgets' colours). A dash until the computer's usage has been read.
+private struct UsageRing: View {
+    let percent: Double?
+
+    private var fraction: Double { min(1, max(0, (percent ?? 0) / 100)) }
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.primary.opacity(0.14), lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: fraction)
+                .stroke(UsageGlanceView.colour(percent ?? 0), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            // Big and heavy enough to read at a glance; only "100" is allowed to shrink a touch to fit.
+            Text(percent.map { "\(Int($0.rounded()))" } ?? "–")
+                .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(Color(uiColor: .label))   // never the button's tint
+                .minimumScaleFactor(0.85)
+                .lineLimit(1)
+                .padding(.horizontal, 3)
+        }
+        .frame(width: 30, height: 30)
+        .animation(.snappy(duration: 0.4), value: fraction)
+    }
 }

@@ -16,12 +16,14 @@ class ConversationTest {
         val histories = mutableListOf<Pair<String, String>>()
         val toasts = mutableListOf<String>()
         val givenBack = mutableListOf<Outgoing>()
+        val finding = mutableListOf<Pair<Rewrite, Outgoing>>()
         override val away get() = !online
 
         override fun send(frame: JsonObject): Boolean = online.also { if (it) sent += frame }
         override fun fetchHistory(chat: String, historyId: String) { histories += chat to historyId }
         override fun toast(text: String) { toasts += text }
         override fun giveBack(message: Outgoing) { givenBack += message }
+        override fun findRow(rewrite: Rewrite, message: Outgoing) { finding += rewrite to message }
     }
 
     private val machine = FakeMachine()
@@ -63,6 +65,31 @@ class ConversationTest {
         assertTrue(state.voiceOn && !state.canSwitchVoice && !state.canTranscribe && !state.canReadAloud)
     }
 
+    @Test fun `keep voice loaded follows hello and its frame`() {
+        hear("hello", "chats" to listOf(chat("a")), "voice_on" to true, "voice_warm" to true)
+        assertEquals(true, state.voiceWarm)
+        hear("voice_warm", "on" to false)
+        assertEquals(false, state.voiceWarm)
+        hear("hello", "chats" to listOf(chat("a")), "voice_on" to true)  // a Vision from before the switch
+        assertEquals(null, state.voiceWarm)
+    }
+
+    @Test fun `voice mode open and closed is told to the computer, and again after a reconnect`() {
+        val modes = { machine.sent.filter { it.string("type") == "voice_mode" }.map { it.bool("on") } }
+        hear("hello", "chats" to listOf(chat("a")))  // a Vision from before voice_mode frames
+        talk.inCall = true
+        assertEquals(emptyList<Boolean?>(), modes())
+        talk.inCall = false
+        hear("hello", "chats" to listOf(chat("a")), "voice_mode" to true)
+        talk.inCall = true
+        talk.inCall = true
+        assertEquals(listOf<Boolean?>(true), modes())
+        hear("hello", "chats" to listOf(chat("a")), "voice_mode" to true)  // reconnected mid-call
+        assertEquals(listOf<Boolean?>(true, true), modes())
+        talk.inCall = false
+        assertEquals(listOf<Boolean?>(true, true, false), modes())
+    }
+
     @Test fun `the first words of a call open its chat`() {
         hear("hello", "chats" to listOf(chat("a")))
         talk.startNewChat()
@@ -78,7 +105,7 @@ class ConversationTest {
         fun project(vararg more: Pair<String, Any?>) = mapOf("id" to "p", "title" to "Shop", "threads" to mapOf("working" to 2)) + more
         hear("hello", "chats" to listOf(chat("a", "project" to "p")), "projects" to listOf(project("scout" to mapOf("name" to "Pip"))))
         val pip = { state.projects.single() }
-        assertEquals("Pip", state.name(state.chats.single()))
+        assertEquals("Shop", state.name(state.chats.single()))  // its task, as everywhere it is listed
         assertEquals("Pip", state.project?.name)
         assertEquals(mapOf("working" to 2), state.counts(pip()))
         // One thread's frame is not the list: the computer's own count stands until that is here.
@@ -87,14 +114,13 @@ class ConversationTest {
         talk.keepAll("p", listOf(ProjectThread.from(parseObject("""{"id":"t","state":"working","runs":[{"at":1.0}]}""")!!, "p")!!))
         hear("thread", "project" to "p", "thread" to mapOf("id" to "t", "state" to "waiting_on_you"))
         assertEquals(1, state.threads["p"]?.single()?.runs?.size)  // kept: a frame carries none
-        hear("approval", "project" to "p", "approval" to mapOf("id" to "x", "command" to "git push", "state" to "pending"))
-        assertEquals(2, state.needs)
-        hear("approval", "project" to "p", "approval" to mapOf("id" to "x", "state" to "approved"))
-        assertEquals(1, state.needs)
+        assertEquals(0, state.toReview)
+        hear("thread", "project" to "p", "thread" to mapOf("id" to "t", "state" to "ready_for_review"))
+        assertEquals(1, state.toReview)
         hear("checkin", "project" to "p", "state" to "started", "started" to 5.0)
-        assertTrue(pip().reporting)
+        assertTrue(pip().running)
         hear("checkin", "project" to "p", "state" to "done")
-        assertFalse(pip().reporting)
+        assertFalse(pip().running)
         hear("project_removed", "project" to "p")
         assertTrue(state.projects.isEmpty())
     }
@@ -109,11 +135,106 @@ class ConversationTest {
         assertEquals("c", state.active?.id)
     }
 
-    @Test fun `a status report is a card in the history`() {
+    @Test fun `the scouts with work to review come first, then by task`() {
+        fun project(id: String, title: String, ready: Int = 0) = mapOf("id" to id, "title" to title, "threads" to mapOf("ready_for_review" to ready))
+        hear("hello", "chats" to emptyList<Any>(), "projects" to listOf(project("a", "Zebra"), project("b", "apples"), project("c", "Yard", 1)))
+        assertEquals(listOf("Yard", "apples", "Zebra"), state.scouts.map { it.task })
+    }
+
+    @Test fun `a scheduled run is a note and its reply ordinary, an older computer's report too`() {
         hello(chat())
-        talk.applyHistory("a", "ha", listOf(row("checkin", "All quiet", "label" to "Morning report", "started" to 5.0, "needs_you" to 2)))
-        assertEquals(ReportCard("Morning report", 5.0, null, 2), state.messages.single().report)
-        assertEquals("All quiet", state.messages.single().text)
+        talk.applyHistory("a", "ha", listOf(row("note", "Scheduled run"), row("assistant", "All quiet"), row("checkin", "Two landed", "label" to "Morning report", "started" to 5.0)))
+        assertEquals(listOf(Role.Note to "Scheduled run", Role.Assistant to "All quiet", Role.Assistant to "Two landed"), said)
+    }
+
+    /** A chat where the same words were asked twice, and the first of them taken back to be reworded. */
+    private fun rewording(): List<JsonObject> {
+        hello(chat())
+        val rows = listOf(row("user", "hi"), row("assistant", "Hello"), row("user", "why?"), row("assistant", "Because"), row("user", "hi"), row("assistant", "Again"))
+        talk.applyHistory("a", "ha", rows)
+        assertTrue(state.canRewrite)
+        talk.rewrite(state.messages.first())
+        assertEquals("a", state.rewriting?.chat)
+        assertTrue(talk.send(Outgoing("hi there")))
+        assertNull(state.rewriting)
+        return rows
+    }
+
+    @Test fun `a reworded message goes off as a chat of its own, from the row it was`() {
+        val rows = rewording()
+        val (rewrite, message) = machine.finding.single()
+        assertFalse(talk.send(Outgoing("another")))  // one new chat at a time
+        talk.branch(rewrite, message, rows)
+        val sent = machine.sent.last()
+        assertEquals(listOf("branch", "a", "hi", "hi there"), listOf("type", "chat", "was", "text").map(sent::string))
+        assertEquals(0, sent.int("at"))  // not the second one
+        hear("chat", "chat" to "b", "title" to "Chat a", "history_id" to "hb", "opened" to true)
+        assertEquals("b", state.active?.id)
+        assertEquals(6, state.transcripts["a"]?.size)  // the old chat stays as it was
+    }
+
+    @Test fun `a message that can't be reworded comes back to be changed`() {
+        rewording()
+        val (rewrite, message) = machine.finding.single()
+        talk.branch(rewrite, message, emptyList())
+        assertEquals(listOf("That message is no longer in this chat."), machine.toasts)
+        assertEquals(listOf(Outgoing("hi there")), machine.givenBack)
+        assertEquals(rewrite, state.rewriting)
+        assertTrue(machine.sent.none { it.string("type") == "branch" })
+        talk.keepAsItWas()
+        assertNull(state.rewriting)
+    }
+
+    @Test fun `a scout's messages are not reworded`() {
+        hear("hello", "chats" to listOf(chat("a", "project" to "p")), "projects" to listOf(mapOf("id" to "p", "title" to "Shop")))
+        assertFalse(state.canRewrite)
+    }
+
+    @Test fun `the question behind a reply is asked again`() {
+        hello(chat())
+        talk.applyHistory("a", "ha", listOf(row("user", "one"), row("assistant", "1"), row("user", "two"), row("assistant", "2")))
+        talk.retry(state.messages[1])
+        assertEquals("one", machine.sent.last().string("text"))
+        assertEquals(Role.User to "one", said.last())
+        talk.applyHistory("a", "ha", listOf(row("user", "one"), row("assistant", "1"), row("note", "Scheduled run"), row("assistant", "All quiet")))
+        assertEquals(listOf("one", null), listOf(1, 3).map { state.asked(state.messages[it])?.text })  // nobody asked for the second
+    }
+
+    @Test fun `a chat takes the title it is given`() {
+        hello(chat())
+        talk.rename("a", "  ")
+        talk.rename("a", "Chat a")
+        assertTrue(machine.sent.isEmpty())
+        talk.rename("a", " Trip\n plan ")
+        assertEquals("Trip plan", machine.sent.single().string("title"))
+        assertEquals("Trip plan", state.chats.single().title)
+    }
+
+    @Test fun `a plan waits for a yes, and words typed meanwhile are the answer`() {
+        hello(chat("a", "busy" to true))
+        hear("question", "chat" to "a", "questions" to listOf(mapOf("question" to "Carry out this plan?", "header" to "Plan", "options" to listOf(mapOf("label" to "Yes"), mapOf("label" to "No")))))
+        assertEquals("Carry out this plan?", state.plan?.question)
+        assertTrue(talk.send(Outgoing("leave the tests alone")))
+        assertEquals("message" to "leave the tests alone", machine.sent.last().let { it.string("type") to it.string("text") })
+        assertNull(state.plan)
+        assertTrue(state.messages.none { it.queued })
+        hear("question", "chat" to "a", "questions" to listOf(mapOf("question" to "Run this?", "header" to "Permission", "options" to emptyList<Any>())))
+        assertNull(state.plan)  // any other question has its card
+        assertEquals(1, state.form.size)
+    }
+
+    @Test fun `what the voice is loading is said until it is ready`() {
+        hello(chat())
+        hear("voice_loading", "part" to "ears", "name" to "turbo", "stage" to "loading")
+        assertEquals("Loading speech recognition (turbo)…", state.voiceLoading)
+        hear("voice_loading", "part" to "voice", "name" to "", "stage" to "warming")
+        assertEquals("Warming up voice…", state.voiceLoading)
+        hear("voice_loading", "part" to "voice", "name" to "", "stage" to "ready")
+        assertNull(state.voiceLoading)
+        assertTrue(machine.toasts.isEmpty())
+        talk.inCall = true
+        hear("voice_loading", "part" to "ears", "name" to "turbo", "stage" to "failed", "error" to "no disk space")
+        assertEquals(listOf("Speech recognition didn't load: no disk space"), machine.toasts)
     }
 
     @Test fun `a message streams its reply in and finishes on the computer's text`() {
@@ -347,6 +468,22 @@ class ConversationTest {
         assertNull(state.nextFolder)
     }
 
+    @Test fun `a model picked for a new chat that was never sent goes with it`() {
+        hello(chat("a"))
+        talk.startNewChat()
+        talk.switchModel("sonnet", "high")
+        talk.moveTo(Place("/src", "~/src"))  // the same new chat, in another folder
+        assertEquals(listOf("sonnet", "high"), listOf(state.nextModel, state.nextEffort))
+        talk.startNewChat()
+        assertEquals(listOf(null, null), listOf(state.nextModel, state.nextEffort))
+        talk.switchModel("sonnet", "high")
+        talk.select("a")
+        talk.moveTo(Place("/src", "~/src"))  // from a chat, so a new one
+        assertTrue(talk.send(Outgoing("go")))
+        val opening = machine.sent.last()
+        assertEquals(listOf("new", null, null), listOf("type", "model", "effort").map(opening::string))
+    }
+
     @Test fun `a folder picked over a terminal's chat leaves the terminal alone`() {
         hello(chat("a", "source" to "terminal"))
         talk.moveTo(Place("/src", "~/src"))
@@ -386,14 +523,6 @@ class ConversationTest {
         assertEquals(0, state.messages.single().shellCode)
     }
 
-    @Test fun `a suggestion goes once something is said`() {
-        hello(chat())
-        hear("suggestion", "chat" to "a", "text" to "run the tests")
-        assertEquals("run the tests", state.active!!.suggestion)
-        talk.send(Outgoing("no"))
-        assertEquals("", state.active!!.suggestion)
-    }
-
     @Test fun `plan mode and compacting ask the computer for the chat on screen`() {
         hear("hello", "chats" to listOf(chat("a", "mode" to "plan")), "compact" to true)
         assertEquals("plan", state.active!!.mode)
@@ -402,5 +531,40 @@ class ConversationTest {
         talk.compact()
         assertEquals(listOf("mode", "compact"), machine.sent.map { it.string("type") })
         assertEquals(listOf("a", "a"), machine.sent.map { it.string("chat") })
+    }
+
+    @Test fun `another computer's chat opens as soon as that computer has said hello`() {
+        hello(chat("a"))
+        val row = ChatInfo.from(frame("chat", *chat("b").toList().toTypedArray()))!!.elsewhere("mac", "Mac mini")
+        assertEquals("mac/b", row.id)
+        assertTrue(row.isElsewhere)
+        // Switched to it: what was put by of it and its row as last seen stand in, the chat on screen and opening.
+        talk.clear()
+        talk.restore(Shelf(mapOf("b" to listOf(Message(Role.User, "kept"))), "opus", "high", null), listOf(row.landed()))
+        talk.expect("b")
+        assertEquals("b", state.active?.id)
+        assertEquals("b", state.landing)
+        assertEquals(listOf(Role.User to "kept"), said)
+        assertEquals("opus", state.nextModel)
+        hello(chat("b"))
+        assertEquals("b", state.landing)  // until its history is here
+        talk.applyHistory("b", "hb", listOf(row("user", "kept"), row("assistant", "yes")))
+        assertNull(state.landing)
+        assertEquals(listOf(Role.User to "kept", Role.Assistant to "yes"), said)
+    }
+
+    @Test fun `a chat closed over there before hello is no longer opening`() {
+        talk.expect("gone")
+        hello(chat("a"))
+        assertNull(state.landing)
+        assertEquals("a", state.active?.id)
+    }
+
+    @Test fun `the shelf keeps finished turns and not the phone's chats`() {
+        hello(chat("a"))
+        talk.applyHistory("a", "ha", listOf(row("user", "hi"), row("assistant", "hello")))
+        hear("start", "chat" to "a", "text" to "more")
+        val shelf = talk.shelf()
+        assertEquals(listOf("hi", "hello", "more"), shelf.transcripts["a"]?.map { it.text })  // not the reply in flight
     }
 }

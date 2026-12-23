@@ -15,6 +15,8 @@ object Icons {
 
     val Chats = icon("M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13")
     val Add = icon("M5 12h14M12 5v14", 1.7f)
+    val Layers = icon("M12 3L3 7.5l9 4.5 9-4.5zM3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5", 1.7f)
+    val Less = icon("M5 12h14", 1.7f)
     val Close = icon("M18 6L6 18M6 6l12 12", 2.4f)
     val Up = icon("M5 12l7-7 7 7M12 19V5", 2.6f)
     val ArrowDown = icon("M12 5v14M19 12l-7 7-7-7", 2.3f)
@@ -47,6 +49,7 @@ object Icons {
         "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32" +
             "a2 2 0 0 0 .83-.497zM15 5l4 4"
     )
+    val Select = icon("M17 22h-1a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4h1M7 22h1a4 4 0 0 0 4-4v-1M7 2h1a4 4 0 0 1 4 4v1")
     val Compose = icon(
         "M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505" +
             "l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"
@@ -135,9 +138,11 @@ object Icons {
             "a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298zM16 9a5 5 0 0 1 0 6M19.364 18.364a9 9 0 0 0 0-12.728"
     )
     val Download = icon("${DISC}M12 8v8M8 12l4 4 4-4")
+    val Undo = icon("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5")
     val Retry = icon("M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5")
 
     val Play = solid("M8,5v14l11,-7z")
+    val Pause = solid("M8,5h2.5a0.5,0.5 0 0 1 0.5,0.5v13a0.5,0.5 0 0 1 -0.5,0.5h-2.5a0.5,0.5 0 0 1 -0.5,-0.5v-13a0.5,0.5 0 0 1 0.5,-0.5zM14,5h2.5a0.5,0.5 0 0 1 0.5,0.5v13a0.5,0.5 0 0 1 -0.5,0.5h-2.5a0.5,0.5 0 0 1 -0.5,-0.5v-13a0.5,0.5 0 0 1 0.5,-0.5z")
     val Stop = solid("M8.5,7h7a1.5,1.5 0 0 1 1.5,1.5v7a1.5,1.5 0 0 1 -1.5,1.5h-7a1.5,1.5 0 0 1 -1.5,-1.5v-7a1.5,1.5 0 0 1 1.5,-1.5z")
 
     private fun blank() = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

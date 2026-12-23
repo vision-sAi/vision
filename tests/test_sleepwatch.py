@@ -61,10 +61,12 @@ class HelloTests(unittest.TestCase):
         from types import SimpleNamespace
 
         from vision import server
+        from vision.config import ListenConfig, VoiceConfig
 
         hub = server.Hub.__new__(server.Hub)
         hub.chats, hub.projects = {}, SimpleNamespace(list=lambda: [])
-        hub.cfg = SimpleNamespace(voice=SimpleNamespace(enabled=True))
+        hub.cfg = SimpleNamespace(voice=VoiceConfig(), listen=ListenConfig())
+        hub.voice_loading = None
         self.assertEqual(hub.hello()["asleep"], [])
         c = Clocks()
         hub.sleep = SleepWatch(wall=lambda: c.wall, mono=lambda: c.mono)

@@ -31,7 +31,7 @@ data class ThreadSummary(val rows: List<Row>, val working: Int, val needsYou: In
             if (working > 0) "$working working" else null,
             if (needsYou > 0) needYou(needsYou) else null,
             if (active) null else "All done",
-            if (ready > 0) "$ready to review" else null,
+            if (ready > 0) toReview(ready) else null,
         ).joinToString(" · ")
 
     companion object {
@@ -54,7 +54,10 @@ data class WidgetData(
     data class Next(val title: String, val reminder: Boolean, val at: Double)
     data class Chat(val id: String, val title: String, val busy: Boolean, val last: String)
     data class Computer(val name: String, val cpu: Int?, val memory: Int?, val disk: Int?, val uptime: Double?, val voiceOn: Boolean, val update: Boolean)
-    data class Scout(val id: String, val look: Look, val mood: String, val needs: Int, val line: String)
+    data class Scout(
+        val id: String, val task: String,  // its name, from a Vision that doesn't say the task
+        val look: Look, val mood: String, val needs: Int, val line: String,
+    )
 
     companion object {
         fun from(o: JsonObject) = WidgetData(
@@ -72,7 +75,7 @@ data class WidgetData(
                 Computer(c.string("name").orEmpty(), c.int("cpu"), c.int("memory"), c.int("disk"), c.double("uptime"), c.bool("voice_on") ?: false, !c.string("update").isNullOrEmpty())
             },
             o.objects("scouts").mapNotNull { s ->
-                s.string("id")?.let { Scout(it, Look.from(s), s.string("mood").orEmpty(), s.int("needs") ?: 0, s.string("line").orEmpty()) }
+                s.string("id")?.let { Scout(it, s.string("title")?.ifEmpty { null } ?: s.string("name").orEmpty(), Look.from(s), s.string("mood").orEmpty(), s.int("needs") ?: 0, s.string("line").orEmpty()) }
             },
         )
     }

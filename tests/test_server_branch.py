@@ -65,7 +65,6 @@ def _hub(journal: bool = True):
 
     cfg = Config()
     cfg.conversation.model = "haiku"
-    cfg.remote.suggestions = False
     return server.Hub(cfg, _Brain(cfg.brain), "tok", log=lambda *_: None, open_initial=False, journal_enabled=journal)
 
 

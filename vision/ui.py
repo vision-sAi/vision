@@ -41,7 +41,8 @@ from rich.theme import Theme
 from vision.buddy import HEIGHT as BUDDY_HEIGHT, MIN_COLUMNS as BUDDY_MIN_COLUMNS, WIDTH as BUDDY_WIDTH, Buddy, face
 from vision.brain import clock
 from vision.checklist import ACTIVE, DONE, TODO_TOOLS
-from vision.theme import (ACCENT, ACCENT_HI, CARD, CARD_EDGE, CHIP_BG, CHIP_INK, CODE, DANGER, DIM, FAINT, LINE, OK,
+from vision.goal import argument as goal_argument
+from vision.theme import (ACCENT, ACCENT_HI, CARD, CARD_EDGE, CHIP_BG, CHIP_INK, CODE, DANGER, DIM, FAINT, GOAL, LINE, OK,
                           RICH_THEME, SELECTION, SHELL, TEXT, WARN, hsl, mix, truecolor)
 
 USER_STYLE = f"bold {TEXT}"  # the user's own words, behind the violet bar (see MarkedLines)
@@ -109,6 +110,10 @@ PT_STYLE = Style.from_dict({
     "placeholder": f"{DIM} italic",
     "shell.prompt": f"{SHELL} bold",  # shell mode (`!`): the box's prompt and border turn pink
     "shell frame.border": SHELL,
+    "goal frame.border": GOAL,  # a /goal, typed or under way: a teal border, and its line over the box
+    "goal.mark": f"{GOAL} bold",
+    "goal.turn": DIM,
+    "goal.text": TEXT,
     # the pinned title over the transcript
     "title": f"bold {TEXT}",
     "title.folder": DIM,
@@ -205,7 +210,7 @@ def header_renderable(*, model: str, directory: str, voice: str, resumed: bool =
     if scouts:
         third.append_text(Text.assemble(sep, (f"{scouts} scout{'s' * (scouts != 1)}", DIM)))
         if needing:
-            third.append_text(Text.assemble((", ", FAINT), (f"{needing} need{'s' * (needing == 1)} you", WARN)))
+            third.append_text(Text.assemble((", ", FAINT), (f"{needing} to review", OK)))
     facts = Text("\n").join([head, Text.assemble((model, ACCENT_HI), sep, (directory, DIM)), third])
     return Group(_indented(_open_card(facts)), Text(""), open_tips())
 
@@ -221,9 +226,8 @@ def welcome_renderable(message: str, hint: str = ""):
 
 
 # ---------------------------------------------------------------- input word wrap
-class Suggestion(Processor):
-    """The guess at the next message (vision/suggest.py), grey in the empty box as Claude Code draws it.
-    Display-only: Tab puts it in the box, Enter sends it (ChatScreen)."""
+class Placeholder(Processor):
+    """The grey text in the empty box (ChatScreen._ghost), drawn as Claude Code draws it. Display-only."""
 
     def __init__(self, text_fn: Callable[[], str]):
         self.text_fn = text_fn
@@ -236,6 +240,28 @@ class Suggestion(Processor):
         # so far: keep it there, and send clicks on the grey text back to it.
         end = fragment_list_len(ti.fragments)
         return Transformation(list(ti.fragments) + [("class:placeholder", text)], lambda i: i, lambda d: min(d, end))
+
+
+class VoicePreview(Processor):
+    """Show provisional words at the caret without modifying history or the draft."""
+
+    def __init__(self, text_fn):
+        self.text_fn = text_fn
+
+    def apply_transformation(self, ti: TransformationInput) -> Transformation:
+        words = self.text_fn()
+        doc = ti.document
+        if not words or ti.lineno != doc.cursor_position_row:
+            return Transformation(ti.fragments)
+        from prompt_toolkit.layout.utils import explode_text_fragments
+        from vision.claude_dictation import draft_insert
+
+        text = draft_insert(doc, words)
+        at = ti.source_to_display(doc.cursor_position_col)
+        parts = list(explode_text_fragments(ti.fragments))
+        parts.insert(at, ("class:placeholder", text))
+        return Transformation(parts, lambda i: i if i < at else i + len(text),
+                              lambda i: i if i < at else max(at, i - len(text)))
 
 
 class WordWrap(Processor):
@@ -2584,7 +2610,7 @@ def _card(body, title, kind: str = ""):
     return VSplit([Window(width=GUTTER), card, Window()])
 
 
-SCOUTS_SHOWN = 3  # scouts named on the status row, those waiting on you first
+SCOUTS_SHOWN = 3  # scouts named on the status row, those with work to review first
 # What a scout is up to in a word or two and its colour, by its buddy's mood (desktop scouts.ts stateOf);
 # a mood not listed (asleep, resting) keeps it off the status row.
 SCOUT_WORDS = {"worried": ("something failed", DANGER), "focused": ("working", ACCENT_HI), "curious": ("reading up", ACCENT_HI),
@@ -2592,25 +2618,27 @@ SCOUT_WORDS = {"worried": ("something failed", DANGER), "focused": ("working", A
 
 
 def scout_needs(project: dict) -> int:
-    """How many things wait on you from a scout: its threads' questions and work to look at, and its approval requests."""
-    t = project.get("threads") or {}
-    return int(t.get("waiting_on_you") or 0) + int(t.get("ready_for_review") or 0) + len(project.get("approvals") or [])
+    """How much finished work a scout has for you to review."""
+    return int((project.get("threads") or {}).get("ready_for_review") or 0)
 
 
 def scout_state(project: dict) -> tuple[str, str] | None:
-    """(words, colour) for a scout on the status row: `needs you` / `2 need you` in amber, else its mood's
-    words; None for one that is archived or has nothing to say (asleep)."""
+    """(words, colour) for a scout on the status row: `2 to review` in green, else its mood's words; None for one
+    that is archived or has nothing to say (asleep)."""
     if project.get("status") == "archived":
         return None
-    n = scout_needs(project)
-    if n:
-        return ("needs you" if n == 1 else f"{n} need you"), WARN
+    if n := scout_needs(project):
+        return f"{n} to review", OK
     return SCOUT_WORDS.get(project.get("mood") or "")
 
 
+def _short(title: str, n: int = 28) -> str:
+    return title if len(title) <= n else title[: n - 1].rstrip(" ,;:-") + "…"
+
+
 def scout_fragments(projects: list[dict], shown: int = SCOUTS_SHOWN) -> list[tuple[str, str]]:
-    """The scouts at the head of the status row, up to `shown`, those waiting on you first: a dot in the
-    scout's own colour (its buddy's body), its name in bold and what it is up to (scout_state)."""
+    """The scouts at the head of the status row, up to `shown`, those with work to review first: a dot in the
+    scout's own colour (its buddy's body), its task in bold and what it is up to (scout_state)."""
     rows = [(p, st) for p in projects or [] if (st := scout_state(p))]
     rows.sort(key=lambda r: not scout_needs(r[0]))  # stable: otherwise the server's order, latest first
     out: list[tuple[str, str]] = []
@@ -2619,7 +2647,7 @@ def scout_fragments(projects: list[dict], shown: int = SCOUTS_SHOWN) -> list[tup
         if out:
             out.append(("", "   "))
         out += [(f"fg:{hsl(float(scout.get('hue') or 0), 54, 55)}", "● "),
-                (f"bold fg:{TEXT}", scout.get("name") or p.get("title") or "scout"), (f"fg:{colour}", " " + words)]
+                (f"bold fg:{TEXT}", _short(p.get("title") or scout.get("name") or "scout")), (f"fg:{colour}", " " + words)]
     return out
 
 
@@ -2674,12 +2702,20 @@ class ChatScreen:
         self.can_steer_fn: Callable[[], bool] = lambda: False  # can Ctrl-X send into the running reply?
         self._qsel: int | None = None  # the strip row ↑ picked (index among the shown messages)
         self._qedit: dict | None = None  # the message pulled into the box to edit: {"item", "index"}
+        self.voice_preview = ""
+        self.voice_status = ""
+        self.voice_setup = ""
+        self.voice_setup_key = None
+        self.voice_key = None
+        self.voice_cancel = None
         self.on_submit: Callable[[str], None] = lambda text: None
         # Enter on an empty box (push-to-talk in /talk: starts and stops recording); True = consumed
         self.on_empty_enter: Callable[[], bool] = lambda: False
         # Ctrl-X mid-reply: send the message into the running turn now rather than queue it behind
         # it ("" = send the queued ones now). Without a reply running it is a plain send.
         self.on_steer: Callable[..., None] = lambda text, queued_id=None: self.on_submit(text) if text else None
+        self.goal_fn: Callable[[], dict | None] = lambda: None  # the /goal under way, as Goal.view() gives it
+        self.checking_goal = False  # busy between two turns of a /goal: a message sent now is queued, not refused
         self.on_cancel: Callable[[], None] = lambda: None
         self.on_toggle_mode: Callable[[], None] = lambda: None  # Shift-Tab: auto ⇄ plan
         # Esc / Ctrl-C while nothing is being replied (e.g. to leave a voice conversation); True = consumed
@@ -2687,9 +2723,6 @@ class ChatScreen:
         # Ctrl-D on an empty box: True = the chat is handling the exit itself (the memory review first)
         self.on_quit: Callable[[], bool] = lambda: False
         self.placeholder = PLACEHOLDER
-        # What the user would likely send next, grey in the empty box ("" = none). Set it from any thread;
-        # sending anything, or a reply starting, clears it.
-        self.suggestion = ""
         # Shell mode, Claude Code's `!`: typed on an empty box it turns the box into a shell prompt; Enter
         # runs the line through on_shell (cli.py) instead of sending it. Esc, or Backspace on an empty box, leaves.
         self.shell_mode = False
@@ -2726,7 +2759,7 @@ class ChatScreen:
             multiline=True, wrap_lines=True, history=ConversationHistory(),
             prompt=lambda: [("class:shell.prompt", " " + SHELL_MARK)] if self.shell_mode else [("", " ")],
             height=Dimension(min=2, max=8), dont_extend_height=True, style="class:composer",
-            input_processors=[Suggestion(self._ghost), WordWrap()],
+            input_processors=[Placeholder(self._ghost), VoicePreview(self._voice_words), WordWrap()],
         )
         form_open = Condition(lambda: self._form is not None)
         picker_open = Condition(lambda: self._picker is not None)
@@ -2734,18 +2767,12 @@ class ChatScreen:
         overlay = picker_open | form_open
         kb = KeyBindings()
 
-        suggesting = Condition(lambda: bool(self._suggestion_shown()))
-
         @kb.add("enter", filter=~overlay & ~menu_open)
         def _send(event):
             if self.shell_mode:
                 self._run_shell(self.area.text)
                 return
-            self._submit(self.area.text or self._suggestion_shown())
-
-        @kb.add("tab", filter=~overlay & ~menu_open & suggesting)
-        def _take_suggestion(event):
-            self._set_text(self._suggestion_shown())
+            self._submit(self.area.text)
 
         @kb.add("c-j")
         def _newline(event):
@@ -2765,7 +2792,14 @@ class ChatScreen:
         shell = Condition(lambda: self.shell_mode)
         empty_box = Condition(lambda: not self.area.text)
 
-        @kb.add("!", filter=~overlay & ~shell & empty_box & ~picking & ~editing)
+        voice_active = Condition(lambda: bool(self.voice_status))
+        voice_connected = Condition(lambda: self.voice_key is not None)
+
+        @kb.add("f4", filter=voice_connected & ~overlay & ~shell & ~picking & ~editing & (~menu_open | voice_active))
+        def _voice_key(event):
+            self.voice_key()
+
+        @kb.add("!", filter=~voice_active & ~overlay & ~shell & empty_box & ~picking & ~editing)
         def _shell_on(event):
             self.shell_mode = True
 
@@ -2889,6 +2923,11 @@ class ChatScreen:
         def _eof(event):
             if not self.area.text and not self.on_quit():
                 event.app.exit(result=("quit",))
+
+        @kb.add("escape", filter=voice_active & ~overlay, eager=True)
+        @kb.add("c-c", filter=voice_active & ~overlay)
+        def _cancel_voice(event):
+            self.voice_cancel()
 
         @kb.add("pageup")
         def _pgup(event):
@@ -3031,6 +3070,14 @@ class ChatScreen:
                         self._finish_form()
             kb.add(str(n), filter=form_open & box_empty)(_fnum)
 
+        setup = Condition(lambda: bool(self.voice_setup) and not self._form and not self._picker)
+
+        @kb.add("f2", filter=setup)
+        @kb.add("up", filter=setup)
+        @kb.add("down", filter=setup)
+        def _voice_setup_key(event):
+            self.voice_setup_key(event.key_sequence[-1].key.value)
+
         self.area.buffer.on_text_changed += self._on_text_changed
         menu_win = ConditionalContainer(
             Window(FormattedTextControl(self._menu_text, focusable=False), height=lambda: min(MENU_ROWS, len(self._menu_rows())) or 1),
@@ -3055,7 +3102,9 @@ class ChatScreen:
         title_win = ConditionalContainer(Window(FormattedTextControl(self._title_text, focusable=False), height=2),
                                          filter=Condition(lambda: bool(self.session_name)))
         frame = CornerFrame(self.area, self.corner_fn or (lambda: ""), left=self._chips)
-        frame = HSplit([frame], style=lambda: "class:shell" if self.shell_mode else "")  # shell mode: a pink border
+        frame = HSplit([frame], style=self._frame_style)
+        goal_win = ConditionalContainer(Window(FormattedTextControl(self._goal_text, focusable=False), height=1),
+                                        filter=Condition(lambda: bool(self.goal_fn())))
         status_win = Window(FormattedTextControl(self._status_text), height=1)
         # content-width window at the far right (the wake switch); the main status
         # row takes whatever is left
@@ -3089,7 +3138,9 @@ class ChatScreen:
             composer = VSplit([buddy_gutter, frame])
             self.area.buffer.on_text_changed += lambda _buf: self.buddy.touch()
         bottom = HSplit([composer, status_win])  # the status row runs the full width, under the buddy too
-        body = HSplit([title_win, transcript, picker_win, form_win, menu_win, queued_win, bottom])
+        setup_win = Window(FormattedTextControl(lambda: self.voice_setup), wrap_lines=False)
+        body = HSplit([title_win, ConditionalContainer(transcript, filter=~setup),
+                       ConditionalContainer(setup_win, filter=setup), picker_win, form_win, menu_win, queued_win, goal_win, bottom])
         self.app = _snappy(Application(
             layout=Layout(body, focused_element=self.area),
             # Mouse on: the wheel scrolls the transcript and a click on a tool row expands its
@@ -3401,6 +3452,8 @@ class ChatScreen:
 
     def _status_text(self):
         self._sync_title()
+        if self.voice_status:
+            return FormattedText([("class:status.key", "  " + self.voice_status)])
         if self._notice_active():
             # A notice takes the whole row: the usual status line is long enough that a message
             # appended to its end can land off-screen, and the point is that it gets seen.
@@ -3446,6 +3499,22 @@ class ChatScreen:
         return [it.text for it in self.turns.shown()] if self.turns else []
 
     QUEUED_ROWS = 4  # strip rows shown at once; the rest fold into `+ 2 more` around the picked one
+
+    def _frame_style(self) -> str:
+        """The box's border: pink in shell mode, teal while a /goal is typed or under way."""
+        if self.shell_mode:
+            return "class:shell"
+        return "class:goal" if self.goal_fn() or goal_argument(self.area.text) is not None else ""
+
+    def _goal_text(self):
+        """The line over the box while a /goal is under way: which turn it is on, and what must be true."""
+        goal = self.goal_fn()
+        if not goal:
+            return FormattedText([])
+        turn = f"turn {goal['turn']} of {goal['max']}"
+        one, room = " ".join(goal["condition"].split()), max(10, self._width() - len(turn) - 16)
+        return FormattedText([("class:goal.mark", "  ◎ goal  "), ("class:goal.turn", turn + "  "),
+                              ("class:goal.text", one[: room - 1] + "…" if len(one) > room else one)])
 
     def _queued_lines(self) -> list[tuple[str, str]]:
         items = self.queued
@@ -3589,20 +3658,17 @@ class ChatScreen:
     def _set_text(self, text: str) -> None:
         self.area.buffer.document = Document(text, len(text))
 
+    def _voice_words(self):
+        if self._form or self._picker or self.shell_mode or self._qedit is not None:
+            return ""
+        return self.voice_preview
+
     def _ghost(self) -> str:
-        """What sits grey in the empty box: the suggestion when there is one, else the placeholder (not while
-        a form or picker has the box, nor in shell mode). Only the suggestion is sent by Enter."""
-        if self._suggestion_shown():
-            return self.suggestion
+        """What sits grey in the empty box: the placeholder (not while a form or picker has the box, nor in
+        shell mode)."""
         if self.shell_mode or self._form is not None or self._picker is not None or self._qsel is not None:
             return ""
-        return self.placeholder
-
-    def _suggestion_shown(self) -> str:
-        """The suggestion while the box is empty and free (no reply, form, picker or queued edit), else ""."""
-        if self.busy or self.shell_mode or self._form is not None or self._picker is not None or self._qedit is not None or self._qsel is not None:
-            return ""
-        return self.suggestion
+        return "" if self.voice_preview else self.placeholder
 
     def _run_shell(self, text: str) -> None:
         """Enter in shell mode: the line goes to on_shell to run, and the box is a message box again."""
@@ -3621,6 +3687,8 @@ class ChatScreen:
         ``now`` (Ctrl-X) sends them into it.  ``busy`` is also used for operations which cannot
         accept a message (model switches, usage lookups and voice warm-up), so those retain the old guard.
         """
+        if self.voice_status and not (self.voice_setup and text.strip() == "/claudevoice off"):
+            return
         if self._qedit is not None and not text.lstrip().startswith("/"):
             if now and text.strip():  # Ctrl-X on an edited message: into the running reply now
                 edit, self._qedit = self._qedit, None
@@ -3638,7 +3706,7 @@ class ChatScreen:
             if not text:
                 self.on_empty_enter()
             return
-        if self.busy and self._revealing is None and not text.lstrip().startswith("/"):
+        if self.busy and self._revealing is None and not self.checking_goal and not text.lstrip().startswith("/"):
             self.busy_label = "still replying… (Esc cancels)"
             return
         self._set_text(text)
@@ -3648,7 +3716,6 @@ class ChatScreen:
         if not text.lstrip().startswith("/"):
             self.area.buffer.append_to_history()
         self.area.buffer.reset()  # reload working lines so Up sees this turn, not a stale snapshot
-        self.suggestion = ""
         (self.on_steer if steer else self.on_submit)(expand_images(text))
 
     def _picker_rows(self):
@@ -4024,6 +4091,8 @@ class ChatScreen:
 
         def set_focus(on: bool) -> None:
             self.focused = on
+            if not on and self.voice_status and self.voice_cancel:
+                self.voice_cancel()
             self.focus_reported = True
 
         parser.feed = lambda data: feed(strip_focus_reports(data, set_focus))

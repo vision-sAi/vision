@@ -13,8 +13,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.core.content.edit
+import android.content.SharedPreferences
 import com.vision.remote.core.Message
 import com.vision.remote.core.Outgoing
+import com.vision.remote.core.spaced
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,12 +45,39 @@ data class Attachment(
 )
 
 /** What is being written: the words and what goes with them. It outlives the screen being turned. */
-class Composer(private val scope: CoroutineScope, private val files: ContentResolver, private val client: VisionClient) {
+class Composer(
+    private val scope: CoroutineScope, private val files: ContentResolver, private val client: VisionClient, private val drafts: SharedPreferences? = null,
+) {
     val text = TextFieldState()
     val attachments = mutableStateListOf<Attachment>()
 
     /** Shell mode: what is typed runs on the computer as a command. A "!" typed first turns it on. */
     var shell by mutableStateOf(false)
+
+    /** Whose words these are: the chat on screen's id, or "new" for one not opened yet. Each keeps what was typed and not sent. */
+    private var owner = "new"
+
+    init {
+        text.setTextAndPlaceCursorAtEnd(drafts?.getString(owner, null).orEmpty())
+        // Written as it changes, so a send (which empties it) or the app being closed leaves the store right.
+        scope.launch { snapshotFlow { text.text.toString() to shell }.collect { (words, inShell) -> keep(owner, aside ?: if (inShell) "" else words) } }
+    }
+
+    /** What was typed and not sent when a sent message's Edit took the composer: it comes back when that is over. */
+    private var aside: String? = null
+
+    private fun keep(chat: String, words: String) = drafts?.edit { if (words.isBlank()) remove(chat) else putString(chat, words) }
+
+    /** Another chat on screen: what was typed here is put by for it, and what was put by for that one comes back. */
+    fun follow(chat: String) {
+        if (chat == owner) return
+        keep(owner, aside ?: if (shell) "" else text.text.toString())
+        if (aside != null) clear()  // a message being reworded stays as it was
+        owner = chat
+        shell = false
+        text.setTextAndPlaceCursorAtEnd(drafts?.getString(chat, null).orEmpty())
+    }
+
     private val uploads = mutableMapOf<Long, Job>()
     private val ids = AtomicLong()
 
@@ -61,10 +92,39 @@ class Composer(private val scope: CoroutineScope, private val files: ContentReso
             shell = false
             return
         }
-        if (client.talk.send(Outgoing(text.text.toString(), attachments.mapNotNull(Attachment::path)))) clear()
+        val typed = aside.orEmpty()
+        if (!client.talk.send(Outgoing(text.text.toString(), attachments.mapNotNull(Attachment::path)))) return
+        clear()
+        if (typed.isNotEmpty()) text.setTextAndPlaceCursorAtEnd(typed)
     }
 
+    /** A sent message's words and attachments to change; what is sent next takes its place, in a new chat. */
+    fun reword(message: Message) {
+        client.talk.rewrite(message)
+        if (client.talk.state.value.rewriting?.message == message) hold(Outgoing(message.text, message.attachments))
+    }
+
+    /** …after all not: what was being typed before it comes back. */
+    fun leaveAsItWas() {
+        client.talk.keepAsItWas()
+        val typed = aside.orEmpty()
+        clear()
+        text.setTextAndPlaceCursorAtEnd(typed)
+    }
+
+    private fun hold(message: Outgoing) {
+        val typed = aside ?: if (shell) "" else text.text.toString()
+        clear()
+        aside = typed
+        text.setTextAndPlaceCursorAtEnd(message.text)
+        attachments.addAll(message.attachments.map(::uploaded))
+    }
+
+    /** An attachment the computer has already. */
+    private fun uploaded(path: String) = Attachment(ids.incrementAndGet(), Message.fileName(path), Message.isMedia(path), client.cachedPicture(path), path)
+
     fun clear() {
+        aside = null
         uploads.values.forEach(Job::cancel)
         uploads.clear()
         attachments.clear()
@@ -72,20 +132,25 @@ class Composer(private val scope: CoroutineScope, private val files: ContentReso
         shell = false
     }
 
-    /** Dictated: after what is there already. */
-    fun add(words: String) {
-        val typed = text.text.toString()
-        text.setTextAndPlaceCursorAtEnd(if (typed.isEmpty() || typed.last().isWhitespace()) typed + words else "$typed $words")
+    /** The caret is in the field. */
+    var focused = false
+
+    /** Dictated: where the caret is (over what is selected, as typing goes), or after what is there when it isn't in the field. */
+    fun add(words: String) = text.edit {
+        val from = if (focused) selection.min else length
+        val to = if (focused) selection.max else length
+        val piece = spaced(words, asCharSequence().getOrNull(from - 1), asCharSequence().getOrNull(to))
+        replace(from, to, piece)
+        placeCursorBeforeCharAt(from + piece.length)
     }
 
     /** A message that comes back (taken out of the queue, or never sent) goes above whatever has been typed since. */
     fun takeBack(message: Outgoing) {
+        if (client.talk.state.value.rewriting != null) return hold(message)
         shell = false
         val typed = text.text.toString()
         text.setTextAndPlaceCursorAtEnd(listOf(message.text, typed).filter(String::isNotBlank).joinToString("\n"))
-        attachments.addAll(0, message.attachments.map {
-            Attachment(ids.incrementAndGet(), Message.fileName(it), Message.isMedia(it), client.cachedPicture(it), it)
-        })
+        attachments.addAll(0, message.attachments.map(::uploaded))
     }
 
     fun remove(attachment: Attachment) {

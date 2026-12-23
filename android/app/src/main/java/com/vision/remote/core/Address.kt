@@ -57,8 +57,8 @@ object Address {
         host.split(".").map { it.toIntOrNull() ?: return null }.takeIf { p -> p.size == 4 && p.all { it in 0..255 } }
 }
 
-/** What the pairing code carries: {"url", "token", "name"?, "local"?}, as `vision serve` prints it. */
-data class PairingCode(val url: String, val token: String, val name: String?, val local: String?) {
+/** What the pairing code carries: {"url", "token", "name"?, "local"?, "machine"?}, as `vision serve` prints it. */
+data class PairingCode(val url: String, val token: String, val name: String?, val local: String?, val machine: String? = null) {
     companion object {
         fun parse(payload: String): PairingCode? {
             val o = parseObject(payload) ?: return null
@@ -69,6 +69,8 @@ data class PairingCode(val url: String, val token: String, val name: String?, va
                 url, token, o.string("name")?.trim()?.ifEmpty { null },
                 // The Wi-Fi address it also answers on, when the main one is Tailscale's or a tunnel's.
                 o.string("local")?.takeIf { it.isNotBlank() && !Address.same(it, url) && Address.problem(it) == null },
+                // The computer's own id: names and addresses can change or clash, this can't.
+                o.string("machine")?.trim()?.ifEmpty { null },
             )
         }
     }

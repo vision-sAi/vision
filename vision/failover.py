@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import time
+import threading
 
 # What the three CLIs say when a plan window is used up (Claude Code's result text "You've hit your
 # limit", Codex's usage_limit_reached / rate_limit_reached, Grok's 429s). "limit" alone is too broad
@@ -195,3 +196,187 @@ def warning(provider_label: str, q: dict | None, warn_pct: float) -> str:
 def key(q: dict | None) -> tuple | None:
     """What makes a warning new again: another window, or the same one after it reset."""
     return (q["window"], q.get("resets_at")) if q else None
+
+
+# Automatic choice for scout workers when the backup list is empty (or runs out). A worker keeps the tier
+# of the model it was started on: heavy work goes to another provider's strongest model, routine work to
+# another provider's cheap one. Sonnet is only ever that: where routine work lands when GPT is out. It is
+# never picked for heavy work, and Haiku never at all; the user or the coordinator can still name them.
+AUTO_PICKS = {"heavy": {"claude": ("opus",), "codex": ("astra",)}, "light": {"codex": ("sol",), "claude": ("sonnet",)}}
+LIGHT_WORDS = {"sol", "terra", "luna", "sonnet", "haiku", "mini", "nano", "fast", "lite"}
+LOW_PCT = 5  # a provider with this little of its tightest window left is treated as used up
+
+
+def tier(model: str) -> str:
+    """"light" for the cheap everyday models, "heavy" for everything else."""
+    return "light" if LIGHT_WORDS & set(re.split(r"[-/. ]", (model or "").lower())) else "heavy"
+
+
+def auto_model(provider: str, level: str = "heavy") -> str:
+    """The model automatic selection uses for `provider` at a tier: its best listed match. Heavy falls
+    back to the provider's default; light returns "" where the provider has no cheap model to trust."""
+    from vision.models import _LISTS, provider_default
+
+    for want in AUTO_PICKS[level].get(provider, ()):
+        for m in _LISTS.get(provider) or []:
+            if m.alias == want or want in m.alias.split("-"):
+                return m.alias
+    return provider_default(provider) if level == "heavy" else ""
+
+
+_codex_seen: tuple[float, dict | None] = (0.0, None)
+
+
+def codex_limits() -> dict | None:
+    """The newest rate_limits Codex wrote to any session (a local read, cached a minute)."""
+    global _codex_seen
+    import glob
+    import json
+    import os
+
+    if time.time() - _codex_seen[0] < 60:
+        return _codex_seen[1]
+    found = None
+    try:
+        from vision.codex import CODEX_SESSIONS
+
+        days = sorted(glob.glob(os.path.join(CODEX_SESSIONS, "*", "*", "*")), reverse=True)[:3]
+        files = sorted((f for d in days for f in glob.glob(os.path.join(d, "rollout-*.jsonl"))),
+                       key=os.path.getmtime, reverse=True)[:5]
+        for path in files:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if '"rate_limits"' in line:
+                        try:
+                            rl = (json.loads(line).get("payload") or {}).get("rate_limits")
+                        except ValueError:
+                            continue
+                        if rl:
+                            found = rl
+            if found:
+                break
+    except (OSError, ImportError):
+        found = None
+    _codex_seen = (time.time(), found)
+    return found
+
+
+def provider_quota(provider: str) -> dict | None:
+    """What's known of a provider's tightest window without a brain or a model call."""
+    try:
+        if provider == "claude":
+            from vision.brain import Brain
+
+            return quota("claude", Brain.cached_usage())
+        if provider == "codex":
+            return quota("codex", codex_limits())
+        if provider == "grok":
+            from vision.grok import last_subscription
+
+            return quota("grok", last_subscription())
+    except Exception:
+        return None
+    return None
+
+
+def spent(q: dict | None, now: float | None = None) -> bool:
+    """A known window that is (nearly) used up and hasn't reset yet."""
+    if not q or q["left"] > LOW_PCT:
+        return False
+    try:
+        resets = float(q.get("resets_at") or 0)
+    except (TypeError, ValueError):
+        resets = 0
+    return not resets or resets > (time.time() if now is None else now)
+
+
+def usage_line(cfg) -> str:
+    """'Usage left: Claude 62% (5-hour window), GPT 1% (weekly window, resets in 3h)' for the coordinator."""
+    from vision import providers
+    from vision.models import provider_label
+
+    parts = []
+    for p in providers.enabled(cfg):
+        q = provider_quota(p.name)
+        if not q:
+            continue
+        when = in_words(q.get("resets_at"))
+        parts.append(f"{provider_label(p.name)} {round(q['left'])}% ({q['window']}" + (f", resets in {when}" if when else "") + ")")
+    return ("Usage left: " + ", ".join(parts) + ".") if parts else ""
+
+
+class ScoutLimits:
+    """One provider cooldown table shared by the server's scouts and threads."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.until: dict[str, float] = {}
+
+    def order(self, cfg, project, current, level="heavy") -> list[str]:
+        """Models to try: for routine work other providers' cheap models first; then the scout's own
+        backup list (if any); then the other providers' strongest."""
+        from vision import providers
+        from vision.models import provider_for
+
+        setting = (project.get("settings") or {}).get("scout_backups") or getattr(cfg.brain, "scout_backups", "")
+        if str(setting).strip().lower() == "off":
+            return []
+        listed = [m.strip() for m in str(setting).split(",") if m.strip() and m.strip().lower() != "auto"]
+        here = provider_for(current)
+        others = [p.name for p in providers.enabled(cfg) if p.name != here]
+        cheap = [auto_model(name, "light") for name in others] if level == "light" else []
+        return list(dict.fromkeys(m for m in cheap + listed + [auto_model(name) for name in others] if m))
+
+    def free(self, cfg, model) -> bool:
+        """Whether `model`'s provider can take work now: set up, not cooling down, usage left."""
+        from vision.models import provider_for
+        from vision import providers
+
+        name = provider_for(model)
+        with self.lock:
+            cooling = self.until.get(name, 0) > time.time()
+        return (not cooling and name in {p.name for p in providers.enabled(cfg)} and providers.ready(name, cfg)
+                and not spent(provider_quota(name)))
+
+    def choose(self, cfg, project, current, *, failed=False, reset=0, home=""):
+        """Return the next allowed model and, when exhausted, the earliest retry time. `home`: the model
+        the worker was started on, which sets the tier it stays in."""
+        from vision.models import provider_for
+        from vision import providers
+
+        level = tier(home or current)
+        order = self.order(cfg, project, current, level)
+        if not order:
+            return current, 0
+        now = time.time()
+        provider = provider_for(current)
+        with self.lock:
+            if failed:
+                self.until[provider] = max(self.until.get(provider, 0), reset if reset > now else now + 900)
+            blocked = dict(self.until)
+        if blocked.get(provider, 0) <= now:
+            return current, 0
+        retry = blocked[provider]
+        enabled = {p.name for p in providers.enabled(cfg)}
+        for model in order:
+            name = provider_for(model)
+            if name not in enabled or name == provider:
+                continue
+            if blocked.get(name, 0) > now:
+                retry = min(retry, blocked[name])
+            elif providers.ready(name, cfg) and not spent(provider_quota(name), now):
+                return model, 0
+        return current, retry
+
+
+def scout_limit(error):
+    if not error or re.search(r"(?:context|token|time|tool|output) limit", error, re.I):
+        return False
+    return limit_hit(error) or bool(re.search(r"hit your (?:\d+-hour|weekly|daily) limit", error, re.I))
+
+
+def reset_time(brain):
+    try:
+        return float((quota(brain.provider, source(brain)) or {}).get("resets_at") or 0)
+    except (AttributeError, TypeError, ValueError, OSError):
+        return 0

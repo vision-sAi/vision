@@ -753,6 +753,24 @@ class _LiveClaude:
                         pass
 
 
+# How long Claude Code may stay silent after saying the plan's limit is hit before the turn is ended for it.
+LIMIT_QUIET_S = 30.0
+
+
+def limit_notice(ev: dict) -> str:
+    """The words of an assistant event that is Claude Code's own notice of a used-up plan window ("You've
+    hit your 5-hour limit · resets 6:20am"), else "". Such a message comes from the CLI, not the model:
+    its model is "<synthetic>" (or the event carries the API error), so a reply that merely talks about
+    limits never counts."""
+    msg = ev.get("message") or {}
+    if msg.get("model") != "<synthetic>" and not ev.get("error"):
+        return ""
+    text = " ".join(b.get("text") or "" for b in msg.get("content") or [] if isinstance(b, dict) and b.get("type") == "text").strip()
+    from vision.failover import scout_limit
+
+    return text if text and scout_limit(text) else ""
+
+
 class Brain:
     provider = "claude"
 
@@ -765,9 +783,7 @@ class Brain:
             pass
         self.voice_mode = voice_mode
         self.task_mode = False  # a separate worker session, never a typed conversation
-        self.allowed_once: list[str] = []  # calls the user approved once (toolrules.gate), a scout's approvals
-        self.on_allowed_used = None  # told when one of them runs
-        self.on_approval = None  # (tool, input, rule) → an approval id: a call that asks first files one instead of asking now
+        self.unattended = False  # a scout working with the user away: a call that asks first is skipped (toolrules.gate)
         self.session_id = session_id
         self._proc: subprocess.Popen | None = None
         self._cancelled = False  # cancel() was called mid-turn (from another thread: Esc in the chat screen)
@@ -795,12 +811,16 @@ class Brain:
         # model has finished and only background work keeps the turn open, and with "" when it is at
         # work again. The terminal closes the reply meanwhile and lets messages straight in.
         self.on_background: Callable[[str], None] | None = None
+        # Given each edit tool's structured result (a file written or edited: filePath, type, structuredPatch,
+        # originalFile), the main conversation's and its subagents' alike: checkpoints.EditRecorder records the files.
+        self.on_edit: Callable[[dict], None] | None = None
         self.workdir = os.path.abspath(os.path.expanduser(cfg.workdir)) if cfg.workdir else os.getcwd()
         self.last_usage: dict | None = None
         # Live figures for the chat screen: output tokens received so far this turn (the `↓ 1.2k`
         # on the reply's live line) and how full the context is after the last model call, as
         # (tokens the model read, its window) for the `34% ctx` in the status row.
         self.output_tokens = 0
+        self.spent = (0, 0)  # tokens read (the cache included) and written so far this turn
         self.context: tuple[int, int] | None = None
         self._window = 0  # context window Claude Code reported for the model, once seen
         self._window_for: str | None = None  # the cfg.model it was reported under
@@ -1080,6 +1100,7 @@ class Brain:
         pending: set[str] = set()  # top-level tool calls still running (status goes to `reading` at zero)
         seen_usage: dict[str, dict] = {}  # token counts per model call so far, by message id (the tally a cancelled turn reports)
         self.output_tokens = 0
+        self.spent = (0, 0)
         got_result = False  # the `result` event arrived: the turn ran to its end
         agents: dict[str, AgentRun] = {}  # by the Agent call's tool_use_id
         agent_tasks: dict[str, AgentRun] = {}  # the same rows by their task_id: a resumed agent reports under SendMessage's id
@@ -1121,6 +1142,11 @@ class Brain:
         grace: list[threading.Timer | None] = [None]
         waits = [0]  # grace periods spent waiting for a queued steered message (see wait_then_close)
         shells: dict[str, threading.Timer] = {}
+        # Claude reports a long command twice, first as a foreground task, then (if
+        # moved) as a task_updated patch with only its task_id. Keep this state on
+        # the reader thread, local to this turn even when the process is reused.
+        shell_tasks: dict[str, str] = {}
+        foreground: set[str] = set()
 
         def background_left() -> bool:
             return bool(open_workflows) or bool(shells) or any(not r.done and "#" not in r.id for r in agents.values())
@@ -1363,12 +1389,19 @@ class Brain:
         dump = os.environ.get("VISION_STREAM_LOG")
         paused = [False]
         stalled = [False]
+        # What Claude Code said when the plan's window ran out, while nothing has come since. It ends the
+        # turn itself as a rule, but with a background command still running it stays up waiting on it,
+        # silent, and the turn would be taken for hung stall_s later and recorded as a stall:
+        # a failure, where a limit is a wait for the reset or a move to another model.
+        limit_said = [""]
         stopped = threading.Event()
 
         def watchdog() -> None:
             limit = float(self.cfg.stall_s or 0)
-            while limit > 0 and not stopped.wait(min(5.0, limit / 4)):
-                if not paused[0] and time.monotonic() - activity[0] > limit and proc.poll() is None:
+            while not stopped.wait(min(5.0, limit / 4) if limit > 0 else 5.0):
+                quiet = time.monotonic() - activity[0]
+                hung = limit > 0 and not paused[0] and quiet > limit
+                if (hung or (limit_said[0] and quiet > LIMIT_QUIET_S)) and proc.poll() is None:
                     stalled[0] = True
                     try:
                         proc.terminate()
@@ -1400,6 +1433,15 @@ class Brain:
             assert proc.stdin
             self._write(proc, {"type": "user", "message": {"role": "user", "content": prompt}})
             while True:
+                # Check on quiet polls too. Either the steer or the task_started can
+                # arrive first, and a foreground command may then be silent for minutes.
+                # Queue the user's words first so the next step can answer them. Only
+                # task_updated confirms the move. A refused request leaves the original
+                # command running and the message queued in Claude as usual.
+                if foreground and self._pending_steers and not self.task_mode and not done.is_set():
+                    while foreground:
+                        request = {"subtype": "background_tasks", "tool_use_id": foreground.pop()}
+                        self._write(proc, {"type": "control_request", "request_id": str(uuid.uuid4()), "request": request})
                 try:
                     line = live.lines.get(timeout=0.25)
                 except queue.Empty:
@@ -1424,6 +1466,13 @@ class Brain:
                 except json.JSONDecodeError:
                     continue
                 t = ev.get("type")
+                if t == "user" and self.on_edit is not None:
+                    edited = ev.get("tool_use_result") or ev.get("toolUseResult")
+                    if isinstance(edited, dict) and isinstance(edited.get("filePath"), str):
+                        try:
+                            self.on_edit(edited)
+                        except Exception:  # noqa: BLE001  recording an edit never stops a turn
+                            pass
                 if not ev.get("parent_tool_use_id") and t in ("assistant", "stream_event"):
                     spoke[0] = True
                     if idle[0]:
@@ -1437,6 +1486,7 @@ class Brain:
                     turn.model = ev.get("model") or turn.model
                     if turn.model:
                         self.model, self._model_seen_for = turn.model, self.cfg.model
+                        clis.follow_claude()
                         # A model Claude Code's list does not know yet (it moved an alias or added one): re-read it.
                         if turn.model.split("[")[0] not in {m.model_id for m in models.CLAUDE_MODELS}:
                             clis.refresh_models_soon(("claude",), max_age=clis.CLAUDE_MODELS_RECHECK)
@@ -1448,6 +1498,13 @@ class Brain:
                         message = err.get("message") if isinstance(err, dict) else str(err or "")
                         on_status(retry_label(ev.get("attempt"), ev.get("max_retries"), ev.get("retry_delay_ms"),
                                               _retry_reason(ev.get("error_status"), message or "")))
+                elif t == "system" and ev.get("subtype") == "task_updated" and (ev.get("patch") or {}).get("is_backgrounded"):
+                    tid = shell_tasks.get(ev.get("task_id"))
+                    if tid:
+                        foreground.discard(tid)
+                        shell_started(tid)
+                    elif ev.get("task_id") in agent_tasks:
+                        foreground.discard(agent_tasks[ev["task_id"]].id)
                 elif t == "system" and ev.get("subtype") == "task_progress" and ev.get("tool_use_id") and ev.get("workflow_progress"):
                     workflow_progress(ev["tool_use_id"], ev["workflow_progress"])
                 elif t == "system" and ev.get("subtype") == "task_notification" and (ev.get("tool_use_id") in workflows or ev.get("tool_use_id") in open_workflows):
@@ -1481,18 +1538,26 @@ class Brain:
                     else:
                         agent_finished(run, ev)
                 elif t == "system" and ev.get("subtype") in ("task_started", "task_notification") and (
-                    ev.get("task_type") == "local_bash" or ev.get("tool_use_id") in tools or ev.get("tool_use_id") in child_tools
+                    ev.get("task_type") == "local_bash" or ev.get("task_id") in shell_tasks
+                    or ev.get("tool_use_id") in tools or ev.get("tool_use_id") in child_tools
                 ):
-                    # A Bash command that runs a few seconds becomes a background task and uses the same
+                    # A Bash command that runs a few seconds becomes a tracked task and uses the same
                     # task events as a subagent, but is not one: its row is the tool call already shown
                     # (a subagent's, its step). Skipped, so no `agent · <its description> · 0 tools · 0.0s`
                     # ghost. Claude Code tags these `task_type: local_bash`; the id sets cover versions
                     # that don't, inside a subagent too (its tool_use arrives before the task_started).
                     # One of ours sent to the background (or a Monitor) holds the turn until it ends.
                     tid = ev.get("tool_use_id")
-                    if ev.get("subtype") == "task_started" and ev.get("is_backgrounded") and tid in tools:
-                        shell_started(tid)
+                    if ev.get("subtype") == "task_started" and tid in tools:
+                        if ev.get("task_id"):
+                            shell_tasks[ev["task_id"]] = tid
+                        if ev.get("is_backgrounded"):
+                            shell_started(tid)
+                        elif tid in pending and tid not in shells and tools[tid].name in ("Bash", "PowerShell"):
+                            foreground.add(tid)
                     elif ev.get("subtype") == "task_notification" and str(ev.get("status") or "").lower() in SHELL_ENDED:
+                        tid = shell_tasks.pop(ev.get("task_id"), tid)
+                        foreground.discard(tid)
                         shell_ended(tid, notified=True)
                 elif t == "system" and ev.get("subtype") == "task_started" and ev.get("tool_use_id"):
                     run = agents.get(ev["tool_use_id"])
@@ -1502,8 +1567,11 @@ class Brain:
                     run.label = ev.get("description") or run.label
                     if ev.get("task_id"):
                         agent_tasks[ev["task_id"]] = run
+                    if ev.get("task_type") == "local_agent" and ev.get("is_backgrounded") is False and run.id in pending:
+                        foreground.add(run.id)
                     agent_changed(run)
                 elif t == "system" and ev.get("subtype") == "task_notification" and ev.get("tool_use_id") in agents:
+                    foreground.discard(ev["tool_use_id"])
                     agent_finished(agents[ev["tool_use_id"]], ev)
                 elif ev.get("parent_tool_use_id"):
                     # Inside a subagent: its tool calls are the steps shown live; its text is its own
@@ -1555,6 +1623,7 @@ class Brain:
                     # (parallel calls each get their own result), the model is thinking again.
                     results = [b for b in ev.get("message", {}).get("content", []) if isinstance(b, dict) and b.get("type") == "tool_result"]
                     pending.difference_update(b.get("tool_use_id") for b in results)
+                    foreground.intersection_update(pending)
                     structured = ev.get("tool_use_result") or ev.get("toolUseResult")
                     for b in results:
                         call = tools.get(b.get("tool_use_id"))
@@ -1582,9 +1651,12 @@ class Brain:
                     self._record_usage(ev.get("rate_limit_info"))
                 elif t == "assistant":
                     msg = ev.get("message", {})
+                    if not ev.get("parent_tool_use_id"):
+                        limit_said[0] = limit_notice(ev)  # "" again once the model itself speaks
                     if msg.get("usage"):
                         seen_usage[msg.get("id") or str(len(seen_usage))] = msg["usage"]  # one event per content block: keep the last per message
                         self.output_tokens = sum(u.get("output_tokens", 0) for u in seen_usage.values())
+                        self.spent = (sum(context_read(u) for u in seen_usage.values()), self.output_tokens)
                         self.context = (context_read(msg["usage"]), self.context_window())
                     # Fallback source of text when partial messages are unavailable.
                     for block in msg.get("content", []):
@@ -1720,7 +1792,11 @@ class Brain:
             # event, so the token counts are what the model calls so far reported. The session is
             # kept: what was said is in it.
             turn.is_error = True
-            turn.error = f"the brain stalled: no output for {float(self.cfg.stall_s):.0f}s" if stalled[0] and not self._cancelled else "cancelled"
+            if stalled[0] and not self._cancelled:
+                # Out of usage, not hung: said as the limit, so whoever runs the turn waits or moves on.
+                turn.error = limit_said[0] or f"the brain stalled: no output for {float(self.cfg.stall_s):.0f}s"
+            else:
+                turn.error = "cancelled"
             turn.usage = turn.usage or _sum_usage(seen_usage)
             if turn.session_id:
                 self.session_id = turn.session_id

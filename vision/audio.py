@@ -268,7 +268,8 @@ class Microphone:
             timing.event("endpoint")
         return _to_float(frames)
 
-    def record_until_enter(self, stop: threading.Event | None = None) -> np.ndarray:
+    def record_until_enter(self, stop: threading.Event | None = None, *, on_audio=None,
+                           every_ms: int = 0, limit_s: float = 0) -> np.ndarray:
         """Push-to-talk: record until `stop` is set (or, if none given, until Enter is pressed)."""
         if stop is None:
             stop = threading.Event()
@@ -280,6 +281,13 @@ class Microphone:
                     stop.set()
 
             threading.Thread(target=waiter, daemon=True).start()
+        frames = []
+        interval = max(1, int(every_ms / self.frame_ms)) if on_audio and every_ms else 0
         with contextlib.closing(self._frames(stop)) as stream:
-            frames = list(stream)
-        return np.frombuffer(b"".join(frames), dtype=np.int16).astype(np.float32) / 32768.0
+            for frame in stream:
+                frames.append(frame)
+                if limit_s and len(frames) * self.frame_ms >= limit_s * 1000:
+                    break
+                if interval and len(frames) % interval == 0:
+                    on_audio(_to_float(frames))
+        return _to_float(frames)

@@ -64,16 +64,16 @@ fun PermissionsPage(client: VisionClient) {
                 Note(said.about)
             }
             if (held.scouts.isNotEmpty()) {
-                Heading("What scouts may do alone")
+                Heading("Scouts")
                 Group {
                     held.scouts.forEachIndexed { i, rule ->
                         if (i > 0) Between(inset = false)
                         DropRow(
-                            rule.label, listOf("" to "As each is set") + RULES, rule.rule, if (rule.rule.isEmpty()) usual(rule) else "", !doer.busy,
+                            rule.label, listOf("" to "Default") + RULES, rule.rule, usual(rule), !doer.busy,
                         ) { to -> doer.run { load.value = client.savePermissions(mapOf("scouts" to mapOf(rule.action to to.ifEmpty { "default" })).toJson() as JsonObject) } }
                     }
                 }
-                Note("A scout given a rule of its own keeps that one.")
+                Note("What every scout does on its own. The exceptions above don't apply to them.")
             }
             Heading("Add a rule")
             val rule = Permissions.rule(typed.text.toString())
@@ -109,10 +109,13 @@ fun PermissionsPage(client: VisionClient) {
     }
 }
 
-/** What comes of each scout being left to decide: one that asks before big changes, and one that doesn't. */
+private val RULES = listOf("does" to "Does it", "asks" to "Leaves it to me", "never" to "Never")
+
+/** What comes of it being left to each scout's Wait for review. */
 private fun usual(rule: Permissions.ScoutDefault): String {
-    fun said(id: String) = RULES.firstOrNull { it.first == id }?.second.orEmpty().lowercase()
-    return if (rule.asking == rule.alone) "Usually ${said(rule.asking)}" else "Usually ${said(rule.asking)}; ${said(rule.alone)} when it needn't ask"
+    fun said(id: String) = when (id) { "does" -> "does this"; "never" -> "never does this"; else -> "leaves this to you" }
+    val (waits, merges) = said(rule.asking) to said(rule.alone)
+    return if (waits == merges) "By default it $waits." else "By default it $waits when it waits for review, and $merges when it doesn't."
 }
 
 /** A tap offers to move the rule to another list, or take it out. */

@@ -57,15 +57,13 @@ class ShellModeBoxTests(unittest.TestCase):
         self.assertEqual(self.screen.area.text, "", "Esc drops the half-typed command")
         self.assertEqual(self.ran, [])
 
-    def test_a_path_in_shell_mode_opens_no_slash_menu_and_no_suggestion_shows(self):
+    def test_a_path_in_shell_mode_opens_no_slash_menu(self):
         from vision.ui import SlashCommand
 
         self.screen.commands = [SlashCommand("usage", "show usage")]
-        self.screen.suggestion = "yes"
         self.press("!")
         self.type("/usr/bin/env")
         self.assertEqual(self.screen._menu_rows(), [])
-        self.assertEqual(self.screen._suggestion_shown(), "")
 
     def test_the_output_shows_its_end_and_how_it_ended(self):
         def shown(output, code):

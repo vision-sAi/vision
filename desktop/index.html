@@ -22,10 +22,7 @@
           <button class="side-row" data-action="new_chat"><span data-icon="SquarePen"></span>New chat</button>
           <button class="side-row" data-action="agents"><span data-icon="Activity"></span>All activity<span id="agents-badge" class="pill" hidden></span></button>
           <button class="side-row" data-action="scheduled"><span data-icon="Clock"></span>Coming up</button>
-          <label class="search">
-            <span data-icon="Search"></span>
-            <input id="search" placeholder="Search chats" autocomplete="off" spellcheck="false" />
-          </label>
+          <button class="side-row" data-action="history"><span data-icon="History"></span>History</button>
         </div>
         <nav id="chats" class="chats"></nav>
         <button id="app-update" class="app-update" hidden></button>
@@ -53,7 +50,8 @@
             </div>
             <div id="scout-head" class="scout-head" hidden></div>
           </div>
-          <button id="open-terminal" class="icon-btn" data-action="open_terminal" data-icon="Terminal" title="Open in a terminal on the computer (Ctrl+Shift+T)" hidden></button>
+          <!-- The phone's usage ring: the percent of this brain's session spent; a click opens Usage (usage.ts). -->
+          <button id="usage-ring" class="usage-ring" title="Usage" hidden><svg viewBox="0 0 30 30"><circle class="track" cx="15" cy="15" r="13.5" /><circle class="fill" cx="15" cy="15" r="13.5" pathLength="100" /></svg><span id="usage-ring-text">–</span></button>
         </header>
 
         <div id="notice" class="notice" hidden></div>
@@ -62,36 +60,47 @@
         <section id="scheduled" class="scheduled" hidden></section>
 
         <section id="welcome" class="welcome" hidden>
+          <div id="home-face" class="home-face"></div>
           <h2 id="greeting"></h2>
-          <div id="welcome-slot"></div>
-          <div id="chips" class="chips"></div>
-          <div id="home-scouts" class="home-section"></div>
-          <div id="home-recent" class="home-section"></div>
         </section>
 
         <div id="dock" class="dock">
           <div id="question" class="question" hidden></div>
+          <div id="goal" class="goal" hidden>
+            <span class="goal-mark" data-icon="Target"></span><b id="goal-turn"></b><span id="goal-text"></span>
+            <button type="button" id="goal-clear" title="Stop working toward this goal once this reply ends">Clear</button>
+          </div>
           <form id="composer" class="composer">
             <div id="attachments" class="attachments" hidden></div>
             <textarea id="input" rows="1" placeholder="Message Vision"></textarea>
+            <!-- A call (call.ts): what it's doing over a big microphone that mutes you; the text box steps aside. -->
+            <div id="call" class="call" hidden>
+              <div id="call-state" class="call-state" aria-live="polite"></div>
+              <div class="call-mic"><span class="call-halo"></span><button type="button" id="call-mute" class="call-mute" aria-pressed="false"></button></div>
+            </div>
             <div class="composer-bar">
               <div class="bar-left">
-                <button type="button" id="mode" class="chip-btn mode-btn" aria-pressed="false" title="Auto runs tools as it goes; Plan proposes a plan first (Shift+Tab)">
-                  <span id="mode-icon" data-icon="Zap"></span><span id="mode-text">Auto</span>
+                <button type="button" id="plus" class="plus-btn" title="Plan mode" aria-haspopup="menu" data-icon="Plus"></button>
+                <button type="button" id="attach" class="plus-btn attach-btn" title="Attach files" data-icon="Paperclip"></button>
+                <!-- A new chat's folder, picked here with the rest of what goes with it. -->
+                <button type="button" id="folder" class="folder-chip" hidden title="Choose the folder this chat works in">
+                  <span data-icon="Folder"></span><span id="folder-text"></span><span data-icon="ChevronDown"></span>
                 </button>
-                <button type="button" id="attach" class="tool-btn" title="Attach files" data-icon="Paperclip"></button>
-                <button type="button" id="mic" class="tool-btn mic" hidden aria-pressed="false">
-                  <span class="mic-icon"></span><span class="mic-dot"></span><span class="mic-level"></span><span class="mic-label"></span>
-                </button>
-                <button type="button" id="folder" class="chip-btn" title="The folder this chat works in">
-                  <span data-icon="Folder"></span><span id="folder-text"></span>
+                <span id="context" class="context" hidden tabindex="0"><svg viewBox="0 0 20 20"><circle class="track" cx="10" cy="10" r="8" /><circle class="fill" cx="10" cy="10" r="8" pathLength="100" /></svg><span id="context-text"></span></span>
+                <button type="button" id="mode" class="mode-chip" aria-pressed="false" hidden title="Plan mode: Vision proposes a plan and waits for your yes. Click for Auto (Shift+Tab)">
+                  <span data-icon="CirclePause"></span><span id="mode-text">Plan</span><span data-icon="X"></span>
                 </button>
               </div>
               <div class="bar-right">
-                <span id="context" class="context" hidden><svg viewBox="0 0 20 20"><circle class="track" cx="10" cy="10" r="8" /><circle class="fill" cx="10" cy="10" r="8" pathLength="100" /></svg><span id="context-text"></span></span>
-                <button type="button" id="model" class="chip-btn" title="Model and effort">
+                <button type="button" id="model" class="model-pill" title="Model and effort">
                   <span id="model-text"></span><span data-icon="ChevronDown"></span>
                 </button>
+                <button type="button" id="mic" class="tool-btn mic" hidden aria-pressed="false">
+                  <span class="mic-icon"></span><span class="mic-label"></span>
+                </button>
+                <button type="button" id="talk" class="round talk" hidden data-icon="AudioLines"></button>
+                <button type="button" id="call-voice" class="round call-voice" hidden aria-pressed="false"></button>
+                <button type="button" id="call-end" class="round call-end" hidden title="End voice mode" data-icon="X"></button>
                 <button type="button" id="stop" class="round stop" hidden title="Stop the reply (Esc)" data-icon="Square"></button>
                 <button type="submit" id="send" class="round send" title="Send (Return)" data-icon="ArrowUp"></button>
               </div>
@@ -101,7 +110,6 @@
         </div>
         <div id="drop" class="drop" hidden><div><span data-icon="Paperclip"></span>Drop files to attach them</div></div>
       </main>
-      <aside id="scout-rail" class="scout-rail" hidden></aside>
     </div>
 
     <!-- Connect to a computer: the whole window on first run, a sheet over the app otherwise. -->

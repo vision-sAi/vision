@@ -1,7 +1,9 @@
 package com.vision.remote.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZonedDateTime
 import java.util.Locale
@@ -100,5 +102,56 @@ class PagesTest {
         assertEquals("yesterday", relative(at("2026-12-09T08:00:00Z"), now))
         assertEquals("in 3 days", relative(at("2026-12-13T12:00:00Z"), now))
         assertEquals("Oct 31", relative(at("2026-10-31T12:00:00Z"), now, Locale.US))
+    }
+
+    @Test
+    fun theLibraryIsGroupedByWhenItCame() {
+        fun item(at: String) = LibraryItem("image", "vision", at, at, "", at(at), 0, "")
+        val groups = byDate(
+            listOf(
+                item("2026-12-10T09:00:00Z"), item("2026-12-09T09:00:00Z"), item("2026-12-06T09:00:00Z"),
+                item("2026-11-20T09:00:00Z"), item("2026-11-02T09:00:00Z"), item("2025-03-02T09:00:00Z"),
+            ),
+            now, Locale.US,
+        )
+        assertEquals(listOf("Today", "Yesterday", "This week", "November", "March 2025"), groups.map { it.first })
+        assertEquals(2, groups[3].second.size)
+    }
+
+    @Test
+    fun theRingShowsTheChatsOwnBrainsSession() {
+        fun card(provider: String, vararg windows: Pair<String, Double?>) =
+            UsageCard(provider, provider, "", windows.map { (label, used) -> UsageCard.Window(label, used, null, "") }, emptyList(), null, emptyList(), null)
+        val cards = listOf(card("claude", "Current week" to 30.0, "Current session" to 12.0), card("codex", "Current month" to 70.0))
+        assertEquals(12.0, ringPercent(cards, "claude")!!, 0.0)
+        assertEquals(70.0, ringPercent(cards, "codex")!!, 0.0)
+        assertEquals(12.0, ringPercent(cards, "")!!, 0.0)
+        assertNull(ringPercent(emptyList(), "claude"))
+    }
+
+    @Test
+    fun aReplyMovesOnlyTheWindowsItSpeaksOf() {
+        val card = UsageCard.from(parseObject("""{"provider":"claude","source":"snapshot","at":5,"windows":[{"label":"Current session","used_percent":5},{"label":"Fable","used_percent":40}]}""")!!)!!
+        val seen = card.seen(parseObject("""{"provider":"claude","windows":[{"label":"Current session","used_percent":9},{"label":"Current week","used_percent":28}]}""")!!)
+        assertEquals(listOf("Current session" to 9.0, "Fable" to 40.0, "Current week" to 28.0), seen.windows.map { it.label to it.used })
+        assertNull(seen.asOf)
+    }
+
+    @Test
+    fun aNewReminderIsForTheNextFullHour() {
+        val late = ZonedDateTime.parse("2026-12-10T23:20:00Z")
+        val fresh = ScheduledTask.fresh(late).copy(prompt = "Call")
+        assertEquals("""{"kind":"reminder","prompt":"Call","repeat":"once","enabled":true,"time":"00:00","date":"2026-12-11"}""", fresh.body().toString())
+        val asks = fresh.copy(kind = "task", chat = "c", repeat = "daily")
+        assertEquals("""{"kind":"task","chat":"c","prompt":"Call","repeat":"daily","enabled":true,"time":"00:00"}""", asks.body().toString())
+        assertFalse(fresh.isPast(late))
+        assertTrue(fresh.isPast(late.plusHours(1)))
+        assertFalse(asks.isPast(late.plusDays(3)))
+    }
+
+    @Test
+    fun factsFoundSayWhichFileTheyAreIn() {
+        val page = MemoryPage.from(parseObject("""{"facts":[{"line":"- a","text":"a","topic":"acme"},{"line":"- b","text":"b"}]}""")!!)
+        assertEquals(listOf("acme", ""), page.facts.map { it.file })
     }
 }

@@ -82,10 +82,20 @@ def _quiet(d):
             patch("vision.cli._turn_brain", lambda brain, conv, voice, text="", **kw: brain))
 
 
+class SandboxTests(unittest.TestCase):
+    def test_a_test_server_never_sees_the_real_projects(self):
+        """A live app restores working threads at start-up; on the real store it ran the user's threads on a
+        stub brain and marked them failed."""
+        from vision.config import DATA_DIR, BrainConfig
+
+        root = _hub(_StubBrain(BrainConfig(), delay=0)).projects.root.resolve()
+        self.assertNotIn(DATA_DIR.resolve(), [root, *root.parents])
+
+
 class DescriptorTests(unittest.TestCase):
     def test_serve_descriptor_is_found_while_the_server_lives(self):
         with tempfile.TemporaryDirectory() as d, patch.object(remote, "SERVE_FILE", Path(d, "serve.json")), \
-             patch("vision.server.TOKEN_FILE", Path(d, "remote_token")):
+             patch.object(remote, "TOKEN_FILE", Path(d, "remote_token")):
             Path(d, "remote_token").write_text("tok\n")
             self.assertIsNone(remote.running_server())
             remote.write_serve_descriptor("0.0.0.0", 8765)
@@ -101,7 +111,7 @@ class DescriptorTests(unittest.TestCase):
     def test_a_descriptor_from_before_the_last_boot_is_swept_even_if_its_pid_is_taken(self):
         # After a reboot the old server's pid can belong to anything; here, this very process.
         with tempfile.TemporaryDirectory() as d, patch.object(remote, "SERVE_FILE", Path(d, "serve.json")), \
-             patch("vision.server.TOKEN_FILE", Path(d, "remote_token")), \
+             patch.object(remote, "TOKEN_FILE", Path(d, "remote_token")), \
              patch.object(remote, "boot_time", return_value=time.time() - 60):
             Path(d, "remote_token").write_text("tok\n")
             Path(d, "serve.json").write_text(json.dumps({"pid": os.getpid(), "url": "http://127.0.0.1:1", "started": time.time() - 3600}))
@@ -400,6 +410,56 @@ class JoinTests(unittest.TestCase):
                         ("assistant", "After."), ("user", "next"), ("assistant", "Next reply.")])
                     phone.close()
             finally:
+                for p in patches:
+                    p.stop()
+
+    def test_codex_plain_followup_steers_or_runs_next_once(self):
+        from vision.config import BrainConfig
+
+        release = threading.Event()
+        calls, attempts = [], []
+
+        class Codex(_StubBrain):
+            provider = "codex"
+
+            def steer(self, text):
+                attempts.append(text)
+                return text == "accepted"
+
+            def ask(self, text, on_text=None, **kwargs):
+                calls.append(text)
+                on_text(text)
+                if text == "first":
+                    release.wait(5)
+                return _Turn(text, "s1")
+
+        hub = _hub(Codex(BrainConfig()))
+        chat_id = next(iter(hub.chats))
+        with tempfile.TemporaryDirectory() as d:
+            patches = _quiet(d)
+            for p in patches:
+                p.start()
+            try:
+                with _Live(hub) as info:
+                    phone = _Phone(info)
+                    phone.until(lambda ev: ev["type"] == "hello")
+                    def send(text):
+                        phone.send({"type": "message", "chat": chat_id, "text": text})
+
+                    send("first")
+                    phone.until(lambda ev: ev["type"] == "delta")
+                    send("accepted")
+                    phone.until(lambda ev: ev["type"] == "steered" and ev["text"] == "accepted")
+                    send("refused")
+                    phone.until(lambda ev: ev.get("queued") == ["refused"])
+                    release.set()
+                    phone.until(lambda ev: ev["type"] == "start" and ev["text"] == "refused")
+                    phone.until(lambda ev: ev["type"] == "done")
+                    phone.close()
+                    self.assertEqual(attempts, ["accepted", "refused"])
+                    self.assertEqual(calls, ["first", "refused"])
+            finally:
+                release.set()
                 for p in patches:
                     p.stop()
 
@@ -800,13 +860,13 @@ if __name__ == "__main__":
 
 class QueueEditTests(unittest.TestCase):
     def test_a_queued_message_taken_back_never_runs(self):
-        from collections import deque
-
         from vision.config import BrainConfig
 
         hub = _hub(_StubBrain(BrainConfig()))
         chat = next(iter(hub.chats.values()))
-        chat._pending = deque([("first", False, False, False), ("second", False, False, False)])
+        chat.busy = True
+        chat.queue("first", speak=False, voice=False)
+        chat.queue("second", speak=False, voice=False)
         self.assertTrue(chat.unqueue("second"))
         self.assertFalse(chat.unqueue("second"))
         self.assertEqual([p[0] for p in chat._pending], ["first"])

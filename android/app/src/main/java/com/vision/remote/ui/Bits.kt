@@ -1,5 +1,9 @@
 package com.vision.remote.ui
 
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import android.content.ClipData
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
@@ -89,17 +93,23 @@ fun Modifier.press(enabled: Boolean = true, label: String? = null, sink: Float =
 
 /** A round button floating over the chat. */
 @Composable
-fun GlassButton(icon: ImageVector, label: String, enabled: Boolean = true, size: Dp = 46.dp, glyph: Dp = 22.dp, badge: Color? = null, onClick: () -> Unit) {
-    val panes = LocalPanes.current
-    Box(
-        Modifier.press(enabled, sink = 0.92f, onClick = onClick)
-            .dropShadow(CircleShape, Shadow(10.dp, Color.Black, offset = DpOffset(0.dp, 3.dp), alpha = 0.12f))
-            .size(size).clip(CircleShape).background(panes.glass).border(0.75.dp, panes.glassEdge, CircleShape),
-        Alignment.Center,
-    ) {
-        Icon(icon, label, Modifier.size(glyph), tint = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else 0.4f))
+fun GlassButton(icon: ImageVector, label: String, enabled: Boolean = true, size: Dp = 46.dp, glyph: Dp = 22.dp, badge: Color? = null, onClick: () -> Unit) =
+    Glass(label, enabled, size, onClick) {
+        Icon(icon, null, Modifier.size(glyph), tint = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else 0.4f))
         if (badge != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 8.dp).size(8.dp).clip(CircleShape).background(badge))
     }
+
+/** …with anything on it. */
+@Composable
+fun Glass(label: String, enabled: Boolean = true, size: Dp = 46.dp, onClick: () -> Unit, face: @Composable BoxScope.() -> Unit) {
+    val panes = LocalPanes.current
+    Box(
+        Modifier.press(enabled, label, sink = 0.92f, onClick = onClick)
+            .dropShadow(CircleShape, Shadow(10.dp, Color.Black, offset = DpOffset(0.dp, 3.dp), alpha = 0.12f))
+            .size(size).clip(CircleShape).background(panes.glass).border(0.75.dp, panes.glassEdge, CircleShape)
+            .clearAndSetSemantics { contentDescription = label; role = Role.Button; if (!enabled) disabled() },
+        Alignment.Center, content = face,
+    )
 }
 
 /** The button a page is about, across its width. */

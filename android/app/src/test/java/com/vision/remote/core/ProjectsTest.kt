@@ -23,37 +23,51 @@ class ProjectsTest {
         val p = project("""{"id":"p","title":"Shop"}""")
         assertEquals("Shop", p.name)
         assertEquals("asleep", p.mood)
-        assertTrue(p.asks)
+        assertTrue(p.waits)
         assertEquals("worktree", p.settings["isolation"])
         assertEquals(3, p.settings.threadsAtOnce)
-        assertNull(p.reports)
+        assertNull(p.schedule)
         assertNull(Project.from(parseObject("""{"title":"no id"}""")!!))
-        assertFalse(project("""{"id":"p","settings":{"leash":"autonomous"}}""").asks)
+        assertFalse(project("""{"id":"p","settings":{"leash":"autonomous"}}""").waits)
     }
 
-    @Test fun `its line says what needs you before anything else`() {
-        val asking = """{"id":"p","mood":"focused","approvals":[{"id":"a","state":"pending"},{"id":"b","state":"denied"}]}"""
-        assertEquals("1 needs you", line(asking))
-        assertEquals("3 need you", line(asking, mapOf("waiting_on_you" to 1, "ready_for_review" to 1, "working" to 4)))
+    @Test fun `a scout is listed by its task and called by its name`() {
+        val p = project("""{"id":"p","title":"Shop release","goal":"Ship it\nby Friday","scout":{"name":"Atlas"}}""")
+        assertEquals("Shop release" to "Atlas", p.task to p.name)
+        assertEquals("Ship it", project("""{"id":"p","goal":"Ship it\nby Friday"}""").task)
+        assertEquals("Untitled scout", project("""{"id":"p"}""").name)
+        assertTrue(p.holds("RELEASE") && p.holds("atl") && p.holds("friday"))
+        assertFalse(p.holds("homelab"))
+    }
+
+    @Test fun `only what was picked of a look is sent`() {
+        val drafted = Look("Pip", 32, "ears")
+        assertNull(ScoutPick(name = " ").body())
+        val pick = ScoutPick().picking(drafted.copy(hue = 140), drafted)
+        assertEquals(mapOf("hue" to 140), pick.body())
+        // The suggestion changes as the words do; what was picked by hand stays.
+        assertEquals(Look("Moss", 140, "curl"), pick.over(Look("Moss", 205, "curl")))
+        assertEquals(mapOf("name" to "Ada", "hue" to 140), pick.copy(name = " Ada ").body())
+    }
+
+    @Test fun `finished work to review is read, and nothing else that needs you`() {
+        val review = Review.from(parseObject("""{"kind":"review","id":"t","project":"p","task":"Shop","name":"Pip","hue":32,"trait":"ears","title":"Fix it","can_apply":true,"at":5}""")!!)!!
+        assertEquals("Shop · Pip", review.whose)
+        assertTrue(review.canApply)
+        assertNull(Review.from(parseObject("""{"kind":"approval","id":"a","project":"p"}""")!!))
+    }
+
+    @Test fun `its line says what there is to review before anything else`() {
+        assertEquals("2 to review", line("""{"id":"p","mood":"focused"}""", mapOf("waiting_on_you" to 1, "ready_for_review" to 2, "working" to 4)))
         assertEquals("Paused", line("""{"id":"p","status":"paused","mood":"focused"}"""))
-        assertEquals("Reporting…", line("""{"id":"p","checkin":{"running":5.0}}"""))
+        assertEquals("Working", line("""{"id":"p","checkin":{"running":5.0}}"""))
         assertEquals("Working", line("""{"id":"p","mood":"focused"}"""))
         assertEquals("Resting", line("""{"id":"p"}"""))
         fun next(seconds: Long) = line("""{"id":"p","checkin":{"schedule":{"repeat":"daily","next_run":${at + seconds}.0}}}""")
-        assertEquals("Next report in 40 min", next(2400))
-        assertEquals("Next report at 14:00", next(5 * 3600))
-        assertEquals("Next report 08:00 tomorrow", next(23 * 3600))
-        assertEquals("Next report Sat 09:00", next(48 * 3600))
-    }
-
-    @Test fun `when it reports, in words and as it is sent back`() {
-        val weekly = Reports("weekly", "18:30", weekday = 6)
-        assertEquals("Sundays at 18:30", weekly.words(Locale.UK))
-        assertEquals("""{"repeat":"weekly","time":"18:30","weekday":6}""", weekly.body().toString())
-        assertEquals("""{"repeat":"every","every_minutes":180}""", Reports("every", everyMinutes = 180).body().toString())
-        assertEquals("Only when asked", (null as Reports?).words())
-        assertEquals("Only when asked", weekly.copy(enabled = false).words())
-        assertNull(Reports.from(parseObject("""{"repeat":"off"}""")))
+        assertEquals("In 40 min", next(2400))
+        assertEquals("At 14:00", next(5 * 3600))
+        assertEquals("08:00 tomorrow", next(23 * 3600))
+        assertEquals("Sat 09:00", next(48 * 3600))
     }
 
     @Test fun `a thread says where it is`() {
@@ -86,13 +100,18 @@ class ProjectsTest {
         assertEquals("1 commit · +4 −1", ThreadDiff(1, listOf(ThreadDiff.File("a", 4, 1), ThreadDiff.File("b.png", -1, -1)), 0, emptyList(), false).about)
     }
 
-    @Test fun `a report's note names its threads`() {
-        assertEquals(listOf("“Fix it” finished: done"), reportLines("Thread “Fix it” finished: done"))
-        assertEquals(listOf("“A” finished: x", "“B” needs you: y?"), reportLines("2 threads stopped: “A” finished: x · “B” needs you: y?"))
-        assertNull(reportLines("Model switched to Opus"))
-    }
-
     @Test fun `markdown on one line`() {
         assertEquals("Done A token fix_it 2 * 3", oneLine("## Done\n\n- **A token** `fix_it`\n 2 * 3"))
+    }
+
+    @Test fun runNowIsForAnIdleScout() {
+        val idle = project("""{"id":"p1","chat":"c1","threads":{"ready_for_review":1}}""")
+        assertTrue(ChatsState(projects = listOf(idle)).canRun(idle))
+        for (other in listOf(
+            """{"id":"p1","status":"paused"}""", """{"id":"p1","threads":{"working":1}}""", """{"id":"p1","threads":{"landing":1}}""",
+            """{"id":"p1","checkin":{"running":5.0}}""",
+        )) assertFalse(other, ChatsState().canRun(project(other)))
+        val chat = ChatInfo.from(parseObject("""{"chat":"c1","busy":true}""")!!)!!
+        assertFalse(ChatsState(chats = listOf(chat)).canRun(idle))
     }
 }

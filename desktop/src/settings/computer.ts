@@ -1,29 +1,148 @@
-// Computer: which Vision this window talks to, and the code that pairs a phone with it.
+// Computers: every Vision this window is paired with (renamed, switched to, keys shown, removed), adding another,
+// and the code that pairs a phone with the current one.
 
 import { el } from "../render";
 import type { Page, SettingsHost } from "./index";
-import { closeSettings } from "./index";
 import { section, setRow } from "./ui";
 
 export const page: Page = {
   id: "computer",
-  label: "Computer",
+  label: "Computers",
   icon: "Monitor",
-  build(body, host) {
-    const paired = host.paired();
-    const where = host.local() ? "This computer" : paired?.url ?? "";
-    const change = el("button", "chip-btn bordered", "Change…");
-    change.onclick = () => { closeSettings(); host.showPairing(); };
-    const disconnect = el("button", "chip-btn bordered danger", "Disconnect");
-    disconnect.onclick = async () => { closeSettings(); await host.disconnect(); };
-    const buttons = el("div", "set-buttons");
-    buttons.append(change, disconnect);
-    let name = host.machine();
-    try { name ||= paired?.url ? new URL(paired.url).hostname : ""; } catch { /* not a URL */ }
-    body.append(section("Computer", setRow(name || "Vision", where, buttons)));
+  async build(body, host) {
+    const all = await host.computers().catch(() => []);
+    const list = section("Computers", ...all.map((c) => computerRow(host, c)));
+    const add = el("button", "chip-btn bordered", "Add a computer…");
+    const addRow = setRow("Another computer", "Pair one that runs Vision; you can switch between them from the bottom of the sidebar.", add);
+    list.append(addRow);
+    body.append(list);
+    // Adding one happens right here: its form opens as the next rows of the card, and Cancel folds it away.
+    let form: HTMLElement[] = [];
+    const fold = () => { form.forEach((r) => r.remove()); form = []; add.classList.remove("on"); };
+    const unfold = async () => {
+      add.classList.add("on");
+      form = await addRows(host, all, fold);
+      if (!add.classList.contains("on") || !addRow.isConnected) return;
+      addRow.after(...form);
+      form.find((r) => r.querySelector("input"))?.querySelector("input")?.focus();
+    };
+    add.onclick = () => (form.length ? fold() : unfold());
+    if (addNext) { addNext = false; unfold(); }
+    const current = all.find((c) => c.current);
+    const name = host.machine() || (current ? host.placeName(current.url) : "");
     body.append(phoneSection(host, name || "this computer"));
   },
 };
+
+let addNext = false;
+/** Open the page with the add form already out (the sidebar's "Add a computer…"). */
+export function addOnOpen() { addNext = true; }
+
+/** The add form as rows of the Computers card: a Vision running here that isn't saved yet, in one click; else
+ *  the address and key of another (or the code `vision pair` prints, pasted into the address), then Connect. */
+async function addRows(host: SettingsHost, saved: { url: string }[], fold: () => void): Promise<HTMLElement[]> {
+  const rows: HTMLElement[] = [];
+  const local = await host.localVision().catch(() => null);
+  if (local && !saved.some((c) => c.url === local.url)) {
+    const use = el("button", "chip-btn bordered", "Connect");
+    use.onclick = () => go(local.url, local.token);
+    rows.push(setRow("Vision on this computer", local.url, use));
+  }
+  const field = (placeholder: string, secret = false) => {
+    const i = el("input", "set-field") as HTMLInputElement;
+    i.placeholder = placeholder; i.autocomplete = "off"; i.spellcheck = false;
+    if (secret) i.type = "password";
+    i.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); go(url.value, key.value); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); fold(); }
+    });
+    return i;
+  };
+  const url = field("192.168.1.20:8765, a .ts.net name, or a pairing code");
+  const key = field("from ~/.config/vision/remote_token there", true);
+  rows.push(setRow("Address", "", url), setRow("Key", "", key));
+  const note = el("div", "dim small", "");
+  note.append("Paste the code from ", el("code", "", "vision pair"), " into Address and the key comes with it.");
+  const cancel = el("button", "chip-btn bordered", "Cancel");
+  cancel.onclick = fold;
+  const connect = el("button", "primary", "Connect") as HTMLButtonElement;
+  connect.onclick = () => go(url.value, key.value);
+  const buttons = el("div", "set-buttons");
+  buttons.append(cancel, connect);
+  const foot = el("div", "set-row set-add-foot");
+  foot.append(note, buttons);
+  rows.push(foot);
+  rows.forEach((r) => r.classList.add("set-add"));
+
+  async function go(u: string, k: string) {
+    if (!u.trim()) { url.focus(); return; }
+    connect.disabled = true; connect.textContent = "Connecting…";
+    note.classList.remove("error");
+    try {
+      await host.pairComputer(u, k);  // Settings stays, and redraws on the new computer
+    } catch (err) {
+      note.classList.add("error");
+      note.textContent = String(err);
+      connect.disabled = false; connect.textContent = "Connect";
+    }
+  }
+  return rows;
+}
+
+/** One saved computer: its name, editable where it stands (click, type, Enter; Escape puts it back), where it
+ *  is, and Use (or "Connected"), its key, and Remove. The name is what this window calls it, as the phone lets you
+ *  name each one; kept in this window only, and clearing it goes back to the name the computer gives itself. */
+function computerRow(host: SettingsHost, c: { url: string; name: string; current: boolean }): HTMLElement {
+  const own = () => (c.current ? host.ownName() : "") || host.placeName(c.url);
+  const input = el("input", "set-name") as HTMLInputElement;
+  let saved = c.name || own();
+  input.value = saved;
+  input.title = "Click to rename";
+  input.maxLength = 60;
+  input.spellcheck = false;
+  input.setAttribute("aria-label", "Computer name");
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); input.blur(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); input.value = saved; input.blur(); }
+  });
+  input.addEventListener("change", async () => {
+    const typed = input.value.replace(/\s+/g, " ").trim();
+    if (typed === saved) { input.value = saved; return; }
+    try {
+      await host.renameComputer(c.url, typed);
+      c.name = typed;
+      saved = input.value = typed || own();
+      host.toast(typed ? `Renamed to ${typed}.` : "Back to its own name.");
+    } catch (err) { input.value = saved; host.toast(`Couldn't rename it: ${err}`); }
+  });
+
+  const buttons = el("div", "set-buttons");
+  if (c.current) buttons.append(el("span", "pill ready set-current", "Connected"));
+  else {
+    const use = el("button", "chip-btn bordered", "Use");
+    use.onclick = () => host.switchComputer(c.url);  // Settings stays open and redraws on it
+    buttons.append(use);
+  }
+  const keyBtn = el("button", "chip-btn bordered", "Copy key");
+  keyBtn.title = "What lets this window in. Anyone with it can use that Vision.";
+  keyBtn.onclick = async () => {
+    const k = await host.computerKey(c.url).catch(() => null);
+    if (!k) { host.toast("There's no key saved here."); return; }
+    await navigator.clipboard.writeText(k);
+    host.toast("Key copied.");
+  };
+  const remove = el("button", "chip-btn bordered danger", "Remove");
+  remove.title = "Forget its address and key here";
+  remove.onclick = async () => {
+    await host.forgetComputer(c.url);
+    if (!c.current) row.remove();
+  };
+  buttons.append(keyBtn, remove);
+
+  const row = setRow("", host.placeName(c.url) === "This computer" ? "This computer" : c.url, buttons);
+  row.querySelector(".set-text > div")!.replaceWith(input);
+  return row;
+}
 
 const NS = "http://www.w3.org/2000/svg";
 

@@ -10,6 +10,9 @@ import kotlin.math.ceil
 /** A message as the composer holds it: its words, and the uploads' paths on the computer. `spoken`: said in a call. */
 data class Outgoing(val text: String, val attachments: List<String> = emptyList(), val spoken: Boolean = false)
 
+/** One of your messages being reworded, and the chat it is in: the next one sent takes its place, in a new chat. */
+data class Rewrite(val chat: String, val message: Message)
+
 /** Everything the chat screens draw. */
 data class ChatsState(
     val chats: List<ChatInfo> = emptyList(),                     // oldest first, each running on its own
@@ -33,8 +36,15 @@ data class ChatsState(
     /** The computer's voice is switched on; `canSwitchVoice`: and there is a switch. */
     val voiceOn: Boolean = true,
     val canSwitchVoice: Boolean = false,
+    /** Keep voice loaded on the computer ([voice] keep_warm); null where its Vision has no such switch. */
+    val voiceWarm: Boolean? = null,
     /** The models on the phone itself that are ready, the one new chats there start on first. */
     val phoneModels: List<ModelCatalogue.Entry> = emptyList(),
+    /** The chat opened from another computer's row, until its transcript is here: the screen says it is opening. */
+    val landing: String? = null,
+    val rewriting: Rewrite? = null,
+    /** What the computer is loading for a call; null when it has it all. */
+    val voiceLoading: String? = null,
 ) {
     // A chat on the phone is only up when it was picked: it isn't what the computer was last at.
     val active: ChatInfo? get() = if (drafting) null else chats.firstOrNull { it.id == activeId } ?: chats.lastOrNull { !it.onPhone }
@@ -51,12 +61,38 @@ data class ChatsState(
     fun counts(project: Project): Map<String, Int> =
         if (project.id in listed) threads[project.id].orEmpty().groupingBy(ProjectThread::state).eachCount() else project.counts
 
-    /** Everything that waits on you, across the projects. */
-    val needs: Int get() = projects.sumOf { it.needs(counts(it)) }
+    /** Whether Run now has something to do: the scout is neither working (its chat or a thread) nor paused. */
+    fun canRun(project: Project): Boolean {
+        val counts = counts(project)
+        return !project.paused && !project.running && (counts["working"] ?: 0) + (counts["landing"] ?: 0) == 0 &&
+            chats.none { it.id == project.chat && it.busy }
+    }
 
+    /** The scouts as they are listed: the ones with work to review first, then by task. */
+    val scouts: List<Project>
+        get() = projects.sortedWith(compareByDescending<Project> { reviews(counts(it)) }.thenBy(String.CASE_INSENSITIVE_ORDER, Project::task))
+
+    /** The scouts' finished work to look at, all of it. */
+    val toReview: Int get() = projects.sumOf { reviews(counts(it)) }
+
+    /** The plan waiting for a go-ahead in the chat on screen: a form of one question, with a bar of its own. */
+    val plan: Question? get() = form.singleOrNull()?.takeIf { it.header == "Plan" }
+
+    /** Your messages in this chat can be reworded: not a scout's, and not one with a model on the phone. */
+    val canRewrite: Boolean get() = active?.let { !it.onPhone && it.project.isEmpty() } ?: false
+
+    /** What you said that a reply on screen answers; null for one that came by itself, as a scheduled run's does. */
+    fun asked(reply: Message): Message? = messages.takeWhile { it.id != reply.id }.lastOrNull { it.role != Role.Note && !it.queued }?.takeIf { it.role == Role.User }
+
+    /** What a chat is listed by: its title, a scout's task. */
     fun name(chat: ChatInfo): String =
-        projects.firstOrNull { it.id == chat.project }?.name ?: chat.title.ifEmpty { "New chat" }
+        projects.firstOrNull { it.id == chat.project }?.task ?: chat.title.ifEmpty { "New chat" }
 }
+
+/** A computer's conversations as they were when another came into use, and what a new chat there was set to. */
+data class Shelf(
+    val transcripts: Map<String, List<Message>>, val nextModel: String?, val nextEffort: String?, val nextFolder: Place?,
+)
 
 /**
  * The chats and their transcripts, kept in step with the computer's frames (the protocol is written out at the top of
@@ -72,6 +108,9 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
         /** Get GET /history for a chat and hand it to [applyHistory], with the `historyId` it had when asked. */
         fun fetchHistory(chat: String, historyId: String)
+
+        /** Get the chat's history for the message being reworded, and hand it to [branch]; null when it can't be had. */
+        fun findRow(rewrite: Rewrite, message: Outgoing)
 
         fun toast(text: String)
 
@@ -95,9 +134,20 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     private val pendingDeltas = linkedMapOf<String, String>()      // streamed text not drawn yet
     private var wantsNewChat = false
     private var pendingSend: Outgoing? = null                      // typed with no chat open: for the one on its way
+    private var branching: Pair<Rewrite, Outgoing>? = null         // a message reworded: what the chat on its way starts from
 
     /** A call is running: what is sent is answered aloud. */
     var inCall = false
+        set(value) { field = value; syncVoiceMode() }
+
+    private var canSayVoiceMode = false  // hello's "voice_mode": the computer takes `voice_mode` frames
+    private var voiceModeSent = false    // what this connection last told it
+
+    /** Tell the computer whether voice mode is open here, so it keeps the voice loaded between the call's turns. */
+    private fun syncVoiceMode() {
+        if (!canSayVoiceMode || inCall == voiceModeSent) return
+        if (machine.send(frame("voice_mode", "on" to inCall))) voiceModeSent = inCall  // not sent: hello says it again
+    }
 
     /** The chat opened here for the last message sent with none open. */
     var opened: String? = null
@@ -116,6 +166,16 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             machine.toast("A model on the phone reads text only. Take the attachment off first.")
             return false
         }
+        s.rewriting?.let { rewrite ->
+            if (wantsNewChat) return false
+            if (machine.away) return false.also { machine.toast("Not connected to Vision") }
+            s = s.copy(rewriting = null)
+            wantsNewChat = true
+            branching = rewrite to Outgoing(text, message.attachments)
+            machine.findRow(rewrite, Outgoing(text, message.attachments))
+            return true
+        }
+        if (branching != null) return false  // what is typed next belongs in the chat on its way
         // Not a message: the computer restarts Vision once every reply has finished (a toast says so).
         if (!s.onPhone && text.lowercase() == "/restart" && message.attachments.isEmpty()) return machine.send(frame("restart"))
         s.active?.let { return sendTo(it, text, message) }
@@ -126,24 +186,79 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         return true
     }
 
+    private fun said(text: String, attachments: List<String>, queued: Boolean = false) = Message(
+        Role.User, text, imagePaths = attachments.filter(Message::isMedia), files = attachments.filterNot(Message::isMedia),
+        attached = attachments, queued = queued,
+    )
+
     private fun sendTo(chat: ChatInfo, text: String, message: Outgoing): Boolean {
         val attachments = message.attachments
         val sent = machine.send(
             frame(
-                "message", "chat" to chat.id, "text" to text, 
+                "message", "chat" to chat.id, "text" to text,
                 "speak" to (message.spoken || (inCall && !chat.busy)), "voice" to message.spoken, "talk" to inCall,
                 "images" to attachments.ifEmpty { null },
             )
         )
         if (!sent) return false
-        editChat(chat.id) { it.copy(suggestion = "") }
-        edit(chat.id) { list ->
-            list + Message(
-                Role.User, text, imagePaths = attachments.filter(Message::isMedia), files = attachments.filterNot(Message::isMedia),
-                attached = attachments, queued = chat.busy,
-            )
+        // With a plan waiting, the computer takes words for the answer to it: they show there, not as a message.
+        if (s.plan != null && chat.id == s.active?.id && attachments.isEmpty() && text.isNotEmpty()) {
+            s = s.copy(questions = s.questions - chat.id)
+            return true
         }
+        edit(chat.id) { it + said(text, attachments, queued = chat.busy) }
         return true
+    }
+
+    /** One of your messages back into the composer: what is sent next takes its place, in a new chat. */
+    fun rewrite(message: Message) {
+        val chat = s.active ?: return
+        if (!s.canRewrite || message.role != Role.User || message.queued) return
+        s = s.copy(rewriting = Rewrite(chat.id, message))
+    }
+
+    fun keepAsItWas() {
+        s = s.copy(rewriting = null)
+    }
+
+    /**
+     * The reworded message on its way: the computer opens a chat with what came before it, and asks it there. It finds the
+     * message by its row in its own history and its exact words, so `rows` are those; null when they couldn't be had.
+     */
+    fun branch(rewrite: Rewrite, message: Outgoing, rows: List<JsonObject>?) {
+        if (branching?.first != rewrite) return  // another computer since
+        val list = s.transcripts[rewrite.chat].orEmpty().filterNot { it.queued }
+        val place = list.indexOfFirst { it.id == rewrite.message.id }
+        // The same words may have been sent twice: how many of them come after this one.
+        val after = if (place < 0) 0 else list.drop(place + 1).count { it.sameTurn(rewrite.message) }
+        val same = rows.orEmpty().indices.filter { at ->
+            rows!![at].string("role") == "user" && Message.fromServer(Role.User, rows[at].string("text").orEmpty()).sameTurn(rewrite.message)
+        }
+        val at = same.getOrNull(same.size - 1 - minOf(after, same.size - 1))
+        val sent = at != null && machine.send(
+            frame(
+                "branch", "chat" to rewrite.chat, "at" to at, "was" to rows!![at].string("text"), "text" to message.text,
+                "images" to message.attachments.ifEmpty { null },
+            )
+        )
+        if (sent) return
+        if (rows != null && at == null) machine.toast("That message is no longer in this chat.")
+        giveUpNewChat()
+    }
+
+    /** The message a reply answered, asked again. */
+    fun retry(reply: Message) {
+        val chat = s.active ?: return
+        if (chat.busy) return machine.toast("Vision is still replying.")
+        val asked = s.asked(reply) ?: return
+        sendTo(chat, asked.text, Outgoing(asked.text, asked.attachments))
+    }
+
+    /** Your own title for a chat, the same on every app. */
+    fun rename(id: String, title: String) {
+        val words = title.trim().replace(Regex("\\s+"), " ")
+        if (words.isEmpty() || s.chats.none { it.id == id && it.title != words }) return
+        if (machine.send(frame("rename", "chat" to id, "title" to words))) editChat(id) { it.copy(title = words) }
     }
 
     /** A queued message out of the queue, here and on the computer; `edit` puts it back into the composer. */
@@ -187,15 +302,24 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         s.active?.takeIf { it.source != "terminal" }?.let { machine.send(frame("open_terminal", "chat" to it.id)) }
     }
 
-    /** Away from the computer it is one on the phone, if a model is there. */
-    fun startNewChat(folder: Place? = null) {
-        val phone = s.phoneModels.firstOrNull()?.id.takeIf { machine.away && folder == null }
-        s = s.copy(drafting = true, nextFolder = folder, nextModel = phone ?: s.nextModel.takeUnless { next -> s.phoneModels.any { it.id == next } })
+    /**
+     * Away from the computer it is one on the phone, if a model is there; `computer`: never, as for one just switched to.
+     * A model picked for a new chat that was never sent goes with it: a fresh one starts on the default. Only a folder
+     * picked for the new chat already on screen keeps its pick.
+     */
+    fun startNewChat(folder: Place? = null, computer: Boolean = false) {
+        val phone = s.phoneModels.firstOrNull()?.id.takeIf { machine.away && folder == null && !computer }
+        val same = folder != null && !computer && s.active == null
+        s = s.copy(
+            drafting = true, landing = null, rewriting = null, nextFolder = folder,
+            nextModel = phone ?: s.nextModel.takeIf { next -> same && s.phoneModels.none { it.id == next } },
+            nextEffort = s.nextEffort.takeIf { same },
+        )
     }
 
     /** …or wherever the computer is. */
     fun startOnPhone() {
-        s = s.copy(drafting = true, nextModel = s.phoneModels.firstOrNull()?.id ?: return)
+        s = s.copy(drafting = true, rewriting = null, nextModel = s.phoneModels.firstOrNull()?.id ?: return)
     }
 
     /** The models on the phone as they are now. */
@@ -282,8 +406,12 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         s = s.copy(voiceOn = on)
     }
 
+    fun voiceWarm(on: Boolean) {
+        s = s.copy(voiceWarm = on)
+    }
+
     fun select(id: String) {
-        s = s.copy(drafting = false, activeId = id)
+        s = s.copy(drafting = false, activeId = id, landing = null, rewriting = s.rewriting?.takeIf { it.chat == id })
         if (s.transcripts[id] == null) askHistory(id)
     }
 
@@ -311,6 +439,38 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
     // -- the connection
 
+    /** What to keep of this computer's while another is in use: its finished turns, and the new chat's picks. */
+    fun shelf() = Shelf(
+        s.transcripts.filterKeys { !isPhoneChat(it) }.filterValues { it.isNotEmpty() }
+            .mapValues { (_, list) -> list.takeLast(80).filter { !it.streaming && !it.queued } },
+        s.nextModel.takeUnless { next -> s.phoneModels.any { it.id == next } }, s.nextEffort, s.nextFolder,
+    )
+
+    /**
+     * Just switched to a computer: what was kept of it, and its chats as last seen, stand in at once until it says hello,
+     * so the drawer keeps its rows and a chat opened from one is on screen straight away.
+     */
+    fun restore(shelf: Shelf?, standIns: List<ChatInfo>) {
+        val known = s.chats.map { it.id }.toSet()
+        s = s.copy(
+            chats = s.chats + standIns.filter { it.id !in known },
+            transcripts = (shelf?.transcripts.orEmpty() + s.transcripts),
+            nextModel = if (shelf != null && !s.onPhone) shelf.nextModel else s.nextModel,
+            nextEffort = shelf?.nextEffort ?: s.nextEffort,
+            nextFolder = shelf?.nextFolder ?: s.nextFolder,
+        )
+    }
+
+    /** Its history was asked for, whatever came back: the chat opening has had its look. */
+    fun landed(id: String) {
+        if (s.landing == id && !machine.away) s = s.copy(landing = null)
+    }
+
+    /** Another computer's chat, opened from its row: it is the one on screen, opening, until its history is here. */
+    fun expect(id: String) {
+        s = s.copy(drafting = false, activeId = id, landing = id, rewriting = null)
+    }
+
     /** Another Vision, or none: everything here was the last one's, but for the chats on the phone. */
     fun clear() {
         val own = s.chats.filter { it.onPhone }
@@ -322,6 +482,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         closed.clear()
         wantsNewChat = false
         pendingSend = null
+        branching = null
     }
 
     fun connectionLost() {
@@ -335,6 +496,11 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     /** The chat that was on its way isn't coming: its first message goes back to the composer. */
     private fun giveUpNewChat() {
         wantsNewChat = false
+        branching?.let { (rewrite, message) ->
+            branching = null
+            if (s.active?.id == rewrite.chat) s = s.copy(rewriting = rewrite)
+            machine.giveBack(message)
+        }
         pendingSend?.let(machine::giveBack)
         pendingSend = null
     }
@@ -361,6 +527,10 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
                 voicePower(ev.bool("on") ?: true)
                 return
             }
+            "voice_warm" -> {
+                voiceWarm(ev.bool("on") ?: true)
+                return
+            }
             "toast" -> {
                 ev.string("text")?.let(machine::toast)
                 return
@@ -373,14 +543,14 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
                 ev.string("project")?.let(::drop)
                 return
             }
-            "approval" -> {  // asked for, or decided here or anywhere else
-                val asked = ev.obj("approval") ?: return
-                val rest = { p: Project -> p.approvals.filterNot { it.id == asked.string("id") } }
-                editProject(ev.string("project")) { it.copy(approvals = rest(it) + listOfNotNull(Approval.from(asked))) }
+            "checkin" -> {  // a scout's scheduled run began or ended; what it says comes with the chat's history
+                editProject(ev.string("project")) { it.copy(running = ev.string("state") == "started") }
                 return
             }
-            "checkin" -> {  // a status report began or ended; the report comes with the chat's history
-                editProject(ev.string("project")) { it.copy(reporting = ev.string("state") == "started") }
+            "voice_loading" -> {
+                val loading = VoiceLoading.from(ev)
+                s = s.copy(voiceLoading = loading?.line)
+                if (inCall) loading?.problem?.let(machine::toast)
                 return
             }
             "thread" -> {
@@ -424,7 +594,6 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             }
             "done" -> done(chat, ev)
             "note" -> ev.string("text")?.let { text -> edit(chat) { it + Message(Role.Note, text) } }
-            "suggestion" -> editChat(chat) { it.copy(suggestion = ev.string("text").orEmpty()) }
             "shell" -> shell(chat, ev)
             "shell_output" -> edit(chat) { list ->
                 list.replaceLast({ it.role == Role.Shell && it.shellRunning && it.text == ev.string("text") }) {
@@ -435,7 +604,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     }
 
     private fun start(chat: String, ev: JsonObject) {
-        editChat(chat) { it.copy(busy = true, suggestion = "") }
+        editChat(chat) { it.copy(busy = true) }
         leftQueue.remove(chat)
         streamed[chat] = 0
         splitAt[chat] = 0
@@ -445,7 +614,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             val queued = list.firstOrNull { it.queued && it.sameTurn(turn) }
             val last = list.lastOrNull { it.role != Role.Note }
             val said = when {
-                note != null -> list + Message(Role.Note, note)  // a project's threads reporting back: not the user's words
+                note != null -> list + Message(Role.Note, note)  // a project's threads stopping, or a scheduled run: not the user's words
                 // Its turn has come: it sits right above its reply.
                 queued != null -> list - queued + queued.copy(queued = false)
                 // Sent from here. A model switch is noted just before the turn starts; the bubble moves under that note.
@@ -485,7 +654,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
 
     private fun shell(chat: String, ev: JsonObject) {
         val command = ev.string("text").orEmpty()
-        editChat(chat) { it.copy(shellRunning = ev.bool("running") == true, suggestion = "") }
+        editChat(chat) { it.copy(shellRunning = ev.bool("running") == true) }
         val isOpen = { m: Message -> m.role == Role.Shell && m.shellRunning && m.text == command }
         edit(chat) { list ->
             val ended = Message(Role.Shell, command, shellOutput = ev.string("output").orEmpty(), shellCode = ev.int("code"))
@@ -509,15 +678,22 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             // A form answered elsewhere while we were away is gone.
             questions = s.questions.filterKeys { id -> chats.any { it.id == id && it.waiting } },
             activeId = s.activeId.takeIf { it in ids } ?: chats.lastOrNull { !it.onPhone }?.id,
+            landing = s.landing.takeIf { it in ids },  // closed over there since it was listed
             canShell = ev.bool("shell") ?: false,
             canCompact = ev.bool("compact") ?: false,
             canReadAloud = ev.bool("read_aloud") ?: false,
             canTranscribe = ev.bool("transcribe") ?: false,
             voiceOn = ev.bool("voice_on") ?: true,
             canSwitchVoice = ev.bool("voice_on") != null,
+            voiceWarm = ev.bool("voice_warm"),
+            voiceLoading = VoiceLoading.from(ev.obj("voice_loading"))?.line,
+            rewriting = s.rewriting?.takeIf { it.chat in ids },
         )
         closed.removeAll(ids)
         snapshots.forEach(::takeSnapshot)
+        canSayVoiceMode = ev.bool("voice_mode") ?: false
+        voiceModeSent = false  // a new connection: a call still open says so again
+        syncVoiceMode()
     }
 
     /** A chat's snapshot: new, changed, or the reply to our own `new`. */
@@ -535,9 +711,16 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         if (ours) {
             wantsNewChat = false
             if (pendingSend != null) opened = info.id  // before the screen has it: whoever sees it come asks
-            s = s.copy(drafting = false, activeId = info.id, nextModel = null, nextEffort = null, nextFolder = null)
+            s = s.copy(drafting = false, activeId = info.id, rewriting = null, nextModel = null, nextEffort = null, nextFolder = null)
             pendingSend?.let { if (!sendTo(info, it.text.trim(), it)) machine.giveBack(it) }
             pendingSend = null
+            // A message reworded: what came before it and its new words are on screen at once, and history follows.
+            branching?.let { (rewrite, message) ->
+                val list = s.transcripts[rewrite.chat].orEmpty()
+                val place = list.indexOfFirst { it.id == rewrite.message.id }
+                if (place >= 0) edit(info.id) { list.take(place) + said(message.text, message.attachments) }
+            }
+            branching = null
         }
         takeSnapshot(ev)
     }
@@ -665,25 +848,26 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             matched[twin.id] = merged[at]
         }
         loadedHistory[id] = wanted
+        if (s.landing == id) s = s.copy(landing = null)
         // The computer agrees with the screen: swapping in its trimmed copy would only shift what is above.
         if (!chat.busy && matched.size >= 2) edit(id) { list -> list.map { matched[it.id] ?: it } }
         else edit(id) { merged + current.drop(tailStart) }
     }
 
+    /** GET /history's rows as messages, for a look at a chat that isn't kept. */
+    fun read(rows: List<JsonObject>): List<Message> = rows.map(::historyRow)
+
     private fun historyRow(row: JsonObject): Message {
         val text = row.string("text").orEmpty()
         val role = when (row.string("role")) {
             "user" -> Role.User
-            "note", "checkin" -> Role.Note
+            "note" -> Role.Note
             "shell" -> return Message(
                 Role.Shell, text, shellOutput = row.string("output").orEmpty(), shellCode = row.int("code"),
                 shellRunning = row.bool("running") ?: false,
             )
-            else -> Role.Assistant
+            else -> Role.Assistant  // also an older computer's "checkin": what a scout's scheduled run said
         }
-        if (row.string("role") == "checkin") return Message(
-            role, text, report = ReportCard(row.string("label") ?: "Status report", row.double("started"), row.double("ended"), row.int("needs_you") ?: 0),
-        )
         val base = Message.fromServer(role, text)
         val error = row.string("error").orEmpty()
         return base.copy(
@@ -698,7 +882,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     private fun remove(id: String, movedTo: String?) {
         closed += id
         loadedHistory.remove(id)
-        s = s.copy(chats = s.chats.filterNot { it.id == id }, transcripts = s.transcripts - id, questions = s.questions - id)
+        s = s.copy(rewriting = s.rewriting?.takeIf { it.chat != id }, chats = s.chats.filterNot { it.id == id }, transcripts = s.transcripts - id, questions = s.questions - id)
         if (s.activeId != id) return
         val next = s.chats.firstOrNull { it.id == movedTo } ?: s.chats.lastOrNull { !it.onPhone }
         s = s.copy(activeId = next?.id)

@@ -35,7 +35,7 @@ class GrokAgentModeTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def brain(self, mode="auto", session_id=None) -> GrokBrain:
-        cfg = BrainConfig(model="grok-4.6", effort="low", mode=mode, workdir=self.tmp.name)
+        cfg = BrainConfig(model="grok-4.7", effort="low", mode=mode, workdir=self.tmp.name)
         cfg.grok = GrokConfig()
         brain = GrokBrain(cfg, session_id=session_id)
         self.addCleanup(brain.close)  # the agent kept between turns
@@ -74,7 +74,7 @@ class GrokAgentModeTests(unittest.TestCase):
         self.assertEqual(brain.context[0], 1234)
         self.assertIn("thinking", " ".join(statuses).lower())
         log = self.sent()
-        self.assertEqual(log[0]["argv"], ["agent", "--no-leader", "--model", "grok-4.6", "--reasoning-effort", "low", "stdio"])
+        self.assertEqual(log[0]["argv"], ["agent", "--no-leader", "--model", "grok-4.7", "--reasoning-effort", "low", "stdio"])
         self.assertEqual(log[0]["sandbox"], "off")
         new = next(m for m in log if m.get("method") == "session/new")
         self.assertIs(new["params"]["_meta"]["yoloMode"], False)

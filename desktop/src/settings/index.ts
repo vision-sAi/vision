@@ -23,9 +23,32 @@ export interface SettingsHost {
   paired(): { url: string; name: string } | null;
   local(): boolean;
   machine(): string;
+  /** Call a saved computer something of this window's own ("" goes back to its own name). */
+  renameComputer(url: string, name: string): Promise<void>;
+  /** A saved computer's key, to show when asked. */
+  computerKey(url: string): Promise<string | null>;
+  /** Every saved computer (no keys), the one this window talks to marked. */
+  computers(): Promise<{ url: string; name: string; current: boolean }[]>;
+  switchComputer(url: string): Promise<void>;
+  /** Forget a saved computer; the current one gives way to the next saved, else the connect screen. */
+  forgetComputer(url: string): Promise<void>;
+  /** Pair another computer beside the saved ones (a pasted `vision pair` code works as the url) and switch to
+   *  it; rejects with what went wrong. */
+  pairComputer(url: string, token: string): Promise<void>;
+  /** A Vision running on this computer, if there is one. */
+  localVision(): Promise<{ url: string; token: string } | null>;
+  /** The name the current computer gives itself (its hello), under any given here. */
+  ownName(): string;
+  /** "This computer", or the host a computer's address names. */
+  placeName(url: string): string;
   serverVersion(): string;
   voiceOn(): boolean;
   setVoiceOn(on: boolean): void;
+  /** Keep voice loaded ([voice] keep_warm); null when the server predates it. */
+  voiceWarm(): boolean | null;
+  /** How many seconds Keep voice loaded keeps it after the last use. */
+  voiceIdle(): number;
+  setVoiceWarm(on: boolean): void;
   /** Say a line in Vision's voice through this computer's speakers; resolves when it has been said. */
   speak(text: string): Promise<void>;
   hasTray(): boolean;
@@ -45,7 +68,6 @@ export interface SettingsHost {
    *  is then "git" (it has no Git), "tarball" (it was installed without) or "" (its remote can't be reached). */
   checkServerUpdate(): Promise<{ update: string | null; known: boolean; why: string }>;
   showPairing(): void;
-  disconnect(): Promise<void>;
   /** The desktop app's own update: look for one, and install the one found (then relaunch). */
   checkAppUpdate(): Promise<{ version: string; notes: string } | null>;
   installAppUpdate(): Promise<void>;
@@ -88,7 +110,10 @@ export function open(id?: string) {
   for (const p of pages) {
     const b = el("button", "set-nav-item" + (p.id === current ? " on" : ""));
     b.dataset.page = p.id;
-    b.append(icon(p.icon, 15), el("span", "", p.label));
+    // As on the phone: each page's icon white on a square of its own colour.
+    const ic = el("span", "set-nav-ic");
+    ic.append(icon(p.icon, 15));
+    b.append(ic, el("span", "", p.label));
     b.onclick = () => open(p.id);
     nav.append(b);
   }
@@ -113,12 +138,34 @@ export function open(id?: string) {
 /** Draw the open page again (something it shows changed, e.g. the voice was switched on elsewhere). With
  *  `id`, only if that is the page open. */
 export function refresh(id?: string) {
-  if (isOpen() && (!id || id === current)) open();
+  if (!isOpen() || (id && id !== current)) return;
+  const old = document.querySelector<HTMLElement>("#settings-card .set-body:not([hidden])");
+  const page = PAGES.find((p) => p.id === current);
+  if (!old || !page || old.dataset.page !== current) { open(); return; }
+  // Drawn off to the side and swapped in whole once it has what it shows, at the same scroll: tearing the
+  // page down and waiting on the computer left it blank for a frame (the flicker behind a switch).
+  const fresh = el("div", "set-body");
+  fresh.dataset.page = current;
+  fresh.hidden = true;
+  old.after(fresh);
+  Promise.resolve(page.build(fresh, host)).then(() => {
+    if (!fresh.isConnected) return;
+    const top = old.scrollTop;
+    fresh.parentElement!.querySelectorAll(".set-body").forEach((b) => { if (b !== fresh) b.remove(); });
+    fresh.hidden = false;
+    fresh.scrollTop = top;
+  }).catch((err) => { fresh.remove(); host.toast(String(err)); });
 }
 
 export function isOpen(): boolean {
   const card = document.getElementById("settings-card")!;
   return !document.getElementById("settings")!.hidden && card.classList.contains("set-paged");
+}
+
+/** Settings › Computers with the form to add one already open. */
+export function addComputer() {
+  computer.addOnOpen();
+  open("computer");
 }
 
 export function closeSettings() {

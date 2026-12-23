@@ -241,9 +241,67 @@ class GracefulRestartTests(unittest.TestCase):
             write_restart_marker()
             hub = self._hub(tmp)
             chat = hub.chats["chat4"]
-            self.assertEqual(hub._resume, [(chat, ["one more thing"])])
+            self.assertEqual(hub._resume, [(chat, [("one more thing", "")])])
             self.assertFalse(any(row.get("error") for row in chat.history()))
             self.assertFalse((Path(tmp) / "restart.json").exists())  # taken once
+
+    def test_scheduled_push_survives_restart(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+
+        async def resume(hub):
+            chat, turns = hub._resume[0]
+            chat._run_one_turn = AsyncMock(side_effect=["normal", "build passed"])
+            hub.push = Mock()
+            chat.resume_queued(turns)
+            await chat._turn_task
+            self.assertEqual(chat._run_one_turn.await_count, 2)
+            hub.push.assert_called_once_with("Build", "build passed", chat.id, kind="scheduled")
+
+        with TemporaryDirectory() as tmp, released_journals(), patch("vision.turnjournal.JOURNAL_DIR", Path(tmp)), \
+                patch("vision.server.RESTART_MARKER", Path(tmp) / "restart.json"):
+            hub = self._hub(tmp)
+            chat = hub.open_chat()
+            hub.exec_restart = lambda: None
+            hub.request_restart("test")
+            chat.queue("same", False, False, push_title="Removed")
+            chat.queue("same", False, False)
+            chat.queue("same", False, False, push_title="Build")
+            self.assertTrue(chat.unqueue("same"))
+            chat.journal.release()
+            asyncio.run(resume(self._hub(tmp)))
+
+    def test_a_steer_returned_to_the_queue_is_consumed_once(self):
+        import asyncio
+        from tests.test_server import _StubBrain
+
+        class Brain(_StubBrain):
+            def steer(self, text):
+                self.waiting = [text]
+                return True
+
+            def take_untaken_steers(self):
+                left, self.waiting = self.waiting, []
+                return left
+
+        async def run(hub):
+            hub.cfg.brain.checkpoints = False
+            brain = Brain(hub.cfg.brain, delay=0)
+            chat = hub.open_chat(brain, hub.cfg, title="Build")
+            chat.queue("first", False, False)
+            chat.queue("follow up", False, False)
+            chat._driver = brain
+            self.assertTrue(chat.steer("follow up"))
+            await chat._turn_task
+            self.assertEqual(brain.calls, 2)
+            records = chat.journal.read()
+            self.assertEqual(recover(records, requeue=True)["pending"], [])
+            self.assertEqual([r["text"] for r in records if r["event"] == "start"], ["first", "follow up"])
+
+        with TemporaryDirectory() as tmp, released_journals(), patch("vision.turnjournal.JOURNAL_DIR", Path(tmp)), \
+                patch("vision.server.RESTART_MARKER", Path(tmp) / "restart.json"), patch("vision.server.warm_soon"), \
+                patch("vision.usage.usage_seen", return_value=None), patch("vision.server._record_agents"):
+            asyncio.run(run(self._hub(tmp)))
 
     def test_restart_command_line_drops_one_off_flags(self):
         from vision.server import restart_argv

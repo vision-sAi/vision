@@ -87,6 +87,10 @@ fun speechRows(client: VisionClient, speech: Speech, onVoices: () -> Unit): List
         if (switched) add {
             VoiceSwitch(state.voiceOn, !doer.busy) { on -> doer.run("Couldn't switch the voice") { client.setVoicePower(on) } }
         }
+        val warm = state.voiceWarm
+        if (switched && state.voiceOn && warm != null) add {
+            KeepLoadedSwitch(warm, !doer.busy) { on -> doer.run("Couldn't change Keep voice loaded") { client.setVoiceWarm(on) } }
+        }
         val speed: (@Composable () -> Unit)? = speech.rate.value?.let { now ->
             { Speed(now, !doer.busy) { to -> doer.run("Couldn't save the speaking speed") { speech.rate.value = client.saveVoiceRate(to) } } }
         }
@@ -121,6 +125,14 @@ private fun VoiceSwitch(on: Boolean, enabled: Boolean, onSwitch: (Boolean) -> Un
 ) {
     val about = if (on) "Loaded on the computer's GPU" else "Off · the computer's GPU is free"
     TileRow(Icons.Waveform, Tint.Indigo.colour, "Voice", AnnotatedString(about)) { Toggle(on, enabled) }
+}
+
+@Composable
+private fun KeepLoadedSwitch(on: Boolean, enabled: Boolean, onSwitch: (Boolean) -> Unit) = Box(
+    Modifier.toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = onSwitch),
+) {
+    val about = if (on) "Stays loaded a minute after use" else "Unloads as soon as it's done"
+    TileRow(Icons.Gauge, Tint.Teal.colour, "Keep voice loaded", AnnotatedString(about)) { Toggle(on, enabled) }
 }
 
 /** One part's name over the computer's words for it, its light at the end. `picked` takes the place of the first of those words. */

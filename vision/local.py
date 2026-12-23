@@ -197,9 +197,7 @@ class LocalBrain:
         self._ep = _endpoint(self.provider, cfg)
         self.voice_mode = voice_mode
         self.task_mode = False
-        self.allowed_once: list[str] = []  # calls the user approved once (toolrules.gate), a scout's approvals
-        self.on_allowed_used = None  # told when one of them runs
-        self.on_approval = None  # (tool, input, rule) → an approval id: a call that asks first files one instead of asking now
+        self.unattended = False  # a scout working with the user away: a call that asks first is skipped (toolrules.gate)
         self.session_id = session_id
         self.workdir = os.path.abspath(os.path.expanduser(cfg.workdir)) if cfg.workdir else os.getcwd()
         self.last_usage: dict | None = None

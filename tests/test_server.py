@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -284,6 +285,19 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(client.get(f"/videos/{Path(path).name}").status_code, 401)
             self.assertEqual(client.get(f"/videos/{Path(path).with_suffix('.json').name}", headers=auth).status_code, 404)
 
+            # A phone's HEVC clip, for a computer without that codec: an H.264 copy, made once.
+            hevc = Path(directory) / "hevc.mov"
+            subprocess.run([server.ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=360x640:d=1:r=10",
+                            "-c:v", "libx265", "-tag:v", "hvc1", "-x265-params", "log-level=error", str(hevc)], check=True)
+            copy = client.get("/videos/hevc.mov?h264=1", headers=auth)
+            self.assertEqual((copy.status_code, copy.headers["content-type"]), (200, "video/mp4"))
+            self.assertIn(b"avc1", copy.content)
+            with patch.object(server, "ffmpeg_exe", side_effect=AssertionError("converted twice")):
+                self.assertEqual(client.get("/videos/hevc.mov?h264=1", headers=auth).content, copy.content)
+            self.assertEqual([p.name for p in (Path(directory) / "hevc-frames").iterdir()], ["h264.mp4"])
+            hevc.unlink()
+            shutil.rmtree(Path(directory) / "hevc-frames")
+
             broken = client.post("/upload", files={"file": ("video.mp4", b"not a video", "video/mp4")},
                                  headers={"Authorization": "Bearer upload-test"})
             self.assertEqual(broken.status_code, 422)
@@ -437,6 +451,94 @@ class CheckUpdateNowTests(unittest.TestCase):
         self.assertEqual(sent, [{"type": "update", "update": "vision upgrade"}, {"type": "update", "update": None}])
 
 
+class CliUpdateTests(unittest.TestCase):
+    """GET /clis and POST /clis/update: Settings' rows for Claude Code, Codex and Grok."""
+
+    def setUp(self):
+        import threading
+        from unittest import mock
+        from fastapi.testclient import TestClient
+        from vision import clis
+        from vision.config import Config
+
+        cfg = Config()
+        hub = server.Hub(cfg, _StubBrain(cfg.brain), "tok", log=lambda *_: None, open_initial=False)
+        self.client = TestClient(server.create_app(hub))
+        self.auth = {"Authorization": "Bearer tok"}
+        self.current = {"claude": "2.1.0", "codex": "0.155.1"}
+        self.latest = {"claude": "2.2.0", "codex": "0.155.1"}
+        self.release = threading.Event()
+        self.runs = []
+        self.result = clis.UpdateResult("claude", "2.1.0", "2.2.0", 0)
+
+        def find(provider):
+            if provider not in self.current:
+                raise FileNotFoundError(provider)
+            return provider
+
+        def check(provider, *, max_age):
+            return clis.UpdateCheck(provider, self.current[provider], self.latest[provider])
+
+        def update(provider):
+            self.runs.append(provider)
+            self.release.wait(10)
+            self.current[provider] = self.result.after
+            return self.result
+
+        for name, fake in (("find_cli", find), ("check_update", check), ("update_cli", update)):
+            patcher = mock.patch.object(clis, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(self.release.set)
+
+    def rows(self):
+        return {r["provider"]: r for r in self.client.get("/clis", headers=self.auth).json()["clis"]}
+
+    def start(self, provider="claude"):
+        return self.client.post("/clis/update", headers=self.auth, json={"provider": provider}).status_code
+
+    def finish(self):
+        self.release.set()
+        for _ in range(200):
+            row = self.rows()["claude"]
+            if not row["updating"]:
+                return row
+            time.sleep(0.01)
+        self.fail("the update never ended")
+
+    def test_only_installed_ones_are_listed_and_only_a_newer_release_is_offered(self):
+        rows = self.rows()
+        self.assertEqual(list(rows), ["claude", "codex"])
+        self.assertEqual((rows["claude"]["version"], rows["claude"]["latest"]), ("2.1.0", "2.2.0"))
+        self.assertIsNone(rows["codex"]["latest"])
+
+    def test_an_update_runs_once_in_the_background(self):
+        self.assertEqual([self.start(), self.start()], [200, 200])
+        self.assertTrue(self.rows()["claude"]["updating"])
+        row = self.finish()
+        self.assertEqual((row["version"], row["latest"], row["failed"]), ("2.2.0", None, ""))
+        self.assertEqual(self.runs, ["claude"])
+
+    def test_a_failure_says_why(self):
+        from vision import clis
+
+        self.result = clis.UpdateResult("claude", "2.1.0", "2.1.0", 1, output="fetching\nno permission")
+        self.start()
+        self.assertIn("no permission", self.finish()["failed"])
+
+    def test_an_updater_that_changed_nothing_is_not_called_done(self):
+        from vision import clis
+
+        self.result = clis.UpdateResult("claude", "2.1.0", "2.1.0", 0)
+        self.start()
+        self.assertIn("left it on 2.1.0", self.finish()["failed"])
+
+    def test_it_takes_only_known_providers_and_the_key(self):
+        self.assertEqual(self.start("rm"), 400)
+        self.assertEqual(self.client.get("/clis").status_code, 401)
+        self.assertEqual(self.runs, [])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -487,12 +589,12 @@ class WidgetTests(unittest.TestCase):
         hub = server.Hub(cfg, _StubBrain(cfg.brain), "tok", log=lambda *_: None, open_initial=False)
         threads = {"p1": [{"id": "a", "title": "Fix the flaky test", "state": "working", "updated": 1},
                           {"id": "b", "title": "Old idea", "state": "idle", "updated": 2}],
-                   "p2": [{"id": "c", "title": "Pick a database", "state": "waiting_on_you", "updated": 3},
+                   "p2": [{"id": "c", "title": "Pick a database", "state": "landing", "updated": 3},
                           {"id": "d", "title": "Land the docs", "state": "ready_for_review", "updated": 4}]}
-        hub.projects = SimpleNamespace(list=lambda: [{"id": "p1", "title": "Vision"}, {"id": "p2", "title": "Homelab"}],
-                                       root=Path("/nonexistent"))
+        projects = [{"id": "p1", "title": "Vision"}, {"id": "p2", "title": "Homelab"}]
+        hub.projects = SimpleNamespace(list=lambda include_archived=False: projects, root=Path("/nonexistent"))
         hub.threads = {pid: SimpleNamespace(list=lambda ts=ts: ts, suspend=lambda: None) for pid, ts in threads.items()}
-        hub.schedule = SimpleNamespace(list=lambda: list(tasks))
+        hub.schedule = SimpleNamespace(list=lambda: list(tasks), due=lambda: [])
         self.usage_reads = 0
 
         def usage_all(cfg, brain):
@@ -502,8 +604,9 @@ class WidgetTests(unittest.TestCase):
                  "windows": [{"label": "Current session", "used_percent": 9.0, "resets_at": 1792271940.0, "resets": "x"}]},
                 {"provider": "grok", "label": "Grok", "error": "Grok usage unavailable: not signed in", "windows": []}]
 
-        self.addCleanup(patch.stopall)
-        patch("vision.usage.usage_all", usage_all).start()
+        stub = patch("vision.usage.usage_all", usage_all)
+        stub.start()
+        self.addCleanup(stub.stop)
         return hub
 
     def test_threads_usage_and_next_up(self):
@@ -511,10 +614,10 @@ class WidgetTests(unittest.TestCase):
                   "enabled": True, "next_run": 1792300000.0, "repeat": "once"},
                  {"id": "t2", "title": "Off", "prompt": "off", "enabled": False, "next_run": None}]
         g = self.hub(tasks).glance()
-        self.assertEqual((g["threads"]["working"], g["threads"]["needsYou"], g["threads"]["ready"]), (1, 1, 1))
+        self.assertEqual((g["threads"]["working"], g["threads"]["needsYou"], g["threads"]["ready"]), (2, 0, 1))
         self.assertEqual([(r["title"], r["project"], r["project_title"]) for r in g["threads"]["rows"]], [
-            ("Pick a database", "p2", "Homelab"),       # waiting on you first, as the Lock Screen card has it
-            ("Fix the flaky test", "p1", "Vision"),
+            ("Fix the flaky test", "p1", "Vision"),     # working first, as the Lock Screen card has it
+            ("Pick a database", "p2", "Homelab"),
             ("Land the docs", "p2", "Homelab"),
         ], "an idle thread is not shown")
         self.assertEqual(g["usage"], [{"provider": "claude", "label": "Claude",
@@ -577,8 +680,8 @@ class WidgetTests(unittest.TestCase):
         with patch.object(server.Hub, "warm_up", lambda self: None), TestClient(server.create_app(hub)) as tc:
             self.assertEqual(tc.get("/widgets").status_code, 401)
             body = tc.get("/widgets", headers={"Authorization": "Bearer tok"}).json()
-            self.assertEqual(body["threads"]["working"], 1)
-            hub.projects.list = lambda: []  # hello lists each project in full, which these stand-ins can't
+            self.assertEqual(body["threads"]["working"], 2)
+            hub.projects.list = lambda include_archived=False: []  # hello lists each project in full
             self.assertTrue(tc.get("/health", headers={"Authorization": "Bearer tok"}).json()["widgets"])
 
 
@@ -804,6 +907,40 @@ class MultiChatTests(unittest.TestCase):
                 # A model the server doesn't know falls back to the chat's own.
                 unknown = tc.get("/models", headers=auth, params={"chat": chat, "model": "nope"}).json()
                 self.assertEqual(unknown["efforts"], own["efforts"])
+
+    def test_a_turn_failing_for_want_of_a_login_says_so_and_offers_to_sign_in(self):
+        from fastapi.testclient import TestClient
+
+        def failing(self, text, **kw):
+            turn = _Turn("", "sess-x")
+            turn.error, turn.is_error = "no auth method id provided", True
+            return turn
+
+        hub = self._hub()
+        auth = {"Authorization": "Bearer tok"}
+        logged_in = {"value": False}
+        with tempfile.TemporaryDirectory() as live, patch("vision.link.LIVE_DIR", __import__("pathlib").Path(live)), \
+             patch.object(server.Hub, "warm_up", lambda self: None), \
+             patch("vision.sessions.session_history", lambda provider, sid, limit=0, **kw: []), \
+             patch.object(_StubBrain, "ask", failing), \
+             patch("vision.cli._turn_brain", lambda brain, conv, voice, text="", **kw: brain), \
+             patch("vision.clis.login_status", lambda name, **kw: (logged_in["value"], "")), \
+             patch("vision.clis.sign_in", lambda name: (logged_in.update(value=True) or True, "")):
+            with TestClient(server.create_app(hub)) as tc, tc.websocket_connect("/ws", headers=auth) as ws:
+                chat = ws.receive_json()["chats"][0]["chat"]
+                ws.send_json({"type": "message", "chat": chat, "text": "hi"})
+                done = self._drain(ws, lambda ev, _: ev["type"] == "done")[-1]
+                self.assertEqual((done["error"], done["login"]), ("Claude isn't signed in on this computer.", "claude"))
+                row = tc.get("/history", params={"chat": chat}, headers=auth).json()[-1]
+                self.assertEqual(row.get("login"), "claude")  # the app reloads the transcript: the button survives that
+                ws.send_json({"type": "provider_login", "chat": chat, "provider": "claude"})
+                toasts = self._drain(ws, lambda ev, all_: sum(e["type"] == "toast" for e in all_) == 2)
+                self.assertEqual([e["text"] for e in toasts if e["type"] == "toast"][-1], "Signed in to Claude. Retry the message.")
+                # Signed in, a failure is reported as the CLI said it.
+                ws.send_json({"type": "message", "chat": chat, "text": "again"})
+                done = self._drain(ws, lambda ev, _: ev["type"] == "done")[-1]
+                self.assertEqual(done["error"], "no auth method id provided")
+                self.assertNotIn("login", done)
 
     def test_a_reply_says_how_long_it_took_and_how_long_it_has_been_going(self):
         from fastapi.testclient import TestClient
@@ -1284,6 +1421,7 @@ class DefaultsEndpointTests(unittest.TestCase):
                 self.fillers = (self.voice, phrases)
 
         cfg = Config()
+        cfg.voice.filler = True  # off by default; on here, so a voice change remakes the fillers in it
         with tempfile.TemporaryDirectory() as d:
             path, voices = Path(d) / "config.toml", Path(d) / "voices"
             path.write_text('[voice]\n# who speaks\nvoice = "jarvis"\n')
@@ -1432,6 +1570,7 @@ class WirePieceTests(unittest.TestCase):
         import numpy as np
 
         wire = self._wire()
+        wire.speaker.paced_at = time.monotonic()  # the pace is known: nothing waits to be timed
         second = np.zeros(server.SAMPLE_RATE, dtype="float32")
         wire._audio_q.put((second, 0, False))
         wire._audio_q.put(None)
@@ -1450,6 +1589,57 @@ class WirePieceTests(unittest.TestCase):
             wire._play_loop()
             log.assert_called_once()
         self.assertEqual(wire.sink.call_count, 3)
+
+
+    def _reply(self, pace: float, chunks: int = 3, seconds: float = 8.0, known: float | None = None):
+        """Play a reply made at `pace` seconds of speech a second on a pretend clock. Returns the waits
+        heard mid-sentence, when the first sound went out, and the wire."""
+        from unittest.mock import patch
+
+        import numpy as np
+
+        wire = self._wire()
+        clock = [1000.0]
+        if known is not None:  # measured on the reply just before
+            wire.speaker.pace, wire.speaker.paced_at = known, 990.0
+        pieces = []
+        for _ in range(chunks):
+            n = round(seconds / 0.64)
+            for i in range(n):
+                pieces.append((np.zeros(int(server.SAMPLE_RATE * 0.64), dtype="float32"), int(seconds * wire.CPS), i == n - 1))
+
+        def get():
+            if not pieces:
+                return None
+            clock[0] += 0.64 / pace
+            return pieces.pop(0)
+
+        wire._audio_q.get = get
+        sent = []
+        wire.sink = lambda _seq, _wav: sent.append(clock[0] - 1000.0)
+        with patch.object(server.time, "monotonic", lambda: clock[0]), patch.object(server, "log_voice_line") as log:
+            wire._play_loop()
+        gaps = [c for c in log.call_args_list if c[0][0] == "phone-gap"]
+        self.assertEqual(len(sent), chunks * round(seconds / 0.64))  # nothing is lost to the wait
+        return gaps, sent[0], wire
+
+    def test_a_voice_made_slower_than_it_plays_waits_between_sentences_never_in_one(self):
+        for pace in (0.3, 0.5, 0.7, 0.9, 1.0, 1.25, 2.0):
+            with self.subTest(pace=pace):
+                gaps, _, _ = self._reply(pace)
+                self.assertEqual(gaps, [])
+
+    def test_a_voice_that_keeps_up_still_starts_early(self):
+        _, started, wire = self._reply(1.25)
+        self.assertLess(started, 1.1)  # one lump more than it needs, to time it
+        _, started, _ = self._reply(1.25, known=1.25)
+        self.assertLess(started, 0.6)  # and with the pace known, the first lump goes at once
+        self.assertEqual(wire.MAX_CHUNK_CHARS, server.StreamingSpeaker.MAX_CHUNK_CHARS)
+
+    def test_a_slow_voice_is_remembered_and_takes_shorter_chunks(self):
+        _, _, wire = self._reply(0.6)
+        self.assertAlmostEqual(wire.speaker.pace, 0.6, delta=0.05)
+        self.assertEqual(wire.MAX_CHUNK_CHARS, wire.SLOW_CHUNK_CHARS)
 
 
 class HushTests(unittest.TestCase):

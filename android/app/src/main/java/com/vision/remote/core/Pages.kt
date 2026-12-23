@@ -15,6 +15,26 @@ import kotlin.math.ceil
 
 // What the pages behind Settings show: the Library, memory, what is coming up, usage and permissions.
 
+/**
+ * The Library's pictures under Today, Yesterday, This week and then month headers ("March", "March 2025" from another
+ * year), newest first as they come: a header each time the bucket changes.
+ */
+fun byDate(items: List<LibraryItem>, now: ZonedDateTime, locale: Locale = Locale.getDefault()): List<Pair<String, List<LibraryItem>>> {
+    val out = mutableListOf<Pair<String, MutableList<LibraryItem>>>()
+    for (item in items) {
+        val day = Instant.ofEpochMilli((item.time * 1000).toLong()).atZone(now.zone).toLocalDate()
+        val days = ChronoUnit.DAYS.between(day, now.toLocalDate())
+        val title = when {
+            days <= 0 -> "Today"
+            days == 1L -> "Yesterday"
+            days < 7 -> "This week"
+            else -> day.month.getDisplayName(TextStyle.FULL_STANDALONE, locale) + if (day.year == now.year) "" else " ${day.year}"
+        }
+        if (out.lastOrNull()?.first == title) out.last().second += item else out += title to mutableListOf(item)
+    }
+    return out
+}
+
 /** A picture, video or file the computer has kept (GET /library). */
 data class LibraryItem(
     val kind: String,    // image | video | file
@@ -34,8 +54,8 @@ data class LibraryItem(
     }
 }
 
-/** One remembered fact: its whole line in the file, which is what the computer drops it by, and the words in it. */
-data class MemoryFact(val line: String, val text: String)
+/** One remembered fact: its whole line in the file, which is what the computer drops it by, the words in it and the file it is in. */
+data class MemoryFact(val line: String, val text: String, val file: String = "")
 
 /** One memory file: the core, named "", is in every conversation; the others are read when one touches what they cover. */
 data class MemoryFile(val name: String, val about: String, val updated: Double?) {
@@ -53,7 +73,7 @@ data class MemoryFile(val name: String, val about: String, val updated: Double?)
 data class MemoryPage(val facts: List<MemoryFact>, val files: List<MemoryFile>) {
     companion object {
         fun from(o: JsonObject) = MemoryPage(
-            o.objects("facts").mapNotNull { f -> f.string("line")?.let { MemoryFact(it, f.string("text") ?: it) } },
+            o.objects("facts").mapNotNull { f -> f.string("line")?.let { MemoryFact(it, f.string("text") ?: it, f.string("topic").orEmpty()) } },
             o.objects("topics").mapNotNull { t -> t.string("name")?.let { MemoryFile(it, t.string("about").orEmpty(), t.double("updated")) } },
         )
     }
@@ -69,7 +89,10 @@ data class ScheduledTask(
     val every: Int?,        // minutes, for every
     val enabled: Boolean, val nextRun: Double?,
     val kind: String,       // task | reminder: the words come back as they are, with no model run
+    val chat: String = "",  // where a prompt is sent
 ) {
+    val isNew: Boolean get() = id.isEmpty()
+
     val isReminder: Boolean get() = kind == "reminder"
     val clock: LocalTime get() = runCatching { LocalTime.parse(time) }.getOrDefault(LocalTime.of(9, 0))
     val day: LocalDate? get() = date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
@@ -86,27 +109,49 @@ data class ScheduledTask(
         }
     }
 
-    /** What POST /scheduled is sent. The fields it isn't (the chat it was set from, its folder) stay as they are there. */
+    /** It is set for once, at a time already gone. */
+    fun isPast(now: ZonedDateTime): Boolean = repeat == "once" && day?.atTime(clock)?.isAfter(now.toLocalDateTime()) == false
+
+    /**
+     * What POST /scheduled is sent. For one it has, the fields it isn't (the chat it was set from, its folder) stay as
+     * they are there; a new one says what it is, and the chat it comes back to. A prompt needs one: with none it would be made a scout.
+     */
     fun body(): JsonObject = mapOf(
-        "id" to id, "title" to title, "prompt" to prompt, "repeat" to repeat, "enabled" to enabled, "time" to time.takeIf { repeat != "every" },
+        "id" to id.ifEmpty { null }, "kind" to kind.takeIf { isNew }, "chat" to chat.takeIf { isNew && it.isNotEmpty() },
+        "title" to title.takeUnless { isNew && it.isEmpty() }, "prompt" to prompt, "repeat" to repeat, "enabled" to enabled, "time" to time.takeIf { repeat != "every" },
         "date" to date.takeIf { repeat == "once" }, "weekday" to (weekday ?: 0).takeIf { repeat == "weekly" },
     ).toJson() as JsonObject
 
     companion object {
-        /** Null for a scout's own report, which is set on the scout. */
+        /** A new reminder, for the next full hour. */
+        fun fresh(now: ZonedDateTime): ScheduledTask = now.truncatedTo(ChronoUnit.HOURS).plusHours(1).let {
+            ScheduledTask("", "", "", "once", "%02d:00".format(Locale.ROOT, it.hour), it.toLocalDate().toString(), null, null, true, null, "reminder")
+        }
+
+        /** Null for a scout's schedule, which is set on the scout. */
         fun from(o: JsonObject): ScheduledTask? {
             val id = o.string("id") ?: return null
             val kind = o.string("kind") ?: "task"
             if (kind == "checkin") return null
             return ScheduledTask(
                 id, o.string("title").orEmpty(), o.string("prompt").orEmpty(), o.string("repeat") ?: "once", o.string("time") ?: "09:00",
-                o.string("date")?.ifEmpty { null }, o.int("weekday"), o.int("every_minutes"), o.bool("enabled") ?: true, o.double("next_run"), kind,
+                o.string("date")?.ifEmpty { null }, o.int("weekday"), o.int("every_minutes"), o.bool("enabled") ?: true, o.double("next_run"), kind, o.string("chat").orEmpty(),
             )
         }
     }
 }
 
 /** A provider's subscription usage (GET /usage). */
+/**
+ * How much of a brain's tightest window is spent, for the top bar's ring: the chat's own brain's session, else the first
+ * provider's; a plan with no session limit (only a week or a month) shows that one. Null before there is anything to say.
+ */
+fun ringPercent(cards: List<UsageCard>, provider: String): Double? {
+    val mine = cards.firstOrNull { it.provider == provider } ?: cards.firstOrNull { it.windows.isNotEmpty() }
+    val windows = mine?.windows.orEmpty().filter { it.used != null }
+    return (windows.firstOrNull { it.label == "Current session" } ?: windows.firstOrNull())?.used
+}
+
 data class UsageCard(
     val provider: String, val label: String, val plan: String, val windows: List<Window>, val notes: List<String>,
     val error: String?, val banked: List<Reset>,
@@ -117,6 +162,7 @@ data class UsageCard(
             get() = when (label) {
                 "Current session" -> "Session"
                 "Current week" -> "Week"
+                "Current month" -> "Month"
                 "Current window" -> "Window"
                 else -> label
             }
@@ -137,6 +183,13 @@ data class UsageCard(
                 }
             }
         }
+    }
+
+    /** With the windows a reply said the fill of as it ended (a "done" frame's usage) in place of the ones read before; the rest stay. */
+    fun seen(row: JsonObject): UsageCard {
+        val fresh = windows(row)
+        val kept = windows.map { old -> fresh.firstOrNull { it.label == old.label } ?: old }
+        return copy(windows = kept + fresh.filter { new -> windows.none { it.label == new.label } }, error = null, asOf = null)
     }
 
     /** A saved reset that clears a limit early. `id` spends exactly it; null lets the provider pick. */
@@ -163,11 +216,14 @@ data class UsageCard(
         fun from(o: JsonObject): UsageCard? = o.string("provider")?.let { provider ->
             UsageCard(
                 provider, o.string("label") ?: provider.replaceFirstChar(Char::uppercase), o.string("plan").orEmpty(),
-                o.objects("windows").map { Window(it.string("label").orEmpty(), it.double("used_percent"), it.double("resets_at"), it.string("resets").orEmpty()) },
+                windows(o),
                 o.strings("notes"), o.string("error"), o.obj("banked")?.let(::resets).orEmpty(),
                 o.double("at").takeIf { o.string("source") in listOf("snapshot", "rollout") },
             )
         }
+
+        private fun windows(o: JsonObject) =
+            o.objects("windows").map { Window(it.string("label").orEmpty(), it.double("used_percent"), it.double("resets_at"), it.string("resets").orEmpty()) }
 
         /** One by one, as newer computers list them; an older one tells how many share a date, or only the soonest. */
         private fun resets(banked: JsonObject): List<Reset> {

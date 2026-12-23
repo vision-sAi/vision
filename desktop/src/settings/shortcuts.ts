@@ -34,7 +34,6 @@ const GROUPS: [string, [string, Combo[]][]][] = [
     ["Send", ["Enter"]],
     ["New line", ["Shift+Enter"]],
     ["Switch between Auto and Plan", ["Shift+Tab"]],
-    ["Take the suggested reply (empty box)", ["Tab"]],
     ["Change model", ["Mod+Shift+KeyM"]],
     ["Stop the reply", ["Mod+Period", "Escape"]],
     ["Open in Terminal", ["Mod+Shift+KeyT"]],
@@ -198,7 +197,7 @@ export const page: Page = {
   icon: "Keyboard",
   build(body) {
     stopListening();  // a page drawn again (or left) stops waiting for keys
-    body.append(section("Dictation", dictationRow(), setRow("Throw the recording away", "", keycaps(["Escape"]))));
+    body.append(section("Dictation", dictationRow(), setRow("Take the dictated words back out", "", keycaps(["Escape"]))));
     for (const [title, rows] of GROUPS) {
       body.append(section(title, ...rows.map(([what, combos]) => setRow(what, "", keycaps(combos)))));
     }

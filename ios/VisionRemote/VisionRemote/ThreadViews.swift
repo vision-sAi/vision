@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A project's chat carries its title between the chat's top buttons: the project's name with a status mark,
-/// and under it how many threads are open and whether any needs you. A tap opens the project: its threads by
+/// A project's chat carries its title between the chat's top buttons: what the scout is for, with its buddy, and
+/// under it its name, how many threads are open and whether there's work to review. A tap opens the project: its threads by
 /// state, its Library and memory, its settings; a row opens one thread, and its own field messages it.
 struct ThreadStrip: View {
     @EnvironmentObject private var client: VisionClient
@@ -47,7 +47,7 @@ struct ThreadStrip: View {
     /// threads work, the accent when one needs you, a green tick when work waits for review), and under it,
     /// smaller, how many are open and what stands out. No capsule: it reads as the chat's title.
     private func pill(_ project: ProjectInfo, counts: [String: Int], open: Int, action: @escaping () -> Void) -> some View {
-        let needs = (counts["waiting_on_you"] ?? 0) + project.approvals.count
+        let needs = counts["waiting_on_you"] ?? 0
         let working = counts["working"] ?? 0
         let review = counts["ready_for_review"] ?? 0
         var detail = ""
@@ -62,6 +62,7 @@ struct ThreadStrip: View {
         }
         let label = open > 0 ? "\(open) thread\(open == 1 ? "" : "s")" + (detail.isEmpty ? "" : " · " + detail)
                              : (project.isPaused ? "Paused" : "No open threads")
+        let named = project.scout.name.isEmpty ? label : project.scout.name + " · " + label
         let busy = working > 0 && needs == 0 && !project.isPaused
         return Button(action: action) {
             VStack(spacing: 1) {
@@ -72,7 +73,7 @@ struct ThreadStrip: View {
                     } else {
                         ScoutBuddy(project: project, size: 22)
                     }
-                    Text(project.name)
+                    Text(project.task)
                         .themeFont(.subheadline, weight: .semibold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -82,9 +83,9 @@ struct ThreadStrip: View {
                 }
                 Group {
                     if busy {
-                        ScanText(text: label, scanning: true, live: false).id(label)
+                        ScanText(text: named, scanning: true, live: false).id(named)
                     } else {
-                        Text(label)
+                        Text(named)
                     }
                 }
                 .themeFont(.caption)
@@ -97,7 +98,7 @@ struct ThreadStrip: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Threads")
         .accessibilityValue(label.replacingOccurrences(of: " · ", with: ", "))
-        .accessibilityHint("Opens \(project.name)")
+        .accessibilityHint("Opens \(project.task)")
     }
 
     @ViewBuilder private func mark(needs: Int, busy: Bool, review: Int, paused: Bool) -> some View {
@@ -127,6 +128,8 @@ struct ProjectSheet: View {
     @State private var path: [String]
     @State private var tab: Tab = .threads
     @State private var starting = false
+    @State private var runAsked = false   // Run now was tapped and the machine hasn't answered
+    @State private var runError: String?
     @State private var editing = false
     @Namespace private var tabPill
     /// The project's Library, for the pictures shown on rows that wait for review.
@@ -156,7 +159,7 @@ struct ProjectSheet: View {
             ("Working", { $0.isWorking && !$0.queued }),
             ("Queued", { $0.isWorking && $0.queued }),
             ("Ready for review", { $0.state == "ready_for_review" }),
-            ("Landing", { $0.state == "landing" }),
+            ("Merging", { $0.state == "landing" }),
             ("Stopped", { $0.state == "idle" }),
             ("Closed", { $0.state == "resolved" }),
         ]
@@ -194,7 +197,7 @@ struct ProjectSheet: View {
                 }
                 .ignoresSafeArea()
             }
-            .navigationTitle(project?.name ?? "Scout")
+            .navigationTitle(project?.task ?? "Scout")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -278,39 +281,50 @@ struct ProjectSheet: View {
         .padding(.bottom, 10)
     }
 
-    /// The scout: its buddy (a tap pokes it), name and goal, its leash and next check-in, and Check in now.
+    /// The scout: its buddy (a tap pokes it), name and goal, and when it runs if it has a schedule.
     private func scoutHeader(_ project: ProjectInfo) -> some View {
         HStack(alignment: .center, spacing: 14) {
             ScoutBuddy(project: project, size: 60, moving: true, pokeable: true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(project.goal).themeFont(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                HStack(spacing: 6) {
-                    if let checkin = project.checkin, checkin.schedule?.enabled == true {
-                        Text(checkin.words).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if !project.scout.name.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(project.scout.name).themeFont(.subheadline, weight: .semibold)
+                        if let checkin = project.checkin, checkin.schedule?.enabled == true {
+                            Text("· \(checkin.words)").themeFont(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                 }
+                Text(project.goal).themeFont(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                if let runError { Text(runError).themeFont(.caption).foregroundStyle(.red) }
             }
             Spacer(minLength: 0)
-            Button(project.checkin?.running != nil ? "Reporting…" : "Status report") {
-                Task { try? await client.checkInNow(projectID) }
+            if client.canRun(project) {
+                Button("Run now") { run(project) }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .disabled(runAsked || client.connection != .online)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(project.checkin?.running != nil || project.isPaused || client.connection != .online)
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 10)
     }
 
-    @ViewBuilder private var threadList: some View {
-        if let project, !project.approvals.isEmpty {
-            // What it asked leave to run, above everything else: it waits on you.
-            VStack(spacing: 8) {
-                ForEach(project.approvals) { ApprovalCardView(project: project, approval: $0) }
+    /// Set the scout off, and show its chat, where the run appears.
+    private func run(_ project: ProjectInfo) {
+        runAsked = true
+        runError = nil
+        Task {
+            do {
+                try await client.runScout(project.id)
+                dismiss()
+            } catch {
+                runError = ThreadWords.explain(error)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+            runAsked = false
         }
+    }
+
+    @ViewBuilder private var threadList: some View {
         if all.isEmpty {
             ProjectEmptyState(icon: "bubble.left.and.bubble.right", text: "No threads yet") {
                 Button("New thread") { starting = true }
@@ -562,7 +576,7 @@ private struct ThreadMark: View {
 }
 
 /// The words the thread views share.
-private enum ThreadWords {
+enum ThreadWords {
     /// Needs you first, then working, queued, to review, idle, closed.
     static func rank(_ t: ProjectThread) -> Int {
         switch t.state {
@@ -580,7 +594,7 @@ private enum ThreadWords {
         case "working": t.paused ? "Paused" : t.queued ? "Queued" : "Working"
         case "waiting_on_you": "Needs you"
         case "ready_for_review": "Ready for review"
-        case "landing": "Landing"
+        case "landing": "Merging"
         case "idle": "Stopped"
         case "resolved": "Closed"
         default: t.state.replacingOccurrences(of: "_", with: " ").capitalized
@@ -592,6 +606,24 @@ private enum ThreadWords {
         let words = t.activity.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = words.first else { return "Working" }
         return first.uppercased() + words.dropFirst()
+    }
+
+    /// What a running thread is doing, in a few words, as the desktop says it.
+    static func doing(_ t: ProjectThread) -> String {
+        if t.retryAt > 0 {
+            return "Usage limit · retry at " + Date(timeIntervalSince1970: t.retryAt).formatted(date: .omitted, time: .shortened)
+        }
+        if !(t.nextModel ?? "").isEmpty { return "Switching model" }
+        if t.paused { return "Paused" }
+        if t.queued { return "Waiting to start" }
+        if t.activity == "starting", t.lastResult?.status == "failed" { return "Retrying" }
+        return activity(t)
+    }
+
+    /// How long a thread has worked, the go under way included: "45s", "4m 12s", "1h 5m"; "" before it starts.
+    static func worked(_ t: ProjectThread, now: Double) -> String {
+        let going = t.beganAt > 0 && !t.queued ? max(0, now - t.beganAt) : 0
+        return duration(t.workedS + going) ?? ""
     }
 
     static func question(_ t: ProjectThread) -> String? {
@@ -721,7 +753,7 @@ struct ThreadDetailView: View {
                         }
                         if thread.canLand {
                             Button { confirmLand = true } label: {
-                                Label("Land", systemImage: "arrow.triangle.merge")
+                                Label("Merge", systemImage: "arrow.triangle.merge")
                             }
                         }
                         Button(role: .destructive) { confirmClose = true } label: {
@@ -742,8 +774,8 @@ struct ThreadDetailView: View {
         } message: {
             Text("It stops, if it is working, and leaves the project's open threads.")
         }
-        .confirmationDialog("Land this thread?", isPresented: $confirmLand, titleVisibility: .visible) {
-            Button("Land") { land() }
+        .confirmationDialog("Merge this thread?", isPresented: $confirmLand, titleVisibility: .visible) {
+            Button("Merge") { land() }
         } message: {
             Text("Its branch is merged into the project's folder and the thread closes. A conflict leaves everything as it was.")
         }
@@ -1234,7 +1266,7 @@ struct ThreadDetailView: View {
                         } else {
                             Image(systemName: "arrow.triangle.merge")
                                 .font(.system(size: 15, weight: .semibold))
-                            Text("Land")
+                            Text("Merge")
                                 .themeFont(.body, weight: .semibold)
                         }
                     }
@@ -1245,7 +1277,7 @@ struct ThreadDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(landing)
-                .accessibilityLabel("Land")
+                .accessibilityLabel("Merge")
             }
             .disabled(client.connection != .online)
             .opacity(client.connection == .online ? 1 : 0.55)
@@ -1558,6 +1590,8 @@ struct ProjectSettingsView: View {
     var onArchived: () -> Void = {}
     @State private var title: String
     @State private var goal: String
+    /// What the machine makes of the goal as typed: its line says when the scout runs.
+    @State private var draft: ScoutDraft?
     @State private var instructions: String
     @State private var settings: ProjectSettings
     @State private var look: ScoutLook
@@ -1569,7 +1603,7 @@ struct ProjectSettingsView: View {
         self.project = project
         self.onArchived = onArchived
         _title = State(initialValue: project.title)
-        _goal = State(initialValue: project.goal)
+        _goal = State(initialValue: project.brief ?? project.goal)
         _instructions = State(initialValue: project.instructions)
         _settings = State(initialValue: project.settings)
         _look = State(initialValue: project.scout)
@@ -1578,13 +1612,14 @@ struct ProjectSettingsView: View {
     /// As the list has it now: Pause lands while the sheet is up.
     private var live: ProjectInfo { client.projects.first { $0.id == project.id } ?? project }
     private var online: Bool { client.connection == .online }
+    private var goalWords: String { goal.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    ProjectFormSection("Scout") {
-                        ProjectFormCard { ScoutLookPicker(look: $look, mood: live.mood) }
+                    ProjectFormSection("Task") {
+                        ProjectFormCard { ProjectNameField(title: $title) }
                     }
                     ProjectFormSection("Goal") {
                         ProjectFormCard {
@@ -1594,9 +1629,35 @@ struct ProjectSettingsView: View {
                                 .padding(18)
                                 .accessibilityLabel("Goal")
                         }
+                        // When it runs is in the goal's words.
+                        if let draft, !draft.goal.isEmpty {
+                            Text(draft.words)
+                                .themeFont(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 18)
+                                .accessibilityIdentifier("scout-when")
+                        }
                     }
-                    ProjectFormSection("Project name") {
-                        ProjectFormCard { ProjectNameField(title: $title) }
+                    ProjectFormCard(inset: 18) {
+                        ScoutWaitToggle(leash: $settings.leash)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                        Stepper(value: $settings.maxThreads, in: 1...Int.max) {
+                            HStack {
+                                Text("Threads at once")
+                                Spacer()
+                                Text("\(settings.maxThreads)")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            .themeFont(.body)
+                        }
+                        .accessibilityIdentifier("scout-threads")
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                    }
+                    ProjectFormSection("Name and look") {
+                        ProjectFormCard { ScoutLookPicker(look: $look, mood: live.mood) }
                     }
                     ProjectFormSection("Instructions (optional)") {
                         ProjectFormCard {
@@ -1616,30 +1677,6 @@ struct ProjectSettingsView: View {
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("Folder, \(live.folder.isEmpty ? "default" : live.folder)")
-                        NavigationLink {
-                            ScoutLeashPage(projectID: project.id)
-                        } label: {
-                            ProjectFormRow(icon: "leaf") {
-                                Text("Schedule")
-                            } trailing: {
-                                ProjectFormChevron()
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Schedule")
-                        NavigationLink {
-                            ProjectRunSettingsPage(settings: $settings)
-                        } label: {
-                            ProjectFormRow(icon: "slider.horizontal.3") {
-                                Text("How it runs")
-                            } trailing: {
-                                HStack(spacing: 8) {
-                                    Text(projectSettingsSummary(settings))
-                                    ProjectFormChevron()
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
                     }
                     ProjectFormCard {
                         ProjectFormRow(icon: "chart.xyaxis.line") {
@@ -1677,6 +1714,12 @@ struct ProjectSettingsView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(theme.backgroundColor.ignoresSafeArea())
+            .task(id: goalWords) {
+                guard project.brief != nil, !goalWords.isEmpty else { draft = nil; return }
+                if draft != nil { try? await Task.sleep(for: .milliseconds(250)) }
+                guard !Task.isCancelled, let d = try? await client.draftScout(goalWords), !Task.isCancelled else { return }
+                draft = d
+            }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1694,7 +1737,7 @@ struct ProjectSettingsView: View {
                     }
                 }
             }
-            .confirmationDialog("Retire \(live.name)?", isPresented: $confirmingArchive, titleVisibility: .visible) {
+            .confirmationDialog("Retire “\(live.task)”?", isPresented: $confirmingArchive, titleVisibility: .visible) {
                 Button("Retire", role: .destructive) { archive() }
             } message: {
                 Text("It leaves Scouts and its chat carries on as an ordinary one. Nothing is deleted.")
@@ -1724,7 +1767,9 @@ struct ProjectSettingsView: View {
         error = nil
         Task {
             do {
-                try await client.saveProject(project.id, goal: goal.trimmingCharacters(in: .whitespacesAndNewlines),
+                // Left alone, the goal and when it runs stay as they are.
+                let words = goalWords == project.brief ?? project.goal ? nil : goalWords
+                try await client.saveProject(project.id, goal: project.brief == nil ? words : nil, brief: project.brief == nil ? nil : words,
                                              title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                                              instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines),
                                              settings: settings.json)
@@ -1734,109 +1779,6 @@ struct ProjectSettingsView: View {
                 self.error = ThreadWords.explain(error)
                 saving = false
             }
-        }
-    }
-}
-
-/// How a project runs, as Form sections: shared by its settings sheet and the new-project sheet.
-struct ProjectSettingsSections: View {
-    @Binding var settings: ProjectSettings
-
-    var body: some View {
-        Section {
-            Toggle(ScoutWords.askLabel, isOn: Binding(get: { ScoutWords.asks(settings.leash) },
-                                                      set: { settings.leash = ScoutWords.leash(asking: $0) }))
-            Picker("Reports in the chat", selection: $settings.updates) {
-                Text("Everything").tag("all")
-                Text("Milestones").tag("milestones")
-                Text("Only when needed").tag("needs_you")
-            }
-            Picker("Notifications", selection: $settings.notify) {
-                Text("Every finished thread").tag("all")
-                Text("When a thread needs me").tag("needs_you")
-                Text("None").tag("none")
-            }
-        } header: {
-            Text("Coordinating")
-        } footer: {
-            Text("A thread that asks or fails always notifies you, unless notifications are off.")
-        }
-        Section {
-            Stepper("Up to \(settings.maxThreads) at once", value: $settings.maxThreads, in: 1...8)
-            Picker("Each go runs", selection: $settings.length) {
-                Text("Up to 25 min").tag("short")
-                Text("Up to 45 min").tag("normal")
-                Text("Up to 2 hours").tag("long")
-            }
-            Picker("Each editing thread", selection: $settings.isolation) {
-                Text("Gets its own branch").tag("worktree")
-                Text("Shares the folder").tag("shared")
-            }
-        } header: {
-            Text("Threads")
-        } footer: {
-            Text("A thread is asked to wrap up near its limit and stopped at it, so one can't eat your plan overnight. "
-                 + "Its own branch means a git worktree each, landed when you say so.")
-        }
-        Section {
-            ScoutModelRows(role: "Coordinator", model: $settings.coordinatorModel, effort: $settings.coordinatorEffort)
-            ScoutModelRows(role: "Threads", model: $settings.threadModel, effort: $settings.threadEffort)
-        } header: {
-            Text("Models")
-        } footer: {
-            Text("A cheaper thread model makes several threads go further.")
-        }
-    }
-}
-
-/// One role's model and effort as menus, from the machine's catalogue; the effort levels are the picked model's.
-/// Text fields while the catalogue can't be had (offline), so a name can still be typed.
-private struct ScoutModelRows: View {
-    @EnvironmentObject private var client: VisionClient
-    let role: String
-    @Binding var model: String
-    @Binding var effort: String
-    @State private var catalogue: ModelCatalogue?
-
-    var body: some View {
-        Group {
-            if let catalogue {
-                Picker("\(role) model", selection: $model) {
-                    Text("The chat's own").tag("")
-                    if !model.isEmpty, !catalogue.tabs.contains(where: { $0.models.contains { $0.id == model } }) {
-                        Text(model).tag(model)  // typed by name elsewhere, or a model no longer set up
-                    }
-                    ForEach(catalogue.tabs.filter { !$0.models.isEmpty }) { provider in
-                        Section(provider.tab) {
-                            ForEach(provider.models) { Text($0.label).tag($0.id) }
-                        }
-                    }
-                }
-                .pickerStyle(.menu)
-                let levels = catalogue.efforts.filter { !$0.id.isEmpty }
-                if !levels.isEmpty {
-                    Picker("\(role) effort", selection: $effort) {
-                        Text("The model's own").tag("")
-                        if !effort.isEmpty, !levels.contains(where: { $0.id == effort }) {
-                            Text(ModelPickerState.effortTitle(effort)).tag(effort)
-                        }
-                        ForEach(levels) { Text(ModelPickerState.effortTitle($0.label)).tag($0.id) }
-                    }
-                    .pickerStyle(.menu)
-                }
-            } else {
-                TextField("\(role) model (blank: the chat's own)", text: $model)
-                TextField("\(role) effort", text: $effort)
-            }
-        }
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .task(id: model) {
-            guard let fresh = try? await client.fetchCatalogue(model: model) else { return }
-            let switched = catalogue != nil
-            catalogue = fresh
-            // A level the newly picked model doesn't have goes back to the model's own.
-            if switched, !effort.isEmpty, !fresh.efforts.contains(where: { $0.id == effort }) { effort = "" }
         }
     }
 }
@@ -2069,6 +2011,273 @@ struct NewThreadView: View {
                 self.error = ThreadWords.explain(error)
                 saving = false
             }
+        }
+    }
+}
+
+/// A scout's threads, kept in sight just above the composer of its chat, as the desktop keeps them: what is
+/// running (what it's doing, and for how long), what waits its turn, and finished work with Merge and Close.
+/// One line each; a row opens the thread, and a long press on a running one can stop it. Folded, or while
+/// the keyboard is up, it is the count alone.
+struct ScoutDock: View {
+    @EnvironmentObject private var client: VisionClient
+    let project: ProjectInfo
+    /// The keyboard is up: the rows give their room to the transcript.
+    var compact = false
+    @AppStorage("scoutThreadsFolded") private var folded = false
+    @State private var busy: [String: String] = [:]      // thread → "Merging…", "Closing…" or "Stopping…"
+    @State private var refused: [String: String] = [:]   // thread → why that didn't go through
+
+    private static let rowHeight: CGFloat = 40
+    private static let rowsShown = 5
+
+    /// Whether a project has anything for the dock: a thread at work or waiting its turn, or finished work.
+    static func has(_ threads: [ProjectThread]) -> Bool {
+        threads.contains { $0.isWorking || $0.state == "ready_for_review" || $0.state == "landing" }
+    }
+
+    private var threads: [ProjectThread] { client.threads[project.id] ?? [] }
+    /// Running first, then those waiting their turn, each in the order they were started.
+    private var running: [ProjectThread] {
+        threads.filter(\.isWorking)
+            .sorted { ($0.queued ? 1 : 0, $0.created, $0.id) < ($1.queued ? 1 : 0, $1.created, $1.id) }
+    }
+    /// Finished work, the newest last (nearest the composer).
+    private var reviews: [ProjectThread] {
+        threads.filter { $0.state == "ready_for_review" || $0.state == "landing" }.sorted { $0.updated < $1.updated }
+    }
+    /// Finished work waits for the user; a scout that merges on its own keeps it.
+    private var manual: Bool { project.leash != "autonomous" }
+    private var closed: Bool { folded || compact }
+
+    var body: some View {
+        let total = running.count + reviews.count
+        VStack(spacing: 0) {
+            header(total)
+            if !closed {
+                rows.padding(.bottom, 4)
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("scout-dock")
+    }
+
+    private func header(_ total: Int) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.25)) { folded.toggle() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(closed ? -90 : 0))
+                Text("\(total) thread\(total == 1 ? "" : "s")")
+                    .themeFont(.footnote, weight: .semibold)
+                    .foregroundStyle(.secondary)
+                if closed {
+                    Text(summary)
+                        .themeFont(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(total) thread\(total == 1 ? "" : "s")")
+        .accessibilityValue(closed ? summary.replacingOccurrences(of: " · ", with: ", ") : "Shown")
+        .accessibilityHint(folded ? "Shows them" : "Folds them away")
+    }
+
+    /// What the count is made of, said when the rows are folded away: "2 working · 1 to review".
+    private var summary: String {
+        let going = running.filter { !$0.queued }.count
+        var bits: [String] = []
+        if going > 0 { bits.append("\(going) working") }
+        if running.count > going { bits.append("\(running.count - going) waiting") }
+        if !reviews.isEmpty { bits.append(manual ? "\(reviews.count) to review" : "\(reviews.count) finished") }
+        return bits.joined(separator: " · ")
+    }
+
+    @ViewBuilder private var rows: some View {
+        let list = VStack(spacing: 0) {
+            ForEach(running) { runningRow($0) }
+            ForEach(reviews) { reviewRow($0) }
+        }
+        if running.count + reviews.count > Self.rowsShown {
+            // More than fit: the list scrolls in its own room, half a row showing that there is more.
+            ScrollView { list }
+                .frame(height: Self.rowHeight * (CGFloat(Self.rowsShown) + 0.5))
+        } else {
+            list
+        }
+    }
+
+    private func name(_ t: ProjectThread) -> String {
+        t.title.isEmpty ? (t.objective.isEmpty ? "Thread" : t.objective) : t.title
+    }
+
+    private func runningRow(_ t: ProjectThread) -> some View {
+        let doing = busy[t.id] ?? ThreadWords.doing(t)
+        let turning = !t.queued && !t.paused && t.retryAt == 0
+        return Button { open(t) } label: {
+            HStack(spacing: 8) {
+                Group {
+                    if turning {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        ThreadMark(thread: t)
+                    }
+                }
+                .frame(width: 14, height: 14)
+                Text(name(t))
+                    .themeFont(.subheadline, weight: .semibold)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Text(doing)
+                    .themeFont(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if !t.queued {
+                    // Its own clock: only these few characters are drawn again each second.
+                    TimelineView(.periodic(from: .now, by: 1)) { clock in
+                        Text(ThreadWords.worked(t, now: clock.date.timeIntervalSince1970))
+                            .themeFont(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    .fixedSize()
+                    .layoutPriority(2)
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: Self.rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // Stopping is a long press away, never a stray tap: a stopped thread starts over when it's told to carry on.
+        .contextMenu {
+            Button(role: .destructive) {
+                act(t, "Stopping…") { try await client.stopThread(project: project.id, id: t.id) }
+            } label: {
+                Label("Stop", systemImage: "stop.fill")
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("\(name(t)), \(doing)")
+        .accessibilityValue(t.queued ? "" : ThreadWords.worked(t, now: Date().timeIntervalSince1970))
+        .accessibilityHint("Opens the thread")
+    }
+
+    private func reviewRow(_ t: ProjectThread) -> some View {
+        let working = busy[t.id] ?? (t.state == "landing" ? "Merging…" : nil)
+        let conflict = (t.note ?? "").range(of: "conflict", options: .caseInsensitive) != nil
+        // With Merge beside it the tick says "ready for review" already; the words are for what else it can be.
+        let label = working ?? (conflict ? "Merge conflict" : manual ? "" : "With scout")
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Button { open(t) } label: {
+                    HStack(spacing: 8) {
+                        Group {
+                            if working != nil {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(Color.green)
+                            }
+                        }
+                        .frame(width: 14, height: 14)
+                        Text(name(t))
+                            .themeFont(.subheadline, weight: .semibold)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        if !label.isEmpty {
+                            Text(label)
+                                .themeFont(.subheadline)
+                                .foregroundStyle(conflict && working == nil ? Color.orange : Color.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: Self.rowHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("\(name(t)), \(label.isEmpty ? "Ready for review" : label)")
+                .accessibilityHint("Opens the thread")
+                if manual && working == nil {
+                    if !(t.branch ?? "").isEmpty {
+                        Button {
+                            act(t, "Merging…", done: "Merged") { try await client.landThread(project: project.id, id: t.id) }
+                        } label: {
+                            Text("Merge")
+                                .themeFont(.footnote, weight: .semibold)
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 13)
+                                .frame(height: 30)
+                                .background(Capsule().fill(Color.green))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Merge \(name(t))")
+                    }
+                    Button {
+                        act(t, "Closing…", done: "Closed") { try await client.resolveThread(project: project.id, id: t.id) }
+                    } label: {
+                        Text("Close")
+                            .themeFont(.footnote, weight: .medium)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 11)
+                            .frame(height: 30)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close \(name(t))")
+                    .accessibilityHint((t.branch ?? "").isEmpty ? "Puts it away" : "Puts it away without merging. Its branch is kept")
+                }
+            }
+            if let why = refused[t.id] {
+                Text(why)
+                    .themeFont(.caption)
+                    .foregroundStyle(Color.red)
+                    .lineLimit(3)
+                    .padding(.leading, 22)
+                    .padding(.bottom, 8)
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+    }
+
+    /// The thread's own page, on the project's sheet (ThreadStrip opens it).
+    private func open(_ t: ProjectThread) {
+        client.shownThread = VisionClient.ShownThread(project: project.id, thread: t.id)
+    }
+
+    /// One thing at a time per thread; what it couldn't do is said under its row.
+    private func act(_ t: ProjectThread, _ word: String, done: String? = nil, _ call: @escaping () async throws -> ProjectThread) {
+        guard busy[t.id] == nil else { return }
+        busy[t.id] = word
+        refused[t.id] = nil
+        let title = name(t)
+        Task {
+            do {
+                _ = try await call()
+                if let done { client.toast = "\(done) “\(title)”" }
+            } catch {
+                refused[t.id] = ThreadWords.explain(error)
+            }
+            busy[t.id] = nil
         }
     }
 }
