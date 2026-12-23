@@ -881,6 +881,15 @@ the full goal. For a single run, use "Check the build tomorrow at 8 AM". Vision 
 when you edit it so it stays on that day. Replacing the goal with `vision project edit <id> --goal "Triage new issues"` removes the schedule.
 Editing only the title, instructions or folder keeps the schedule.
 
+**`/goal <what must be true>`** keeps one chat working until it is: `/goal every test in tests/ passes`. It
+works in the terminal and as a message from the phone or the desktop app, with any brain. After each reply a small quick
+model (Claude's Haiku, else Codex's or Grok's) reads the latest replies and what their tools printed. If the goal isn't
+met, the chat gets a "Goal not met yet" note saying what's missing and carries on. It stops when the goal is
+met, when only you can unblock it, when a reply fails, or after 30 replies. Stop (Esc) ends it, `/goal clear` ends it after
+the reply under way, and a bare `/goal` says where it stands. A message you send meanwhile goes in as usual. In `vision serve` a goal
+carries on after a planned restart, not after a crash. Every check is a model call on your subscription, as are the
+replies it sets off. A scout has its own goal, so its chat takes no `/goal`.
+
 The quicker way in is from the chat you're already in. `/project` in a `vision` chat makes that chat a
 project's, as it is: the conversation carries on, in the same folder, and from its next turn it's the
 project's coordinator (below). The goal is what you first asked for in the chat, or `/project <goal>`

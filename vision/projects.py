@@ -1157,13 +1157,17 @@ def report_note(text: str) -> str | None:
 def unwrap_turn(text: str) -> tuple[str, str]:
     """A user turn as a history view shows it: ("note", its line) for a thread report
     or a check-in, else ("user", the text without the project
-    status block)."""
+    status block). A /goal turn: vision/goal.py."""
+    from vision import goal
+
     text = strip_status(text)
     if text.startswith(CHECKIN_PREFIX):
         return "note", checkin_note(text)
     if text.startswith(APPROVAL_PREFIX):
         return "note", text[len(APPROVAL_PREFIX):].split("\n", 1)[0].strip()
     note = report_note(text)
+    if note is None and (turn := goal.unwrap(text)):
+        return turn
     return ("note", note) if note is not None else ("user", text)
 
 
