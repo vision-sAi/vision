@@ -633,6 +633,38 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.buttons["agents-bar"].waitForNonExistence(timeout: 5))
     }
 
+    /// A message sent mid-reply and taken in while the phone was away: it has left the queue and no `steered` frame
+    /// ever reached the phone, so the snapshot's `steers` put it back, between what came before it and after.
+    func testAMessageTakenInWhileThePhoneWasAwayIsStillThere() throws {
+        try call("_scene", ["chats": [busyChat(queued: [Self.withAttachments])]])
+        let app = launch(["--no-push", "-activeChatID", "c1"])
+        XCTAssertTrue(text(app, containing: "Queued").waitForExistence(timeout: 10))
+        var chat = busyChat(queued: [])
+        let first = "Once upon a time"
+        chat["partial"] = first + "And then the photo."
+        chat["steers"] = [["text": Self.withAttachments, "at": first.unicodeScalars.count, "agents": 1, "tools": 0, "ms": 2000]]
+        chat["agents"] = [["type": "agent", "id": "a1", "kind": "Explore", "label": "Began before it", "done": false, "at": first.unicodeScalars.count],
+                          ["type": "agent", "id": "a2", "kind": "Explore", "label": "Began after it", "done": false, "at": first.unicodeScalars.count + 4]]
+        chat["type"] = "chat"
+        try call("_push", chat)
+        let sent = text(app, containing: "Look at this")
+        XCTAssertTrue(text(app, containing: "then the photo").waitForExistence(timeout: 5))
+        XCTAssertTrue(sent.exists, "the message is still in the chat")
+        XCTAssertFalse(text(app, containing: "Queued").exists)
+        shoot(app, "steer-kept")
+        XCTAssertLessThan(text(app, containing: first).frame.minY, sent.frame.minY)
+        XCTAssertLessThan(sent.frame.minY, text(app, containing: "then the photo").frame.minY)
+        XCTAssertLessThan(element(app, containing: "Began before it").frame.minY, sent.frame.minY)
+        XCTAssertGreaterThan(element(app, containing: "Began after it").frame.minY, sent.frame.minY)
+        try call("_push", chat)   // told again: nothing doubles
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Look at this'")).count, 1)
+    }
+
+    private func element(_ app: XCUIApplication, containing part: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).allElementsBoundByIndex.last ?? app.staticTexts[part]
+    }
+
     /// Opened while only agents are at work: the snapshot alone says it all.
     func testAChatOpenedWithItsReplyRestingShowsItsAgents() throws {
         var chat = busyChat(queued: [])
@@ -650,22 +682,22 @@ final class FakeServerTests: XCTestCase {
     func testAProviderThatCannotBeReadKeepsItsCard() throws {
         let rows: [[String: Any]] = [
             ["provider": "claude", "label": "Claude", "notes": [], "source": "live", "windows": [["label": "Current session", "used_percent": 31.0]]],
-            ["provider": "codex", "label": "Codex", "notes": [], "source": "live", "windows": [["label": "Current session", "used_percent": 74.0]]]]
+            ["provider": "codex", "label": "Codex", "notes": [], "source": "live", "windows": [["label": "Current session", "used_percent": 74.0]]],
+            ["provider": "grok", "label": "Grok", "notes": [], "windows": []]]   // never read in any test: the phone keeps what it has read
         let chats: [[String: Any]] = [["chat": "c1", "title": "A chat", "busy": false, "history_id": "h1", "provider": "claude"]]
-        try call("_scene", ["chats": chats, "usage": rows, "usage_down": ["claude"]])
+        try call("_scene", ["chats": chats, "usage": rows, "usage_down": ["grok"]])
         let app = launch(["--no-push", "-activeChatID", "c1", "--open", "usage"])
         XCTAssertTrue(app.navigationBars["Usage"].waitForExistence(timeout: 10))
         XCTAssertTrue(text(app, containing: "74%").waitForExistence(timeout: 10) || app.otherElements["Session"].exists)
-        XCTAssertTrue(text(app, containing: "Couldn't be read").waitForExistence(timeout: 5), "Claude's card is there, saying why")
-        shoot(app, "usage-claude-down")
-        try call("_scene", ["chats": chats, "usage": rows])
-        app.buttons["Refresh"].tap()
-        XCTAssertTrue(text(app, containing: "Couldn't be read").waitForNonExistence(timeout: 8))
-        try call("_scene", ["chats": chats, "usage": rows, "usage_down": ["claude", "codex"]])
+        XCTAssertTrue(text(app, containing: "Couldn't be read").waitForExistence(timeout: 5), "Grok's card is there, saying why")
+        shoot(app, "usage-one-down")
+        try call("_scene", ["chats": chats, "usage": rows, "usage_down": ["claude", "codex", "grok"]])
         app.terminate()
         app.launch()   // the figures from last time, though nothing can be read now
         XCTAssertTrue(app.buttons["Usage, 31 percent used"].waitForExistence(timeout: 10) || app.navigationBars["Usage"].exists)
-        XCTAssertFalse(text(app, containing: "Couldn't be read").waitForExistence(timeout: 3))
+        for figure in ["31 percent", "74 percent"] {
+            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "value CONTAINS %@", figure)).firstMatch.waitForExistence(timeout: 5))
+        }
         shoot(app, "usage-kept")
     }
 

@@ -34,6 +34,8 @@ a phone → machine frame without one goes to the most recently active chat.
                      `project`: the id of the project whose chat this is, "" for an ordinary chat;
                      `background`: the reply is finished and only agents or background jobs keep the turn open, as a
                      line to show ("3 agents still working…"), "" otherwise: `busy` stays true and elapsed_ms holds still)
+                     `steers`: [{text, at, agents, tools, ms}] the messages the running reply has taken in, so an app that
+                     was away for a `steered` frame can still show them, each where it went in
                    background {label, elapsed_ms} (that line changed, or "": the model is at work again)
                    project {project: {id, title, goal, instructions, workdirs, folder, chat, status, settings, threads,
                      tokens_out, scout, mood, leash, …}} (a project made or changed: projects.py; `threads`: how many
@@ -829,6 +831,7 @@ class Chat:
         # summary while busy, so a phone that (re)connects mid-turn rebuilds them with their real timers.
         self.agents: dict[str, dict] = {}
         self.tools: dict[str, dict] = {}  # …and its tool calls as tool frames, the same way
+        self._marks: list[dict] = []  # the same for the apps (summary's `steers`), see _mark_steer
         self._steers: list[tuple] = []  # (reply chars so far, text, agent rows so far) of messages sent into this turn
         # Sent into the turn but not yet taken in by Claude (it takes one at its next step and says so,
         # see Brain.on_steer_taken): still listed as queued, so the phone keeps the bubble waiting.
@@ -1115,6 +1118,7 @@ class Chat:
             # how long the running reply has taken so far, for a phone that opens mid-reply (its timer goes on from here)
             "elapsed_ms": _elapsed_ms(self),
             "background": self._held if self.busy else "",  # the reply is done, only agents or jobs are left
+            "steers": list(self._marks) if self.busy else [],  # messages this reply has taken in, and where
             "queued": self._sent + [item[0] for item in self._pending],  # a phone opened cold gets its queued bubbles back
             "sent": list(self._sent),  # of those, already in Claude's hands: it takes them at its next step and they can't be taken back
             "shell_running": self._shell is not None,  # a shell-mode command is running: the phone's stop button stops it
@@ -1326,6 +1330,7 @@ class Chat:
             self._sent.remove(text)
         self._steers.append((len(self.partial), text, len(self.agents)))
         _split_timer(self)
+        _mark_steer(self, text)
         self.log(f"» {text[:80]}{'…' if len(text) > 80 else ''}")
         self.post({"type": "steered", "text": text})
         self.hub.post(self.summary())  # out of every client's queue, now that it sits in the reply
@@ -1490,7 +1495,7 @@ class Chat:
         loop = asyncio.get_running_loop()
         before = context_figure(self.brain)
         self.busy, self.partial, self.user_text = True, "", ""
-        self.agents, self.tools, self._steers, self._parts = {}, {}, [], []
+        self.agents, self.tools, self._steers, self._parts, self._marks = {}, {}, [], [], []
         self._compact_stopped = False
         self._started = time.time()
         error = ""
@@ -1688,7 +1693,7 @@ class Chat:
 
         loop = asyncio.get_running_loop()
         self.busy, self.partial, self.user_text = True, "", text
-        self.agents, self.tools, self._steers = {}, {}, []
+        self.agents, self.tools, self._steers, self._marks = {}, {}, [], []
         idle = time.time() - self.updated
         self.updated = time.time()
         note = report_note(text)  # a project thread's report: shown as a note, never as the user's words
@@ -1951,6 +1956,12 @@ def _split_timer(chat) -> None:
         chat._held_at = now
 
 
+def _mark_steer(chat, text: str) -> None:
+    """Where a message went into the running reply, for an app that was away when it did: how much had been said
+    (`at`), how many agent and tool rows there were, and how long the part before it took. Call after _split_timer."""
+    chat._marks.append({"text": text, "at": len(chat.partial), "agents": len(chat.agents), "tools": len(chat.tools), "ms": chat._parts[-1]})
+
+
 def _elapsed_ms(chat) -> int:
     """How long the running reply has taken: a question waiting on the user, or a finished reply waiting on
     its agents, isn't time it spent replying."""
@@ -2059,6 +2070,7 @@ class LinkedChat:
         self.link = None
         self.agents: dict[str, dict] = {}  # this turn's agent rows, as Chat.agents (from the terminal's frames)
         self.tools: dict[str, dict] = {}  # …and its tool calls, as Chat.tools
+        self._marks: list[dict] = []
         self._steers: list[tuple] = []
 
     # -- what the hub reads
@@ -2104,6 +2116,7 @@ class LinkedChat:
             "user_text": self.user_text if self.busy else "",
             "elapsed_ms": _elapsed_ms(self),
             "background": self._held if self.busy else "",
+            "steers": list(self._marks) if self.busy else [],
             "folder": tilde(self.workdir),
             "created": self.created,
             "updated": self.updated,
@@ -2244,7 +2257,7 @@ class LinkedChat:
             self._held, self._held_at = "", 0.0
             self.busy, self.partial, self.user_text = True, "", ev.get("text", "")
             self._push_title = self._take_title(self.user_text)
-            self.agents, self.tools, self._steers = {}, {}, []
+            self.agents, self.tools, self._steers, self._marks = {}, {}, [], []
             self.updated = self._started = time.time()
             self._asked, self._parts = 0.0, []
             if not self.title and self.user_text:
@@ -2324,6 +2337,7 @@ class LinkedChat:
             self._take_title(ev.get("text") or "")
             self._steers.append((len(self.partial), ev.get("text") or "", len(self.agents)))
             _split_timer(self)
+            _mark_steer(self, ev.get("text") or "")
         self.post(ev)  # agent, tool, steered, question, note, error: straight through
 
     def _seed(self) -> None:

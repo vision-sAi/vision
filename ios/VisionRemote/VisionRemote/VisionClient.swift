@@ -869,7 +869,7 @@ final class VisionClient: ObservableObject {
     /// Retry under a reply: the message it answered, sent again in the same chat.
     func retry(_ reply: Message) {
         guard canTalk else { return }
-        guard !busy else { toast = "Vision is still replying."; return }
+        guard !busy else { toast = replying ? "Vision is still replying." : "Its agents are still working."; return }
         let list = messages
         let end = list.firstIndex { $0.id == reply.id } ?? list.endIndex
         guard let asked = list[..<end].last(where: { $0.role == .user }) else { return }
@@ -1878,6 +1878,7 @@ final class VisionClient: ObservableObject {
                 list.append(reply)
                 list += waiting
             }
+            if weaveSteers(into: &list, of: chat) { splitAt[chat.id] = chat.steers.last?.at ?? 0 }
             transcripts[chat.id] = list
             syncQueued(chat)
             streamed[chat.id] = max(streamed[chat.id] ?? 0, chat.partial.unicodeScalars.count)
@@ -1896,6 +1897,81 @@ final class VisionClient: ObservableObject {
                 Task { await fetchHistory(chat: chat.id) }
             }
         }
+    }
+
+    /// Messages the running reply took in while this phone wasn't listening: no `steered` frame came for them, and
+    /// they have left the queue. The turn is laid out again from the machine's account of it, each message where it
+    /// went in. False when nothing was missing. The turn's agent and tool rows follow from the same snapshot.
+    private func weaveSteers(into list: inout [Message], of chat: ChatInfo) -> Bool {
+        guard !chat.steers.isEmpty, let live = list.lastIndex(where: { $0.streaming }) else { return false }
+        let sent = chat.steers.map { Message.fromServer(role: .user, text: $0.text) }
+        let turn = Message.fromServer(role: .user, text: chat.userText)
+        let mine = list[..<live].indices.filter { list[$0].role == .user && !list[$0].queued }
+        // Where the turn begins: its own message, with nothing of the user's after it but messages it took in.
+        let start = mine.firstIndex { i in
+            guard list[i].sameTurn(as: turn) else { return false }
+            var rest = sent[...]
+            for j in mine where j > i {
+                guard let k = rest.firstIndex(where: { $0.sameTurn(as: list[j]) }) else { return false }
+                rest = rest[(k + 1)...]
+            }
+            return true
+        }
+        guard let start, mine.count - start - 1 < sent.count else { return false }
+        let begin = mine[start] + 1
+        let old = Array(list[begin...live])
+        var bubbles = old.filter { $0.role == .assistant }
+        let last = bubbles.removeLast()
+        // Question forms settled so far, by where in the whole reply they sit.
+        var forms: [(at: Int, form: AnsweredForm)] = []
+        var said = 0
+        for bubble in bubbles + [last] {
+            forms += bubble.answered.map { (said + $0.at, $0) }
+            said += bubble.text.unicodeScalars.count
+        }
+        let starts = [0] + chat.steers.map(\.at)
+        let scalars = Array(chat.partial.unicodeScalars)
+        var laid: [Message] = []
+        for (k, from) in starts.enumerated() {
+            let final = k == starts.count - 1
+            let to = final ? scalars.count : starts[k + 1]
+            var words = String.UnicodeScalarView()
+            words.append(contentsOf: scalars[min(from, scalars.count)..<min(max(from, to), scalars.count)])
+            var part = final ? last : Message(id: k < bubbles.count ? bubbles[k].id : UUID(), role: .assistant, text: "")
+            part.text = String(words)
+            part.agents = []
+            part.tools = []
+            part.answered = forms.filter { $0.at >= from && (final || $0.at < to) }.map { AnsweredForm($0.form, at: $0.at - from) }
+            if final {
+                part.startedAt = chat.replyBegan
+                laid += old.filter { $0.role != .user && $0.role != .assistant }   // notes and shell rows in between
+                laid.append(part)
+            } else {
+                part.durationMs = chat.steers[k].ms
+                laid.append(part)
+                // The bubble sent from here if it is still about, with its photos; else as the machine has it.
+                if let i = old.firstIndex(where: { $0.role == .user && $0.sameTurn(as: sent[k]) }), !laid.contains(where: { $0.id == old[i].id }) {
+                    laid.append(old[i])
+                } else if let i = list.indices.first(where: { $0 > live && list[$0].queued && list[$0].sameTurn(as: sent[k]) }) {
+                    var mine = list.remove(at: i)
+                    mine.queued = false
+                    laid.append(mine)
+                } else {
+                    laid.append(sent[k])
+                }
+            }
+        }
+        list.replaceSubrange(begin...live, with: laid)
+        return true
+    }
+
+    /// Which bubble of the running turn a row belongs in (`before`: how many rows each message sent into the reply
+    /// came after), and how far into that bubble. The live one when the turn wasn't split, or not as the machine has it.
+    private func place(row index: Int, at: Int, before: [Int], starts: [Int], in list: [Message], live: Int) -> (Int, Int) {
+        let bubbles = Array(list[...live].indices.filter { list[$0].role == .assistant }.suffix(before.count + 1))
+        guard bubbles.count == before.count + 1 else { return (live, at) }
+        let k = before.filter { $0 <= index }.count
+        return (bubbles[k], max(0, at - (k == 0 ? 0 : starts[k - 1])))
     }
 
     private func remove(chat id: String, movedTo: String? = nil) {
@@ -2025,18 +2101,19 @@ final class VisionClient: ObservableObject {
         guard let frames = raw as? [[String: Any]], !frames.isEmpty else { return }
         for frame in frames { if let id = frame["id"] as? String { noteAgent(frame, id: id, chat: chat) } }
         guard var list = transcripts[chat], let idx = list.lastIndex(where: { $0.streaming }) else { return }
-        for frame in frames {
+        let steers = chats.first { $0.id == chat }?.steers ?? []
+        for (n, frame) in frames.enumerated() {
             guard let id = frame["id"] as? String else { continue }
             if let (m, i) = agentRow(id, in: list) {
                 list[m].agents[i].apply(frame)
             } else {
-                let at = min(max(0, frame["at"] as? Int ?? list[idx].text.unicodeScalars.count), list[idx].text.unicodeScalars.count)
-                var row = AgentRow(id: id, at: at)
+                let (m, at) = place(row: n, at: frame["at"] as? Int ?? Int.max, before: steers.map(\.agents), starts: steers.map(\.at), in: list, live: idx)
+                var row = AgentRow(id: id, at: min(max(0, at), list[m].text.unicodeScalars.count))
                 row.apply(frame)
-                list[idx].agents.append(row)
+                list[m].agents.append(row)
+                list[m].agents.sort { $0.at < $1.at }
             }
         }
-        list[idx].agents.sort { $0.at < $1.at }
         transcripts[chat] = list
     }
 
@@ -2044,19 +2121,21 @@ final class VisionClient: ObservableObject {
     private func applyTools(_ raw: Any?, chat: String) {
         guard let frames = raw as? [[String: Any]], !frames.isEmpty, var list = transcripts[chat],
               let idx = list.lastIndex(where: { $0.streaming }) else { return }
-        for frame in frames {
+        let steers = chats.first { $0.id == chat }?.steers ?? []
+        for (n, frame) in frames.enumerated() {
             guard let id = frame["id"] as? String else { continue }
             if let (m, i) = toolRow(id, in: list) {
                 list[m].tools[i].apply(frame)
             } else {
-                let globalAt = frame["at"] as? Int ?? list[idx].text.unicodeScalars.count
-                let at = min(max(0, globalAt - (splitAt[chat] ?? 0)), list[idx].text.unicodeScalars.count)
-                var row = ToolRow(id: id, at: at)
+                let (m, at) = place(row: n, at: frame["at"] as? Int ?? Int.max, before: steers.map(\.tools), starts: steers.map(\.at), in: list, live: idx)
+                // An older Vision says nothing of `steers`: what this phone saw split off is all there is to go by.
+                let local = steers.isEmpty && at != .max ? at - (splitAt[chat] ?? 0) : at
+                var row = ToolRow(id: id, at: min(max(0, local), list[m].text.unicodeScalars.count))
                 row.apply(frame)
-                list[idx].tools.append(row)
+                list[m].tools.append(row)
+                list[m].tools.sort { $0.at < $1.at }
             }
         }
-        list[idx].tools.sort { $0.at < $1.at }
         transcripts[chat] = list
     }
 

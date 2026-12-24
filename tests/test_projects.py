@@ -542,6 +542,8 @@ class ServerTest(unittest.TestCase):
                 await self.hub.handle(None, {"type": "message", "chat": chat.id, "text": "How far along?"})
                 self.assertEqual(chat.summary()["sent"], [])
                 self.assertEqual(chat.summary()["queued"], ["Check the last log too"])
+                # An app that was away for the `steered` frames finds them in the snapshot, until the turn is over.
+                self.assertEqual([s["text"] for s in chat.summary()["steers"]], ["Why five runs?", "How far along?"])
 
         asyncio.run(go())
 

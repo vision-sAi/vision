@@ -126,6 +126,13 @@ struct AnsweredForm: Hashable {
     let declined: Bool
     let rows: [Row]
 
+    /// The same form at another place, when its reply is split.
+    init(_ form: AnsweredForm, at: Int) {
+        self.at = at
+        declined = form.declined
+        rows = form.rows
+    }
+
     /// From an `answered` frame: {"questions": [...], "answers": {question: answer} or null}.
     init?(_ ev: [String: Any], at: Int) {
         let questions = ev["questions"] as? [[String: Any]] ?? []
@@ -611,6 +618,7 @@ struct ChatInfo: Identifiable, Equatable {
     var partial: String
     var elapsedMs: Int = 0     // how long the running reply has taken so far (0 when idle, or from an older Vision)
     var background = ""        // the reply is finished and only agents or jobs are at work, as a line to show; "" otherwise
+    var steers: [Steer] = []   // messages the running reply has taken in, oldest first
     var userText: String
     var queued: [String]       // messages waiting behind the reply on the machine, oldest first
     var shellRunning = false   // a shell-mode command is running in this chat's folder: the stop button stops it
@@ -671,6 +679,7 @@ struct ChatInfo: Identifiable, Equatable {
         partial = ev["partial"] as? String ?? ""
         elapsedMs = ev["elapsed_ms"] as? Int ?? 0
         background = ev["background"] as? String ?? ""
+        steers = (ev["steers"] as? [[String: Any]] ?? []).map(Steer.init)
         userText = ev["user_text"] as? String ?? ""
         queued = ev["queued"] as? [String] ?? []
         shellRunning = ev["shell_running"] as? Bool ?? false
@@ -1216,6 +1225,24 @@ struct ServerStatus: Decodable, Equatable {
     let problems: [String]
 
     var isLoading: Bool { rows.contains { $0.state == "loading" } }
+}
+
+/// A message sent into a running reply, and where it went in: how much of the reply, and how many of its agent and
+/// tool rows, came before it, and how long that part took.
+struct Steer: Hashable {
+    let text: String
+    let at: Int
+    let agents: Int
+    let tools: Int
+    let ms: Int
+
+    init(_ ev: [String: Any]) {
+        text = ev["text"] as? String ?? ""
+        at = ev["at"] as? Int ?? 0
+        agents = ev["agents"] as? Int ?? 0
+        tools = ev["tools"] as? Int ?? 0
+        ms = ev["ms"] as? Int ?? 0
+    }
 }
 
 extension ChatInfo {
