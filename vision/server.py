@@ -18,6 +18,7 @@ a phone → machine frame without one goes to the most recently active chat.
                    phone_can {can: [action…]} (what the computer may ask this phone to do: phoneactions.py; sent only when
                      hello has `phone_actions`)
                    mode {chat, mode} ("auto" or "plan", as /mode in the terminal; refused while the chat is replying)
+                   stop_agent {chat, id} (stop one running agent, a row whose frame said `can_stop`; the reply and the rest go on)
                    compact {chat} (summarise the conversation and carry on from the summary in a fresh session of the same
                      brain, so its context empties; refused, as a toast, while the chat is replying. It runs like a turn:
                      start {note}, status, done {compacted: true}; GET /history keeps a {role: "note", compacted: true} row)
@@ -30,7 +31,12 @@ a phone → machine frame without one goes to the most recently active chat.
                    chat {chat, title, model, effort, mode, session_id, busy, waiting, questions, partial, user_text, elapsed_ms, project, …}
                      (sent whenever a chat's state changes; `opened: true` on the reply to new/resume;
                      `elapsed_ms`: how long the running reply has taken, so a phone opening mid-reply times it from there;
-                     `project`: the id of the project whose chat this is, "" for an ordinary chat)
+                     `project`: the id of the project whose chat this is, "" for an ordinary chat;
+                     `background`: the reply is finished and only agents or background jobs keep the turn open, as a
+                     line to show ("3 agents still working…"), "" otherwise: `busy` stays true and elapsed_ms holds still)
+                     `steers`: [{text, at, agents, tools, ms}] the messages the running reply has taken in, so an app that
+                     was away for a `steered` frame can still show them, each where it went in
+                   background {label, elapsed_ms} (that line changed, or "": the model is at work again)
                    project {project: {id, title, goal, instructions, workdirs, folder, chat, status, settings, threads,
                      tokens_out, scout, mood, leash, …}} (a project made or changed: projects.py; `threads`: how many
                      threads are in each state; `tokens_out`: what its threads have written; `scout` {name, hue, trait}
@@ -47,7 +53,7 @@ a phone → machine frame without one goes to the most recently active chat.
                    chat_closed {chat, moved_to?} · start {text, speak, note?} · delta {text} · status {tool}
                      (`note`: the turn is a project's threads reporting back to its coordinator: show that line as a
                      note, never `text` as the user's words; GET /history has it as a {role: "note"} row too)
-                   agent {id, kind, label, done, tools, step?, status?}
+                   agent {id, kind, label, done, tools, step?, status?, can_stop?}
                    audio {seq, wav} (base64 WAV per sentence) · audio_end
                    question {questions} · done {text, error, session_id, duration_ms} · note {text}
                    error {text} · toast {text} (to the asker only; a scheduled run toasts everyone) · pong
@@ -811,6 +817,7 @@ class Chat:
         self._shell = None  # the phone's shell-mode command while it runs (a Popen; True before it has started)
         self._started = 0.0  # when the running reply part began (summary's elapsed_ms), moved on by time spent waiting on a question
         self._asked = 0.0  # when the open question was asked: elapsed_ms holds still from here until it is answered
+        self._held, self._held_at = "", 0.0  # only background work is left, and since when: the clock holds still for it too (_hold)
         self._parts: list[int] = []  # ms each earlier part of this turn's reply took (a steered message starts the next)
         self._question: Future | None = None
         self._questions: list[dict] = []
@@ -824,6 +831,7 @@ class Chat:
         # summary while busy, so a phone that (re)connects mid-turn rebuilds them with their real timers.
         self.agents: dict[str, dict] = {}
         self.tools: dict[str, dict] = {}  # …and its tool calls as tool frames, the same way
+        self._marks: list[dict] = []  # the same for the apps (summary's `steers`), see _mark_steer
         self._steers: list[tuple] = []  # (reply chars so far, text, agent rows so far) of messages sent into this turn
         # Sent into the turn but not yet taken in by Claude (it takes one at its next step and says so,
         # see Brain.on_steer_taken): still listed as queued, so the phone keeps the bubble waiting.
@@ -1108,7 +1116,9 @@ class Chat:
             "partial": self.partial if self.busy else "",
             "user_text": self.user_text if self.busy else "",
             # how long the running reply has taken so far, for a phone that opens mid-reply (its timer goes on from here)
-            "elapsed_ms": int(((self._asked or time.time()) - self._started) * 1000) if self.busy and self._started else 0,
+            "elapsed_ms": _elapsed_ms(self),
+            "background": self._held if self.busy else "",  # the reply is done, only agents or jobs are left
+            "steers": list(self._marks) if self.busy else [],  # messages this reply has taken in, and where
             "queued": self._sent + [item[0] for item in self._pending],  # a phone opened cold gets its queued bubbles back
             "sent": list(self._sent),  # of those, already in Claude's hands: it takes them at its next step and they can't be taken back
             "shell_running": self._shell is not None,  # a shell-mode command is running: the phone's stop button stops it
@@ -1320,6 +1330,7 @@ class Chat:
             self._sent.remove(text)
         self._steers.append((len(self.partial), text, len(self.agents)))
         _split_timer(self)
+        _mark_steer(self, text)
         self.log(f"» {text[:80]}{'…' if len(text) > 80 else ''}")
         self.post({"type": "steered", "text": text})
         self.hub.post(self.summary())  # out of every client's queue, now that it sits in the reply
@@ -1484,7 +1495,7 @@ class Chat:
         loop = asyncio.get_running_loop()
         before = context_figure(self.brain)
         self.busy, self.partial, self.user_text = True, "", ""
-        self.agents, self.tools, self._steers, self._parts = {}, {}, [], []
+        self.agents, self.tools, self._steers, self._parts, self._marks = {}, {}, [], [], []
         self._compact_stopped = False
         self._started = time.time()
         error = ""
@@ -1682,7 +1693,7 @@ class Chat:
 
         loop = asyncio.get_running_loop()
         self.busy, self.partial, self.user_text = True, "", text
-        self.agents, self.tools, self._steers = {}, {}, []
+        self.agents, self.tools, self._steers, self._marks = {}, {}, [], []
         idle = time.time() - self.updated
         self.updated = time.time()
         note = report_note(text)  # a project thread's report: shown as a note, never as the user's words
@@ -1709,6 +1720,7 @@ class Chat:
         self.log(f"› {(note or text)[:80]}{'…' if len(note or text) > 80 else ''}")
         started = self._started = time.time()
         self._parts = []
+        self._held, self._held_at = "", 0.0
         self._note_switch()
         self.post({"type": "start", "text": text, "speak": speak, **({"note": note} if note is not None else {})})
         self.hub.post(self.summary())
@@ -1745,6 +1757,8 @@ class Chat:
             # One frame per change; `step` is the newest tool call (absent when it just started or finished).
             frame = agent_frame(run)
             frame["at"] = self.agents.get(run.id, {}).get("at", len(self.partial))
+            if not run.done and getattr(self._driver, "can_stop_agent", lambda _: False)(run.id):
+                frame["can_stop"] = True
             if self.journal:
                 from vision.turnjournal import compact_agent_frame
 
@@ -1807,6 +1821,7 @@ class Chat:
         self.brain.unattended = bool(self.project) and (text.startswith((CHECKIN_PREFIX, REPORT_PREFIX)) or text == self._alone_text)
         self._alone_text = ""
         self.brain.on_steer_taken = self._steer_landed
+        self.brain.on_background = lambda label: _hold(self, label)
         prompt = goals.first_prompt(wanted) if wanted else text
         if self.project:
             # The coordinator sees the project as it is now: its threads, memory and Library. The brain gets
@@ -1852,7 +1867,7 @@ class Chat:
             self.post({"type": "audio_end"})
         self._wire = None
         self._driver = None
-        self.brain.on_steer_taken = None
+        self.brain.on_steer_taken = self.brain.on_background = None
         untaken = self.brain.take_untaken_steers() if hasattr(self.brain, "take_untaken_steers") else []
         self._sent = []
         for t in reversed(untaken):  # the turn ended before Claude took them in: they run next instead
@@ -1869,6 +1884,7 @@ class Chat:
                 if row.get("role") == "assistant" and row.get("error"):
                     row["login"] = login
                     break
+        _unhold(self)
         took = int((time.time() - self._started) * 1000)  # the last part: an earlier one's time is in _parts
         _timed(entries, took, self._parts)
         with self._lock:
@@ -1885,9 +1901,10 @@ class Chat:
             except Exception as e:  # noqa: BLE001
                 self.log(f"  checkpoints not saved: {e}")
         try:
-            from vision.usage import usage_seen
+            from vision.usage import note_seen, usage_seen
 
             seen = await loop.run_in_executor(None, usage_seen, self.brain, started)
+            note_seen(seen)
         except Exception as e:  # noqa: BLE001  (a figure in a ring must never hold a reply back)
             self.log(f"  usage not read: {e}")
             seen = None
@@ -1931,10 +1948,44 @@ def _split_timer(chat) -> None:
     next part (the reply to that message) times itself from now, not from the start of the turn.
     A question still open goes on holding the clock still, from now."""
     now = time.time()
-    chat._parts.append(int(((chat._asked or now) - chat._started) * 1000))
+    chat._parts.append(int(((chat._asked or chat._held_at or now) - chat._started) * 1000))
     chat._started = now
     if chat._asked:
         chat._asked = now
+    if chat._held_at:
+        chat._held_at = now
+
+
+def _mark_steer(chat, text: str) -> None:
+    """Where a message went into the running reply, for an app that was away when it did: how much had been said
+    (`at`), how many agent and tool rows there were, and how long the part before it took. Call after _split_timer."""
+    chat._marks.append({"text": text, "at": len(chat.partial), "agents": len(chat.agents), "tools": len(chat.tools), "ms": chat._parts[-1]})
+
+
+def _elapsed_ms(chat) -> int:
+    """How long the running reply has taken: a question waiting on the user, or a finished reply waiting on
+    its agents, isn't time it spent replying."""
+    if not chat.busy or not chat._started:
+        return 0
+    return int(((chat._asked or chat._held_at or time.time()) - chat._started) * 1000)
+
+
+def _hold(chat, label: str) -> None:
+    """The brain's on_background: the reply is finished and only agents or background jobs are left (`label`
+    says which), or the model is at work again (""). Every app stops its timer and Stop button meanwhile."""
+    if label == chat._held:
+        return
+    if label:
+        chat._held, chat._held_at = label, chat._held_at or time.time()
+    else:
+        _unhold(chat)
+    chat.post({"type": "background", "label": label, "elapsed_ms": _elapsed_ms(chat)})
+
+
+def _unhold(chat) -> None:
+    if chat._held_at:
+        chat._started += time.time() - chat._held_at  # the wait isn't the reply's time
+    chat._held, chat._held_at = "", 0.0
 
 
 _assistant_entry = agentlog.assistant_entry
@@ -2014,10 +2065,12 @@ class LinkedChat:
         self._push_title = ""
         self._started = 0.0
         self._asked = 0.0  # as Chat._asked: the terminal's open question holds elapsed_ms still
+        self._held, self._held_at = "", 0.0  # as Chat._held
         self._parts: list[int] = []  # as Chat._parts
         self.link = None
         self.agents: dict[str, dict] = {}  # this turn's agent rows, as Chat.agents (from the terminal's frames)
         self.tools: dict[str, dict] = {}  # …and its tool calls, as Chat.tools
+        self._marks: list[dict] = []
         self._steers: list[tuple] = []
 
     # -- what the hub reads
@@ -2061,7 +2114,9 @@ class LinkedChat:
             "questions": self._questions if self.waiting else [],
             "partial": self.partial if self.busy else "",
             "user_text": self.user_text if self.busy else "",
-            "elapsed_ms": int(((self._asked or time.time()) - self._started) * 1000) if self.busy and self._started else 0,
+            "elapsed_ms": _elapsed_ms(self),
+            "background": self._held if self.busy else "",
+            "steers": list(self._marks) if self.busy else [],
             "folder": tilde(self.workdir),
             "created": self.created,
             "updated": self.updated,
@@ -2195,10 +2250,14 @@ class LinkedChat:
             if self._asked:
                 self._started += time.time() - self._asked
                 self._asked = 0.0
+        if kind == "background":  # the terminal's reply is done and only background work is left, or it is at work again
+            _hold(self, str(ev.get("label") or ""))
+            return
         if kind == "start":
+            self._held, self._held_at = "", 0.0
             self.busy, self.partial, self.user_text = True, "", ev.get("text", "")
             self._push_title = self._take_title(self.user_text)
-            self.agents, self.tools, self._steers = {}, {}, []
+            self.agents, self.tools, self._steers, self._marks = {}, {}, [], []
             self.updated = self._started = time.time()
             self._asked, self._parts = 0.0, []
             if not self.title and self.user_text:
@@ -2241,11 +2300,13 @@ class LinkedChat:
                     pass
                 self.post({"type": "audio_end"})
                 self.hub.voice_done()
+            rested = bool(self._held_at)
+            _unhold(self)
             reply = ev.get("text") or self.partial
             # (the terminal keeps the agent rows with the conversation itself: vision.agentlog)
             entries = _turn_entries(self.user_text, reply, ev.get("error") or "", self.partial, list(self.agents.values()), self._steers,
                                     list(self.tools.values()))
-            if self._parts or "duration_ms" not in ev:  # the terminal times the whole turn, not its last part
+            if self._parts or rested or "duration_ms" not in ev:  # the terminal times the whole turn, not its last part
                 ev["duration_ms"] = int((time.time() - self._started) * 1000)
             _timed(entries, ev["duration_ms"], self._parts)
             with self._lock:
@@ -2276,6 +2337,7 @@ class LinkedChat:
             self._take_title(ev.get("text") or "")
             self._steers.append((len(self.partial), ev.get("text") or "", len(self.agents)))
             _split_timer(self)
+            _mark_steer(self, ev.get("text") or "")
         self.post(ev)  # agent, tool, steered, question, note, error: straight through
 
     def _seed(self) -> None:
@@ -4376,6 +4438,10 @@ class Hub:
                 await asyncio.to_thread(chat.stop_shell)
         elif kind == "cancel":
             await asyncio.to_thread(chat.cancel)
+        elif kind == "stop_agent":
+            stop = getattr(getattr(chat, "_driver", None), "stop_agent", None)
+            if stop is None or not await asyncio.to_thread(stop, str(msg.get("id") or "")):
+                await ws.send_json({"type": "toast", "text": "That agent can't be stopped by itself."})
         elif kind == "close":
             await self.close_from_app(chat)
         elif kind == "pin":
@@ -5163,19 +5229,20 @@ def create_app(hub: Hub) -> FastAPI:
         return listing
 
     @app.get("/usage", dependencies=[Depends(bearer)])
-    async def usage(provider: str = "all", chat: str | None = None) -> dict:
+    async def usage(provider: str = "all", chat: str | None = None, wait: bool = False) -> dict:
         """Subscription usage for the phone's Usage page: every provider, or one. The on-screen chat's
-        brain answers for its own provider; the others get a throwaway brain, as `/usage all` does."""
-        from vision.usage import PROVIDERS, usage_all, usage_data
+        brain answers for its own provider; the others get a throwaway brain, as `/usage all` does. A slow read
+        answers with the last good figures (`pending`: ask again with `wait` for the new ones), see usage_quick."""
+        from vision.usage import PROVIDERS, usage_quick
 
         c = hub.chat(chat)
         brain = getattr(c, "brain", None)  # a terminal-linked chat has no brain of its own here
         cfg = getattr(c, "cfg", None) or hub.cfg
         loop = asyncio.get_running_loop()
         if provider == "all":
-            rows = await loop.run_in_executor(None, usage_all, cfg, brain)
+            rows = list(await asyncio.gather(*(loop.run_in_executor(None, usage_quick, cfg, brain, p, wait) for p in PROVIDERS)))
         elif provider in PROVIDERS:
-            rows = [await loop.run_in_executor(None, usage_data, cfg, brain, provider)]
+            rows = [await loop.run_in_executor(None, usage_quick, cfg, brain, provider, wait)]
         else:
             raise HTTPException(status_code=400, detail=f"provider must be all, {', '.join(PROVIDERS)}")
         return {"providers": rows, "at": time.time()}
@@ -5184,7 +5251,7 @@ def create_app(hub: Hub) -> FastAPI:
     async def use_reset(body: dict) -> dict:
         """Spend one of a provider's banked resets ({"provider", "id" (optional), "chat"}), then read its usage again:
         {"ok", "outcome", "message", "provider": the fresh usage row}."""
-        from vision.usage import use_banked, usage_data
+        from vision.usage import usage_fresh, use_banked
 
         from vision.providers import names
 
@@ -5197,7 +5264,7 @@ def create_app(hub: Hub) -> FastAPI:
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(None, use_banked, provider, body.get("id") or None)
         hub.log(f"banked {provider} reset from the phone → {result['outcome']}")
-        result["provider"] = await loop.run_in_executor(None, usage_data, cfg, brain, provider)
+        result["provider"] = await loop.run_in_executor(None, usage_fresh, cfg, brain, provider)
         return result
 
     def project_sessions(project: dict) -> list[str]:

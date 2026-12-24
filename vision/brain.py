@@ -811,6 +811,7 @@ class Brain:
         # model has finished and only background work keeps the turn open, and with "" when it is at
         # work again. The terminal closes the reply meanwhile and lets messages straight in.
         self.on_background: Callable[[str], None] | None = None
+        self._agent_tasks: dict[str, str] = {}  # this turn's agent rows Claude Code can stop one by one: row id → its task_id
         # Given each edit tool's structured result (a file written or edited: filePath, type, structuredPatch,
         # originalFile), the main conversation's and its subagents' alike: checkpoints.EditRecorder records the files.
         self.on_edit: Callable[[dict], None] | None = None
@@ -1103,6 +1104,7 @@ class Brain:
         self.spent = (0, 0)
         got_result = False  # the `result` event arrived: the turn ran to its end
         agents: dict[str, AgentRun] = {}  # by the Agent call's tool_use_id
+        self._agent_tasks = {}
         agent_tasks: dict[str, AgentRun] = {}  # the same rows by their task_id: a resumed agent reports under SendMessage's id
         # An agent from an earlier turn woken by SendMessage: its task_started comes on that call's id
         # (a tool of ours) and its row is not in `agents`; its steps then arrive under the old Agent
@@ -1248,6 +1250,7 @@ class Brain:
             run.duration_ms = usage.get("duration_ms") or run.duration_ms
             run.summary = ev.get("summary") or run.summary
             run.failed = ev.get("status") not in (None, "completed")
+            run.cut_off = ev.get("status") in ("stopped", "killed")  # stopped by the user (stop_agent), not a failure of its own
             run.done = True
             # A background agent's report comes as a notice to answer; a foreground one's is its tool result.
             owed[0] = owed[0] or (not idle[0] and run.id not in pending)
@@ -1280,6 +1283,7 @@ class Brain:
             run = new_run(pid, started.get("subagent_type") or ev.get("subagent_type") or "agent",
                           started.get("description") or ev.get("task_description") or "")
             agent_tasks[tid] = run
+            self._agent_tasks[run.id] = tid
             return run
 
         def agent_for(ev: dict) -> AgentRun | None:
@@ -1567,6 +1571,7 @@ class Brain:
                     run.label = ev.get("description") or run.label
                     if ev.get("task_id"):
                         agent_tasks[ev["task_id"]] = run
+                        self._agent_tasks[run.id] = ev["task_id"]
                     if ev.get("task_type") == "local_agent" and ev.get("is_backgrounded") is False and run.id in pending:
                         foreground.add(run.id)
                     agent_changed(run)
@@ -1934,6 +1939,21 @@ class Brain:
             self._steered[0] = True
             self._pending_steers[uid] = text
         return True
+
+    def can_stop_agent(self, run_id: str) -> bool:
+        """This running agent can be stopped by itself (a workflow's agents only go with their workflow)."""
+        return run_id in self._agent_tasks
+
+    def stop_agent(self, run_id: str) -> bool:
+        """Stop one running agent and leave the rest, and the reply, alone. Its row closes when Claude Code says
+        the task has ended, as for any other end. False when it isn't one this turn can stop."""
+        task = self._agent_tasks.get(run_id)
+        with self._lock:
+            proc = self._proc
+        if not task or proc is None or proc.poll() is not None or not self._stdin_open:
+            return False
+        return self._write(proc, {"type": "control_request", "request_id": str(uuid.uuid4()),
+                                  "request": {"subtype": "stop_task", "task_id": task}})
 
     def _steer_taken(self, ev: dict) -> None:
         """A replayed user message: if it is a steered one still waiting, it has reached the model now.

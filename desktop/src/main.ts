@@ -389,7 +389,8 @@ function handle(ev: Json) {
       if (!list || !m) break;
       settle(m);
       m.streaming = false; m.status = "";
-      list.push(blank("user", ev.text ?? ""));
+      const taken = splitAttachments(ev.text ?? "");
+      list.push({ ...blank("user", taken.text), images: taken.images });
       list.push({ ...blank("assistant"), streaming: true, status: "Working…", from: (m.from ?? 0) + Array.from(m.text).length });
       // It sits in the reply now, so its queued bubble goes (an older server doesn't resend the queue).
       const c = chats.get(chat);

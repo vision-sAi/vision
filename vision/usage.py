@@ -7,7 +7,9 @@ the three tables read alike.
 """
 from __future__ import annotations
 
+import json
 import re
+import threading
 import time
 from datetime import datetime
 
@@ -664,6 +666,123 @@ def usage_all(cfg, brain) -> list[dict]:
 
     with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
         return list(pool.map(lambda p: usage_data(cfg, brain, p), PROVIDERS))
+
+
+# ---------------------------------------------------------------- the apps' reads: quick, and never a card gone blank
+# Each read starts the provider's CLI: seconds, and far more on a machine busy with agents. So the last good
+# row of each provider is kept (in memory, and on disk across a restart) and stands in for a read that is slow
+# or fails, marked as the snapshot it is; the read itself carries on and the next asker gets it.
+ROW_FRESH_S = 30  # a row this new is the answer as it is
+ROW_PATIENCE_S = 1.5  # how long a read may keep an app waiting while there is a row to show
+ROW_KEEP_S = 6 * 3600  # how old a row may be and still stand in
+_rows: dict[str, dict] | None = None  # provider → {"row", "at"}
+_reads: dict = {}  # provider → the Future of the read under way
+_rows_lock = threading.Lock()
+
+
+def _rows_file():
+    from vision.config import STATE_DIR
+    return STATE_DIR / "usage_rows.json"
+
+
+def _kept(provider: str) -> dict | None:
+    """The provider's kept {"row", "at"}, unless it is too old to show. Call with _rows_lock held."""
+    global _rows
+    if _rows is None:
+        try:
+            saved = json.loads(_rows_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        _rows = {k: v for k, v in saved.items() if isinstance(v, dict) and isinstance(v.get("row"), dict)} if isinstance(saved, dict) else {}
+    kept = _rows.get(provider)
+    return kept if kept and time.time() - (kept.get("at") or 0) < ROW_KEEP_S else None
+
+
+def _keep(provider: str, row: dict, at: float) -> None:
+    """Call with _rows_lock held."""
+    _kept(provider)
+    _rows[provider] = {"row": row, "at": at}
+    try:
+        f = _rows_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(_rows), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _over(row: dict, windows: list[dict]) -> dict:
+    """`row` with these windows in place of its own of the same name; the ones not named stay."""
+    new = {w["label"]: w for w in windows}
+    kept = [new.pop(w["label"], w) for w in row.get("windows") or []]
+    return {**row, "windows": kept + list(new.values())}
+
+
+def _stand_in(kept: dict, **more) -> dict:
+    return {**kept["row"], "source": "snapshot", "at": kept["at"], **more}
+
+
+def usage_fresh(cfg, brain, provider: str) -> dict:
+    """usage_data, kept for the next asker. A read that failed, or only had an older snapshot to go by, answers
+    with the last good row instead: a CLI that timed out once must not blank the card."""
+    row = usage_data(cfg, brain, provider)
+    now = time.time()
+    with _rows_lock:
+        kept = _kept(provider)
+        good = bool(row.get("windows")) and not row.get("error")
+        if good and row.get("source") == "live":
+            _keep(provider, row, now)
+            return row
+        if kept is None:
+            return row  # nothing better to say than what it said
+        at = row.get("at") or 0
+        if good and at > kept["at"]:
+            _keep(provider, _over(kept["row"], row["windows"]), at)
+            kept = _rows[provider]
+        return _stand_in(kept)
+
+
+def usage_quick(cfg, brain, provider: str, wait: bool = False) -> dict:
+    """One provider's row for an app, without the wait: the kept row while it is new; else a fresh read, shared by
+    everyone asking meanwhile. A read slower than ROW_PATIENCE_S answers with the kept row and `pending`, unless
+    `wait` or there is none."""
+    from concurrent.futures import Future, TimeoutError as Slow
+
+    with _rows_lock:
+        kept = _kept(provider)
+        if kept and time.time() - kept["at"] < ROW_FRESH_S and kept["row"].get("source") == "live":
+            return {**kept["row"], "at": kept["row"].get("at") or kept["at"]}
+        read = _reads.get(provider)
+        if read is None:
+            read = _reads[provider] = Future()
+
+            def run(read=read) -> None:
+                try:
+                    row = usage_fresh(cfg, brain, provider)
+                except BaseException as e:  # noqa: BLE001  the askers hear of it; the next one starts a new read
+                    with _rows_lock:
+                        _reads.pop(provider, None)
+                    read.set_exception(e)
+                    return
+                with _rows_lock:
+                    _reads.pop(provider, None)
+                read.set_result(row)
+
+            threading.Thread(target=run, daemon=True, name=f"usage-{provider}").start()
+    try:
+        return read.result(None if wait or kept is None else ROW_PATIENCE_S)
+    except Slow:
+        return _stand_in(kept, pending=True)
+
+
+def note_seen(seen: dict | None) -> None:
+    """A reply said its provider's limits as it ended (usage_seen): the kept row moves with it, so a quick read
+    just after never takes the ring back to an older figure."""
+    if not seen:
+        return
+    with _rows_lock:
+        kept = _kept(seen["provider"])
+        if kept and seen["at"] > kept["at"]:
+            _keep(seen["provider"], _over(kept["row"], seen["windows"]), kept["at"])
 
 
 # ---------------------------------------------------------------- the conversation model's `usage` field

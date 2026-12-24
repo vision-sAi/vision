@@ -23,6 +23,7 @@ struct Message: Identifiable, Equatable {
     var tools: [ToolRow] = []            // the reply's own tool calls (Bash, Read, …), drawn where they ran
     var startedAt: Date?                 // when the turn this reply belongs to began: its timer counts from here while it streams
     var pausedAt: Date?                  // a question has been waiting on the user since: the timer holds still until it is answered
+    var held = false                     // the reply is finished and only agents are left at work: drawn as done, until one's report wakes it
     var durationMs: Int?                 // how long the turn took, once it is done (the footer under the reply)
     var queued = false                   // sent while a reply was running: waits on the machine until that reply ends
     var queueSeen = false                // …and the machine has listed it in its queue (until then it's on its way)
@@ -125,6 +126,13 @@ struct AnsweredForm: Hashable {
     let declined: Bool
     let rows: [Row]
 
+    /// The same form at another place, when its reply is split.
+    init(_ form: AnsweredForm, at: Int) {
+        self.at = at
+        declined = form.declined
+        rows = form.rows
+    }
+
     /// From an `answered` frame: {"questions": [...], "answers": {question: answer} or null}.
     init?(_ ev: [String: Any], at: Int) {
         let questions = ev["questions"] as? [[String: Any]] ?? []
@@ -172,6 +180,7 @@ struct AgentRow: Identifiable, Hashable {
     var failed = false
     var cutOff = false
     var status = ""          // "3 tools · 17.3s" once done
+    var canStop = false      // the machine can stop this one by itself
 
     init(id: String, at: Int, started: Date = .now) {
         self.id = id
@@ -200,6 +209,7 @@ struct AgentRow: Identifiable, Hashable {
         if let s = ev["step"] as? [String: Any] {
             step = [s["tool"] as? String ?? "", s["detail"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
         }
+        canStop = ev["can_stop"] as? Bool ?? false
         if ev["done"] as? Bool ?? false {
             done = true
             failed = ev["failed"] as? Bool ?? false
@@ -607,6 +617,8 @@ struct ChatInfo: Identifiable, Equatable {
     var waiting: Bool          // an AskUserQuestion form is open on the machine
     var partial: String
     var elapsedMs: Int = 0     // how long the running reply has taken so far (0 when idle, or from an older Vision)
+    var background = ""        // the reply is finished and only agents or jobs are at work, as a line to show; "" otherwise
+    var steers: [Steer] = []   // messages the running reply has taken in, oldest first
     var userText: String
     var queued: [String]       // messages waiting behind the reply on the machine, oldest first
     var shellRunning = false   // a shell-mode command is running in this chat's folder: the stop button stops it
@@ -666,6 +678,8 @@ struct ChatInfo: Identifiable, Equatable {
         waiting = ev["waiting"] as? Bool ?? false
         partial = ev["partial"] as? String ?? ""
         elapsedMs = ev["elapsed_ms"] as? Int ?? 0
+        background = ev["background"] as? String ?? ""
+        steers = (ev["steers"] as? [[String: Any]] ?? []).map(Steer.init)
         userText = ev["user_text"] as? String ?? ""
         queued = ev["queued"] as? [String] ?? []
         shellRunning = ev["shell_running"] as? Bool ?? false
@@ -1213,6 +1227,24 @@ struct ServerStatus: Decodable, Equatable {
     var isLoading: Bool { rows.contains { $0.state == "loading" } }
 }
 
+/// A message sent into a running reply, and where it went in: how much of the reply, and how many of its agent and
+/// tool rows, came before it, and how long that part took.
+struct Steer: Hashable {
+    let text: String
+    let at: Int
+    let agents: Int
+    let tools: Int
+    let ms: Int
+
+    init(_ ev: [String: Any]) {
+        text = ev["text"] as? String ?? ""
+        at = ev["at"] as? Int ?? 0
+        agents = ev["agents"] as? Int ?? 0
+        tools = ev["tools"] as? Int ?? 0
+        ms = ev["ms"] as? Int ?? 0
+    }
+}
+
 extension ChatInfo {
     /// When the running reply began, by this phone's clock (the machine says how long it has been going).
     var replyBegan: Date { Date().addingTimeInterval(-Double(elapsedMs) / 1000) }
@@ -1430,8 +1462,8 @@ struct SessionRow: Decodable, Identifiable {
 }
 
 /// `/usage` on the machine: one card per subscription provider, each with its rate-limit windows.
-struct UsageReport: Decodable {
-    struct Window: Decodable, Identifiable {
+struct UsageReport: Codable {
+    struct Window: Codable, Identifiable {
         var id: String { label }
         let label: String
         let usedPercent: Double?
@@ -1446,14 +1478,14 @@ struct UsageReport: Decodable {
     }
 
     /// Saved usage-limit resets (Claude's `/limit-reset` grants, Codex's banked resets).
-    struct Banked: Decodable {
+    struct Banked: Codable {
         let count: Int
         let expiresAt: Double?
         let label: String?
         var resets: [Group]? = nil  // one per expiry date, soonest first; absent from older machines
 
         /// Resets of one kind sharing one expiry.
-        struct Group: Decodable {
+        struct Group: Codable {
             let count: Int
             let expiresAt: Double?
             var kind: String? = nil  // "Full Reset", "Session Reset", "Fable Reset"…; nil when unknown
@@ -1471,7 +1503,7 @@ struct UsageReport: Decodable {
         }
 
         /// One saved reset, with the id that spends exactly it (nil: the provider picks).
-        struct Item: Decodable {
+        struct Item: Codable {
             var id: String? = nil
             var kind: String? = nil
             let expiresAt: Double?
@@ -1496,7 +1528,7 @@ struct UsageReport: Decodable {
         }
     }
 
-    struct Provider: Decodable, Identifiable {
+    struct Provider: Codable, Identifiable {
         var id: String { provider }
         let provider: String
         let label: String
@@ -1505,8 +1537,9 @@ struct UsageReport: Decodable {
         var banked: Banked? = nil  // absent from older machines
         let notes: [String]
         var source: String?
-        let at: Double?
+        var at: Double?
         var error: String?
+        var pending: Bool? = nil   // the last good figures while the machine reads new ones: ask again, waiting
     }
 
     /// Windows a reply said the fill of (a "done" frame's usage), in place of the ones read before; the rest stay.

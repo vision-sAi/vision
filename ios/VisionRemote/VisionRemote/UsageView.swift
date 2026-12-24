@@ -6,19 +6,28 @@ struct UsageView: View {
     let selected: String?
     @EnvironmentObject private var client: VisionClient
 
-    /// Cards to show while the first report loads: the machine's providers with usage, else the usual three.
-    private var placeholderProviders: [String] {
-        let withUsage = client.providers.filter { $0.enabled && ($0.source != "config") }.map(\.name)
-        return withUsage.isEmpty ? ["claude", "codex", "grok"] : withUsage.filter { $0 != "local" }
-    }
     @Environment(\.dismiss) private var dismiss
     private var report: UsageReport? { client.usage }
     private var refreshing: Bool { client.usageRefreshing }
 
-    private var providers: [UsageReport.Provider] {
-        guard let report else { return [] }
-        let order = [selected].compactMap { $0 } + ProviderStyle.sorted(report.providers.map(\.provider))
-        return report.providers.sorted { (order.firstIndex(of: $0.provider) ?? 99) < (order.firstIndex(of: $1.provider) ?? 99) }
+    /// Every provider the computer reads, answered yet or not, so one that is slow or failed keeps its card.
+    private var names: [String] {
+        let known = client.usageProviders
+        let all = known + (report?.providers.map(\.provider) ?? []).filter { !known.contains($0) }
+        let order = [selected].compactMap { $0 } + ProviderStyle.sorted(all)
+        return all.sorted { (order.firstIndex(of: $0) ?? 99) < (order.firstIndex(of: $1) ?? 99) }
+    }
+
+    @ViewBuilder private func card(_ name: String) -> some View {
+        if let row = report?.providers.first(where: { $0.provider == name }) {
+            ProviderUsageCard(provider: row, selected: name == selected)
+        } else if let why = client.usageFailed[name], !refreshing {
+            ProviderUsageCard(provider: .init(provider: name, label: ProviderStyle.title(name), plan: nil, windows: [],
+                                              notes: [], source: nil, at: nil, error: "Couldn't be read, trying again soon. \(why)"),
+                              selected: name == selected)
+        } else {
+            ProviderUsageCard.placeholder(name)
+        }
     }
 
     var body: some View {
@@ -68,12 +77,8 @@ struct UsageView: View {
         } else {
             ScrollView {
                 VStack(spacing: 12) {
-                    if report != nil {
-                        updatedLine
-                        ForEach(providers) { ProviderUsageCard(provider: $0, selected: $0.provider == selected) }
-                    } else {
-                        ForEach(placeholderProviders, id: \.self) { ProviderUsageCard.placeholder($0) }
-                    }
+                    if report != nil { updatedLine }
+                    ForEach(names, id: \.self) { card($0) }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)

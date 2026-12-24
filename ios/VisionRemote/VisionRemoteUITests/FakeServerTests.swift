@@ -581,6 +581,126 @@ final class FakeServerTests: XCTestCase {
         try? shot.pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/\(name).png"))
     }
 
+    /// A message sent mid-reply leaves the agents' rows in the bubble above; the bar over the composer still counts
+    /// them. With the reply finished and only agents at work, the timer holds still and Stop is gone; each agent
+    /// has its own.
+    func testRunningAgentsStayInSightAndTheReplyRests() throws {
+        try call("_scene", ["chats": [["chat": "c1", "title": "Build", "busy": false, "history_id": "h1"]], "history": ["c1": []]])
+        let app = launch(["--no-push", "-activeChatID", "c1"])
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        try call("_push", ["type": "start", "chat": "c1", "text": "Build all of it"])
+        func agent(_ id: String, _ label: String, _ more: [String: Any] = [:]) throws {
+            try call("_push", ["type": "agent", "chat": "c1", "id": id, "kind": "general-purpose", "label": label, "done": false, "tools": 3,
+                               "model": "Opus 5.6", "effort": "high", "started": Date().timeIntervalSince1970 - 90,
+                               "step": ["tool": "Edit", "detail": "a.gd"], "can_stop": true].merging(more) { $1 })
+        }
+        try agent("w1#0", "build:tunnel", ["can_stop": false])
+        try agent("a2", "Build the kennels")
+        try agent("a3", "Record the sounds")
+        XCTAssertTrue(app.buttons["3 agents running"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Stop"].exists, "the reply is still being written")
+
+        try call("_push", ["type": "steered", "chat": "c1", "text": "How is it going?"])
+        try call("_push", ["type": "delta", "chat": "c1", "text": String(repeating: "All three are being built now. ", count: 12)])
+        try agent("a3", "Record the sounds", ["done": true, "failed": false, "status": "3 tools · 1m 30s"])
+        try call("_push", ["type": "background", "chat": "c1", "label": "2 agents still working…", "elapsed_ms": 4000])
+        let bar = app.buttons["2 agents running, 1 done"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 3), "nothing is being replied")
+        XCTAssertTrue(app.buttons["Copy reply"].firstMatch.waitForExistence(timeout: 3), "the reply reads as finished")
+        let took = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Took'")).allElementsBoundByIndex.map(\.label)
+        XCTAssertFalse(took.isEmpty)
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Took'")).allElementsBoundByIndex.map(\.label), took, "the timer holds still")
+        shoot(app, "agents-bar")
+
+        bar.tap()
+        XCTAssertTrue(app.navigationBars["Agents"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        shoot(app, "agents-sheet")
+        XCTAssertFalse(app.buttons["Stop build:tunnel"].exists, "a workflow's agents only go with their workflow")
+        XCTAssertTrue(app.buttons["Stop everything"].exists)
+        app.buttons["Stop Build the kennels"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "stop_agent" }?["id"] as? String, "a2")
+        try agent("a2", "Build the kennels", ["done": true, "failed": true, "cut_off": true, "status": "3 tools · 1m 32s"])
+        XCTAssertTrue(app.buttons["Stop Build the kennels"].waitForNonExistence(timeout: 5))
+        app.navigationBars["Agents"].buttons["Done"].tap()
+
+        try call("_push", ["type": "background", "chat": "c1", "label": ""])
+        XCTAssertTrue(app.buttons["Stop"].waitForExistence(timeout: 5), "an agent reported and the model is at work again")
+        try call("_push", ["type": "done", "chat": "c1", "text": "", "error": "", "busy": false, "duration_ms": 6000])
+        XCTAssertTrue(app.buttons["agents-bar"].waitForNonExistence(timeout: 5))
+    }
+
+    /// A message sent mid-reply and taken in while the phone was away: it has left the queue and no `steered` frame
+    /// ever reached the phone, so the snapshot's `steers` put it back, between what came before it and after.
+    func testAMessageTakenInWhileThePhoneWasAwayIsStillThere() throws {
+        try call("_scene", ["chats": [busyChat(queued: [Self.withAttachments])]])
+        let app = launch(["--no-push", "-activeChatID", "c1"])
+        XCTAssertTrue(text(app, containing: "Queued").waitForExistence(timeout: 10))
+        var chat = busyChat(queued: [])
+        let first = "Once upon a time"
+        chat["partial"] = first + "And then the photo."
+        chat["steers"] = [["text": Self.withAttachments, "at": first.unicodeScalars.count, "agents": 1, "tools": 0, "ms": 2000]]
+        chat["agents"] = [["type": "agent", "id": "a1", "kind": "Explore", "label": "Began before it", "done": false, "at": first.unicodeScalars.count],
+                          ["type": "agent", "id": "a2", "kind": "Explore", "label": "Began after it", "done": false, "at": first.unicodeScalars.count + 4]]
+        chat["type"] = "chat"
+        try call("_push", chat)
+        let sent = text(app, containing: "Look at this")
+        XCTAssertTrue(text(app, containing: "then the photo").waitForExistence(timeout: 5))
+        XCTAssertTrue(sent.exists, "the message is still in the chat")
+        XCTAssertFalse(text(app, containing: "Queued").exists)
+        shoot(app, "steer-kept")
+        XCTAssertLessThan(text(app, containing: first).frame.minY, sent.frame.minY)
+        XCTAssertLessThan(sent.frame.minY, text(app, containing: "then the photo").frame.minY)
+        XCTAssertLessThan(element(app, containing: "Began before it").frame.minY, sent.frame.minY)
+        XCTAssertGreaterThan(element(app, containing: "Began after it").frame.minY, sent.frame.minY)
+        try call("_push", chat)   // told again: nothing doubles
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Look at this'")).count, 1)
+    }
+
+    private func element(_ app: XCUIApplication, containing part: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).allElementsBoundByIndex.last ?? app.staticTexts[part]
+    }
+
+    /// Opened while only agents are at work: the snapshot alone says it all.
+    func testAChatOpenedWithItsReplyRestingShowsItsAgents() throws {
+        var chat = busyChat(queued: [])
+        chat["background"] = "1 agent still working…"
+        chat["elapsed_ms"] = 5000
+        chat["agents"] = [["type": "agent", "id": "a1", "kind": "Explore", "label": "Look through the logs", "done": false, "tools": 1,
+                           "started": Date().timeIntervalSince1970 - 30, "at": 0]]
+        try call("_scene", ["chats": [chat]])
+        let app = launch(["--no-push", "-activeChatID", "c1"])
+        XCTAssertTrue(app.buttons["1 agent running, Look through the logs"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Stop"].exists)
+    }
+
+    /// A provider whose read fails keeps its card, saying so, and one that has been read keeps its figures.
+    func testAProviderThatCannotBeReadKeepsItsCard() throws {
+        let rows: [[String: Any]] = [
+            ["provider": "claude", "label": "Claude", "notes": [], "source": "live", "windows": [["label": "Current session", "used_percent": 31.0]]],
+            ["provider": "codex", "label": "Codex", "notes": [], "source": "live", "windows": [["label": "Current session", "used_percent": 74.0]]],
+            ["provider": "grok", "label": "Grok", "notes": [], "windows": []]]   // never read in any test: the phone keeps what it has read
+        let chats: [[String: Any]] = [["chat": "c1", "title": "A chat", "busy": false, "history_id": "h1", "provider": "claude"]]
+        try call("_scene", ["chats": chats, "usage": rows, "usage_down": ["grok"]])
+        let app = launch(["--no-push", "-activeChatID", "c1", "--open", "usage"])
+        XCTAssertTrue(app.navigationBars["Usage"].waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, containing: "74%").waitForExistence(timeout: 10) || app.otherElements["Session"].exists)
+        XCTAssertTrue(text(app, containing: "Couldn't be read").waitForExistence(timeout: 5), "Grok's card is there, saying why")
+        shoot(app, "usage-one-down")
+        try call("_scene", ["chats": chats, "usage": rows, "usage_down": ["claude", "codex", "grok"]])
+        app.terminate()
+        app.launch()   // the figures from last time, though nothing can be read now
+        XCTAssertTrue(app.buttons["Usage, 31 percent used"].waitForExistence(timeout: 10) || app.navigationBars["Usage"].exists)
+        for figure in ["31 percent", "74 percent"] {
+            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "value CONTAINS %@", figure)).firstMatch.waitForExistence(timeout: 5))
+        }
+        shoot(app, "usage-kept")
+    }
+
     /// A finished reply can be copied or shared whole from under it; one still being written cannot.
     func testAFinishedReplyCanBeCopiedAndShared() throws {
         try call("_scene", ["chats": [["chat": "c1", "title": "Copy", "busy": false, "history_id": "h1"]],

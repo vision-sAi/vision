@@ -16,7 +16,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "phone_actions": bool (hello's "phone_actions": the app says what it can do, and answers `phone_action` frames),
                 "widgets": {threads, usage, next} (what GET /widgets answers; None: a Vision from before it, 404),
                 "sessions": [earlier conversation…] (GET /sessions),
-                "usage": [provider row…] (GET /usage), "scheduled": [task…] (GET /scheduled),
+                "usage": [provider row…] (GET /usage), "usage_down": [provider…] (whose read fails), "scheduled": [task…] (GET /scheduled),
                 "permissions": {allow, ask, deny, builtin, scouts, claude} (GET/POST /permissions),
                 "vision_memory": {topic ("" = the core): {about, facts: [line…]}} (GET/POST /memory…),
                 "name": "what the computer calls itself", "machine": "its machine id",
@@ -92,6 +92,7 @@ async def set_scene(request: Request) -> dict:
     scene["widgets"] = body.get("widgets")  # what GET /widgets answers; None: a Vision from before the widgets
     scene["sessions"] = body.get("sessions") or []  # GET /sessions's earlier conversations, newest first
     scene["usage"] = body.get("usage") or []  # GET /usage's provider rows
+    scene["usage_down"] = body.get("usage_down") or []  # providers whose GET /usage fails
     scene["scheduled"] = body.get("scheduled") or []  # GET /scheduled's tasks
     scene["permissions"] = body.get("permissions")  # GET /permissions' rules; None: a Vision from before them
     new_chat.update({"model": "opus", "effort": "high", "workdir": "", "mode": "auto"})
@@ -522,11 +523,13 @@ async def reply_image(path: str) -> Response:
 
 
 @app.get("/usage")
-async def usage(provider: str = "all", chat: str = "") -> dict:
+async def usage(provider: str = "all", chat: str = ""):
     """The scene's `usage` rows (vision/usage.py usage_data's shape), recorded as `_usage`."""
     import time
 
     frames.append({"type": "_usage", "provider": provider, "chat": chat})
+    if provider in (scene.get("usage_down") or []):
+        return JSONResponse({"detail": "timed out"}, status_code=504)
     rows = scene.get("usage") or []
     return {"providers": rows if provider == "all" else [r for r in rows if r.get("provider") == provider], "at": time.time()}
 

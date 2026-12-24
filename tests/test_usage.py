@@ -3,6 +3,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -399,6 +400,76 @@ class UsageSeenTests(unittest.TestCase):
     def test_nothing_said(self):
         self.assertIsNone(usage_ui.usage_seen(type("B", (), {"provider": "claude", "last_usage": None})()))
         self.assertIsNone(usage_ui.usage_seen(type("B", (), {"provider": "grok"})()))
+
+
+class QuickUsageTests(unittest.TestCase):
+    """What the apps ask: never a wait when there is something to show, never a card blanked by one bad read."""
+
+    LIVE = {"provider": "claude", "label": "Claude", "windows": [{"label": "Current session", "used_percent": 10.0}, {"label": "Fable", "used_percent": 40.0}],
+            "source": "live", "at": None, "error": None, "notes": []}
+    DOWN = {**LIVE, "windows": [], "source": None, "error": "Claude usage unavailable: timed out"}
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.file = Path(td.name, "rows.json")
+        for p in (patch.object(usage_ui, "_rows_file", return_value=self.file), patch.object(usage_ui, "_rows", None),
+                  patch.object(usage_ui, "_reads", {})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def read(self, row, **kw):
+        with patch.object(usage_ui, "usage_data", side_effect=row if callable(row) else lambda *a: dict(row)):
+            return usage_ui.usage_quick(None, None, "claude", **kw)
+
+    def age(self, seconds):
+        usage_ui._rows["claude"]["at"] -= seconds
+
+    def test_a_failed_read_keeps_the_last_good_figures_even_after_a_restart(self):
+        self.assertEqual(self.read(self.LIVE)["source"], "live")
+        self.age(60)
+        usage_ui._rows, saved = None, usage_ui._rows
+        self.file.write_text(json.dumps(saved), encoding="utf-8")
+        row = self.read(self.DOWN)
+        self.assertEqual((row["error"], row["source"], [w["used_percent"] for w in row["windows"]]), (None, "snapshot", [10.0, 40.0]))
+        self.age(usage_ui.ROW_KEEP_S)
+        self.assertEqual(self.read(self.DOWN)["error"], self.DOWN["error"], "too old to stand in: say what is wrong")
+
+    def test_a_new_row_is_not_read_again(self):
+        self.read(self.LIVE)
+        with patch.object(usage_ui, "usage_data") as data:
+            self.assertEqual(usage_ui.usage_quick(None, None, "claude")["windows"], self.LIVE["windows"])
+        data.assert_not_called()
+
+    def test_a_slow_read_answers_with_the_last_figures_then_the_new_ones(self):
+        self.read(self.LIVE)
+        self.age(60)
+        go, calls = threading.Event(), []
+
+        def slow(*_):
+            calls.append(1)
+            go.wait(5)
+            return {**self.LIVE, "windows": [{"label": "Current session", "used_percent": 55.0}]}
+
+        with patch.object(usage_ui, "usage_data", side_effect=slow), patch.object(usage_ui, "ROW_PATIENCE_S", 0.05):
+            first = usage_ui.usage_quick(None, None, "claude")
+            self.assertEqual((first["pending"], first["source"], first["windows"][0]["used_percent"]), (True, "snapshot", 10.0))
+            threading.Timer(0.1, go.set).start()
+            second = usage_ui.usage_quick(None, None, "claude", wait=True)
+        self.assertEqual((second.get("pending"), second["windows"][0]["used_percent"], len(calls)), (None, 55.0, 1), "one read, shared")
+
+    def test_an_older_snapshot_does_not_replace_a_live_row_and_a_newer_one_goes_over_it(self):
+        self.read(self.LIVE)
+        self.age(60)
+        at = usage_ui._rows["claude"]["at"]
+        seen = {**self.LIVE, "source": "snapshot", "windows": [{"label": "Current session", "used_percent": 22.0}]}
+        self.assertEqual([w["used_percent"] for w in self.read({**seen, "at": at - 5})["windows"]], [10.0, 40.0])
+        self.assertEqual([w["used_percent"] for w in self.read({**seen, "at": at + 5})["windows"]], [22.0, 40.0])
+
+    def test_a_replys_own_figures_move_the_kept_row(self):
+        self.read(self.LIVE)
+        usage_ui.note_seen({"provider": "claude", "at": time.time() + 1, "windows": [{"label": "Current session", "used_percent": 63.0}]})
+        self.assertEqual([w["used_percent"] for w in self.read(self.DOWN)["windows"]], [63.0, 40.0])
 
 
 class ClaudeUsageReportTests(unittest.TestCase):
