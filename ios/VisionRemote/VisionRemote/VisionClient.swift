@@ -81,6 +81,13 @@ final class VisionClient: ObservableObject {
     private var lastLiveUsage: [String: Date] = [:]
     @Published private(set) var usageRefreshing = false
     @Published private(set) var usageError: String?
+    /// Providers whose last read failed, and why. Tried again soon (keepUsageFresh).
+    @Published private(set) var usageFailed: [String: String] = [:]
+    /// The providers the computer reads usage for: each has a card, read yet or not.
+    var usageProviders: [String] {
+        let names = providers.filter { $0.has_usage == true }.map(\.name)
+        return names.isEmpty ? ["claude", "codex", "grok"] : names
+    }
     static let usageInterval: TimeInterval = 5 * 60
     private var usageTask: Task<Void, Never>?
     @Published var toast: String?
@@ -203,6 +210,11 @@ final class VisionClient: ObservableObject {
     /// A message can go now: to the machine while it is connected, or to the phone's own model.
     var canTalk: Bool { onPhone || (connection == .online && active?.source != "phone") }
     var busy: Bool { active?.busy ?? false }
+    /// The model itself is at work on a reply. A turn whose reply is finished stays `busy` while its agents run.
+    var replying: Bool { busy && (active?.background.isEmpty ?? true) }
+    /// The running turn's agents by chat, whichever bubble their rows were drawn in: a message sent mid-reply splits
+    /// the reply, and leaves them up the page. Gone when the turn ends.
+    @Published private(set) var liveAgents: [String: [AgentRow]] = [:]
     var modelLabel: String { active?.model ?? "" }
     /// How full the active chat's context is, once its brain has reported a turn.
     var context: (tokens: Int, window: Int)? {
@@ -487,6 +499,8 @@ final class VisionClient: ObservableObject {
         lastLiveUsage.removeAll()
         usageRefreshing = false
         usageError = nil
+        usageFailed = [:]
+        liveAgents = [:]
         providers = []
         for cache in [uploadCache, replyImageCache, thumbCache] { cache.removeAllObjects() }
         replyImageSizes.removeAll()
@@ -1477,6 +1491,8 @@ final class VisionClient: ObservableObject {
         switch kind {
         case "start":
             setBusy(chat, true)
+            setBackground(chat, "")
+            liveAgents[chat] = nil
             leftQueue[chat] = nil
             streamed[chat] = 0
             splitAt[chat] = 0
@@ -1516,6 +1532,7 @@ final class VisionClient: ObservableObject {
             let ended = list[idx].pausedAt ?? Date()
             list[idx].durationMs = list[idx].startedAt.map { Int(ended.timeIntervalSince($0) * 1000) }
             list[idx].pausedAt = nil
+            list[idx].held = false
             list[idx].streaming = false
             list[idx].status = ""
             var user = list.firstIndex(where: { $0.queued && $0.sameTurn(as: sent) }).map { list.remove(at: $0) } ?? sent
@@ -1531,8 +1548,11 @@ final class VisionClient: ObservableObject {
             let tool = ev["tool"] as? String ?? ""
             let label = ev["label"] as? String ?? (tool.isEmpty ? "working…" : "using \(tool)…")
             withStreaming(chat) { $0.status = label }
+        case "background":
+            setBackground(chat, ev["label"] as? String ?? "")
         case "agent":
             guard let id = ev["id"] as? String else { return }
+            noteAgent(ev, id: id, chat: chat)
             // A row that started before a message was sent into the reply lives in the bubble above it.
             if var list = transcripts[chat], let (m, i) = agentRow(id, in: list) {
                 list[m].agents[i].apply(ev)
@@ -1577,9 +1597,7 @@ final class VisionClient: ObservableObject {
             questionsByChat[chat] = nil
             if onScreen { pendingQuestions = nil }
             withStreaming(chat) { m in
-                // The wait doesn't count: the timer carries on from where it stopped.
-                if let paused = m.pausedAt { m.startedAt = m.startedAt?.addingTimeInterval(Date().timeIntervalSince(paused)) }
-                m.pausedAt = nil
+                Self.resumeTimer(&m)   // the wait doesn't count
                 if let form = AnsweredForm(ev, at: m.text.unicodeScalars.count) { m.answered.append(form) }
                 m.status = "working…"
             }
@@ -1835,13 +1853,15 @@ final class VisionClient: ObservableObject {
                 list[idx].status = !list[idx].text.isEmpty ? "" : list[idx].status.isEmpty ? "working…" : list[idx].status
                 if list[idx].startedAt == nil { list[idx].startedAt = chat.replyBegan }
                 // The machine's elapsed time leaves out time spent waiting on a question, and holds still during one.
-                if chat.waiting, list[idx].pausedAt == nil {
+                let still = chat.waiting || !chat.background.isEmpty
+                if still, list[idx].pausedAt == nil {
                     list[idx].startedAt = chat.replyBegan
                     list[idx].pausedAt = .now
-                } else if !chat.waiting, list[idx].pausedAt != nil {
+                } else if !still, list[idx].pausedAt != nil {
                     list[idx].startedAt = chat.replyBegan
                     list[idx].pausedAt = nil
                 }
+                list[idx].held = !chat.background.isEmpty
             } else {
                 if let i = list.firstIndex(where: { $0.queued && $0.sameTurn(as: turn) }) {
                     // Queued here and started while we were away: its turn has come, as `start` would have it.
@@ -1853,7 +1873,9 @@ final class VisionClient: ObservableObject {
                 }
                 let waiting = list.filter(\.queued)     // still queued: they stay at the bottom
                 list.removeAll(where: \.queued)
-                list.append(Self.liveReply(text: chat.partial, since: chat.replyBegan))
+                var reply = Self.liveReply(text: chat.partial, since: chat.replyBegan)
+                if !chat.background.isEmpty { Self.hold(&reply, true) }
+                list.append(reply)
                 list += waiting
             }
             transcripts[chat.id] = list
@@ -1863,6 +1885,7 @@ final class VisionClient: ObservableObject {
             // A cold launch mid-reply has only the in-flight turn: pull the earlier turns in underneath it.
             if chat.historyID != loadedHistory[chat.id] { Task { await fetchHistory(chat: chat.id) } }
         } else {
+            liveAgents[chat.id] = nil
             // The turn ended while we were away (suspended, or a dropped socket), so the `done` frame never
             // landed: the bubble would spin for ever. Close it here and pull the finished reply in.
             let stale = list.contains { $0.streaming }
@@ -1879,6 +1902,7 @@ final class VisionClient: ObservableObject {
         closedChats.insert(id)
         chats.removeAll { $0.id == id }
         transcripts[id] = nil
+        liveAgents[id] = nil
         questionsByChat[id] = nil
         loadedHistory[id] = nil
         if activeChatID == id {
@@ -1895,8 +1919,51 @@ final class VisionClient: ObservableObject {
     private func setBusy(_ chat: String, _ value: Bool) {
         if let idx = chats.firstIndex(where: { $0.id == chat }) {
             chats[idx].busy = value
-            if !value { chats[idx].waiting = false }
+            if !value { chats[idx].waiting = false; chats[idx].background = "" }
         }
+        if !value { liveAgents[chat] = nil }
+    }
+
+    /// The reply is finished and only background work is left (`label`), or the model is at work again (""): the
+    /// bubble's timer holds still meanwhile, and it is drawn as the finished reply it is.
+    private func setBackground(_ chat: String, _ label: String) {
+        if let idx = chats.firstIndex(where: { $0.id == chat }), chats[idx].background != label { chats[idx].background = label }
+        if !label.isEmpty { flushDeltas() }
+        withStreaming(chat) { Self.hold(&$0, !label.isEmpty) }
+    }
+
+    private static func hold(_ m: inout Message, _ on: Bool) {
+        guard m.held != on else { return }
+        m.held = on
+        if on { m.pausedAt = m.pausedAt ?? .now; m.status = "" } else { resumeTimer(&m) }
+    }
+
+    /// The timer carries on from where it stopped.
+    private static func resumeTimer(_ m: inout Message) {
+        if let paused = m.pausedAt { m.startedAt = m.startedAt?.addingTimeInterval(Date().timeIntervalSince(paused)) }
+        m.pausedAt = nil
+    }
+
+    private func noteAgent(_ frame: [String: Any], id: String, chat: String) {
+        var rows = liveAgents[chat] ?? []
+        if let i = rows.firstIndex(where: { $0.id == id }) {
+            rows[i].apply(frame)
+        } else {
+            var row = AgentRow(id: id, at: frame["at"] as? Int ?? 0)
+            row.apply(frame)
+            rows.append(row)
+        }
+        liveAgents[chat] = rows
+    }
+
+    /// Stop one of the open chat's running agents; the reply and the other agents carry on.
+    func stopAgent(_ id: String, chat: String) {
+        sendFrame(["type": "stop_agent", "id": id], chat: chat)
+    }
+
+    /// Stop a chat's turn: the reply if it is still being written, and every agent under it.
+    func stopAll(chat: String) {
+        sendFrame(["type": "cancel"], chat: chat)
     }
 
     private var streamed: [String: Int] = [:]  // chat id → characters of the running reply so far
@@ -1955,8 +2022,9 @@ final class VisionClient: ObservableObject {
     /// A chat snapshot mid-reply carries the reply's agent rows (with where each started and when):
     /// a phone that reconnects, or opens a chat another device started, shows them with real timers.
     private func applyAgents(_ raw: Any?, chat: String) {
-        guard let frames = raw as? [[String: Any]], !frames.isEmpty, var list = transcripts[chat],
-              let idx = list.lastIndex(where: { $0.streaming }) else { return }
+        guard let frames = raw as? [[String: Any]], !frames.isEmpty else { return }
+        for frame in frames { if let id = frame["id"] as? String { noteAgent(frame, id: id, chat: chat) } }
+        guard var list = transcripts[chat], let idx = list.lastIndex(where: { $0.streaming }) else { return }
         for frame in frames {
             guard let id = frame["id"] as? String else { continue }
             if let (m, i) = agentRow(id, in: list) {
@@ -2025,9 +2093,12 @@ final class VisionClient: ObservableObject {
             }
         }
         list[idx].status = ""
+        list[idx].held = false
         list[idx].streaming = false
         // The machine's figure when it gave one (an older Vision did not): else what this phone counted.
-        list[idx].durationMs = durationMs ?? list[idx].startedAt.map { Int(Date().timeIntervalSince($0) * 1000) }
+        let ended = list[idx].pausedAt ?? Date()
+        list[idx].durationMs = durationMs ?? list[idx].startedAt.map { Int(ended.timeIntervalSince($0) * 1000) }
+        list[idx].pausedAt = nil
         transcripts[chat] = list
     }
 
@@ -2505,9 +2576,11 @@ final class VisionClient: ObservableObject {
         try await JSONDecoder().decode([SessionRow].self, from: perform(request("sessions")))
     }
 
-    /// Subscription usage for every provider, or one (each is a CLI call on the machine; a few seconds).
-    func fetchUsage(_ provider: String = "all") async throws -> UsageReport {
+    /// Subscription usage for every provider, or one. The machine answers a slow read with its last good figures,
+    /// marked `pending`; `wait` asks for the new ones.
+    func fetchUsage(_ provider: String = "all", wait: Bool = false) async throws -> UsageReport {
         var query: [String: String] = ["provider": provider]
+        if wait { query["wait"] = "true" }
         if let id = activeChatID { query["chat"] = id }
         return try await JSONDecoder().decode(UsageReport.self, from: perform(request("usage", query: query)))
     }
@@ -2529,6 +2602,8 @@ final class VisionClient: ObservableObject {
         if usage?.take(seen: windows, of: name) == true {
             usageSeenAt[name] = Date()
             lastLiveUsage[name] = usageSeenAt[name]
+            usageFailed[name] = nil
+            saveUsage()
         }
     }
 
@@ -2547,23 +2622,73 @@ final class VisionClient: ObservableObject {
         let started = Date()
         defer { if machine == currentConnection?.id { usageReads.remove(name) } }
         do {
-            let part = try await fetchUsage(name)
+            var part = try await fetchUsage(name)
             guard machine == currentConnection?.id else { return }
-            if usage == nil { usage = UsageReport(providers: [], at: part.at) }
-            for row in part.providers {
-                if let index = usage?.providers.firstIndex(where: { $0.provider == row.provider }) {
-                    let newer = (usageSeenAt[row.provider] ?? .distantPast) > started
-                    let live = newer ? usage?.providers[index].windows : nil
-                    usage?.providers[index] = row
-                    if let live { _ = usage?.take(seen: live, of: row.provider) }
-                } else {
-                    usage?.providers.append(row)
-                }
-                usageSeenAt[row.provider] = Date()
+            put(part, askedAt: started)
+            if part.providers.contains(where: { $0.pending == true }) {
+                // Those were the last good figures, shown meanwhile: now the new ones.
+                part = try await fetchUsage(name, wait: true)
+                guard machine == currentConnection?.id else { return }
+                put(part, askedAt: started)
             }
         } catch {
-            if machine == currentConnection?.id { usageError = error.localizedDescription }
+            guard machine == currentConnection?.id, !Self.wasCancelled(error) else { return }
+            usageError = error.localizedDescription
+            for provider in name == "all" ? usageProviders : [name] { usageFailed[provider] = error.localizedDescription }
         }
+    }
+
+    private static func wasCancelled(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    /// Rows the machine read, in place of the ones shown. One that could not be read never blanks a card that has
+    /// figures: they stay, marked with when they are from, and it is asked again soon.
+    private func put(_ part: UsageReport, askedAt started: Date) {
+        if usage == nil { usage = UsageReport(providers: [], at: part.at) }
+        for row in part.providers {
+            usageFailed[row.provider] = nil
+            if let index = usage?.providers.firstIndex(where: { $0.provider == row.provider }) {
+                if let why = row.error, let old = usage?.providers[index], old.error == nil, !old.windows.isEmpty {
+                    usageFailed[row.provider] = why
+                    if old.source != "snapshot" {
+                        usage?.providers[index].source = "snapshot"
+                        usage?.providers[index].at = usageSeenAt[row.provider]?.timeIntervalSince1970
+                    }
+                    continue
+                }
+                let newer = (usageSeenAt[row.provider] ?? .distantPast) > started
+                let live = newer ? usage?.providers[index].windows : nil
+                usage?.providers[index] = row
+                if let live { _ = usage?.take(seen: live, of: row.provider) }
+            } else {
+                usage?.providers.append(row)
+            }
+            // Asked-at for figures still on their way, so the ones that follow count as newer.
+            usageSeenAt[row.provider] = row.pending == true ? max(started, usageSeenAt[row.provider] ?? started) : Date()
+        }
+        saveUsage()
+    }
+
+    /// The report is kept on the phone for each computer, so the ring and the Usage sheet open on the last figures.
+    private func saveUsage() {
+        guard let id = currentConnection?.id, let usage, let data = try? JSONEncoder().encode(usage) else { return }
+        UserDefaults.standard.set(data, forKey: "usage.\(id.uuidString)")
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "usageAt.\(id.uuidString)")
+    }
+
+    private func restoreUsage() {
+        guard usage == nil, let id = currentConnection?.id,
+              let data = UserDefaults.standard.data(forKey: "usage.\(id.uuidString)"),
+              var kept = try? JSONDecoder().decode(UsageReport.self, from: data) else { return }
+        let at = UserDefaults.standard.double(forKey: "usageAt.\(id.uuidString)")
+        guard Date().timeIntervalSince1970 - at < 24 * 3600 else { return }   // a day on, it says nothing
+        kept.providers.removeAll { $0.windows.isEmpty }
+        for i in kept.providers.indices where kept.providers[i].source == "live" {
+            kept.providers[i].source = "snapshot"
+            kept.providers[i].at = at
+        }
+        usage = kept
     }
 
     func refreshUsage() async {
@@ -2572,13 +2697,14 @@ final class VisionClient: ObservableObject {
         usageRefreshing = true
         usageError = nil
         let names = providers.filter { $0.has_usage == true }.map(\.name)
+        let began = Date()
         await withTaskGroup(of: Void.self) { group in
             for name in names.isEmpty ? ["all"] : names {
                 group.addTask { await self.readUsage(name) }
             }
         }
         guard machine == currentConnection?.id else { return }
-        if usage != nil { usageFetchedAt = Date() }
+        if usageSeenAt.values.contains(where: { $0 >= began }) { usageFetchedAt = Date() }
         usageRefreshing = false
     }
 
@@ -2591,6 +2717,7 @@ final class VisionClient: ObservableObject {
                                                     from: perform(request("usage/reset", method: "POST", json: body)))
         if let i = usage?.providers.firstIndex(where: { $0.provider == provider }) {
             usage?.providers[i] = result.provider
+            saveUsage()
             usageSeenAt[provider] = Date()
             usageFetchedAt = Date()
         }
@@ -2830,15 +2957,21 @@ final class VisionClient: ObservableObject {
     /// While connected: refresh when the report is missing or older than `usageInterval`, then wait out
     /// the rest of the interval. Coming back from the background only fetches if it has gone stale.
     private func keepUsageFresh() {
+        restoreUsage()
         usageTask?.cancel()
         usageTask = Task { [weak self] in
+            var retry: TimeInterval = 30
             while !Task.isCancelled {
                 guard let self else { return }
+                for name in self.usageFailed.keys { await self.readUsage(name) }
                 let age = self.usageFetchedAt.map { -$0.timeIntervalSinceNow } ?? .infinity
                 if age >= Self.usageInterval {
                     await self.refreshUsage()
                 }
-                let wait = Self.usageInterval - (self.usageFetchedAt.map { -$0.timeIntervalSinceNow } ?? 0)
+                var wait = Self.usageInterval - (self.usageFetchedAt.map { -$0.timeIntervalSinceNow } ?? 0)
+                // A provider that couldn't be read is asked again in half a minute, then ever less often.
+                retry = self.usageFailed.isEmpty ? 30 : min(retry * 2, Self.usageInterval)
+                if !self.usageFailed.isEmpty { wait = min(wait, retry / 2) }
                 try? await Task.sleep(for: .seconds(max(wait, 30)))
             }
         }

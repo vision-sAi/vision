@@ -1529,6 +1529,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         def on_background(label):
             # The model finished with background jobs still running (label), or is at work again ("").
             nonlocal entry
+            link_post({"type": "background", "label": label})  # the phone's timer and Stop button go by it
             with state["hold_lock"]:
                 if label:
                     if any(not r.done for r in entry.agents.values()):

@@ -1252,6 +1252,10 @@ struct ChatView: View {
             if client.messages.contains(where: \.queued) {   // no empty slot (and its spacing) when nothing waits
                 QueuedStrip(messages: client.messages.filter(\.queued), client: client)
             }
+            if let chat = client.active, chat.busy, !client.inCall, AgentsBar.shows(client.liveAgents[chat.id] ?? [], background: chat.background) {
+                AgentsBar(rows: client.liveAgents[chat.id] ?? [], background: chat.background, chatID: chat.id)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let plan = waitingPlan {
                 planBar(plan)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -2034,10 +2038,10 @@ struct ChatView: View {
                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38)
                     .foregroundStyle(goalLook ? AnyShapeStyle(Color.goalTeal) : planMode ? AnyShapeStyle(Color.green) : AnyShapeStyle(.tint))
             }
-            .accessibilityLabel(client.busy ? "Send, queued until the reply ends" : "Send")
+            .accessibilityLabel(client.replying ? "Send, queued until the reply ends" : "Send")
             .contextMenu {
                 // Mid-reply a message queues; a long press sends it into the reply now (Ctrl-X in the terminal).
-                if client.busy {
+                if client.replying {
                     Button("Send now", systemImage: "arrow.turn.down.right") { sendDraft(now: true) }
                 }
             }
@@ -2046,6 +2050,11 @@ struct ChatView: View {
                 Image(systemName: "stop.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38).foregroundStyle(Color.shellPink)
             }
             .accessibilityLabel("Stop command")
+        } else if client.busy && !client.replying {
+            // The reply is done and only its agents are at work: nothing to stop here (AgentsBar has that), so it is send again.
+            Image(systemName: "arrow.up.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38)
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         } else if client.busy {
             Button(action: client.cancel) {
                 Image(systemName: "stop.circle.fill").font(.system(size: 38)).frame(width: 38, height: 38)

@@ -1467,6 +1467,31 @@ class SubagentTests(unittest.TestCase):
         self.assertEqual(turn.text, "For consistency.")
         self.assertTrue(proc.stdin.closed)
 
+    def test_one_agent_is_stopped_by_its_task_and_reads_as_cut_off(self):
+        brain = self._brain()
+        events = [
+            self._tool_start("call", "Agent"),
+            {"type": "system", "subtype": "task_started", "task_id": "t1", "tool_use_id": "call", "task_type": "local_agent", "description": "look"},
+            {"type": "system", "subtype": "task_notification", "task_id": "t1", "tool_use_id": "call", "status": "stopped"},
+            *self._text("Stopped it."),
+            {"type": "result", "subtype": "success", "result": "Stopped it."},
+        ]
+        proc = _Process(events)
+        proc.returncode = None
+        asked, rows = [], []
+
+        def on_agent(run):
+            rows.append((run.done, run.cut_off))
+            if not run.done:
+                asked.append((brain.can_stop_agent("call"), brain.stop_agent("call"), brain.stop_agent("nobody")))
+
+        with patch("subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"), \
+             patch("vision.brain.NOTIFICATION_GRACE_S", 0.05):
+            brain.ask("go", on_agent=on_agent)
+        sent = [json.loads(line) for line in proc.stdin.value.splitlines()]
+        self.assertEqual([m["request"] for m in sent if m["type"] == "control_request"], [{"subtype": "stop_task", "task_id": "t1"}])
+        self.assertEqual((asked[0], rows[-1]), ((True, True, False), (True, True)))
+
     def test_a_task_worker_takes_an_update_and_its_last_result_stands(self):
         brain = self._brain()
         brain.task_mode = True

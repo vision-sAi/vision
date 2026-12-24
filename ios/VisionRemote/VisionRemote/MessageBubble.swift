@@ -114,6 +114,7 @@ struct MessageBubble: View {
             .padding(.leading, 48)
         case .assistant:
             let parts = message.replyParts   // split once: the body and the status line below both read it
+            let live = message.streaming && !message.held   // a finished reply whose agents are still at work reads as finished
             VStack(alignment: .leading, spacing: 6) {
                 if message.text.isEmpty && message.answered.isEmpty && message.agents.isEmpty && message.tools.isEmpty && message.streaming {
                     // The status line below already says it's working; the spinner is only for a wait with no words.
@@ -122,10 +123,10 @@ struct MessageBubble: View {
                     ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
                         switch part {
                         case .text(let text):
-                            ReplyMarkdown(text: text, streaming: message.streaming, selectable: true, isError: message.isError)
+                            ReplyMarkdown(text: text, streaming: live, selectable: true, isError: message.isError)
                                 .themeFont(.body)
                                 .lineSpacing(5)
-                                .selectable(!message.streaming)   // selection costs a redraw; nobody selects mid-stream
+                                .selectable(!live)   // selection costs a redraw; nobody selects mid-stream
                                 .foregroundStyle(message.isError ? Color.red : Color.primary)
                         case .image(let path, let caption):
                             ReplyImage(path: path, caption: caption, client: client) { image in
@@ -139,21 +140,21 @@ struct MessageBubble: View {
                         case .answered(let form):
                             AnsweredBlock(form: form)
                         case .plan(let text):
-                            PlanBlock(text: text, streaming: message.streaming)
+                            PlanBlock(text: text, streaming: live)
                         case .agents(let rows):
                             AgentBlock(rows: rows)
                         case .tools(let rows):
-                            ToolBlock(rows: rows, settled: !message.streaming || parts[(index + 1)...].contains(where: \.isProse),
-                                      live: message.streaming, chatID: client.active?.id ?? "")
+                            ToolBlock(rows: rows, settled: !live || parts[(index + 1)...].contains(where: \.isProse),
+                                      live: live, chatID: client.active?.id ?? "")
                         }
                     }
                 }
                 // A live tool line is the status while it is last: no second line pulsing under it.
                 // A running agent row last carries its own step and clock, so the footer goes altogether.
-                let agentLive = message.streaming && parts.last?.hasRunningAgent == true
-                let showsStatus = !agentLive && !message.status.isEmpty && !(message.streaming && !message.tools.isEmpty && parts.last?.isTools == true)
+                let agentLive = live && parts.last?.hasRunningAgent == true
+                let showsStatus = !agentLive && !message.status.isEmpty && !message.held && !(live && !message.tools.isEmpty && parts.last?.isTools == true)
                 // A finished reply with words in it can be copied or shared whole.
-                let actions = !message.streaming && !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let actions = !live && !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if showsStatus || (timer != nil && !agentLive) || actions {
                     // The terminal's live line and footer: what it is doing, and how long the turn has taken.
                     HStack(spacing: 6) {
@@ -161,7 +162,7 @@ struct MessageBubble: View {
                             Label(message.status, systemImage: statusIcon)
                                 .themeFont(.subheadline)
                                 .foregroundStyle(.secondary)
-                                .symbolEffect(.pulse, isActive: message.streaming)
+                                .symbolEffect(.pulse, isActive: live)
                         }
                         if showsStatus && timer != nil {
                             Text("·").themeFont(.subheadline).foregroundStyle(.tertiary)
@@ -1138,7 +1139,7 @@ private struct AgentDetailView: View {
         for message in (client.transcripts[chatID] ?? []).reversed() {
             if let current = message.agents.first(where: { $0.id == initial.id }) { return current }
         }
-        return initial
+        return client.liveAgents[chatID]?.first { $0.id == initial.id } ?? initial
     }
 
     var body: some View {
@@ -1211,6 +1212,151 @@ private struct AgentDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).themeFont(.headline)
             content()
+        }
+    }
+}
+
+/// Over the composer while a turn has agents at work, wherever in the chat their rows are: how many, how many are
+/// done, and a tap for the list. Also a finished reply's other background work, as the computer words it.
+struct AgentsBar: View {
+    let rows: [AgentRow]
+    let background: String
+    let chatID: String
+    @State private var open = false
+
+    static func shows(_ rows: [AgentRow], background: String) -> Bool {
+        !background.isEmpty || rows.contains { !$0.done }
+    }
+
+    private var running: Int { rows.filter { !$0.done }.count }
+    private var ended: Int { rows.count - running }
+
+    private var title: String {
+        if running > 0 { return "\(running) agent\(running == 1 ? "" : "s") running" }
+        if !rows.isEmpty, background.contains("agent") { return "Agents finished" }
+        return background.replacingOccurrences(of: "…", with: "").capitalizedFirst
+    }
+
+    private var note: String {
+        if running == 1, ended == 0 { return rows.first { !$0.done }?.label ?? "" }
+        return ended > 0 && running > 0 ? "\(ended) done" : ""
+    }
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkle")
+                    .foregroundStyle(Color.cyan)
+                    .symbolEffect(.pulse, options: .repeating)
+                    .accessibilityHidden(true)
+                Text(title).monospacedDigit().contentTransition(.numericText()).fixedSize()
+                Text(note)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.up")
+                    .themeFont(.caption2, weight: .semibold)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .themeFont(.footnote, weight: .medium)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 38)
+            .background(.regularMaterial, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .animation(.snappy, value: running)
+        .accessibilityLabel([title, note].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityHint("Shows what each one is doing")
+        .accessibilityIdentifier("agents-bar")
+        .sheet(isPresented: $open) { AgentsSheet(chatID: chatID, last: rows) }
+    }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+}
+
+/// The turn's agents: the ones at work first, with what each is doing and a stop of its own, then the finished ones.
+private struct AgentsSheet: View {
+    let chatID: String
+    let last: [AgentRow]   // as it opened: what it shows once the turn has ended and the live rows are gone
+    @EnvironmentObject private var client: VisionClient
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: AgentRow?
+    @State private var stopping: Set<String> = []
+    @State private var confirming = false
+
+    private var chat: ChatInfo? { client.chats.first { $0.id == chatID } }
+
+    private var rows: [AgentRow] {
+        if let live = client.liveAgents[chatID] { return live }
+        // The turn is over: the rows as its bubbles have them now.
+        let kept = (client.transcripts[chatID] ?? []).flatMap(\.agents)
+        return last.map { row in kept.last { $0.id == row.id } ?? row }
+    }
+
+    var body: some View {
+        let running = rows.filter { !$0.done }
+        let ended = rows.filter(\.done)
+        NavigationStack {
+            List {
+                if !running.isEmpty {
+                    Section("Running") { ForEach(running) { line($0) } }
+                }
+                if !ended.isEmpty {
+                    Section("Finished") { ForEach(ended) { line($0) } }
+                }
+                if rows.isEmpty {
+                    Text(chat.map(\.background).flatMap { $0.isEmpty ? nil : $0 } ?? "Nothing running.")
+                        .foregroundStyle(.secondary)
+                }
+                if chat?.busy == true, chat?.background.isEmpty == false {
+                    Button("Stop everything", role: .destructive) { confirming = true }
+                        .frame(maxWidth: .infinity)
+                        .confirmationDialog("Stop everything still running?", isPresented: $confirming, titleVisibility: .visible) {
+                            Button("Stop everything", role: .destructive) { client.stopAll(chat: chatID); dismiss() }
+                        } message: {
+                            Text("Work they haven't finished stays as it is.")
+                        }
+                }
+            }
+            .animation(.snappy, value: rows.map(\.done))
+            .navigationTitle("Agents")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .sheet(item: $selected) { AgentDetailView(initial: $0, chatID: chatID) }
+    }
+
+    private func line(_ row: AgentRow) -> some View {
+        HStack(spacing: 10) {
+            AgentLine(row: row)
+                .contentShape(Rectangle())
+                .onTapGesture { selected = row }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Open task, activity and result")
+            if !row.done, row.canStop {
+                Button {
+                    stopping.insert(row.id)
+                    client.stopAgent(row.id, chat: chatID)
+                } label: {
+                    Group {
+                        if stopping.contains(row.id) { ProgressView() } else { Image(systemName: "stop.circle").font(.system(size: 22)) }
+                    }
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .disabled(stopping.contains(row.id))
+                .accessibilityLabel("Stop \(row.label.isEmpty ? row.kind : row.label)")
+            }
         }
     }
 }
@@ -1624,7 +1770,7 @@ struct BubbleSlot: View {
 
     private static func key(_ m: Message, _ typeSize: DynamicTypeSize) -> String {
         [m.role.rawValue, m.text, m.picture ?? "", m.imagePaths.joined(separator: ","), m.files.joined(separator: ","), m.shellOutput,
-         "\(m.durationMs ?? -1)", "\(m.tools.count)", "\(m.agents.count)", "\(m.answered.count)", "\(m.isError)",
+         "\(m.durationMs ?? -1)", "\(m.tools.count)", "\(m.agents.count)", "\(m.answered.count)", "\(m.isError)", "\(m.held)",
          "\(typeSize)"].joined(separator: "\u{1F}")
     }
 }

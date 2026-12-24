@@ -969,6 +969,59 @@ class MultiChatTests(unittest.TestCase):
                 self.assertNotIn("duration_ms", history[0])
                 self.assertEqual(tc.get("/chats", headers=auth).json()[0]["elapsed_ms"], 0)
 
+    def test_a_reply_resting_on_its_agents_says_so_and_its_clock_holds_still(self):
+        import threading
+        from fastapi.testclient import TestClient
+
+        from vision.brain import AgentRun
+
+        hub = self._hub()
+        auth = {"Authorization": "Bearer tok"}
+        wake, end, stopped = threading.Event(), threading.Event(), []
+
+        def ask(brain, prompt, on_text=None, on_agent=None, **kw):
+            on_agent(AgentRun("a1", "Explore", "look"))
+            on_text("On it.")
+            brain.on_background("1 agent still working…")
+            wake.wait(5)
+            brain.on_background("")
+            on_text(" Done.")
+            end.wait(5)
+            return SimpleNamespace(text="On it. Done.", session_id="s", model="m", is_error=False, error="")
+
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as live, patch("vision.link.LIVE_DIR", __import__("pathlib").Path(live)), \
+             patch.object(server.Hub, "warm_up", lambda self: None), \
+             patch("vision.sessions.session_history", lambda provider, sid, limit=0, **kw: []), \
+             patch("vision.brain.create_brain", side_effect=lambda cfg, **kw: _StubBrain(cfg)), \
+             patch.object(_StubBrain, "ask", ask), \
+             patch.object(_StubBrain, "can_stop_agent", lambda self, i: True, create=True), \
+             patch.object(_StubBrain, "stop_agent", lambda self, i: stopped.append(i) or True, create=True), \
+             patch("vision.cli._turn_brain", lambda brain, conv, voice, text="", **kw: brain):
+            with TestClient(server.create_app(hub)) as tc, tc.websocket_connect("/ws", headers=auth) as ws:
+                chat = ws.receive_json()["chats"][0]["chat"]
+                ws.send_json({"type": "message", "chat": chat, "text": "one"})
+                seen = self._drain(ws, lambda ev, _: ev["type"] == "background")
+                self.assertTrue(next(ev for ev in seen if ev["type"] == "agent")["can_stop"])
+                self.assertEqual(seen[-1]["label"], "1 agent still working…")
+                first = tc.get("/chats", headers=auth).json()[0]
+                time.sleep(0.4)
+                later = tc.get("/chats", headers=auth).json()[0]
+                self.assertEqual((later["busy"], later["background"], later["elapsed_ms"]), (True, "1 agent still working…", first["elapsed_ms"]))
+                ws.send_json({"type": "stop_agent", "chat": chat, "id": "a1"})
+                for _ in range(50):
+                    if stopped:
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(stopped, ["a1"])
+                wake.set()
+                self.assertEqual(self._drain(ws, lambda ev, _: ev["type"] == "background")[-1]["label"], "")
+                self.assertEqual(tc.get("/chats", headers=auth).json()[0]["background"], "")
+                end.set()
+                done = self._drain(ws, lambda ev, _: ev["type"] == "done")[-1]
+                self.assertLess(done["duration_ms"], 400 + first["elapsed_ms"], "the wait isn't the reply's time")
+
     def test_the_phone_switches_a_chat_between_auto_and_plan(self):
         from fastapi.testclient import TestClient
 
