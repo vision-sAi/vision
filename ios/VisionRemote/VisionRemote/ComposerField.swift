@@ -6,21 +6,137 @@ import UIKit
 final class ComposerCaret {
     fileprivate(set) weak var view: UITextView?
 
-    /// Puts the words at the caret, over what is selected, as typing does. False when the caret isn't in the field.
-    func insert(_ words: String) -> Bool {
-        guard let view, view.isFirstResponder, view.isEditable, let text = view.text,
-              let range = Range(view.selectedRange, in: text) else { return false }
-        let after = text[..<range.lowerBound].last
-        let before = text[range.upperBound...].first
-        view.insertText(Self.spaced(words, after: after, before: before))
-        return true
+    /// What is selected, in UTF-16 units; nil when the caret isn't in the field.
+    var selection: NSRange? {
+        guard let view, view.isFirstResponder else { return nil }
+        return view.selectedRange
     }
 
-    /// The words a space apart from the characters they land between (nil: the start or the end of the message).
-    static func spaced(_ words: String, after: Character?, before: Character?) -> String {
-        let lead = after.map { !$0.isWhitespace } ?? false
-        let tail = before.map { !$0.isWhitespace && !".,;:!?)]}…".contains($0) } ?? false
-        return (lead ? " " : "") + words + (tail ? " " : "")
+    /// Changes one piece of the message, undoable like typing, and leaves the caret on the words it was on.
+    fileprivate func replace(_ range: NSRange, with piece: String, in draft: Binding<String>) {
+        let whole = (draft.wrappedValue as NSString).replacingCharacters(in: range, with: piece)
+        guard let view, view.text == draft.wrappedValue,
+              let start = view.position(from: view.beginningOfDocument, offset: range.location),
+              let end = view.position(from: start, offset: range.length),
+              let place = view.textRange(from: start, to: end) else {
+            draft.wrappedValue = whole   // the field isn't on screen (a card is in its place)
+            return
+        }
+        let grown = (piece as NSString).length - range.length
+        func moved(_ at: Int) -> Int { at >= NSMaxRange(range) ? at + grown : min(at, range.location) }
+        let from = moved(view.selectedRange.location), to = moved(NSMaxRange(view.selectedRange))
+        view.replace(place, withText: piece)
+        if view.text != whole { view.text = whole }
+        view.selectedRange = NSRange(location: from, length: max(0, to - from))
+        NotificationCenter.default.post(name: UITextView.textDidChangeNotification, object: view)   // the placeholder goes
+        view.delegate?.textViewDidChange?(view)
+        draft.wrappedValue = whole
+        guard !view.isFirstResponder, view.isScrollEnabled else { return }   // typing in it, the caret is kept in view already
+        view.layoutIfNeeded()
+        view.scrollRangeToVisible(NSRange(location: range.location + (piece as NSString).length, length: 0))
+    }
+}
+
+/// Dictated words in the message while they are still being worked out: each guess takes the last one's place, and
+/// what is typed around them meanwhile stays. The desktop's rules (mic.ts). Offsets are UTF-16, as UITextView's.
+@MainActor
+final class LiveWords {
+    private let draft: Binding<String>
+    private let caret: ComposerCaret
+    /// [from, to) may still change; the dictation began at `base`.
+    private var base: Int, from: Int, to: Int
+    /// The selection the first words took the place of.
+    private var replaced: String
+    /// The message as this left it.
+    private var known: String
+    private(set) var wrote = false
+
+    /// At the caret, or on the end when the field isn't being typed in.
+    init(draft: Binding<String>, caret: ComposerCaret) {
+        self.draft = draft
+        self.caret = caret
+        known = draft.wrappedValue
+        let length = (known as NSString).length
+        let at = caret.selection.flatMap { NSMaxRange($0) <= length ? $0 : nil } ?? NSRange(location: length, length: 0)
+        base = at.location
+        from = at.location
+        to = NSMaxRange(at)
+        replaced = (known as NSString).substring(with: at)
+    }
+
+    /// Takes in what was typed since the last look. True when it was in among the words still changing, or right
+    /// after them: those are left as typed, and the next ones go after the change.
+    func typedOver() -> Bool {
+        let now = draft.wrappedValue
+        guard now != known else { return false }
+        let old = Array(known.utf16), new = Array(now.utf16)
+        known = now
+        let by = new.count - old.count
+        var a = 0, b = old.count
+        while a < b, a < new.count, old[a] == new[a] { a += 1 }
+        while b > a, b + by > a, old[b - 1] == new[b + by - 1] { b -= 1 }
+        if b <= from {
+            if b <= base { base += by } else { base = b + by; replaced = "" }   // changed by hand, they're the user's
+            from += by
+            to += by
+            return false
+        }
+        if a > to { return false }
+        let shown = wrote && to > from
+        from = b + by
+        to = from
+        base = from
+        replaced = ""
+        return shown
+    }
+
+    /// Puts the words so far in the message, a space apart from what's around them.
+    func show(_ words: String) {
+        guard !words.isEmpty || wrote else { return }   // a selection stays until there is something to replace it
+        let message = known as NSString
+        let before = message.substring(to: from).last, after = message.substring(from: to).first
+        let head = message.substring(to: from).trimmingCharacters(in: .whitespaces).last
+        var text = words
+        if head.map({ ".!?…\n".contains($0) }) ?? true, let first = words.first, first.isLowercase,
+           !(words.dropFirst().first?.isUppercase ?? false) {   // a sentence starts here, but not with "iPhone"
+            text = first.uppercased() + words.dropFirst()
+        }
+        if !words.isEmpty, let before, !before.isWhitespace { text = " " + text }
+        let ending = text.last ?? before
+        if !words.isEmpty || from > base, let ending, !ending.isWhitespace,
+           let after, !after.isWhitespace, !".,;:!?)]}…".contains(after) { text += " " }
+        put(text)
+        wrote = true
+    }
+
+    /// The first `words` of what is shown are final: what follows goes after them.
+    func settle(_ words: String) {
+        guard !words.isEmpty else { return }
+        let shown = (known as NSString).substring(with: NSRange(location: from, length: to - from))
+        from = min(to, from + (shown.first?.isWhitespace == true ? 1 : 0) + (words as NSString).length)
+    }
+
+    /// Every dictated word out again, and what they replaced back.
+    func takeBack() {
+        _ = typedOver()
+        guard wrote else { return }
+        from = base
+        put(replaced)
+    }
+
+    /// [from, to) becomes `text`, touching only the part that differs.
+    private func put(_ text: String) {
+        let old = Array((known as NSString).substring(with: NSRange(location: from, length: to - from))), new = Array(text)
+        var head = 0, tail = 0
+        while head < old.count, head < new.count, old[head] == new[head] { head += 1 }
+        while tail < old.count - head, tail < new.count - head, old[old.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
+        let start = from + String(old[..<head]).utf16.count
+        let gone = String(old[head..<(old.count - tail)]).utf16.count
+        let piece = String(new[head..<(new.count - tail)])
+        to = from + text.utf16.count
+        guard gone > 0 || !piece.isEmpty else { return }
+        caret.replace(NSRange(location: start, length: gone), with: piece, in: draft)
+        known = draft.wrappedValue
     }
 }
 

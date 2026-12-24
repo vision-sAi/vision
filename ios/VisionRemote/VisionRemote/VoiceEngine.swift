@@ -672,7 +672,7 @@ final class VoiceEngine: ObservableObject {
         return url
     }
 
-    private static func wavData(_ samples: Data) -> Data {
+    nonisolated static func wavData(_ samples: Data) -> Data {
         var file = Data()
         let rate = UInt32(wavRate)
         let bytes = UInt32(samples.count)

@@ -478,8 +478,11 @@ final class VoiceCall: ObservableObject {
 
 // MARK: - dictation
 
-/// The composer's microphone: records what you say, then puts the words in the composer to read over and send, the
-/// Claude app's dictation. The words come from the computer's Whisper, or the phone's own recogniser in a phone chat.
+/// The composer's microphone: the words appear in the message as you say them, to read over and send. As on the
+/// desktop (mic.ts): what was said since the last pause goes to the computer's Whisper over and over, each answer
+/// taking the last one's place, and at a pause that stretch is worked out once more for good and the next begins, so a
+/// long dictation stays as quick as a short one. Without a GPU there (409) the words come a phrase at a time. In a
+/// phone chat the phone's own recogniser does the same.
 @MainActor
 final class Dictation: ObservableObject {
     enum State: Equatable { case idle, recording, transcribing }
@@ -488,86 +491,368 @@ final class Dictation: ObservableObject {
     /// 0…1, the microphone's loudness, for the bars while recording.
     @Published private(set) var level: Double = 0
     @Published private(set) var started: Date?
+    /// The computer is still loading its Whisper: no words yet.
+    @Published private(set) var gettingReady = false
 
-    private var recorder: AVAudioRecorder?
-    private var meter: Timer?
+    /// Speech between two pauses. `closed`: it has ended, its next words are final.
+    private final class Stretch {
+        var blocks: [DictationMic.Block] = []
+        var voiced = 0.0, quiet = 0.0
+        /// How much of it the last request held.
+        var asked = 0, askedVoiced = 0.0
+        var text = ""
+        var closed = false
+        var seconds: Double { Double(blocks.count) * DictationMic.blockSeconds }
+        var wav: Data { VoiceEngine.wavData(blocks.reduce(into: Data()) { $0.append($1.samples) }) }
+    }
 
-    /// Starts recording; the reason it couldn't otherwise.
-    func start() async -> String? {
-        guard state == .idle else { return nil }
-        guard await VoiceEngine.requestPermission() else { return "The microphone is off for Vision. Turn it on in Settings." }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString).wav")
-        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
-                                       AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
-                                       AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]
+    private static let firstWords = 0.2    // this much voice before the first look at it
+    private static let pause = 0.6         // quiet this long is a place to end a stretch…
+    private static let stretch = 6.0       // …once it is this long (without previews, at every pause)
+    private static let breath = 0.3        // and once it is `long`, where each look at it takes longer, a breath will do
+    private static let long = 9.0
+    private static let longest = 18.0      // talked through without a pause: ended at its quietest moment
+    private static let forgotten = 120.0   // nothing said for this long: left on by mistake
+
+    private var mic: DictationMic?
+    private var client: VisionClient?
+    private var words: LiveWords?
+    /// This dictation; moving on drops whatever is still on its way for the last.
+    private var run = 0
+    private var opening = false
+    private var stretches: [Stretch] = []   // the ones whose words aren't final yet, the one being spoken last
+    private var floor = -55.0               // the room's noise, in dB
+    private var phrases = false             // no previews: the words come at each pause
+
+    /// `words` is asked for once the microphone is open: the permission question can take the caret away.
+    func start(client: VisionClient, words: () -> LiveWords) async {
+        guard state == .idle, !opening else { return }
+        opening = true
+        defer { opening = false }
+        run += 1
+        let mine = run
+        guard await VoiceEngine.requestPermission() else {
+            client.toast = "The microphone is off for Vision. Turn it on in Settings."
+            return
+        }
+        if client.onPhone, !(await PhoneSpeech.requestPermission()) {
+            client.toast = "Speech recognition is off for Vision. Turn it on in Settings."
+            return
+        }
+        guard mine == run, !client.inCall else { return }   // left meanwhile
+        let mic = DictationMic()
+        mic.onBlock = { [weak self] block in
+            guard let self, mine == self.run else { return }
+            self.hear(block)
+        }
+        mic.onLost = { [weak self] in
+            guard let self, mine == self.run else { return }
+            self.stop()   // a phone call took it: what was said until then is kept
+        }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
             try session.setActive(true)
-            let recorder = try AVAudioRecorder(url: url, settings: settings)
-            recorder.isMeteringEnabled = true
-            var recording = recorder.record()
-            #if targetEnvironment(simulator)
-            // A Mac with no microphone (a mini) records nothing; a UI test carries on with the empty file.
-            if CommandLine.arguments.contains("--no-mic") { recording = true }
-            #endif
-            guard recording else { throw CocoaError(.fileWriteUnknown) }
-            self.recorder = recorder
+            try mic.start()
         } catch {
+            mic.stop()
             AudioPlayer.deactivateSession()
-            return "Couldn't start the microphone: \(error.localizedDescription)"
+            client.toast = "Couldn't start the microphone: \(error.localizedDescription)"
+            return
         }
+        self.mic = mic
+        self.client = client
+        self.words = words()
+        stretches = [Stretch()]
+        floor = -55
+        phrases = false
         state = .recording
         started = Date()
-        meter = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.sample() }
+        UIApplication.shared.isIdleTimerDisabled = true   // read as it's written, with no touch to keep the screen on
+        Task { await write(mine, client: client) }
+    }
+
+    /// ✓: no more listening; the last words are worked out.
+    func stop() {
+        guard state == .recording else { return }
+        release()
+        if let last = stretches.last {
+            // Silence after a pause has no words in it. With no voice noticed at all, a quiet microphone gets its chance.
+            if last.voiced > 0 || (stretches.count == 1 && words?.wrote == false) { last.closed = true } else { stretches.removeLast() }
         }
-        return nil
-    }
-
-    private func sample() {
-        guard let recorder, recorder.isRecording else { return }
-        recorder.updateMeters()
-        let db = Double(recorder.averagePower(forChannel: 0))   // -160…0
-        let target = max(0, min(1, (db + 50) / 50))
-        level = level * 0.6 + target * 0.4
-    }
-
-    /// Stops and returns the words heard (empty when nothing was).
-    func finish(client: VisionClient) async throws -> String {
-        guard state == .recording, let recorder else { return "" }
-        let url = recorder.url
-        stopRecording()
         state = .transcribing
-        defer {
-            state = .idle
-            try? FileManager.default.removeItem(at: url)
-        }
-        if client.onPhone {
-            guard await PhoneSpeech.requestPermission() else { throw PhoneError.unavailable("Speech recognition is off for Vision. Turn it on in Settings.") }
-            return try await PhoneSpeech.transcribe(url).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return try await client.transcribe(url).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Throws the recording away.
+    /// ✕: every dictated word goes again.
     func cancel() {
-        guard state == .recording, let recorder else { return }
-        let url = recorder.url
-        stopRecording()
-        try? FileManager.default.removeItem(at: url)
+        guard state != .idle else { run += 1; return }
+        words?.takeBack()
+        end()
+    }
+
+    /// The composer is about to show something else: the words so far stay where they are. A microphone still opening
+    /// carries on (the app's chat arriving just after a tap at launch): its words go where the composer is by then.
+    func leave() {
+        guard state != .idle else { return }
+        end()
+    }
+
+    private func end() {
+        run += 1
+        release()
+        stretches = []
+        words = nil
+        client = nil
+        gettingReady = false
         state = .idle
     }
 
-    private func stopRecording() {
-        meter?.invalidate()
-        meter = nil
-        recorder?.stop()
-        recorder = nil
+    private func release() {
+        guard let mic else { return }
+        mic.stop()
+        self.mic = nil
         level = 0
         started = nil
+        UIApplication.shared.isIdleTimerDisabled = false
         AudioPlayer.deactivateSession()
     }
+
+    /// A block from the microphone: add it to the stretch being spoken, and end that at a pause.
+    private func hear(_ heard: DictationMic.Block) {
+        guard state == .recording, let now = stretches.last else { return }
+        let seconds = DictationMic.blockSeconds, db = heard.db
+        level = level * 0.6 + max(0, min(1, (db + 50) / 50)) * 0.4
+        // The room's noise is what it falls back to between words: quick to follow down, slow to rise.
+        floor = min(-35, max(-75, db < floor ? floor + (db - floor) * 0.3 : floor + seconds))
+        var block = heard
+        block.loud = db > max(floor + 9, -52)
+        now.blocks.append(block)
+        if block.loud { now.voiced += seconds; now.quiet = 0 } else { now.quiet += seconds }
+        if now.quiet >= Self.forgotten { stop(); return }
+        if now.voiced == 0 {   // nothing said yet: only the last moment is worth keeping, for the start of a word
+            let spare = now.blocks.count - Int(1 / seconds)
+            if spare > 0 { now.blocks.removeFirst(spare) }
+        } else if now.quiet >= (now.seconds >= Self.long ? Self.breath : Self.pause), phrases || now.seconds >= Self.stretch {
+            now.closed = true
+            stretches.append(Stretch())
+        } else if now.seconds >= Self.longest {
+            let tail = now.blocks.indices.suffix(Int(5 / seconds))
+            let cut = tail.min { now.blocks[$0].db < now.blocks[$1].db } ?? now.blocks.count - 1
+            let next = Self.stretch(of: now.blocks[cut...])
+            now.blocks.removeSubrange(cut...)
+            now.closed = true
+            stretches.append(next)
+        }
+    }
+
+    private static func stretch(of blocks: ArraySlice<DictationMic.Block>) -> Stretch {
+        let s = Stretch()
+        s.blocks = Array(blocks)
+        s.voiced = Double(blocks.filter(\.loud).count) * DictationMic.blockSeconds
+        return s
+    }
+
+    /// Turns what is heard into words in the message until the dictation ends, one request at a time.
+    private func write(_ mine: Int, client: VisionClient) async {
+        let onPhone = client.onPhone
+        if !onPhone {
+            // A blink of silence first: it loads Whisper if it isn't loaded, and says at once if there will be no words.
+            let slow = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.2))
+                if let self, !Task.isCancelled, mine == self.run { self.gettingReady = true }
+            }
+            var refused: Error?
+            do {
+                _ = try await client.previewWords(VoiceEngine.wavData(Data(count: 3200)), wait: 60)
+            } catch ClientError.http(let code, let detail) {
+                if code == 409 { phrases = true }
+                if code == 401 || code == 503 { refused = ClientError.http(code, detail) }
+            } catch {}   // a bad moment on the network: the words get tries of their own
+            slow.cancel()
+            guard mine == run else { return }
+            gettingReady = false
+            if let refused { return fail(refused) }
+        }
+        var missed = 0
+        while let s = stretches.first {
+            if !s.closed, phrases || s.voiced < Self.firstWords || s.voiced - s.askedVoiced < 0.08 {
+                try? await Task.sleep(for: .milliseconds(40))
+                guard mine == run else { return }
+                continue
+            }
+            let final = s.closed
+            s.asked = s.blocks.count
+            s.askedVoiced = s.voiced
+            var text = ""
+            do {
+                if !s.blocks.isEmpty { text = try await ask(s.wav, client: client, onPhone: onPhone, preview: !final) }
+                guard mine == run else { return }
+                missed = 0
+            } catch {
+                guard mine == run else { return }
+                missed += 1
+                if final, missed > 2 { return fail(error) }
+                if !final, missed > 1 { phrases = true; missed = 0 }   // too slow a line for previews: at the pauses, then
+                try? await Task.sleep(for: .milliseconds(400))
+                guard mine == run else { return }
+                continue
+            }
+            if words?.typedOver() == true {
+                // Those words are the user's now. What was said after them is still to come.
+                let rest = Self.stretch(of: s.blocks.dropFirst(s.asked))
+                rest.closed = s.closed
+                stretches[0] = rest
+                continue
+            }
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !final {
+                // Cut off mid-sentence, Whisper closes it with a full stop or dots that the next words take away again.
+                while let last = text.last, last.isWhitespace || ".…-".contains(last) { text.removeLast() }
+            }
+            if final || !text.isEmpty { s.text = text }
+            words?.show(stretches.map(\.text).filter { !$0.isEmpty }.joined(separator: " "))
+            if final {
+                words?.settle(s.text)
+                stretches.removeFirst()
+            }
+        }
+        let silent = words?.wrote != true
+        end()
+        if silent { client.toast = "Didn't catch anything." }
+    }
+
+    private func ask(_ wav: Data, client: VisionClient, onPhone: Bool, preview: Bool) async throws -> String {
+        guard onPhone else { return try await preview ? client.previewWords(wav) : client.transcribe(wav: wav) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try wav.write(to: url)
+        return try await PhoneSpeech.transcribe(url)
+    }
+
+    /// The words already in the message stay.
+    private func fail(_ why: Error) {
+        let client = self.client
+        end()
+        client?.toast = "Couldn't write that down: \(why.localizedDescription)"
+    }
+}
+
+/// The microphone as short blocks of 16 kHz mono sound, handed over on the main queue as they are heard.
+private final class DictationMic {
+    struct Block {
+        let samples: Data   // 16-bit
+        let db: Double
+        var loud = false
+    }
+
+    static let blockSeconds = 0.04
+    private static let blockBytes = 640 * 2
+
+    /// Both set before `start`, called on the main queue.
+    var onBlock: (Block) -> Void = { _ in }
+    var onLost: () -> Void = {}
+
+    private let engine = AVAudioEngine()
+    private var observers: [NSObjectProtocol] = []
+    private var stopped = false
+    #if targetEnvironment(simulator)
+    private var pretend: Timer?
+    #endif
+
+    func start() throws {
+        #if targetEnvironment(simulator)
+        if startPretend() { return }
+        #endif
+        try open()
+        let centre = NotificationCenter.default
+        observers.append(centre.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            if type == AVAudioSession.InterruptionType.began.rawValue { self?.onLost() }
+        })
+        // Headphones in or out: the microphone changes, and the engine has stopped.
+        observers.append(centre.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                guard let self, !self.stopped else { return }
+                do { try self.open() } catch { self.onLost() }
+            }
+        })
+    }
+
+    private func open() throws {
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        let hardware = input.outputFormat(forBus: 0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0,
+              let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: hardware, to: format) else { throw VoiceEngineError.noInput }
+        var pending = Data()   // only ever touched by the tap
+        input.installTap(onBus: 0, bufferSize: 2048, format: hardware) { [weak self] buffer, _ in
+            let room = AVAudioFrameCount(Double(buffer.frameLength) * 16_000 / hardware.sampleRate) + 32
+            guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: room) else { return }
+            var given = false
+            converter.convert(to: out, error: nil) { _, status in
+                status.pointee = given ? .noDataNow : .haveData
+                defer { given = true }
+                return given ? nil : buffer
+            }
+            guard out.frameLength > 0, let samples = out.int16ChannelData else { return }
+            pending.append(Data(bytes: samples[0], count: Int(out.frameLength) * 2))
+            while pending.count >= Self.blockBytes {
+                let piece = Data(pending.prefix(Self.blockBytes))
+                pending = Data(pending.dropFirst(Self.blockBytes))
+                self?.give(piece)
+            }
+        }
+        engine.prepare()
+        try engine.start()
+    }
+
+    private func give(_ samples: Data) {
+        let sum = samples.withUnsafeBytes { raw in
+            raw.bindMemory(to: Int16.self).reduce(0.0) { $0 + pow(Double($1) / 32768, 2) }
+        }
+        let db = 20 * log10(max(1e-8, sqrt(sum / Double(samples.count / 2))))
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.onBlock(Block(samples: samples, db: db))
+        }
+    }
+
+    func stop() {
+        stopped = true
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        #if targetEnvironment(simulator)
+        if let pretend { pretend.invalidate(); return }
+        #endif
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+
+    #if targetEnvironment(simulator)
+    /// A Mac with no microphone (a mini) hears nothing. With `--no-mic` a UI test gets a steady tone, and with
+    /// `--mic-file <16 kHz mono 16-bit WAV>` that recording, both at the speed of speech.
+    private func startPretend() -> Bool {
+        let arguments = CommandLine.arguments
+        var sound = Data()
+        if let flag = arguments.firstIndex(of: "--mic-file"), flag + 1 < arguments.count,
+           let file = try? AVAudioFile(forReading: URL(fileURLWithPath: arguments[flag + 1]), commonFormat: .pcmFormatInt16, interleaved: true),
+           let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+           (try? file.read(into: buffer)) != nil, let samples = buffer.int16ChannelData {
+            sound = Data(bytes: samples[0], count: Int(buffer.frameLength) * 2)
+        } else if !arguments.contains("--no-mic") { return false }
+        let tone = (0..<640).map { Int16(6000 * sin(Double($0) * 2 * .pi / 40)) }.withUnsafeBufferPointer { Data(buffer: $0) }
+        let fromFile = !sound.isEmpty
+        var at = 0
+        pretend = Timer.scheduledTimer(withTimeInterval: Self.blockSeconds, repeats: true) { [weak self] _ in
+            guard fromFile else { self?.give(tone); return }
+            let end = at + Self.blockBytes
+            self?.give(end <= sound.count ? sound.subdata(in: at..<end) : Data(count: Self.blockBytes))
+            at = end
+        }
+        return true
+    }
+    #endif
 }
 
 /// While dictating: a few bars moving with your voice and the seconds so far, in the composer's row.
@@ -578,7 +863,7 @@ struct DictationMeter: View {
         HStack(spacing: 8) {
             if dictation.state == .transcribing {
                 ProgressView().controlSize(.small)
-                Text("Writing it down…").font(.footnote).foregroundStyle(.secondary)
+                Text("Finishing…").font(.footnote).foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 3) {
                     ForEach(0..<5, id: \.self) { i in
@@ -590,7 +875,9 @@ struct DictationMeter: View {
                 }
                 .frame(height: 20)
                 .animation(.easeOut(duration: 0.08), value: dictation.level)
-                if let started = dictation.started {
+                if dictation.gettingReady {
+                    Text("Getting ready…").font(.footnote).foregroundStyle(.secondary)
+                } else if let started = dictation.started {
                     Text(started, style: .timer)
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
