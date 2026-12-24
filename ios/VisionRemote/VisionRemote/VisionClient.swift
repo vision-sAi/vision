@@ -2245,18 +2245,18 @@ final class VisionClient: ObservableObject {
 
     /// The live words while you talk: the utterance so far, not logged by the machine. Throws when the
     /// machine's Whisper isn't on the GPU, so the phone's own preview takes over.
-    func previewWords(_ wav: Data) async throws -> String {
-        try await transcribe(wav: wav, preview: true)
+    func previewWords(_ wav: Data, wait: TimeInterval = 8) async throws -> String {
+        try await transcribe(wav: wav, preview: true, wait: wait)
     }
 
-    private func transcribe(wav: Data, preview: Bool) async throws -> String {
+    func transcribe(wav: Data, preview: Bool = false, wait: TimeInterval = 60) async throws -> String {
         let boundary = "vision-\(UUID().uuidString)"
         var body = Data()
         body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
         body.append(wav)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         var req = try request("transcribe", query: preview ? ["preview": "1"] : [:], method: "POST")
-        if preview { req.timeoutInterval = 8 }
+        req.timeoutInterval = wait
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         req.httpBody = body
         let reply = try await JSONDecoder().decode([String: String].self, from: perform(req))

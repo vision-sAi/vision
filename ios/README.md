@@ -150,9 +150,9 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   new chat; the one you were in stays as it was. Not in a scout's chat or one on the phone.
 - Hold a chat in the drawer to rename it. The gauge beside the composer says how full the conversation is, with
   **Compact the conversation** in its menu when the computer can.
-- Tap the mic to dictate: the machine transcribes and the words land in the composer, yours to correct
-  and send as an ordinary typed message. Nothing is sent until you send it, and the turn is routed as
-  typed text.
+- Tap the mic to dictate: the words appear in the composer as you say them, worked out by the machine (by the
+  phone in a phone chat). ✓ finishes, ✕ takes them back out, and you can type meanwhile. Without a GPU on the
+  machine they come a phrase at a time. Nothing is sent until you send it, and the turn is routed as typed text.
 - Tap the waveform for **live voice mode**: a call with Vision, on its own screen. The microphone stays
   open, each utterance is cut on silence and sent as it finishes, and the reply is spoken back. Talking
   over her stops her mid-sentence — capture runs through iOS's voice-processing unit, so the speaker's

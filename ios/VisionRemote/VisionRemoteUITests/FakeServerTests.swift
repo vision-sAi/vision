@@ -357,6 +357,82 @@ final class FakeServerTests: XCTestCase {
         shoot(app, "dictated-at-caret")
     }
 
+    /// The words appear while still talking, ones typed meanwhile stay, and ✕ takes only the dictated ones back out.
+    func testDictatedWordsAppearAsYouSpeak() throws {
+        let chat = "l-\(UUID().uuidString)"
+        let said = "one two three four five six seven eight nine ten"
+        try call("_scene", ["chats": [["chat": chat, "title": "Live", "busy": false, "history_id": "h1"]],
+                            "history": [chat: [["role": "user", "text": "Hi"], ["role": "assistant", "text": "Hello."]]],
+                            "voice_on": true, "transcribe": true, "heard": said])
+        let app = launch(["--no-push", "--no-mic"])
+        let input = app.textViews["messageInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        func value() -> String { input.value as? String ?? "" }
+        func waitFor(_ part: String) {
+            let end = Date().addingTimeInterval(8)
+            while !value().contains(part), Date() < end { Thread.sleep(forTimeInterval: 0.1) }
+            XCTAssertTrue(value().contains(part), "no “\(part)” in “\(value())”")
+        }
+        func listen() {
+            XCTAssertTrue(app.buttons["Dictate"].firstMatch.waitForExistence(timeout: 10))   // there once connected
+            Thread.sleep(forTimeInterval: 1.5)   // the composer settled
+            app.buttons.matching(identifier: "Dictate").allElementsBoundByIndex.first?.tap()
+            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+            if allow.waitForExistence(timeout: 2) { allow.tap() }
+            XCTAssertTrue(app.buttons["Done dictating"].waitForExistence(timeout: 5))
+        }
+        // With the keyboard down.
+        listen()
+        waitFor("One two three")
+        XCTAssertTrue(app.buttons["Done dictating"].exists, "still listening")
+        shoot(app, "dictating-live")
+        app.buttons["Done dictating"].tap()
+        XCTAssertTrue(app.buttons["Done dictating"].waitForNonExistence(timeout: 8))
+        waitFor("ten")
+        XCTAssertEqual(value(), "One two three four five six seven eight nine ten")
+        // Again on the end of it, then taken back.
+        listen()
+        waitFor("ten one two")
+        app.buttons["Cancel dictation"].tap()
+        Thread.sleep(forTimeInterval: 0.7)
+        XCTAssertEqual(value(), "One two three four five six seven eight nine ten")
+        // Typing right after the live words keeps them, and the next ones follow.
+        input.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()   // past the last word
+        Thread.sleep(forTimeInterval: 1.5)
+        input.typeText(". ")
+        app.buttons.matching(identifier: "Dictate").allElementsBoundByIndex.first { $0.frame.minY < app.keyboards.firstMatch.frame.minY }?.tap()
+        waitFor("ten. One two")
+        input.typeText(" typed")
+        waitFor("typed one")
+        shoot(app, "dictating-typed-over")
+        app.buttons["Done dictating"].tap()
+        XCTAssertTrue(app.buttons["Done dictating"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(value().hasPrefix("One two three four five six seven eight nine ten. One two"), value())
+        XCTAssertTrue(value().hasSuffix("typed " + said), value())
+    }
+
+    /// A computer without a GPU can't answer while you talk: the words come when you finish.
+    func testDictationWithoutPreviews() throws {
+        let chat = "n-\(UUID().uuidString)"
+        try call("_scene", ["chats": [["chat": chat, "title": "No GPU", "busy": false, "history_id": "h1"]],
+                            "history": [chat: [["role": "user", "text": "Hi"], ["role": "assistant", "text": "Hello."]]],
+                            "voice_on": true, "transcribe": true, "heard": "buy milk", "previews": false])
+        let app = launch(["--no-push", "--no-mic"])
+        let input = app.textViews["messageInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Dictate"].firstMatch.waitForExistence(timeout: 10))   // there once connected
+        Thread.sleep(forTimeInterval: 1.5)   // the composer settled
+        app.buttons.matching(identifier: "Dictate").allElementsBoundByIndex.first?.tap()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        XCTAssertTrue(app.buttons["Done dictating"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1.5)
+        app.buttons["Done dictating"].tap()
+        XCTAssertTrue(app.buttons["Done dictating"].waitForNonExistence(timeout: 8))
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(input.value as? String, "Buy milk")
+    }
+
     /// After a model or effort switch the machine says so just before the next turn starts, after the phone has
     /// already put the message up: the message stays one bubble, under the note and above its reply.
     func testAMessageSentAfterAnEffortSwitchShowsOnce() throws {

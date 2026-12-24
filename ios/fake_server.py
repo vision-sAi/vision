@@ -87,6 +87,7 @@ async def set_scene(request: Request) -> dict:
     scene["read_aloud"] = body.get("read_aloud", False)  # hello's "read_aloud": /speak/pieces is there
     scene["transcribe"] = body.get("transcribe")  # hello's "transcribe" (None: a Vision from before it)
     scene["heard"] = body.get("heard", "")  # the words POST /transcribe answers
+    scene["previews"] = body.get("previews")  # False: no GPU, so no words while talking
     scene["compact"] = body.get("compact", False)  # hello's "compact": the computer takes `compact` frames
     scene["phone_actions"] = body.get("phone_actions", False)
     scene["widgets"] = body.get("widgets")  # what GET /widgets answers; None: a Vision from before the widgets
@@ -483,17 +484,24 @@ async def speak(request: Request) -> Response:
 @app.post("/transcribe")
 async def transcribe(request: Request) -> JSONResponse:
     """The scene's `heard`, recorded as `_transcribe` with the recording's size; the real server's 503 with the
-    voice off or no Whisper installed."""
+    voice off or no Whisper installed. A preview hears one word of it for each half second of sound, or gets the
+    409 of a computer without a GPU (`"previews": false`)."""
+    preview = request.query_params.get("preview") == "1"
     upload = (await request.form()).get("file")
     data = await upload.read() if upload is not None and not isinstance(upload, str) else b""
-    frames.append({"type": "_transcribe", "bytes": len(data), "wav": data[:4] == b"RIFF"})
+    frames.append({"type": "_transcribe", "bytes": len(data), "wav": data[:4] == b"RIFF", "preview": preview})
     if not data:
         return JSONResponse({"detail": "empty audio"}, status_code=400)
     if scene.get("voice_on") is False:
         return JSONResponse({"detail": "The voice is off on the computer."}, status_code=503)
     if scene.get("transcribe") is False:
         return JSONResponse({"detail": "Speech recognition isn't installed on the computer."}, status_code=503)
-    return JSONResponse({"text": scene.get("heard", "")})
+    if preview and scene.get("previews") is False:
+        return JSONResponse({"detail": "live preview needs Whisper on the GPU"}, status_code=409)
+    heard = scene.get("heard", "")
+    if preview:
+        heard = " ".join(heard.split()[:(len(data) - 44) // 16000])
+    return JSONResponse({"text": heard})
 
 
 @app.post("/voice")

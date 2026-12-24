@@ -326,6 +326,7 @@ struct ChatView: View {
         }
         // Each chat keeps what was typed in it and not sent: switching away puts it by, switching back brings it back.
         .onChange(of: composerKey) { old, new in
+            dictation.leave()   // what was said so far stays with the message it was said into
             if let kept = beforeRewrite {
                 // Left while rewording a sent message: that goes, and what was typed before it stays with its chat.
                 beforeRewrite = nil
@@ -1616,7 +1617,7 @@ struct ChatView: View {
             case .idle:
                 if attach != nil { closeAttach() }
                 client.player.stop()
-                Task { if let problem = await dictation.start() { client.toast = problem } }
+                Task { await dictation.start(client: client, words: { LiveWords(draft: $draft, caret: composerCaret) }) }
             case .recording: dictation.cancel()
             case .transcribing: break
             }
@@ -1634,18 +1635,10 @@ struct ChatView: View {
         .accessibilityLabel(dictation.state == .recording ? "Cancel dictation" : "Dictate")
     }
 
-    /// ✓ while dictating: the words go into the composer, to read over before sending.
+    /// ✓ while dictating: the last words are worked out, and the message is there to read over before sending.
     private var finishDictationButton: some View {
         Button {
-            Task {
-                do {
-                    let words = try await dictation.finish(client: client)
-                    guard !words.isEmpty else { client.toast = "Didn't catch anything."; return }
-                    if !composerCaret.insert(words) { draft += ComposerCaret.spaced(words, after: draft.last, before: nil) }
-                } catch {
-                    client.toast = "Couldn't write that down: \(error.localizedDescription)"
-                }
-            }
+            dictation.stop()
         } label: {
             Image(systemName: "checkmark")
                 .font(.system(size: 17, weight: .semibold))
