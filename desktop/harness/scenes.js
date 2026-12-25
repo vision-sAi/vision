@@ -1501,6 +1501,37 @@
       { wait: 200 },
     ] },
 
+    // Two chats on two accounts of one provider, and a key: the ring is the open chat's own account's.
+    usageaccounts: { ...base, chats: CHATS.map((c) => ({ ...c, provider: "claude", account: { id: c.chat === "c1" ? "main" : "w1", kind: "login" } })),
+      http: { ...USAGE_HTTP, "GET usage": (q) => ({ at: now, providers: [{ ...CLAUDE_USAGE, provider: q.provider, account: { id: q.account },
+        windows: q.account === "k1" ? [] : [win("Current session", q.account === "main" ? 34 : q.wait ? 9 : 5, 3600)], pending: q.account === "w1" && !q.wait }] }) },
+      steps: (() => {
+        const ring = () => document.querySelector("#usage-ring-text").textContent;
+        const reads = () => window.__http.filter((r) => r.path === "usage").map((r) => r.query.account + (r.query.wait ? "+wait" : "")).join();
+        const done = (chat, account, pct) => ({ type: "done", chat, text: "Done.", error: "", busy: false, usage: { provider: "claude", account, at: now, windows: [win("Current session", pct, 3600)] } });
+        const c1 = CHATS.find((c) => c.chat === "c1"), other = CHATS.find((c) => c.chat !== "c1" && !c.project);
+        const pick = (c) => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes(c.title)).click();
+        return [
+          { wait: 400, check: "the ring is the chat's account's", fn: () => ring() === "34" && reads() === "main" },
+          { frame: done(other.chat, "w1", 71) },
+          { wait: 100, check: "a reply on the other account leaves it alone", fn: () => ring() === "34" },
+          { run: () => pick(other) },
+          { wait: 300, check: "the other chat shows its own account's at once, with nothing read", fn: () => ring() === "71" && reads() === "main" },
+          { run: () => pick(c1) },
+          { wait: 300, check: "and back", fn: () => ring() === "34" },
+          { frame: { type: "chat", ...c1, provider: "claude", account: { id: "k1", kind: "key" } } },
+          { wait: 300, check: "switching the chat to an API key shows a dash", fn: () => ring() === "–" && reads() === "main,k1" },
+          { frame: { type: "chat", ...c1, provider: "claude", account: { id: "main", kind: "login" } } },
+          { wait: 100, check: "and back to the account its figure", fn: () => ring() === "34" },
+        ];
+      })() },
+    // An account not read yet, whose read is slow: the kept figure stands in, then the new one takes over.
+    usagepending: { ...base, chats: CHATS.map((c) => ({ ...c, provider: "claude", account: { id: "w1", kind: "login" } })),
+      http: { ...USAGE_HTTP, "GET usage": (q) => ({ at: now, providers: [{ ...CLAUDE_USAGE, account: { id: q.account }, windows: [win("Current session", q.wait ? 9 : 5, 3600)], pending: !q.wait }] }) }, steps: [
+        { wait: 400, check: "a stand-in figure is followed by the fresh one", fn: () => document.querySelector("#usage-ring-text").textContent === "9"
+          && window.__http.filter((r) => r.path === "usage").map((r) => !!r.query.wait).join() === "false,true" },
+      ] },
+
     // A new chat's ring is its picked model's, whichever provider was read first.
     usagenewchat: { ...base, chats: CHATS.map((c) => ({ ...c, provider: "codex" })), http: USAGE_HTTP, steps: [
       { wait: 400, check: "a Codex chat shows Codex", fn: () => document.querySelector("#usage-ring-text").textContent === "8" },

@@ -565,6 +565,12 @@ class ServerTests(_Store):
         self.assertEqual(accounts.default_id("claude"), "main")
         self.assertEqual(client.post("/accounts/remove", json={"provider": "claude", "account": "main"}, headers=auth).status_code, 404)
         self.assertEqual(client.post("/accounts/login", json={"provider": "codex"}, headers=auth).status_code, 400)
+        # A reset is spent on the account the app names, not on whichever chat was last active.
+        with patch("vision.usage.use_banked", return_value={"ok": True, "outcome": "reset", "message": ""}) as spend, \
+                patch("vision.usage.usage_fresh", return_value={"provider": "claude"}) as fresh:
+            client.post("/usage/reset", json={"provider": "claude", "id": "g1", "account": "w1"}, headers=auth)
+        self.assertEqual(spend.call_args.args, ("claude", "g1", "w1"))
+        self.assertEqual(fresh.call_args.args[2:], ("claude", "w1"))
 
 
 if __name__ == "__main__":
