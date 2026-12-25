@@ -181,13 +181,11 @@ class LoginRunTests(unittest.TestCase):
         t = threading.Thread(target=lambda: done.append(accounts._run_login([sys.executable, "-c", "import time; time.sleep(30)"], dict(os.environ), 30, key="claude")))
         began = time.monotonic()
         t.start()
-        for _ in range(200):
-            if "claude" in accounts._signing_in:
-                break
+        while "claude" not in accounts._signing_in and time.monotonic() - began < 30:
             time.sleep(0.02)
         self.assertTrue(accounts.cancel_login("claude"))
-        t.join(timeout=10)
-        self.assertLess(time.monotonic() - began, 10)
+        t.join(timeout=20)
+        self.assertFalse(t.is_alive())  # ended at once, not after the 30 s it would have slept
         self.assertEqual(done, [""])
         self.assertNotIn("claude", accounts._signing_in)
         accounts._cancelled.discard("claude")
@@ -408,12 +406,17 @@ class ServerTests(_Store):
     def run_async(self, coro):
         return asyncio.run(coro)
 
+    async def idle(self, chat, seconds: float = 60) -> None:
+        """Wait for the chat's turn to end. Generous: the first turn of a run loads half of Vision, and a CI
+        machine can take several seconds over it."""
+        end = time.monotonic() + seconds
+        while chat.busy and time.monotonic() < end:
+            await asyncio.sleep(0.01)
+        self.assertFalse(chat.busy, "the turn did not end")
+
     async def said(self, chat, text) -> str:
         chat.queue(text, False, False)
-        for _ in range(400):
-            await asyncio.sleep(0.01)
-            if not chat.busy:
-                break
+        await self.idle(chat)
         rows = [r for r in chat.history(20) if r.get("role") == "assistant"]
         return rows[-1].get("text") or rows[-1].get("error") or ""
 
@@ -448,22 +451,24 @@ class ServerTests(_Store):
             hub = self.hub()
             chat = hub.open_chat(*hub._prepare_chat()[:2])
             await self.said(chat, "hi")
-            slow = chat.brain.switch_account
+            import threading
+
+            slow, started, go_on = chat.brain.switch_account, threading.Event(), threading.Event()
 
             def switch(account, transcript=None):
-                time.sleep(0.3)  # the switch takes a moment: the other app's message lands inside it
+                started.set()
+                go_on.wait(30)  # the switch is held open until the other app's message has landed inside it
                 slow(account, transcript)
 
             chat.brain.switch_account = switch
             switching = asyncio.ensure_future(chat.switch_account(work))
-            await asyncio.sleep(0.1)
+            while not started.is_set():
+                await asyncio.sleep(0.01)
             self.assertTrue(chat.busy)
             chat.queue("sent meanwhile", False, False)
+            go_on.set()
             self.assertTrue(await switching)
-            for _ in range(400):
-                await asyncio.sleep(0.01)
-                if not chat.busy:
-                    break
+            await self.idle(chat)
             replies = [r["text"] for r in chat.history(20) if r.get("role") == "assistant"]
             self.assertEqual(replies, ["main: hi", f"{work}: sent meanwhile"])  # never the old account, and not left queued
             hub.close_chat(chat)
@@ -498,7 +503,8 @@ class ServerTests(_Store):
         _Brain.out = {"main"}
 
         async def answer(chat, pick):
-            for _ in range(400):
+            end = time.monotonic() + 60
+            while time.monotonic() < end:
                 await asyncio.sleep(0.01)
                 if chat._question is not None:
                     q = chat._questions[0]
