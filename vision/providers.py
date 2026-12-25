@@ -125,6 +125,8 @@ class Provider:
     cli: str | None = None  # the executable; blocked inside every turn so no run spends it behind the user's back
     home_env: str = ""  # env var for the CLI's config dir: pointed at an empty one for every other provider's turns
     turn_env: tuple[tuple[str, str], ...] = ()  # set for its own turns
+    logins: bool = False  # it can be signed in to several accounts, each in a config folder of its own (vision/accounts.py)
+    key_env: str = ""  # the env var its CLI takes an API key from, in place of its login ("" = login only)
     install_hint: str = ""  # `vision doctor`'s "Install:" line
     install_cmd: str = ""  # a shell line the guided setup can run to install it ("" = only a page to visit)
     install_needs: str = ""  # a command that line needs on PATH first ("npm"); PREREQS says how to get it
@@ -195,6 +197,7 @@ REGISTRY: dict[str, Provider] = {p.name: p for p in (
         f"install Claude Code ({_CLAUDE_INSTALL}), then run `claude` to log in",
         "vision.brain:Brain", "Claude",
         cli="claude", home_env="CLAUDE_CONFIG_DIR", npm_package="@anthropic-ai/claude-code",
+        logins=True, key_env="ANTHROPIC_API_KEY",
         install_hint=f"{_CLAUDE_INSTALL}, then run `claude` to log in",
         install_cmd=f'powershell -NoProfile -Command "{_CLAUDE_INSTALL}"' if WINDOWS else _CLAUDE_INSTALL,
         login_cmd=("claude", "auth", "login"),

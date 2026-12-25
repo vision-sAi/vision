@@ -66,6 +66,7 @@ HOSTED_APIS = (
     Preset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "hundreds of models on one key", "OPENROUTER_API_KEY"),
     Preset("openai", "OpenAI", "https://api.openai.com/v1", "GPT models, paid by the token", "OPENAI_API_KEY"),
     Preset("groq", "Groq", "https://api.groq.com/openai/v1", "open models, very fast", "GROQ_API_KEY"),
+    Preset("xai", "xAI", "https://api.x.ai/v1", "Grok models, paid by the token", "XAI_API_KEY"),
 )
 def list_models(url: str, key: str = "", timeout: float = 4) -> list[str] | None:
     """The model ids a server lists at <url>/models, or None when nothing answers there."""

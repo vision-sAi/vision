@@ -257,6 +257,8 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     session_id = meta.get("session_id")
     model = meta.get("model")
     effort = meta.get("effort")
+    account = meta.get("account") or ""  # of the model's provider (accounts.py); "" in journals from before, and for the default
+    switched = False  # the account changed since the session began: its resume says so (Brain.switched)
     mode = ""  # auto or plan, once the phone has set it ("" = the configured one)
     title = meta.get("title") or ""
     title_by, title_auto = ("given" if title else ""), 0  # who named it (server.Chat._title_by), and titles.py's count
@@ -312,9 +314,16 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
                                             list(active["tools"].values())))
                 active = None
         elif kind == "model":
+            from vision.models import provider_for
+
+            if provider_for(record.get("model") or model) != provider_for(model):
+                switched = False  # another provider: a session of its own, begun on the account it is on
             model = record.get("model") or model
             effort = record.get("effort") or effort
             session_id = record.get("session_id")
+            account = record.get("account", account) or ""
+        elif kind == "account":
+            account, switched = record.get("account") or "", True
         elif kind == "mode":
             mode = record.get("mode") or mode
         elif kind == "goal":
@@ -325,6 +334,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             title_by = "auto" if title_auto else "user"
         elif kind == "compacted":
             session_id, handoff = None, record.get("handoff") or ""
+            switched = False  # a fresh session, begun on the account the chat is on
             if record.get("row"):
                 history.append(record["row"])
     recovery_start = len(history)
@@ -348,7 +358,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             "created": meta.get("at") or updated,
             "updated": updated, "interrupted": bool(active), "pending": pending, "has_base": has_base,
             "pending_turns": pending_turns, "recovery_rows": history[recovery_start:], "handoff": handoff,
-            "goal": goal}
+            "goal": goal, "account": account, "switched": switched}
 
 
 def _interrupted(active: dict) -> list[dict]:

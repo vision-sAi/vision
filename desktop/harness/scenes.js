@@ -185,6 +185,18 @@
   for (const pid of ["p2", "p3", "p4"]) { SCOUT_HTTP[`GET projects/${pid}/memory`] = { facts: [] }; }
   const openAtlas = { wait: 300, run: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Atlas")).click() };
   const sentOf = (type) => window.__sent.filter((f) => f.type === type);
+  // A computer whose /models names each tab's login (vision/accounts.py): Claude with three to pick from.
+  const LOGIN_MODELS = { "GET models": (query) => ({
+      tabs: [
+        { tab: "Claude", provider: "claude", models: [{ id: "opus", label: "Opus 5.5", description: "Most capable" }, { id: "sonnet", label: "Sonnet 5.5", description: "Fast and capable" }],
+          account: { id: "main", provider: "claude", kind: "login", label: "dom@example.com", plan: "Max" }, can_add: { login: true, key: true },
+          accounts: [{ id: "main", kind: "login", label: "dom@example.com", plan: "Max", default: true }, { id: "w1", kind: "login", label: "dom@work.example", plan: "Pro", default: false },
+                     { id: "k1", kind: "key", label: "API key ····4f2a", plan: "Pay per use", default: false }] },
+        { tab: "Codex", provider: "codex", models: [{ id: "gpt-5.5", label: "GPT-5.5", description: "" }], account: null },
+        { tab: "OpenRouter", provider: "openrouter", models: [{ id: "openrouter/x", label: "x", description: "" }],
+          account: { id: "main", provider: "openrouter", kind: "key", label: "API key ····9c1d", plan: "Pay per use" } }],
+      efforts: ["low", "medium", "high", "max"].map((e) => ({ id: e, label: e[0].toUpperCase() + e.slice(1), description: "" })),
+      current: query?.model || "opus", effort: "high" }) };
   const PROVIDERS = () => [
     { name: "claude", label: "Claude", product: "Claude Code", note: "via Claude Code · Claude Subscription", enabled: true, installed: true, signed_in: true, detail: "logged in", install_cmd: "curl …", install_url: "", login_cmd: ["claude", "auth", "login"] },
     { name: "codex", label: "Codex", product: "Codex", note: "via Codex CLI · ChatGPT Subscription", enabled: true, installed: true, signed_in: false, detail: "", install_cmd: "npm i -g @openai/codex", install_url: "", login_cmd: ["codex", "login"] },
@@ -479,6 +491,92 @@
         && document.querySelector(".set-body .chip-btn").textContent.includes("Opus 5.5") },
     ] },
 
+    // Settings › Accounts: each provider's logins and keys, the one new chats start on ticked, and the box any key goes in.
+    accounts: { ...base, http: {
+      "GET accounts": () => (window.__accounts ??= { signing_in: [], providers: [
+        { provider: "claude", label: "Claude", can_add: { login: true, key: true }, accounts: [
+          { id: "main", provider: "claude", kind: "login", label: "dom@example.com", plan: "Max", default: true, usage: { used_percent: 62, resets_at: Date.now() / 1000 + 3 * 3600, at: Date.now() / 1000 } },
+          { id: "w1", provider: "claude", kind: "login", label: "dom@work.example", plan: "Pro", default: false, usage: { used_percent: 8, resets_at: null, at: Date.now() / 1000 } },
+          { id: "k1", provider: "claude", kind: "key", label: "API key ····4f2a", plan: "Pay per use", default: false, usage: null }] },
+        { provider: "openrouter", label: "OpenRouter", can_add: { login: false, key: true }, accounts: [
+          { id: "main", provider: "openrouter", kind: "key", label: "API key ····9c1d", plan: "Pay per use", default: true, usage: null }] }] }),
+      "POST accounts/default": (_q, body) => { for (const p of window.__accounts.providers) if (p.provider === body.provider) for (const a of p.accounts) a.default = a.id === body.account; return window.__accounts; },
+      "POST accounts/remove": (_q, body) => { for (const p of window.__accounts.providers) if (p.provider === body.provider) p.accounts = p.accounts.filter((a) => a.id !== body.account); return window.__accounts; },
+      "POST accounts/login": () => { window.__accounts.signing_in = ["claude"]; window.__accounts.sign_in_pages = { claude: "https://claude.ai/oauth/authorize?code=true" }; return { started: true }; },
+      "POST accounts/login/cancel": () => { window.__accounts.signing_in = []; window.__accounts.sign_in_pages = {}; setTimeout(() => window.__emit("frame", { type: "accounts", ok: false, text: "" }), 20); return { cancelled: true }; },
+      "POST accounts/key": (_q, body) => { if (!body.key.startsWith("gsk_")) throw new Error("Vision can't tell whose key that is."); return { provider: "groq", label: "Groq", endpoint: true }; },
+    }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=accounts]" },
+      { wait: 200, check: "each provider lists its accounts, the default ticked", fn: () => {
+        const rows = [...document.querySelectorAll(".set-body .acct-row")];
+        return rows.length === 4 && rows[0].textContent.includes("dom@example.com") && rows[0].textContent.includes("Max")
+          && rows[0].textContent.includes("Session 62% used · resets") && !!rows[0].querySelector(".acct-on") && !rows[0].querySelector(".acct-remove")
+          && rows[1].querySelector(".chip-btn")?.textContent === "Use" && rows[2].textContent.includes("Billed by the token");
+      } },
+      { check: "a login can be added where the provider takes several, and only there", fn: () => document.querySelectorAll(".set-body .acct-add").length === 1 },
+      { run: () => document.querySelectorAll(".set-body .acct-row")[1].querySelector(".chip-btn").click() },
+      { wait: 200, check: "Use makes it the one new chats start on", fn: () => {
+        const sent = window.__http.find((r) => r.method === "POST" && r.path === "accounts/default");
+        return sent?.body.account === "w1" && !!document.querySelectorAll(".set-body .acct-row")[1].querySelector(".acct-on");
+      } },
+      { click: ".set-body .acct-add" },
+      { wait: 200, check: "a sign-in under way says it waits on the browser, with its page and a way out", fn: () => {
+        const row = document.querySelector(".set-body .acct-wait");
+        return !!row && !document.querySelector(".set-body .acct-add") && [...row.querySelectorAll("button")].map((b) => b.textContent).join() === "Open page,Cancel";
+      } },
+      { run: () => document.querySelector(".acct-wait button").click() },
+      { wait: 50, check: "Open page opens it in the browser again", fn: () => (window.__urls ?? []).join() === "https://claude.ai/oauth/authorize?code=true" },
+      { run: () => document.querySelector(".acct-wait button:last-child").click() },
+      { wait: 250, check: "Cancel gives it up and the button is back", fn: () => !document.querySelector(".set-body .acct-wait") && !!document.querySelector(".set-body .acct-add")
+        && window.__http.some((r) => r.path === "accounts/login/cancel" && r.body.provider === "claude") },
+      { run: () => { const i = document.querySelector(".acct-key"); i.value = "what-is-this"; i.dispatchEvent(new Event("input")); } },
+      { check: "a key nobody's says nothing yet", fn: () => document.querySelector(".acct-found").textContent === "" && !document.querySelector(".acct-key-row .primary").disabled },
+      { click: ".acct-key-row .primary" },
+      { wait: 150, check: "and Add says why not, under the box", fn: () => document.querySelector(".set-note.bad")?.textContent === "Vision can't tell whose key that is." },
+      { run: () => { const i = document.querySelector(".acct-key"); i.value = "sk-or-v1-0123456789abcdef"; i.dispatchEvent(new Event("input")); } },
+      { check: "a pasted key says whose it is", fn: () => document.querySelector(".acct-found").textContent === "OpenRouter" && !document.querySelector(".set-note.bad") },
+    ] },
+    // The model menu names the login the chat runs on, under the tabs, and opens the provider's accounts.
+    modellogin: { ...base, http: LOGIN_MODELS, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 200, check: "the login shows under the tabs, with its plan and no usage figure", fn: () => {
+        const row = document.querySelector("#popover .model-list:not([hidden]) .login-row");
+        return row?.textContent === "dom@example.comMax" && !row.classList.contains("fixed") && !row.classList.contains("key");
+      } },
+      { click: "#popover .model-list:not([hidden]) .login-row" },
+      { wait: 100, check: "it opens the provider's accounts, the chat's own ticked", fn: () => {
+        const items = [...document.querySelectorAll("#popover .login-picker .login-item")];
+        return items.length === 4 && items[0].classList.contains("on") && items[2].classList.contains("key") && items[3].textContent === "Add account…"
+          && document.querySelector("#popover .login-back").textContent === "Claude login for this chat" && !document.querySelector("#popover .efforts");
+      } },
+      { run: () => document.querySelectorAll("#popover .login-picker .login-item")[2].click() },
+      { wait: 100, check: "picking one moves this chat to it and the menu says so", fn: () => {
+        const row = document.querySelector("#popover .model-list:not([hidden]) .login-row");
+        return sentOf("account")[0]?.account === "k1" && !document.querySelector("#popover").hidden && !document.querySelector("#popover .login-picker") && row.textContent === "API key ····4f2aPay per use"
+          && row.classList.contains("key") && !!document.querySelector("#popover .efforts");
+      } },
+      { run: () => [...document.querySelectorAll("#popover .provider-tab")].find((t) => t.textContent === "OpenRouter").click() },
+      { wait: 400, check: "another provider's login is named too, with nothing to pick", fn: () => {
+        const row = document.querySelector("#popover .model-list:not([hidden]) .login-row");
+        return !document.querySelector("#popover").hidden && row?.textContent === "API key ····9c1dPay per use" && row.classList.contains("fixed");
+      } },
+      { run: () => [...document.querySelectorAll("#popover .provider-tab")].find((t) => t.textContent === "Claude").click() },
+      { wait: 400, check: "and back on its own tab the menu is as it was, the new login named", fn: () => !document.querySelector("#popover").hidden
+        && document.querySelector("#popover .model-list:not([hidden]) .login-row").textContent.startsWith("API key ····4f2a") },
+    ] },
+    // The pictures of it are scenes of their own, a step or two long: on the harness's virtual clock a menu's
+    // opening never plays out in a long scene, and the shot would catch it still invisible.
+    loginrow: { ...base, http: LOGIN_MODELS, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 200, check: "the menu opens with the login above the models", fn: () => document.querySelector("#popover .model-list:not([hidden])").firstElementChild.classList.contains("login-row") },
+    ] },
+    // …and the accounts it opens.
+    loginpicker: { ...base, http: LOGIN_MODELS, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 200, click: "#popover .model-list:not([hidden]) .login-row" },
+      { wait: 100, check: "the accounts replace the models until one is picked", fn: () => document.querySelectorAll("#popover .login-picker .login-item").length === 4 && !document.querySelector("#popover .model-lists") },
+    ] },
     models: { ...base, steps: [
       { wait: 300, click: "#model" },
       { wait: 200, check: "the model menu opens", fn: () => !document.querySelector("#popover").hidden },

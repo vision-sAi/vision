@@ -230,23 +230,28 @@ def _iso_ts(s) -> float | None:
         return None
 
 
-def claude_banked(timeout: float = 10) -> dict | None:
+def claude_banked(timeout: float = 10, account: str = "") -> dict | None:
     """Claude's redeemable usage-limit resets (the `/limit-reset` grants), read with Claude Code's
     own login: {"count", "expires_at", "label"}, or None when there are none or it can't be read."""
-    return claude_banked_from({"cedar_ember": _claude_grants(timeout)})
+    return claude_banked_from({"cedar_ember": _claude_grants(timeout, account)})
 
 
-def _claude_login() -> tuple[str, str | None] | None:
-    """Claude Code's OAuth token and organisation, or None when it's missing or expired. An expired
-    token is skipped rather than refreshed (refreshing rotates the login Claude Code itself uses)."""
+def _claude_login(account: str = "") -> tuple[str, str | None] | None:
+    """Claude Code's OAuth token and organisation for an account ("" = the default one), or None when
+    it's missing or expired, or the account is an API key. An expired token is skipped rather than
+    refreshed (refreshing rotates the login Claude Code itself uses)."""
     import json
     import os
 
+    from vision import accounts
     from vision.config import cli_logins_allowed
 
     if not cli_logins_allowed():
         return None
-    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    if accounts.describe("claude", account)["kind"] == "key":
+        return None  # a key has no plan to read
+    own = accounts.home_of("claude", account)  # another login's folder; None = Claude Code's own
+    home = own or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     try:
         with open(os.path.join(home, ".credentials.json"), encoding="utf-8") as f:
             oauth = json.load(f).get("claudeAiOauth") or {}
@@ -256,7 +261,7 @@ def _claude_login() -> tuple[str, str | None] | None:
     if not token or (expires and expires / 1000 < time.time()):
         return None
     org = None
-    state = os.path.join(home, ".claude.json") if os.environ.get("CLAUDE_CONFIG_DIR") else os.path.expanduser("~/.claude.json")
+    state = os.path.join(home, ".claude.json") if own or os.environ.get("CLAUDE_CONFIG_DIR") else os.path.expanduser("~/.claude.json")
     try:
         with open(state, encoding="utf-8") as f:
             org = (json.load(f).get("oauthAccount") or {}).get("organizationUuid")
@@ -275,7 +280,7 @@ def _claude_headers(token: str) -> dict:
     }
 
 
-def _claude_grants(timeout: float = 10) -> dict | None:
+def _claude_grants(timeout: float = 10, account: str = "") -> dict | None:
     """The raw `cedar_ember` block (grants with ids, usable_now, next_grant_id…). Undocumented
     endpoint. It rate-limits hard, so after a 429 it is left alone for CLAUDE_BANKED_COOLDOWN, and a
     failed or skipped read falls back to the last good answer if it is under CLAUDE_BANKED_MAX_AGE old."""
@@ -283,23 +288,23 @@ def _claude_grants(timeout: float = 10) -> dict | None:
     import urllib.error
     import urllib.request
 
-    login = _claude_login()
+    login = _claude_login(account)
     if not login:
-        return _claude_banked_cached()
+        return _claude_banked_cached(account)
     req = urllib.request.Request(CLAUDE_USAGE_URL, headers=_claude_headers(login[0]))
     global _claude_throttled_until
     if time.time() < _claude_throttled_until:
-        return _claude_banked_cached()
+        return _claude_banked_cached(account)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             body = json.load(r)
     except urllib.error.HTTPError as e:
         if e.code == 429:
             _claude_throttled_until = time.time() + CLAUDE_BANKED_COOLDOWN
-        return _claude_banked_cached()
+        return _claude_banked_cached(account)
     except Exception:
-        return _claude_banked_cached()
-    _claude_banked_save(body)
+        return _claude_banked_cached(account)
+    _claude_banked_save(body, account)
     return (body or {}).get("cedar_ember")
 
 
@@ -308,26 +313,30 @@ CLAUDE_BANKED_COOLDOWN = 60  # seconds to leave the endpoint alone after a 429
 _claude_throttled_until = 0.0
 
 
-def _claude_banked_file():
+def _claude_banked_file(account: str = ""):
+    """Each account's grants are its own: the default account keeps the old file name."""
+    from vision import accounts
     from vision.config import STATE_DIR
-    return STATE_DIR / "claude_banked.json"
+
+    account = accounts.resolve("claude", account)
+    return STATE_DIR / ("claude_banked.json" if account == accounts.default_id("claude") else f"claude_banked.{account}.json")
 
 
-def _claude_banked_save(body: dict) -> None:
+def _claude_banked_save(body: dict, account: str = "") -> None:
     """Keep only the grants block and when it was read; re-parsed on use so expiries still apply."""
     import json
     try:
-        f = _claude_banked_file()
+        f = _claude_banked_file(account)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"at": time.time(), "cedar_ember": (body or {}).get("cedar_ember")}), encoding="utf-8")
     except OSError:
         pass
 
 
-def _claude_banked_cached() -> dict | None:
+def _claude_banked_cached(account: str = "") -> dict | None:
     import json
     try:
-        saved = json.loads(_claude_banked_file().read_text(encoding="utf-8"))
+        saved = json.loads(_claude_banked_file(account).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(saved, dict) or time.time() - (saved.get("at") or 0) > CLAUDE_BANKED_MAX_AGE:
@@ -388,15 +397,16 @@ def codex_banked(rl: dict) -> dict | None:
 CLAUDE_RESET_URL = "https://api.anthropic.com/api/organizations/{org}/reset_rate_limits"
 
 
-def use_banked(provider: str, reset_id: str | None = None) -> dict:
+def use_banked(provider: str, reset_id: str | None = None, account: str = "") -> dict:
     """Spend one banked reset, the one `reset_id` names or else the provider's pick:
-    {"ok", "outcome", "message"}, the message worded for the person."""
+    {"ok", "outcome", "message"}, the message worded for the person. `account`: whose (a provider
+    with several, accounts.py); "" = its default one."""
     p = _provider(provider)
     spend = p.hook("use_banked") if p and p.banked_resets else None
     if spend is None:
         banked = " and ".join(q.label for q in map(_provider, _provider_names(banked_resets=True)))
         return {"ok": False, "outcome": "unsupported", "message": f"Only {banked} bank resets."}
-    return spend(reset_id)
+    return spend(reset_id, account=account) if p.logins else spend(reset_id)
 
 
 def _pick_claude_grant(block: dict, grant_id: str | None = None) -> tuple[dict | None, str | None]:
@@ -420,7 +430,7 @@ def _pick_claude_grant(block: dict, grant_id: str | None = None) -> tuple[dict |
     return None, "No Claude resets to use." if not grants else "Claude won't let that reset be used right now."
 
 
-def use_claude_reset(grant_id: str | None = None, timeout: float = 35) -> dict:
+def use_claude_reset(grant_id: str | None = None, timeout: float = 35, account: str = "") -> dict:
     """Claude Code's `/limit-reset` claim, with Claude Code's own login. Undocumented endpoint."""
     import json
     import urllib.error
@@ -431,13 +441,13 @@ def use_claude_reset(grant_id: str | None = None, timeout: float = 35) -> dict:
 
     if not cli_logins_allowed():
         return {"ok": False, "outcome": "unsupported", "message": "Using a Claude reset needs read_cli_logins = true under [brain]."}
-    login = _claude_login()
+    login = _claude_login(account)
     if not login:
         return {"ok": False, "outcome": "auth_error", "message": "Claude's login has lapsed. Send Claude a message so it refreshes, then try again."}
     token, org = login
     if not org:
         return {"ok": False, "outcome": "auth_error", "message": "Couldn't find your Claude organisation; run /login in Claude Code."}
-    block = _claude_grants()
+    block = _claude_grants(account=account)
     if not isinstance(block, dict) or block.get("eligible") is not True:
         return {"ok": False, "outcome": "unavailable", "message": "Couldn't read your Claude resets right now; try again in a minute."}
     grant, why = _pick_claude_grant(block, grant_id)
@@ -458,7 +468,7 @@ def use_claude_reset(grant_id: str | None = None, timeout: float = 35) -> dict:
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "outcome": "error", "message": f"Couldn't reach Claude: {e}"}
     finally:
-        _claude_forget()  # the grant count has (or may have) moved; the next read goes to the server
+        _claude_forget(account)  # the grant count has (or may have) moved; the next read goes to the server
     result = (reply or {}).get("result")
     messages = {
         "reset": "Claude's limits are reset.",
@@ -471,9 +481,9 @@ def use_claude_reset(grant_id: str | None = None, timeout: float = 35) -> dict:
             "message": messages.get(result, "Claude couldn't do the reset right now; try again later.")}
 
 
-def _claude_forget() -> None:
+def _claude_forget(account: str = "") -> None:
     try:
-        _claude_banked_file().unlink()
+        _claude_banked_file(account).unlink()
     except OSError:
         pass
 
@@ -500,8 +510,13 @@ def use_codex_reset(credit_id: str | None = None) -> dict:
 def _claude_data(brain) -> dict:
     from concurrent.futures import ThreadPoolExecutor
 
+    from vision import accounts
+
+    account = getattr(brain.cfg, "account", "")
+    if accounts.describe("claude", account)["kind"] == "key":
+        return {"windows": [], "banked": None, "source": "live", "notes": ["An API key is billed by the token: there are no plan limits to show."]}
     with ThreadPoolExecutor(max_workers=1) as pool:  # two slow reads, side by side
-        banked = pool.submit(claude_banked)
+        banked = pool.submit(claude_banked, 10, account)
         data = _claude_windows(brain)
         data["banked"] = banked.result()
     return data
@@ -527,7 +542,25 @@ def usage_seen(brain, since: float = 0) -> dict | None:
         at, windows = found.get("at") or 0, _codex_windows(found.get("rate_limits") or {})
     else:
         return None
-    return {"provider": provider, "windows": windows, "at": at} if windows and at >= since else None
+    return {"provider": provider, "account": _account_of(brain), "windows": windows, "at": at} if windows and at >= since else None
+
+
+def _account_of(brain) -> str:
+    """The account a brain runs on, for a provider that can have several; "" for any other."""
+    from vision import accounts
+
+    provider = getattr(brain, "provider", "")
+    return accounts.resolve(provider, getattr(getattr(brain, "cfg", None), "account", "")) if accounts.supported(provider) else ""
+
+
+def _row_key(provider: str, account: str = "") -> str:
+    """Where a provider's kept row lives: under its name for the default account (as before there were
+    several), under name@account for another."""
+    from vision import accounts
+
+    if not account or not accounts.supported(provider) or accounts.resolve(provider, account) == accounts.default_id(provider):
+        return provider
+    return f"{provider}@{accounts.resolve(provider, account)}"
 
 
 def _claude_windows(brain) -> dict:
@@ -543,7 +576,7 @@ def _claude_windows(brain) -> dict:
             reset = (m.group("reset") or "").replace(" (America/New_York)", "")
             windows.append(_window(label, float(m.group("pct")), _claude_reset_ts(reset) if reset else None, reset or None))
         return {"windows": windows, "source": "live"}
-    usage = brain.last_usage or brain.cached_usage()
+    usage = brain.last_usage or getattr(brain, "kept_usage", brain.cached_usage)()
     if not usage:
         return {"windows": [], "error": "No usage data yet. Ask Vision something first."}
     return {
@@ -633,22 +666,33 @@ def _grok_data() -> dict:
     return {"plan": sub.get("plan") or None, "windows": windows, "source": "live", "notes": notes}
 
 
-def usage_data(cfg, brain, provider: str) -> dict:
+def usage_data(cfg, brain, provider: str, account: str = "") -> dict:
     """One provider's subscription usage as plain data, the phone's shape of `/usage`:
-    {provider, plan, windows:[{label, used_percent, resets_at, resets}], banked:{count, expires_at, label}|None,
+    {provider, plan, account, windows:[{label, used_percent, resets_at, resets}], banked:{count, expires_at, label}|None,
     notes:[…], source, at, error}.
     A brain for another provider is created on the fly (its last thread resumed, so Codex can read
-    its rollout) without switching what answers the chat."""
+    its rollout) without switching what answers the chat; so is one for another account of the
+    chat's own provider (`account`; "" = the chat's, else the provider's default)."""
+    from vision import accounts
     from vision.models import provider_default, provider_label
 
     out: dict = {"provider": provider, "label": provider_label(provider), "plan": None, "windows": [], "banked": None, "notes": [], "source": None, "at": None, "error": None}
     try:
-        if brain is None or brain.provider != provider:
+        mine = brain is not None and brain.provider == provider
+        if mine and account and accounts.supported(provider) and accounts.resolve(provider, account) != _account_of(brain):
+            mine = False
+        if not mine:
             from dataclasses import replace
 
             from vision.brain import create_brain
 
-            brain = create_brain(replace(cfg.brain, model=provider_default(provider)), continue_session=True)
+            base = replace(cfg.brain, model=provider_default(provider), account=account)
+            if brain is not None and brain.provider == provider:
+                base.model = brain.cfg.model
+            brain = create_brain(base, continue_session=brain is None or brain.provider != provider)
+        if accounts.supported(provider):
+            who = accounts.describe(provider, getattr(brain.cfg, "account", ""))
+            out["account"], out["plan"] = who, who["plan"] or None
         p = _provider(provider)
         read = p.hook("usage") if p and p.has_usage else None
         if read is None:
@@ -721,53 +765,67 @@ def _stand_in(kept: dict, **more) -> dict:
     return {**kept["row"], "source": "snapshot", "at": kept["at"], **more}
 
 
-def usage_fresh(cfg, brain, provider: str) -> dict:
+def kept_session(provider: str, account: str = "") -> dict | None:
+    """An account's session window as last read ({"used_percent", "resets_at", "at"}), from the kept row
+    alone: nothing is fetched. None when it was never read, or too long ago to show."""
+    with _rows_lock:
+        kept = _kept(_row_key(provider, account))
+    windows = (kept or {}).get("row", {}).get("windows") or []
+    if not windows:
+        return None
+    return {"used_percent": windows[0].get("used_percent"), "resets_at": windows[0].get("resets_at"), "at": kept["at"]}
+
+
+def usage_fresh(cfg, brain, provider: str, account: str = "") -> dict:
     """usage_data, kept for the next asker. A read that failed, or only had an older snapshot to go by, answers
-    with the last good row instead: a CLI that timed out once must not blank the card."""
-    row = usage_data(cfg, brain, provider)
+    with the last good row instead: a CLI that timed out once must not blank the card. Each account of a
+    provider keeps a row of its own (`account`; "" = the chat's own, else the default one)."""
+    row = usage_data(cfg, brain, provider, account)
+    key = _row_key(provider, (row.get("account") or {}).get("id") or account)
     now = time.time()
     with _rows_lock:
-        kept = _kept(provider)
+        kept = _kept(key)
         good = bool(row.get("windows")) and not row.get("error")
-        if good and row.get("source") == "live":
-            _keep(provider, row, now)
+        if (good or row.get("notes")) and row.get("source") == "live":
+            _keep(key, row, now)
             return row
         if kept is None:
             return row  # nothing better to say than what it said
         at = row.get("at") or 0
         if good and at > kept["at"]:
-            _keep(provider, _over(kept["row"], row["windows"]), at)
-            kept = _rows[provider]
+            _keep(key, _over(kept["row"], row["windows"]), at)
+            kept = _rows[key]
         return _stand_in(kept)
 
 
-def usage_quick(cfg, brain, provider: str, wait: bool = False) -> dict:
+def usage_quick(cfg, brain, provider: str, wait: bool = False, account: str = "") -> dict:
     """One provider's row for an app, without the wait: the kept row while it is new; else a fresh read, shared by
     everyone asking meanwhile. A read slower than ROW_PATIENCE_S answers with the kept row and `pending`, unless
     `wait` or there is none."""
     from concurrent.futures import Future, TimeoutError as Slow
 
+    key = _row_key(provider, account or (_account_of(brain) if brain is not None and brain.provider == provider else ""))
     with _rows_lock:
-        kept = _kept(provider)
+        kept = _kept(key)
         if kept and time.time() - kept["at"] < ROW_FRESH_S and kept["row"].get("source") == "live":
             return {**kept["row"], "at": kept["row"].get("at") or kept["at"]}
-        read = _reads.get(provider)
+        read = _reads.get(key)
         if read is None:
-            read = _reads[provider] = Future()
+            read = _reads[key] = Future()
 
             def run(read=read) -> None:
                 try:
-                    row = usage_fresh(cfg, brain, provider)
+                    row = usage_fresh(cfg, brain, provider, account)
                 except BaseException as e:  # noqa: BLE001  the askers hear of it; the next one starts a new read
                     with _rows_lock:
-                        _reads.pop(provider, None)
+                        _reads.pop(key, None)
                     read.set_exception(e)
                     return
                 with _rows_lock:
-                    _reads.pop(provider, None)
+                    _reads.pop(key, None)
                 read.set_result(row)
 
-            threading.Thread(target=run, daemon=True, name=f"usage-{provider}").start()
+            threading.Thread(target=run, daemon=True, name=f"usage-{key}").start()
     try:
         return read.result(None if wait or kept is None else ROW_PATIENCE_S)
     except Slow:
@@ -779,10 +837,11 @@ def note_seen(seen: dict | None) -> None:
     just after never takes the ring back to an older figure."""
     if not seen:
         return
+    key = _row_key(seen["provider"], seen.get("account") or "")
     with _rows_lock:
-        kept = _kept(seen["provider"])
+        kept = _kept(key)
         if kept and seen["at"] > kept["at"]:
-            _keep(seen["provider"], _over(kept["row"], seen["windows"]), kept["at"])
+            _keep(key, _over(kept["row"], seen["windows"]), kept["at"])
 
 
 # ---------------------------------------------------------------- the conversation model's `usage` field

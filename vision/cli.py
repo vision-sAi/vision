@@ -212,6 +212,9 @@ def _switch_model(cfg: Config, brain, model: str, voice_mode: bool, effort: str 
     cfg.brain.effort, effort_note = coerce_effort(model, cfg.brain.effort)
     session_note = ""
     if new_provider != old_provider:
+        from vision import accounts
+
+        cfg.brain.account = accounts.default_id(new_provider) if accounts.supported(new_provider) else ""  # the old pick was the other provider's
         getattr(brain, "close", brain.cancel)()  # its kept process goes with it
         brain = create_brain(cfg.brain, voice_mode=voice_mode)
         session_note = f"new {provider_label(new_provider)} conversation"
@@ -840,6 +843,7 @@ HELP_TEXT = (
     "(Claude, Codex and Grok tabs; same provider resumes that thread, another provider continues it here) "
     "(/session <id> resumes one; /session id shows the current id) · "
     "[bold]/providers[/bold] choose which providers /model offers (/providers claude local to set them directly) · "
+    "[bold]/login[/bold] the account this chat runs on, when a provider has several (/login add signs in to another, /login <key> adds an API key) · "
     "[bold]/usage[/bold] subscription usage (/usage all for every provider; claude, codex or grok for one; add 'full' for detail) · "
     "[bold]/version[/bold] Vision and the Claude Code, Codex and Grok CLI versions (/version codex for one) · "
     "[bold]/update[/bold] update those CLIs with their own updaters (/update all, or claude, codex, grok) · "
@@ -924,6 +928,7 @@ def _menu_commands(cfg: Config, brain_ref: Callable[[], object]) -> list[SlashCo
     return [
         SlashCommand("model", "switch model for this session", models),
         SlashCommand("providers", "which providers /model offers", lambda: [(n, "") for n in providers_registry()]),
+        SlashCommand("login", "which account this chat runs on; add a login or an API key", lambda: [("add", "sign in to another account"), ("claude", "Claude's accounts")]),
         SlashCommand("effort", "reasoning effort for this session", efforts),
         SlashCommand("fast", "toggle faster, higher-usage inference", lambda: [("on", "use the fast service tier"), ("off", "use standard inference")]),
         SlashCommand("default", "choose and save the default model + effort", lambda: [("reset", f"back to {FACTORY_LABEL}")]),
@@ -1992,6 +1997,34 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                 link.post({"type": "error", "text": f"model switch failed: {e}"})
             return False
 
+    def use_account(account: str) -> bool:
+        """Run this chat on another account of its provider (vision/accounts.py), on the calling (worker)
+        thread. The conversation carries on (Brain.switch_account). True when it went through."""
+        from vision import accounts
+        from vision.turnjournal import recover
+
+        provider = brain.provider
+        if not hasattr(brain, "switch_account") or not accounts.supported(provider):
+            note(f"{provider_label(provider)} has one account here.")
+            return False
+        account = accounts.resolve(provider, account)
+        who = accounts.describe(provider, account)
+        if account == accounts.resolve(provider, cfg.brain.account):
+            note(f"already on {who['label']}")
+            return True
+        try:
+            records = turn_journal.read()
+            brain.switch_account(account, _handoff_text(brain, recover(records)["history"] if records else None))
+            journal_event("account", account=account)
+            warm_brain()
+            conversation.follow()  # talk mode spends the same plan
+            state["quota"] = None  # the new account's figure comes with its first turn
+            note(f"account → {who['label']}" + (f" ({who['plan']})" if who["plan"] else ""))
+            return True
+        except Exception as e:  # noqa: BLE001
+            note(f"[err]account switch failed: {e}[/err]")
+            return False
+
     def limit_turn(turn) -> bool:
         """Whether a failed turn ran into the provider's usage limit (rather than anything else)."""
         from vision.failover import limit_hit
@@ -2006,6 +2039,19 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         if joined() or failover.order(cfg.brain.failover) == "off":
             return False
         current = brain.provider
+        others = failover.other_accounts(current, cfg.brain.account) if hasattr(brain, "switch_account") else []
+        if others:
+            # The same models on another login or a key, with the conversation as it is: asked, never
+            # taken unasked (a key bills by the token).
+            q = failover.account_question(current, cfg.brain.account, others, failover.reset_time(brain))
+            journal_event("question", questions=[q])
+            answers = screen.ask_questions([q])
+            journal_event("answered", questions=[q], answers=answers)
+            picked = failover.chosen_account(answers, q, others)
+            if not picked or not use_account(picked):
+                return False
+            note("sending your message again")
+            return True
         options = failover.candidates(cfg, current, tried)
         if not options:
             note(f"[warn]{provider_label(current)}'s usage limit is hit and no other provider is set up here (/providers).[/warn]")
@@ -3433,6 +3479,78 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                         screen.app.invalidate()
 
                 background(opened)  # pw-dump can take a moment: not on the UI thread
+        elif cmd == "login":
+            from vision import accounts
+            from vision import providers as prov
+
+            words = arg.split()
+            provider = words.pop(0).lower() if words and words[0].lower() in prov.REGISTRY else brain.provider
+            rest = " ".join(words).strip()
+            label = provider_label(provider)
+
+            def after(fn, busy: str):
+                """A sign-in or a key check, off the screen's thread."""
+                if screen.busy:
+                    note("still replying — try /login once it has finished (Esc cancels)")
+                    return
+                screen.busy, screen.busy_label = True, busy
+
+                def go():
+                    try:
+                        fn()
+                    except accounts.AccountError as e:
+                        note(f"[warn]{e}[/warn]")
+                    finally:
+                        screen.busy, screen.busy_label = False, ""
+                background(go)
+
+            def add_login():
+                who = accounts.add_login(provider)
+                note(f"signed in as {who['label']}" + (f" ({who['plan']})" if who["plan"] else ""))
+                if provider == brain.provider and not joined():
+                    use_account(who["id"])
+
+            def add_key(key: str):
+                got = accounts.add_key(key)
+                if got.get("endpoint"):
+                    cfg.providers = load_config().providers
+                    clis.refresh_models(got["provider"], max_age=0)
+                    note(f"{got['label']} key added: its models are in /model")
+                    return
+                note(f"{got['label']} key added ({got['account']['label']})")
+                if got["provider"] == brain.provider and not joined():
+                    use_account(got["account"]["id"])
+
+            if rest and (accounts.recognise(rest) or rest.startswith(("sk-", "gsk_", "xai-"))):
+                after(lambda: add_key(rest), "checking the key…")
+            elif not accounts.supported(provider):
+                note(f"{label} has one account here; paste an API key after /login to add one of another provider.")
+            elif rest.lower() in ("add", "new"):
+                after(add_login, f"signing in to {label}: finish it in the browser…")
+            elif joined():
+                note("This chat runs on the server: pick its account in the app (the model menu).")
+            elif provider != brain.provider:
+                rows = ", ".join(a["label"] + (" (default)" if a["default"] else "") for a in accounts.listing(provider))
+                note(f"{label} accounts: {rows}. /login {provider} add signs in to another; /model to a {label} model to use one.")
+            else:
+                rows = accounts.listing(provider)
+                current = accounts.resolve(provider, cfg.brain.account)
+                ADD = "Add account…"
+                question = {
+                    "question": f"Which {label} account should this chat use?", "header": "Account", "multiSelect": False, "other": False,
+                    "options": [{"label": a["label"], "description": " · ".join(x for x in (a["plan"], "this chat" if a["id"] == current else "", "default" if a["default"] else "") if x)}
+                                for a in rows]
+                    + [{"label": ADD, "description": f"sign in to another {label} account in the browser (an API key: /login <key>)"}],
+                }
+
+                def picked(answers):
+                    pick = next(iter(answers.values()), "") if answers else ""
+                    if pick == ADD:
+                        after(add_login, f"signing in to {label}: finish it in the browser…")
+                    elif chosen := next((a["id"] for a in rows if a["label"] == pick), None):
+                        after(lambda: use_account(chosen), "switching…")
+
+                screen.open_questions([question], picked)
         elif cmd == "providers":
             from vision import providers as prov
             from vision.config import save_enabled_providers
