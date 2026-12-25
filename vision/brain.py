@@ -811,6 +811,10 @@ class Brain:
         # model has finished and only background work keeps the turn open, and with "" when it is at
         # work again. The terminal closes the reply meanwhile and lets messages straight in.
         self.on_background: Callable[[str], None] | None = None
+        # Given this turn's background commands (a background Bash, a Monitor) whenever one starts or ends:
+        # [{id, label, command, started, can_stop}], the oldest first.
+        self.on_jobs: Callable[[list[dict]], None] | None = None
+        self._job_tasks: dict[str, str] = {}  # those Claude Code can stop one by one: row id → its task_id
         self._agent_tasks: dict[str, str] = {}  # this turn's agent rows Claude Code can stop one by one: row id → its task_id
         # Given each edit tool's structured result (a file written or edited: filePath, type, structuredPatch,
         # originalFile), the main conversation's and its subagents' alike: checkpoints.EditRecorder records the files.
@@ -1105,6 +1109,7 @@ class Brain:
         got_result = False  # the `result` event arrived: the turn ran to its end
         agents: dict[str, AgentRun] = {}  # by the Agent call's tool_use_id
         self._agent_tasks = {}
+        self._job_tasks = {}
         agent_tasks: dict[str, AgentRun] = {}  # the same rows by their task_id: a resumed agent reports under SendMessage's id
         # An agent from an earlier turn woken by SendMessage: its task_started comes on that call's id
         # (a tool of ours) and its row is not in `agents`; its steps then arrive under the old Agent
@@ -1144,6 +1149,7 @@ class Brain:
         grace: list[threading.Timer | None] = [None]
         waits = [0]  # grace periods spent waiting for a queued steered message (see wait_then_close)
         shells: dict[str, threading.Timer] = {}
+        shells_since: dict[str, float] = {}
         # Claude reports a long command twice, first as a foreground task, then (if
         # moved) as a task_updated patch with only its task_id. Keep this state on
         # the reader thread, local to this turn even when the process is reused.
@@ -1162,12 +1168,25 @@ class Brain:
             n = len(shells)
             return f"{n} background job{'s' if n != 1 else ''} still running…"
 
+        def jobs_changed() -> None:
+            if not self.on_jobs:
+                return
+            jobs = []
+            for tid in list(shells):
+                call = tools.get(tid)
+                command = next((v for k, v in call.input if k == "command"), "") if call else ""
+                jobs.append({"id": tid, "label": (call.detail if call else "") or "Background job", "command": command,
+                             "started": shells_since.get(tid, 0.0), "can_stop": tid in self._job_tasks})
+            self.on_jobs(jobs)
+
         def shell_started(tid: str) -> None:
             if tid in shells:
                 return
+            shells_since[tid] = time.time()
             timer = shells[tid] = threading.Timer(SHELL_HOLD_MAX_S, shell_ended, args=(tid,))
             timer.daemon = True
             timer.start()
+            jobs_changed()
 
         def shell_ended(tid: str | None, notified: bool = False) -> None:
             """`notified`: its task_notification came, which Claude answers (a failed start or the hold's
@@ -1175,6 +1194,8 @@ class Brain:
             timer = shells.pop(tid or "", None)
             if timer is not None:
                 timer.cancel()
+                self._job_tasks.pop(tid or "", None)
+                jobs_changed()
                 owed[0] = owed[0] or (notified and not idle[0])
                 background_changed()
 
@@ -1555,6 +1576,9 @@ class Brain:
                     if ev.get("subtype") == "task_started" and tid in tools:
                         if ev.get("task_id"):
                             shell_tasks[ev["task_id"]] = tid
+                            self._job_tasks[tid] = ev["task_id"]
+                            if tid in shells:
+                                jobs_changed()  # it can be stopped from here on
                         if ev.get("is_backgrounded"):
                             shell_started(tid)
                         elif tid in pending and tid not in shells and tools[tid].name in ("Bash", "PowerShell"):
@@ -1947,7 +1971,13 @@ class Brain:
     def stop_agent(self, run_id: str) -> bool:
         """Stop one running agent and leave the rest, and the reply, alone. Its row closes when Claude Code says
         the task has ended, as for any other end. False when it isn't one this turn can stop."""
-        task = self._agent_tasks.get(run_id)
+        return self._stop_task(self._agent_tasks.get(run_id))
+
+    def stop_job(self, job_id: str) -> bool:
+        """Stop one background command, as stop_agent does an agent."""
+        return self._stop_task(self._job_tasks.get(job_id))
+
+    def _stop_task(self, task: str | None) -> bool:
         with self._lock:
             proc = self._proc
         if not task or proc is None or proc.poll() is not None or not self._stdin_open:

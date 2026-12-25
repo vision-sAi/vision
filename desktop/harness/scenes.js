@@ -275,6 +275,36 @@
   const memEditor = () => document.querySelector(".mem-edit");
 
   window.SCENES = {
+    // The reply is done and only a dev server keeps its turn open: the composer is free, the job has a strip over it.
+    backgroundjob: { chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
+      { wait: 200, frame: { type: "start", chat: "c1", text: "Start the dev server" } },
+      { frame: { type: "delta", chat: "c1", text: "It's up on port 5173. I'll say if it falls over." } },
+      { frame: { type: "jobs", chat: "c1", jobs: [{ id: "b1", label: "Start the dev server", command: "npm run dev", started: now - 252, can_stop: true }] } },
+      { wait: 300, check: "while the reply is written, Stop and the queue stay", fn: () => !document.querySelector("#stop").hidden && document.querySelector("#input").placeholder === "Queue a message" && !!document.querySelector("#dock > .jobs") },
+      { frame: { type: "background", chat: "c1", label: "1 background job still running…", elapsed_ms: 4200 } },
+      { wait: 300, check: "once only the job is left, the composer is as at rest", fn: () => document.querySelector("#stop").hidden && document.querySelector("#input").placeholder === "Message Vision" && !document.querySelector("#composer").classList.contains("busy") },
+      { check: "the reply reads as finished, with its time and no status line", fn: () => { const m = [...document.querySelectorAll(".msg.assistant")].pop(); return !m.classList.contains("streaming") && !m.querySelector(".status") && !!m.querySelector(".took"); } },
+      { check: "the job is one row over the composer, with its time and a stop", fn: () => { const j = document.querySelector("#dock > .jobs"); return j.nextElementSibling && document.querySelectorAll(".jobs .running-row").length === 1 && j.querySelector(".running-title").textContent === "Start the dev server" && /^4m/.test(j.querySelector(".running-spent").textContent) && getComputedStyle(j.querySelector("summary")).display === "none" && getComputedStyle(j.querySelector(".running-stop")).opacity === "1"; } },
+    ] },
+    backgroundjobs: { chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => { [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click(); } },
+      { wait: 200, frame: { type: "start", chat: "c1", text: "Start both" } },
+      { frame: { type: "delta", chat: "c1", text: "Both are running, and an agent is reading the logs." } },
+      { frame: { type: "agent", chat: "c1", id: "a1", kind: "Explore", label: "Read the logs", can_stop: true, at: 10 } },
+      { frame: { type: "jobs", chat: "c1", jobs: [{ id: "b1", label: "Start the dev server", command: "npm run dev", started: now - 252, can_stop: true }, { id: "b2", label: "Watch the build log", command: "tail -f build.log", started: now - 40, can_stop: true }] } },
+      { frame: { type: "background", chat: "c1", label: "1 agent still working…", elapsed_ms: 4200 } },
+      { wait: 300, check: "several fold under a count, agents with them", fn: () => document.querySelector(".jobs summary").textContent === "3 running in the background" && document.querySelectorAll(".jobs .running-row").length === 3 },
+      { key: ["#input", "Escape"] },
+      { wait: 100, check: "Esc leaves background work alone", fn: () => !window.__sent.map((x) => JSON.stringify(x)).some((s) => s.includes('cancel')) },
+      { run: () => document.querySelectorAll(".jobs .running-stop")[1].click() },
+      { wait: 100, check: "a row's stop stops that one only", fn: () => window.__sent.map((x) => JSON.stringify(x)).some((s) => s.includes("stop_job") && s.includes("b2")) && !window.__sent.map((x) => JSON.stringify(x)).some((s) => s.includes("cancel")) && document.querySelectorAll(".jobs .running-stop")[1].disabled },
+      { frame: { type: "background", chat: "c1", label: "", elapsed_ms: 4200 } },
+      { wait: 200, check: "the model at work again brings Stop back", fn: () => !document.querySelector("#stop").hidden && [...document.querySelectorAll(".msg.assistant")].pop().classList.contains("streaming") },
+      { frame: { type: "jobs", chat: "c1", jobs: [] } },
+      { frame: { type: "done", chat: "c1", text: "All done.", error: "", busy: false, duration_ms: 900 } },
+      { wait: 200, check: "nothing left, no strip", fn: () => !document.querySelector(".jobs") },
+    ] },
     // A message sent into a running reply splits it; the server still counts every step's place from the reply's start.
     steered: { chats: CHATS, history: { c1: [] }, steps: [
       { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },

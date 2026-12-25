@@ -215,7 +215,11 @@ export function doing(t: Json): string {
 function workedFor(t: Json): string {
   const going = t.began_at && !t.queued ? Math.max(0, Date.now() / 1000 - t.began_at) : 0;
   const s = Math.floor((t.worked_s ?? 0) + going);
-  if (!s && !t.began_at) return "";
+  return !s && !t.began_at ? "" : lasted(s);
+}
+
+export function lasted(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
   if (s < 60) return `${s}s`;
   return s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
 }

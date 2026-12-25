@@ -1492,6 +1492,35 @@ class SubagentTests(unittest.TestCase):
         self.assertEqual([m["request"] for m in sent if m["type"] == "control_request"], [{"subtype": "stop_task", "task_id": "t1"}])
         self.assertEqual((asked[0], rows[-1]), ((True, True, False), (True, True)))
 
+    def test_background_commands_are_listed_and_stopped_one_by_one(self):
+        brain = self._brain()
+        bash = {"type": "tool_use", "id": "bg", "name": "Bash", "input": {"command": "npm run dev", "description": "Start the dev server", "run_in_background": True}}
+        events = [
+            self._tool_start("bg", "Bash"),
+            {"type": "assistant", "message": {"role": "assistant", "content": [bash]}, "parent_tool_use_id": None},
+            {"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "bg", "task_type": "local_bash", "is_backgrounded": True},
+            self._tool_result("bg", text="Running in the background."),
+            *self._text("It's up."),
+            {"type": "result", "subtype": "success", "result": "It's up."},
+            {"type": "system", "subtype": "task_notification", "task_id": "b1", "tool_use_id": "bg", "status": "stopped"},
+            {"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-x"},
+            *self._text("Stopped."),
+            {"type": "result", "subtype": "success", "result": "Stopped."},
+        ]
+        proc = _Process(events)
+        proc.returncode = None
+        seen, asked = [], []
+        brain.on_jobs = seen.append
+        brain.on_background = lambda label: asked.append((brain.stop_job("bg"), brain.stop_job("nope"))) if label else None
+        with patch("subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"):
+            brain.ask("go")
+        self.assertEqual([[(j["id"], j["label"], j["command"], j["can_stop"]) for j in jobs] for jobs in seen],
+                         [[("bg", "Start the dev server", "npm run dev", False)], [("bg", "Start the dev server", "npm run dev", True)], []])
+        sent = [json.loads(line) for line in proc.stdin.value.splitlines()]
+        self.assertEqual([m["request"] for m in sent if m["type"] == "control_request"], [{"subtype": "stop_task", "task_id": "b1"}])
+        self.assertEqual(asked, [(True, False)])
+        self.assertFalse(brain.stop_job("bg"))
+
     def test_a_task_worker_takes_an_update_and_its_last_result_stands(self):
         brain = self._brain()
         brain.task_mode = True

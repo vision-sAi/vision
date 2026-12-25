@@ -729,6 +729,12 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .running-spent { flex: none; margin-left: auto; padding-left: 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .running-stop { flex: none; width: 24px; height: 24px; opacity: 0; transition: opacity 0.12s; }
 .running-row:hover .running-stop, .running-stop:focus-visible { opacity: 1; }
+/* A chat's background work: each row's stop is the only one there is, so it always shows. */
+.jobs { flex: none; margin-bottom: 6px; border-top: 0; }
+.jobs.alone summary { display: none; }
+.jobs .running-open:hover { background: none; }
+.jobs .running-stop { opacity: 1; }
+.jobs .running-stop:disabled { opacity: 0.4; }
 .running-threads .state.running::after { animation-delay: var(--spun, 0s); }
 .state.waiting::after { content: ""; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--dim); }
 .card-body { display: none; margin: 3px 0 6px 8px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--code); }
