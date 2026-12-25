@@ -15,12 +15,13 @@ export interface Tool {
 }
 export interface Agent {
   id: string; kind: string; label: string; done: boolean; failed: boolean; tools: number; model: string;
-  prompt: string; summary: string; steps: { tool: string; detail: string }[]; at?: number;
+  prompt: string; summary: string; steps: { tool: string; detail: string }[]; at?: number; canStop?: boolean;
 }
 export interface Msg {
   role: "user" | "assistant" | "note" | "shell";
   text: string;
   streaming?: boolean;
+  resting?: boolean;        // still open, but the reply is finished: only background work keeps it so. Reads as finished
   status?: string;
   error?: string;
   login?: string;           // the error is that this provider isn't signed in: offer to sign in
@@ -106,7 +107,7 @@ export function agentOf(a: Json): Agent {
   return {
     id: a.id ?? "", kind: a.kind ?? "agent", label: a.label ?? "", done: !!a.done, failed: !!a.failed,
     tools: a.tools ?? 0, model: a.model ?? "", prompt: a.prompt ?? "", summary: a.summary ?? "",
-    steps: Array.isArray(a.steps) ? a.steps : [], at: typeof a.at === "number" ? a.at : undefined,
+    steps: Array.isArray(a.steps) ? a.steps : [], at: typeof a.at === "number" ? a.at : undefined, canStop: !!a.can_stop,
   };
 }
 
@@ -515,7 +516,8 @@ function editInPlace(box: HTMLElement, m: Msg, resend: (m: Msg, text: string) =>
 }
 
 export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
-  const box = el("div", `msg ${m.role}` + (m.streaming ? " streaming" : ""));
+  const live = m.streaming && !m.resting;
+  const box = el("div", `msg ${m.role}` + (live ? " streaming" : ""));
   if (m.role === "user") {
     if (m.images?.length) {
       const files = el("div", "sent-files");
@@ -559,7 +561,7 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
   // While a tool or agent runs, its own row carries the spinner and says what it is doing: a second
   // line under it ("using Bash…") only repeated that.
   const toolRunning = m.tools.some((t) => !t.done) || m.agents.some((a) => !a.done);
-  if (m.streaming && !toolRunning) {
+  if (live && !toolRunning) {
     const s = el("div", "status");
     s.append(el("span", "spark"), document.createTextNode(m.status || "Thinking…"));
     box.append(s);
@@ -574,7 +576,7 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
     }
     box.append(e);
   }
-  if (!m.streaming && (m.text || m.error)) {
+  if (!live && (m.text || m.error)) {
     const bar = el("div", "actions");
     bar.append(copyButton(() => m.text));
     if (actions.readAloud && m.text) {
