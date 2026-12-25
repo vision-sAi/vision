@@ -19,6 +19,7 @@ a phone → machine frame without one goes to the most recently active chat.
                      hello has `phone_actions`)
                    mode {chat, mode} ("auto" or "plan", as /mode in the terminal; refused while the chat is replying)
                    stop_agent {chat, id} (stop one running agent, a row whose frame said `can_stop`; the reply and the rest go on)
+                   stop_job {chat, id} (the same for one background command, a `jobs` row that said `can_stop`)
                    compact {chat} (summarise the conversation and carry on from the summary in a fresh session of the same
                      brain, so its context empties; refused, as a toast, while the chat is replying. It runs like a turn:
                      start {note}, status, done {compacted: true}; GET /history keeps a {role: "note", compacted: true} row)
@@ -36,6 +37,8 @@ a phone → machine frame without one goes to the most recently active chat.
                      line to show ("3 agents still working…"), "" otherwise: `busy` stays true and elapsed_ms holds still)
                      `steers`: [{text, at, agents, tools, ms}] the messages the running reply has taken in, so an app that
                      was away for a `steered` frame can still show them, each where it went in
+                   jobs {jobs: [{id, label, command, started, can_stop}]} (the turn's background commands still running, whenever
+                     one starts or ends; the chat frame has them as `jobs` too)
                    background {label, elapsed_ms} (that line changed, or "": the model is at work again)
                    project {project: {id, title, goal, instructions, workdirs, folder, chat, status, settings, threads,
                      tokens_out, scout, mood, leash, …}} (a project made or changed: projects.py; `threads`: how many
@@ -819,6 +822,7 @@ class Chat:
         self._started = 0.0  # when the running reply part began (summary's elapsed_ms), moved on by time spent waiting on a question
         self._asked = 0.0  # when the open question was asked: elapsed_ms holds still from here until it is answered
         self._held, self._held_at = "", 0.0  # only background work is left, and since when: the clock holds still for it too (_hold)
+        self._jobs: list[dict] = []  # the background commands this turn has running (Brain.on_jobs)
         self._parts: list[int] = []  # ms each earlier part of this turn's reply took (a steered message starts the next)
         self._question: Future | None = None
         self._questions: list[dict] = []
@@ -1120,6 +1124,7 @@ class Chat:
             # how long the running reply has taken so far, for a phone that opens mid-reply (its timer goes on from here)
             "elapsed_ms": _elapsed_ms(self),
             "background": self._held if self.busy else "",  # the reply is done, only agents or jobs are left
+            "jobs": list(self._jobs) if self.busy else [],
             "steers": list(self._marks) if self.busy else [],  # messages this reply has taken in, and where
             "queued": self._sent + [item[0] for item in self._pending],  # a phone opened cold gets its queued bubbles back
             "sent": list(self._sent),  # of those, already in Claude's hands: it takes them at its next step and they can't be taken back
@@ -1336,6 +1341,10 @@ class Chat:
         self.log(f"» {text[:80]}{'…' if len(text) > 80 else ''}")
         self.post({"type": "steered", "text": text})
         self.hub.post(self.summary())  # out of every client's queue, now that it sits in the reply
+
+    def _jobs_changed(self, jobs: list[dict]) -> None:
+        self._jobs = jobs
+        self.post({"type": "jobs", "jobs": jobs})
 
     def talks_over(self) -> bool:
         """A call's turn is running (the conversation model, often waiting on agents it launched): what
@@ -1807,7 +1816,7 @@ class Chat:
         self.log(f"› {(note or text)[:80]}{'…' if len(note or text) > 80 else ''}")
         started = self._started = time.time()
         self._parts = []
-        self._held, self._held_at = "", 0.0
+        self._held, self._held_at, self._jobs = "", 0.0, []
         self._note_switch()
         self.post({"type": "start", "text": text, "speak": speak, **({"note": note} if note is not None else {})})
         self.hub.post(self.summary())
@@ -1909,6 +1918,7 @@ class Chat:
         self._alone_text = ""
         self.brain.on_steer_taken = self._steer_landed
         self.brain.on_background = lambda label: _hold(self, label)
+        self.brain.on_jobs = self._jobs_changed
         prompt = goals.first_prompt(wanted) if wanted else text
         if self.project:
             # The coordinator sees the project as it is now: its threads, memory and Library. The brain gets
@@ -1954,7 +1964,8 @@ class Chat:
             self.post({"type": "audio_end"})
         self._wire = None
         self._driver = None
-        self.brain.on_steer_taken = self.brain.on_background = None
+        self.brain.on_steer_taken = self.brain.on_background = self.brain.on_jobs = None
+        self._jobs = []
         untaken = self.brain.take_untaken_steers() if hasattr(self.brain, "take_untaken_steers") else []
         self._sent = []
         for t in reversed(untaken):  # the turn ended before Claude took them in: they run next instead
@@ -4573,6 +4584,10 @@ class Hub:
             stop = getattr(getattr(chat, "_driver", None), "stop_agent", None)
             if stop is None or not await asyncio.to_thread(stop, str(msg.get("id") or "")):
                 await ws.send_json({"type": "toast", "text": "That agent can't be stopped by itself."})
+        elif kind == "stop_job":
+            stop = getattr(getattr(chat, "_driver", None), "stop_job", None)
+            if stop is None or not await asyncio.to_thread(stop, str(msg.get("id") or "")):
+                await ws.send_json({"type": "toast", "text": "That job can't be stopped by itself."})
         elif kind == "close":
             await self.close_from_app(chat)
         elif kind == "pin":

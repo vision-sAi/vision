@@ -982,6 +982,7 @@ class MultiChatTests(unittest.TestCase):
         def ask(brain, prompt, on_text=None, on_agent=None, **kw):
             on_agent(AgentRun("a1", "Explore", "look"))
             on_text("On it.")
+            brain.on_jobs([{"id": "b1", "label": "Dev server", "command": "npm run dev", "started": 1.0, "can_stop": True}])
             brain.on_background("1 agent still working…")
             wake.wait(5)
             brain.on_background("")
@@ -998,6 +999,7 @@ class MultiChatTests(unittest.TestCase):
              patch.object(_StubBrain, "ask", ask), \
              patch.object(_StubBrain, "can_stop_agent", lambda self, i: True, create=True), \
              patch.object(_StubBrain, "stop_agent", lambda self, i: stopped.append(i) or True, create=True), \
+             patch.object(_StubBrain, "stop_job", lambda self, i: stopped.append(i) or True, create=True), \
              patch("vision.cli._turn_brain", lambda brain, conv, voice, text="", **kw: brain):
             with TestClient(server.create_app(hub)) as tc, tc.websocket_connect("/ws", headers=auth) as ws:
                 chat = ws.receive_json()["chats"][0]["chat"]
@@ -1015,6 +1017,13 @@ class MultiChatTests(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 self.assertEqual(stopped, ["a1"])
+                self.assertEqual([j["id"] for j in later["jobs"]], ["b1"])
+                ws.send_json({"type": "stop_job", "chat": chat, "id": "b1"})
+                for _ in range(50):
+                    if len(stopped) > 1:
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(stopped, ["a1", "b1"])
                 wake.set()
                 self.assertEqual(self._drain(ws, lambda ev, _: ev["type"] == "background")[-1]["label"], "")
                 self.assertEqual(tc.get("/chats", headers=auth).json()[0]["background"], "")

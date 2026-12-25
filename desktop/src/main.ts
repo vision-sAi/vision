@@ -160,6 +160,7 @@ function liveFrom(c: Json): Msg[] {
   if (c.user_text) out.push({ role: "user", text: c.user_text, tools: [], agents: [] });
   out.push({
     role: "assistant", text: c.partial ?? "", streaming: true, status: "Working…",
+    resting: !!c.background, durationMs: c.background ? c.elapsed_ms : undefined,
     tools: (c.tools ?? []).map(toolOf), agents: (c.agents ?? []).map(agentOf),
   });
   return out;
@@ -201,6 +202,10 @@ function settle(m: Msg) {
   m.text += h.text;
   held.delete(m);
 }
+
+/** The model is writing or working. A finished reply that only background work keeps open isn't: the server takes a
+ * message straight in, so the composer is as it is at rest and the work has its own strip (drawJobs). */
+const replying = (c?: Json): boolean => !!c?.busy && !c.background;
 
 function streamingMsg(chat: string): Msg | undefined {
   const list = transcripts.get(chat);
@@ -372,7 +377,7 @@ function handle(ev: Json) {
   switch (kind) {
     case "start": {
       const c = chats.get(chat);
-      if (c) { c.busy = true; }
+      if (c) { c.busy = true; c.background = ""; c.jobs = []; }
       if (c && !ofScout(c) && (ev.text || ev.note === undefined)) unread.began(placeOf(chat)); // a note alone: compacting, not a reply
       if (chat === active) { drawDock(); drawScout(); }
       if (!list) break;
@@ -397,7 +402,7 @@ function handle(ev: Json) {
       const m = streamingMsg(chat);
       if (!list || !m) break;
       settle(m);
-      m.streaming = false; m.status = "";
+      m.streaming = m.resting = false; m.status = "";
       const taken = splitAttachments(ev.text ?? "");
       list.push({ ...blank("user", taken.text), images: taken.images });
       list.push({ ...blank("assistant"), streaming: true, status: "Working…", from: (m.from ?? 0) + Array.from(m.text).length });
@@ -409,6 +414,24 @@ function handle(ev: Json) {
         c.sent = (c.sent || []).filter((t: string) => t !== ev.text);
       }
       break;
+    }
+    case "background": {
+      const c = chats.get(chat), m = streamingMsg(chat);
+      if (c) c.background = ev.label ?? "";
+      if (m) {
+        if (ev.label) settle(m);
+        m.resting = !!ev.label;
+        m.durationMs = ev.label ? ev.elapsed_ms : undefined;
+        if (!ev.label) m.status = "Working…";
+      }
+      if (chat === active) drawDock();
+      break;
+    }
+    case "jobs": {
+      const c = chats.get(chat);
+      if (c) c.jobs = ev.jobs ?? [];
+      if (chat === active) drawJobs();
+      return;
     }
     case "status": { const m = streamingMsg(chat); if (m) m.status = ev.label || (ev.tool ? `Using ${ev.tool}…` : "Working…"); break; }
     case "tool": {
@@ -439,14 +462,14 @@ function handle(ev: Json) {
       const m = streamingMsg(chat);
       if (m) {
         settle(m);
-        m.streaming = false; m.status = "";
+        m.streaming = m.resting = false; m.status = "";
         if (!m.text && ev.text) m.text = ev.text;
         m.error = ev.error || undefined;
         m.login = ev.login || undefined;
         m.durationMs = ev.duration_ms;
       }
       const c = chats.get(chat);
-      if (c) c.busy = !!ev.busy;
+      if (c) { c.busy = !!ev.busy; c.background = ""; c.jobs = []; }
       if (c && !ofScout(c) && !ev.busy && ev.compacted === undefined) unread.ended(placeOf(chat), inFront(chat));
       questions.delete(chat);
       if (!document.hasFocus() && !ev.busy && !ev.compacted) {
@@ -1131,6 +1154,7 @@ function drawTranscript(jump: boolean) {
   });
   drawQueued();
   drawThreads();
+  drawJobs();
   stuck = pinned;
   if (pinned) box.scrollTop = box.scrollHeight;
   follow.disconnect();
@@ -1161,7 +1185,7 @@ function drawThreads() {
   const reviews = p ? agents.reviewsIn(p.id) : [];
   const recent = p ? agents.threadsOf(p.id).filter(t => t.landed && Date.now() / 1000 - t.landed < 5) : [];
   const total = list.length + reviews.length + recent.length;
-  let wrap = box.querySelector<HTMLDetailsElement>(":scope > .running-threads");
+  let wrap = box.querySelector<HTMLDetailsElement>(":scope > .running-threads:not(.jobs)");
   const keys = new Set(list.map((t) => `${p!.id}/${t.id}`));
   for (const k of runningRows.keys()) if (!keys.has(k)) runningRows.delete(k);
   clearInterval(runningClock);
@@ -1215,6 +1239,92 @@ function drawThreads() {
   if (rows.length !== container.children.length || rows.some((r, i) => container.children[i] !== r)) container.replaceChildren(...rows);
 }
 
+interface Job { id: string; title: string; doing: string; hint: string; started: number; stop: Json | null }
+
+/** What the open chat has running in the background: its commands all along, and its agents once the reply itself is
+ * done (until then their rows in the reply say it). What can't be stopped alone goes with the whole turn. */
+function jobsIn(chat: string): Job[] {
+  const c = chats.get(chat);
+  if (!c?.busy) return [];
+  const all = c.background ? { type: "cancel", chat } : null; // while it replies, the Stop button is there for that
+  const jobs: Job[] = (c.jobs ?? []).map((j: Json) => ({
+    id: j.id, title: j.label, doing: "running in the background", hint: j.command || j.label, started: j.started ?? 0,
+    stop: j.can_stop ? { type: "stop_job", chat, id: j.id } : all,
+  }));
+  if (!c.background) return jobs;
+  for (const a of (transcripts.get(chat) ?? []).slice(liveStart.get(chat) ?? 0).flatMap((m) => m.agents)) {
+    if (!a.done) jobs.push({ id: a.id, title: a.label || a.kind, doing: "agent working", hint: a.prompt || a.label, started: 0,
+      stop: a.canStop ? { type: "stop_agent", chat, id: a.id } : all });
+  }
+  // A workflow, a chat in a terminal or an older server says only how much is left.
+  if (!jobs.length) jobs.push({ id: "all", title: String(c.background).replace(/…$/, ""), doing: "", hint: "", started: 0, stop: all });
+  return jobs;
+}
+
+const jobRows = new Map<string, HTMLElement>(); // "<chat>/<job>" → its row, kept so its spinner turns on undisturbed
+const stoppingJobs = new Set<string>();
+let jobsClock = 0;
+
+/** The strip over the composer for background work, as a scout's page has for its threads. One job is just its row. */
+function drawJobs() {
+  const chat = active && !draft && view !== "agents" ? active : null;
+  const jobs = chat ? jobsIn(chat) : [];
+  const box = $("dock");
+  let wrap = box.querySelector<HTMLDetailsElement>(":scope > .jobs");
+  const keys = new Set(jobs.map((j) => `${chat}/${j.id}`));
+  for (const k of jobRows.keys()) if (!keys.has(k)) { jobRows.delete(k); stoppingJobs.delete(k); }
+  clearInterval(jobsClock);
+  if (!jobs.length) { wrap?.remove(); return; }
+  if (!wrap) {
+    wrap = document.createElement("details");
+    wrap.className = "running-threads jobs";
+    wrap.append(el("summary"), el("div", "running-list"));
+    const summary = wrap.firstElementChild as HTMLElement, made = wrap;
+    summary.onclick = () => localStorage.setItem("jobs-folded", made.open ? "yes" : "no"); // `open` is still what it was
+    box.prepend(wrap);
+  }
+  const alone = jobs.length === 1;
+  wrap.classList.toggle("alone", alone);
+  wrap.open = alone || localStorage.getItem("jobs-folded") !== "yes";
+  wrap.firstElementChild!.textContent = `${jobs.length} running in the background`;
+  const rows = jobs.map((j) => {
+    const k = `${chat}/${j.id}`;
+    let row = jobRows.get(k);
+    if (!row) {
+      row = el("div", "running-row");
+      const what = el("div", "running-open");
+      what.append(el("span", "state running"), el("span", "running-title"), el("span", "running-doing"), el("span", "running-spent"));
+      const stop = el("button", "icon-btn running-stop");
+      stop.append(icon("Square", 12));
+      row.append(what, stop);
+      jobRows.set(k, row);
+    }
+    const stopping = stoppingJobs.has(k);
+    row.title = j.hint;
+    row.querySelector(".running-title")!.textContent = j.title;
+    row.querySelector(".running-doing")!.textContent = stopping ? "stopping…" : j.doing;
+    const stop = row.querySelector<HTMLButtonElement>(".running-stop")!;
+    stop.hidden = !j.stop;
+    stop.disabled = stopping;
+    stop.title = j.stop?.type === "cancel" && !alone ? "Stop everything still running" : "Stop it";
+    stop.setAttribute("aria-label", `${stop.title}: ${j.title}`);
+    stop.onclick = () => {
+      send(j.stop!);
+      stoppingJobs.add(k);
+      setTimeout(() => { if (stoppingJobs.delete(k)) drawJobs(); }, 8000); // it didn't go: offer it again
+      drawJobs();
+    };
+    return row;
+  });
+  const tick = () => jobs.forEach((j, i) => {
+    rows[i].querySelector(".running-spent")!.textContent = j.started ? agents.lasted(Date.now() / 1000 - j.started) : "";
+  });
+  tick();
+  jobsClock = window.setInterval(tick, 1000);
+  const list = wrap.lastElementChild!;
+  if (rows.length !== list.children.length || rows.some((r, i) => list.children[i] !== r)) list.replaceChildren(...rows);
+}
+
 /** Messages waiting for the running reply to finish, as the server lists them. */
 function drawQueued() {
   const box = $("transcript");
@@ -1230,7 +1340,7 @@ function drawQueued() {
     if (i >= 0) {
       // Already in Claude's hands (it takes it at its next step): there is no taking it back.
       sent.splice(i, 1);
-      m.append(el("div", "link small", "Sent, goes in at the next step"));
+      if (replying(chats.get(active!))) m.append(el("div", "link small", "Sent, goes in at the next step"));
     } else {
       const undo = el("button", "link small", "Remove from queue");
       undo.onclick = () => send({ type: "unqueue", chat: active, text });
@@ -1354,10 +1464,11 @@ function drawDock() {
   syncComposer();
   const c = active ? chats.get(active) : undefined;
   const busy = !!c?.busy;
-  $("stop").hidden = !busy;
-  $("composer").classList.toggle("busy", busy);
+  const working = replying(c);
+  $("stop").hidden = !working;
+  $("composer").classList.toggle("busy", working);
   const scout = view === "scout" ? scouts.project(scouts.current) : undefined;
-  $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : busy ? "Queue a message"
+  $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : working ? "Queue a message"
     : scout ? agents.waitsForReview(scout) && agents.reviewsIn(scout.id).length ? "Ask about it, or say what to change…" : `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
   // A new chat's folder is a chip in the composer's bar ("Home" for ~, else the folder's own name; the full path
   // on hover); an open chat's shows in the header and the + menu.
@@ -1373,7 +1484,7 @@ function drawDock() {
   // Model and mode hold still while a reply runs: they grey out rather than refuse a click.
   $<HTMLButtonElement>("model").disabled = busy && !draft;
   $<HTMLButtonElement>("mode").disabled = busy && !draft;
-  $("model").title = busy && !draft ? "Switch models once this reply has finished" : "Model and effort";
+  $("model").title = busy && !draft ? `Switch models once ${working ? "this reply" : "the background work"} has finished` : "Model and effort";
   // Auto is the norm and shows nothing; Plan, which changes what a send does, is a green chip by the + and the
   // composer glows green, as on the phone.
   const plan = (draft ? draft.mode : c?.mode ?? "auto") === "plan";
@@ -1384,6 +1495,7 @@ function drawDock() {
   $<HTMLButtonElement>("attach").disabled = !draft && !c;
   drawSendReady();
   drawAttachments();
+  drawJobs();
 }
 
 /** Whether Plan is on for what the composer sends to. */
@@ -2216,7 +2328,7 @@ function act(action: string) {
     case "history": history.open(); break;
     case "toggle_sidebar": toggleSidebar(); break;
     case "model": openModels(); break;
-    case "stop": if (active && chats.get(active)?.busy) send({ type: "cancel", chat: active }); break;
+    case "stop": if (active && replying(chats.get(active))) send({ type: "cancel", chat: active }); break;
     case "open_terminal": {
       const c = active && !draft && view !== "agents" ? chats.get(active) : undefined;  // on a scout's page, its chat
       if (!c) toast("Open a chat first.");
@@ -2389,7 +2501,7 @@ function drawSendReady() {
   const composer = $("composer");
   composer.classList.toggle("blank", empty);
   // Nothing to send and nothing running: the round button is a call (the phone's), else it sends.
-  const busy = !!(active && !draft && chats.get(active)?.busy);
+  const busy = !!active && !draft && replying(chats.get(active));
   composer.classList.toggle("offers-call", empty && !busy && !call.on() && mic.offered());
 }
 
