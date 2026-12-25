@@ -34,7 +34,11 @@ import {
 
 interface Question { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }
 /** A new chat not yet on the server: it is opened there when its first message goes. */
-interface Draft { workdir: string; folder: string; model?: string; effort?: string; provider?: string; modelLabel: string; mode: string }
+interface Draft {
+  workdir: string; folder: string; model?: string; effort?: string; provider?: string; modelLabel: string; mode: string;
+  /** The account picked for it per provider (the model menu's login row); a provider not here starts on its default. */
+  accounts?: Record<string, string>;
+}
 
 const chats = new Map<string, Json>();          // chat id → its latest summary (`chat` frame)
 const transcripts = new Map<string, Msg[]>();   // chat id → what the window shows
@@ -361,6 +365,10 @@ function handle(ev: Json) {
     case "toast":
       toast(ev.text ?? "");
       return;
+    case "accounts":  // an account was added, removed or made the default (here or from another window)
+      if (ev.text) toast(ev.text);
+      settings.refresh("accounts");
+      return;
   }
   if (!chat) return;
   call.frame(kind, ev);
@@ -606,6 +614,7 @@ function effortTitle(level: string): string {
 /** The provider a model runs on, from the tab it is listed under ("Codex"); a server of your own says it in the id ("ollama/qwen3"). */
 function modelProvider(data: Json, model: string): string | undefined {
   const tab = (data.tabs ?? []).find((t: Json) => (t.models ?? []).some((m: Json) => m.id === model));
+  if (tab?.provider) return tab.provider;  // the computer names it; the rest is for one that doesn't yet
   const name = String(tab?.tab ?? "").toLowerCase();
   return ["claude", "codex", "grok", "local"].includes(name) ? name : model?.includes("/") ? model.split("/")[0] : undefined;
 }
@@ -1668,11 +1677,22 @@ function popover(anchor: HTMLElement, content: HTMLElement, width = 320, align: 
   pop.classList.add("bloom");
 }
 
+/** What the model menu's login row can do: which providers' accounts can be picked here, the pick, and where more are added. */
+interface ModelLogins {
+  can(provider: string): boolean;
+  pick(provider: string, account: string): void;
+  manage(): void;
+  /** Whose pick it is, as the picker's heading says it: "this chat", "the new chat". */
+  whose: string;
+}
+
 /**
  * A model and effort menu by `anchor`: `data` is what /models or /defaults answers, `levels` the efforts a
- * model offers, and `pick` gets each choice (with its label) as it is made.
+ * model offers, and `pick` gets each choice (with its label) as it is made. Under the tabs each provider names
+ * the login or key it runs on (a tab's `account`), always; with `logins` it opens the accounts to pick from.
  */
-function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => Promise<Json>, pick: (model: string, effort: string, label: string) => void) {
+function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => Promise<Json>, pick: (model: string, effort: string, label: string) => void,
+                   logins?: ModelLogins) {
   let model: string = data.current;
   let effort: string = data.effort;
   let lastEfforts: Json[] = data.efforts ?? [];
@@ -1723,6 +1743,66 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     efforts.append(track);
     show();
   };
+  // The login a provider runs on, under its tab: who it is and their plan (a key says it is one), and with
+  // several to pick from, the way to them.
+  const loginRow = (tab: Json): HTMLElement => {
+    const a: Json = tab.account;
+    const open = !!logins && Array.isArray(tab.accounts) && logins.can(tab.provider);
+    const row = el("button", "menu-item login-row" + (a.kind === "key" ? " key" : "") + (open ? "" : " fixed"));
+    const ic = el("span", "login-ic");
+    ic.append(icon(a.kind === "key" ? "KeyRound" : "User", 14));
+    const text = el("span", "menu-text");
+    text.append(el("span", "", a.label));
+    if (a.plan) text.append(el("span", "menu-sub", a.plan));
+    row.append(ic, text);
+    if (open) {
+      row.append(icon("ChevronRight", 14));
+      row.onclick = (ev) => { ev.stopPropagation(); showLogins(tab, row); };
+    }
+    return row;
+  };
+  // The accounts of one provider, in place of the menu: picking one is for this chat (or the new one) alone.
+  const showLogins = (tab: Json, row: HTMLElement) => {
+    const rest = [...box.children];
+    const picker = el("div", "login-picker");
+    const close = () => { box.replaceChildren(...rest); placeMarker(); };
+    const back = el("button", "menu-item login-back");
+    back.append(icon("ChevronLeft", 15), el("span", "menu-text", `${tab.tab} login for ${logins!.whose}`));
+    back.onclick = (ev) => { ev.stopPropagation(); close(); };
+    picker.append(back);
+    for (const a of tab.accounts as Json[]) {
+      if (a.kind === "none") continue;
+      const b = el("button", "menu-item login-item" + (a.kind === "key" ? " key" : "") + (a.id === tab.account.id ? " on" : ""));
+      const ic = el("span", "login-ic");
+      ic.append(icon(a.kind === "key" ? "KeyRound" : "User", 14));
+      const text = el("span", "menu-text");
+      text.append(el("span", "", a.label));
+      const sub = [a.plan, a.default ? "default" : ""].filter(Boolean).join(" · ");
+      if (sub) text.append(el("span", "menu-sub", sub));
+      b.append(ic, text, icon("Check", 16));
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        if (a.id !== tab.account.id) {
+          tab.account = a;
+          logins!.pick(tab.provider, a.id);
+          const fresh = loginRow(tab);
+          row.replaceWith(fresh);
+        }
+        close();
+      };
+      picker.append(b);
+    }
+    picker.append(el("div", "menu-sep"));
+    const more = el("button", "menu-item login-item");
+    const plus = el("span", "login-ic");
+    plus.append(icon("Plus", 14));
+    more.append(plus, el("span", "menu-text", "Add account…"));
+    more.onclick = (ev) => { ev.stopPropagation(); closePopover(); logins!.manage(); };
+    picker.append(more);
+    // The rows rose once, as the menu opened: taken out and put back they would rise again, so that is over now.
+    box.classList.add("settled");
+    box.replaceChildren(picker);
+  };
   // One provider at a time, as on the phone: tabs on top with a marker that slides between them, the shown
   // provider's models under them, and the popup easing to each list's height. Picking a tab picks no model.
   const tabs: Json[] = (data.tabs ?? []).filter((t: Json) => t.models?.length);
@@ -1768,6 +1848,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     tabBtns.push(t);
     const list = el("div", "model-list");
     list.hidden = i !== shown;
+    if (tab.account) list.append(loginRow(tab));
     for (const m of tab.models ?? []) {
       const b = el("button", "menu-item model-item" + (m.id === model ? " on" : ""));
       const text = el("span", "menu-text");
@@ -1816,6 +1897,11 @@ async function openModels() {
       : await http("GET", "models", { chat: active! });
   } catch (e) { toast(String(e)); return; }
   const chat = active;
+  // A draft's own picks stand in for the defaults the computer answered with.
+  if (forDraft) for (const tab of data.tabs ?? []) {
+    const mine = (tab.accounts ?? []).find((a: Json) => a.id === draft!.accounts?.[tab.provider]);
+    if (mine) tab.account = mine;
+  }
   modelMenu($("model"), data, (model) => http("GET", "models", forDraft ? { model } : { chat: chat!, model }), (model, effort, label) => {
     if (forDraft) {
       if (!draft) return;
@@ -1826,6 +1912,17 @@ async function openModels() {
       send({ type: "model", chat, model, effort });
       data.current = model; data.effort = effort;
     }
+  }, {
+    // A chat picks among its own provider's accounts (another provider's come with a switch to it); a new chat among any.
+    can: (provider) => forDraft || provider === modelProvider(data, data.current),
+    pick: (provider, account) => {
+      if (!forDraft) { send({ type: "account", chat, account }); return; }
+      if (!draft) return;
+      (draft.accounts ??= {})[provider] = account;
+      draft.provider ??= modelProvider(data, data.current);
+    },
+    manage: () => settings.open("accounts"),
+    whose: forDraft ? "the new chat" : "this chat",
   });
 }
 
@@ -2324,7 +2421,8 @@ function sendText(text: string, images: string[], spoken = false) {
   if (draft) {
     pendingSend = { text, images, mode: draft.mode, spoken };
     wantNew = true;
-    send({ type: "new", workdir: draft.workdir || undefined, model: draft.model, effort: draft.effort });
+    send({ type: "new", workdir: draft.workdir || undefined, model: draft.model, effort: draft.effort,
+           account: (draft.provider && draft.accounts?.[draft.provider]) || undefined });
     return;
   }
   if (!active) return;

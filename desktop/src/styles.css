@@ -1508,3 +1508,37 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .claude-setup::backdrop { background: rgba(12, 10, 26, .4); }
 .claude-setup pre { max-height: 55vh; overflow: auto; font-size: 12px; }
 .claude-setup button { margin-right: 8px; }
+
+/* ---------------------------------------------------------------- accounts */
+/* The model menu's login row: who the provider runs as, under its tab. A key is amber: it bills by the token. */
+.login-row { margin-bottom: 4px; padding: 6px 9px 9px; border-radius: 12px 12px 0 0; box-shadow: inset 0 -1px 0 var(--line); }
+.login-row.fixed { cursor: default; }
+.login-row .menu-text > span:first-child, .login-item .menu-text > span:first-child { font-size: 13px; }
+.login-ic { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; background: var(--group); color: var(--text); }
+.menu-item > .login-ic > svg.icon { color: inherit; visibility: visible; width: 14px; height: 14px; }
+.menu-item.key > .login-ic { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+.login-picker { display: flex; flex-direction: column; gap: 1px; }
+.popover.bloom .menu.settled > * { animation: none; }
+.login-back { color: var(--dim); font-size: 12.5px; }
+.login-back > svg.icon:first-child { color: var(--dim); }
+/* Settings › Accounts */
+.acct-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.acct-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-tag { flex: none; font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 6px; background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--dim); }
+.acct-side { align-items: center; }
+.acct-on { display: grid; place-items: center; width: 28px; height: 28px; color: var(--accent); }
+.acct-on .icon { width: 18px; height: 18px; stroke-width: 2.4; }
+.acct-remove { width: 26px; height: 26px; border-radius: 50%; color: var(--dim); visibility: hidden; }
+.acct-row:hover .acct-remove, .acct-remove:focus-visible { visibility: visible; }
+.acct-remove:hover { background: var(--line-strong); color: var(--danger); }
+button.set-row.acct-add { width: 100%; border: 0; justify-content: flex-start; gap: 8px; min-height: 44px; color: var(--accent); font-weight: 500; text-align: left; }
+button.set-row.acct-add:hover:not(:disabled) { filter: brightness(1.06); }
+button.set-row.acct-add:disabled { font-weight: 400; }
+.acct-key-row { gap: 10px; }
+.set-field.acct-key { flex: 1; width: auto; max-width: none; font-family: ui-monospace, "SF Mono", "JetBrains Mono", Consolas, monospace; font-size: 12.5px; }
+.acct-found { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--ok); font-size: 12.5px; white-space: nowrap; }
+.acct-found:empty { display: none; }
+.acct-found .icon { width: 14px; height: 14px; stroke-width: 2.4; }
+.acct-key-row .primary:disabled { opacity: 0.5; }
+.menu-item.login-row > svg.icon:last-child:not(:first-child) { visibility: visible; color: var(--dim); }
+.acct-wait .set-buttons { align-items: center; }

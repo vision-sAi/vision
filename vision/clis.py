@@ -115,15 +115,18 @@ def _short(text: str, limit: int = 300) -> str:
     return (text or "").strip()[:limit]
 
 
-def claude_login_status(thorough: bool = False, timeout: float = 120) -> tuple[bool, str]:
+def claude_login_status(thorough: bool = False, timeout: float = 120, account: str = "") -> tuple[bool, str]:
     """`claude auth status` says at once whether there is a login. `thorough` (vision doctor) sends one
     small headless request instead, the only check that proves the login can take a turn; a Claude Code
-    too old to have `auth status` gets the request as well."""
+    too old to have `auth status` gets the request as well. `account`: which of its accounts is asked
+    about (vision/accounts.py; "" = the default one)."""
+    from vision import accounts
     from vision.config import WORKSPACE_DIR
 
     exe = find_cli("claude")
+    env = accounts.turn_env(_env(), "claude", account)
     if not thorough:
-        r = subprocess.run([exe, "auth", "status"], capture_output=True, text=True, env=_env(), timeout=30, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+        r = subprocess.run([exe, "auth", "status"], capture_output=True, text=True, env=env, timeout=30, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
         try:
             status = json.loads(r.stdout)
         except ValueError:
@@ -133,7 +136,7 @@ def claude_login_status(thorough: bool = False, timeout: float = 120) -> tuple[b
     WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
     r = subprocess.run(
         [exe, "-p", "Reply with the single word OK", "--output-format", "json", "--no-session-persistence", "--model", "haiku"],
-        capture_output=True, text=True, env=_env(), cwd=str(WORKSPACE_DIR), timeout=timeout, encoding="utf-8", stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, env=env, cwd=str(WORKSPACE_DIR), timeout=timeout, encoding="utf-8", stdin=subprocess.DEVNULL,
     )
     if r.returncode == 0 and '"is_error":false' in r.stdout:
         return True, "headless round-trip succeeded"
@@ -169,30 +172,37 @@ def grok_login_status(thorough: bool = False, timeout: float = 30) -> tuple[bool
     return False, _short(r.stderr or r.stdout)
 
 
-def login_status(provider: str, *, thorough: bool = False) -> tuple[bool, str]:
+def login_status(provider: str, *, thorough: bool = False, account: str = "") -> tuple[bool, str]:
     """Whether a provider's CLI is logged in, with a line of detail (what it said, or why not). A
-    provider with no login to check counts as fine. `thorough` asks for the slower, surer check."""
+    provider with no login to check counts as fine. `thorough` asks for the slower, surer check;
+    `account` is the one asked about, for a provider that can have several."""
     p = _registry.get(provider)
     check = p.hook("login_status") if p else None
     if check is None:
         return True, ""
     try:
-        return check(thorough)
+        return check(thorough, account=account) if p.logins else check(thorough)
     except subprocess.TimeoutExpired:
         return False, "the check timed out"
     except Exception as e:  # noqa: BLE001 - not installed, or the CLI could not be started
         return False, str(e) or type(e).__name__
 
 
-def signed_out(provider: str) -> str:
+def signed_out(provider: str, account: str = "") -> str:
     """After a failed turn: a plain line saying the provider's CLI isn't signed in on this computer, or ''
     when it is (or has no login to check). The CLIs' own words for it vary and say little ("no auth
-    method id provided"), so this asks the CLI rather than reading the error."""
+    method id provided"), so this asks the CLI rather than reading the error. `account`: the one the
+    turn ran on."""
     p = _registry.get(provider)
     if p is None or not p.login_cmd:
         return ""
-    ok, _detail = login_status(provider)
-    return "" if ok else f"{p.label} isn't signed in on this computer."
+    ok, _detail = login_status(provider, account=account)
+    if ok:
+        return ""
+    from vision import accounts
+
+    who = accounts.get(provider, accounts.resolve(provider, account)) if accounts.supported(provider) else None
+    return f"{who.get('label') or 'That account'} isn't signed in any more." if who else f"{p.label} isn't signed in on this computer."
 
 
 def login_cmd(provider: str) -> list[str]:

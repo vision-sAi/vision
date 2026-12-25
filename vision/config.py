@@ -584,6 +584,8 @@ class ProvidersConfig:
 class BrainConfig:
     model: str = "opus"
     effort: str = "medium"
+    # The account this chat runs on, of its model's provider (vision/accounts.py): "" = that provider's default.
+    account: str = ""
     # Session-only provider speed tier. /fast toggles it; it is deliberately not saved with defaults.
     fast: bool = False
     allowed_tools: list[str] = field(

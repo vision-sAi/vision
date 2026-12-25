@@ -794,6 +794,7 @@ class Chat:
         self._push_title = ""  # the scheduled task the running turn is, told to the phones when it ends
         self.goal = None  # the /goal under way (vision/goal.py)
         self._turn_error = ""  # how the last turn failed ("cancelled" for Stop), "" when it didn't
+        self._out_of_usage = False  # …on its plan's usage limit: the provider's other accounts are offered (run_turn)
         self._switch_after: tuple | None = None  # (model, effort) to switch to once the reply under way is done
         self._own_rules = (list(brain.cfg.ask_tools or []), list(brain.cfg.denied_tools or []))  # before a project's are added
         self._own_allow = list(getattr(brain.cfg, "allow_tools", None) or [])  # [brain].allow_tools, off while a project's
@@ -863,7 +864,7 @@ class Chat:
                 raise RuntimeError(f"chat {self.id} is already open in another Vision process")
             if restored is None:
                 self.journal.append("chat", title=title, model=cfg.brain.model, effort=cfg.brain.effort,
-                                    session_id=brain.session_id, workdir=brain.workdir)
+                                    session_id=brain.session_id, workdir=brain.workdir, account=cfg.brain.account)
         if restored is not None:
             self._transcript = restored["history"] if restored["has_base"] or restored["history"] else None
             self.created, self.updated = restored["created"], restored["updated"]
@@ -1104,6 +1105,7 @@ class Chat:
             "model": model_label(self.brain.resolved_model()) or self.brain.cfg.model,
             "model_id": self.brain.cfg.model,
             "effort": self.brain.cfg.effort or "",
+            "account": chat_account(self.brain),  # the login or key it runs on (accounts.py); None where there is none to name
             "mode": self.brain.cfg.mode,  # auto or plan; approving a plan turns a plan chat to auto, as in the terminal
             "workdir": self.workdir,
             "folder": tilde(self.workdir),  # the same, as the phone shows it
@@ -1430,7 +1432,7 @@ class Chat:
             self.conversation.agent = self.brain
             if self.journal:
                 self.journal.append("model", model=self.cfg.brain.model, effort=self.cfg.brain.effort,
-                                    session_id=self.brain.session_id)
+                                    session_id=self.brain.session_id, account=self.cfg.brain.account)
             self.conversation.follow()  # a call on this chat talks through the new pick
             # The chat's note waits for the next message (flicking through models shouldn't fill it);
             # a terminal joined to this chat says it now, as the answer to its /model.
@@ -1455,6 +1457,86 @@ class Chat:
                 elif self.project and not self.closed:
                     self.hub.report_soon(self.project, delay=0.5)
                 self.hub.maybe_restart()
+
+    async def switch_account(self, account: str, *, during_turn: bool = False) -> bool:
+        """Run this chat on another account of its provider (accounts.py) from the next turn on. The
+        conversation carries on: the session under the new sign-in where the CLI can, else a fresh one
+        handed the transcript (Brain.switch_account)."""
+        from vision import accounts
+        from vision.cli import _handoff_text
+
+        from vision.models import provider_label
+
+        provider = self.brain.provider
+        if not accounts.supported(provider) or not hasattr(self.brain, "switch_account"):
+            self.post({"type": "error", "text": f"{provider_label(provider)} has one account here."})
+            return False
+        account = accounts.resolve(provider, account)
+        if account == accounts.resolve(provider, self.cfg.brain.account):
+            return True
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            history = list(self._transcript or [])
+        was_busy, self.busy = self.busy, True
+        try:
+            transcript = await loop.run_in_executor(None, _handoff_text, self.brain, history)
+            await loop.run_in_executor(None, self.brain.switch_account, account, transcript)
+            if self.journal:
+                self.journal.append("account", account=account)
+            self.conversation.follow()  # a call on this chat spends the same plan
+            who = accounts.describe(provider, account)
+            self.mark(f"Now on {who['label']}" + (f" ({who['plan']})" if who["plan"] else ""))
+            if not during_turn:
+                warm_soon(self.brain)
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.post({"type": "error", "text": f"account switch failed: {e}"})
+            return False
+        finally:
+            if not during_turn:
+                self.busy = was_busy
+                self.hub.post(self.summary())
+                # A message sent meanwhile (from another app) waited for the switch: it runs now, on the new account.
+                if not was_busy and self._pending and not self.hub.restarting and not self.closed:
+                    self.busy = True
+                    self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
+
+    async def ask_user(self, questions: list[dict]) -> dict | None:
+        """Put a form to the user between turns (the one a turn's AskUserQuestion shows) and wait for
+        the answers; None when it was dismissed or nobody answered in time."""
+        fut: Future = Future()
+        self._asked = time.time()
+        if self.journal:
+            self.journal.append("question", questions=questions)
+        self._questions, self._question = questions, fut
+        self.post({"type": "question", "questions": questions})
+        self.hub.post(self.summary())
+        answers = None
+        try:
+            answers = await asyncio.get_running_loop().run_in_executor(None, lambda: fut.result(timeout=QUESTION_TIMEOUT_S))
+        except Exception:  # noqa: BLE001  (nobody answered)
+            answers = None
+        finally:
+            if self.journal:
+                self.journal.append("answered", questions=questions, answers=answers)
+            self._question, self._questions, self._asked = None, [], 0.0
+            self.post({"type": "answered", "questions": questions, "answers": answers})
+            if not self.closed:
+                self.hub.post(self.summary())
+        return answers
+
+    async def _other_account(self) -> bool:
+        """The turn that just ended ran out of its plan's usage: offer the provider's other accounts.
+        True when the chat moved to one, so the message goes again."""
+        from vision import failover
+
+        provider = self.brain.provider
+        others = await asyncio.to_thread(failover.other_accounts, provider, self.cfg.brain.account)
+        if not others:
+            return False
+        q = failover.account_question(provider, self.cfg.brain.account, others, failover.reset_time(self.brain))
+        picked = failover.chosen_account(await self.ask_user([q]), q, others)
+        return bool(picked) and await self.switch_account(picked, during_turn=True)
 
     def _note_switch(self) -> None:
         """Above a turn: one line if the model or effort changed since the last turn, however many
@@ -1604,6 +1686,11 @@ class Chat:
                 self._limit_error = ""
                 self._push_title = push_title
                 result = await self._run_one_turn(text, speak, voice, talk)
+                if self._out_of_usage and not (self.project or voice or talk or self.closed or self.hub.restarting or self._switch_after):
+                    # The plan's window is used up and this provider has another account: ask, and send the
+                    # message again on the one picked. Never unasked (a key bills by the token).
+                    if await self._other_account():
+                        continue
                 if self._limit_error and self.project and not (voice or talk or self.closed or self.hub.restarting or self._switch_after):
                     from vision.failover import reset_time
 
@@ -1866,7 +1953,7 @@ class Chat:
         self._turn_error = error or ""
         login = ""  # the provider to sign in to, when that is why the turn failed (the apps offer a Sign in button)
         if error and error != "cancelled":
-            out = await loop.run_in_executor(None, _signed_out, self.brain.provider)
+            out = await loop.run_in_executor(None, _signed_out, self.brain.provider, getattr(self.brain.cfg, "account", ""))
             if out:
                 error, login = out, self.brain.provider
         if wire:
@@ -1933,6 +2020,9 @@ class Chat:
             **({"usage": seen} if seen else {}),
         })
         self.log(f"  {'✗ ' + error if error else '✓'} {time.time() - started:.1f} s")
+        from vision.failover import limit_hit
+
+        self._out_of_usage = limit_hit(self._turn_error, getattr(self.brain, "last_usage", None))
         if self.project and error:
             from vision.failover import scout_limit
             if scout_limit(error):
@@ -2004,11 +2094,25 @@ _turn_entries = agentlog.turn_entries
 _record_agents = agentlog.record_turn
 
 
-def _signed_out(provider: str) -> str:
+def chat_account(brain) -> dict | None:
+    """The account a chat's brain runs on, as the apps show it under the model: one of a provider with
+    several (accounts.describe), a chat server's key, or None when there is no login to name."""
+    from vision import accounts
+
+    provider = getattr(brain, "provider", "")
+    try:
+        if accounts.supported(provider):
+            return accounts.describe(provider, getattr(brain.cfg, "account", ""))
+        return accounts.endpoint_account(provider)
+    except Exception:  # noqa: BLE001  (a state file half written): the chat's row must still be sent
+        return None
+
+
+def _signed_out(provider: str, account: str = "") -> str:
     from vision.clis import signed_out
 
     try:
-        return signed_out(provider)
+        return signed_out(provider, account)
     except Exception:  # noqa: BLE001 - the turn's own error stands
         return ""
 
@@ -2418,6 +2522,8 @@ class Hub:
         self.mirrors: dict[str, dict] = {}
         self._opening: dict[str, float] = {}
         self._signing_in: set[str] = set()  # providers whose login is running here (provider_login)
+        self._adding_login: set[str] = set()  # providers a further account is being signed in to (POST /accounts/login)
+        self._login_pages: dict[str, str] = {}  # …and the page each of those sign-ins is waiting on
         # provider → None while its CLI's updater runs, then what went wrong ("" when nothing did)
         self._cli_updates: dict[str, str | None] = {}
         self._cli_updates_lock = threading.Lock()
@@ -2493,10 +2599,12 @@ class Hub:
     def new_chat_mode(self) -> str:
         return self.cfg.remote.new_chat_mode or self.cfg.brain.mode
 
-    def _prepare_chat(self, cfg: Config | None = None, workdir: str = "", mode: str = "") -> tuple:
+    def _prepare_chat(self, cfg: Config | None = None, workdir: str = "", mode: str = "", account: str = "") -> tuple:
         """The slow part of opening a chat, kept off the event loop: the saved defaults (a config
         read), the provider check (it may probe a server for a couple of seconds) and the brain.
-        Returns (brain, cfg, note); open_chat registers them."""
+        Returns (brain, cfg, note); open_chat registers them. `account`: the one of its provider picked
+        for it; else that provider's default, which the chat then keeps (a later change of default
+        moves new chats only)."""
         from vision.brain import create_brain
         from vision.models import coerce_effort, usable_model
         from vision.providers import settle
@@ -2521,6 +2629,11 @@ class Hub:
             cfg.brain.workdir = workdir  # the folder picked for this chat on the phone; "" keeps the server's own
         if mode:
             cfg.brain.mode = mode
+        from vision import accounts
+        from vision.models import provider_for
+
+        provider = provider_for(cfg.brain.model)
+        cfg.brain.account = accounts.resolve(provider, account or cfg.brain.account) if accounts.supported(provider) else ""
         return create_brain(cfg.brain, voice_mode=False, continue_session=False), cfg, retired
 
     def open_chat(self, brain=None, cfg: Config | None = None, title: str = "",
@@ -2564,7 +2677,14 @@ class Hub:
                 folder, moved = restored_folder(state)
                 if folder:
                     cfg.brain.workdir = folder  # back in the folder it worked in, not the server's own
+                from vision import accounts
+
+                if accounts.supported(provider_for(cfg.brain.model)):
+                    # A chat from before there were accounts ran on the CLI's own login, and stays on it.
+                    cfg.brain.account = accounts.resolve(provider_for(cfg.brain.model), state.get("account") or accounts.MAIN)
                 brain = create_brain(cfg.brain, voice_mode=False, session_id=sid)
+                if state.get("switched") and hasattr(brain, "switched"):
+                    brain.switched = True
                 chat = self.open_chat(brain, cfg, title=state["title"], chat_id=chat_id, restored=state)
                 if moved:
                     chat.log(moved)
@@ -4336,7 +4456,7 @@ class Hub:
                 workdir = self.new_chat_folder()  # the one Settings picked (the server's own once it's gone)
             prepared = await asyncio.get_running_loop().run_in_executor(
                 None, lambda: self._prepare_chat(self.picked_cfg(msg.get("model"), msg.get("effort")),
-                                                 workdir, self.new_chat_mode()))
+                                                 workdir, self.new_chat_mode(), str(msg.get("account") or "")))
             chat = self.open_chat(*prepared[:2], note=prepared[2])
             await ws.send_json({**chat.summary(), "opened": True})  # the asker switches to it
             self.post(chat.summary())                                # everyone else just lists it
@@ -4427,6 +4547,7 @@ class Hub:
             # A Sign in button under a "not signed in" error: run that provider's login here (it opens the
             # browser on this computer) and say how it went.
             name = str(msg.get("provider") or "")
+            from vision import accounts
             from vision.clis import login_cmd, sign_in
             from vision.models import provider_label
 
@@ -4440,7 +4561,13 @@ class Hub:
             self._signing_in.add(name)
             await ws.send_json({"type": "toast", "text": f"Signing in to {label}: finish it in the browser on the computer."})
             try:
-                ok, why = await asyncio.to_thread(sign_in, name)
+                # A chat on a login of its own (accounts.py) signs that one in again, in its own folder.
+                mine = getattr(getattr(chat, "cfg", None), "brain", None)
+                account = mine.account if mine is not None and isinstance(chat, Chat) and chat.provider == name else ""
+                if account and accounts.home_of(name, account):
+                    ok, why = await asyncio.to_thread(accounts.sign_in, name, account)
+                else:
+                    ok, why = await asyncio.to_thread(sign_in, name)
             finally:
                 self._signing_in.discard(name)
             text = f"Signed in to {label}. Retry the message." if ok else f"{label} sign-in didn't finish: {why}"
@@ -4492,6 +4619,14 @@ class Hub:
                 await ws.send_json({"type": "error", "text": "Vision is still replying; switch models once it has finished."})
                 return
             await chat.switch_model(msg.get("model") or "", msg.get("effort"))
+        elif kind == "account":
+            # Another login or key of the chat's provider, for this chat only (accounts.py).
+            if not isinstance(chat, Chat):
+                await ws.send_json({"type": "toast", "text": "This chat is open in a terminal: use /login there."})
+            elif chat.busy:
+                await ws.send_json({"type": "error", "text": "Vision is still replying; switch accounts once it has finished."})
+            else:
+                await chat.switch_account(str(msg.get("account") or ""))
         elif kind == "mode":
             from vision.config import MODES
 
@@ -4944,7 +5079,7 @@ def create_app(hub: Hub) -> FastAPI:
                 return defaults_payload(picked.brain.model, picked.brain.effort)
             return defaults_payload(base_model, base_effort)
         tabs = [
-            {"tab": tab, "models": [{"id": v, "label": label, "description": desc} for v, label, desc in entries]}
+            {"tab": tab, "models": [{"id": v, "label": label, "description": desc} for v, label, desc in entries], **tab_account(tab, c)}
             for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False, stale=True)  # enabled + set up: the phone can't install
         ]
         # `model`: one being looked at in the picker, so its own levels show before the switch is made.
@@ -4953,12 +5088,31 @@ def create_app(hub: Hub) -> FastAPI:
         effort = c.effort if shown == c.model_id else coerce_effort(shown, c.effort)[0]
         return {"tabs": tabs, "efforts": efforts, "current": c.model_id, "effort": effort}
 
+    def tab_account(tab: str, c=None) -> dict:
+        """What a /model tab says of its provider's login: {"provider", "account" (the one the chat is on
+        when the tab is its own provider's, else the one a chat would start on; None when there is no
+        login to name), "accounts" (every one to pick from, for a provider that can have several)}."""
+        from vision import accounts
+        from vision.providers import enabled
+
+        p = next((p for p in enabled(hub.cfg) if p.label == tab), None)
+        if p is None:
+            return {}
+        try:
+            if not accounts.supported(p.name):
+                return {"provider": p.name, "account": accounts.endpoint_account(p.name)}
+            mine = c is not None and c.provider == p.name and isinstance(c, Chat)
+            return {"provider": p.name, "account": chat_account(c.brain) if mine else accounts.describe(p.name),
+                    "accounts": accounts.listing(p.name), "can_add": {"login": p.logins, "key": bool(p.key_env)}}
+        except Exception:  # noqa: BLE001  (a state file half written): the models must still be listed
+            return {"provider": p.name, "account": None}
+
     def defaults_payload(model: str, effort: str) -> dict:
         from vision.models import effort_choices
         from vision.providers import model_tabs
 
         tabs = [
-            {"tab": tab, "models": [{"id": v, "label": label, "description": desc} for v, label, desc in entries]}
+            {"tab": tab, "models": [{"id": v, "label": label, "description": desc} for v, label, desc in entries], **tab_account(tab)}
             for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False, stale=True)  # enabled + set up: the phone can't install
         ]
         efforts = [{"id": v, "label": label, "description": desc} for v, label, desc in effort_choices(model)]
@@ -5248,10 +5402,11 @@ def create_app(hub: Hub) -> FastAPI:
         return listing
 
     @app.get("/usage", dependencies=[Depends(bearer)])
-    async def usage(provider: str = "all", chat: str | None = None, wait: bool = False) -> dict:
+    async def usage(provider: str = "all", chat: str | None = None, wait: bool = False, account: str = "") -> dict:
         """Subscription usage for the phone's Usage page: every provider, or one. The on-screen chat's
         brain answers for its own provider; the others get a throwaway brain, as `/usage all` does. A slow read
-        answers with the last good figures (`pending`: ask again with `wait` for the new ones), see usage_quick."""
+        answers with the last good figures (`pending`: ask again with `wait` for the new ones), see usage_quick.
+        `account` (with one provider): that account's, for a provider that has several."""
         from vision.usage import PROVIDERS, usage_quick
 
         c = hub.chat(chat)
@@ -5261,7 +5416,7 @@ def create_app(hub: Hub) -> FastAPI:
         if provider == "all":
             rows = list(await asyncio.gather(*(loop.run_in_executor(None, usage_quick, cfg, brain, p, wait) for p in PROVIDERS)))
         elif provider in PROVIDERS:
-            rows = [await loop.run_in_executor(None, usage_quick, cfg, brain, provider, wait)]
+            rows = [await loop.run_in_executor(None, usage_quick, cfg, brain, provider, wait, account)]
         else:
             raise HTTPException(status_code=400, detail=f"provider must be all, {', '.join(PROVIDERS)}")
         return {"providers": rows, "at": time.time()}
@@ -5281,10 +5436,138 @@ def create_app(hub: Hub) -> FastAPI:
         brain = getattr(c, "brain", None)
         cfg = getattr(c, "cfg", None) or hub.cfg
         loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(None, use_banked, provider, body.get("id") or None)
+        # The reset spent is the on-screen chat's account's, when its provider is this one.
+        account = getattr(brain.cfg, "account", "") if brain is not None and brain.provider == provider else ""
+        result = await loop.run_in_executor(None, use_banked, provider, body.get("id") or None, account)
         hub.log(f"banked {provider} reset from the phone → {result['outcome']}")
         result["provider"] = await loop.run_in_executor(None, usage_fresh, cfg, brain, provider)
         return result
+
+    # -- accounts: several logins and API keys per provider (vision/accounts.py)
+    def accounts_payload() -> dict:
+        from vision import accounts
+        from vision.providers import enabled
+        from vision.usage import kept_session
+
+        rows = []
+        for p in enabled(hub.cfg):
+            if accounts.supported(p.name):
+                listed = [{**a, "usage": kept_session(p.name, a["id"]) if a["kind"] == "login" else None} for a in accounts.listing(p.name)]
+                rows.append({"provider": p.name, "label": p.label, "accounts": listed, "can_add": {"login": p.logins, "key": bool(p.key_env)}})
+            elif key := accounts.endpoint_account(p.name):
+                rows.append({"provider": p.name, "label": p.label, "accounts": [{**key, "default": True, "usage": None}], "can_add": {"login": False, "key": True}})
+        return {"providers": rows, "signing_in": sorted(hub._adding_login), "sign_in_pages": dict(hub._login_pages)}
+
+    @app.get("/accounts", dependencies=[Depends(bearer)])
+    async def get_accounts() -> dict:
+        """Every provider's accounts: {"providers": [{provider, label, can_add, accounts: [{id, kind, label, plan,
+        default, usage: {used_percent, resets_at} | None}]}], "signing_in": [provider…], "sign_in_pages":
+        {provider: the page its sign-in under way is waiting on, to open again}}."""
+        return await asyncio.get_running_loop().run_in_executor(None, accounts_payload)
+
+    @app.post("/accounts/login", dependencies=[Depends(bearer)])
+    async def add_account_login(body: dict) -> dict:
+        """Sign in to one more account of {"provider"}: its CLI opens the browser on this computer. Answers
+        at once; an `accounts` frame says how it went ({"ok", "text"}) when the sign-in ends."""
+        from vision import accounts
+        from vision.providers import get as get_provider
+
+        name = str(body.get("provider") or "")
+        p = get_provider(name)
+        if p is None or not p.logins:
+            raise HTTPException(status_code=400, detail="That provider takes one login, its own.")
+        if name in hub._adding_login:
+            raise HTTPException(status_code=409, detail=f"Already signing in to {p.label}: finish it in the browser on the computer.")
+        hub._adding_login.add(name)
+        loop = asyncio.get_running_loop()
+
+        def said(line: str) -> None:
+            """The sign-in's own words, as they come: the page it waits on is kept for the apps to open again."""
+            if page := accounts.sign_in_page(line):
+                hub._login_pages[name] = page
+                loop.call_soon_threadsafe(hub.post, {"type": "accounts", "ok": True, "text": ""})
+            else:
+                hub.log(f"account login ({name}): {line}")
+
+        async def run() -> None:
+            try:
+                who = await asyncio.to_thread(accounts.add_login, name, 600, said)
+                ok, text = True, f"Signed in as {who['label']}."
+            except accounts.AccountError as e:
+                ok, text = False, str(e)
+            except Exception as e:  # noqa: BLE001
+                ok, text = False, f"{p.label} sign-in failed: {e}"
+            finally:
+                hub._adding_login.discard(name)
+                hub._login_pages.pop(name, None)
+            hub.log(f"account login ({name}): {text or 'cancelled'}")
+            hub.post({"type": "accounts", "ok": ok, "text": text})
+
+        asyncio.ensure_future(run())
+        return {"started": True, "text": f"Finish signing in to {p.label} in the browser on the computer."}
+
+    @app.post("/accounts/login/cancel", dependencies=[Depends(bearer)])
+    async def cancel_account_login(body: dict) -> dict:
+        """Give up the sign-in of {"provider"} that is waiting on the browser."""
+        from vision import accounts
+
+        return {"cancelled": await asyncio.to_thread(accounts.cancel_login, str(body.get("provider") or ""))}
+
+    @app.post("/accounts/key", dependencies=[Depends(bearer)])
+    async def add_account_key(body: dict) -> dict:
+        """Save a pasted API key ({"key"}) where its prefix says it belongs, once that provider has taken
+        it: an account of a CLI provider, or a hosted API's own tab in /model."""
+        from vision import accounts
+
+        def add() -> dict:
+            result = accounts.add_key(str(body.get("key") or ""), str(body.get("provider") or ""))
+            if result.get("endpoint"):
+                from vision import clis
+                from vision.config import load_config
+
+                hub.cfg.providers = load_config().providers  # its table is in the registry now, and switched on
+                clis.refresh_models(result["provider"], max_age=0)  # its models, so its tab is there at once
+            return result
+
+        try:
+            result = await asyncio.get_running_loop().run_in_executor(None, add)
+        except accounts.AccountError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        hub.log(f"API key added → {result['provider']}")
+        hub.post({"type": "accounts", "ok": True, "text": ""})
+        return result
+
+    @app.post("/accounts/default", dependencies=[Depends(bearer)])
+    async def set_account_default(body: dict) -> dict:
+        """New chats on {"provider"} start on {"account"}. Open chats keep their own."""
+        from vision import accounts
+
+        name = str(body.get("provider") or "")
+        if not accounts.supported(name):
+            raise HTTPException(status_code=400, detail="That provider has one account here.")
+        await asyncio.to_thread(accounts.set_default, name, str(body.get("account") or ""))
+        hub.post({"type": "accounts", "ok": True, "text": ""})
+        return await asyncio.get_running_loop().run_in_executor(None, accounts_payload)
+
+    @app.post("/accounts/remove", dependencies=[Depends(bearer)])
+    async def remove_account(body: dict) -> dict:
+        """Forget {"provider", "account"}. Chats on it carry on with the provider's default."""
+        from vision import accounts
+
+        name, account = str(body.get("provider") or ""), str(body.get("account") or "")
+        if accounts.get(name, account) is None:
+            raise HTTPException(status_code=404, detail="no such account")
+        using = [c for c in hub.chats.values() if isinstance(c, Chat) and c.provider == name and c.cfg.brain.account == account]
+        if any(c.busy for c in using):
+            raise HTTPException(status_code=409, detail="A chat is replying on that account; remove it once it has finished.")
+        if accounts.default_id(name) == account:
+            await asyncio.to_thread(accounts.set_default, name, accounts.MAIN)
+        for c in using:
+            await c.switch_account(accounts.default_id(name))
+        await asyncio.to_thread(accounts.remove, name, account)
+        hub.log(f"account removed ({name})")
+        hub.post({"type": "accounts", "ok": True, "text": ""})
+        return await asyncio.get_running_loop().run_in_executor(None, accounts_payload)
 
     def project_sessions(project: dict) -> list[str]:
         """The session log of the project's chat, where its replies' pictures are found."""

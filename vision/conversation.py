@@ -526,13 +526,20 @@ class ClaudeConversation:
             cmd += ["--effort", cfg.effort]
         return cmd
 
+    def _account(self) -> str:
+        """The chat's own account when its brain is Claude too (a spoken turn spends the plan the typed
+        ones do); the default one otherwise."""
+        from vision.models import provider_for
+
+        return self.cfg.brain.account if provider_for(self.cfg.brain.model) == "claude" else ""
+
     def _start(self, command):
         cwd = tempfile.TemporaryDirectory(prefix="vision-conversation-")
         try:
             proc = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, bufsize=1,
-                cwd=cwd.name, env=brain_env("claude"),
+                cwd=cwd.name, env=brain_env("claude", account=self._account()),
                 encoding="utf-8",
             )
         except BaseException:

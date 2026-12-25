@@ -575,6 +575,35 @@ exit 1), the other providers' CLIs are pointed at an empty config dir (`CODEX_HO
 `Bash(claude:*)`, `Bash(codex:*)` and `Bash(grok:*)`. The persona tells the model to point you at `/model` instead of
 trying. Cross-provider work is always an explicit `/model` switch.
 
+### Several accounts: more logins, and API keys
+
+A provider's CLI knows one login. Vision can keep more beside it (`vision/accounts.py`), and each chat runs on
+the one picked for it, so two chats can spend two plans at the same time:
+
+- **Another login** of Claude gets a config folder of its own (`~/.local/share/vision/accounts/claude/<id>`),
+  which Claude Code is pointed at with `CLAUDE_CONFIG_DIR` for that account's turns: the way Claude Code
+  documents for staying signed in to several accounts. The folder holds only the sign-in. Sessions, settings,
+  skills, plugins and `CLAUDE.md` are links back to `~/.claude`, so it is the same Claude on another plan and
+  a chat's session can be resumed after a switch (`--allow-account-switch`, Claude Code 2.1.341 or later; an
+  older one starts a fresh session from the transcript).
+- **An API key** runs Claude Code on `ANTHROPIC_API_KEY`, billed by the token, in Claude Code's own folder.
+- Paste any key and its prefix says whose it is: `sk-ant-api…` becomes a Claude account once Anthropic has
+  listed its models with it (nothing is billed); `sk-or-…`, `gsk_…`, `xai-…` and other `sk-…` keys become
+  that hosted API's `[providers.<name>]` table, a tab of its own in `/model`.
+
+The login Claude Code already has is the account `main`, and nothing changes for it: an install that never
+adds an account behaves as before. A key in `$ANTHROPIC_API_KEY` is what `main` runs on, as it always has;
+a chat on a login you picked never sees that variable, so it can't be billed to the key by accident.
+
+`/login` in a chat picks its account, `/login add` signs in to another (the browser opens on the computer),
+and `/login <key>` adds a key. In the desktop app the model menu names the chat's login under the tabs and
+opens the accounts from there, and Settings › Accounts lists them, sets the one new chats start on, and has
+the box a key is pasted into. A chat keeps the account it started on when the default moves.
+
+When a chat's account runs out of its plan's usage and the provider has another, Vision asks before moving
+the chat to it and sends the message again; it never moves unasked, since a key bills by the token.
+`accounts.json` (mode 600, beside the accounts folder) holds the keys and each provider's default.
+
 ### Choosing providers, adding your own
 
 `[providers] enabled` in config.toml says which providers `/model` offers, in that order; `/providers`

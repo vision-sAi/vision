@@ -87,6 +87,53 @@ def question(provider_label: str, options: list[tuple[str, str]]) -> dict:
     }
 
 
+# ---------------------------------------------------------------- another account of the same provider
+# The cheaper way on when a plan's window is used up: the same models on another login or a key
+# (vision/accounts.py), with the session itself carried over. Always asked, never taken unasked: a key
+# bills by the token, and whose plan a chat spends is the user's call.
+WAIT = "Wait"
+
+
+def other_accounts(provider: str, current: str) -> list[dict]:
+    """The provider's accounts a chat on `current` could move to (accounts.describe rows), in list order."""
+    from vision import accounts
+
+    if not accounts.supported(provider):
+        return []
+    current = accounts.resolve(provider, current)
+    return [a for a in accounts.listing(provider) if a["id"] != current and a["kind"] != "none"]
+
+
+def _clock(ts: float) -> str:
+    """A reset time as people say it: "4 PM", "4:30 PM" (and the day when it is not today)."""
+    t = time.localtime(ts)
+    hour = time.strftime("%I", t).lstrip("0") + (time.strftime(":%M", t) if t.tm_min else "") + time.strftime(" %p", t)
+    return hour if time.localtime().tm_yday == t.tm_yday else time.strftime("%a ", t) + hour
+
+
+def account_question(provider: str, current: str, others: list[dict], resets_at: float = 0) -> dict:
+    """The form a chat shows when its account's window is used up and the provider has others."""
+    from vision import accounts
+
+    who = accounts.describe(provider, current)["label"]
+    until = f" until {_clock(resets_at)}" if resets_at and resets_at > time.time() else ""
+    def about(a: dict) -> str:
+        return "an API key: billed by the token, no plan limits" if a["kind"] == "key" else f"your {a['plan']} plan" if a["plan"] else "another login"
+    return {
+        "question": f"{who} is out of usage{until}. Carry on with another account?",
+        "header": "Limit",
+        "multiSelect": False,
+        "options": [{"label": a["label"], "description": f"continue this chat on {about(a)}"} for a in others]
+        + [{"label": WAIT, "description": "leave it; try again once the limit resets"}],
+    }
+
+
+def chosen_account(answers: dict | None, q: dict, others: list[dict]) -> str | None:
+    """The account picked in the form (its id), or None for Wait / a dismissed form."""
+    pick = (answers or {}).get(q["question"], "")
+    return next((a["id"] for a in others if a["label"] == pick), None)
+
+
 def chosen(answers: dict | None, q: dict, options: list[tuple[str, str]]) -> str | None:
     """The model picked in the form, or None for Stay / a dismissed form."""
     pick = (answers or {}).get(q["question"], "")
@@ -142,7 +189,7 @@ def source(brain) -> dict | None:
     """What `quota` reads for this brain, from memory or a local file only (never a network or model call)."""
     provider = getattr(brain, "provider", "")
     if provider == "claude":
-        return getattr(brain, "last_usage", None) or brain.cached_usage()
+        return getattr(brain, "last_usage", None) or getattr(brain, "kept_usage", brain.cached_usage)()
     if provider == "codex":
         read = getattr(brain, "_rollout_rate_limits", None)
         found = read() if read else None

@@ -253,7 +253,7 @@ def without_shims(path: str) -> str:
     return os.pathsep.join(d for d in path.split(os.pathsep) if d and not _holds_shims(d))
 
 
-def brain_env(provider: str, chat: str = "") -> dict[str, str]:
+def brain_env(provider: str, chat: str = "", account: str = "") -> dict[str, str]:
     """Environment for a brain subprocess (the model's shell inherits it).
 
     `chat` is the `vision serve` chat this brain answers (its `chat_id`, set by the chat): VISION_CHAT
@@ -262,7 +262,10 @@ def brain_env(provider: str, chat: str = "") -> dict[str, str]:
     Drops a parent Claude Code session's nesting guard, puts shims for `claude`, `codex` and `grok`
     first on PATH so a shell command cannot start another run, and points every *other* provider's
     CLI at an empty config dir so it has no credentials even if the shim is bypassed (a profile that
-    reorders PATH, an absolute path). Cross-provider work only ever happens through /model."""
+    reorders PATH, an absolute path). Cross-provider work only ever happens through /model.
+
+    `account` is the one of this provider the turn runs on ("" = its default): another login's config
+    folder, or an API key (accounts.turn_env). The CLI's own login changes nothing."""
     env = dict(os.environ)
     env.pop("CLAUDECODE", None)
     env.pop("CLAUDE_CODE_ENTRYPOINT", None)
@@ -279,6 +282,10 @@ def brain_env(provider: str, chat: str = "") -> dict[str, str]:
             env[other.home_env] = str(empty)
     own = _REGISTRY.get(provider)
     env.update(dict(own.turn_env) if own else {})  # e.g. Grok's memory off: Vision's MEMORY.md is the shared store
+    if own is not None and (own.logins or own.key_env):
+        from vision import accounts
+
+        accounts.turn_env(env, provider, account)
     env.pop("VISION_CHAT", None)
     if chat:
         env["VISION_CHAT"] = chat
@@ -771,6 +778,12 @@ def limit_notice(ev: dict) -> str:
     return text if text and scout_limit(text) else ""
 
 
+# What Claude Code says when a session cannot be resumed under the sign-in it is run with: it began
+# under another one and this Claude Code is not told (or too old) to carry it over, or its file is not
+# where this account looks.
+OTHER_SIGN_IN = re.compile(r"session was started with|allow-account-switch|no conversation found", re.IGNORECASE)
+
+
 class Brain:
     provider = "claude"
 
@@ -834,6 +847,10 @@ class Brain:
         self._model_seen_for: str | None = None
         # Previous provider's transcript, sent with the first message of the next fresh session.
         self.handoff: str | None = None
+        # The chat moved to another account since its session began (switch_account), and the
+        # conversation to hand a fresh session if the old one cannot follow.
+        self.switched = False
+        self._switch_transcript: str | None = None
         WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
 
     # The CLI's path: found when the brain is made if it is there, else looked up again when a turn
@@ -901,6 +918,7 @@ class Brain:
         self.close()  # the kept process is on the old session
         self.session_id = None
         self.handoff = None
+        self.switched = False  # the next session begins on the account the chat is on now
         self.context = None  # the `% ctx` figure belongs to the session it was measured in
 
     def resume(self, session_id: str) -> None:
@@ -964,6 +982,23 @@ class Brain:
             encoding="utf-8",
         ), argv, self.workdir, self.session_id)
 
+    def _process_key(self) -> list[str]:
+        """What a kept process is compared on: the command line without --resume, and the account it
+        signed in as (its environment, which the command line does not show)."""
+        from vision import accounts
+
+        return self._command(resume=False) + ["\0account", accounts.resolve("claude", self.cfg.account)]
+
+    def switch_account(self, account: str, transcript: str | None = None) -> None:
+        """Run on another account of this provider (accounts.py) from the next turn on. The session
+        carries on under the new sign-in where Claude Code can do that (accounts.switch_args); where it
+        cannot, the next turn starts a fresh session from `transcript`, the conversation so far (see ask)."""
+        self.close()  # the kept process is signed in as the old one
+        self.cfg.account = account
+        self.switched = True
+        self._switch_transcript = transcript
+        self.last_usage = None  # the windows it knew were the other account's
+
     def _fits(self, live: _LiveClaude, argv: list[str]) -> bool:
         """The kept process is on the current command line, directory and session: a turn can go to it."""
         return live.argv == argv and live.cwd == self.workdir and live.session_id == self.session_id
@@ -983,8 +1018,8 @@ class Brain:
             self.claude
         except BrainError:
             return
-        argv = self._command(resume=False)
-        env = brain_env("claude", getattr(self, "chat_id", ""))
+        argv = self._process_key()
+        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account)
         with self._lock:
             if self._turning:
                 return  # its process stays until the turn ends; ask() then starts the replacement
@@ -1062,9 +1097,27 @@ class Brain:
             cmd += ["--disallowedTools", ",".join(self.cfg.denied_tools)]
         if resume and self.session_id:
             cmd += ["--resume", self.session_id]
+            if self.switched:  # the session began under another sign-in: Claude Code stops there unless told
+                from vision import accounts
+                from vision.usage import _claude_cli_version
+
+                cmd += accounts.switch_args("claude", _claude_cli_version())
         return cmd
 
-    def ask(
+    def ask(self, prompt: str, *args, **kwargs) -> Turn:
+        """One user turn (_ask). After a switch of account the session is resumed under the new sign-in;
+        when Claude Code will not have that (an older one, or the session is out of the new account's
+        reach), the turn runs again on a fresh session that is handed the conversation so far."""
+        resumed = bool(self.session_id)  # a failed resume can already have dropped the session id (see _ask)
+        turn = self._ask(prompt, *args, **kwargs)
+        if turn.is_error and self.switched and resumed and OTHER_SIGN_IN.search(turn.error or ""):
+            transcript = self._switch_transcript
+            self.new_session()
+            self.handoff = transcript
+            turn = self._ask(prompt, *args, **kwargs)
+        return turn
+
+    def _ask(
         self,
         prompt: str,
         on_text: Callable[[str], None] | None = None,
@@ -1090,7 +1143,7 @@ class Brain:
         except BrainError as e:
             turn.is_error, turn.error = True, str(e)
             return turn
-        env = brain_env("claude", getattr(self, "chat_id", ""))
+        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account)
         keep = self.keep_alive_s > 0  # the process stays for the next turn (see keep_alive_s)
         finished = False  # the read loop ran to the turn's end (no exception out of a callback)
         prompt = inject_handoff(self, prompt)
@@ -1385,7 +1438,7 @@ class Brain:
             if on_text:
                 on_text(text)
 
-        argv = self._command(resume=False)
+        argv = self._process_key()
         with self._lock:
             self._stop_idle_timer()
             live = self._live
@@ -1841,7 +1894,7 @@ class Brain:
             self.handoff = None  # delivered with this turn; the session carries it from now on
             self._remember_session()
         self._turning = False
-        if keep and live.alive() and self._live is live and not self._fits(live, self._command(resume=False)):
+        if keep and live.alive() and self._live is live and not self._fits(live, self._process_key()):
             # A setting changed during the turn (/effort, /mode, /cd, a memory line, the date): the kept
             # process no longer fits, so its replacement boots now, while the next message is being typed.
             threading.Thread(target=self.warm, daemon=True).start()
@@ -2023,9 +2076,32 @@ class Brain:
         self.last_usage = {"info": info, "at": time.time()}
         try:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
-            USAGE_FILE.write_text(json.dumps(self.last_usage), encoding="utf-8")
+            self._usage_file().write_text(json.dumps(self.last_usage), encoding="utf-8")
         except OSError:
             pass
+
+    def _usage_file(self):
+        """Where this brain's account keeps its last rate-limit event: usage.json for the default account
+        (what cached_usage reads, with no brain to ask), a file of its own for any other."""
+        from vision import accounts
+
+        account = accounts.resolve("claude", self.cfg.account)
+        return USAGE_FILE if account == accounts.default_id("claude") else STATE_DIR / f"usage.{account}.json"
+
+    def kept_usage(self) -> dict | None:
+        """The last rate-limit event of this brain's own account, from an earlier run."""
+        try:
+            return json.loads(self._usage_file().read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def _account_env(self) -> dict[str, str]:
+        """The environment of a side call (/usage, the ping): Vision's own, as this brain's account."""
+        from vision import accounts
+
+        env = dict(os.environ)
+        env.pop("CLAUDECODE", None)
+        return accounts.turn_env(env, "claude", self.cfg.account)
 
     @staticmethod
     def cached_usage() -> dict | None:
@@ -2036,8 +2112,7 @@ class Brain:
 
     def usage_report(self) -> str | None:
         """Claude Code's own /usage text (session, week, per-model windows). No model call is made."""
-        env = dict(os.environ)
-        env.pop("CLAUDECODE", None)
+        env = self._account_env()
         cmd = [self.claude, "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--tools", ""]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, cwd=self.workdir, env=env, timeout=60, encoding="utf-8", errors="replace")
@@ -2048,16 +2123,16 @@ class Brain:
         if data.get("is_error") or "used" not in text:
             return None
         try:
-            STATE_DIR.mkdir(parents=True, exist_ok=True)
-            (STATE_DIR / "usage.txt").write_text(text, encoding="utf-8")
+            if self._usage_file() == USAGE_FILE:  # the default account's: what a later run with no brain reads
+                STATE_DIR.mkdir(parents=True, exist_ok=True)
+                (STATE_DIR / "usage.txt").write_text(text, encoding="utf-8")
         except OSError:
             pass
         return text
 
     def ping_usage(self) -> dict | None:
         """Make the cheapest possible Claude call just to read the current rate-limit windows."""
-        env = dict(os.environ)
-        env.pop("CLAUDECODE", None)
+        env = self._account_env()
         cmd = [self.claude, "-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
                "--model", "haiku", "--tools", "", "--max-turns", "1"]
         try:

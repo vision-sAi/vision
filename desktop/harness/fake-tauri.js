@@ -204,7 +204,7 @@
           channels: wav.getUint16(22, true), rate: wav.getUint32(24, true), bits: wav.getUint16(34, true) });
         return new Promise((resolve) => { if (scene.heard !== null) setTimeout(() => resolve(scene.heard ?? ""), 300); });
       }
-      case "plugin:opener|open_url": return null;
+      case "plugin:opener|open_url": (window.__urls ??= []).push(args.url); return null;  // what the app opened in the browser
       case "plugin:app|version": return "0.1.0";
       case "install_kind": return scene.installKind ?? "app";
       case "plugin:updater|check": return scene.appUpdate ? { rid: 1, currentVersion: "0.1.0", version: scene.appUpdate, date: "", body: "", rawJson: {} } : null;
