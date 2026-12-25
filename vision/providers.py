@@ -408,6 +408,7 @@ SETUP_PREFIX = "setup:"  # a /model row value that means "tell me how to set thi
 _READY_TTL = 30.0
 _ready_cache: dict[tuple, tuple[float, bool]] = {}
 _ready_lock = threading.Lock()
+_rechecking: set[tuple] = set()  # the answers being asked again behind a menu (ready, stale=True)
 
 
 def get(name: str) -> Provider | None:
@@ -456,9 +457,11 @@ def _is_model_server(ep) -> bool:
     return isinstance(data, dict) and isinstance(data.get("data"), list)
 
 
-def ready(name: str, cfg=None) -> bool:
+def ready(name: str, cfg=None, *, stale: bool = False) -> bool:
     """Whether this provider can take a turn here: its CLI is installed, or (local) a model server answers.
-    Cached for half a minute so /model opens instantly; a login problem still shows on the first turn."""
+    Cached for half a minute so /model opens instantly; a login problem still shows on the first turn.
+    `stale`: an older answer will do, and is asked again on a thread for next time. For a menu someone is
+    waiting on: a server that is down takes most of a second to say so."""
     p = REGISTRY.get(name)
     ep = endpoint_for(name, cfg) if p is not None and not p.cli else None
     key = (name, ep.base_url if ep else "")
@@ -466,6 +469,11 @@ def ready(name: str, cfg=None) -> bool:
     with _ready_lock:
         hit = _ready_cache.get(key)
         if hit and now - hit[0] < _READY_TTL:
+            return hit[1]
+        if hit and stale:
+            if key not in _rechecking:
+                _rechecking.add(key)
+                threading.Thread(target=_recheck, args=(key, name, cfg), daemon=True).start()
             return hit[1]
     if ep is not None:
         ok = _server_answers(ep.base_url) and _is_model_server(ep)
@@ -488,16 +496,24 @@ def ready(name: str, cfg=None) -> bool:
     return ok
 
 
+def _recheck(key: tuple, name: str, cfg) -> None:
+    try:
+        ready(name, cfg)
+    finally:
+        with _ready_lock:
+            _rechecking.discard(key)
+
+
 def forget_ready() -> None:
     """Drop the cached answers (after an install, a config change)."""
     with _ready_lock:
         _ready_cache.clear()
 
 
-def model_tabs(cfg, *, setup_rows: bool = True) -> list[tuple[str, list, str]]:
+def model_tabs(cfg, *, setup_rows: bool = True, stale: bool = False) -> list[tuple[str, list, str]]:
     """/model's tabs: every enabled provider, its models when it is ready, else (setup_rows) one row that
     says how to set it up. Without setup_rows (the phone, which cannot install anything) a provider
-    that is not ready is left out."""
+    that is not ready is left out. `stale` is ready()'s: open at once on the last answers."""
     from vision import clis
     from vision.models import MODEL_TABS
 
@@ -506,9 +522,10 @@ def model_tabs(cfg, *, setup_rows: bool = True) -> list[tuple[str, list, str]]:
     tabs = []
     for p in enabled(cfg):
         rows, note = rows_by_label.get(p.label, ([], p.note))
-        if ready(p.name, cfg) and rows:
+        up = ready(p.name, cfg, stale=stale)
+        if up and rows:
             tabs.append((p.label, rows, note))
-        elif ready(p.name, cfg) and setup_rows:
+        elif up and setup_rows:
             tabs.append((p.label, [(SETUP_PREFIX + p.name, "No models yet", "the server answered but listed no models; try /model again in a moment")], note))
         elif setup_rows:
             tabs.append((p.label, [(SETUP_PREFIX + p.name, "Not set up", p.setup)], note))
