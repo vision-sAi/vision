@@ -3450,7 +3450,8 @@ class Hub:
         return server_status(self.cfg.voice, self.cfg.listen, self._speaker, self._stt, self._stt_error)
 
     def warm_up(self, titles: bool = True) -> None:
-        """Load the continued chats' titles (`titles`) in the background. The ears and the voice are not
+        """Load the continued chats' titles (`titles`) and check which providers are ready, so the first
+        model menu opens at once, in the background. The ears and the voice are not
         preloaded: they load on first use and go again when unused (voice_idle_check)."""
         def load_titles():
             # The continued session's title comes from its transcript on disk.
@@ -3469,6 +3470,9 @@ class Hub:
             self.log("voice off: not loading the voice or speech recognition (/voice on, or the phone's Settings)")
         if titles:
             threading.Thread(target=load_titles, daemon=True).start()
+        from vision.providers import model_tabs
+
+        threading.Thread(target=model_tabs, args=(self.cfg,), daemon=True).start()
 
     # -- snapshot for a (re)connecting client
     def hello(self) -> dict:
@@ -5061,7 +5065,7 @@ def create_app(hub: Hub) -> FastAPI:
             return defaults_payload(base_model, base_effort)
         tabs = [
             {"tab": tab, "models": [{"id": v, "label": label, "description": desc} for v, label, desc in entries], **tab_account(tab, c)}
-            for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False)  # enabled + set up: the phone can't install
+            for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False, stale=True)  # enabled + set up: the phone can't install
         ]
         # `model`: one being looked at in the picker, so its own levels show before the switch is made.
         shown = model if model and find(model) else c.model_id
@@ -5094,7 +5098,7 @@ def create_app(hub: Hub) -> FastAPI:
 
         tabs = [
             {"tab": tab, "models": [{"id": v, "label": label, "description": desc} for v, label, desc in entries], **tab_account(tab)}
-            for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False)  # enabled + set up: the phone can't install
+            for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False, stale=True)  # enabled + set up: the phone can't install
         ]
         efforts = [{"id": v, "label": label, "description": desc} for v, label, desc in effort_choices(model)]
         folder = hub.new_chat_folder()

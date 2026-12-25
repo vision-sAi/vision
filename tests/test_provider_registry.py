@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -23,7 +24,7 @@ class RegistryTests(unittest.TestCase):
         self.addCleanup(providers.forget_ready)
 
     def ready(self, *names):
-        return patch.object(providers, "ready", side_effect=lambda name, cfg=None: name in names)
+        return patch.object(providers, "ready", side_effect=lambda name, cfg=None, **_: name in names)
 
     def test_model_tabs_follow_the_enabled_list_and_its_order(self):
         with self.ready("claude", "codex", "grok", "local"):
@@ -267,6 +268,37 @@ class PluginAndTableTests(unittest.TestCase):
             providers._ready_cache[("probe", "")] = (providers.time.monotonic(), True)
         providers.register_endpoints({})  # a table removed
         self.assertNotIn(("probe", ""), providers._ready_cache)
+
+    def test_a_menu_opens_on_the_last_answer_and_asks_again_behind_it(self):
+        cfg = _cfg("local")
+        key = ("local", providers.endpoint_for("local", cfg).base_url)
+        asked, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def slow(url):
+            asked.set()
+            go.wait(10)
+            return False
+
+        with patch.object(providers, "_server_answers", side_effect=slow) as probe:
+            providers._ready_cache[key] = (providers.time.monotonic() - providers._READY_TTL - 1, True)
+            self.assertTrue(providers.ready("local", cfg, stale=True))  # while the server has yet to answer
+            self.assertTrue(asked.wait(10))
+            self.assertTrue(providers.ready("local", cfg, stale=True))
+            probe.assert_called_once()  # one recheck at a time
+            go.set()
+            deadline = providers.time.monotonic() + 10
+            while providers._rechecking and providers.time.monotonic() < deadline:
+                providers.time.sleep(0.01)
+            self.assertFalse(providers.ready("local", cfg, stale=True))  # the next open has the new answer
+            probe.assert_called_once()
+
+    def test_a_turn_does_not_take_an_old_answer(self):
+        cfg = _cfg("local")
+        key = ("local", providers.endpoint_for("local", cfg).base_url)
+        providers._ready_cache[key] = (providers.time.monotonic() - providers._READY_TTL - 1, True)
+        with patch.object(providers, "_server_answers", return_value=False):
+            self.assertFalse(providers.ready("local", cfg))
 
     def test_describe_for_the_phone(self):
         d = providers.REGISTRY["local"].describe()

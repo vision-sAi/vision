@@ -388,7 +388,7 @@ class ServerTests(_Store):
         s.enter_context(patch.object(server, "PINNED", self.tmp / "pinned.json"))
         s.enter_context(patch("vision.brain.create_brain", side_effect=lambda c, **kw: _Brain(c, kw.get("session_id"))))
         s.enter_context(patch("vision.providers.settle", lambda cfg: ""))
-        s.enter_context(patch("vision.providers.ready", lambda name, cfg=None: name == "claude"))
+        s.enter_context(patch("vision.providers.ready", lambda name, cfg=None, **kw: name == "claude"))
         s.enter_context(patch("vision.sessions.session_history", lambda provider, sid, limit=0, **kw: []))
         s.enter_context(patch.object(server, "warm_soon", lambda brain: None))
         s.enter_context(patch.object(server, "_signed_out", lambda provider, account="": ""))
