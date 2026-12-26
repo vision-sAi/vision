@@ -2511,7 +2511,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initWorking({
     chat: () => (active && !draft && (view === "chat" || view === "scout") ? chats.get(active) : undefined),
     agents: (chat) => (transcripts.get(chat) ?? []).slice(liveStart.get(chat) ?? 0).flatMap((m) => m.agents),
-    send,
+    send, say: (text) => sendText(text, []),
   });
   initCompact({ chat: () => (active && !draft ? chats.get(active) : undefined), send, popover, closePopover });
   $("computer").onclick = () => computerMenu($("computer"));

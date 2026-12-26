@@ -17,7 +17,7 @@ import threading
 # limit", Codex's usage_limit_reached / rate_limit_reached, Grok's 429s). "limit" alone is too broad
 # (a context limit, "time limit"), so each phrase is spelt out.
 _LIMIT_WORDS = re.compile(
-    r"usage[ _]limit|hit your limit|limit reached|limit_reached|rate[ _-]?limit|out of (?:extra )?usage|"
+    r"usage[ _]limit|hit your (?:(?:\d+-hour|weekly|session|opus|sonnet|fable) )?limit|limit reached|limit_reached|rate[ _-]?limit|out of (?:extra )?usage|"
     r"quota|too many requests|\b429\b|usage cap|exceeded your",
     re.IGNORECASE,
 )
