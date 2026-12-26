@@ -13,10 +13,13 @@ export interface Tool {
   id: string; name: string; detail: string; done: boolean; isError: boolean;
   output: string; input: [string, string][]; diff: Hunk[]; at?: number;
 }
+/** A workflow as its agents know it: `id` stops the lot, `run` is what a resume names. */
+export interface Flow { id: string; name: string; run: string; canStop: boolean }
 export interface Agent {
   id: string; kind: string; label: string; done: boolean; failed: boolean; tools: number; model: string;
   prompt: string; summary: string; steps: { tool: string; detail: string }[]; at?: number; canStop?: boolean;
   cutOff: boolean; started: number; durationMs: number; // stopped before it finished; when it began (epoch seconds, 0 unknown); how long it took
+  flow?: Flow; replaced: boolean;   // the workflow it belongs to; its workflow was resumed since, so another row carries on
 }
 export interface Msg {
   role: "user" | "assistant" | "note" | "shell";
@@ -111,6 +114,7 @@ export function agentOf(a: Json): Agent {
     tools: a.tools ?? 0, model: a.model ?? "", prompt: a.prompt ?? "", summary: a.summary ?? "",
     steps: Array.isArray(a.steps) ? a.steps : [], at: typeof a.at === "number" ? a.at : undefined, canStop: !!a.can_stop,
     cutOff: !!a.cut_off, started: a.started ?? 0, durationMs: a.duration_ms ?? 0,
+    flow: a.flow ? { id: a.flow.id ?? "", name: a.flow.name ?? "", run: a.flow.run ?? "", canStop: !!a.flow.can_stop } : undefined, replaced: !!a.replaced,
   };
 }
 

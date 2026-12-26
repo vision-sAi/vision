@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from vision.brain import Brain, agent_frame, create_brain
+from vision.brain import Brain, agent_frame, create_brain, run_from_frame
 from vision.codex import CodexBrain
 from vision.models import ModelInfo
 from vision.config import BrainConfig, CodexConfig, GrokConfig, load_config, save_brain_defaults, save_input_device, save_wake_enabled
@@ -1150,6 +1150,56 @@ class SubagentTests(unittest.TestCase):
         self.assertEqual((bugs.done, bugs.failed, bugs.status, bugs.summary, bugs.steps), (True, False, "2 tools · 2.5s", "2 bugs", [("Read", "vision/brain.py")]))
         self.assertEqual((perf.done, perf.failed, perf.cut_off), (True, True, True))  # never reported done: the workflow's end closes it
         self.assertEqual(updates, [("Review", 0, False), ("Review", 0, False), ("Review", 1, False), ("Review", 1, True), ("Review", 0, True)])
+
+    def test_a_resumed_workflow_takes_over_the_agents_its_stop_cut_off(self):
+        # As Claude Code reported it on 2026-12-26: a stopped workflow's agents each end as an "error", and
+        # the resume is a second Workflow call that names the run.
+        A, B, RUN = "toolu_a", "toolu_b", "wf_08e6f57e-1ee"
+        stopped = "Stopped because the workflow was stopped"
+        call = lambda tid, inp: [self._tool_start(tid, "Workflow"), {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": tid, "name": "Workflow", "input": inp}]}, "parent_tool_use_id": None}]
+        begun = lambda tid, task: [
+            {"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": tid, "description": "Dress it", "task_type": "local_workflow"},
+            self._tool_result(tid, text=f"Workflow launched in background. Task ID: {task}\nRun ID: {RUN}\nTo resume after editing the script: …")]
+        agent = lambda i, label, state="progress", **more: {"type": "workflow_agent", "index": i, "label": label, "phaseTitle": "Build", "state": state, **more}
+        progress = lambda tid, *agents: {"type": "system", "subtype": "task_progress", "task_id": "w", "tool_use_id": tid, "workflow_progress": list(agents)}
+        ended = lambda tid, status: {"type": "system", "subtype": "task_notification", "task_id": "w", "tool_use_id": tid, "status": status}
+        events = [
+            {"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-x"},
+            *call(A, {"script": "export const meta = {\n  name: 'dress-the-camp',\n  description: 'Dress it',\n}\n"}), *begun(A, "w1"),
+            progress(A, agent(1, "k-base"), agent(2, "b-lodge"), agent(3, "b-lake")),
+            progress(A, agent(1, "k-base", "done"), agent(2, "b-lodge", "error", error=stopped), agent(3, "b-lake", "error", error="The model file is missing")),
+            ended(A, "stopped"),
+            *call(B, {"scriptPath": "C:/x/dress-the-camp.js", "resumeFromRunId": RUN}), *begun(B, "w2"),
+            progress(B, agent(1, "k-base", "done"), agent(2, "b-lodge", "done"), agent(3, "b-lake", "error", error="You've hit your 5-hour limit · resets 4:10am")),
+            ended(B, "completed"),
+            {"type": "result", "subtype": "success", "session_id": "s1", "result": "Done."},
+        ]
+        proc = _Process(events)
+        proc.returncode = None
+        brain, frames, asked = self._brain(), [], []
+
+        def on_agent(run):
+            frames.append(agent_frame(run))
+            if not run.done and not asked:
+                asked.append((brain.can_stop_agent(run.id), brain.stop_agent(run.flow["id"])))
+
+        with patch("subprocess.Popen", return_value=proc), patch("vision.brain.Brain._remember_session"), \
+             patch("vision.brain.NOTIFICATION_GRACE_S", 0.05):
+            turn = brain.ask("go", on_agent=on_agent)
+        state = lambda r: "replaced" if r.replaced else "stopped" if r.cut_off else "failed" if r.failed else "finished"
+        self.assertEqual([(r.id, state(r)) for r in turn.agents], [
+            (f"{A}#1", "finished"), (f"{A}#2", "replaced"), (f"{A}#3", "replaced"),
+            (f"{B}#1", "finished"), (f"{B}#2", "finished"), (f"{B}#3", "stopped")])
+        mid = next(f for f in frames if f["id"] == f"{A}#2" and f["done"])
+        self.assertEqual((mid["cut_off"], mid.get("replaced")), (True, None))  # stopped, until something picks it up
+        self.assertFalse(next(f for f in frames if f["id"] == f"{A}#3" and f["done"])["cut_off"])  # a failure of its own
+        self.assertEqual(frames[-1]["flow"], {"id": B, "name": "dress-the-camp", "run": RUN, "can_stop": frames[-1]["flow"]["can_stop"]})
+        back = run_from_frame(frames[-1])
+        self.assertEqual((back.flow, back.replaced), (frames[-1]["flow"], False))
+        self.assertEqual(asked, [(False, True)])  # not one by one: the workflow's own id stops the lot
+        sent = [json.loads(line) for line in proc.stdin.value.splitlines()]
+        self.assertEqual([m["request"] for m in sent if m["type"] == "control_request"], [{"subtype": "stop_task", "task_id": "w1"}])
 
     @staticmethod
     def _text(text):

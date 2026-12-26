@@ -56,7 +56,9 @@ a phone → machine frame without one goes to the most recently active chat.
                    chat_closed {chat, moved_to?} · start {text, speak, note?} · delta {text} · status {tool}
                      (`note`: the turn is a project's threads reporting back to its coordinator: show that line as a
                      note, never `text` as the user's words; GET /history has it as a {role: "note"} row too)
-                   agent {id, kind, label, done, tools, step?, status?, can_stop?}
+                   agent {id, kind, label, done, tools, step?, status?, can_stop?, cut_off?, flow?: {id, name, run, can_stop}, replaced?}
+                     (`flow`: the workflow it belongs to, whose id `stop_agent` takes to stop the lot; `replaced`: it was cut off
+                     and that workflow has been resumed since)
                    audio {seq, wav} (base64 WAV per sentence) · audio_end
                    question {questions} · done {text, error, session_id, duration_ms} · note {text}
                    error {text} · toast {text} (to the asker only; a scheduled run toasts everyone) · pong

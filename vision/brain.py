@@ -392,6 +392,10 @@ class AgentRun:
     # result's summary, what changed, what was checked, what is open. Shown under the row.
     details: list[str] = field(default_factory=list)
     prompt: str = ""  # the task as given to the child, when the provider exposes it
+    # The workflow that launched it, shared by all its agents: {id, name, run, can_stop}. `id` is the Workflow
+    # call's and stops the lot (stop_agent); `run` is Claude Code's own id for it, which a resume names.
+    flow: dict | None = None
+    replaced: bool = False  # it didn't finish, and its workflow has been resumed since: the new attempt has its own row
 
     @property
     def started_at(self) -> float:
@@ -413,6 +417,18 @@ class AgentRun:
         elif self.tokens:
             bits.append(f"↓{self.tokens:,}")
         return " · ".join(bits)
+
+
+FLOW_STOPPED = "Stopped because the workflow was stopped"  # Claude Code's error for each agent a stopped workflow took with it
+FLOW_RUN = re.compile(r"\bRun ID: (wf_[\w-]+)")  # in the Workflow call's result
+
+
+def agent_cut_off(error: str) -> bool:
+    """Whether a workflow agent's error means it was stopped short (with its workflow, or by the plan's
+    limit) and can go on when that is resumed, rather than that its own work failed."""
+    from vision.failover import limit_hit
+
+    return error.startswith(FLOW_STOPPED) or limit_hit(error)
 
 
 def clock(seconds: float, live: bool = False) -> str:
@@ -437,6 +453,10 @@ def agent_frame(run: AgentRun) -> dict:
     tokens = run.tokens or (run.tokens_fn() if run.tokens_fn and not run.done else 0)
     if tokens:
         frame["tokens"] = tokens
+    if run.flow:
+        frame["flow"] = dict(run.flow)
+    if run.replaced:
+        frame["replaced"] = True
     if run.done:
         frame.update({"status": run.status, "failed": run.failed, "cut_off": run.cut_off, "details": list(run.details),
                       "duration_ms": run.duration_ms})
@@ -460,6 +480,8 @@ def run_from_frame(frame: dict, run: AgentRun | None = None) -> AgentRun:
         run.started = time.monotonic() - max(0.0, time.time() - float(frame["started"]))
     run.prompt = frame.get("prompt", run.prompt)
     run.summary = frame.get("summary", run.summary)
+    run.flow = frame.get("flow") or run.flow
+    run.replaced = bool(frame.get("replaced", run.replaced))
     steps = frame.get("steps")
     step = frame.get("step")
     if isinstance(steps, list):
@@ -1207,6 +1229,9 @@ class Brain:
         workflows: dict[str, list[AgentRun]] = {}  # a Workflow call's tool_use_id → the agents its script spawned
         open_workflows: set[str] = set()  # Workflow calls whose task_notification has not come yet
         ended_workflows: set[str] = set()
+        flows: dict[str, dict] = {}  # a Workflow call's tool_use_id → what its agents' rows say of it (AgentRun.flow)
+        flow_resumes: dict[str, str] = {}  # a Workflow call that resumes a run → that run's id
+        flows_replaced: set[str] = set()  # calls whose run a later one has resumed
         # Claude Code can still have work of its own running when a `result` arrives: a Workflow
         # (ultracode) or a background Agent. Closing stdin then ends the process and kills that work
         # (workflows used to die that way), so the turn is held open instead: the rows stay
@@ -1406,6 +1431,25 @@ class Brain:
                 agent_changed(run)
             return run
 
+        def flow_of(wid: str) -> dict:
+            return flows.setdefault(wid, {"id": wid, "name": "", "run": flow_resumes.get(wid, ""), "can_stop": False})
+
+        def workflow_started(wid: str, ev: dict) -> None:
+            """A workflow is under way. One that resumes a run takes over the agents that run had left
+            unfinished: they run again under rows of their own, so the old rows are marked `replaced`."""
+            flow = flow_of(wid)
+            flow["name"] = flow["name"] or ev.get("description") or ""
+            if ev.get("task_id"):
+                self._agent_tasks[wid] = ev["task_id"]
+                flow["can_stop"] = True
+            for old, was in flows.items():
+                if old != wid and flow["run"] and was["run"] == flow["run"] and old not in flows_replaced:
+                    flows_replaced.add(old)
+                    for run in workflows.get(old, []):
+                        if run.done and run.failed:
+                            run.replaced = True
+                            agent_changed(run)
+
         def workflow_progress(wid: str, entries: list) -> None:
             """A Workflow (ultracode) runs its agents in the background: none of their messages reach
             the stream. Claude Code reports them instead as `task_progress` events on the Workflow call
@@ -1423,6 +1467,7 @@ class Brain:
                 before = None if run is None else (run.kind, run.label, run.model, run.tool_uses, len(run.steps), run.done, run.failed, run.tokens)
                 if run is None:
                     run = new_run(key, "", "")
+                    run.flow = flow_of(wid)
                     runs.append(run)
                 run.kind = e.get("phaseTitle") or run.kind or "workflow"
                 run.label = e.get("label") or run.label
@@ -1439,6 +1484,8 @@ class Brain:
                 if not run.done and e.get("state") in ("done", "error"):
                     run.done, run.failed = True, e.get("state") == "error"
                     run.summary = e.get("error") or e.get("resultPreview") or ""
+                    run.cut_off = run.failed and agent_cut_off(run.summary)
+                    run.replaced = run.failed and wid in flows_replaced
                     last = e.get("lastProgressAt")
                     run.duration_ms = int(e.get("durationMs") or (last - begun if begun and last else (time.monotonic() - run.started) * 1000))
                 if before != (run.kind, run.label, run.model, run.tool_uses, len(run.steps), run.done, run.failed, run.tokens):
@@ -1448,10 +1495,13 @@ class Brain:
             """The workflow is over: agents it never reported finished stop spinning."""
             open_workflows.discard(wid)
             ended_workflows.add(wid)
+            self._agent_tasks.pop(wid, None)
+            flow_of(wid)["can_stop"] = False
             for run in workflows.get(wid, []):
                 if not run.done:
                     run.done, run.failed = True, status not in (None, "completed")
                     run.cut_off = run.failed
+                    run.replaced = run.failed and wid in flows_replaced
                     run.summary = run.summary or f"workflow {status or 'ended'}"
                     run.duration_ms = run.duration_ms or int((time.monotonic() - run.started) * 1000)
                     agent_changed(run)
@@ -1621,6 +1671,7 @@ class Brain:
                     # A workflow is under way before its first agent reports: the turn waits for it.
                     if ev["tool_use_id"] not in ended_workflows:
                         open_workflows.add(ev["tool_use_id"])
+                        workflow_started(ev["tool_use_id"], ev)
                 elif t == "system" and ev.get("subtype") == "task_started" and ev.get("task_id") and (
                     ev.get("tool_use_id") not in agents and ev.get("task_id") not in agent_tasks
                     and getattr(tools.get(ev.get("tool_use_id")), "name", "") == "SendMessage"
@@ -1743,6 +1794,8 @@ class Brain:
                             if call.name in EDIT_TOOLS and len(results) == 1:
                                 call.diff = [] if call.is_error else edit_diff(structured) or call.diff
                             call.done = True
+                            if call.name == "Workflow" and (ran := FLOW_RUN.search(call.output)):
+                                flow_of(call.id)["run"] = ran.group(1)
                             if call.name in TODO_TOOLS and not call.is_error:
                                 checklist_of(self).claude_call(call.name, todo_args.pop(call.id, {}), structured if len(results) == 1 else None, call.output)
                             tool_changed(call)
@@ -1776,6 +1829,15 @@ class Brain:
                             call = tools[block["id"]]  # the input streamed as JSON deltas; here it is whole
                             call.detail = tool_detail(call.name, block.get("input") or {})
                             call.input = tool_input(call.name, block.get("input") or {})
+                            if call.name == "Workflow":
+                                inp = block.get("input") or {}
+                                flow = flow_of(call.id)
+                                named = re.search(r"""\bname\s*:\s*(['"`])(.+?)\1""", inp.get("script") or "")
+                                flow["name"] = inp.get("name") or (named.group(2) if named else "") or flow["name"]
+                                if inp.get("resumeFromRunId"):
+                                    flow_resumes[call.id] = flow["run"] = str(inp["resumeFromRunId"])
+                                    # Resumed by its file, which carries no name here: the run's earlier call had it.
+                                    flow["name"] = next((f["name"] for f in flows.values() if f is not flow and f["run"] == flow["run"] and f["name"]), flow["name"])
                             if call.name in TODO_TOOLS:
                                 todo_args[block["id"]] = block.get("input") or {}  # the checklist takes it in with the result
                             if call.name == "Monitor" or (call.name == "Bash" and (block.get("input") or {}).get("run_in_background")):
@@ -2046,7 +2108,8 @@ class Brain:
         return True
 
     def can_stop_agent(self, run_id: str) -> bool:
-        """This running agent can be stopped by itself (a workflow's agents only go with their workflow)."""
+        """This running agent can be stopped by itself. A workflow's agents only go with their workflow, whose own
+        id (AgentRun.flow) stops them all."""
         return run_id in self._agent_tasks
 
     def stop_agent(self, run_id: str) -> bool:

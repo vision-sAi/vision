@@ -1035,38 +1035,41 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
   display: flex; flex-direction: column; border-radius: 14px; background: var(--raised); box-shadow: 0 0 0 1px var(--line), var(--shadow);
   animation: rise-in 0.16s ease-out;
 }
-.work-total { flex: none; padding: 5px 6px 10px 10px; }
-.work-line { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.work-all { padding: 3px 8px; border: 0; border-radius: 7px; background: none; color: var(--dim); font-size: 12px; font-weight: 500; }
-.work-all:hover { background: var(--hover); color: var(--text); }
-.work-all.sure { color: var(--danger); }
-.work-bar { display: flex; gap: 2px; height: 4px; margin: 7px 4px 0 0; border-radius: 2px; overflow: hidden; background: var(--group); }
-.work-bar i { background: var(--ok); transition: width 0.3s; }
-.work-bar i + i { background: var(--danger); }
 .work-list { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
-.work-running { flex: 0 1 auto; }
-.many .work-running { padding-bottom: 14px; mask-image: linear-gradient(#000 calc(100% - 22px), transparent); }
+.work-running { flex: 0 1 auto; padding-bottom: 7px; margin-bottom: 7px; border-bottom: 1px solid var(--line); }
+.work-running:not(:has(~ .work-fold:not([hidden]))) { padding-bottom: 0; margin-bottom: 0; border-bottom: 0; }
 .work-item { position: relative; border-radius: 9px; }
-.many .work-running .work-item:not(.open) { content-visibility: auto; contain-intrinsic-size: auto 30px; }
+.work-running .work-item:not(.open) { content-visibility: auto; contain-intrinsic-size: auto 30px; }
 .work-open {
   width: 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 9px; align-items: center;
   padding: 7px 10px 7px 9px; border: 0; border-radius: 9px; background: none; text-align: left;
 }
-.many .work-open { padding-top: 5px; padding-bottom: 5px; }
 .work-open:hover, .work-item.open { background: var(--hover); }
 .work-item.open > .work-open { background: none; }
 .work-name { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .finished .work-name { color: var(--dim); }
 .work-time { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
 .work-now { grid-column: 2 / 4; font-size: 12px; line-height: 1.45; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.many .work-running .work-now { display: none; }
 .failed .work-now { color: var(--danger); }
 .state.stopped { color: var(--dim); }
-/* The stop takes the time's place while its row is pointed at. */
-.work-stop { position: absolute; top: 3px; right: 6px; width: 24px; height: 24px; opacity: 0; }
-.many .work-stop { top: 2px; }
-.work-item:hover > .work-stop, .work-stop:focus-visible { opacity: 1; }
-.work-item.stoppable:hover .work-time, .work-item:has(.work-stop:focus-visible) .work-time { visibility: hidden; }
+.work-running .work-open { padding-right: 36px; }  /* the stop's room, on every row, so the times line up */
+.work-stop { position: absolute; top: 3px; right: 6px; width: 24px; height: 24px; color: var(--dim); }
+.work-stop .icon { width: 9px; height: 9px; fill: currentColor; }
+/* A section's heading, and a workflow with its agents under it. */
+.work-section {
+  width: 100%; display: flex; align-items: center; gap: 7px; padding: 6px 10px; border: 0; border-radius: 9px; background: none;
+  color: var(--dim); font-size: 12px; font-weight: 500; text-align: left;
+}
+.work-section:hover { color: var(--text); }
+.work-section .icon { margin-left: auto; transition: transform 0.15s; }
+.work-head.open .icon { transform: rotate(90deg); }
+.work-tally { font-weight: 400; opacity: 0.75; font-variant-numeric: tabular-nums; }
+:not(.work-head) + .work-head { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line); }
+.work-flow { position: relative; }
+.work-flow .work-open > .icon { color: var(--accent); }
+.work-item.of-flow > .work-open { padding: 4px 36px 4px 34px; }
+.of-flow .work-name { font-weight: 400; color: var(--dim); }
+.of-flow .state.running { transform: scale(0.8); }
 .work-item.open { padding-bottom: 6px; }
 .work-detail { margin: 0 6px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--code); }
 .work-detail .work-meta { padding: 7px 10px 0; font-size: 12px; color: var(--dim); }
@@ -1078,9 +1081,18 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .work-detail .card-cmd { border: 0; }
 .work-meta:last-child { padding-bottom: 7px; }
 .work-fold { flex: none; display: flex; flex-direction: column; min-height: 0; }
-.work-fold > .work-open > svg { color: var(--dim); transition: transform 0.15s; }
-.work-fold.open > .work-open > svg { transform: rotate(90deg); }
-.work-fold.failed > .work-open .work-name { color: var(--danger); }
+.work-fold-line { display: flex; align-items: center; }
+.work-fold-line .work-open { flex: 1; display: flex; justify-content: space-between; }
+.work-fold-line .work-open:hover { background: none; }
+.work-fold-line .work-name { color: var(--dim); }
+.work-fold-line .work-open:hover .work-name { color: var(--text); }
+.work-fold-line .icon { color: var(--dim); transition: transform 0.15s; }
+.work-fold-line:has(.work-resume:not([hidden])) .icon { display: none; }
+.work-fold.open .work-fold-line .icon { transform: rotate(90deg); }
+.work-fold.failed .work-fold-line .work-name { color: var(--danger); }
+.work-resume { flex: none; padding: 4px 10px; border: 0; border-radius: 7px; background: none; color: var(--accent); font-size: 12px; font-weight: 500; }
+.work-resume:hover:not(:disabled) { background: var(--hover); }
+.work-resume:disabled { color: var(--dim); }
 .work-fold > .work-list { max-height: 190px; }
 
 /* ---------------------------------------------------------------- agents board */
