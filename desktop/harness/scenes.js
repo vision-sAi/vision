@@ -294,7 +294,7 @@
     const files = ["server.py", "usage.py", "render.ts", "main.ts", "accounts.ts", "voice.ts", "scouts.ts", "relay.ts", "styles.css", "memory.py"];
     const verbs = ["Audit", "Check types in", "Find dead code in", "Review errors in", "Check tests for", "Trace callers in", "Check docs for", "Look for races in", "Profile", "Check inputs in"];
     const send = (f) => window.__frame({ type: "agent", chat: "c1", at: 0, kind: "Explore", model: "Haiku 5.5", ...f });
-    for (let i = 0; i < n; i++) send({ id: flow ? `${flow.id}#${i}` : `w${i}`, flow, label: `${verbs[Math.floor(i / 10)]} ${files[i % 10]}`, started: now - 252 + i * 2, tools: step, can_stop: !flow,
+    for (let i = 0; i < n; i++) send({ id: flow ? `${flow.id}#${i}` : `w${i}`, flow, label: `${verbs[Math.floor(i / 10)]} ${files[i % 10]}`, started: now - 252 + i * 2, tools: step, can_stop: true,
       steps: Array.from({ length: step }, (_, k) => ({ tool: "Read", detail: `${files[i % 10]} part ${k + 1}` })) });
     if (n < 100) return;
     for (let i = 0; i < 17; i++) send({ id: `d${i}`, label: `Read ${files[i % 10]}`, done: true, duration_ms: 31000 + i * 900, summary: "Nothing to change." });
@@ -399,9 +399,13 @@
       { frame: { type: "delta", chat: "c1", text: "Yes: the desktop now takes 8 jobs at once instead of 6." } },
       { run: () => crowd(1, 29, { id: "wf1", name: "audit-uploads", run: "wf_1", can_stop: true }) },
       { frame: { type: "background", chat: "c1", label: "29 agents still working…", elapsed_ms: 122000 } },
-      { wait: 300, check: "one stop for the lot, on the workflow's line", fn: () => workRows().length === 29 && document.querySelectorAll(".work-stop").length === 1 && document.querySelector(".work-flow .work-name").textContent === "audit-uploads" && !document.querySelector("#dock details") },
+      { wait: 300, check: "each of its agents has a stop, and so has the workflow", fn: () => workRows().length === 29 && document.querySelectorAll(".work-stop").length === 30 && document.querySelector(".work-flow .work-name").textContent === "audit-uploads" && !document.querySelector("#dock details") },
+      { run: () => workRows()[2].querySelector(".work-stop").click() },
+      { wait: 100, check: "one agent stops alone, at once", fn: () => sentText().filter((x) => x.includes('"stop_agent"')).length === 1 && sentText().some((x) => x.includes('"wf1#2"')) && workRows()[2].querySelector(".work-time").textContent === "Stopping…" },
       { click: ".work-flow .work-stop" },
-      { wait: 100, check: "it stops the workflow and not the reply", fn: () => sentText().filter((x) => x.includes('"stop_agent"') && x.includes('"wf1"')).length === 1 && !sentText().some((x) => x.includes('"cancel"')) },
+      { wait: 100, check: "the workflow's asks first", fn: () => document.querySelector(".work-flow .work-stop").textContent === "Stop 29?" && !sentText().some((x) => x.includes('"wf1"')) },
+      { click: ".work-flow .work-stop" },
+      { wait: 100, check: "then stops the workflow and not the reply", fn: () => sentText().filter((x) => x.includes('"stop_agent"') && x.includes('"wf1"')).length === 1 && !sentText().some((x) => x.includes('"cancel"')) },
     ] },
     // An older server says nothing of the workflow but the rows' ids, and can only stop it with the turn.
     workflowold: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [
@@ -410,7 +414,7 @@
       { frame: { type: "agent", chat: "c1", at: 0, id: "t1#1", kind: "Read", label: "read:map", started: now - 72 } },
       { frame: { type: "background", chat: "c1", label: "1 agent still working…", elapsed_ms: 2000 } },
       { wait: 300, check: "it still reads as a workflow", fn: () => document.querySelector(".work-flow .work-name").textContent === "Workflow" && workRows().length === 1 },
-      { click: ".work-flow .work-stop" },
+      { click: ".work-flow .work-stop" }, { wait: 50, click: ".work-flow .work-stop" },
       { wait: 100, check: "whose stop ends the turn", fn: () => sentText().filter((x) => x.includes('"cancel"')).length === 1 },
     ] },
     // Agents beside a workflow; another was stopped, and a third was stopped and resumed.
@@ -424,7 +428,7 @@
         send({ id: "a1", kind: "general-purpose", label: "Keep the agents' helpers on their own plan", started: now - 5700, can_stop: true });
         send({ id: "a2", kind: "general-purpose", label: "Weekly limit guard", started: now - 3900, can_stop: true });
         ["k-base", "build:b-lodge"].forEach((label, i) => send({ id: `wfA#${i}`, kind: "Build", label, flow: { ...flow, id: "wfA", can_stop: false }, ...cut, replaced: true, duration_ms: 157000 }));
-        ["join:camp", "judge:b-yard", "fix:b-infirmary"].forEach((label, i) => send({ id: `wfB#${i}`, kind: "Build", label, flow, started: now - 6600 + i * 2700 }));
+        ["join:camp", "judge:b-yard", "fix:b-infirmary"].forEach((label, i) => send({ id: `wfB#${i}`, kind: "Build", label, flow, can_stop: true, started: now - 6600 + i * 2700 }));
         ["pictures:map", "pictures:gun"].forEach((label, i) => send({ id: `wfC#${i}`, kind: "Pictures", label, flow: { id: "wfC", name: "pictures", run: "wf_c", can_stop: false }, ...cut, duration_ms: 91000 }));
         for (let i = 0; i < 40; i++) send({ id: `d${i}`, label: `Read part ${i}`, done: true, duration_ms: 31000, summary: "Fine." });
       } },
@@ -437,8 +441,9 @@
       { wait: 200, frame: { type: "start", chat: "c1", text: "Pictures" } },
       { frame: { type: "agent", chat: "c1", at: 0, id: "a1", label: "Weekly limit guard", started: now - 60, can_stop: true } },
       { frame: { type: "agent", chat: "c1", at: 0, id: "wfC#1", label: "pictures:map", flow: { id: "wfC", name: "pictures", run: "wf_c", can_stop: false }, done: true, failed: true, cut_off: true, summary: "Stopped because the workflow was stopped", duration_ms: 91000 } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "wfD#1", label: "judge:gun", flow: { id: "wfD", name: "judges", run: "wf_d", can_stop: true }, done: true, failed: true, cut_off: true, summary: "Stopped", duration_ms: 9000 } },
       { wait: 300, click: ".work-resume" },
-      { wait: 100, check: "Resume asks the chat, once", fn: () => sentText().filter((x) => x.includes('"message"') && x.includes("run wf_c")).length === 1 && document.querySelector(".work-resume").textContent === "Asked" && document.querySelector(".work-resume").disabled },
+      { wait: 100, check: "Resume asks the chat, once, and not for a workflow still at work", fn: () => sentText().filter((x) => x.includes('"message"') && x.includes("run wf_c") && !x.includes("wf_d")).length === 1 && document.querySelector(".work-resume").textContent === "Asked" && document.querySelector(".work-resume").disabled },
       { click: ".work-fold.stopped .work-open" },
       { wait: 100, check: "the row says why it stopped", fn: () => document.querySelector(".work-fold.stopped .work-item .work-now").textContent.startsWith("Stopped because") },
     ] },

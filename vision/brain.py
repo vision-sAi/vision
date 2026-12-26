@@ -1474,6 +1474,11 @@ class Brain:
                 run.model = e.get("model") or run.model
                 run.tool_uses = e.get("toolCalls") or run.tool_uses
                 run.tokens = e.get("tokens") or run.tokens
+                could_stop = run.id in self._agent_tasks
+                if e.get("state") in ("done", "error"):
+                    self._agent_tasks.pop(run.id, None)
+                elif e.get("agentId"):  # Claude Code 2.1.333 on stops one by it; a retry has a new one
+                    self._agent_tasks[run.id] = e["agentId"]
                 begun = e.get("startedAt") or e.get("queuedAt")
                 if begun and not run.done:
                     # The timer runs from the agent's own start, not from when its first report reached us.
@@ -1484,11 +1489,13 @@ class Brain:
                 if not run.done and e.get("state") in ("done", "error"):
                     run.done, run.failed = True, e.get("state") == "error"
                     run.summary = e.get("error") or e.get("resultPreview") or ""
-                    run.cut_off = run.failed and agent_cut_off(run.summary)
+                    if e.get("skipped"):  # stopped alone, by the user or the chat
+                        run.summary = "Stopped"
+                    run.cut_off = run.failed and (bool(e.get("skipped")) or agent_cut_off(run.summary))
                     run.replaced = run.failed and wid in flows_replaced
                     last = e.get("lastProgressAt")
                     run.duration_ms = int(e.get("durationMs") or (last - begun if begun and last else (time.monotonic() - run.started) * 1000))
-                if before != (run.kind, run.label, run.model, run.tool_uses, len(run.steps), run.done, run.failed, run.tokens):
+                if could_stop != (run.id in self._agent_tasks) or before != (run.kind, run.label, run.model, run.tool_uses, len(run.steps), run.done, run.failed, run.tokens):
                     agent_changed(run)
 
         def workflow_ended(wid: str, status: str | None) -> None:
@@ -1498,6 +1505,7 @@ class Brain:
             self._agent_tasks.pop(wid, None)
             flow_of(wid)["can_stop"] = False
             for run in workflows.get(wid, []):
+                self._agent_tasks.pop(run.id, None)
                 if not run.done:
                     run.done, run.failed = True, status not in (None, "completed")
                     run.cut_off = run.failed
@@ -1505,6 +1513,8 @@ class Brain:
                     run.summary = run.summary or f"workflow {status or 'ended'}"
                     run.duration_ms = run.duration_ms or int((time.monotonic() - run.started) * 1000)
                     agent_changed(run)
+                elif run.cut_off:
+                    agent_changed(run)  # its workflow can be resumed from here on (flow.can_stop is off)
             owed[0] = owed[0] or not idle[0]
             background_changed()
 
@@ -2108,8 +2118,8 @@ class Brain:
         return True
 
     def can_stop_agent(self, run_id: str) -> bool:
-        """This running agent can be stopped by itself. A workflow's agents only go with their workflow, whose own
-        id (AgentRun.flow) stops them all."""
+        """This running agent can be stopped by itself. A workflow goes on without one of its agents (its script gets
+        null for it); the workflow's own id (AgentRun.flow) stops them all."""
         return run_id in self._agent_tasks
 
     def stop_agent(self, run_id: str) -> bool:

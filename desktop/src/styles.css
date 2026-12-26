@@ -1052,9 +1052,16 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .work-now { grid-column: 2 / 4; font-size: 12px; line-height: 1.45; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .failed .work-now { color: var(--danger); }
 .state.stopped { color: var(--dim); }
-.work-running .work-open { padding-right: 36px; }  /* the stop's room, on every row, so the times line up */
-.work-stop { position: absolute; top: 3px; right: 6px; width: 24px; height: 24px; color: var(--dim); }
-.work-stop .icon { width: 9px; height: 9px; fill: currentColor; }
+/* The stop takes the time's place while its row is pointed at. */
+.work-stop {
+  position: absolute; top: 4px; right: 4px; padding: 3px 7px; border: 0; border-radius: 7px; background: none; color: var(--dim);
+  font-size: 12px; font-weight: 500; opacity: 0;
+}
+.of-flow .work-stop { top: 1px; }
+.work-stop:hover, .sure > .work-stop { color: var(--danger); }
+.work-stop:hover { background: var(--hover); }
+.stoppable:hover > .work-stop, .sure > .work-stop, .work-stop:focus-visible { opacity: 1; }
+.stoppable:hover > .work-open .work-time, .sure > .work-open .work-time, .stoppable:has(.work-stop:focus-visible) .work-time { visibility: hidden; }
 /* A section's heading, and a workflow with its agents under it. */
 .work-section {
   width: 100%; display: flex; align-items: center; gap: 7px; padding: 6px 10px; border: 0; border-radius: 9px; background: none;
@@ -1067,7 +1074,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 :not(.work-head) + .work-head { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line); }
 .work-flow { position: relative; }
 .work-flow .work-open > .icon { color: var(--accent); }
-.work-item.of-flow > .work-open { padding: 4px 36px 4px 34px; }
+.work-item.of-flow > .work-open { padding: 4px 10px 4px 34px; }
 .of-flow .work-name { font-weight: 400; color: var(--dim); }
 .of-flow .state.running { transform: scale(0.8); }
 .work-item.open { padding-bottom: 6px; }

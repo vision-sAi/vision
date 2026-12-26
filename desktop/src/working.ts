@@ -39,6 +39,8 @@ let openFold: State | "" = "";
 let overText = false;                 // opened by hand where it covers the conversation: only until a click elsewhere
 const heads = new Map<string, HTMLElement>(); // the sections' and the workflows' own lines, kept between draws
 const folded = new Set<string>(JSON.parse(localStorage.getItem("working-folded") || "[]")); // sections closed by hand
+let sure = "";                        // the workflow whose stop waits for its second click
+let sureTimer = 0;
 const asked = new Set<string>();      // stopped workflows whose resume has been asked for
 let clock = 0;
 let pending = false;
@@ -65,7 +67,7 @@ function itemsOf(c: Json): Item[] {
       state: !a.done ? "working" : a.cutOff ? "stopped" : a.failed ? "failed" : "finished",
       now: a.done && (a.failed || a.cutOff) ? a.summary.split("\n").find((l) => l.trim()) ?? "" : "",
       meta: [a.kind !== "agent" ? a.kind : "", a.model, a.tools ? `${a.tools} tool${a.tools === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "),
-      started: a.started, ms: a.durationMs, stop: a.done || flow ? null : a.canStop ? { type: "stop_agent", chat: c.chat, id: a.id } : all, own: !!a.canStop,
+      started: a.started, ms: a.durationMs, stop: a.done ? null : a.canStop ? { type: "stop_agent", chat: c.chat, id: a.id } : flow ? null : all, own: !!a.canStop,
       detail: () => agentDetail(a),
     });
   }
@@ -77,7 +79,7 @@ function itemsOf(c: Json): Item[] {
   return items;
 }
 
-const timeOf = (i: Item) => (i.state !== "working" ? (i.ms ? lasted(i.ms / 1000) : "") : i.started ? lasted(Date.now() / 1000 - i.started) : "");
+const timeOf = (i: Item) => (stopping.has(i.id) && i.state === "working" ? "Stopping…" : i.state !== "working" ? (i.ms ? lasted(i.ms / 1000) : "") : i.started ? lasted(Date.now() / 1000 - i.started) : "");
 
 function mark(state: State): HTMLElement {
   const s = el("span", "state " + (state === "working" ? "running" : state === "finished" ? "ok" : state));
@@ -85,9 +87,9 @@ function mark(state: State): HTMLElement {
   return s;
 }
 
-function stopButton(title: string, what: string, wait: boolean, stop: () => void): HTMLElement {
-  const b = el("button", "icon-btn work-stop") as HTMLButtonElement;
-  b.append(icon("Square", 11));
+/** In the time's place while its row is pointed at. */
+function stopButton(title: string, what: string, wait: boolean, stop: () => void, text = "Stop"): HTMLElement {
+  const b = el("button", "work-stop", text) as HTMLButtonElement;
   b.title = title;
   b.setAttribute("aria-label", `${title}: ${what}`);
   b.disabled = wait;
@@ -113,13 +115,13 @@ function rowOf(i: Item): HTMLElement {
   const at = steps && steps.scrollHeight - steps.scrollTop - steps.clientHeight > 4 ? steps.scrollTop : -1;
   const focus = r.box.contains(document.activeElement) ? (document.activeElement as HTMLElement).className : "";
   r.sig = sig;
-  r.box.className = `work-item ${i.state}` + (open ? " open" : "") + (i.flow && i.state === "working" ? " of-flow" : "");
+  r.box.className = `work-item ${i.state}` + (open ? " open" : "") + (stop && !wait ? " stoppable" : "") + (i.flow && i.state === "working" ? " of-flow" : "");
   const head = el("button", "work-open");
   head.setAttribute("aria-expanded", String(open));
   head.title = i.title;
   head.append(spinner ?? mark(i.state), el("span", "work-name", i.title), r.time);
-  const now = wait ? "Stopping…" : i.now;
-  if (now) head.append(el("span", "work-now", now));
+  if (wait) r.time.textContent = "Stopping…";
+  if (i.now) head.append(el("span", "work-now", i.now));
   head.onclick = () => { openRow = openRow === i.id ? "" : i.id; draw(); };
   r.box.replaceChildren(head);
   if (stop) {
@@ -175,8 +177,8 @@ function sectionHead(kind: Kind, name: string, count: string): HTMLElement {
   return box;
 }
 
-/** A workflow's line: its agents only stop together, so the one stop is here. */
-function flowHead(flow: Flow, started: number, all: Json | null): HTMLElement {
+/** A workflow's line. Its stop ends all its agents, maybe hours of work, so it asks first. */
+function flowHead(flow: Flow, started: number, working: number, all: Json | null): HTMLElement {
   const id = `flow:${flow.id}`, wait = stopping.has(id), title = flow.name || "Workflow";
   const stop = flow.canStop ? { type: "stop_agent", chat: shown, id: flow.id } : all;
   const box = headOf(id, (b) => {
@@ -185,17 +187,28 @@ function flowHead(flow: Flow, started: number, all: Json | null): HTMLElement {
     open.onclick = () => toggle(id);
     b.append(open);
   });
-  box.className = "work-flow" + (folded.has(id) ? "" : " open");
+  box.className = "work-flow" + (folded.has(id) ? "" : " open") + (stop && !wait ? " stoppable" : "") + (sure === id ? " sure" : "");
   box.firstElementChild!.setAttribute("aria-expanded", String(!folded.has(id)));
   box.querySelector(".work-name")!.textContent = title;
   const time = box.querySelector<HTMLElement>(".work-time")!;
   time.dataset.started = String(started || "");
   time.textContent = wait ? "Stopping…" : started ? lasted(Date.now() / 1000 - started) : "";
-  const sig = JSON.stringify([stop, wait]);
+  const sig = JSON.stringify([stop, wait, sure === id && working]);
   if (box.dataset.stop !== sig) {
     box.dataset.stop = sig;
     box.querySelector(".work-stop")?.remove();
-    if (stop) box.append(stopButton(flow.canStop ? "Stop the workflow" : "Stop everything still running", title, wait, () => { host.send(stop); markStopping([id]); }));
+    if (stop) box.append(stopButton(flow.canStop ? "Stop the workflow" : "Stop everything still running", title, wait, () => {
+      clearTimeout(sureTimer);
+      if (sure !== id) {
+        sure = id;
+        sureTimer = window.setTimeout(() => { sure = ""; draw(); }, 4000);
+        draw();
+        return;
+      }
+      sure = "";
+      host.send(stop);
+      markStopping([id]);
+    }, sure === id ? (flow.canStop ? `Stop ${working}?` : "Stop the reply too?") : "Stop"));
   }
   return box;
 }
@@ -213,7 +226,7 @@ function runningNodes(items: Item[], every: Item[], all: Json | null): HTMLEleme
     if (kind !== "workflows") { nodes.push(...mine.map(rowOf)); continue; }
     for (const flow of flows) {
       const starts = every.filter((i) => i.flow?.id === flow.id && i.started).map((i) => i.started);
-      nodes.push(flowHead(flow, starts.length ? Math.min(...starts) : 0, all));
+      nodes.push(flowHead(flow, starts.length ? Math.min(...starts) : 0, mine.filter((i) => i.flow!.id === flow.id && i.state === "working").length, all));
       if (!folded.has(`flow:${flow.id}`)) nodes.push(...mine.filter((i) => i.flow!.id === flow.id).map(rowOf));
     }
   }
@@ -240,7 +253,8 @@ function drawFold(box: HTMLElement, state: State, items: Item[], count: number) 
   place(box.lastElementChild!, open ? items.map(rowOf) : []);
   const resume = box.querySelector<HTMLButtonElement>(".work-resume");
   if (!resume) return;
-  const flows = [...new Map(items.filter((i) => i.flow?.run).map((i) => [i.flow!.id, i.flow!])).values()];
+  const flows = [...new Map(items.filter((i) => i.flow?.run && !i.flow.canStop).map((i) => [i.flow!.id, i.flow!])).values()];
+  // One still at work goes on without the agent that was stopped: there is nothing to resume yet.
   const left = flows.filter((f) => !asked.has(f.id));
   resume.hidden = !flows.length;
   resume.disabled = !left.length;
@@ -269,7 +283,7 @@ function draw() {
   const items = c?.busy ? itemsOf(c) : [];
   const chat = c?.chat ?? "";
   if (chat !== shown) {
-    shown = chat; order = []; openRow = openFold = ""; overText = false;
+    shown = chat; order = []; openRow = openFold = sure = ""; overText = false;
     stopping.clear(); rows.clear(); heads.clear(); asked.clear();
   }
   const pill = $("working-pill"), card = $("working");
