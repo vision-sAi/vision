@@ -331,7 +331,7 @@
       { wait: 200, check: "the model at work again brings Stop back", fn: () => !document.querySelector("#stop").hidden && [...document.querySelectorAll(".msg.assistant")].pop().classList.contains("streaming") },
       { frame: { type: "jobs", chat: "c1", jobs: [] } },
       { frame: { type: "done", chat: "c1", text: "All done.", error: "", busy: false, duration_ms: 900 } },
-      { wait: 200, check: "nothing left, no card and no pill", fn: () => document.querySelector("#working").hidden && document.querySelector("#working-pill").hidden },
+      { wait: 200, check: "only the agent is left, cut off with the turn", fn: () => pillText() === "1 stopped" && !workRows().length },
     ] },
     // A few agents: a row each with its latest step, the ended ones folded under their count.
     working: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [
@@ -373,7 +373,9 @@
       { frame: { type: "done", chat: "c1", text: "On it.", error: "", busy: true, duration_ms: 900 } },
       { frame: { type: "chat", ...CHATS.find((c) => c.chat === "c1"), busy: false } },
       { frame: { type: "delta", chat: "c1", text: "" } },
-      { wait: 300, check: "once the turn ends, the reply keeps them", fn: () => document.querySelector("#working").hidden && !!document.querySelector(".msg.assistant .agent") },
+      { wait: 300, check: "once the turn ends, the card keeps them", fn: () => !document.querySelector("#working").hidden && pillText() === "1 done" },
+      { frame: { type: "start", chat: "c1", text: "Next" } },
+      { wait: 300, check: "until the next turn starts", fn: () => document.querySelector("#working").hidden && document.querySelector("#working-pill").hidden },
     ] },
     // A hundred at once: a total, a line each in a list that scrolls, and nothing over the window's edge.
     workingcrowd: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [

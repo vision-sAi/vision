@@ -31,6 +31,7 @@ import { initCompact, setCompactAvailable } from "./compact";
 import {
   Json, Msg, agentOf, drawMsg, el, markdown, planOf, playMark, setPictureLoader, setPictureViewer, setVideoPlayer, splitAttachments, toolOf, VIDEO_TYPES,
   placeFixed, updateAgent, updateTool,
+  type Agent,
 } from "./render";
 
 interface Question { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }
@@ -99,6 +100,7 @@ function row(r: Json): Msg {
 }
 
 const liveStart = new Map<string, number>(); // where the running turn begins in a chat's transcript
+const ranAgents = new Map<string, Agent[]>(); // the last turn's agents: the card keeps them until the next one starts
 const fetched = new Map<string, Map<string, Msg[]>>(); // chat → its last /history rows, as messages, by row
 const rowAt = new WeakMap<Msg, { chat: string; at: number; text: string }>(); // a message from /history: its chat, its row there, its text as sent
 
@@ -154,6 +156,10 @@ async function loadHistory(chat: string, rejoined = false) {
     toast(`Couldn't load that chat: ${e}`);
   }
 }
+
+/** The running turn's agents, in the order they started. */
+const turnAgents = (chat: string): Agent[] =>
+  liveStart.has(chat) ? (transcripts.get(chat) ?? []).slice(liveStart.get(chat)).flatMap((m) => m.agents) : [];
 
 /** A turn already running when the window joined: its question and the reply so far. */
 function liveFrom(c: Json): Msg[] {
@@ -289,7 +295,7 @@ function handle(ev: Json) {
       return;
     }
     case "chat_closed":
-      chats.delete(ev.chat); transcripts.delete(ev.chat); fetched.delete(ev.chat); liveStart.delete(ev.chat); questions.delete(ev.chat);
+      chats.delete(ev.chat); transcripts.delete(ev.chat); fetched.delete(ev.chat); liveStart.delete(ev.chat); ranAgents.delete(ev.chat); questions.delete(ev.chat);
       if (ev.moved_to && chats.has(ev.moved_to)) carryUnsent(placeOf(ev.chat), placeOf(ev.moved_to));
       // The chat on screen: closed here, the newest takes its place; moved (its conversation opened in a
       // terminal), follow it; gone any other way, a new chat rather than someone else's.
@@ -379,6 +385,7 @@ function handle(ev: Json) {
     case "start": {
       const c = chats.get(chat);
       if (c) { c.busy = true; c.background = ""; c.jobs = []; }
+      if (ev.text || ev.note === undefined) ranAgents.delete(chat); // compacting isn't a new turn
       if (c && !ofScout(c) && (ev.text || ev.note === undefined)) unread.began(placeOf(chat)); // a note alone: compacting, not a reply
       if (chat === active) { drawDock(); drawScout(); }
       if (!list) break;
@@ -463,6 +470,9 @@ function handle(ev: Json) {
       if (chat === active) drawQuestion();
       break;
     case "done": {
+      const ran = turnAgents(chat);
+      // One that never reported back was cut off with the turn: it isn't still working.
+      if (ran.length) ranAgents.set(chat, ran.map((a) => (a.done ? a : { ...a, done: true, cutOff: true })));
       const m = streamingMsg(chat);
       if (m) {
         settle(m);
@@ -2510,7 +2520,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initFind({ chat: () => active, scrolled: () => { stuck = nearBottom($("transcript")); } });
   initWorking({
     chat: () => (active && !draft && (view === "chat" || view === "scout") ? chats.get(active) : undefined),
-    agents: (chat) => (transcripts.get(chat) ?? []).slice(liveStart.get(chat) ?? 0).flatMap((m) => m.agents),
+    agents: (chat) => ranAgents.get(chat) ?? (chats.get(chat)?.busy ? turnAgents(chat) : []),
     send, say: (text) => sendText(text, []),
   });
   initCompact({ chat: () => (active && !draft ? chats.get(active) : undefined), send, popover, closePopover });
