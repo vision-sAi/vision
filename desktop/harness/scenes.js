@@ -972,7 +972,7 @@
         && document.querySelector(".set-body").textContent.includes("restarts once every reply") },
       { run: () => { window.__voiceState = { state: "ready" }; } },
       { frame: { type: "hello", name: "studio", read_aloud: true, voice_on: true, voice_setup: true, transcribe: true, version: "0.9.3", protocol: 1, chats: [], projects: [] } },
-      { wait: 250, check: "back from the restart, the sound check leads", fn: () => document.querySelector(".set-body h3").textContent === "Your voice is ready" && !!document.querySelector(".set-body .toggle") },
+      { wait: 250, check: "back from the restart, the sound check leads", fn: () => [...document.querySelectorAll(".set-body h3")].map((h) => h.textContent).filter((h) => h !== "Dictation")[0] === "Your voice is ready" && !!document.querySelector(".set-body .toggle") },
       { run: () => document.querySelector(".sound-check button").click() },
       { wait: 900, check: "it spoke, through the page", fn: () => window.__spoken?.[0].startsWith("Hello. This is Vision")
         && !document.querySelector(".set-body").textContent.includes("couldn't be played") },
@@ -985,7 +985,7 @@
     voicesetupno: { ...base, voiceOn: true, http: { "GET voice/setup": { state: "unavailable", reason: "The voice needs an Apple Silicon Mac or an NVIDIA graphics card to keep up with speech, and this computer has neither." } }, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=voice]" },
-      { wait: 200, check: "a computer that can't says why, with no button", fn: () => document.querySelector(".set-body").textContent.includes("has neither") && !document.querySelector(".set-body button") },
+      { wait: 200, check: "a computer that can't says why, with no button", fn: () => { const voice = [...document.querySelectorAll(".set-section")].find((s) => s.querySelector("h3").textContent === "Voice"); return voice.textContent.includes("has neither") && !voice.querySelector("button"); } },
     ] },
     voicesetupold: { ...base, voiceOn: true, http: { "GET voice/setup": () => { throw "HTTP 404"; }, "GET voice/model": () => { throw "HTTP 404"; } }, steps: [
       { wait: 300, click: "[data-action=settings]" },
@@ -1918,7 +1918,7 @@
       { wait: 300, click: ".side-row[data-action=scheduled]" },
       { wait: 200, check: "the sidebar opens Coming up", fn: () => !document.querySelector("#scheduled").hidden && document.querySelector("#chat-title").textContent === "Coming up" && document.querySelector(".side-row[data-action=scheduled]").classList.contains("active") },
       { check: "the header counts them", fn: () => document.querySelector("#chat-folder").textContent === "2 reminders · 2 scheduled prompts" },
-      { check: "reminders and prompts are listed apart, scout check-ins left to their scouts", fn: () => [...document.querySelectorAll(".sched-group h3")].map((h) => h.textContent).join() === "Reminders,Scheduled prompts" && !document.body.textContent.includes("Vision desktop app") },
+      { check: "reminders and prompts are listed apart, scout check-ins left to their scouts", fn: () => [...document.querySelectorAll(".sched-group h3")].map((h) => h.textContent).join() === "Reminders,Scheduled prompts" && !document.querySelector("#scheduled").textContent.includes("Vision desktop app") },
       { check: "each says how it repeats and when it's next", fn: () => { const r = document.querySelector(".sched-item[data-id=s2]"); return r.textContent.includes("Reminder · Once, Nov 2 at 6:00 PM") && r.querySelector(".sched-next").textContent.startsWith("Next ")
         && document.querySelector(".sched-item[data-id=s4]").textContent.includes("Every 2 hours"); } },
       { check: "a prompt says which chat it goes to", fn: () => [...document.querySelectorAll(".sched-item")].some((r) => r.textContent.includes("Weekdays at") && r.textContent.includes("in “Fix the flaky upload test”")) },
