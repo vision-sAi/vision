@@ -12,18 +12,21 @@ export interface UsageHost {
   chat: () => string | null;
   /** The provider of the chat on screen, whose session the header's ring shows. */
   provider: () => string | null;
+  /** The account a provider runs on there (the chat's or new chat's own, else where new chats start); null when not known. */
+  account: (provider: string) => string | null;
 }
 
 let host: UsageHost;
-let report: Json | null = null;    // the last GET /usage
+let rows: Map<string, Json> | null = null;       // account key (keyOf) → its last row; null until anything is read
+const unnamed = new Map<string, string>();       // provider → the key that answered when no account was named
 let fetchedAt = 0;                 // when it came, ms
 let error = "";                    // why the last read failed
 let refreshing = false;
-const reads = new Map<string, Promise<void>>();  // provider → its read on its way
-const readAt = new Map<string, number>();        // provider → when its windows were last heard, ms
+const reads = new Map<string, Promise<void>>();  // account key → its read on its way
+const readAt = new Map<string, number>();        // account key → when its windows were last heard, ms
 let names: string[] | null = null;               // the providers with usage; null until /providers says (an older server never does)
 let computer = 0;                                // counts the computers talked to: an answer from the last one is dropped
-let ringFor: string | null = null;               // the provider the ring last followed
+let ringFor: string | null = null;               // the account key the ring last followed
 let later = 0;                                   // the ring's read put off until the next read is due
 let tints: Record<string, string> | null = null; // GET /providers: how the computer draws each provider
 let body: HTMLElement | null = null;             // the sheet's body while it's open
@@ -46,15 +49,35 @@ const tintOf = (p: string) => tints?.[p] || TINT[p] || "#8a8799";
 export const providerTint = tintOf;
 export const providerTitle = (p: string) => TITLE[p] ?? (p ? p[0].toUpperCase() + p.slice(1) : "");
 
+/** Where a row is kept: each account of a provider has limits of its own. */
+const keyOf = (provider: string, account?: string | null) => (account ? `${provider}@${account}` : provider);
+
+/** The key of the account a provider runs on for the chat on screen. */
+function keyNow(provider: string): string {
+  const account = host.account(provider);
+  return account ? keyOf(provider, account) : unnamed.get(provider) ?? provider;
+}
+
+const rowNow = (provider: string): Json | undefined => rows?.get(keyNow(provider));
+
+/** One row per provider: the account's that the chat on screen runs on. */
+function rowsNow(): Json[] {
+  const providers = new Set([...(rows?.values() ?? [])].map((r) => r.provider as string));
+  return [...providers].map(rowNow).filter((r): r is Json => !!r);
+}
+
 // ---------------------------------------------------------------- the header's ring
 
-/** The percent the ring shows: the chat's own brain's session (a new chat's: its picked model's), else the first provider's in the house order; a plan with no
+const FOLLOW_MS = 120_000;  // a figure this new is good enough on a chat or account switch: Claude refuses frequent reads
+
+/** The percent the ring shows: the chat's own account's session (a new chat's: its picked model's), else the first provider's in the house order; a plan with no
  * session limit (only a week or a month) shows that one instead. As the phone's top bar. */
 function ringPercent(): number | null {
-  const providers: Json[] = report?.providers ?? [];
+  const providers = rowsNow();
   if (!providers.length) return null;
   const want = host.provider();
-  if (want && names?.includes(want) && !providers.some((p) => p.provider === want)) return null;  // not read yet
+  // Not read yet: a dash, never another account's figure.
+  if (want && !rowNow(want) && (names?.includes(want) || host.account(want))) return null;
   const mine = providers.find((p) => p.provider === want)
     ?? [...providers].sort((a, b) => rankOf(a.provider) - rankOf(b.provider)).find((p) => (p.windows ?? []).length);
   const windows: Json[] = (mine?.windows ?? []).filter((w: Json) => typeof w.used_percent === "number");
@@ -74,13 +97,14 @@ export function drawRing() {
   ring.title = shown === null ? "Usage" : `Usage: ${Math.round(shown)}% of this session used`;
 }
 
-/** Another chat on screen, maybe on another brain: the ring shows that one's, read if it's a change. */
+/** Another chat on screen, or another account under it: the ring shows that one's, read if it's a change. */
 export function followChat() {
   drawRing();
   const want = host.provider();
-  if (!want || want === ringFor) return;
-  ringFor = want;
-  if (Date.now() - (readAt.get(want) ?? 0) >= 15_000) void refreshRing();
+  const key = want && keyNow(want);
+  if (!key || key === ringFor) return;
+  ringFor = key;
+  if (Date.now() - (readAt.get(key) ?? 0) >= FOLLOW_MS) void refreshRing();
 }
 
 /** Read the ring's provider again: when the chat comes online, and after a reply that didn't say its limits
@@ -91,7 +115,7 @@ export async function refreshRing() {
   if (!known) { if (!refreshing && Date.now() - fetchedAt >= 15_000) void load(); return; }
   const want = host.provider();
   const p = want && known.includes(want) ? want : known[0];
-  const wait = (readAt.get(p) ?? 0) + 15_000 - Date.now();
+  const wait = (readAt.get(keyNow(p)) ?? 0) + 15_000 - Date.now();
   if (wait > 0) {
     later ||= window.setTimeout(() => { later = 0; void refreshRing(); }, wait);
     return;
@@ -99,24 +123,23 @@ export async function refreshRing() {
   read(p).catch(() => {});  // the last figure stays
 }
 
-/** A reply ended saying how full its provider's windows are: they go straight on the ring and the sheet.
+/** A reply ended saying how full its account's windows are: they go straight on the ring and the sheet.
  * Whether it said anything. */
 export function seen(row: Json | undefined): boolean {
   const windows: Json[] = row?.windows ?? [];
   if (!windows.length) return false;
-  const old = (report?.providers ?? []).find((p: Json) => p.provider === row!.provider);
+  const key = keyOf(row!.provider, row!.account);
+  const old = rows?.get(key);
   const fresh = new Map(windows.map((w) => [w.label, w]));
   const kept = (old?.windows ?? []).map((w: Json) => { const f = fresh.get(w.label); fresh.delete(w.label); return f ?? w; });
-  put({ label: providerTitle(row!.provider), ...old, provider: row!.provider, windows: [...kept, ...fresh.values()], source: "live", error: null });
+  put(key, { label: providerTitle(row!.provider), ...old, provider: row!.provider, windows: [...kept, ...fresh.values()], source: "live", error: null });
   return true;
 }
 
-/** One provider's row, in place of the one it had. */
-function put(row: Json) {
-  const rows: Json[] = report?.providers ?? [];
-  report = { ...report, providers: rows.some((p) => p.provider === row.provider)
-    ? rows.map((p) => (p.provider === row.provider ? row : p)) : [...rows, row] };
-  readAt.set(row.provider, Date.now());
+/** One account's row, in place of the one it had. */
+function put(key: string, row: Json) {
+  (rows ??= new Map()).set(key, row);
+  readAt.set(key, Date.now());
   draw();
   drawRing();
 }
@@ -135,28 +158,33 @@ async function withUsage(): Promise<string[] | null> {
 
 const rankOf = (p: string) => (ORDER.includes(p) ? ORDER.indexOf(p) : 99);
 
-/** Read one provider; a second ask while it is on its way shares the answer. */
+/** Read one provider, for the account it runs on now; a second ask while it is on its way shares the answer. */
 function read(provider: string): Promise<void> {
-  let going = reads.get(provider);
+  const account = host.account(provider);
+  const asking = keyNow(provider);
+  let going = reads.get(asking);
   if (!going) {
     const chat = host.chat();
     const asked = computer;
-    const previous = readAt.get(provider);
-    going = host.http("GET", "usage", { provider, ...(chat ? { chat } : {}) })
-      .then((r: Json) => {
-        if (asked !== computer) return;
-        for (const row of r.providers ?? []) {
-          if (readAt.get(provider) === previous) put(row);
-          else {
-            // A reply arrived during this read. Keep its windows alongside the plan and other limits.
-            const live = report?.providers.find((p: Json) => p.provider === provider);
-            put(row);
-            if (live) seen(live);
-          }
-        }
-      })
-      .finally(() => { if (asked === computer) reads.delete(provider); });
-    reads.set(provider, going);
+    const ask = async (wait: boolean): Promise<void> => {
+      const before = new Map(readAt);
+      const r: Json = await host.http("GET", "usage", { provider, ...(chat ? { chat } : {}), ...(account ? { account } : {}), ...(wait ? { wait: true } : {}) });
+      if (asked !== computer) return;
+      let pending = false;
+      for (const row of r.providers ?? []) {
+        const key = keyOf(row.provider, row.account?.id ?? account);
+        if (!account) unnamed.set(row.provider, key);
+        // A reply that arrived during this read keeps its windows alongside the plan and other limits.
+        const live = readAt.get(key) === before.get(key) ? undefined : rows?.get(key);
+        put(key, row);
+        if (live) seen({ provider: row.provider, account: row.account?.id ?? account, windows: live.windows });
+        pending ||= !!row.pending;
+      }
+      // An older figure stood in for a slow read: that shows meanwhile, and the new one is waited for.
+      if (pending && !wait) await ask(true);
+    };
+    going = ask(false).finally(() => { if (asked === computer) reads.delete(asking); });
+    reads.set(asking, going);
   }
   return going;
 }
@@ -164,7 +192,8 @@ function read(provider: string): Promise<void> {
 /** Another computer's usage is its own: nothing of this one's stays. */
 export function forget() {
   computer++;
-  report = null;
+  rows = null;
+  unnamed.clear();
   ringFor = null;
   names = tints = null;
   fetchedAt = 0;
@@ -221,8 +250,8 @@ async function load() {
   } else {
     try {
       const chat = host.chat();
-      for (const row of (await host.http("GET", "usage", { provider: "all", ...(chat ? { chat } : {}) })).providers ?? []) put(row);
-      report ??= { providers: [] };
+      for (const row of (await host.http("GET", "usage", { provider: "all", ...(chat ? { chat } : {}) })).providers ?? []) put(keyNow(row.provider), row);
+      rows ??= new Map();
       fetchedAt = Date.now();
     } catch (e) {
       error = String(e);
@@ -237,7 +266,7 @@ function draw() {
   if (!body?.isConnected) return;
   const box = body;
   box.parentElement?.querySelector(".usage-refresh")?.classList.toggle("spinning", refreshing);
-  if (!report && !refreshing && error) {
+  if (!rows && !refreshing && error) {
     const empty = el("div", "usage-empty");
     const again = el("button", "chip-btn bordered", "Try again");
     again.onclick = () => void load();
@@ -247,15 +276,15 @@ function draw() {
   }
   box.replaceChildren(el("p", "usage-updated dim small"));
   drawUpdated();
-  const rows = new Map<string, Json>((report?.providers ?? []).map((p: Json) => [p.provider, p]));
+  const shown = new Map<string, Json>(rowsNow().map((p) => [p.provider, p]));
   // One still on its way has its place held, so the cards don't jump as they come.
-  const due = refreshing ? names ?? (report ? [] : ["claude", "codex", "grok"]) : [];
-  for (const p of [...new Set([...rows.keys(), ...due])].sort((a, b) => rankOf(a) - rankOf(b))) {
-    const row = rows.get(p);
+  const due = refreshing ? names ?? (rows ? [] : ["claude", "codex", "grok"]) : [];
+  for (const p of [...new Set([...shown.keys(), ...due])].sort((a, b) => rankOf(a) - rankOf(b))) {
+    const row = shown.get(p);
     box.append(row ? card(row, false) : card({ provider: p, label: providerTitle(p), windows: [
       { label: "Current session" }, { label: "Current week" }] }, true));
   }
-  if (!rows.size && !due.length) box.append(el("p", "dim small", "No subscriptions to show."));
+  if (!shown.size && !due.length) box.append(el("p", "dim small", "No subscriptions to show."));
 }
 
 /** "Updated just now" / "Updated 3 min ago" / "Updated 2:41 PM"; "Refreshing…" while it reads. */
@@ -407,9 +436,11 @@ async function spend(provider: string, item: Json, k: string) {
   draw();
   try {
     const chat = host.chat();
-    const r = await host.http("POST", "usage/reset", undefined, { provider, ...(item.id ? { id: item.id } : {}), ...(chat ? { chat } : {}) });
+    const account = host.account(provider);  // whose reset the card shows
+    const key = keyNow(provider);
+    const r = await host.http("POST", "usage/reset", undefined, { provider, ...(item.id ? { id: item.id } : {}), ...(chat ? { chat } : {}), ...(account ? { account } : {}) });
     outcomes.set(provider, { ok: !!r.ok, message: r.message ?? (r.ok ? "Done." : "That didn't work.") });
-    if (r.provider && report) report.providers = (report.providers ?? []).map((p: Json) => (p.provider === provider ? r.provider : p));
+    if (r.provider) put(key, r.provider);
   } catch (e) {
     outcomes.set(provider, { ok: false, message: String(e) });
   }

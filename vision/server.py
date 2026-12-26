@@ -5423,7 +5423,8 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/usage/reset", dependencies=[Depends(bearer)])
     async def use_reset(body: dict) -> dict:
-        """Spend one of a provider's banked resets ({"provider", "id" (optional), "chat"}), then read its usage again:
+        """Spend one of a provider's banked resets ({"provider", "id" (optional), "chat", "account" (optional: whose,
+        else the chat's)}), then read its usage again:
         {"ok", "outcome", "message", "provider": the fresh usage row}."""
         from vision.usage import usage_fresh, use_banked
 
@@ -5436,11 +5437,13 @@ def create_app(hub: Hub) -> FastAPI:
         brain = getattr(c, "brain", None)
         cfg = getattr(c, "cfg", None) or hub.cfg
         loop = asyncio.get_running_loop()
-        # The reset spent is the on-screen chat's account's, when its provider is this one.
-        account = getattr(brain.cfg, "account", "") if brain is not None and brain.provider == provider else ""
+        # The reset spent is the account's the app names (a new chat has no brain yet), else the on-screen
+        # chat's, when its provider is this one.
+        account = str(body.get("account") or "") or (
+            getattr(brain.cfg, "account", "") if brain is not None and brain.provider == provider else "")
         result = await loop.run_in_executor(None, use_banked, provider, body.get("id") or None, account)
         hub.log(f"banked {provider} reset from the phone → {result['outcome']}")
-        result["provider"] = await loop.run_in_executor(None, usage_fresh, cfg, brain, provider)
+        result["provider"] = await loop.run_in_executor(None, usage_fresh, cfg, brain, provider, account)
         return result
 
     # -- accounts: several logins and API keys per provider (vision/accounts.py)

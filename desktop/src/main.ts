@@ -368,6 +368,7 @@ function handle(ev: Json) {
     case "accounts":  // an account was added, removed or made the default (here or from another window)
       if (ev.text) toast(ev.text);
       settings.refresh("accounts");
+      http("GET", "defaults").then((d) => { setStartAccounts(d); usage.followChat(); }).catch(() => {});  // a new chat's ring is the default's
       return;
   }
   if (!chat) return;
@@ -584,6 +585,11 @@ function select(chat: string) {
 
 /** A new chat, kept here until its first message: the folder and model are picked first, as in the phone app. */
 let lastDefaults: Partial<Draft> & { modelLabel: string } = { modelLabel: "" };  // the server's newest new-chat defaults
+let startAccounts: Record<string, string> = {};  // provider → the account new chats start on (GET /defaults); one with a single login isn't here
+
+function setStartAccounts(defaults: Json) {
+  startAccounts = Object.fromEntries((defaults.tabs ?? []).filter((t: Json) => t.accounts && t.account?.id).map((t: Json) => [t.provider, t.account.id]));
+}
 async function startDraft(unsentFrom?: string) {
   view = "chat";
   if (unsentFrom) carryUnsent(unsentFrom, placeOf(null)); // its chat is gone: what was typed there isn't
@@ -598,6 +604,7 @@ async function startDraft(unsentFrom?: string) {
     if (draft && !draft.workdir) { draft.workdir = folders.path; draft.folder = folders.label; }
     // mode: Settings > New chats (an older server: auto)
     lastDefaults = { model: defaults.current, effort: defaults.effort, provider: modelProvider(defaults, defaults.current), modelLabel: modelLabel(defaults, defaults.current, defaults.effort), ...(defaults.mode ? { mode: defaults.mode } : {}) };
+    setStartAccounts(defaults);
     if (draft) Object.assign(draft, lastDefaults);
     drawDock();
     usage.followChat();
@@ -1920,6 +1927,7 @@ async function openModels() {
       if (!draft) return;
       (draft.accounts ??= {})[provider] = account;
       draft.provider ??= modelProvider(data, data.current);
+      usage.followChat();  // …and the picked account's
     },
     manage: () => settings.open("accounts"),
     whose: forDraft ? "the new chat" : "this chat",
@@ -2198,7 +2206,7 @@ async function forgetComputer(url?: string) {
 /** What one computer showed goes, before another's comes in. */
 function forgetAll() {
   usage.forget();
-  chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; machine = ""; lastDefaults = { modelLabel: "" };
+  chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; machine = ""; lastDefaults = { modelLabel: "" }; startAccounts = {};
 }
 
 /** Just connected (paired, switched or forgotten into another): start the window over on it. */
@@ -2539,6 +2547,10 @@ schedules.setHost({
 usage.setHost({
   http, chat: () => (view === "chat" || view === "scout" ? active : null),
   provider: () => (draft ? draft.provider ?? null : active ? chats.get(active)?.provider ?? null : null),
+  account: (provider) => {
+    const c = !draft && active ? chats.get(active) : null;
+    return (c?.provider === provider ? c.account?.id : draft?.accounts?.[provider]) ?? startAccounts[provider] ?? null;
+  },
 });
 history.setHost({
   http, openHit, scoutName: (chat) => { const p = projects.find((x) => x.chat === chat); return p ? scouts.taskOf(p) : null; },
