@@ -27,7 +27,8 @@ normal login and puts a proper chat, a voice and a pair of ears around them.
 - **Give it any voice**: design one from a text description, or clone a few seconds of audio you have
   the right to use.
 - **Keep it on a leash**: `denied_tools` patterns, sandboxes for Codex and Grok, and a read-only plan
-  mode. Vision also stops one provider from quietly spending another's subscription.
+  mode. Vision also stops one provider from quietly spending another's subscription, until you let a chat
+  put agents on it.
 
 > [!WARNING]
 > Vision starts in **auto mode**: the model runs shell commands and edits files without asking, apart

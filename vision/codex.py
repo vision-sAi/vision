@@ -289,6 +289,7 @@ class CodexBrain:
             from vision.delegation import worker_prompt
 
             return worker_prompt(self.cfg, self.workdir, self.provider, sandbox)
+        from vision.brain import open_providers
         from vision.folderprompt import for_brain
 
         return system_prompt(
@@ -296,6 +297,7 @@ class CodexBrain:
             provider="codex", sandbox=sandbox, denied_tools=self.cfg.denied_tools, mode=self.cfg.mode,
             weather=weather_ready(self.cfg), project=getattr(self, "project_prompt", ""),
             folder=for_brain(self.workdir, self.cfg), ask_tools=getattr(self.cfg, "ask_tools", None),
+            opened=open_providers(self.cfg.denied_tools),
         )
 
     def _transport(self) -> str:
@@ -373,9 +375,9 @@ class CodexBrain:
             from vision.codex_app import run_turn
 
             return run_turn(self, prompt, on_text=on_text, on_status=on_status, on_agent=on_agent, on_tool=on_tool)
-        from vision.brain import Turn, brain_env, inject_handoff
+        from vision.brain import Turn, brain_env, inject_handoff, turn_denied
 
-        env = brain_env("codex", getattr(self, "chat_id", ""))
+        env = brain_env("codex", getattr(self, "chat_id", ""), denied=turn_denied(self))
         turn = Turn(session_id=self.session_id, model=self.cfg.model or None)
         prompt = inject_handoff(self, prompt)
         requested = self.session_id

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -4075,6 +4076,55 @@ def talk(
 ):
     """Speech-to-speech conversation: the chat, opened with /talk on."""
     chat(speak=False, model=model, effort=effort, voice=voice, cont=cont, talk=True, ptt=ptt)
+
+
+# ---------------------------------------------------------------- agents on another subscription
+@app.command()
+def agent(
+    task: list[str] = typer.Argument(None, help="What it should do, as you would brief someone. Omit to read from stdin."),
+    model: str = typer.Option("", "--model", "-m", help="The model it runs on (e.g. gpt-6.3-astra); its subscription pays."),
+    effort: Optional[str] = typer.Option(None, "--effort", help="Reasoning effort (model-dependent)."),
+    title: str = typer.Option("", "--title", "-t", help="A short name (default: from the task)."),
+    folder: str = typer.Option("", "--dir", "-d", help="The folder it works in (default: this one)."),
+    go_on: str = typer.Option("", "--continue", "-c", help="The id of an agent that has stopped: go on with it."),
+):
+    """An agent on another subscription, for the chat that starts it: it works the task and prints its report."""
+    from vision import chatagents
+
+    text = (" ".join(task) if task else sys.stdin.read()).strip()
+    if not text:
+        raise SystemExit("say what it should do")
+    before = None
+    if go_on:
+        try:
+            before = chatagents.kept(go_on.strip())
+        except ValueError as e:
+            raise SystemExit(str(e))
+        if model and provider_for(model) != provider_for(before["model"]):
+            raise SystemExit("an agent goes on with the provider it started on: leave --model out, or start a new one")
+        model, effort = model or before["model"], effort or before["effort"] or None
+    if not model:
+        raise SystemExit("say which model with --model: its subscription pays for the work")
+    cfg = _cfg(model, None, effort, quiet=True)
+    if why := chatagents.refusal(cfg.brain.model, cfg.brain.denied_tools):
+        raise SystemExit(why)
+    if folder and not Path(folder).expanduser().is_dir():
+        raise SystemExit(f"no folder {folder}")
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)  # the chat's own Stop: the worker is ended with us, and its row closes
+    try:
+        ref, run = chatagents.start(cfg, text, title=title, workdir=folder, before=before, chat=os.environ.get("VISION_CHAT", ""),
+                                    started=lambda ref: print(f"agent {ref} started on {model_label(cfg.brain.model)}", flush=True))
+    except KeyboardInterrupt:
+        raise SystemExit("stopped")
+    except RuntimeError as e:  # SupervisorError, BrainError: it never got going
+        raise SystemExit(str(e))
+    print(chatagents.report(run, ref))
+    if run.state not in ("completed", "waiting_for_user"):
+        raise typer.Exit(1)
 
 
 # ---------------------------------------------------------------- one-shots

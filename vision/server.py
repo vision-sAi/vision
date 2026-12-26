@@ -823,6 +823,9 @@ class Chat:
         self._asked = 0.0  # when the open question was asked: elapsed_ms holds still from here until it is answered
         self._held, self._held_at = "", 0.0  # only background work is left, and since when: the clock holds still for it too (_hold)
         self._jobs: list[dict] = []  # the background commands this turn has running (Brain.on_jobs)
+        self._all_jobs: list[dict] = []  # the same with the commands that are agents (`vision agent`), which have a row instead
+        self._outside: dict[str, float] = {}  # those agents at work, by row id: when each was last heard from
+        self._outside_stop: set[str] = set()  # and the ones the user stopped, until they hear of it
         self._parts: list[int] = []  # ms each earlier part of this turn's reply took (a steered message starts the next)
         self._question: Future | None = None
         self._questions: list[dict] = []
@@ -1343,8 +1346,74 @@ class Chat:
         self.hub.post(self.summary())  # out of every client's queue, now that it sits in the reply
 
     def _jobs_changed(self, jobs: list[dict]) -> None:
-        self._jobs = jobs
-        self.post({"type": "jobs", "jobs": jobs})
+        from vision.chatagents import COMMAND, LOST_S
+
+        self._all_jobs = jobs
+        # A command that is an agent is drawn as one, not as a job as well (once its row is there).
+        shown = [j for j in jobs if not (self._outside and COMMAND.search(j.get("command") or ""))]
+        if shown != self._jobs or not jobs:
+            self._jobs = shown
+            self.post({"type": "jobs", "jobs": shown})
+        if self._outside:  # a killed command says no more: its row is closed once it has been silent
+            timer = threading.Timer(LOST_S + 1, self._close_lost)
+            timer.daemon = True
+            timer.start()
+
+    def outside_agent(self, frame: dict) -> dict:
+        """A frame from `vision agent`, run in the background by this chat's model (chatagents.Row): its row, drawn and
+        kept like a subagent's. The answer says whether there is a reply to show it in, and whether to stop."""
+        from vision.chatagents import ID
+
+        ref = str(frame.get("id") or "")
+        if not ID.match(ref):
+            raise ValueError("not an agent's row")
+        before = self.agents.get(ref)
+        if not self.busy or self._driver is None or (before or {}).get("done"):
+            return {"shown": False, "stop": ref in self._outside_stop}
+        done = bool(frame.get("done"))
+        new = ref not in self._outside
+        if done:
+            self._outside.pop(ref, None)
+        else:
+            self._outside[ref] = time.time()
+        row = {**frame, "type": "agent", "at": (before or {}).get("at", len(self.partial))}
+        if not done:
+            row["can_stop"] = True
+        if row != before:  # a beat with nothing new only says it's alive
+            self._agent_row(row)
+        if new or done:
+            self._jobs_changed(self._all_jobs)
+        return {"shown": True, "stop": ref in self._outside_stop}
+
+    def _agent_row(self, frame: dict) -> None:
+        if self.journal:
+            from vision.turnjournal import compact_agent_frame
+
+            self.journal.append("agent", frame=compact_agent_frame(frame, self.agents.get(frame["id"])))
+        self.agents[frame["id"]] = frame
+        self.post(dict(frame))
+
+    def stop_outside(self, ref: str) -> bool:
+        """Stop one of those agents: it hears of it with its next beat. False when `ref` isn't one at work."""
+        if ref not in self._outside:
+            return False
+        self._outside_stop.add(ref)
+        return True
+
+    def _close_lost(self, every: bool = False) -> None:
+        """Close the rows of agents that went without a word (`every`: the reply is over, so all that are left)."""
+        from vision.chatagents import LOST_S
+
+        for ref, heard in list(self._outside.items()):
+            if every or time.time() - heard > LOST_S:
+                self._outside.pop(ref, None)
+                row = self.agents.get(ref)
+                if row and not row.get("done"):
+                    stopped = ref in self._outside_stop
+                    row = {k: v for k, v in row.items() if k not in ("can_stop", "step")}
+                    self._agent_row({**row, "done": True, "failed": True, "cut_off": True, "details": [], "status": "",
+                                     "summary": row.get("summary") or ("stopped" if stopped else "cut off"),
+                                     "duration_ms": int(max(0.0, heard - (row.get("started") or heard)) * 1000)})
 
     def talks_over(self) -> bool:
         """A call's turn is running (the conversation model, often waiting on agents it launched): what
@@ -1816,7 +1885,8 @@ class Chat:
         self.log(f"› {(note or text)[:80]}{'…' if len(note or text) > 80 else ''}")
         started = self._started = time.time()
         self._parts = []
-        self._held, self._held_at, self._jobs = "", 0.0, []
+        self._held, self._held_at, self._jobs, self._all_jobs = "", 0.0, [], []
+        self._outside, self._outside_stop = {}, set()
         self._note_switch()
         self.post({"type": "start", "text": text, "speak": speak, **({"note": note} if note is not None else {})})
         self.hub.post(self.summary())
@@ -1855,12 +1925,7 @@ class Chat:
             frame["at"] = self.agents.get(run.id, {}).get("at", len(self.partial))
             if not run.done and getattr(self._driver, "can_stop_agent", lambda _: False)(run.id):
                 frame["can_stop"] = True
-            if self.journal:
-                from vision.turnjournal import compact_agent_frame
-
-                self.journal.append("agent", frame=compact_agent_frame(frame, self.agents.get(run.id)))
-            self.agents[run.id] = frame
-            self.post(dict(frame))
+            self._agent_row(frame)
 
         def on_tool(call) -> None:
             # The main conversation's tool calls, drawn as rows by the phone and a terminal following this chat.
@@ -1965,7 +2030,8 @@ class Chat:
         self._wire = None
         self._driver = None
         self.brain.on_steer_taken = self.brain.on_background = self.brain.on_jobs = None
-        self._jobs = []
+        self._close_lost(every=True)
+        self._jobs, self._all_jobs = [], []
         untaken = self.brain.take_untaken_steers() if hasattr(self.brain, "take_untaken_steers") else []
         self._sent = []
         for t in reversed(untaken):  # the turn ended before Claude took them in: they run next instead
@@ -4581,8 +4647,11 @@ class Hub:
         elif kind == "cancel":
             await asyncio.to_thread(chat.cancel)
         elif kind == "stop_agent":
+            ref = str(msg.get("id") or "")
             stop = getattr(getattr(chat, "_driver", None), "stop_agent", None)
-            if stop is None or not await asyncio.to_thread(stop, str(msg.get("id") or "")):
+            if isinstance(chat, Chat) and chat.stop_outside(ref):
+                pass  # an agent of `vision agent`, not the brain's
+            elif stop is None or not await asyncio.to_thread(stop, ref):
                 await ws.send_json({"type": "toast", "text": "That agent can't be stopped by itself."})
         elif kind == "stop_job":
             stop = getattr(getattr(chat, "_driver", None), "stop_job", None)
@@ -5042,6 +5111,17 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=400, detail="nothing to note")
         c.mark(text)
         return {"ok": True}
+
+    @app.post("/chats/{chat_id}/agent", dependencies=[Depends(bearer)])
+    async def chat_agent(chat_id: str, body: dict) -> dict:
+        """An agent's row, from `vision agent` run in that chat (Chat.outside_agent)."""
+        c = chat_or_404(chat_id)
+        if not isinstance(c, Chat):
+            return {"shown": False}  # a terminal's chat: the command is a background job there
+        try:
+            return await asyncio.to_thread(c.outside_agent, body)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
     # Pin and Close over HTTP: a phone using another computer acts on this one's chats from its drawer.
     @app.post("/chats/{chat_id}/pin", dependencies=[Depends(bearer)])

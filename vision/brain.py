@@ -193,8 +193,9 @@ def inject_handoff(brain, prompt: str) -> str:
 
 _SHIM = """#!/bin/sh
 # Installed by Vision. A shell command inside a Vision turn must not start another Claude Code, Codex
-# or Grok run: that would spend a subscription without the user knowing. The user switches brains with /model.
-echo "blocked by Vision: '$(basename "$0")' cannot be run from inside a Vision turn (it would spend a subscription behind the user's back). Ask the user to switch with /model instead." >&2
+# or Grok run: that would spend a subscription without the user knowing. The user switches brains with /model,
+# or takes the command off [brain].denied_tools (Settings, Permissions) to let chats use that subscription.
+echo "blocked by Vision: '$(basename "$0")' cannot be run from inside a Vision turn (it would spend a subscription behind the user's back). Ask the user to switch with /model, or to take it off the never-allowed list in Settings, Permissions." >&2
 exit 1
 """
 
@@ -202,7 +203,7 @@ exit 1
 _SHIM_CMD = (
     "@echo off\r\nrem Installed by Vision. The same block as the sh shim, for PowerShell and cmd.\r\n"
     "echo blocked by Vision: this CLI cannot be run from inside a Vision turn (it would spend a subscription "
-    "behind the user's back). Ask the user to switch with /model instead. 1>&2\r\nexit /b 1\r\n"
+    "behind the user's back). Ask the user to switch with /model, or to take it off the never-allowed list in Settings, Permissions. 1>&2\r\nexit /b 1\r\n"
 )
 
 
@@ -212,16 +213,31 @@ def _vision_shim() -> str:
     return f"#!/bin/sh\n# Installed by Vision: runs the same Vision as the turn that called it.\nexec {shlex.quote(sys.executable)} -m vision \"$@\"\n"
 
 
-def _shim_dir() -> str:
+def open_providers(denied: list[str] | None) -> list[str]:
+    """The providers whose subscription a chat may use beside its own: the user took the rule that blocks
+    their command (`Bash(codex:*)`) off [brain].denied_tools. Only a rule Vision ships can be taken off, so a
+    CLI that never had one stays blocked. None (a caller with no rules to go by) opens nothing."""
+    if denied is None:
+        return []
+    from vision.config import BrainConfig
+    from vision.localtools import denied as blocked
+
+    shipped = BrainConfig().denied_tools
+    return [p.name for p in _REGISTRY.values() if p.cli and f"Bash({p.cli}:*)" in shipped and "Bash" not in denied and not blocked(p.cli, denied)]
+
+
+def _shim_dir(opened: list[str] | None = None) -> str:
     """Directory holding fake `claude`, `codex` and `grok` commands and the turn's own `vision`;
-    created/refreshed on demand ("" if it cannot be)."""
-    d = DATA_DIR / "shims"
+    created/refreshed on demand ("" if it cannot be). The commands of `opened` providers are left out, in a
+    directory of their own: other chats, with other rules, are using theirs at the same time."""
+    d = DATA_DIR / "-".join(["shims", *sorted(opened or [])])
     try:
         d.mkdir(parents=True, exist_ok=True)
-        shims = {p.cli: _SHIM for p in _REGISTRY.values() if p.cli}  # every provider CLI, blocked inside a turn
+        blocked = [p.cli for p in _REGISTRY.values() if p.cli and p.name not in (opened or [])]
+        shims = {cli: _SHIM for cli in blocked}  # every other provider CLI, blocked inside a turn
         shims["vision"] = _vision_shim()
         if WINDOWS:  # the sh ones serve Git Bash; PowerShell and cmd only run what has an extension
-            shims |= {f"{p.cli}.cmd": _SHIM_CMD for p in _REGISTRY.values() if p.cli}
+            shims |= {f"{cli}.cmd": _SHIM_CMD for cli in blocked}
             shims["vision.cmd"] = f'@echo off\r\nrem Installed by Vision.\r\n"{sys.executable}" -m vision %*\r\n'
         for name, text in shims.items():
             f = d / name
@@ -236,10 +252,10 @@ def _shim_dir() -> str:
 
 def _holds_shims(d: str) -> bool:
     """Whether a folder holds Vision's fake provider CLIs: this Vision's, or another's (a dev copy's)."""
-    for name in [p.cli for p in _REGISTRY.values() if p.cli]:
+    for name in [*(p.cli for p in _REGISTRY.values() if p.cli), "vision"]:  # `vision` is in every one, with all of them open too
         try:
             with open(os.path.join(d, name), "rb") as f:  # bytes: the real `claude` is a binary
-                if b"# Installed by Vision." in f.read(512):
+                if b"# Installed by Vision" in f.read(512):
                     return True
         except OSError:
             continue
@@ -253,7 +269,15 @@ def without_shims(path: str) -> str:
     return os.pathsep.join(d for d in path.split(os.pathsep) if d and not _holds_shims(d))
 
 
-def brain_env(provider: str, chat: str = "", account: str = "") -> dict[str, str]:
+def turn_denied(brain) -> list[str] | None:
+    """The deny list brain_env goes by for this brain. A worker (a project's thread, an agent) and a project's
+    own chat open nothing, whatever the user's list says: a project has threads, each on the model picked for it."""
+    if getattr(brain, "task_mode", False) or getattr(brain, "project_prompt", ""):
+        return None
+    return getattr(brain.cfg, "denied_tools", None)
+
+
+def brain_env(provider: str, chat: str = "", account: str = "", denied: list[str] | None = None) -> dict[str, str]:
     """Environment for a brain subprocess (the model's shell inherits it).
 
     `chat` is the `vision serve` chat this brain answers (its `chat_id`, set by the chat): VISION_CHAT
@@ -262,14 +286,17 @@ def brain_env(provider: str, chat: str = "", account: str = "") -> dict[str, str
     Drops a parent Claude Code session's nesting guard, puts shims for `claude`, `codex` and `grok`
     first on PATH so a shell command cannot start another run, and points every *other* provider's
     CLI at an empty config dir so it has no credentials even if the shim is bypassed (a profile that
-    reorders PATH, an absolute path). Cross-provider work only ever happens through /model.
+    reorders PATH, an absolute path). Cross-provider work only ever happens through /model, unless the user
+    opened a provider: `denied` is this brain's deny list, and one whose rule was taken off it keeps its
+    command and its login (open_providers; `vision agent` runs on them). Without `denied` all are blocked.
 
     `account` is the one of this provider the turn runs on ("" = its default): another login's config
     folder, or an API key (accounts.turn_env). The CLI's own login changes nothing."""
     env = dict(os.environ)
     env.pop("CLAUDECODE", None)
     env.pop("CLAUDE_CODE_ENTRYPOINT", None)
-    shims = _shim_dir()
+    opened = open_providers(denied)
+    shims = _shim_dir(opened)
     if shims:
         env["PATH"] = shims + os.pathsep + env.get("PATH", "")
     empty = DATA_DIR / "no-credentials"
@@ -278,7 +305,7 @@ def brain_env(provider: str, chat: str = "", account: str = "") -> dict[str, str
     except OSError:
         pass
     for other in _REGISTRY.values():
-        if other.home_env and other.name != provider:
+        if other.home_env and other.name != provider and other.name not in opened:
             env[other.home_env] = str(empty)
     own = _REGISTRY.get(provider)
     env.update(dict(own.turn_env) if own else {})  # e.g. Grok's memory off: Vision's MEMORY.md is the shared store
@@ -1019,7 +1046,7 @@ class Brain:
         except BrainError:
             return
         argv = self._process_key()
-        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account)
+        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self))
         with self._lock:
             if self._turning:
                 return  # its process stays until the turn ends; ask() then starts the replacement
@@ -1055,7 +1082,8 @@ class Brain:
         persona = (worker_prompt(self.cfg, self.workdir, self.provider) if self.task_mode else
                    system_prompt(self.voice_mode, self.cfg.address_user_as, self.workdir, self.cfg.allowed_tools, mode=self.cfg.mode,
                                  weather=weather_ready(self.cfg), project=getattr(self, "project_prompt", ""),
-                                 folder=for_brain(self.workdir, self.cfg), ask_tools=getattr(self.cfg, "ask_tools", None)))
+                                 folder=for_brain(self.workdir, self.cfg), ask_tools=getattr(self.cfg, "ask_tools", None),
+                                 opened=open_providers(self.cfg.denied_tools)))
         cmd = [
             self.claude,
             "-p",
@@ -1143,7 +1171,7 @@ class Brain:
         except BrainError as e:
             turn.is_error, turn.error = True, str(e)
             return turn
-        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account)
+        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self))
         keep = self.keep_alive_s > 0  # the process stays for the next turn (see keep_alive_s)
         finished = False  # the read loop ran to the turn's end (no exception out of a callback)
         prompt = inject_handoff(self, prompt)

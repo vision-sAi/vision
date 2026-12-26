@@ -170,12 +170,13 @@ class AcpBrain:
             from vision.delegation import worker_prompt
 
             return worker_prompt(self.cfg, self.workdir, self.provider)
+        from vision.brain import open_providers
         from vision.folderprompt import for_brain
 
         return system_prompt(self.voice_mode, self.cfg.address_user_as, self.workdir, self.cfg.allowed_tools, provider=self.provider,
                              denied_tools=self.cfg.denied_tools, mode=self.cfg.mode, weather=weather_ready(self.cfg),
                              project=getattr(self, "project_prompt", ""), folder=for_brain(self.workdir, self.cfg),
-                             ask_tools=getattr(self.cfg, "ask_tools", None))
+                             ask_tools=getattr(self.cfg, "ask_tools", None), opened=open_providers(self.cfg.denied_tools))
 
     def _command(self) -> list[str]:
         from vision import clis
@@ -187,7 +188,7 @@ class AcpBrain:
 
     # -- the turn ------------------------------------------------------------------------
     def ask(self, prompt: str, on_text=None, on_status=None, on_question=None, on_agent=None, on_tool=None) -> "Turn":
-        from vision.brain import ToolCall, Turn, brain_env, inject_handoff, one_line, tool_detail, tool_input
+        from vision.brain import ToolCall, Turn, brain_env, inject_handoff, one_line, tool_detail, tool_input, turn_denied
 
         if self.agent is None:
             raise AgentError(f"{self.provider or 'this provider'} is not an ACP agent")
@@ -254,7 +255,7 @@ class AcpBrain:
                 return permission(self, params, refused)
             return None
 
-        env = brain_env(self.provider, getattr(self, "chat_id", ""))
+        env = brain_env(self.provider, getattr(self, "chat_id", ""), denied=turn_denied(self))
         env.update(dict(self.agent.env))
         command = self._command()
         keep = self.keep_alive_s > 0
