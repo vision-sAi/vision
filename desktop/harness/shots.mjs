@@ -66,8 +66,10 @@ for (const spec of wanted) {
   const [scene, theme = "dark", os = "linux"] = spec.split(":");
   const url = `http://127.0.0.1:${port}/?scene=${scene}&theme=${theme}&os=${os}`;
   const name = `${scene}-${theme}${os === "linux" ? "" : "-" + os}`;
+  // A scene made for another window says so on its first line: `size: "1700,900"`.
+  const size = scenesSrc.match(new RegExp(`^    "?${scene}"?: \\{[^\\n]*size: "(\\d+,\\d+)"`, "m"))?.[1] ?? "1280,860";
   const common = [`--headless=new`, `--user-data-dir=${profile}`, "--disable-gpu", "--hide-scrollbars", "--autoplay-policy=no-user-gesture-required", "--no-first-run",
-    "--window-size=1280,860", "--force-device-scale-factor=1", "--virtual-time-budget=6000"];
+    `--window-size=${size}`, "--force-device-scale-factor=1", "--virtual-time-budget=6000"];
   await run([...common, `--screenshot=${join(out, name + ".png")}`, url]);
   const dom = await run([...common, "--dump-dom", url]);
   const results = (dom.match(/<pre id="harness-results"[^>]*>([\s\S]*?)<\/pre>/)?.[1] ?? "").trim();

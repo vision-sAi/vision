@@ -8,6 +8,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { Update, check } from "@tauri-apps/plugin-updater";
 import * as agents from "./agents";
+import { drawWorking, initWorking } from "./working";
 import * as scouts from "./scouts";
 import * as schedules from "./schedules";
 import * as usage from "./usage";
@@ -204,7 +205,7 @@ function settle(m: Msg) {
 }
 
 /** The model is writing or working. A finished reply that only background work keeps open isn't: the server takes a
- * message straight in, so the composer is as it is at rest and the work has its own strip (drawJobs). */
+ * message straight in, so the composer is as it is at rest and the work shows in its own card (working.ts). */
 const replying = (c?: Json): boolean => !!c?.busy && !c.background;
 
 function streamingMsg(chat: string): Msg | undefined {
@@ -430,7 +431,7 @@ function handle(ev: Json) {
     case "jobs": {
       const c = chats.get(chat);
       if (c) c.jobs = ev.jobs ?? [];
-      if (chat === active) drawJobs();
+      if (chat === active) drawWorking();
       return;
     }
     case "status": { const m = streamingMsg(chat); if (m) m.status = ev.label || (ev.tool ? `Using ${ev.tool}…` : "Working…"); break; }
@@ -445,7 +446,10 @@ function handle(ev: Json) {
       const m = streamingMsg(chat);
       if (!m) break;
       const a = holding(chat, (x) => x.agents.some((y) => y.id === ev.id))?.agents.find((x) => x.id === ev.id);
-      if (a) updateAgent(a, ev); else m.agents.push(placed(agentOf(ev), m));
+      if (chat === active) drawWorking();
+      if (a) { updateAgent(a, ev); return; } // a running turn's agents aren't in the conversation: nothing there to redraw
+      m.agents.push(placed(agentOf(ev), m));
+      m.status = "Working…"; // it has stopped writing to hand this out
       break;
     }
     case "question":
@@ -1139,7 +1143,9 @@ function drawTranscript(jump: boolean) {
   const actions = msgActions();
   const before = active ? drawnCount.get(active) : undefined;
   if (active) drawnCount.set(active, list.length);
+  const turn = active && chats.get(active)?.busy ? liveStart.get(active) ?? 0 : Infinity;
   list.forEach((m, i) => {
+    if (m.agents.length && !!m.agentsAside !== i >= turn) { m.agentsAside = i >= turn; rendered.delete(m); }
     const live = m.streaming || m.shellRunning;
     let node = live ? undefined : rendered.get(m);
     if (!node) {
@@ -1154,7 +1160,7 @@ function drawTranscript(jump: boolean) {
   });
   drawQueued();
   drawThreads();
-  drawJobs();
+  drawWorking();
   stuck = pinned;
   if (pinned) box.scrollTop = box.scrollHeight;
   follow.disconnect();
@@ -1237,92 +1243,6 @@ function drawThreads() {
     rows.push(merged);
   }
   if (rows.length !== container.children.length || rows.some((r, i) => container.children[i] !== r)) container.replaceChildren(...rows);
-}
-
-interface Job { id: string; title: string; doing: string; hint: string; started: number; stop: Json | null }
-
-/** What the open chat has running in the background: its commands all along, and its agents once the reply itself is
- * done (until then their rows in the reply say it). What can't be stopped alone goes with the whole turn. */
-function jobsIn(chat: string): Job[] {
-  const c = chats.get(chat);
-  if (!c?.busy) return [];
-  const all = c.background ? { type: "cancel", chat } : null; // while it replies, the Stop button is there for that
-  const jobs: Job[] = (c.jobs ?? []).map((j: Json) => ({
-    id: j.id, title: j.label, doing: "running in the background", hint: j.command || j.label, started: j.started ?? 0,
-    stop: j.can_stop ? { type: "stop_job", chat, id: j.id } : all,
-  }));
-  if (!c.background) return jobs;
-  for (const a of (transcripts.get(chat) ?? []).slice(liveStart.get(chat) ?? 0).flatMap((m) => m.agents)) {
-    if (!a.done) jobs.push({ id: a.id, title: a.label || a.kind, doing: "agent working", hint: a.prompt || a.label, started: 0,
-      stop: a.canStop ? { type: "stop_agent", chat, id: a.id } : all });
-  }
-  // A workflow, a chat in a terminal or an older server says only how much is left.
-  if (!jobs.length) jobs.push({ id: "all", title: String(c.background).replace(/…$/, ""), doing: "", hint: "", started: 0, stop: all });
-  return jobs;
-}
-
-const jobRows = new Map<string, HTMLElement>(); // "<chat>/<job>" → its row, kept so its spinner turns on undisturbed
-const stoppingJobs = new Set<string>();
-let jobsClock = 0;
-
-/** The strip over the composer for background work, as a scout's page has for its threads. One job is just its row. */
-function drawJobs() {
-  const chat = active && !draft && view !== "agents" ? active : null;
-  const jobs = chat ? jobsIn(chat) : [];
-  const box = $("dock");
-  let wrap = box.querySelector<HTMLDetailsElement>(":scope > .jobs");
-  const keys = new Set(jobs.map((j) => `${chat}/${j.id}`));
-  for (const k of jobRows.keys()) if (!keys.has(k)) { jobRows.delete(k); stoppingJobs.delete(k); }
-  clearInterval(jobsClock);
-  if (!jobs.length) { wrap?.remove(); return; }
-  if (!wrap) {
-    wrap = document.createElement("details");
-    wrap.className = "running-threads jobs";
-    wrap.append(el("summary"), el("div", "running-list"));
-    const summary = wrap.firstElementChild as HTMLElement, made = wrap;
-    summary.onclick = () => localStorage.setItem("jobs-folded", made.open ? "yes" : "no"); // `open` is still what it was
-    box.prepend(wrap);
-  }
-  const alone = jobs.length === 1;
-  wrap.classList.toggle("alone", alone);
-  wrap.open = alone || localStorage.getItem("jobs-folded") !== "yes";
-  wrap.firstElementChild!.textContent = `${jobs.length} running in the background`;
-  const rows = jobs.map((j) => {
-    const k = `${chat}/${j.id}`;
-    let row = jobRows.get(k);
-    if (!row) {
-      row = el("div", "running-row");
-      const what = el("div", "running-open");
-      what.append(el("span", "state running"), el("span", "running-title"), el("span", "running-doing"), el("span", "running-spent"));
-      const stop = el("button", "icon-btn running-stop");
-      stop.append(icon("Square", 12));
-      row.append(what, stop);
-      jobRows.set(k, row);
-    }
-    const stopping = stoppingJobs.has(k);
-    row.title = j.hint;
-    row.querySelector(".running-title")!.textContent = j.title;
-    row.querySelector(".running-doing")!.textContent = stopping ? "stopping…" : j.doing;
-    const stop = row.querySelector<HTMLButtonElement>(".running-stop")!;
-    stop.hidden = !j.stop;
-    stop.disabled = stopping;
-    stop.title = j.stop?.type === "cancel" && !alone ? "Stop everything still running" : "Stop it";
-    stop.setAttribute("aria-label", `${stop.title}: ${j.title}`);
-    stop.onclick = () => {
-      send(j.stop!);
-      stoppingJobs.add(k);
-      setTimeout(() => { if (stoppingJobs.delete(k)) drawJobs(); }, 8000); // it didn't go: offer it again
-      drawJobs();
-    };
-    return row;
-  });
-  const tick = () => jobs.forEach((j, i) => {
-    rows[i].querySelector(".running-spent")!.textContent = j.started ? agents.lasted(Date.now() / 1000 - j.started) : "";
-  });
-  tick();
-  jobsClock = window.setInterval(tick, 1000);
-  const list = wrap.lastElementChild!;
-  if (rows.length !== list.children.length || rows.some((r, i) => list.children[i] !== r)) list.replaceChildren(...rows);
 }
 
 /** Messages waiting for the running reply to finish, as the server lists them. */
@@ -1495,7 +1415,7 @@ function drawDock() {
   $<HTMLButtonElement>("attach").disabled = !draft && !c;
   drawSendReady();
   drawAttachments();
-  drawJobs();
+  drawWorking();
 }
 
 /** Whether Plan is on for what the composer sends to. */
@@ -2588,6 +2508,11 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   for (const b of document.querySelectorAll<HTMLElement>("[data-action]")) b.onclick = () => act(b.dataset.action!);
   initFind({ chat: () => active, scrolled: () => { stuck = nearBottom($("transcript")); } });
+  initWorking({
+    chat: () => (active && !draft && (view === "chat" || view === "scout") ? chats.get(active) : undefined),
+    agents: (chat) => (transcripts.get(chat) ?? []).slice(liveStart.get(chat) ?? 0).flatMap((m) => m.agents),
+    send,
+  });
   initCompact({ chat: () => (active && !draft ? chats.get(active) : undefined), send, popover, closePopover });
   $("computer").onclick = () => computerMenu($("computer"));
   $("viewer").onclick = closeViewer;

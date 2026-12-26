@@ -50,11 +50,14 @@
             </div>
             <div id="scout-head" class="scout-head" hidden></div>
           </div>
+          <!-- What's at work besides the reply: its agents and background commands (working.ts). -->
+          <button id="working-pill" class="working-pill" aria-expanded="false" aria-controls="working" hidden></button>
           <!-- The phone's usage ring: the percent of this brain's session spent; a click opens Usage (usage.ts). -->
           <button id="usage-ring" class="usage-ring" title="Usage" hidden><svg viewBox="0 0 30 30"><circle class="track" cx="15" cy="15" r="13.5" /><circle class="fill" cx="15" cy="15" r="13.5" pathLength="100" /></svg><span id="usage-ring-text">–</span></button>
         </header>
 
         <div id="notice" class="notice" hidden></div>
+        <div class="work-anchor"><div id="working" class="work-card" hidden></div></div>
         <section id="transcript" class="transcript"></section>
         <section id="agents" class="agents" hidden></section>
         <section id="scheduled" class="scheduled" hidden></section>

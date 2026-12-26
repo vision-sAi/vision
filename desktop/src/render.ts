@@ -16,6 +16,7 @@ export interface Tool {
 export interface Agent {
   id: string; kind: string; label: string; done: boolean; failed: boolean; tools: number; model: string;
   prompt: string; summary: string; steps: { tool: string; detail: string }[]; at?: number; canStop?: boolean;
+  cutOff: boolean; started: number; durationMs: number; // stopped before it finished; when it began (epoch seconds, 0 unknown); how long it took
 }
 export interface Msg {
   role: "user" | "assistant" | "note" | "shell";
@@ -28,6 +29,7 @@ export interface Msg {
   durationMs?: number;
   tools: Tool[];
   agents: Agent[];
+  agentsAside?: boolean;    // its turn still runs, so its agents show in the working card (working.ts) and not here
   from?: number;            // the part of a running reply after a message sent into it: how many characters came before
   images?: string[];
   picture?: string;         // a note with a picture: a scout thread showing its work so far (a file on the Vision computer)
@@ -108,12 +110,13 @@ export function agentOf(a: Json): Agent {
     id: a.id ?? "", kind: a.kind ?? "agent", label: a.label ?? "", done: !!a.done, failed: !!a.failed,
     tools: a.tools ?? 0, model: a.model ?? "", prompt: a.prompt ?? "", summary: a.summary ?? "",
     steps: Array.isArray(a.steps) ? a.steps : [], at: typeof a.at === "number" ? a.at : undefined, canStop: !!a.can_stop,
+    cutOff: !!a.cut_off, started: a.started ?? 0, durationMs: a.duration_ms ?? 0,
   };
 }
 
 export function updateAgent(a: Agent, ev: Json) {
   const n = agentOf(ev);
-  Object.assign(a, { ...n, at: a.at ?? n.at, label: n.label || a.label, prompt: n.prompt || a.prompt });
+  Object.assign(a, { ...n, at: a.at ?? n.at, started: n.started || a.started, label: n.label || a.label, prompt: n.prompt || a.prompt });
 }
 
 // ---------------------------------------------------------------- pictures
@@ -344,27 +347,33 @@ function diffView(diff: Hunk[]): HTMLElement {
   return table;
 }
 
+/** What an agent was asked, its latest steps, and what it reported. */
+export function agentDetail(a: Agent): HTMLElement[] {
+  const parts: HTMLElement[] = [];
+  if (a.prompt) parts.push(el("div", "card-prompt", a.prompt));
+  if (a.steps.length) {
+    const list = el("div", "card-steps");
+    for (const s of a.steps.slice(-30)) {
+      const [glyph, verb] = lookOf(s.tool);
+      const row = el("div", "step");
+      row.append(icon(glyph, 13), el("span", "card-verb", verb), el("span", "card-detail", s.detail));
+      list.append(row);
+    }
+    parts.push(list);
+  }
+  if (a.summary) parts.push(markdown(a.summary));
+  if (!parts.length) parts.push(el("div", "card-empty", "Starting…"));
+  return parts;
+}
+
+/** An agent's step in a line: "Run pytest -q". */
+export const stepText = (s: { tool: string; detail: string }) => `${lookOf(s.tool)[1]} ${s.detail}`.trim();
+
 function agentCard(a: Agent): HTMLElement {
   const head: Element[] = [icon("Bot", 15), el("span", "card-verb", a.label || "Agent"),
     el("span", "card-detail", [a.kind !== "agent" ? a.kind : "", a.model, a.tools ? `${a.tools} tool${a.tools === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ")),
     stateMark(a.done, a.failed)];
-  return card(a.id, head, () => {
-    const parts: HTMLElement[] = [];
-    if (a.prompt) parts.push(el("div", "card-prompt", a.prompt));
-    if (a.steps.length) {
-      const list = el("div", "card-steps");
-      for (const s of a.steps.slice(-30)) {
-        const [glyph, verb] = lookOf(s.tool);
-        const row = el("div", "step");
-        row.append(icon(glyph, 13), el("span", "card-verb", verb), el("span", "card-detail", s.detail));
-        list.append(row);
-      }
-      parts.push(list);
-    }
-    if (a.summary) parts.push(markdown(a.summary));
-    if (!parts.length) parts.push(el("div", "card-empty", "Starting…"));
-    return parts;
-  }, "agent" + (a.failed ? " failed" : ""));
+  return card(a.id, head, () => agentDetail(a), "agent" + (a.failed ? " failed" : ""));
 }
 
 /** A `!` command run on the computer: what was typed, what it printed, how it ended. */
@@ -447,7 +456,7 @@ function replyBody(m: Msg): HTMLElement[] {
   const chars = Array.from(m.text);
   const cards = [
     ...m.tools.map((t) => ({ at: t.at ?? chars.length, tool: t as Tool | undefined, agent: undefined as Agent | undefined })),
-    ...m.agents.map((a) => ({ at: a.at ?? chars.length, tool: undefined as Tool | undefined, agent: a as Agent | undefined })),
+    ...(m.agentsAside ? [] : m.agents).map((a) => ({ at: a.at ?? chars.length, tool: undefined as Tool | undefined, agent: a as Agent | undefined })),
   ].sort((x, y) => x.at - y.at);
   const out: HTMLElement[] = [];
   let from = 0;
@@ -558,9 +567,9 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
   // the error box below says it once.
   const echo = !!m.error && m.text.trim() === m.error.trim();
   box.append(...replyBody(echo ? { ...m, text: "" } : m));
-  // While a tool or agent runs, its own row carries the spinner and says what it is doing: a second
+  // While a tool runs, its own row carries the spinner and says what it is doing: a second
   // line under it ("using Bash…") only repeated that.
-  const toolRunning = m.tools.some((t) => !t.done) || m.agents.some((a) => !a.done);
+  const toolRunning = m.tools.some((t) => !t.done);
   if (live && !toolRunning) {
     const s = el("div", "status");
     s.append(el("span", "spark"), document.createTextNode(m.status || "Thinking…"));
