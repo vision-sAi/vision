@@ -70,9 +70,9 @@ function rowsNow(): Json[] {
 
 const FOLLOW_MS = 120_000;  // a figure this new is good enough on a chat or account switch: Claude refuses frequent reads
 
-/** The percent the ring shows: the chat's own account's session (a new chat's: its picked model's), else the first provider's in the house order; a plan with no
+/** The window the ring shows: the chat's own account's session (a new chat's: its picked model's), else the first provider's in the house order; a plan with no
  * session limit (only a week or a month) shows that one instead. As the phone's top bar. */
-function ringPercent(): number | null {
+function ringWindow(): Json | null {
   const providers = rowsNow();
   if (!providers.length) return null;
   const want = host.provider();
@@ -81,7 +81,7 @@ function ringPercent(): number | null {
   const mine = providers.find((p) => p.provider === want)
     ?? [...providers].sort((a, b) => rankOf(a.provider) - rankOf(b.provider)).find((p) => (p.windows ?? []).length);
   const windows: Json[] = (mine?.windows ?? []).filter((w: Json) => typeof w.used_percent === "number");
-  return (windows.find((w) => w.label === "Current session") ?? windows[0])?.used_percent ?? null;
+  return (windows.find((w) => w.label === "Current session") ?? windows[0]) ?? null;
 }
 
 /** The ring: the number inside a ring that fills to it, green under 60, yellow under 85, red past that (the
@@ -89,12 +89,13 @@ function ringPercent(): number | null {
 export function drawRing() {
   const ring = document.getElementById("usage-ring");
   if (!ring) return;
-  const pct = ringPercent();
+  const w = ringWindow();
+  const pct: number | null = w?.used_percent ?? null;
   const shown = pct === null ? null : Math.max(0, Math.min(100, pct));
   ring.style.setProperty("--fill", String(shown ?? 0));
   ring.dataset.level = shown === null ? "" : shown < 60 ? "ok" : shown < 85 ? "warn" : "full";
   document.getElementById("usage-ring-text")!.textContent = shown === null ? "–" : String(Math.round(shown));
-  ring.title = shown === null ? "Usage" : `Usage: ${Math.round(shown)}% of this session used`;
+  ring.title = shown === null ? "Usage" : `Usage: ${Math.round(shown)}% of this ${title(w!.label ?? "").toLowerCase()} used`;
 }
 
 /** Another chat on screen, or another account under it: the ring shows that one's, read if it's a change. */
@@ -131,7 +132,10 @@ export function seen(row: Json | undefined): boolean {
   const key = keyOf(row!.provider, row!.account);
   const old = rows?.get(key);
   const fresh = new Map(windows.map((w) => [w.label, w]));
-  const kept = (old?.windows ?? []).map((w: Json) => { const f = fresh.get(w.label); fresh.delete(w.label); return f ?? w; });
+  // The week named without a session: this plan has no session limit (any more), so the old one goes.
+  const noSession = fresh.has("Current week") && !fresh.has("Current session");
+  const had: Json[] = (old?.windows ?? []).filter((w: Json) => !(noSession && w.label === "Current session"));
+  const kept = had.map((w: Json) => { const f = fresh.get(w.label); fresh.delete(w.label); return f ?? w; });
   put(key, { label: providerTitle(row!.provider), ...old, provider: row!.provider, windows: [...kept, ...fresh.values()], source: "live", error: null });
   return true;
 }
