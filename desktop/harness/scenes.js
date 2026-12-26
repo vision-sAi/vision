@@ -286,36 +286,153 @@
   const memText = () => [...document.querySelectorAll(".mem-fact .mem-text")].map((t) => t.textContent);
   const memEditor = () => document.querySelector(".mem-edit");
 
+  const workRows = () => [...document.querySelectorAll(".work-running .work-item")];
+  const pillText = () => document.querySelector(".work-pill-text")?.textContent;
+  const sentText = () => window.__sent.map((x) => JSON.stringify(x));
+  /** `n` agents at work, each on its `step`th step; with the full hundred, 17 more finished and 3 failed. */
+  const crowd = (step = 1, n = 100, own = true) => {
+    const files = ["server.py", "usage.py", "render.ts", "main.ts", "accounts.ts", "voice.ts", "scouts.ts", "relay.ts", "styles.css", "memory.py"];
+    const verbs = ["Audit", "Check types in", "Find dead code in", "Review errors in", "Check tests for", "Trace callers in", "Check docs for", "Look for races in", "Profile", "Check inputs in"];
+    const send = (f) => window.__frame({ type: "agent", chat: "c1", at: 0, kind: "Explore", model: "Haiku 5.5", ...f });
+    for (let i = 0; i < n; i++) send({ id: `w${i}`, label: `${verbs[Math.floor(i / 10)]} ${files[i % 10]}`, started: now - 252 + i * 2, tools: step, can_stop: own,
+      steps: Array.from({ length: step }, (_, k) => ({ tool: "Read", detail: `${files[i % 10]} part ${k + 1}` })) });
+    if (n < 100) return;
+    for (let i = 0; i < 17; i++) send({ id: `d${i}`, label: `Read ${files[i % 10]}`, done: true, duration_ms: 31000 + i * 900, summary: "Nothing to change." });
+    ["Timed out waiting for the server", "SDK licence not accepted", "Hit the usage limit"].forEach((summary, i) =>
+      send({ id: `f${i}`, label: ["Run the relay tests", "Build the Android app", "Check the iPhone strings"][i], done: true, failed: true, duration_ms: 22000, summary }));
+  };
+
   window.SCENES = {
-    // The reply is done and only a dev server keeps its turn open: the composer is free, the job has a strip over it.
-    backgroundjob: { chats: CHATS, history: { c1: [] }, steps: [
+    // The reply is done and only a dev server keeps its turn open: the composer is free, the job is in the card.
+    backgroundjob: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [
       { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
       { wait: 200, frame: { type: "start", chat: "c1", text: "Start the dev server" } },
       { frame: { type: "delta", chat: "c1", text: "It's up on port 5173. I'll say if it falls over." } },
       { frame: { type: "jobs", chat: "c1", jobs: [{ id: "b1", label: "Start the dev server", command: "npm run dev", started: now - 252, can_stop: true }] } },
-      { wait: 300, check: "while the reply is written, Stop and the queue stay", fn: () => !document.querySelector("#stop").hidden && document.querySelector("#input").placeholder === "Queue a message" && !!document.querySelector("#dock > .jobs") },
+      { wait: 300, check: "while the reply is written, Stop and the queue stay", fn: () => !document.querySelector("#stop").hidden && document.querySelector("#input").placeholder === "Queue a message" && workRows().length === 1 },
       { frame: { type: "background", chat: "c1", label: "1 background job still running…", elapsed_ms: 4200 } },
       { wait: 300, check: "once only the job is left, the composer is as at rest", fn: () => document.querySelector("#stop").hidden && document.querySelector("#input").placeholder === "Message Vision" && !document.querySelector("#composer").classList.contains("busy") },
       { check: "the reply reads as finished, with its time and no status line", fn: () => { const m = [...document.querySelectorAll(".msg.assistant")].pop(); return !m.classList.contains("streaming") && !m.querySelector(".status") && !!m.querySelector(".took"); } },
-      { check: "the job is one row over the composer, with its time and a stop", fn: () => { const j = document.querySelector("#dock > .jobs"); return j.nextElementSibling && document.querySelectorAll(".jobs .running-row").length === 1 && j.querySelector(".running-title").textContent === "Start the dev server" && /^4m/.test(j.querySelector(".running-spent").textContent) && getComputedStyle(j.querySelector("summary")).display === "none" && getComputedStyle(j.querySelector(".running-stop")).opacity === "1"; } },
+      { check: "the job is one row in the card with its time and a stop, and nothing sits over the composer", fn: () => { const r = workRows()[0]; return r.querySelector(".work-name").textContent === "Start the dev server" && /^4m/.test(r.querySelector(".work-time").textContent) && !!r.querySelector(".work-stop") && pillText() === "1 working" && !document.querySelector("#dock details"); } },
     ] },
-    backgroundjobs: { chats: CHATS, history: { c1: [] }, steps: [
-      { wait: 100, run: () => { [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click(); } },
+    backgroundjobs: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
       { wait: 200, frame: { type: "start", chat: "c1", text: "Start both" } },
       { frame: { type: "delta", chat: "c1", text: "Both are running, and an agent is reading the logs." } },
       { frame: { type: "agent", chat: "c1", id: "a1", kind: "Explore", label: "Read the logs", can_stop: true, at: 10 } },
       { frame: { type: "jobs", chat: "c1", jobs: [{ id: "b1", label: "Start the dev server", command: "npm run dev", started: now - 252, can_stop: true }, { id: "b2", label: "Watch the build log", command: "tail -f build.log", started: now - 40, can_stop: true }] } },
       { frame: { type: "background", chat: "c1", label: "1 agent still working…", elapsed_ms: 4200 } },
-      { wait: 300, check: "several fold under a count, agents with them", fn: () => document.querySelector(".jobs summary").textContent === "3 running in the background" && document.querySelectorAll(".jobs .running-row").length === 3 },
+      { wait: 300, check: "commands and agents share the card", fn: () => pillText() === "3 working" && workRows().length === 3 },
       { key: ["#input", "Escape"] },
-      { wait: 100, check: "Esc leaves background work alone", fn: () => !window.__sent.map((x) => JSON.stringify(x)).some((s) => s.includes('cancel')) },
-      { run: () => document.querySelectorAll(".jobs .running-stop")[1].click() },
-      { wait: 100, check: "a row's stop stops that one only", fn: () => window.__sent.map((x) => JSON.stringify(x)).some((s) => s.includes("stop_job") && s.includes("b2")) && !window.__sent.map((x) => JSON.stringify(x)).some((s) => s.includes("cancel")) && document.querySelectorAll(".jobs .running-stop")[1].disabled },
+      { wait: 100, check: "Esc leaves background work alone", fn: () => !sentText().some((s) => s.includes("cancel")) },
+      { run: () => document.querySelectorAll(".work-stop")[1].click() },
+      { wait: 100, check: "a row's stop stops that one only", fn: () => sentText().some((s) => s.includes("stop_job") && s.includes("b2")) && !sentText().some((s) => s.includes("cancel")) && document.querySelectorAll(".work-stop")[1].disabled },
       { frame: { type: "background", chat: "c1", label: "", elapsed_ms: 4200 } },
       { wait: 200, check: "the model at work again brings Stop back", fn: () => !document.querySelector("#stop").hidden && [...document.querySelectorAll(".msg.assistant")].pop().classList.contains("streaming") },
       { frame: { type: "jobs", chat: "c1", jobs: [] } },
       { frame: { type: "done", chat: "c1", text: "All done.", error: "", busy: false, duration_ms: 900 } },
-      { wait: 200, check: "nothing left, no strip", fn: () => !document.querySelector(".jobs") },
+      { wait: 200, check: "nothing left, no card and no pill", fn: () => document.querySelector("#working").hidden && document.querySelector("#working-pill").hidden },
+    ] },
+    // A few agents: a row each with its latest step, the ended ones folded under their count.
+    working: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
+      { wait: 200, frame: { type: "start", chat: "c1", text: "Audit the upload code: callers, tests and docs. Use subagents." } },
+      { frame: { type: "delta", chat: "c1", text: "Splitting this up so it goes faster." } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a1", kind: "general-purpose", label: "Check the upload tests", model: "Sonnet 5.6", tools: 2, can_stop: true, started: now - 72, prompt: "Run the upload tests and explain any that fail.", steps: [{ tool: "Read", detail: "tests/test_upload.py" }, { tool: "Bash", detail: "pytest -q tests/test_upload.py" }] } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a2", kind: "Explore", label: "Compare the docs with the code", model: "Haiku 5.5", tools: 1, can_stop: true, started: now - 48, steps: [{ tool: "Read", detail: "README.md" }] } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a3", kind: "Explore", label: "Find every caller of drop_uploads", done: true, started: now - 60, duration_ms: 31000, summary: "Two callers: the unqueue handler and the hourly sweep." } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a4", kind: "Explore", label: "Read the CI logs", done: true, failed: true, started: now - 60, duration_ms: 9000, summary: "Hit the usage limit" } },
+      { wait: 300, check: "the pill counts what's working and what failed", fn: () => pillText() === "2 working" && document.querySelector(".work-pill-failed").textContent === "1 failed" },
+      { check: "the card is clear of the conversation", fn: () => document.querySelector("#working").getBoundingClientRect().left > document.querySelector("#composer").getBoundingClientRect().right },
+      { check: "each agent has its step and its time from the server's start", fn: () => workRows().length === 2 && workRows()[0].querySelector(".work-now").textContent === "Run pytest -q tests/test_upload.py" && /^1m 1/.test(workRows()[0].querySelector(".work-time").textContent) },
+      { check: "the running reply has no agents in it, and still says it's at work", fn: () => { const m = [...document.querySelectorAll(".msg.assistant")].pop(); return !m.querySelector(".cards") && !!m.querySelector(".status"); } },
+      { run: () => { window.__spinner = workRows()[0].querySelector(".state"); workRows()[0].querySelector(".work-open").click(); } },
+      { wait: 100, check: "a click opens its prompt and steps", fn: () => workRows()[0].querySelector(".card-prompt").textContent.startsWith("Run the upload") && workRows()[0].querySelectorAll(".step").length === 2 },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a1", kind: "general-purpose", label: "Check the upload tests", model: "Sonnet 5.6", tools: 3, can_stop: true, started: now - 72, prompt: "Run the upload tests and explain any that fail.", steps: [{ tool: "Read", detail: "tests/test_upload.py" }, { tool: "Bash", detail: "pytest -q tests/test_upload.py" }, { tool: "Grep", detail: "st_mtime" }] } },
+      { wait: 100, check: "a new step shows in the open row, with the same spinner", fn: () => workRows()[0].querySelectorAll(".step").length === 3 && workRows()[0].querySelector(".state") === window.__spinner },
+      { run: () => document.querySelector(".work-fold.failed > .work-open").click() },
+      { wait: 100, check: "the failed row opens onto the reason", fn: () => document.querySelector(".work-fold.failed .work-item .work-now").textContent === "Hit the usage limit" },
+      { run: () => document.querySelector("#working").dispatchEvent(new MouseEvent("mouseenter")) },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a1", kind: "general-purpose", label: "Check the upload tests", done: true, started: now - 72, duration_ms: 75000, summary: "All pass." } },
+      { wait: 100, check: "one that ends under the pointer keeps its place", fn: () => workRows().length === 2 && workRows()[0].classList.contains("finished") && pillText() === "1 working" },
+      { run: () => document.querySelector("#working").dispatchEvent(new MouseEvent("mouseleave")) },
+      { wait: 100, check: "and folds away once it leaves", fn: () => workRows().length === 1 && document.querySelector(".work-fold.finished .work-name").textContent === "2 finished" },
+      { click: "#working-pill" },
+      { wait: 100, check: "the pill closes the card", fn: () => document.querySelector("#working").hidden && !document.querySelector("#working-pill").hidden },
+      { click: "#working-pill" },
+      { frame: { type: "steered", chat: "c1", text: "and the README?" } },
+      { wait: 200, check: "a message sent into the reply leaves them in the card", fn: () => workRows().length === 1 && !document.querySelector(".msg .cards") },
+      { check: "the card is back", fn: () => !document.querySelector("#working").hidden },
+    ] },
+    workingdone: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
+      { wait: 200, frame: { type: "start", chat: "c1", text: "Check it" } },
+      { frame: { type: "delta", chat: "c1", text: "On it." } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a1", label: "Check one", done: true, duration_ms: 4000, summary: "Fine." } },
+      { wait: 200, check: "with all of them in, the pill says so", fn: () => pillText() === "1 done" },
+      { frame: { type: "done", chat: "c1", text: "On it.", error: "", busy: true, duration_ms: 900 } },
+      { frame: { type: "chat", ...CHATS.find((c) => c.chat === "c1"), busy: false } },
+      { frame: { type: "delta", chat: "c1", text: "" } },
+      { wait: 300, check: "once the turn ends, the reply keeps them", fn: () => document.querySelector("#working").hidden && !!document.querySelector(".msg.assistant .agent") },
+    ] },
+    // A hundred at once: a total, a line each in a list that scrolls, and nothing over the window's edge.
+    workingcrowd: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
+      { wait: 200, frame: { type: "start", chat: "c1", text: "Audit the whole repo, a hundred agents at a time." } },
+      { frame: { type: "delta", chat: "c1", text: "They're all out. I'll pull it together as they come back." } },
+      { run: () => crowd() },
+      { wait: 300, check: "every one has a row, and the card stays inside the window", fn: () => workRows().length === 100 && document.querySelector("#working").getBoundingClientRect().height <= 520 && pillText() === "100 working" },
+      { check: "the total and the folds count the rest", fn: () => document.querySelector(".work-count").textContent === "100 of 120 working" && [...document.querySelectorAll(".work-fold > .work-open .work-name")].map((e) => e.textContent).join() === "3 failed,17 finished" },
+      { run: () => { window.__rows = workRows(); const t = performance.now(); crowd(9); window.__took = performance.now() - t; } },
+      { wait: 200, check: "a step from each redraws no row's element", fn: () => workRows().every((r, i) => r === window.__rows[i]) },
+      { click: ".work-all" },
+      { wait: 50, check: "Stop all asks first", fn: () => document.querySelector(".work-all").textContent === "Stop 100?" && !sentText().some((s) => s.includes("stop_agent")) },
+      { click: ".work-all" },
+      { wait: 100, check: "then stops each, and not the reply", fn: () => sentText().filter((s) => s.includes("stop_agent")).length === 100 && !sentText().some((s) => s.includes("cancel")) },
+    ] },
+    // A workflow's agents can't be stopped one by one: only all together, with the turn.
+    workflow: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
+      { wait: 200, frame: { type: "start", chat: "c1", text: "any way to go faster while being thorough" } },
+      { frame: { type: "delta", chat: "c1", text: "Yes: the desktop now takes 8 jobs at once instead of 6." } },
+      { run: () => crowd(1, 29, false) },
+      { frame: { type: "background", chat: "c1", label: "29 agents still working…", elapsed_ms: 122000 } },
+      { wait: 300, check: "no row offers a stop of its own", fn: () => workRows().length === 29 && !document.querySelector(".work-stop") && !document.querySelector("#dock details") },
+      { click: ".work-all" }, { wait: 50, click: ".work-all" },
+      { wait: 100, check: "Stop all ends the turn", fn: () => sentText().filter((s) => s.includes('"cancel"')).length === 1 },
+    ] },
+    // Too narrow for the card to sit beside the conversation: the pill alone, until it's asked for.
+    workingnarrow: { chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
+      { wait: 200, frame: { type: "start", chat: "c1", text: "Audit it" } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a1", label: "Check the upload tests", can_stop: true, started: now - 72, steps: [{ tool: "Bash", detail: "pytest -q" }] } },
+      { wait: 300, check: "starts as the pill", fn: () => document.querySelector("#working").hidden && pillText() === "1 working" },
+      { click: "#working-pill" },
+      { wait: 100, check: "which opens the card", fn: () => !document.querySelector("#working").hidden },
+      { run: () => document.querySelector("#transcript").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })) },
+      { wait: 100, check: "and a click elsewhere puts it away", fn: () => document.querySelector("#working").hidden },
+    ] },
+    // The two above as they rest, for the picture.
+    workingrest: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
+      { wait: 200, frame: { type: "start", chat: "c1", text: "Audit the upload code: callers, tests and docs. Use subagents." } },
+      { frame: { type: "delta", chat: "c1", text: "Splitting this up so it goes faster." } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a1", kind: "general-purpose", label: "Check the upload tests", model: "Sonnet 5.6", tools: 2, can_stop: true, started: now - 72, prompt: "Run the upload tests and explain any that fail.", steps: [{ tool: "Read", detail: "tests/test_upload.py" }, { tool: "Bash", detail: "pytest -q tests/test_upload.py" }] } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a2", kind: "Explore", label: "Compare the docs with the code", model: "Haiku 5.5", tools: 1, can_stop: true, started: now - 48, steps: [{ tool: "Read", detail: "README.md" }] } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a3", kind: "Explore", label: "Find every caller of drop_uploads", done: true, started: now - 60, duration_ms: 31000, summary: "Two callers: the unqueue handler and the hourly sweep." } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "a4", kind: "Explore", label: "Read the CI logs", done: true, failed: true, started: now - 60, duration_ms: 9000, summary: "Hit the usage limit" } },
+      { wait: 300, check: "the pill counts what's working and what failed", fn: () => pillText() === "2 working" && document.querySelector(".work-pill-failed").textContent === "1 failed" },
+      { check: "the card is clear of the conversation", fn: () => document.querySelector("#working").getBoundingClientRect().left > document.querySelector("#composer").getBoundingClientRect().right },
+      { check: "each agent has its step and its time from the server's start", fn: () => workRows().length === 2 && workRows()[0].querySelector(".work-now").textContent === "Run pytest -q tests/test_upload.py" && /^1m 1/.test(workRows()[0].querySelector(".work-time").textContent) },
+      { check: "the running reply has no agents in it, and still says it's at work", fn: () => { const m = [...document.querySelectorAll(".msg.assistant")].pop(); return !m.querySelector(".cards") && !!m.querySelector(".status"); } },
+    ] },
+    crowdrest: { size: "1700,900", chats: CHATS, history: { c1: [] }, steps: [
+      { wait: 100, run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
+      { wait: 200, frame: { type: "start", chat: "c1", text: "Audit the whole repo, a hundred agents at a time." } },
+      { frame: { type: "delta", chat: "c1", text: "They're all out. I'll pull it together as they come back." } },
+      { run: () => crowd() },
+      { wait: 300, check: "every one has a row, and the card stays inside the window", fn: () => workRows().length === 100 && document.querySelector("#working").getBoundingClientRect().height <= 520 && pillText() === "100 working" },
+      { check: "the total and the folds count the rest", fn: () => document.querySelector(".work-count").textContent === "100 of 120 working" && [...document.querySelectorAll(".work-fold > .work-open .work-name")].map((e) => e.textContent).join() === "3 failed,17 finished" },
     ] },
     // A message sent into a running reply splits it; the server still counts every step's place from the reply's start.
     steered: { chats: CHATS, history: { c1: [] }, steps: [
@@ -332,7 +449,7 @@
       { frame: { type: "tool", chat: "c1", id: "s1", name: "Bash", detail: "make", done: true, at: 30 } },
       { wait: 900, check: "steps begun before the message finish in the part above, and only there", fn: () => {
         const parts = [...document.querySelectorAll(".msg.assistant")];
-        return parts.length === 2 && parts[0].querySelector(".steps-text").textContent === "Ran a command, sent an agent"
+        return parts.length === 2 && parts[0].querySelector(".card.tool .card-detail").textContent === "make" && !!parts[0].querySelector(".state.ok") && !document.querySelector(".msg .agent")
           && [...parts[1].querySelectorAll(".cards")].map((e) => e.textContent.includes("git fetch")).join() === "true"; } },
       { check: "a step after the message sits between the paragraphs it ran between", fn: () => {
         const t = [...document.querySelectorAll(".msg.assistant")].pop().textContent;

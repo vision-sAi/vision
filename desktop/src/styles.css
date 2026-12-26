@@ -460,6 +460,8 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
   background: none; color: var(--dim); font-size: 12.5px; max-width: 260px; white-space: nowrap;
 }
 .chat-head > #usage-ring { margin-left: auto; }
+.chat-head > .working-pill { margin-left: auto; }
+.chat-head > .working-pill:not([hidden]) + #usage-ring { margin-left: 0; }
 .context { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px 0 7px; color: var(--dim); font-size: 12.5px; font-variant-numeric: tabular-nums; cursor: pointer; border-radius: 15px; flex: none; }
 .context[hidden] { display: none; }
 .context svg { width: 18px; height: 18px; transform: rotate(-90deg); }
@@ -729,12 +731,6 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .running-spent { flex: none; margin-left: auto; padding-left: 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .running-stop { flex: none; width: 24px; height: 24px; opacity: 0; transition: opacity 0.12s; }
 .running-row:hover .running-stop, .running-stop:focus-visible { opacity: 1; }
-/* A chat's background work: each row's stop is the only one there is, so it always shows. */
-.jobs { flex: none; margin-bottom: 6px; border-top: 0; }
-.jobs.alone summary { display: none; }
-.jobs .running-open:hover { background: none; }
-.jobs .running-stop { opacity: 1; }
-.jobs .running-stop:disabled { opacity: 0.4; }
 .running-threads .state.running::after { animation-delay: var(--spun, 0s); }
 .state.waiting::after { content: ""; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--dim); }
 .card-body { display: none; margin: 3px 0 6px 8px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--code); }
@@ -1024,6 +1020,68 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .mem-head h3 { margin: 6px 0 2px; font-size: 15px; }
 .mem-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 40px 10px; text-align: center; color: var(--dim); }
 .mem-empty b { color: var(--text); font-size: 14px; }
+
+/* ---------------------------------------------------------------- what's at work: the header's pill and its card (working.ts) */
+.working-pill {
+  flex: none; display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 11px 0 8px; border: 0; border-radius: 14px;
+  background: none; color: var(--dim); font-size: 12.5px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.working-pill:hover, .working-pill.on { background: var(--hover); color: var(--text); }
+.work-pill-failed { color: var(--danger); }
+.work-pill-failed:empty { display: none; }
+.work-anchor { position: relative; z-index: 5; flex: none; height: 0; }
+.work-card {
+  position: absolute; top: 10px; right: 14px; width: 288px; max-height: min(520px, calc(100 * var(--vh) - 260px)); padding: 6px;
+  display: flex; flex-direction: column; border-radius: 14px; background: var(--raised); box-shadow: 0 0 0 1px var(--line), var(--shadow);
+  animation: rise-in 0.16s ease-out;
+}
+.work-total { flex: none; padding: 5px 6px 10px 10px; }
+.work-line { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.work-all { padding: 3px 8px; border: 0; border-radius: 7px; background: none; color: var(--dim); font-size: 12px; font-weight: 500; }
+.work-all:hover { background: var(--hover); color: var(--text); }
+.work-all.sure { color: var(--danger); }
+.work-bar { display: flex; gap: 2px; height: 4px; margin: 7px 4px 0 0; border-radius: 2px; overflow: hidden; background: var(--group); }
+.work-bar i { background: var(--ok); transition: width 0.3s; }
+.work-bar i + i { background: var(--danger); }
+.work-list { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.work-running { flex: 0 1 auto; }
+.many .work-running { padding-bottom: 14px; mask-image: linear-gradient(#000 calc(100% - 22px), transparent); }
+.work-item { position: relative; border-radius: 9px; }
+.many .work-running .work-item:not(.open) { content-visibility: auto; contain-intrinsic-size: auto 30px; }
+.work-open {
+  width: 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 9px; align-items: center;
+  padding: 7px 10px 7px 9px; border: 0; border-radius: 9px; background: none; text-align: left;
+}
+.many .work-open { padding-top: 5px; padding-bottom: 5px; }
+.work-open:hover, .work-item.open { background: var(--hover); }
+.work-item.open > .work-open { background: none; }
+.work-name { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.finished .work-name { color: var(--dim); }
+.work-time { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.work-now { grid-column: 2 / 4; font-size: 12px; line-height: 1.45; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.many .work-running .work-now { display: none; }
+.failed .work-now { color: var(--danger); }
+.state.stopped { color: var(--dim); }
+/* The stop takes the time's place while its row is pointed at. */
+.work-stop { position: absolute; top: 3px; right: 6px; width: 24px; height: 24px; opacity: 0; }
+.many .work-stop { top: 2px; }
+.work-item:hover > .work-stop, .work-stop:focus-visible { opacity: 1; }
+.work-item.stoppable:hover .work-time, .work-item:has(.work-stop:focus-visible) .work-time { visibility: hidden; }
+.work-item.open { padding-bottom: 6px; }
+.work-detail { margin: 0 6px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--code); }
+.work-detail .work-meta { padding: 7px 10px 0; font-size: 12px; color: var(--dim); }
+.work-detail .card-prompt { padding: 7px 10px; max-height: 96px; }
+.work-detail .card-steps { padding: 6px 10px; max-height: 168px; scrollbar-width: thin; }
+.work-detail .step { flex: none; }
+.work-detail .md { padding: 7px 10px; font-size: 12.5px; max-height: 168px; overflow-y: auto; border-top: 1px solid var(--line); }
+.work-item.working .step:last-child { color: var(--text); }
+.work-detail .card-cmd { border: 0; }
+.work-meta:last-child { padding-bottom: 7px; }
+.work-fold { flex: none; display: flex; flex-direction: column; min-height: 0; }
+.work-fold > .work-open > svg { color: var(--dim); transition: transform 0.15s; }
+.work-fold.open > .work-open > svg { transform: rotate(90deg); }
+.work-fold.failed > .work-open .work-name { color: var(--danger); }
+.work-fold > .work-list { max-height: 190px; }
 
 /* ---------------------------------------------------------------- agents board */
 .main.is-agents #transcript, .main.is-agents #welcome, .main.is-agents #dock { display: none !important; }
