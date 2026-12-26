@@ -1637,6 +1637,8 @@
       { check: "only the chat's own provider is read for it", fn: () => window.__http.filter((r) => r.path === "usage").map((r) => r.query.provider).join() === "claude" },
       { frame: { type: "done", chat: "c1", text: "Done.", error: "", busy: false, usage: { provider: "claude", at: now, windows: [win("Current session", 61, 2 * 3600)] } } },
       { wait: 100, check: "a reply that says its usage moves the ring at once, with nothing read", fn: () => document.querySelector("#usage-ring-text").textContent === "61" && document.querySelector("#usage-ring").dataset.level === "warn" && window.__http.filter((r) => r.path === "usage").length === 1 },
+      { frame: { type: "done", chat: "c1", text: "Done.", error: "", busy: false, usage: { provider: "claude", at: now, windows: [win("Current week", 8, 6 * 86400)] } } },
+      { wait: 100, check: "a reply with the week and no session drops the old session: the ring is the week's", fn: () => document.querySelector("#usage-ring-text").textContent === "8" && document.querySelector("#usage-ring").title.includes("this week") },
       { check: "it sits in the header, the context ring in the composer", fn: () => !!document.querySelector(".chat-head #usage-ring") && !!document.querySelector(".composer #context:not([hidden])") },
       { check: "the composer's text box has no scrollbar while it fits", fn: () => getComputedStyle(document.querySelector("#input")).overflowY === "hidden" },
       { click: "#usage-ring" },

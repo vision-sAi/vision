@@ -178,18 +178,21 @@ PROVIDERS = _provider_names(has_usage=True)
 
 
 def _claude_reset_ts(text: str) -> float | None:
-    """'Sep 22, 3:50am (America/New_York)' → epoch, assuming this year (next year if that is already past)."""
+    """'Sep 22, 3:50am (America/New_York)' → epoch. With no year in it ('Jan 1, 2027, 10pm' has one), the
+    year that puts it nearest to now: a reset minutes ago is past, not a year away."""
     raw = text.replace(" (America/New_York)", "").strip()
+    for fmt in ("%b %d, %Y, %I:%M%p", "%b %d, %Y, %I%p"):
+        try:
+            return datetime.strptime(raw.upper(), fmt).timestamp()
+        except ValueError:
+            continue
     for fmt in ("%b %d, %I:%M%p", "%b %d, %I%p", "%b %d %I:%M%p", "%b %d %I%p"):
         try:
             dt = datetime.strptime(raw.upper(), fmt)
         except ValueError:
             continue
         now = datetime.now()
-        dt = dt.replace(year=now.year)
-        if dt < now:
-            dt = dt.replace(year=now.year + 1)
-        return dt.timestamp()
+        return min((dt.replace(year=now.year + n) for n in (-1, 0, 1)), key=lambda d: abs(d - now)).timestamp()
     return None
 
 
@@ -755,9 +758,11 @@ def _keep(provider: str, row: dict, at: float) -> None:
 
 
 def _over(row: dict, windows: list[dict]) -> dict:
-    """`row` with these windows in place of its own of the same name; the ones not named stay."""
+    """`row` with these windows in place of its own of the same name; the ones not named stay (a
+    model's own week), but for the session: a report with the week and no session is of a plan without that limit."""
     new = {w["label"]: w for w in windows}
-    kept = [new.pop(w["label"], w) for w in row.get("windows") or []]
+    no_session = "Current week" in new and "Current session" not in new
+    kept = [new.pop(w["label"], w) for w in row.get("windows") or [] if not (no_session and w["label"] == "Current session")]
     return {**row, "windows": kept + list(new.values())}
 
 

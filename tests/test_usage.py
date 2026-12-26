@@ -471,8 +471,30 @@ class QuickUsageTests(unittest.TestCase):
         usage_ui.note_seen({"provider": "claude", "at": time.time() + 1, "windows": [{"label": "Current session", "used_percent": 63.0}]})
         self.assertEqual([w["used_percent"] for w in self.read(self.DOWN)["windows"]], [63.0, 40.0])
 
+    def test_a_reply_with_the_week_and_no_session_takes_the_old_session_away(self):
+        self.read(self.LIVE)
+        usage_ui.note_seen({"provider": "claude", "at": time.time() + 1, "windows": [{"label": "Current week", "used_percent": 8.0}]})
+        self.assertEqual([(w["label"], w["used_percent"]) for w in self.read(self.DOWN)["windows"]], [("Fable", 40.0), ("Current week", 8.0)])
+
 
 class ClaudeUsageReportTests(unittest.TestCase):
+    def test_a_reset_lands_in_the_year_nearest_to_now(self):
+        from datetime import datetime
+
+        class Now(datetime):
+            at = datetime(2026, 12, 26, 1, 43)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.at
+
+        with patch.object(usage_ui, "datetime", Now):
+            for text, want in (("Dec 26, 1:40am (America/New_York)", datetime(2026, 12, 26, 1, 40)),
+                               ("Jan 1, 10pm", datetime(2027, 1, 1, 22)), ("Jan 1, 2027, 10pm", datetime(2027, 1, 1, 22))):
+                self.assertEqual(usage_ui._claude_reset_ts(text), want.timestamp(), text)
+            Now.at = datetime(2027, 1, 1, 0, 5)
+            self.assertEqual(usage_ui._claude_reset_ts("Dec 31, 11:50pm"), datetime(2026, 12, 31, 23, 50).timestamp())
+
     def test_extra_segments_before_the_reset_keep_every_window(self):
         class Brain:
             def usage_report(self):
