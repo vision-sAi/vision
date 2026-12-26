@@ -573,7 +573,30 @@ Neither brain can spend another subscription behind your back. A turn's shell ge
 exit 1), the other providers' CLIs are pointed at an empty config dir (`CODEX_HOME` / `CLAUDE_CONFIG_DIR` /
 `GROK_HOME`) so they have no credentials even if the shim is bypassed, and the default `denied_tools` also lists
 `Bash(claude:*)`, `Bash(codex:*)` and `Bash(grok:*)`. The persona tells the model to point you at `/model` instead of
-trying. Cross-provider work is always an explicit `/model` switch.
+trying. Unless you say otherwise, cross-provider work is always an explicit `/model` switch.
+
+### Agents on another subscription
+
+Take a provider's rule off the never-allowed list (**Settings › Permissions**, or `denied_tools` in config.toml:
+`Bash(codex:*)` for the ChatGPT plan) and a chat may put agents on it when you ask for them ("give two of
+these to Codex"), beside its own. The chat's model starts each one from its shell:
+
+```
+vision agent "what to do" --model gpt-6-astra --effort medium --title "short name" [--dir folder]
+vision agent --continue <id> "one more thing"
+```
+
+It works the task on that model as a project's thread would (`vision/supervisor.py`), prints its report as the
+command's output, and shows in the chat as an agent of its own, with its steps and a Stop, like Claude's
+subagents (in a chat the terminal runs itself it is a background command instead). It answers the chat that
+started it and nobody else: no branch, no pull request. It gets the task it is given and nothing of the
+conversation, and it can't start agents itself. The shell of such a chat has that provider's own command and
+login back; the other providers stay blocked, and so does everything in a project, whose threads each have a
+model of their own. Without the rule taken off, `vision agent` refuses; plan mode never offers it. A chat takes
+the change from its next message.
+
+Grok can only be opened together with Codex: a list that still blocks Codex gets Grok's rule added back, for
+lists saved before Vision had Grok.
 
 ### Several accounts: more logins, and API keys
 
@@ -1089,6 +1112,7 @@ vision/codex.py    OpenAI Codex headless driver (JSONL, threads, usage)
 vision/grok.py     Grok CLI headless driver (streaming-json, sessions, usage)
 vision/conversation.py  tool-free Claude voice conversation and delegation loop
 vision/delegation.py    structured task/result contracts and the silent worker prompt
+vision/chatagents.py    `vision agent`: a chat's agents on another subscription, their row in the chat and their report
 vision/weather.py  Apple WeatherKit client: signed tokens, geocoding, the spoken report the voice loop prefetches
 vision/models.py   shared model catalogue, provider routing, effort capabilities
 vision/link.py     terminal chats announce themselves so `vision serve` lists and drives them from the phone

@@ -223,7 +223,7 @@ class AppServerTurn:
 
 def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, on_agent=None, on_tool=None) -> "Turn":
     """One Codex turn over the app-server, with the same results and side effects as the exec path."""
-    from vision.brain import ToolCall, Turn, brain_env, inject_handoff, one_line, tool_input, unified_diff_hunks
+    from vision.brain import ToolCall, Turn, brain_env, inject_handoff, one_line, tool_input, turn_denied, unified_diff_hunks
     from vision.codex import LAST_SESSION_FILE, _is_uuid, sandbox_for
     from vision.subagents import AgentTracker, codex_item
 
@@ -359,7 +359,7 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
                 state["error"] = (err.get("message") if isinstance(err, dict) else str(err or "")) or ""
 
     sandbox = sandbox_for(brain.cfg)
-    rpc = AppServerTurn(brain.codex, brain.workdir, brain_env("codex", getattr(brain, "chat_id", "")), brain.cfg.stall_s)
+    rpc = AppServerTurn(brain.codex, brain.workdir, brain_env("codex", getattr(brain, "chat_id", ""), denied=turn_denied(brain)), brain.cfg.stall_s)
     with brain._lock:
         brain._rpc = rpc
     try:

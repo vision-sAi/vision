@@ -296,7 +296,7 @@ def permission(brain: "GrokBrain", params: dict, refused: list | None = None) ->
 
 def run_turn(brain: "GrokBrain", prompt: str, *, on_text=None, on_status=None, on_agent=None, on_tool=None) -> "Turn":
     """One Grok turn over agent mode, with the same results and side effects as the headless path."""
-    from vision.brain import ToolCall, Turn, brain_env, inject_handoff, one_line, tool_detail, tool_input
+    from vision.brain import ToolCall, Turn, brain_env, inject_handoff, one_line, tool_detail, tool_input, turn_denied
     from vision.grok import LAST_SESSION_FILE, TOOL_LABELS, _cli_model, sandbox_for
     from vision.subagents import AgentTracker, grok_tool_call, grok_tool_update
 
@@ -395,7 +395,7 @@ def run_turn(brain: "GrokBrain", prompt: str, *, on_text=None, on_status=None, o
         return None  # ask_user_question, plan-mode tools: headless turned them off; refused here
 
     sandbox = sandbox_for(brain.cfg)
-    env = brain_env("grok", getattr(brain, "chat_id", ""))
+    env = brain_env("grok", getattr(brain, "chat_id", ""), denied=turn_denied(brain))
     env["GROK_SANDBOX"] = sandbox
     cmd = [brain.grok, "agent", "--no-leader"]
     if model:

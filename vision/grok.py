@@ -404,6 +404,7 @@ class GrokBrain:
             from vision.delegation import worker_prompt
 
             return worker_prompt(self.cfg, self.workdir, self.provider, sandbox)
+        from vision.brain import open_providers
         from vision.folderprompt import for_brain
 
         return system_prompt(
@@ -411,6 +412,7 @@ class GrokBrain:
             provider="grok", sandbox=sandbox, denied_tools=self.cfg.denied_tools, mode=self.cfg.mode,
             weather=weather_ready(self.cfg), project=getattr(self, "project_prompt", ""),
             folder=for_brain(self.workdir, self.cfg), ask_tools=getattr(self.cfg, "ask_tools", None),
+            opened=open_providers(self.cfg.denied_tools),
         )
 
     def _transport(self) -> str:
@@ -458,7 +460,7 @@ class GrokBrain:
         on_agent: Callable | None = None,  # sub-agent rows, from its spawn_subagent calls (vision.subagents)
         on_tool: Callable | None = None,  # live tool rows in agent mode; headless tool_calls are status labels only
     ) -> Turn:
-        from vision.brain import Turn, brain_env, inject_handoff
+        from vision.brain import Turn, brain_env, inject_handoff, turn_denied
 
         turn = Turn(session_id=self.session_id, model=_cli_model(self.cfg.model) or None)
         try:
@@ -466,7 +468,7 @@ class GrokBrain:
         except Exception as e:  # noqa: BLE001  (that provider's own "not installed" message)
             turn.is_error, turn.error = True, str(e)
             return turn
-        env = brain_env("grok", getattr(self, "chat_id", ""))
+        env = brain_env("grok", getattr(self, "chat_id", ""), denied=turn_denied(self))
         sandbox = sandbox_for(self.cfg)
         if self._transport() != "headless" and not self.task_mode:
             from vision.grok_acp import run_turn

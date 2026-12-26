@@ -133,6 +133,8 @@ effort = "medium"
 allowed_tools = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"]
 # Claude command patterns Vision may never run, even with Bash allowed. Syntax: Bash(prefix:*)
 # Codex receives these as prompt guidance; choose its read-only sandbox for mechanical enforcement.
+# The last three also keep a chat off your other subscriptions. Take Bash(codex:*) out, say, and a chat you ask
+# to may run agents on your ChatGPT plan (`vision agent`), shown in that chat like its own.
 denied_tools = ["Bash(sudo:*)", "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)", "Bash(mkfs:*)", "Bash(dd:*)", "Bash(shutdown:*)", "Bash(reboot:*)", "Bash(claude:*)", "Bash(codex:*)", "Bash(grok:*)"]
 # Patterns that pause for your say-so in auto mode: a matching call shows a Yes / No selector (here and
 # on the phone) before it runs, and everything else runs as usual. Same syntax as denied_tools, plus a
