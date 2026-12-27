@@ -2,8 +2,9 @@
 // place of the native side. `npm run shots` (or `node harness/shots.mjs chat:dark plan:light …`) writes
 // harness/out/<scene>-<theme>[-<os>].png and prints each scene's checks.
 //
-// Needs a Chromium: $CHROME, else helium, chromium or google-chrome on the PATH. It runs in a scratch
-// profile, so the browser you use day to day is never touched.
+// Needs a Chromium: $CHROME, else helium, chromium or google-chrome on the PATH, else Chrome or Edge where
+// Windows and macOS install them (neither puts them on the PATH). It runs in a scratch profile, so the
+// browser you use day to day is never touched.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -15,8 +16,15 @@ import { fileURLToPath } from "node:url";
 const here = fileURLToPath(new URL(".", import.meta.url));
 const root = join(here, "..");
 const out = join(here, "out");
-const browser = process.env.CHROME || ["helium", "chromium", "chromium-browser", "google-chrome"].find((b) =>
-  spawnSync("sh", ["-c", `command -v ${b}`]).status === 0);
+const installed = process.platform === "win32"
+  ? ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"].flatMap((exe) =>
+      [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA].filter(Boolean).map((dir) => join(dir, exe)))
+  : process.platform === "darwin"
+    ? ["Google Chrome", "Chromium", "Microsoft Edge"].map((app) => `/Applications/${app}.app/Contents/MacOS/${app}`)
+    : [];
+const browser = process.env.CHROME
+  || ["helium", "chromium", "chromium-browser", "google-chrome"].find((b) => spawnSync("sh", ["-c", `command -v ${b}`]).status === 0)
+  || installed.find((path) => statSync(path, { throwIfNoEntry: false }));
 if (!browser) throw new Error("no Chromium found: set CHROME");
 
 execFileSync("npx", ["vite", "build", "--logLevel", "error"], { cwd: root, stdio: "inherit", shell: process.platform === "win32" });

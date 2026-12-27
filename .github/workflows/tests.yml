@@ -38,9 +38,8 @@ jobs:
       # What the installers put in (serve, no voice) must be enough to start `vision serve`: checked before the
       # test-only packages below, which include numpy, can hide a missing one.
       - run: uv run --frozen --no-sync python -c "import vision.server"
-      # Test-only packages: numpy and soundfile for the audio fakes, soxr for the resampler, pillow for library thumbnails, httpx2
-      # for starlette's TestClient, pytest for test_int8's markers.
-      - run: uv pip install numpy soundfile soxr pillow pytest httpx2 distlib
+      # Test-only packages: the `test` group in pyproject.toml, at the versions uv.lock pins.
+      - run: uv sync --frozen --extra serve --extra weather --group test
       - run: uv run --frozen --no-sync python -m tests._ci
 
   relay:
