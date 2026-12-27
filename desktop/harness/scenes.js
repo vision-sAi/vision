@@ -787,14 +787,45 @@
     modelmenu: { ...base, steps: [
       { wait: 300, click: "#model" },
       { wait: 300, check: "the effort slider is in view with the list scrolled to its end too", fn: () => {
-        const pop = document.querySelector("#popover");
-        pop.scrollTop = pop.scrollHeight;
+        const pop = document.querySelector("#popover"), lists = pop.querySelector(".model-lists");
+        lists.scrollTop = lists.scrollHeight;
         const p = pop.getBoundingClientRect(), r = pop.querySelector(".effort-slider").getBoundingClientRect();
         const ok = r.bottom <= p.bottom && r.top >= p.top;
-        pop.scrollTop = 0;
+        lists.scrollTop = 0;
         return ok;
       } },
       { wait: 3000, check: "the menu stays open by itself", fn: () => !document.querySelector("#popover").hidden },
+    ] },
+
+    // Hurried: tabs clicked faster than the menu eases, a long list scrolled, and two models picked before the first answered.
+    modelhurry: { ...base, http: { "GET models": (query) => {
+      const many = (p, n) => Array.from({ length: n }, (_, i) => ({ id: `${p}${i}`, label: `${p} ${i}`, description: "" }));
+      const answer = { tabs: [{ tab: "Claude", provider: "claude", models: many("claude", 6) }, { tab: "Codex", provider: "codex", models: many("codex", 3) },
+        { tab: "OpenRouter", provider: "openrouter", models: many("router", 30) }],
+        efforts: (query?.model === "claude1" ? ["low"] : ["low", "high"]).map((e) => ({ id: e, label: e, description: "" })), current: "claude0", effort: "high" };
+      return query?.model === "claude1" ? new Promise((r) => setTimeout(() => r(answer), 300)) : answer;
+    } }, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 500, run: () => document.querySelectorAll("#popover .provider-tab")[2].click() },
+      { wait: 80, run: () => document.querySelectorAll("#popover .provider-tab")[1].click() },
+      { check: "a tab clicked mid-ease heads for its own list's height", fn: () => {
+        const box = document.querySelector("#popover .model-menu"), to = parseFloat(box.style.height);
+        const wants = [...box.children].reduce((h, c) => h + (c.classList.contains("model-lists") ? c.querySelector(".model-list:not([hidden])").offsetHeight : c.offsetHeight), 0);
+        return Math.abs(to - wants) < 12;
+      } },
+      { wait: 600, run: () => document.querySelectorAll("#popover .provider-tab")[2].click() },
+      { wait: 600, check: "the tabs stay put while the models scroll", fn: () => {
+        const lists = document.querySelector("#popover .model-lists"), top = () => document.querySelector("#popover .provider-tabs").getBoundingClientRect().top;
+        const was = top();
+        lists.scrollTop = 200;
+        return lists.scrollTop === 200 && top() === was && document.querySelector("#popover").scrollTop === 0;
+      } },
+      { run: () => document.querySelectorAll("#popover .provider-tab")[0].click() },
+      { wait: 500, run: () => { const m = document.querySelectorAll("#popover .model-item"); m[1].click(); m[2].click(); } },
+      { wait: 600, check: "the last model picked wins, whichever answered first", fn: () => {
+        const sent = sentOf("model");
+        return sent.length === 1 && sent[0].model === "claude2" && !!document.querySelector("#popover .effort-slider");
+      } },
     ] },
 
     streaming: { ...base, steps: [
