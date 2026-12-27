@@ -45,9 +45,35 @@ data class ChatsState(
     val rewriting: Rewrite? = null,
     /** What the computer is loading for a call; null when it has it all. */
     val voiceLoading: String? = null,
+    /** The account picked for the next chat, by provider; one not here starts on its default. */
+    val nextAccounts: Map<String, String> = emptyMap(),
+    /** The account new chats start on, by provider, for the ones that can have several, and which do have several. */
+    val startAccounts: Map<String, String> = emptyMap(),
+    val severalAccounts: Set<String> = emptySet(),
+    val modelProviders: Map<String, String> = emptyMap(),  // model id → whose it is
+    val startModel: String = "",                           // the model new chats start on
 ) {
     // A chat on the phone is only up when it was picked: it isn't what the computer was last at.
     val active: ChatInfo? get() = if (drafting) null else chats.firstOrNull { it.id == activeId } ?: chats.lastOrNull { !it.onPhone }
+
+    /** Whose brain the chat on screen has, or the one the next message opens will. */
+    val provider: String get() = active?.provider ?: modelProviders[nextModel ?: startModel].orEmpty()
+
+    /** The account a provider runs on for the chat on screen; null when it isn't known, or there is none to name. */
+    fun account(provider: String): String? {
+        val chat = active ?: return nextAccounts[provider] ?: startAccounts[provider]
+        return if (chat.provider == provider) chat.account?.id else startAccounts[provider]
+    }
+
+    /** The same for a provider's tab in the model sheet, as it is shown there. */
+    fun account(tab: ModelCatalogue.Tab): Account? {
+        val chat = active ?: return tab.accounts?.firstOrNull { it.id == nextAccounts[tab.provider] } ?: tab.account
+        return if (tab.provider != null && chat.provider == tab.provider) chat.account ?: tab.account else tab.account
+    }
+
+    /** A chat picks among its own provider's accounts, a new one among any; a chat in a terminal switches there. */
+    fun canPickAccount(tab: ModelCatalogue.Tab): Boolean =
+        tab.accounts != null && (active?.let { it.provider == tab.provider && it.source == "server" } ?: true)
 
     /** The chat on screen is with a model on the phone, or the one the next message opens will be. */
     val onPhone: Boolean get() = active?.onPhone ?: phoneModels.any { it.id == nextModel }
@@ -92,6 +118,7 @@ data class ChatsState(
 /** A computer's conversations as they were when another came into use, and what a new chat there was set to. */
 data class Shelf(
     val transcripts: Map<String, List<Message>>, val nextModel: String?, val nextEffort: String?, val nextFolder: Place?,
+    val nextAccounts: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -180,7 +207,8 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         if (!s.onPhone && text.lowercase() == "/restart" && message.attachments.isEmpty()) return machine.send(frame("restart"))
         s.active?.let { return sendTo(it, text, message) }
         if (wantsNewChat) return false  // one is already on its way
-        if (!machine.send(frame("new", "model" to s.nextModel, "effort" to s.nextEffort, "workdir" to s.nextFolder?.path))) return false
+        val account = s.nextAccounts[s.provider]
+        if (!machine.send(frame("new", "model" to s.nextModel, "effort" to s.nextEffort, "workdir" to s.nextFolder?.path, "account" to account))) return false
         wantsNewChat = true
         pendingSend = message
         return true
@@ -314,6 +342,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             drafting = true, landing = null, rewriting = null, nextFolder = folder,
             nextModel = phone ?: s.nextModel.takeIf { next -> same && s.phoneModels.none { it.id == next } },
             nextEffort = s.nextEffort.takeIf { same },
+            nextAccounts = if (same) s.nextAccounts else emptyMap(),
         )
     }
 
@@ -429,6 +458,24 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         else machine.send(frame("model", "chat" to chat.id, "model" to model, "effort" to effort))
     }
 
+    /** Another account for the chat on screen, or the next one. The chat's own shows once the computer has moved it. */
+    fun pickAccount(provider: String, id: String) {
+        val chat = s.active
+        if (chat == null) s = s.copy(nextAccounts = s.nextAccounts + (provider to id))
+        else machine.send(frame("account", "chat" to chat.id, "account" to id))
+    }
+
+    /** What a catalogue says of the accounts and of whose each model is; `defaults`: it is what new chats start on. */
+    fun note(list: ModelCatalogue, defaults: Boolean = false) {
+        val tabs = list.tabs.filter { it.provider != null }
+        s = s.copy(
+            startAccounts = tabs.mapNotNull { tab -> tab.accounts?.firstOrNull { it.default }?.let { tab.provider!! to it.id } }.toMap(),
+            severalAccounts = tabs.filter { (it.accounts?.size ?: 0) > 1 }.map { it.provider!! }.toSet(),
+            modelProviders = s.modelProviders + tabs.flatMap { tab -> tab.models.map { it.id to tab.provider!! } },
+            startModel = if (defaults) list.current else s.startModel,
+        )
+    }
+
     /** null declines the form. */
     fun answer(answers: Map<String, String>?) {
         val chat = s.active ?: return
@@ -443,7 +490,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
     fun shelf() = Shelf(
         s.transcripts.filterKeys { !isPhoneChat(it) }.filterValues { it.isNotEmpty() }
             .mapValues { (_, list) -> list.takeLast(80).filter { !it.streaming && !it.queued } },
-        s.nextModel.takeUnless { next -> s.phoneModels.any { it.id == next } }, s.nextEffort, s.nextFolder,
+        s.nextModel.takeUnless { next -> s.phoneModels.any { it.id == next } }, s.nextEffort, s.nextFolder, s.nextAccounts,
     )
 
     /**
@@ -458,6 +505,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             nextModel = if (shelf != null && !s.onPhone) shelf.nextModel else s.nextModel,
             nextEffort = shelf?.nextEffort ?: s.nextEffort,
             nextFolder = shelf?.nextFolder ?: s.nextFolder,
+            nextAccounts = shelf?.nextAccounts ?: s.nextAccounts,
         )
     }
 
@@ -711,7 +759,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         if (ours) {
             wantsNewChat = false
             if (pendingSend != null) opened = info.id  // before the screen has it: whoever sees it come asks
-            s = s.copy(drafting = false, activeId = info.id, rewriting = null, nextModel = null, nextEffort = null, nextFolder = null)
+            s = s.copy(drafting = false, activeId = info.id, rewriting = null, nextModel = null, nextEffort = null, nextFolder = null, nextAccounts = emptyMap())
             pendingSend?.let { if (!sendTo(info, it.text.trim(), it)) machine.giveBack(it) }
             pendingSend = null
             // A message reworded: what came before it and its new words are on screen at once, and history follows.

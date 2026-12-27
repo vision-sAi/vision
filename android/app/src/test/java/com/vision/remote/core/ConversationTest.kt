@@ -468,6 +468,49 @@ class ConversationTest {
         assertNull(state.nextFolder)
     }
 
+    private fun twoAccounts() = ModelCatalogue.from(frame("models", "current" to "opus", "tabs" to listOf(
+        mapOf(
+            "tab" to "Claude", "provider" to "claude", "models" to listOf(mapOf("id" to "opus")), "account" to mapOf("id" to "main"),
+            "accounts" to listOf(mapOf("id" to "main", "default" to true), mapOf("id" to "a2", "default" to false)),
+        ),
+        mapOf(
+            "tab" to "Codex", "provider" to "codex", "models" to listOf(mapOf("id" to "gpt")), "account" to mapOf("id" to "main"),
+            "accounts" to listOf(mapOf("id" to "main", "default" to true)),
+        ),
+    )))
+
+    @Test fun `an account is picked for a chat or for the next one`() {
+        hello(chat("a", "provider" to "claude", "account" to mapOf("id" to "main")))
+        val list = twoAccounts()
+        talk.note(list, defaults = true)
+        assertTrue(state.canPickAccount(list.tabs[0]))
+        assertFalse("another provider's comes with a switch to it", state.canPickAccount(list.tabs[1]))
+        assertEquals(setOf("claude"), state.severalAccounts)
+        talk.pickAccount("claude", "a2")
+        assertEquals(listOf("account", "a", "a2"), listOf("type", "chat", "account").map(machine.sent.last()::string))
+        assertEquals("the chat's own until the computer has moved it", "main", state.account("claude"))
+        hear("chat", *chat("a", "provider" to "claude", "account" to mapOf("id" to "a2")).toList().toTypedArray())
+        assertEquals("a2", state.account(list.tabs[0])?.id)
+
+        talk.startNewChat()
+        assertEquals("a new chat starts on the default", "main", state.account("claude"))
+        talk.pickAccount("claude", "a2")
+        assertEquals("a2", state.account("claude"))
+        assertTrue(talk.send(Outgoing("go")))
+        assertEquals(listOf("new", "a2"), listOf("type", "account").map(machine.sent.last()::string))
+        hear("chat", *chat("b", "opened" to true).toList().toTypedArray())
+        assertTrue("spent on that chat", state.nextAccounts.isEmpty())
+    }
+
+    @Test fun `a picked account stays behind when another provider's model is`() {
+        hello()
+        talk.note(twoAccounts(), defaults = true)
+        talk.pickAccount("claude", "a2")
+        talk.switchModel("gpt", null)
+        assertTrue(talk.send(Outgoing("go")))
+        assertNull(machine.sent.last().string("account"))
+    }
+
     @Test fun `a model picked for a new chat that was never sent goes with it`() {
         hello(chat("a"))
         talk.startNewChat()

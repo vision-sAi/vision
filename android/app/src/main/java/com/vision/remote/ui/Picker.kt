@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -70,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vision.remote.core.Account
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.ModelCatalogue
 import com.vision.remote.net.VisionClient
@@ -146,7 +149,7 @@ fun rememberPicker(client: VisionClient, state: ChatsState, status: VisionClient
     val chat = state.active
     val online = status.link == Link.Online || state.onPhone  // the phone's own models are always to hand
     val defaults by client.defaultChanges.collectAsStateWithLifecycle()
-    LaunchedEffect(picker, defaults, chat?.id, chat?.modelId, chat?.effort, state.nextModel, state.nextEffort, state.phoneModels, online, status.link, status.current?.id) {
+    LaunchedEffect(picker, defaults, chat?.id, chat?.modelId, chat?.effort, chat?.account?.id, state.nextModel, state.nextEffort, state.phoneModels, online, status.link, status.current?.id) {
         if (online) picker.load()
     }
     LaunchedEffect(chat?.id, chat?.busy, online) { if (chat?.busy == true || !online) picker.open = null }
@@ -185,7 +188,7 @@ fun Picker.placeholder(state: ChatsState): String? {
  * in use, and the effort slider under them. Picking a provider's tab only shows its models; a row makes the switch.
  */
 @Composable
-fun ModelSheet(picker: Picker, state: ChatsState) {
+fun ModelSheet(picker: Picker, state: ChatsState, client: VisionClient, onManage: () -> Unit) {
     if (picker.open == null) return
     Sheet("Model", { picker.open = null }) {
         val scope = rememberCoroutineScope()
@@ -202,6 +205,15 @@ fun ModelSheet(picker: Picker, state: ChatsState) {
         }
         if (providers.size > 1) Tabs(providers.map { it.name }, shown?.name) { viewing = it }
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            shown?.let { tab ->
+                state.account(tab)?.let { now ->
+                    AccountRow(now, tab, state.canPickAccount(tab), state.active == null, { client.talk.pickAccount(tab.provider!!, it) }) {
+                        picker.open = null
+                        onManage()
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
             Group {
                 shown?.models.orEmpty().forEachIndexed { i, entry ->
                     if (i > 0) Between(inset = false)
@@ -246,6 +258,57 @@ private fun Tabs(names: List<String>, lit: String?, onPick: (String) -> Unit) {
                     name, color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium),
                 )
+            }
+        }
+    }
+}
+
+/** The login or key a provider runs on, always named. Where it can be changed a tap lists the others: the pick is for this chat, or the new one, alone. */
+@Composable
+private fun AccountRow(now: Account, tab: ModelCatalogue.Tab, opens: Boolean, fresh: Boolean, onPick: (String) -> Unit, onManage: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val touch = LocalHapticFeedback.current
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Group {
+        Box {
+            Row(
+                Modifier.fillMaxWidth().then(if (opens) Modifier.press(label = "Change the account", sink = 0.99f) { menu = true } else Modifier)
+                    .heightIn(min = 48.dp).padding(horizontal = 18.dp),
+                Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+            ) {
+                Icon(if (now.isKey) Icons.Key else Icons.Person, null, Modifier.size(18.dp), tint = quiet)
+                Text(now.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.labelLarge)
+                if (now.plan.isNotEmpty()) Text(now.plan, color = quiet, maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                if (opens) Icon(Icons.UpDown, null, Modifier.size(15.dp), tint = quiet)
+            }
+            Choices(menu, { menu = false }) {
+                Text(
+                    if (fresh) "Account for the new chat" else "Account for this chat", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = quiet,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                for (other in tab.accounts.orEmpty()) if (!other.isNobody) DropdownMenuItem(
+                    {
+                        Column {
+                            Text(other.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                            val under = listOf(other.plan, if (other.default) "default" else "").filter(String::isNotEmpty).joinToString(" · ")
+                            if (under.isNotEmpty()) Text(under, color = quiet, style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
+                    {
+                        menu = false
+                        if (other.id != now.id) {
+                            touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            onPick(other.id)
+                        }
+                    },
+                    Modifier.semantics { selected = other.id == now.id },
+                    leadingIcon = { Icon(if (other.isKey) Icons.Key else Icons.Person, null, Modifier.size(19.dp), tint = quiet) },
+                    trailingIcon = { if (other.id == now.id) Icon(Icons.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) },
+                )
+                Choice("Manage…", Icons.People) {
+                    menu = false
+                    onManage()
+                }
             }
         }
     }

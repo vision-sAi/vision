@@ -69,6 +69,14 @@ struct SettingsView: View {
                         } label: {
                             SettingsLabel("Permissions", systemImage: "checkmark.shield", tint: .green)
                         }
+                        // A Vision from before accounts names no provider on its tabs, and has no list to give.
+                        if defaults?.tabs.contains(where: { $0.provider != nil }) == true {
+                            NavigationLink {
+                                AccountsView()
+                            } label: {
+                                SettingsLabel("Accounts", systemImage: "person.2", tint: .blue)
+                            }
+                        }
                         Button { showingScheduled = true } label: {
                             SettingsLabel("Coming up", systemImage: "clock", tint: .orange)
                         }
@@ -865,6 +873,197 @@ private struct DefaultsRows: View {
     }
 }
 
+/// The logins and API keys each provider runs on: which one new chats start on, taking one away, and adding a key.
+/// Signing in to another login opens a browser on the computer, so that is done there.
+struct AccountsView: View {
+    @EnvironmentObject private var client: VisionClient
+    @State private var list: AccountList?
+    @State private var problem: String?
+    @State private var saving: String?
+    @State private var removing: (provider: AccountList.Provider, account: BrainAccount)?
+    /// Sessions read since the page opened, for rows the computer had no fresh figure for ("provider@account").
+    @State private var sessions: [String: BrainAccount.Session] = [:]
+    @State private var key = ""
+    @State private var adding = false
+    @State private var keyProblem: String?
+
+    var body: some View {
+        Form {
+            if let list {
+                ForEach(list.providers) { provider in
+                    Section(provider.label) {
+                        ForEach(provider.accounts) { row($0, of: provider) }
+                    }
+                }
+                Section {
+                } footer: {
+                    Text(notes(list))
+                }
+                keySection
+            } else if let problem {
+                Section { Text(problem).foregroundStyle(.secondary) }
+            } else {
+                Section { ProgressView().frame(maxWidth: .infinity) }
+            }
+        }
+        .navigationTitle("Accounts")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: client.accountsVersion) {
+            do {
+                list = try await client.fetchAccounts()
+                problem = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                problem = SettingsView.explain(error)
+            }
+        }
+        .alert("Remove \(removing?.account.name ?? "this account")?",
+               isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+               presenting: removing) { gone in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                save("\(gone.provider.provider)@\(gone.account.id)") { try await client.removeAccount(gone.account.id, of: gone.provider.provider) }
+            }
+        } message: { gone in
+            Text("Chats on it carry on with another \(gone.provider.label) account.")
+        }
+    }
+
+    private func notes(_ list: AccountList) -> String {
+        var lines: [String] = []
+        if list.providers.contains(where: { $0.accounts.count > 1 }) {
+            lines.append("New chats start on the ticked one. A chat's own is picked in its model sheet.")
+        }
+        if list.providers.contains(where: { $0.can_add?.login == true }) {
+            lines.append("To sign in to another account, open Settings › Accounts in Vision on the computer.")
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
+    private func row(_ account: BrainAccount, of provider: AccountList.Provider) -> some View {
+        let on = account.isDefault == true
+        return Button {
+            guard !on, account.kind != "none" else { return }
+            save("\(provider.provider)@\(account.id)") { try await client.setDefaultAccount(account.id, of: provider.provider) }
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(account.name).foregroundStyle(.primary).lineLimit(1).truncationMode(.middle)
+                        if let plan = account.plan, !plan.isEmpty, !account.isKey {
+                            Text(plan)
+                                .themeFont(.caption, weight: .semibold)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8).padding(.vertical, 2)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                                .fixedSize()
+                        }
+                    }
+                    let about = about(account, of: provider)
+                    if !about.isEmpty { Text(about).themeFont(.footnote).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 0)
+                if saving == "\(provider.provider)@\(account.id)" {
+                    ProgressView()
+                } else if on {
+                    Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(saving != nil)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .swipeActions {
+            if account.id != "main" {
+                Button("Remove", role: .destructive) { removing = (provider, account) }.tint(.red)
+            }
+        }
+        .task(id: account.id) {
+            // Read when the computer has no figure for it, or only an old one.
+            guard account.kind == "login", Date().timeIntervalSince1970 - (account.usage?.at ?? 0) > 600 else { return }
+            if let now = await client.accountSession(account.id, of: provider.provider) {
+                sessions["\(provider.provider)@\(account.id)"] = now
+            }
+        }
+    }
+
+    /// How much of its plan's session is used, or how a key is billed.
+    private func about(_ account: BrainAccount, of provider: AccountList.Provider) -> String {
+        if account.isKey { return "Billed by the token, no plan limits" }
+        if account.kind == "none" { return "Sign in on the computer to use it" }
+        guard let session = sessions["\(provider.provider)@\(account.id)"] ?? account.usage, let used = session.usedPercent else { return "" }
+        let words = "Session \(Int(used.rounded()))% used"
+        guard let ts = session.resetsAt, ts > Date().timeIntervalSince1970 else { return words }
+        let at = Date(timeIntervalSince1970: ts)
+        let today = Calendar.current.isDateInToday(at)
+        return words + " · resets " + at.formatted(today ? .dateTime.hour().minute() : .dateTime.weekday(.abbreviated).hour().minute())
+    }
+
+    private var keySection: some View {
+        Section {
+            HStack(spacing: 10) {
+                // A plain field on purpose: any SecureField makes iOS offer Passwords and ask to save a login.
+                TextField("Paste an API key", text: $key)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit(addKey)
+                    .accessibilityIdentifier("apiKey")
+                if adding {
+                    ProgressView()
+                } else {
+                    Button("Add", action: addKey).disabled(pasted.isEmpty)
+                }
+            }
+            .onChange(of: key) { keyProblem = nil }
+        } header: {
+            Text("Add an API key")
+        } footer: {
+            Text(keyProblem ?? owner.map { "That's a key for \($0)." } ?? "Paste any key. Vision works out whose it is and checks it works.")
+                .foregroundStyle(keyProblem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+        }
+        .disabled(adding)
+    }
+
+    private var pasted: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Whose key a pasted one is, by its prefix, as the computer will file it (vision/accounts.py KEY_SHAPES).
+    private var owner: String? {
+        let shapes: [(String, String?)] = [("sk-ant-api", "Claude"), ("sk-ant-", nil), ("sk-or-", "OpenRouter"),
+                                           ("gsk_", "Groq"), ("xai-", "xAI"), ("sk-", "OpenAI")]
+        return shapes.first { pasted.hasPrefix($0.0) }?.1
+    }
+
+    private func addKey() {
+        guard !pasted.isEmpty, !adding else { return }
+        adding = true
+        Task {
+            defer { adding = false }
+            do {
+                client.toast = try await client.addKey(pasted)
+                key = ""
+                list = try? await client.fetchAccounts()
+            } catch {
+                keyProblem = Self.explain(error)
+            }
+        }
+    }
+
+    private func save(_ row: String, _ work: @escaping () async throws -> AccountList) {
+        saving = row
+        Task {
+            defer { saving = nil }
+            do { list = try await work() } catch { client.toast = Self.explain(error) }
+        }
+    }
+
+    /// The computer's own words for why not, where it gave them.
+    private static func explain(_ error: Error) -> String {
+        if case ClientError.http(let code, let detail) = error, code != 401, code != 404, !detail.isEmpty { return detail }
+        return SettingsView.explain(error)
+    }
+}
+
 /// The voices made on the machine. A tap on one speaks in it from the next reply on; its play button plays
 /// the clip it was made from first, so it can be heard before it is chosen.
 private struct VoiceList: View {
@@ -1212,7 +1411,7 @@ struct ModelPickerButton: View {
             .disabled(client.busy || !(client.connection == .online || client.onPhone || (client.active == nil && PhoneModels.shared.anyReady)))
             .onChange(of: client.activeChatID) { _, _ in isExpanded = false }
             // Effort is in the id too, so a level changed from the machine shows up on the effort pill.
-            .task(id: "\(client.activeChatID ?? "")|\(client.modelLabel)|\(client.effort)|\(client.nextModel ?? "")|\(client.nextEffort ?? "")|\(client.connection)|\(client.phoneDraftModel ?? "")|\(client.draft != nil)|\(PhoneModels.shared.ready.count)") {
+            .task(id: "\(client.activeChatID ?? "")|\(client.modelLabel)|\(client.effort)|\(client.nextModel ?? "")|\(client.nextEffort ?? "")|\(client.connection)|\(client.phoneDraftModel ?? "")|\(client.draft != nil)|\(PhoneModels.shared.ready.count)|\(client.active?.account?.id ?? "")|\(client.accountsVersion)") {
                 await state.load(client)
             }
             .task {
@@ -1511,6 +1710,7 @@ struct ModelSheet: View {
     /// The provider on show; opens on the one in use.
     @State private var viewing: String?
     @State private var tabTaps = 0
+    @State private var managing = false
     @Namespace private var tabSpace
     /// Each provider's list height and the effort card's: the sheet is cut to the provider on show, the effort right
     /// under its last row with no dead space, and glides to the next provider's height as the tabs change. Kept
@@ -1611,9 +1811,7 @@ struct ModelSheet: View {
                 .onChange(of: shown) { _, new in
                     withAnimation(.smooth(duration: 0.25)) {
                         if new == state.tab { proxy.scrollTo(selectedRow, anchor: .center) }
-                        else if let first = state.providers.first(where: { $0.tab == new })?.models.first {
-                            proxy.scrollTo("\(new ?? ""):\(first.id)", anchor: .top)
-                        }
+                        else { proxy.scrollTo("\(new ?? ""):top", anchor: .top) }
                     }
                 }
                 // The computer moving the model (a reload) brings its provider to the front.
@@ -1646,6 +1844,12 @@ struct ModelSheet: View {
         .presentationCornerRadius(32)
         .presentationBackground(Color(.secondarySystemBackground))
         .sensoryFeedback(.selection, trigger: picks)
+        .sheet(isPresented: $managing) {
+            NavigationStack {
+                AccountsView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { managing = false } } }
+            }
+        }
         // A tap above the sheet or a swipe down: say so as it starts to go, not once it has gone, so it slides away
         // on the same quick drop as the X.
         .background(SheetDismissWatcher(closing: !isPresented) { isPresented = false })
@@ -1771,17 +1975,82 @@ struct ModelSheet: View {
 
     private var selectedRow: String { "\(state.tab ?? ""):\(state.model ?? "")" }
 
-    /// One provider's models: a rounded group of rows split by hairlines.
+    /// One provider: the account it runs on, then its models, a rounded group of rows split by hairlines.
     private func section(_ provider: ModelCatalogue.Tab) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(provider.models.enumerated()), id: \.element.id) { index, entry in
-                if index > 0 {
-                    Divider().overlay(Color.primary.opacity(0.08)).padding(.leading, 18)
+        VStack(spacing: 10) {
+            if let account = client.account(of: provider) { accountRow(account, of: provider) }
+            VStack(spacing: 0) {
+                ForEach(Array(provider.models.enumerated()), id: \.element.id) { index, entry in
+                    if index > 0 {
+                        Divider().overlay(Color.primary.opacity(0.08)).padding(.leading, 18)
+                    }
+                    row(entry, in: provider.tab).id("\(provider.tab):\(entry.id)")
                 }
-                row(entry, in: provider.tab).id("\(provider.tab):\(entry.id)")
+            }
+            .modifier(SheetGroup())
+        }
+        .id("\(provider.tab):top")
+    }
+
+    /// The login or key a provider runs on, always named. Where it can be changed a tap lists the others: the pick
+    /// is for this chat, or the new one, alone.
+    @ViewBuilder private func accountRow(_ account: BrainAccount, of tab: ModelCatalogue.Tab) -> some View {
+        if let provider = tab.provider, client.canPickAccount(of: tab) {
+            Menu {
+                Section(client.active == nil ? "Account for the new chat" : "Account for this chat") {
+                    ForEach((tab.accounts ?? []).filter { $0.kind != "none" }) { other in
+                        Toggle(isOn: Binding(get: { other.id == account.id }, set: { _ in
+                            guard other.id != account.id else { return }
+                            picks += 1
+                            client.pickAccount(other.id, of: provider)
+                        })) {
+                            Text(other.name)
+                            Text([other.plan ?? "", other.isDefault == true ? "default" : ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                        }
+                    }
+                }
+                Button { managing = true } label: { Label("Manage…", systemImage: "person.2") }
+            } label: {
+                accountFace(account, opens: true)
+            }
+            .menuOrder(.fixed)
+            .buttonStyle(ModelRowStyle())
+            .disabled(client.busy)
+            .modifier(SheetGroup())
+            .accessibilityLabel("Account")
+            .accessibilityValue(account.name)
+        } else {
+            accountFace(account, opens: false)
+                .modifier(SheetGroup())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Account, \(account.name)")
+        }
+    }
+
+    private func accountFace(_ account: BrainAccount, opens: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: account.isKey ? "key.fill" : "person.crop.circle")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 20)
+            Text(account.name)
+                .themeFont(.subheadline, weight: .medium)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            if let plan = account.plan, !plan.isEmpty {
+                Text(plan).themeFont(.footnote).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            }
+            if opens {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
             }
         }
-        .modifier(SheetGroup())
+        .padding(.horizontal, 18)
+        .frame(minHeight: 46)
+        .contentShape(Rectangle())
     }
 
     private func pick(_ entry: ModelCatalogue.Entry, in tab: String) {

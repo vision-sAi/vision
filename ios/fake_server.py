@@ -16,7 +16,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "phone_actions": bool (hello's "phone_actions": the app says what it can do, and answers `phone_action` frames),
                 "widgets": {threads, usage, next} (what GET /widgets answers; None: a Vision from before it, 404),
                 "sessions": [earlier conversation…] (GET /sessions),
-                "usage": [provider row…] (GET /usage), "usage_down": [provider…] (whose read fails), "scheduled": [task…] (GET /scheduled),
+                "usage": [provider row…] (GET /usage), "usage_down": [provider…] (whose read fails), "accounts": {model tab: [account row…]} (vision/accounts.py listing), "scheduled": [task…] (GET /scheduled),
                 "permissions": {allow, ask, deny, builtin, scouts, claude} (GET/POST /permissions),
                 "vision_memory": {topic ("" = the core): {about, facts: [line…]}} (GET/POST /memory…),
                 "name": "what the computer calls itself", "machine": "its machine id",
@@ -93,6 +93,7 @@ async def set_scene(request: Request) -> dict:
     scene["widgets"] = body.get("widgets")  # what GET /widgets answers; None: a Vision from before the widgets
     scene["sessions"] = body.get("sessions") or []  # GET /sessions's earlier conversations, newest first
     scene["usage"] = body.get("usage") or []  # GET /usage's provider rows
+    scene["accounts"] = body.get("accounts") or {}  # {model tab: [account row…]}; none: a Vision from before accounts
     scene["usage_down"] = body.get("usage_down") or []  # providers whose GET /usage fails
     scene["scheduled"] = body.get("scheduled") or []  # GET /scheduled's tasks
     scene["permissions"] = body.get("permissions")  # GET /permissions' rules; None: a Vision from before them
@@ -342,7 +343,7 @@ async def search(q: str = "", limit: int = 30) -> list[dict]:
 async def providers() -> dict:
     return {"providers": [{"name": row["provider"], "label": row["label"], "source": "builtin",
                            "icon": "sparkles", "tint": "#6161ED", "enabled": True, "has_usage": True}
-                          for row in scene.get("usage", [])]}
+                          for row in {r["provider"]: r for r in scene.get("usage", [])}.values()]}
 
 
 @app.get("/sessions")
@@ -362,13 +363,72 @@ MODELS = {"tabs": [{"tab": "Claude", "models": [{"id": "opus", "label": "Opus 5.
           "efforts": [{"id": e, "label": e.capitalize(), "description": ""} for e in ("low", "medium", "high", "max")]}
 
 
+def _account(rows: list[dict], wanted: str | None = None) -> dict | None:
+    """The account of that id, else the default."""
+    return next((a for a in rows if a["id"] == wanted), None) or next((a for a in rows if a.get("default")), None)
+
+
+def _tabs(chat: str = "") -> list[dict]:
+    """The model tabs, each with its provider's accounts when the scene has them, as tab_account in vision/server.py."""
+    row = next((c for c in scene["chats"] if c.get("chat") == chat), {})
+    out = []
+    for tab in MODELS["tabs"]:
+        rows, name = (scene.get("accounts") or {}).get(tab["tab"]), tab["tab"].lower()
+        if rows is not None:
+            mine = (row.get("account") or {}).get("id") if row.get("provider") == name else None
+            tab = {**tab, "provider": name, "account": _account(rows, mine), "accounts": rows}
+        out.append(tab)
+    return out
+
+
+def _accounts() -> dict:
+    return {"providers": [{"provider": tab.lower(), "label": tab, "accounts": rows, "can_add": {"login": tab == "Claude", "key": True}}
+                          for tab, rows in (scene.get("accounts") or {}).items()], "signing_in": [], "sign_in_pages": {}}
+
+
+@app.get("/accounts")
+async def get_accounts() -> JSONResponse:
+    return JSONResponse(_accounts()) if scene.get("accounts") else JSONResponse({"detail": "not in the fake"}, status_code=404)
+
+
+@app.post("/accounts/{what}")
+async def change_accounts(what: str, request: Request) -> JSONResponse:
+    """default and remove change the scene's rows; key takes any `sk-ant-api…` as Claude's and refuses the rest."""
+    body = await request.json()
+    frames.append({"type": f"_accounts_{what}", **body})
+    tab = next((t for t in scene["accounts"] if t.lower() == body.get("provider")), "Claude")
+    rows = scene["accounts"][tab]
+    if what == "key":
+        if not body["key"].startswith("sk-ant-api"):
+            return JSONResponse({"detail": "Vision doesn't know whose key that is."}, status_code=400)
+        rows.append({"id": f"k{len(rows)}", "kind": "key", "label": "…" + body["key"][-4:], "plan": "Pay per use", "default": False})
+        await _send_all({"type": "accounts", "ok": True, "text": ""})
+        return JSONResponse({"provider": "claude", "label": "Claude"})
+    if what == "default":
+        for a in rows:
+            a["default"] = a["id"] == body["account"]
+    elif what == "remove":
+        scene["accounts"][tab] = [a for a in rows if a["id"] != body["account"]]
+    await _send_all({"type": "accounts", "ok": True, "text": ""})
+    return JSONResponse(_accounts())
+
+
+async def _switch_account(msg: dict) -> None:
+    """As vision/server.py: the chat on another of its provider's accounts, on every app."""
+    chat = next((c for c in scene["chats"] if c["chat"] == msg.get("chat")), None)
+    rows = next((r for t, r in (scene.get("accounts") or {}).items() if chat and t.lower() == chat.get("provider")), [])
+    if chat is not None and rows:
+        chat["account"] = _account(rows, msg.get("account"))
+        await _send_all({"type": "chat", **chat})
+
+
 @app.get("/models")
 async def models(chat: str = "", model: str = "", effort: str = "") -> dict:
     """The model picker's list. As the real server does, asked about no chat and no pick it answers for the latest chat."""
     if not (chat or model or effort) and scene["chats"]:
         chat = scene["chats"][-1].get("chat")
     current = model or next((c.get("model_id") for c in scene["chats"] if c.get("chat") == chat), None) or "opus"
-    return {**MODELS, "current": current, "effort": effort or "high", **({} if chat else _new_chat())}
+    return {**MODELS, "tabs": _tabs(chat), "current": current, "effort": effort or "high", **({} if chat else _new_chat())}
 
 
 new_chat = {"model": "opus", "effort": "high", "workdir": "", "mode": "auto"}  # what POST /defaults saved
@@ -382,7 +442,7 @@ def _new_chat() -> dict:
 
 @app.get("/defaults")
 async def get_defaults() -> dict:
-    return {**MODELS, "current": new_chat["model"], "effort": new_chat["effort"], **_new_chat()}
+    return {**MODELS, "tabs": _tabs(), "current": new_chat["model"], "effort": new_chat["effort"], **_new_chat()}
 
 
 @app.post("/defaults")
@@ -531,14 +591,16 @@ async def reply_image(path: str) -> Response:
 
 
 @app.get("/usage")
-async def usage(provider: str = "all", chat: str = ""):
+async def usage(provider: str = "all", chat: str = "", account: str = ""):
     """The scene's `usage` rows (vision/usage.py usage_data's shape), recorded as `_usage`."""
     import time
 
-    frames.append({"type": "_usage", "provider": provider, "chat": chat})
+    frames.append({"type": "_usage", "provider": provider, "chat": chat, "account": account})
     if provider in (scene.get("usage_down") or []):
         return JSONResponse({"detail": "timed out"}, status_code=504)
     rows = scene.get("usage") or []
+    if account:  # rows that name an account answer for it alone
+        rows = [r for r in rows if (r.get("account") or {}).get("id", account) == account]
     return {"providers": rows if provider == "all" else [r for r in rows if r.get("provider") == provider], "at": time.time()}
 
 
@@ -1024,6 +1086,8 @@ async def ws(websocket: WebSocket) -> None:
                 await _rename(msg)
             elif msg.get("type") == "branch":
                 await _branch(websocket, msg)
+            elif msg.get("type") == "account":
+                await _switch_account(msg)
             elif msg.get("type") == "compact" and scene.get("compact"):
                 asyncio.ensure_future(_compact(str(msg.get("chat") or "")))
     except WebSocketDisconnect:

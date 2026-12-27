@@ -929,6 +929,117 @@ final class FakeServerTests: XCTestCase {
         XCTAssertLessThan(app.staticTexts["Codex"].firstMatch.frame.minY, app.staticTexts["Claude"].firstMatch.frame.minY)
     }
 
+    /// Two Claude accounts, each with usage of its own, and one Codex login.
+    private func accountsScene(chats: [[String: Any]] = []) throws {
+        func row(_ id: String, _ label: String, _ plan: String, _ on: Bool, _ used: Double) -> [String: Any] {
+            ["id": id, "kind": "login", "label": label, "plan": plan, "default": on,
+             "usage": ["used_percent": used, "at": Date().timeIntervalSince1970]]
+        }
+        func usage(_ provider: String, _ label: String, _ account: [String: Any], _ used: Double) -> [String: Any] {
+            ["provider": provider, "label": label, "plan": account["plan"]!, "account": account, "notes": [],
+             "windows": [["label": "Current session", "used_percent": used]]]
+        }
+        let max = row("main", "sam@example.com", "Max 20x", true, 21)
+        let pro = row("a2", "sam.work@example.com", "Pro", false, 64)
+        let gpt = row("main", "sam@example.com", "Plus", true, 5)
+        try call("_scene", ["chats": chats.map { $0.merging(["account": max]) { mine, _ in mine } },
+                            "accounts": ["Claude": [max, pro], "Codex": [gpt]],
+                            "usage": [usage("claude", "Claude", max, 21), usage("claude", "Claude", pro, 64), usage("codex", "Codex", gpt, 5)]])
+    }
+
+    /// The model sheet names the account under the tabs; picking another moves this chat to it, and the ring with it.
+    /// Another provider's account is named but can't be picked from here.
+    func testAChatMovesToAnotherAccount() throws {
+        try accountsScene(chats: [["chat": "a1", "title": "Plans", "busy": false, "history_id": "h1", "provider": "claude",
+                                   "model": "Opus 5.5", "model_id": "opus", "effort": "high"]])
+        let app = launch(["--no-push", "-activeChatID", "a1"])
+        XCTAssertTrue(app.buttons["Usage, 21 percent used"].waitForExistence(timeout: 15))
+        app.textViews["messageInput"].tap()   // the model button is in the open composer
+        Thread.sleep(forTimeInterval: 2)   // the keyboard is up and the button has stopped moving
+        app.buttons["Choose model and provider"].tap()
+        let account = app.buttons["Account"]
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        XCTAssertEqual(account.value as? String, "sam@example.com")
+        Thread.sleep(forTimeInterval: 1)
+        shoot(app, "accounts-sheet")
+        account.tap()
+        let work = onScreen(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sam.work@example.com")))
+        Thread.sleep(forTimeInterval: 0.8)
+        shoot(app, "accounts-menu")
+        work.tap()
+        let sent = try XCTUnwrap(try frame { $0["type"] as? String == "account" })
+        XCTAssertEqual(sent["account"] as? String, "a2")
+        XCTAssertEqual(sent["chat"] as? String, "a1")
+        let moved = NSPredicate(format: "value == %@", "sam.work@example.com")
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: moved, evaluatedWith: account)], timeout: 5), .completed)
+        onScreen(app.buttons.matching(NSPredicate(format: "label == %@", "Codex"))).tap()
+        XCTAssertTrue(element(app, label: "Account, sam@example.com").waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.6)
+        shoot(app, "accounts-other-provider")
+        onScreen(app.buttons.matching(identifier: "Close")).tap()
+        XCTAssertTrue(app.buttons["Usage, 64 percent used"].waitForExistence(timeout: 8), "the ring is the new account's")
+        app.buttons["Usage, 64 percent used"].tap()
+        XCTAssertTrue(text(app, containing: "sam.work@example.com").waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        shoot(app, "accounts-usage")
+    }
+
+    /// Picked with no chat open, the account goes with the chat the first message opens, and only that one.
+    func testANewChatStartsOnThePickedAccount() throws {
+        try accountsScene()
+        let app = launch(["--no-push"])
+        XCTAssertTrue(app.buttons["Usage, 21 percent used"].waitForExistence(timeout: 15))
+        app.textViews["messageInput"].tap()   // the model button is in the open composer
+        Thread.sleep(forTimeInterval: 2)   // the keyboard is up and the button has stopped moving
+        app.buttons["Choose model and provider"].tap()
+        let account = app.buttons["Account"]
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        account.tap()
+        onScreen(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sam.work@example.com"))).tap()
+        XCTAssertNil(try sent("account").first, "no chat to move yet")
+        onScreen(app.buttons.matching(identifier: "Close")).tap()
+        XCTAssertTrue(app.buttons["Usage, 64 percent used"].waitForExistence(timeout: 8))
+        app.textViews["messageInput"].tap()
+        app.textViews["messageInput"].typeText("hello")
+        app.buttons["Send"].tap()
+        let opened = try XCTUnwrap(try frame { $0["type"] as? String == "new" })
+        XCTAssertEqual(opened["account"] as? String, "a2")
+    }
+
+    /// Settings lists the accounts: a tap sets where new chats start, a swipe takes one away, and a key is added.
+    func testAccountsAreManagedInSettings() throws {
+        try accountsScene()
+        let app = launch(["--no-push", "--open", "settings"])
+        let link = app.buttons["Accounts"]
+        XCTAssertTrue(app.staticTexts["Settings"].waitForExistence(timeout: 10))
+        for _ in 0..<4 where !(link.exists && link.isHittable) { Thread.sleep(forTimeInterval: 1); if !link.exists { app.swipeUp() } }
+        link.tap()
+        let work = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sam.work@example.com")).firstMatch
+        XCTAssertTrue(work.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        shoot(app, "accounts-settings")
+        work.tap()
+        let picked = try XCTUnwrap(try frame { $0["type"] as? String == "_accounts_default" })
+        XCTAssertEqual(picked["account"] as? String, "a2")
+        let on = NSPredicate(format: "isSelected == true")
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: on, evaluatedWith: work)], timeout: 5), .completed)
+
+        let field = app.textFields["apiKey"]
+        field.tap()
+        field.typeText("nonsense\n")
+        XCTAssertTrue(text(app, containing: "doesn't know whose key").waitForExistence(timeout: 5))
+        shoot(app, "accounts-key-refused")
+        field.tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 10) + "sk-ant-api-wxyz\n")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "wxyz")).firstMatch.waitForExistence(timeout: 5))
+
+        work.swipeLeft()
+        app.buttons["Remove"].firstMatch.tap()
+        app.alerts.buttons["Remove"].tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_accounts_remove" && $0["account"] as? String == "a2" })
+        XCTAssertTrue(work.waitForNonExistence(timeout: 5))
+    }
+
     /// A reply that says its own limits as it ends moves the usage ring at once, in a scout's chat too; the windows it
     /// didn't speak of stay, and nothing is read again for it.
     func testAReplyMovesTheUsageRing() throws {

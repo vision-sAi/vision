@@ -8,6 +8,7 @@ import com.vision.remote.core.Address
 import com.vision.remote.core.Review
 import com.vision.remote.core.Rewrite
 import com.vision.remote.core.ScoutPick
+import com.vision.remote.core.Account
 import com.vision.remote.core.Conversation
 import com.vision.remote.core.FolderListing
 import com.vision.remote.core.LibraryItem
@@ -20,6 +21,7 @@ import com.vision.remote.core.PairingCode
 import com.vision.remote.core.Permissions
 import com.vision.remote.core.Project
 import com.vision.remote.core.ProjectThread
+import com.vision.remote.core.ProviderAccounts
 import com.vision.remote.core.ChatInfo
 import com.vision.remote.core.Shelf
 import com.vision.remote.core.SavedChat
@@ -31,6 +33,7 @@ import com.vision.remote.core.Staleness
 import com.vision.remote.core.ThreadDiff
 import com.vision.remote.core.ThreadSummary
 import com.vision.remote.core.UsageCard
+import com.vision.remote.core.with
 import com.vision.remote.core.VoiceSetup
 import com.vision.remote.core.Voices
 import com.vision.remote.core.bool
@@ -402,6 +405,10 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
             }
             "threads_live" -> _threads.value = frame.obj("state")?.let(ThreadSummary::from)
             "scheduled" -> _scheduleChanges.value += 1
+            "accounts" -> {  // one was added, removed or made the default, here or from another app
+                _defaultChanges.value += 1
+                frame.string("text")?.takeIf(String::isNotEmpty)?.let(::toast)
+            }
             "done" -> frame.obj("usage")?.let(::takeUsage)
             "phone_action" -> doAsAsked(frame)
             "audio" -> if (frame.string("chat") == talk.state.value.active?.id) onSpeech?.let { say ->
@@ -528,7 +535,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         if (chat == null && looking == null && s.nextModel == null && s.nextEffort == null) return defaults().let { it.copy(tabs = it.tabs + own) }
         val query = if (chat != null) mapOf("chat" to chat.id, "model" to looking)
         else mapOf("model" to (looking ?: s.nextModel), "effort" to s.nextEffort)
-        val list = ModelCatalogue.from(parseObject(http.text(get("models", query))) ?: throw IOException("no list of models"))
+        val list = ModelCatalogue.from(parseObject(http.text(get("models", query))) ?: throw IOException("no list of models")).also { talk.note(it) }
         return if (chat == null) list.copy(tabs = list.tabs + own) else list
     }
 
@@ -561,10 +568,30 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     suspend fun version(): String = answer(get("health")).string("version").orEmpty()
 
     /** What a new chat starts on: model, effort, folder and mode. */
-    suspend fun defaults(): ModelCatalogue = ModelCatalogue.from(answer(get("defaults")))
+    suspend fun defaults(): ModelCatalogue = ModelCatalogue.from(answer(get("defaults"))).also { talk.note(it, defaults = true) }
+
+    /** Every provider's logins and keys. */
+    suspend fun accounts(): List<ProviderAccounts> = ProviderAccounts.list(answer(get("accounts")))
+
+    /** New chats on `provider` start on this account; open chats keep their own. */
+    suspend fun setDefaultAccount(provider: String, id: String): List<ProviderAccounts> =
+        ProviderAccounts.list(answer(post("accounts/default", mapOf("provider" to provider, "account" to id).toJson() as JsonObject)))
+
+    suspend fun removeAccount(provider: String, id: String): List<ProviderAccounts> =
+        ProviderAccounts.list(answer(post("accounts/remove", mapOf("provider" to provider, "account" to id).toJson() as JsonObject)))
+
+    /** Save a pasted API key where its prefix says it belongs; what to say of it. */
+    suspend fun addKey(key: String): String = answer(post("accounts/key", mapOf("key" to key).toJson() as JsonObject)).let {
+        val name = it.string("label") ?: "API"
+        if (it.bool("endpoint") == true) "$name added: its models are in the model sheet." else "$name key added."
+    }
+
+    /** One account's session, read now: for a row of the Accounts page with no figure, or an old one. */
+    suspend fun accountSession(provider: String, id: String): UsageCard.Window? =
+        answer(get("usage", mapOf("provider" to provider, "account" to id, "wait" to "true"))).objects("providers").firstNotNullOfOrNull(UsageCard::from)?.windows?.firstOrNull()
 
     suspend fun saveDefaults(changes: Map<String, String>): ModelCatalogue =
-        ModelCatalogue.from(answer(post("defaults", changes.toJson() as JsonObject))).also { _defaultChanges.value += 1 }
+        ModelCatalogue.from(answer(post("defaults", changes.toJson() as JsonObject))).also { talk.note(it, defaults = true); _defaultChanges.value += 1 }
 
     suspend fun library(project: String? = null): List<LibraryItem> = rows(get("library", mapOf("project" to project))).mapNotNull(LibraryItem::from)
 
@@ -629,16 +656,24 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     /** What a reply said of its own provider's limits as it ended: the ring and the page move at once. */
     private fun takeUsage(row: JsonObject) {
         val provider = row.string("provider")
-        if (_usage.value.orEmpty().none { it.provider == provider } || row.objects("windows").isEmpty()) return
+        val account = row.string("account")?.ifEmpty { null }
+        fun its(card: UsageCard) = card.provider == provider && (account == null || card.account?.id == account)
+        if (_usage.value.orEmpty().none(::its) || row.objects("windows").isEmpty()) return
         usageSeenAt = System.currentTimeMillis()
-        _usage.update { cards -> cards?.map { if (it.provider == provider) it.seen(row) else it } }
+        _usage.update { cards -> cards?.map { if (its(it)) it.seen(row) else it } }
     }
 
     /**
      * Read again for the ring, at most once a minute, unless the reply that just ended said its limits itself. Asked for
      * sooner, it waits for the minute to end; the caller's next ask cancels the wait.
      */
-    suspend fun refreshUsage() {
+    suspend fun refreshUsage(provider: String = "") {
+        val account = talk.state.value.account(provider)
+        // A chat on an account not read yet: that one alone, at once.
+        if (account != null && _usage.value?.none { it.provider == provider && it.account?.id == account } == true) {
+            scope.launch { try { readOne(provider) } catch (_: IOException) { /* it stays a dash */ } }.join()
+            return
+        }
         if (_usage.value != null) {
             val now = System.currentTimeMillis()
             if (now - usageSeenAt < 5_000) return
@@ -649,9 +684,9 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
 
     /** Read it all now. Once the providers are known each is asked on its own and shown as it answers, so a slow one holds up nobody. */
     suspend fun readUsage() {
-        val from = pairings.current?.id
+        val from = pairings.current?.id  // another computer's answers don't land here
         usageAt = System.currentTimeMillis()
-        val known = _usage.value.orEmpty().map { it.provider }
+        val known = _usage.value.orEmpty().map { it.provider }.distinct()
         if (known.isEmpty()) {
             val cards = usage("all")
             if (pairings.current?.id == from) _usage.value = cards
@@ -661,8 +696,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
             known.map { provider ->
                 async {
                     try {
-                        val card = usage(provider).firstOrNull()
-                        if (card != null && pairings.current?.id == from) _usage.update { cards -> cards?.map { if (it.provider == provider) card else it } }
+                        readOne(provider)
                         null
                     } catch (e: IOException) { e }
                 }
@@ -671,12 +705,22 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         trouble.firstNotNullOfOrNull { it }?.let { throw it }
     }
 
-    private suspend fun usage(provider: String): List<UsageCard> =
-        answer(get("usage", mapOf("provider" to provider, "chat" to talk.state.value.active?.id))).objects("providers").mapNotNull(UsageCard::from)
+    /** One provider, for the account it runs on in the chat on screen. */
+    private suspend fun readOne(provider: String) {
+        val from = pairings.current?.id
+        val account = talk.state.value.account(provider)
+        val card = usage(provider, account).firstOrNull() ?: return
+        val named = if (card.account == null && account != null) card.copy(account = Account(account)) else card
+        if (pairings.current?.id == from) _usage.update { it?.with(named) }
+    }
+
+    private suspend fun usage(provider: String, account: String? = null): List<UsageCard> =
+        answer(get("usage", mapOf("provider" to provider, "account" to account, "chat" to talk.state.value.active?.id))).objects("providers").mapNotNull(UsageCard::from)
 
     /** Spend a saved reset, for good; whether it worked, and the computer's words for it. */
     suspend fun useReset(provider: String, id: String?): Pair<Boolean, String> {
-        val body = mapOf("provider" to provider, "id" to id, "chat" to talk.state.value.active?.id).toJson() as JsonObject
+        val now = talk.state.value
+        val body = mapOf("provider" to provider, "id" to id, "chat" to now.active?.id, "account" to now.account(provider)).filterValues { it != null }.toJson() as JsonObject
         return answer(post("usage/reset", body)).let { (it.bool("ok") ?: false) to it.string("message").orEmpty() }
     }
 
