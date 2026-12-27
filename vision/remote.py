@@ -70,15 +70,20 @@ def running_server() -> dict | None:
     """{pid, url, port, token} for the `vision serve` on this machine, or None (a dead pid's
     descriptor is swept away)."""
     from vision.link import pid_alive
+    from vision.procs import started
 
     try:
         info = json.loads(SERVE_FILE.read_text(encoding="utf-8"))
         pid = int(info["pid"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    booted = boot_time()
+    booted, written = boot_time(), float(info.get("started") or 0)
     # Written before the last boot: that server is gone, whatever has its pid now.
-    stale = booted is not None and float(info.get("started") or 0) < booted
+    stale = booted is not None and written < booted
+    if written and not stale:
+        # Same where the boot time isn't read (macOS, Windows): a process younger than the note didn't write it.
+        since = started(pid)
+        stale = since is not None and since > written + 2  # the slack is for a clock nudged in between
     if stale or not pid_alive(pid):
         try:
             SERVE_FILE.unlink()

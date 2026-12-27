@@ -43,6 +43,52 @@ def windows_pid_alive(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
+def started(pid: int) -> float | None:
+    """When the process now holding that id started, on Windows and macOS; None where that can't be told.
+    A saved pid whose process is younger than the note of it belongs to some other program by now."""
+    if WINDOWS:
+        return _windows_started(pid)
+    if sys.platform == "darwin":
+        return _mac_started(pid)
+    return None
+
+
+def _windows_started(pid: int) -> float | None:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(_QUERY_LIMITED, False, pid)
+    if not handle:
+        return None
+    try:
+        created, *others = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel32.GetProcessTimes(handle, ctypes.byref(created), *map(ctypes.byref, others)):
+            return None
+        ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime  # 100 ns each, from 1601
+        return ticks / 1e7 - 11644473600
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _mac_started(pid: int) -> float | None:
+    """From the kernel's process table: unlike proc_pidinfo, it answers for other users' processes too."""
+    import ctypes
+    import struct
+
+    mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
+    buf = ctypes.create_string_buffer(1024)  # a struct kinfo_proc, which opens with the start time
+    size = ctypes.c_size_t(len(buf))
+    if ctypes.CDLL(None).sysctl(mib, 4, buf, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0 or size.value < 16:
+        return None  # nothing by that id comes back as an empty answer
+    seconds, micros = struct.unpack_from("qi", buf.raw)
+    return seconds + micros / 1e6
+
+
 def windows_image(pid: int) -> str:
     """The program file of a running process, "" when that can't be told. A saved pid can have been
     reused by the time it is read back, so check this before ending one."""
