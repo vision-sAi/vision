@@ -108,6 +108,13 @@ weather = ["cryptography>=42"]
 all = ["vision[voice-common,voice-nvidia,serve,weather]", "torch", "torchaudio"]
 all-cpu = ["vision[voice-common,voice-cpu,serve,weather]", "torch", "torchaudio"]
 
+[dependency-groups]
+# What the tests need and no install does (`uv sync --group test`, as CI runs it): numpy and soundfile for the
+# audio fakes, soxr for the resampler, pillow for library thumbnails, httpx2 for starlette's TestClient, pytest
+# for test_int8's markers, distlib for the launchers tests/fake_exe.py builds its fake CLIs from on Windows.
+# Not named `dev`: uv installs that group by default, and the installers' `uv sync` must not bring these in.
+test = ["numpy", "soundfile", "soxr", "pillow", "pytest", "httpx2", "distlib"]
+
 [project.urls]
 Homepage = "https://github.com/vision-sAi/vision"
 

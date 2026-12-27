@@ -13,14 +13,17 @@ uv pip install --python .venv/bin/python -e '.[all]'       # NVIDIA GPU; '.[all-
 ```
 
 Text-only work doesn't need a voice extra or a GPU. To reproduce CI without touching your working
-`.venv`, sync into a separate one: `UV_PROJECT_ENVIRONMENT=.venv-ci uv sync --frozen --extra serve --extra weather`
-(`uv sync` removes whatever the named extras don't include).
+`.venv`, sync into a separate one: `UV_PROJECT_ENVIRONMENT=.venv-ci uv sync --frozen --extra serve --extra weather --group test`
+(`uv sync` removes whatever the named extras and groups don't include).
 
 ## Tests
 
 ```bash
+uv pip install --python .venv/bin/python --group test      # once: the packages only the tests use
 env -u CODEX_HOME .venv/bin/python -m unittest discover -s tests
 ```
+
+On Windows the interpreter is `.venv\Scripts\python.exe`.
 
 The tests use fakes for the CLIs, the GPU and the microphone, so they don't touch your subscriptions.
 Run them with `CODEX_HOME` unset, as above, so the Codex tests don't pick up a real config.
