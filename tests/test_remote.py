@@ -120,6 +120,20 @@ class DescriptorTests(unittest.TestCase):
             remote.write_serve_descriptor("0.0.0.0", 8765)  # written since: found
             self.assertEqual(remote.running_server()["pid"], os.getpid())
 
+    def test_a_descriptor_older_than_the_process_holding_its_pid_is_swept(self):
+        # macOS gave a dead server's pid to a Siri process, and the service waited for that one to stop.
+        now = time.time()
+        with tempfile.TemporaryDirectory() as d, patch.object(remote, "SERVE_FILE", Path(d, "serve.json")), \
+             patch.object(remote, "TOKEN_FILE", Path(d, "remote_token")), \
+             patch.object(remote, "boot_time", return_value=None):
+            Path(d, "remote_token").write_text("tok\n")
+            note = json.dumps({"pid": os.getpid(), "url": "http://127.0.0.1:1", "started": now - 3600})
+            for since, found in ((now - 3601, True), (None, True), (now, False)):
+                Path(d, "serve.json").write_text(note)
+                with self.subTest(since=since), patch("vision.procs.started", return_value=since):
+                    self.assertEqual(remote.running_server() is not None, found)
+                    self.assertEqual(Path(d, "serve.json").exists(), found)
+
     @unittest.skipUnless(Path("/proc/self/status").exists(), "needs /proc")
     def test_a_thread_id_is_not_a_live_process(self):
         from vision.link import pid_alive

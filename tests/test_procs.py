@@ -187,6 +187,18 @@ class UnixTree(unittest.TestCase):
         self.assertIsNotNone(proc.wait(5))
 
 
+@unittest.skipUnless(sys.platform in ("win32", "darwin"), "the real Windows and macOS calls")
+class Started(unittest.TestCase):
+    def test_started_is_when_the_process_began(self):
+        before = time.time()
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], **procs.group_kwargs())
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.assertAlmostEqual(procs.started(proc.pid), before, delta=5)
+        self.assertLess(procs.started(os.getpid()), before)
+        self.assertIsNone(procs.started(999999999))
+
+
 @unittest.skipUnless(procs.WINDOWS, "the real Windows calls")
 class WindowsProcesses(unittest.TestCase):
     def test_pid_alive_probes_without_touching_the_process(self):
