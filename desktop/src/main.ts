@@ -1583,6 +1583,10 @@ function closePopover() {
     ghost.classList.add("ghost");
     ghost.style.transformOrigin = pop.style.transformOrigin;
     document.body.append(ghost);
+    // A copy starts scrolled to its top: put it (and the model menu's list) where the real one was.
+    ghost.scrollTop = pop.scrollTop;
+    const list = pop.querySelector(".model-lists"), copy = ghost.querySelector(".model-lists");
+    if (list && copy) copy.scrollTop = list.scrollTop;
     ghost.addEventListener("animationend", () => ghost.remove());
     setTimeout(() => ghost.remove(), 400);
   }
@@ -1636,6 +1640,23 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   const box = el("div", "menu");
   const efforts = el("div", "efforts");
   const apply = () => pick(model, effort, modelLabel({ ...data, efforts: lastEfforts }, model, effort));
+  // Every change of height goes through here: the menu eases from the height it has on screen (mid-ease too,
+  // when tabs are clicked quickly) to the one its new content wants, and only the last change ends the ease.
+  let eased = 0;
+  const ease = (change: () => void) => {
+    const from = box.offsetHeight;
+    clearTimeout(eased);
+    box.classList.remove("easing");
+    box.style.height = "";
+    change();
+    const to = box.offsetHeight;
+    if (reducedMotion() || Math.abs(to - from) <= 1) return;
+    box.style.height = `${from}px`;
+    void box.offsetHeight;
+    box.classList.add("easing");
+    box.style.height = `${to}px`;
+    eased = window.setTimeout(() => { box.classList.remove("easing"); box.style.height = ""; }, 340);
+  };
   // A slider over the levels this model offers, weakest first as the server lists them: the selected
   // level's name shows above it as it moves, and letting go picks it.
   const drawEfforts = (all: Json[]) => {
@@ -1700,9 +1721,9 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   };
   // The accounts of one provider, in place of the menu: picking one is for this chat (or the new one) alone.
   const showLogins = (tab: Json, row: HTMLElement) => {
-    const rest = [...box.children];
+    const rest = [...box.children], scrolled = lists.scrollTop;
     const picker = el("div", "login-picker");
-    const close = () => { box.replaceChildren(...rest); placeMarker(); };
+    const close = () => ease(() => { box.replaceChildren(...rest); lists.scrollTop = scrolled; placeMarker(); });
     const back = el("button", "menu-item login-back");
     back.append(icon("ChevronLeft", 15), el("span", "menu-text", `${tab.tab} login for ${logins!.whose}`));
     back.onclick = (ev) => { ev.stopPropagation(); close(); };
@@ -1738,10 +1759,11 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     picker.append(more);
     // The rows rose once, as the menu opened: taken out and put back they would rise again, so that is over now.
     box.classList.add("settled");
-    box.replaceChildren(picker);
+    ease(() => box.replaceChildren(picker));
   };
   // One provider at a time, as on the phone: tabs on top with a marker that slides between them, the shown
   // provider's models under them, and the popup easing to each list's height. Picking a tab picks no model.
+  // Only the models scroll: the tabs and the effort slider stay put above and below them.
   const tabs: Json[] = (data.tabs ?? []).filter((t: Json) => t.models?.length);
   const lists = el("div", "model-lists");
   const listOf: HTMLElement[] = [];
@@ -1759,24 +1781,20 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   };
   const show = (i: number) => {
     if (i === shown) return;
-    const from = lists.offsetHeight, dir = i > shown ? "from-right" : "from-left";
-    listOf[shown].hidden = true;
-    tabBtns[shown].classList.remove("on");
-    shown = i;
-    tabBtns[i].classList.add("on");
+    const dir = i > shown ? "from-right" : "from-left";
     const list = listOf[i];
-    list.hidden = false;
+    ease(() => {
+      listOf[shown].hidden = true;
+      tabBtns[shown].classList.remove("on");
+      shown = i;
+      tabBtns[i].classList.add("on");
+      list.hidden = false;
+      lists.scrollTop = 0;
+    });
     list.classList.remove("from-right", "from-left");
     void list.offsetWidth;
     list.classList.add(dir);
     placeMarker();
-    const to = lists.offsetHeight;
-    if (!reducedMotion() && Math.abs(to - from) > 1) {
-      lists.style.height = `${from}px`;
-      void lists.offsetHeight;
-      lists.style.height = `${to}px`;
-      setTimeout(() => { lists.style.height = ""; }, 340);
-    }
   };
   tabs.forEach((tab, i) => {
     const t = el("button", "provider-tab" + (i === shown ? " on" : ""), tab.tab);
@@ -1785,6 +1803,8 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     tabBtns.push(t);
     const list = el("div", "model-list");
     list.hidden = i !== shown;
+    // Left on, the slide would play again whenever the list is put back (from the logins) or copied (closing).
+    list.onanimationend = (ev) => { if (ev.target === list) list.classList.remove("from-right", "from-left"); };
     if (tab.account) list.append(loginRow(tab));
     for (const m of tab.models ?? []) {
       const b = el("button", "menu-item model-item" + (m.id === model ? " on" : ""));
@@ -1799,11 +1819,12 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
         box.querySelectorAll(".model-item").forEach((x) => x.classList.remove("on"));
         b.classList.add("on");
         try {
-          const next = await levels(model);
+          const next = await levels(m.id);
+          if (model !== m.id) return;  // another was picked meanwhile: its own answer counts
           lastEfforts = next.efforts ?? [];
           if (!lastEfforts.some((e) => e.id === effort)) effort = next.effort ?? lastEfforts[0]?.id ?? effort;
-          drawEfforts(lastEfforts);
-        } catch { /* keep the old levels */ }
+          ease(() => drawEfforts(lastEfforts));
+        } catch { if (model !== m.id) return; /* keep the old levels */ }
         apply();
       };
       list.append(b);
