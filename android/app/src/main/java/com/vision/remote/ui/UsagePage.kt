@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vision.remote.core.UsageCard
+import com.vision.remote.core.of
 import com.vision.remote.core.relative
 import com.vision.remote.net.VisionClient
 import java.time.ZonedDateTime
@@ -44,14 +45,16 @@ import kotlin.math.roundToInt
 fun UsagePage(client: VisionClient) {
     val load = rememberLoad(client) { client.readUsage(); client.usageSeen.value.orEmpty() }
     val seen by client.usageSeen.collectAsStateWithLifecycle()
+    val state by client.talk.state.collectAsStateWithLifecycle()
     LaunchedEffect(seen) { seen?.let { load.value = it } }  // what's known shows at once, and each provider as it answers
     val doer = rememberDoer(client)
     var said by remember { mutableStateOf(emptyMap<String, Pair<Boolean, String>>()) }  // what came of a reset, by provider
-    Loaded(load) { cards ->
+    Loaded(load) { read ->
+        val cards = read.of(state::account)
         if (cards.isEmpty()) return@Loaded Nothing("Nothing to show", "No provider on this computer reports its usage.")
         val now = remember(cards) { ZonedDateTime.now() }
         PageBody(14.dp) {
-            for (card in cards) Card(card, now, said[card.provider], doer.busy) { reset ->
+            for (card in cards) Card(card, card.account?.label.orEmpty().takeIf { card.provider in state.severalAccounts }, now, said[card.provider], doer.busy) { reset ->
                 doer.run {
                     val outcome = client.useReset(card.provider, reset.id)
                     said = said + (card.provider to outcome)
@@ -74,7 +77,7 @@ private fun tint(provider: String, otherwise: Color) = when (provider) {
 }
 
 @Composable
-private fun Card(card: UsageCard, now: ZonedDateTime, said: Pair<Boolean, String>?, busy: Boolean, onReset: (UsageCard.Reset) -> Unit) = Group {
+private fun Card(card: UsageCard, whose: String?, now: ZonedDateTime, said: Pair<Boolean, String>?, busy: Boolean, onReset: (UsageCard.Reset) -> Unit) = Group {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val panes = LocalPanes.current
     val colour = tint(card.provider, MaterialTheme.colorScheme.primary)
@@ -89,6 +92,7 @@ private fun Card(card: UsageCard, now: ZonedDateTime, said: Pair<Boolean, String
             )
             if (card.asOf != null) Text("as of ${relative(card.asOf, now)}", color = panes.faint, style = MaterialTheme.typography.labelSmall)
         }
+        if (!whose.isNullOrEmpty()) Text(whose, color = quiet, maxLines = 1, style = MaterialTheme.typography.bodySmall)
         if (card.error != null) Text(card.error.replace("`", ""), color = quiet, style = MaterialTheme.typography.bodySmall)
         else if (card.windows.isEmpty()) Text("Nothing to show yet.", color = quiet, style = MaterialTheme.typography.bodySmall)
         else for (window in card.windows) Bar(window, colour, now)

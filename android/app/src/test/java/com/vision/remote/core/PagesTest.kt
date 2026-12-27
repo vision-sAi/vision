@@ -119,6 +119,18 @@ class PagesTest {
     }
 
     @Test
+    fun usageIsTheAccountsInUse() {
+        fun card(account: String, used: Double) =
+            UsageCard("claude", "Claude", "", listOf(UsageCard.Window("Current session", used, null, "")), emptyList(), null, emptyList(), null, Account(account))
+        val cards = listOf(card("main", 21.0)).with(card("a2", 64.0))
+        assertEquals(2, cards.size)
+        assertEquals(64.0, ringPercent(cards.of { "a2" }, "claude")!!, 0.0)
+        assertEquals(21.0, ringPercent(cards.of { null }, "claude")!!, 0.0)
+        assertNull("never another account's", ringPercent(cards.of { "a3" }, "claude"))
+        assertEquals(30.0, ringPercent(cards.with(card("a2", 30.0)).of { "a2" }, "claude")!!, 0.0)
+    }
+
+    @Test
     fun theRingShowsTheChatsOwnBrainsSession() {
         fun card(provider: String, vararg windows: Pair<String, Double?>) =
             UsageCard(provider, provider, "", windows.map { (label, used) -> UsageCard.Window(label, used, null, "") }, emptyList(), null, emptyList(), null)

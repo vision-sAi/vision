@@ -621,7 +621,9 @@ a chat on a login you picked never sees that variable, so it can't be billed to 
 `/login` in a chat picks its account, `/login add` signs in to another (the browser opens on the computer),
 and `/login <key>` adds a key. In the desktop app the model menu names the chat's login under the tabs and
 opens the accounts from there, and Settings › Accounts lists them, sets the one new chats start on, and has
-the box a key is pasted into. A chat keeps the account it started on when the default moves.
+the box a key is pasted into. The iPhone and Android apps have the same two places, in the model sheet and in
+Settings; only signing in to another login is left to the computer, where the browser opens. A chat keeps the
+account it started on when the default moves.
 
 When a chat's account runs out of its plan's usage and the provider has another, Vision asks before moving
 the chat to it and sends the message again; it never moves unasked, since a key bills by the token.

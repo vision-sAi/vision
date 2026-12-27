@@ -45,6 +45,7 @@ private sealed class Behind(val title: String, val from: Behind? = null) {
     data object Memory : Behind("Memory")
     class Facts(val file: MemoryFile) : Behind(file.title, Memory)
     data object Permissions : Behind("Permissions")
+    data object Accounts : Behind("Accounts")
     data object VoiceSetup : Behind("Voice")
     data object Voices : Behind("Voice")
 
@@ -68,6 +69,7 @@ fun SettingsSheet(client: VisionClient, status: VisionClient.Status, aloud: Alou
             Page.Usage -> Behind.Usage
             Page.ComingUp -> Behind.ComingUp
             Page.Models -> Behind.Models
+            Page.Accounts -> Behind.Accounts
             else -> null
         }
     }
@@ -90,6 +92,7 @@ fun SettingsSheet(client: VisionClient, status: VisionClient.Status, aloud: Alou
                 Behind.Memory -> MemoryPage(client) { page = Behind.Facts(it) }
                 is Behind.Facts -> FactsPage(client, at.file)
                 Behind.Permissions -> PermissionsPage(client)
+                Behind.Accounts -> AccountsPage(client)
                 Behind.VoiceSetup -> VoicePage(client, status, aloud)
                 Behind.Voices -> VoicesPage(client, aloud, speech.voices)
                 Behind.Library -> LibraryPage(client)
@@ -137,6 +140,11 @@ private fun Main(
             Between()
             TileRow(Icons.Shield, Tint.Gray.colour, "Permissions", onClick = { onOpen(Behind.Permissions) }) { Onward() }
             Between()
+            // A Vision from before accounts names no provider on its tabs, and has no list to give.
+            if (defaults.value?.tabs.orEmpty().any { it.provider != null }) {
+                TileRow(Icons.People, Tint.Blue.colour, "Accounts", onClick = { onOpen(Behind.Accounts) }) { Onward() }
+                Between()
+            }
             TileRow(Icons.Clock, Tint.Orange.colour, "Coming up", onClick = { onOpen(Behind.ComingUp) }) { Onward() }
         }
         // Until the computer has its voice, the way to give it one. It outlasts the computer's restart.

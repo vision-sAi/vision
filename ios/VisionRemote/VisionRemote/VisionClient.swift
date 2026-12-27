@@ -133,6 +133,17 @@ final class VisionClient: ObservableObject {
     /// The saved default (Settings) is left alone.
     @Published private(set) var nextModel: String?
     @Published private(set) var nextEffort: String?
+    /// The account picked for the next chat, by provider; one not here starts on its default.
+    @Published private(set) var nextAccounts: [String: String] = [:]
+    /// The account new chats start on, by provider, for the providers that can have several.
+    @Published private(set) var startAccounts: [String: String] = [:]
+    /// Providers with more than one account: their usage says whose it is.
+    @Published private(set) var severalAccounts: Set<String> = []
+    /// Bumped when the computer says an account was added, removed or made the default.
+    @Published private(set) var accountsVersion = 0
+    private var modelProviders: [String: String] = [:]   // model id → its provider, from the last catalogue
+    private var startModel = ""                          // the model new chats start on
+    private var ringKey: String?                         // whose usage the ring last followed
     /// A new chat being started here ("New chat", or a folder picked for one): the empty screen, with nothing
     /// opened on the machine until its first message is sent. So a tap that never gets a message leaves no
     /// empty chat behind on every device. `folder`: the one picked for it (nil: the folder last picked on
@@ -181,7 +192,7 @@ final class VisionClient: ObservableObject {
     private var shelved: [UUID: [String: [Message]]] = [:]
     /// What a new chat was set to on each other computer when it was left (the model and effort picked for it, the
     /// folder it works in): back on it, the new-chat screen is as it was, at once.
-    private var heldDrafts: [UUID: (model: String?, effort: String?, folder: String?)] = [:]
+    private var heldDrafts: [UUID: (model: String?, effort: String?, accounts: [String: String], folder: String?)] = [:]
     /// The chat opened from another computer's row, until its transcript is here: the screen says it is opening
     /// rather than showing an empty chat.
     @Published private(set) var landing: String?
@@ -399,7 +410,7 @@ final class VisionClient: ObservableObject {
             otherChats = otherChats.filter { $0.machine != left.id } + kept
         }
         if otherServer, let left = currentConnection {
-            heldDrafts[left.id] = (nextModel, nextEffort, machineFolder)
+            heldDrafts[left.id] = (nextModel, nextEffort, nextAccounts, machineFolder)
             shelved[left.id] = transcripts.filter { id, list in
                 !list.isEmpty && !phoneRecords.contains { $0.id == id }
             }.mapValues { list in
@@ -421,6 +432,7 @@ final class VisionClient: ObservableObject {
         if otherServer, let now = currentConnection, let held = heldDrafts.removeValue(forKey: now.id) {
             nextModel = held.model
             nextEffort = held.effort
+            nextAccounts = held.accounts
             machineFolder = held.folder
         }
         if let now = currentConnection {
@@ -484,6 +496,12 @@ final class VisionClient: ObservableObject {
         pendingQuestions = nil
         nextModel = nil
         nextEffort = nil
+        nextAccounts = [:]
+        startAccounts = [:]
+        severalAccounts = []
+        modelProviders = [:]
+        startModel = ""
+        ringKey = nil
         rewriting = nil
         branching = nil
         canCompact = false
@@ -981,6 +999,7 @@ final class VisionClient: ObservableObject {
     private func dropNextPick() {
         nextModel = nil
         nextEffort = nil
+        nextAccounts = [:]
     }
 
     /// Open a fresh chat on the machine, for the message waiting in `pendingSend`; the reply (`opened`) makes it
@@ -994,6 +1013,7 @@ final class VisionClient: ObservableObject {
         var frame: [String: Any] = ["type": "new"]
         if let nextModel { frame["model"] = nextModel }
         if let nextEffort { frame["effort"] = nextEffort }
+        if let provider = modelProviders[nextModel ?? startModel], let account = nextAccounts[provider] { frame["account"] = account }
         if let workdir { frame["workdir"] = workdir }
         sendFrame(frame)
     }
@@ -1344,6 +1364,82 @@ final class VisionClient: ObservableObject {
         sendFrame(frame, chat: activeChatID)
     }
 
+    // MARK: accounts (vision/accounts.py)
+
+    /// The account a provider runs on for the chat on screen: the chat's own, else the new chat's pick, else where
+    /// new chats start. Nil when it isn't known, or there is none to name.
+    func account(for provider: String) -> String? {
+        if let chat = active, chat.provider == provider { return chat.account?.id }
+        return (active == nil ? nextAccounts[provider] : nil) ?? startAccounts[provider]
+    }
+
+    /// The same for a provider's tab in the model sheet, as it is shown there.
+    func account(of tab: ModelCatalogue.Tab) -> BrainAccount? {
+        guard let provider = tab.provider else { return nil }
+        if let chat = active { return chat.provider == provider ? chat.account ?? tab.account : tab.account }
+        return tab.accounts?.first { $0.id == nextAccounts[provider] } ?? tab.account
+    }
+
+    /// A chat picks among its own provider's accounts (another provider's come with a switch to it), a new chat
+    /// among any. A chat open in a terminal switches there.
+    func canPickAccount(of tab: ModelCatalogue.Tab) -> Bool {
+        guard connection == .online, tab.accounts != nil else { return false }
+        return active.map { $0.provider == tab.provider && $0.source == "server" } ?? true
+    }
+
+    /// Run the chat on screen, or the new one, on another account. The chat's own shows once the computer has moved it.
+    func pickAccount(_ id: String, of provider: String) {
+        if let chat = active { sendFrame(["type": "account", "account": id], chat: chat.id) }
+        else { nextAccounts[provider] = id }
+    }
+
+    func fetchAccounts() async throws -> AccountList {
+        try await JSONDecoder().decode(AccountList.self, from: perform(request("accounts")))
+    }
+
+    /// New chats on `provider` start on this account; open chats keep their own.
+    func setDefaultAccount(_ id: String, of provider: String) async throws -> AccountList {
+        let req = try request("accounts/default", method: "POST", json: ["provider": provider, "account": id])
+        return try await JSONDecoder().decode(AccountList.self, from: perform(req))
+    }
+
+    func removeAccount(_ id: String, of provider: String) async throws -> AccountList {
+        let req = try request("accounts/remove", method: "POST", json: ["provider": provider, "account": id])
+        return try await JSONDecoder().decode(AccountList.self, from: perform(req))
+    }
+
+    private struct AddedKey: Decodable { let label: String?; let endpoint: Bool? }
+
+    /// Save a pasted API key where its prefix says it belongs; answers with what to say of it.
+    func addKey(_ key: String) async throws -> String {
+        let added = try await JSONDecoder().decode(AddedKey.self, from: perform(request("accounts/key", method: "POST", json: ["key": key])))
+        let name = added.label ?? "API"
+        return added.endpoint == true ? "\(name) added: its models are in the model sheet." : "\(name) key added."
+    }
+
+    /// One account's session, read now: for a row of the Accounts page with no figure, or an old one.
+    func accountSession(_ id: String, of provider: String) async -> BrainAccount.Session? {
+        guard let window = try? await fetchUsage(provider, account: id, wait: true).providers.first?.windows.first else { return nil }
+        return .init(usedPercent: window.usedPercent, resetsAt: window.resetsAt, at: Date().timeIntervalSince1970)
+    }
+
+    /// What a catalogue says of the accounts and of whose each model is.
+    private func note(_ catalogue: ModelCatalogue, defaults: Bool = false) -> ModelCatalogue {
+        for tab in catalogue.tabs {
+            guard let provider = tab.provider else { continue }
+            for model in tab.models { modelProviders[model.id] = provider }
+        }
+        if defaults { startModel = catalogue.current }
+        var starts: [String: String] = [:]
+        for tab in catalogue.tabs {
+            if let provider = tab.provider, let first = tab.accounts?.first(where: { $0.isDefault == true }) { starts[provider] = first.id }
+        }
+        let several = Set(catalogue.tabs.filter { ($0.accounts?.count ?? 0) > 1 }.compactMap(\.provider))
+        if starts != startAccounts { startAccounts = starts }
+        if several != severalAccounts { severalAccounts = several }
+        return catalogue
+    }
+
     /// Auto or plan for the chat on screen, as /mode in the terminal. The machine's next summary of the
     /// chat confirms it; until then the button shows what it was.
     func setMode(_ mode: String) {
@@ -1423,6 +1519,12 @@ final class VisionClient: ObservableObject {
             return
         case "toast":
             toast = ev["text"] as? String
+            return
+        case "accounts":
+            // One was added, removed or made the default, here or from another app.
+            accountsVersion += 1
+            if let text = ev["text"] as? String, !text.isEmpty { toast = text }
+            Task { _ = try? await fetchDefaults() }
             return
         case "phone_action":
             doPhoneAction(ev)
@@ -1786,6 +1888,7 @@ final class VisionClient: ObservableObject {
             pickedFolder = nil
             nextModel = nil      // spent on this chat
             nextEffort = nil
+            nextAccounts = [:]
             player.stop()
             // A call begun on the draft goes with the chat its first words opened. The draft keeps the
             // chat it was started from as `activeChatID`, so without this the arrival reads as a switch
@@ -2508,12 +2611,12 @@ final class VisionClient: ObservableObject {
             if let nextModel { query["model"] = nextModel }
             if let nextEffort { query["effort"] = nextEffort }
         }
-        return try await JSONDecoder().decode(ModelCatalogue.self, from: perform(request("models", query: query)))
+        return note(try await JSONDecoder().decode(ModelCatalogue.self, from: perform(request("models", query: query))))
     }
 
     /// The model and effort new chats start on (config.toml on the machine), with every model to choose from.
     func fetchDefaults() async throws -> ModelCatalogue {
-        try await JSONDecoder().decode(ModelCatalogue.self, from: perform(request("defaults")))
+        note(try await JSONDecoder().decode(ModelCatalogue.self, from: perform(request("defaults"))), defaults: true)
     }
 
     /// Every model to choose from, with the given model's effort levels (the default model's when empty).
@@ -2525,7 +2628,7 @@ final class VisionClient: ObservableObject {
     /// Save a new default; the machine fits the effort to the model and answers with what it saved.
     func saveDefaults(model: String, effort: String) async throws -> ModelCatalogue {
         let req = try request("defaults", method: "POST", json: ["model": model, "effort": effort])
-        return try await JSONDecoder().decode(ModelCatalogue.self, from: perform(req))
+        return note(try await JSONDecoder().decode(ModelCatalogue.self, from: perform(req)), defaults: true)
     }
 
     /// Where new chats start and in which mode ("" for the folder: the machine's own), for every app on that computer.
@@ -2641,6 +2744,8 @@ final class VisionClient: ObservableObject {
             defer {
                 if machine == currentConnection?.id, connection == .online { keepUsageFresh() }
             }
+            // Which account each provider's usage is asked for, ahead of the asking.
+            _ = try? await fetchDefaults()
             if let list = try? await JSONDecoder().decode(ProviderList.self, from: perform(request("providers"))) {
                 await MainActor.run {
                     guard machine == self.currentConnection?.id else { return }
@@ -2657,11 +2762,26 @@ final class VisionClient: ObservableObject {
 
     /// Subscription usage for every provider, or one. The machine answers a slow read with its last good figures,
     /// marked `pending`; `wait` asks for the new ones.
-    func fetchUsage(_ provider: String = "all", wait: Bool = false) async throws -> UsageReport {
+    /// `account`: that one's, for a provider that has several.
+    func fetchUsage(_ provider: String = "all", account: String? = nil, wait: Bool = false) async throws -> UsageReport {
         var query: [String: String] = ["provider": provider]
+        if let account { query["account"] = account }
         if wait { query["wait"] = "true" }
         if let id = activeChatID { query["chat"] = id }
         return try await JSONDecoder().decode(UsageReport.self, from: perform(request("usage", query: query)))
+    }
+
+    /// Each account of a provider has limits of its own: where its figures are kept.
+    private func usageKey(_ provider: String, _ account: String?) -> String {
+        account.map { "\(provider)@\($0)" } ?? provider
+    }
+
+    /// …for the account the chat on screen runs on.
+    func usageKey(_ provider: String) -> String { usageKey(provider, account(for: provider)) }
+
+    /// A provider's figures for the account the chat on screen runs on; nil until they are read, never another's.
+    func usageRow(_ provider: String) -> UsageReport.Provider? {
+        usage?.index(provider, account(for: provider)).flatMap { usage?.providers[$0] }
     }
 
     /// What a reply said of its own provider's limits as it ended: the ring and the sheet move at once.
@@ -2674,46 +2794,59 @@ final class VisionClient: ObservableObject {
         }
         guard let name = seen["provider"] as? String, !windows.isEmpty else { return }
         if usage == nil { usage = UsageReport(providers: [], at: Date().timeIntervalSince1970) }
-        if usage?.providers.contains(where: { $0.provider == name }) == false {
+        let account = (seen["account"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if usage?.index(name, account) == nil {
             usage?.providers.append(.init(provider: name, label: ProviderStyle.title(name), plan: nil,
-                                          windows: [], notes: [], at: nil))
+                                          account: account.map { BrainAccount(id: $0) }, windows: [], notes: [], at: nil))
         }
-        if usage?.take(seen: windows, of: name) == true {
-            usageSeenAt[name] = Date()
-            lastLiveUsage[name] = usageSeenAt[name]
-            usageFailed[name] = nil
+        if usage?.take(seen: windows, of: name, account: account) == true {
+            let key = usageKey(name, account)
+            usageSeenAt[key] = Date()
+            lastLiveUsage[key] = usageSeenAt[key]
+            usageFailed[key] = nil
             saveUsage()
         }
     }
 
     func refreshUsageForRing(_ name: String?) async {
-        guard let name, let at = usageSeenAt[name] else { return } // initial read on connect
+        guard let name else { return }
+        let key = usageKey(name)
+        let moved = ringKey != nil && ringKey != key
+        ringKey = key
+        guard let at = usageSeenAt[key] else {
+            // The first read comes on connecting; another account's, when a chat on it comes up.
+            if moved, account(for: name) != nil { await Task { await self.readUsage(name) }.value }
+            return
+        }
+        // Going between chats on two accounts reads neither again while its figures are fresh: Claude refuses frequent reads.
+        if moved, at.timeIntervalSinceNow > -120 { return }
         let wait = 15 + at.timeIntervalSinceNow
-        if lastLiveUsage[name] == at && wait > 10 { return } // a reply just supplied its limits
+        if lastLiveUsage[key] == at && wait > 10 { return } // a reply just supplied its limits
         if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-        guard !Task.isCancelled, usageSeenAt[name] == at else { return }
+        guard !Task.isCancelled, usageSeenAt[key] == at else { return }
         await Task { await self.readUsage(name) }.value
     }
 
     private func readUsage(_ name: String) async {
-        guard !usageReads.contains("all"), usageReads.insert(name).inserted else { return }
+        let account = account(for: name), key = usageKey(name, account)
+        guard !usageReads.contains("all"), usageReads.insert(key).inserted else { return }
         let machine = currentConnection?.id
         let started = Date()
-        defer { if machine == currentConnection?.id { usageReads.remove(name) } }
+        defer { if machine == currentConnection?.id { usageReads.remove(key) } }
         do {
-            var part = try await fetchUsage(name)
+            var part = try await fetchUsage(name, account: account)
             guard machine == currentConnection?.id else { return }
-            put(part, askedAt: started)
+            put(part, askedAt: started, account: account)
             if part.providers.contains(where: { $0.pending == true }) {
                 // Those were the last good figures, shown meanwhile: now the new ones.
-                part = try await fetchUsage(name, wait: true)
+                part = try await fetchUsage(name, account: account, wait: true)
                 guard machine == currentConnection?.id else { return }
-                put(part, askedAt: started)
+                put(part, askedAt: started, account: account)
             }
         } catch {
             guard machine == currentConnection?.id, !Self.wasCancelled(error) else { return }
             usageError = error.localizedDescription
-            for provider in name == "all" ? usageProviders : [name] { usageFailed[provider] = error.localizedDescription }
+            for failed in name == "all" ? usageProviders.map({ usageKey($0) }) : [key] { usageFailed[failed] = error.localizedDescription }
         }
     }
 
@@ -2723,28 +2856,30 @@ final class VisionClient: ObservableObject {
 
     /// Rows the machine read, in place of the ones shown. One that could not be read never blanks a card that has
     /// figures: they stay, marked with when they are from, and it is asked again soon.
-    private func put(_ part: UsageReport, askedAt started: Date) {
+    private func put(_ part: UsageReport, askedAt started: Date, account asked: String?) {
         if usage == nil { usage = UsageReport(providers: [], at: part.at) }
-        for row in part.providers {
-            usageFailed[row.provider] = nil
-            if let index = usage?.providers.firstIndex(where: { $0.provider == row.provider }) {
+        for var row in part.providers {
+            if row.account == nil { row.account = asked.map { BrainAccount(id: $0) } }
+            let account = row.account?.id, key = usageKey(row.provider, account)
+            usageFailed[key] = nil
+            if let index = usage?.index(row.provider, account) {
                 if let why = row.error, let old = usage?.providers[index], old.error == nil, !old.windows.isEmpty {
-                    usageFailed[row.provider] = why
+                    usageFailed[key] = why
                     if old.source != "snapshot" {
                         usage?.providers[index].source = "snapshot"
-                        usage?.providers[index].at = usageSeenAt[row.provider]?.timeIntervalSince1970
+                        usage?.providers[index].at = usageSeenAt[key]?.timeIntervalSince1970
                     }
                     continue
                 }
-                let newer = (usageSeenAt[row.provider] ?? .distantPast) > started
+                let newer = (usageSeenAt[key] ?? .distantPast) > started
                 let live = newer ? usage?.providers[index].windows : nil
                 usage?.providers[index] = row
-                if let live { _ = usage?.take(seen: live, of: row.provider) }
+                if let live { _ = usage?.take(seen: live, of: row.provider, account: account) }
             } else {
                 usage?.providers.append(row)
             }
             // Asked-at for figures still on their way, so the ones that follow count as newer.
-            usageSeenAt[row.provider] = row.pending == true ? max(started, usageSeenAt[row.provider] ?? started) : Date()
+            usageSeenAt[key] = row.pending == true ? max(started, usageSeenAt[key] ?? started) : Date()
         }
         saveUsage()
     }
@@ -2790,14 +2925,18 @@ final class VisionClient: ObservableObject {
     /// Spend one of a provider's banked resets (`id`'s, else the provider's pick). The fresh usage row it comes back with replaces the old one.
     func useBankedReset(_ provider: String, id: String? = nil) async throws -> UsageReport.ResetResult {
         var body: [String: Any] = ["provider": provider]
+        let account = account(for: provider)   // whose reset the card shows
+        if let account { body["account"] = account }
         if let id { body["id"] = id }
         if let id = activeChatID { body["chat"] = id }
         let result = try await JSONDecoder().decode(UsageReport.ResetResult.self,
                                                     from: perform(request("usage/reset", method: "POST", json: body)))
-        if let i = usage?.providers.firstIndex(where: { $0.provider == provider }) {
-            usage?.providers[i] = result.provider
+        if let i = usage?.index(provider, account) {
+            var row = result.provider
+            if row.account == nil { row.account = account.map { BrainAccount(id: $0) } }
+            usage?.providers[i] = row
             saveUsage()
-            usageSeenAt[provider] = Date()
+            usageSeenAt[usageKey(provider, account)] = Date()
             usageFetchedAt = Date()
         }
         return result
@@ -3035,6 +3174,9 @@ final class VisionClient: ObservableObject {
 
     /// While connected: refresh when the report is missing or older than `usageInterval`, then wait out
     /// the rest of the interval. Coming back from the background only fetches if it has gone stale.
+    /// The providers that couldn't be read for the account in use: another account's failure waits for its chat.
+    private var failedNow: [String] { usageProviders.filter { usageFailed[usageKey($0)] != nil } }
+
     private func keepUsageFresh() {
         restoreUsage()
         usageTask?.cancel()
@@ -3042,15 +3184,15 @@ final class VisionClient: ObservableObject {
             var retry: TimeInterval = 30
             while !Task.isCancelled {
                 guard let self else { return }
-                for name in self.usageFailed.keys { await self.readUsage(name) }
+                for name in self.failedNow { await self.readUsage(name) }
                 let age = self.usageFetchedAt.map { -$0.timeIntervalSinceNow } ?? .infinity
                 if age >= Self.usageInterval {
                     await self.refreshUsage()
                 }
                 var wait = Self.usageInterval - (self.usageFetchedAt.map { -$0.timeIntervalSinceNow } ?? 0)
                 // A provider that couldn't be read is asked again in half a minute, then ever less often.
-                retry = self.usageFailed.isEmpty ? 30 : min(retry * 2, Self.usageInterval)
-                if !self.usageFailed.isEmpty { wait = min(wait, retry / 2) }
+                retry = self.failedNow.isEmpty ? 30 : min(retry * 2, Self.usageInterval)
+                if !self.failedNow.isEmpty { wait = min(wait, retry / 2) }
                 try? await Task.sleep(for: .seconds(max(wait, 30)))
             }
         }

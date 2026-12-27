@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.vision.remote.core.folderName
 import kotlin.math.roundToInt
+import com.vision.remote.core.of
 import com.vision.remote.core.ringPercent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.geometry.Offset
@@ -133,7 +134,7 @@ fun App(client: VisionClient, composer: Composer, voice: Voice, bound: Destinati
         AskFor(client.phone.asking)
         val close = { page = null }
         if (status.current != null || alone) when (val at = page) {
-            Page.Settings, Page.Library, Page.Usage, Page.ComingUp, Page.Models -> key(at) {
+            Page.Settings, Page.Library, Page.Usage, Page.ComingUp, Page.Models, Page.Accounts -> key(at) {
                 SettingsSheet(client, status, voice.aloud, at, close)
             }
             Page.Folder -> FolderSheet(
@@ -163,8 +164,8 @@ private fun AskForCards(client: VisionClient) {
     }
 }
 
-/** What can be up over the chat. Library, Usage, ComingUp and Models are pages in Settings' sheet, on their own. */
-enum class Page { Settings, Library, Usage, ComingUp, Models, Folder, Saved }
+/** What can be up over the chat. Library, Usage, ComingUp, Models and Accounts are pages in Settings' sheet, on their own. */
+enum class Page { Settings, Library, Usage, ComingUp, Models, Accounts, Folder, Saved }
 
 /** The bar's height under the clock, as the iPhone's. */
 private val BAR = 52.dp
@@ -284,7 +285,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
             }
         }, { continuing = null }, on = target)
     }
-    ModelSheet(picker, state)
+    ModelSheet(picker, state, client) { onPage(Page.Accounts) }
     if (saved) SavedChatsSheet(client, onOpen = { slide.settle(false) }) { saved = false }
     if (scouts) ScoutsSheet(client, state, onOpen = { slide.settle(false) }, onThread = { project, thread -> looking = project to thread }) { scouts = false }
     looking?.let { (id, thread) ->
@@ -393,8 +394,8 @@ private fun UsageRing(client: VisionClient, state: ChatsState, status: VisionCli
     val cards by client.usageSeen.collectAsStateWithLifecycle()
     val online = status.link == Link.Online
     val busy = state.active?.busy == true
-    LaunchedEffect(online, busy, status.current?.id) { if (online && !busy) client.refreshUsage() }
-    val percent = cards?.let { ringPercent(it, state.active?.provider.orEmpty()) }
+    LaunchedEffect(online, busy, status.current?.id, state.provider, state.account(state.provider)) { if (online && !busy) client.refreshUsage(state.provider) }
+    val percent = cards?.let { ringPercent(it.of(state::account), state.provider) }
     val fraction by animateFloatAsState(((percent ?: 0.0) / 100).toFloat().coerceIn(0f, 1f), label = "usage")
     val panes = LocalPanes.current
     val tint = when {

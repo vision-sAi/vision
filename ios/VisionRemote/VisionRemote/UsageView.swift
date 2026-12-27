@@ -13,15 +13,17 @@ struct UsageView: View {
     /// Every provider the computer reads, answered yet or not, so one that is slow or failed keeps its card.
     private var names: [String] {
         let known = client.usageProviders
-        let all = known + (report?.providers.map(\.provider) ?? []).filter { !known.contains($0) }
+        var all = known
+        for row in report?.providers ?? [] where !all.contains(row.provider) { all.append(row.provider) }
         let order = [selected].compactMap { $0 } + ProviderStyle.sorted(all)
         return all.sorted { (order.firstIndex(of: $0) ?? 99) < (order.firstIndex(of: $1) ?? 99) }
     }
 
     @ViewBuilder private func card(_ name: String) -> some View {
-        if let row = report?.providers.first(where: { $0.provider == name }) {
-            ProviderUsageCard(provider: row, selected: name == selected)
-        } else if let why = client.usageFailed[name], !refreshing {
+        if let row = client.usageRow(name) {
+            ProviderUsageCard(provider: row, selected: name == selected,
+                              whose: client.severalAccounts.contains(name) ? row.account?.label : nil)
+        } else if let why = client.usageFailed[client.usageKey(name)], !refreshing {
             ProviderUsageCard(provider: .init(provider: name, label: ProviderStyle.title(name), plan: nil, windows: [],
                                               notes: [], source: nil, at: nil, error: "Couldn't be read, trying again soon. \(why)"),
                               selected: name == selected)
@@ -78,7 +80,7 @@ struct UsageView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     if report != nil { updatedLine }
-                    ForEach(names, id: \.self) { card($0) }
+                    ForEach(names, id: \.self) { card($0).id(client.usageKey($0)) }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -129,6 +131,8 @@ struct ResetOutcome: Equatable {
 private struct ProviderUsageCard: View {
     let provider: UsageReport.Provider
     var selected = false
+    /// Whose figures they are, for a provider with several accounts.
+    var whose: String? = nil
     var loading = false
     @State private var resetOutcome: ResetOutcome?
 
@@ -145,6 +149,14 @@ private struct ProviderUsageCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+            if let whose, !whose.isEmpty {
+                Text(whose)
+                    .themeFont(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.top, -6)
+            }
             if let error = provider.error {
                 Text(LocalizedStringKey(error))
                     .themeFont(.footnote)

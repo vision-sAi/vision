@@ -152,10 +152,24 @@ fun ringPercent(cards: List<UsageCard>, provider: String): Double? {
     return (windows.firstOrNull { it.label == "Current session" } ?: windows.firstOrNull())?.used
 }
 
+/** One card a provider: the account's that `account` names. One not read yet is empty, never another account's figures. */
+fun List<UsageCard>.of(account: (String) -> String?): List<UsageCard> = groupBy { it.provider }.map { (provider, cards) ->
+    val want = account(provider) ?: return@map cards.first()
+    cards.firstOrNull { it.account?.id == want }
+        ?: cards.first().copy(plan = "", windows = emptyList(), notes = emptyList(), error = null, banked = emptyList(), asOf = null, account = Account(want))
+}
+
+/** With a card in place of the same account's, or added. */
+fun List<UsageCard>.with(card: UsageCard): List<UsageCard> {
+    fun same(other: UsageCard) = other.provider == card.provider && other.account?.id == card.account?.id
+    return if (any(::same)) map { if (same(it)) card else it } else this + card
+}
+
 data class UsageCard(
     val provider: String, val label: String, val plan: String, val windows: List<Window>, val notes: List<String>,
     val error: String?, val banked: List<Reset>,
     val asOf: Double?,  // read from what the provider last left behind, then; null when asked just now
+    val account: Account? = null,  // whose figures: a provider with several has a card for each one read
 ) {
     data class Window(val label: String, val used: Double?, val resetsAt: Double?, val resets: String) {
         val title: String
@@ -218,7 +232,7 @@ data class UsageCard(
                 provider, o.string("label") ?: provider.replaceFirstChar(Char::uppercase), o.string("plan").orEmpty(),
                 windows(o),
                 o.strings("notes"), o.string("error"), o.obj("banked")?.let(::resets).orEmpty(),
-                o.double("at").takeIf { o.string("source") in listOf("snapshot", "rollout") },
+                o.double("at").takeIf { o.string("source") in listOf("snapshot", "rollout") }, Account.from(o.obj("account")),
             )
         }
 

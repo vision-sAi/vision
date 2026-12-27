@@ -624,6 +624,7 @@ struct ChatInfo: Identifiable, Equatable {
     var shellRunning = false   // a shell-mode command is running in this chat's folder: the stop button stops it
     var goal: ChatGoal?        // the /goal under way: the composer turns teal
     var project = ""           // the project this is the chat of ("" for an ordinary chat, or from an older Vision)
+    var account: BrainAccount? // the login or key it runs on; nil where there is none to name
     var pinned = false         // pinned to the top of the list, the same on every app (the machine keeps it)
     var created: Double
     var updated: Double
@@ -666,6 +667,7 @@ struct ChatInfo: Identifiable, Equatable {
         model = ev["model"] as? String ?? ""
         modelID = ev["model_id"] as? String ?? ""
         effort = ev["effort"] as? String ?? ""
+        account = BrainAccount(ev["account"])
         mode = ev["mode"] as? String ?? ""
         folder = ev["folder"] as? String ?? ""
         sessionID = ev["session_id"] as? String
@@ -1361,6 +1363,60 @@ extension AgentRow {
     }
 }
 
+/// A login or API key a provider runs on (vision/accounts.py): the CLI's own is "main".
+struct BrainAccount: Codable, Identifiable, Equatable {
+    /// How full the login's session was when the computer last heard, for the Accounts page.
+    struct Session: Codable, Equatable {
+        var usedPercent: Double?
+        var resetsAt: Double?
+        var at: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case at
+            case usedPercent = "used_percent"
+            case resetsAt = "resets_at"
+        }
+    }
+
+    let id: String
+    var kind: String? = nil     // login | key | none (nobody signed in)
+    var label: String? = nil
+    var plan: String? = nil
+    var isDefault: Bool? = nil  // new chats start on it
+    var usage: Session? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, label, plan, usage
+        case isDefault = "default"
+    }
+
+    var name: String { label.flatMap { $0.isEmpty ? nil : $0 } ?? "Account" }
+    var isKey: Bool { kind == "key" }
+
+    init(id: String) { self.id = id }
+
+    init?(_ raw: Any?) {
+        guard let raw = raw as? [String: Any], let id = raw["id"] as? String else { return nil }
+        self.id = id
+        kind = raw["kind"] as? String
+        label = raw["label"] as? String
+        plan = raw["plan"] as? String
+    }
+}
+
+/// GET /accounts: every provider's logins and keys.
+struct AccountList: Decodable {
+    struct Provider: Decodable, Identifiable {
+        struct CanAdd: Decodable { var login: Bool?; var key: Bool? }
+        var id: String { provider }
+        let provider: String
+        let label: String
+        let accounts: [BrainAccount]
+        var can_add: CanAdd?
+    }
+    let providers: [Provider]
+}
+
 struct ModelCatalogue: Decodable {
     struct Entry: Decodable, Identifiable {
         let id: String
@@ -1372,6 +1428,10 @@ struct ModelCatalogue: Decodable {
         var id: String { tab }
         let tab: String
         let models: [Entry]
+        /// Whose tab it is, the login or key it runs on, and those to pick from; nil from a Vision before accounts.
+        var provider: String? = nil
+        var account: BrainAccount? = nil
+        var accounts: [BrainAccount]? = nil
     }
 
     let tabs: [Tab]
@@ -1533,6 +1593,7 @@ struct UsageReport: Codable {
         let provider: String
         let label: String
         let plan: String?
+        var account: BrainAccount? = nil  // whose figures: a provider with several has a row for each one read
         var windows: [Window]
         var banked: Banked? = nil  // absent from older machines
         let notes: [String]
@@ -1543,8 +1604,8 @@ struct UsageReport: Codable {
     }
 
     /// Windows a reply said the fill of (a "done" frame's usage), in place of the ones read before; the rest stay.
-    mutating func take(seen windows: [Window], of provider: String) -> Bool {
-        guard !windows.isEmpty, let i = providers.firstIndex(where: { $0.provider == provider }) else { return false }
+    mutating func take(seen windows: [Window], of provider: String, account: String?) -> Bool {
+        guard !windows.isEmpty, let i = index(provider, account) else { return false }
         for window in windows {
             if let j = providers[i].windows.firstIndex(where: { $0.label == window.label }) {
                 providers[i].windows[j] = window
@@ -1559,6 +1620,11 @@ struct UsageReport: Codable {
 
     var providers: [Provider]
     let at: Double
+
+    /// A provider's row for one of its accounts; with no account named, its first.
+    func index(_ provider: String, _ account: String?) -> Int? {
+        providers.firstIndex { $0.provider == provider && (account == nil || $0.account?.id == account) }
+    }
 
     /// The machine's answer to spending a banked reset, with that provider's usage read again after.
     struct ResetResult: Decodable {

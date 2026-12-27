@@ -658,7 +658,7 @@ struct ChatView: View {
         }
         .accessibilityLabel(usagePercent.map { "Usage, \(Int($0.rounded())) percent used" } ?? "Usage")
         .accessibilityHint(usageProvider.map { ProviderStyle.title($0) } ?? "")
-        .task(id: "\(client.connection == .online)-\(client.busy)-\(usageProvider ?? "")") {
+        .task(id: "\(client.connection == .online)-\(client.busy)-\(usageProvider.map { client.usageKey($0) } ?? "")") {
             guard client.connection == .online, !client.busy else { return }
             await client.refreshUsageForRing(usageProvider)
         }
@@ -672,8 +672,7 @@ struct ChatView: View {
     }
 
     private var usagePercent: Double? {
-        guard let providers = client.usage?.providers else { return nil }
-        let mine = providers.first { $0.provider == usageProvider }
+        let mine = usageProvider.flatMap { client.usageRow($0) }
         let windows = mine?.windows.filter { $0.usedPercent != nil } ?? []
         return (windows.first { $0.label == "Current session" } ?? windows.first)?.usedPercent
     }

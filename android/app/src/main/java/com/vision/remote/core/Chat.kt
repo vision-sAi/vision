@@ -4,6 +4,40 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
 /** One chat as the computer reports it (the `chat` frame, or an entry of `hello.chats`). */
+/** A login or API key a provider runs on (vision/accounts.py): the CLI's own is "main". */
+data class Account(
+    val id: String, val kind: String = "", val label: String = "", val plan: String = "",
+    val default: Boolean = false,     // new chats start on it
+    val used: Double? = null,         // how full its session was when the computer last heard, when that was, and when it resets
+    val usedAt: Double = 0.0,
+    val resetsAt: Double? = null,
+) {
+    val name: String get() = label.ifEmpty { "Account" }
+    val isKey: Boolean get() = kind == "key"
+    val isNobody: Boolean get() = kind == "none"
+
+    companion object {
+        fun from(o: JsonObject?): Account? = o?.string("id")?.let { id ->
+            val usage = o.obj("usage")
+            Account(
+                id, o.string("kind").orEmpty(), o.string("label").orEmpty(), o.string("plan").orEmpty(), o.bool("default") ?: false,
+                usage?.double("used_percent"), usage?.double("at") ?: 0.0, usage?.double("resets_at"),
+            )
+        }
+    }
+}
+
+/** GET /accounts: a provider's logins and keys. */
+data class ProviderAccounts(val provider: String, val label: String, val accounts: List<Account>, val canSignIn: Boolean) {
+    companion object {
+        fun list(o: JsonObject) = o.objects("providers").mapNotNull { p ->
+            p.string("provider")?.let {
+                ProviderAccounts(it, p.string("label") ?: it, p.objects("accounts").mapNotNull(Account::from), p.obj("can_add")?.bool("login") ?: false)
+            }
+        }
+    }
+}
+
 data class ChatInfo(
     val id: String,
     val source: String = "server",  // "server": runs inside `vision serve`; "terminal": a `vision` chat open in a terminal
@@ -34,6 +68,7 @@ data class ChatInfo(
     val machine: String? = null,
     val machineName: String = "",
     val machineChat: String = "",
+    val account: Account? = null,   // the login or key it runs on; null where there is none to name
 ) {
     /** With a model on the phone itself: the computer has no part in it. */
     val onPhone: Boolean get() = isPhoneChat(id)
@@ -71,6 +106,7 @@ data class ChatInfo(
                 contextWindow = ev.obj("context")?.int("window") ?: 0,
                 mode = ev.string("mode").orEmpty(),
                 shellRunning = ev.bool("shell_running") ?: false,
+                account = Account.from(ev.obj("account")),
             )
         }
     }
@@ -103,7 +139,12 @@ data class ModelCatalogue(
     val mode: String = "",    // and in which mode: auto or plan
 ) {
     data class Entry(val id: String, val label: String, val description: String)
-    data class Tab(val name: String, val models: List<Entry>)
+    data class Tab(
+        val name: String, val models: List<Entry>,
+        val provider: String? = null,           // whose tab it is; null from a Vision before accounts
+        val account: Account? = null,           // the one it runs on…
+        val accounts: List<Account>? = null,    // …and those to pick from, for a provider that can have several
+    )
 
     fun label(id: String): String? = tabs.firstNotNullOfOrNull { tab -> tab.models.firstOrNull { it.id == id }?.label }
 
@@ -113,7 +154,10 @@ data class ModelCatalogue(
         }
 
         fun from(o: JsonObject) = ModelCatalogue(
-            o.objects("tabs").map { Tab(it.string("tab").orEmpty(), entries(it.objects("models"))) },
+            o.objects("tabs").map { Tab(
+                it.string("tab").orEmpty(), entries(it.objects("models")), it.string("provider"), Account.from(it.obj("account")),
+                if (it.array("accounts") == null) null else it.objects("accounts").mapNotNull(Account::from),
+            ) },
             entries(o.objects("efforts")), o.string("current").orEmpty(), o.string("effort").orEmpty(), o.string("folder").orEmpty(),
             o.string("mode").orEmpty(),
         )
