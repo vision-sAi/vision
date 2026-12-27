@@ -1,6 +1,6 @@
 // What the open chat has at work besides the reply itself: its agents and its background commands. A pill in the
-// header counts them, and opens a card in the chat's top right corner with a row for each. Agents are only here
-// while the turn runs; once it ends, the reply they were sent from keeps them (render.ts).
+// header counts them, and opens a card in the chat's top right corner with a row for each. Agents stay
+// after the turn ends, until the next one starts; the reply they were sent from keeps them too (render.ts).
 
 import { lasted } from "./agents";
 import { icon } from "./icons";
@@ -8,7 +8,7 @@ import { Agent, Flow, Json, agentDetail, el } from "./render";
 
 export interface Host {
   chat: () => Json | undefined;       // the chat on screen, or none (another page, a new chat)
-  agents: (chat: string) => Agent[];  // the running turn's, in the order they started
+  agents: (chat: string) => Agent[];  // the running turn's, or the last one's, in the order they started
   send: (frame: Json) => void;
   say: (text: string) => void;        // a message to the open chat
 }
@@ -280,7 +280,7 @@ function build(card: HTMLElement) {
 
 function draw() {
   const c = host.chat();
-  const items = c?.busy ? itemsOf(c) : [];
+  const items = c ? itemsOf(c) : [];
   const chat = c?.chat ?? "";
   if (chat !== shown) {
     shown = chat; order = []; openRow = openFold = sure = ""; overText = false;
@@ -323,7 +323,7 @@ function draw() {
 function drawPill(pill: HTMLElement, working: number, failed: number, stopped: number, finished: number, open: boolean) {
   pill.classList.toggle("on", open);
   pill.setAttribute("aria-expanded", String(open));
-  pill.title = open ? "Hide what's running" : "Show what's running";
+  pill.title = (open ? "Hide" : "Show") + (working ? " what's running" : " what ran");
   const state = working ? "running" : "ok";
   let s = pill.querySelector<HTMLElement>(".state");
   if (!s?.classList.contains(state)) {
