@@ -1280,6 +1280,29 @@ final class FakeServerTests: XCTestCase {
         }
     }
 
+    /// A message sent with more pictures than fit side by side wraps them: in one row they widened the whole chat past
+    /// the screen, and every message in it was cut off at both sides.
+    func testAMessageWithManyPicturesStaysOnTheScreen() throws {
+        let tags = (1...9).map { "[Attached image: /uploads/20261228-05025\($0)-abc00\($0).png]" }.joined(separator: "\n")
+        let reply = "The room proportions, alcove depth, furniture models and placement all follow the photos, but I wouldn't call it an exact match."
+        try call("_scene", ["chats": [["chat": "c1", "title": "Room", "busy": false, "history_id": "h1"]],
+                            "history": ["c1": [["role": "user", "text": "Match these\n\n\(tags)"],
+                                               ["role": "assistant", "text": reply, "duration_ms": 900]]]])
+        let app = launch(["--no-push"])
+        let pictures = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Sent photo, tap to preview"))
+        XCTAssertTrue(pictures.firstMatch.waitForExistence(timeout: 10))
+        let words = element(app, label: reply)
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        shoot(app, "many-pictures")
+        let screen = app.windows.firstMatch.frame
+        for picture in pictures.allElementsBoundByIndex {
+            XCTAssertGreaterThanOrEqual(picture.frame.minX, screen.minX)
+            XCTAssertLessThanOrEqual(picture.frame.maxX, screen.maxX)
+        }
+        XCTAssertGreaterThanOrEqual(words.frame.minX, screen.minX)
+        XCTAssertLessThanOrEqual(words.frame.maxX, screen.maxX)
+    }
+
     /// A code block in a reply says its language and copies just its code, ready to paste.
     func testACodeBlockCopiesJustItsCode() throws {
         let reply = "Move the return out:\n\n```python\nfor x in items:\n    total += x\nreturn total\n```\n\nThat's it."

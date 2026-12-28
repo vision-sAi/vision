@@ -40,7 +40,8 @@ struct MessageBubble: View {
         case .user:
             VStack(alignment: .trailing, spacing: 6) {
                 if !message.images.isEmpty {
-                    HStack(spacing: 6) {
+                    // Wrapped: in one row, more than a few pictures ran wider than the screen and took the whole chat with them.
+                    WrappingRow(spacing: 6) {
                         ForEach(Array(message.images.enumerated()), id: \.offset) { i, image in
                             let video = message.isVideo(at: i)
                             let single = message.images.count == 1
@@ -205,6 +206,51 @@ private extension View {
     @ViewBuilder
     func selectable(_ on: Bool) -> some View {
         if on { textSelection(.enabled) } else { textSelection(.disabled) }
+    }
+}
+
+/// Views of fixed sizes side by side, carrying on in a new row where the next one wouldn't fit. Every row sits flush
+/// right, as your own messages do, and it is only as wide as its widest row.
+private struct WrappingRow: Layout {
+    var spacing: CGFloat
+
+    private struct Row {
+        var items: [Int] = []
+        var size = CGSize.zero
+    }
+
+    private func split(_ sizes: [CGSize], within width: CGFloat) -> [Row] {
+        var rows: [Row] = []
+        for (i, size) in sizes.enumerated() {
+            if var row = rows.last, row.size.width + spacing + size.width <= width + 0.5 {
+                row.items.append(i)
+                row.size.width += spacing + size.width
+                row.size.height = max(row.size.height, size.height)
+                rows[rows.count - 1] = row
+            } else {
+                rows.append(Row(items: [i], size: size))
+            }
+        }
+        return rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = split(subviews.map { $0.sizeThatFits(.unspecified) }, within: proposal.width ?? .infinity)
+        return CGSize(width: rows.map(\.size.width).max() ?? 0,
+                      height: rows.map(\.size.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        var y = bounds.minY
+        for row in split(sizes, within: bounds.width) {
+            var x = bounds.maxX - row.size.width
+            for i in row.items {
+                subviews[i].place(at: CGPoint(x: x, y: y + (row.size.height - sizes[i].height) / 2), proposal: .unspecified)
+                x += sizes[i].width + spacing
+            }
+            y += row.size.height + spacing
+        }
     }
 }
 
