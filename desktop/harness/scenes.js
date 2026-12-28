@@ -693,6 +693,9 @@
           { id: "main", provider: "claude", kind: "login", label: "dom@example.com", plan: "Max", default: true, usage: { used_percent: 62, resets_at: Date.now() / 1000 + 3 * 3600, at: Date.now() / 1000 } },
           { id: "w1", provider: "claude", kind: "login", label: "dom@work.example", plan: "Pro", default: false, usage: { used_percent: 8, resets_at: null, at: Date.now() / 1000 } },
           { id: "k1", provider: "claude", kind: "key", label: "API key ····4f2a", plan: "Pay per use", default: false, usage: null }] },
+        { provider: "codex", label: "Codex", can_add: { login: true, key: false }, accounts: [
+          { id: "main", provider: "codex", kind: "login", label: "dom@example.com", plan: "Plus", default: true, usage: { used_percent: 31, resets_at: null, at: Date.now() / 1000 } },
+          { id: "c1", provider: "codex", kind: "login", label: "dom@work.example", plan: "Pro", default: false, usage: { used_percent: 4, resets_at: null, at: Date.now() / 1000 } }] },
         { provider: "openrouter", label: "OpenRouter", can_add: { login: false, key: true }, accounts: [
           { id: "main", provider: "openrouter", kind: "key", label: "API key ····9c1d", plan: "Pay per use", default: true, usage: null }] }] }),
       "POST accounts/default": (_q, body) => { for (const p of window.__accounts.providers) if (p.provider === body.provider) for (const a of p.accounts) a.default = a.id === body.account; return window.__accounts; },
@@ -705,11 +708,12 @@
       { wait: 100, click: ".set-nav-item[data-page=accounts]" },
       { wait: 200, check: "each provider lists its accounts, the default ticked", fn: () => {
         const rows = [...document.querySelectorAll(".set-body .acct-row")];
-        return rows.length === 4 && rows[0].textContent.includes("dom@example.com") && rows[0].textContent.includes("Max")
+        return rows.length === 6 && rows[0].textContent.includes("dom@example.com") && rows[0].textContent.includes("Max")
           && rows[0].textContent.includes("Session 62% used · resets") && !!rows[0].querySelector(".acct-on") && !rows[0].querySelector(".acct-remove")
-          && rows[1].querySelector(".chip-btn")?.textContent === "Use" && rows[2].textContent.includes("Billed by the token");
+          && rows[1].querySelector(".chip-btn")?.textContent === "Use" && rows[2].textContent.includes("Billed by the token")
+          && rows[4].textContent.includes("dom@work.example") && rows[4].textContent.includes("Pro");
       } },
-      { check: "a login can be added where the provider takes several, and only there", fn: () => document.querySelectorAll(".set-body .acct-add").length === 1 },
+      { check: "a login can be added where the provider takes several, and only there", fn: () => document.querySelectorAll(".set-body .acct-add").length === 2 },
       { run: () => document.querySelectorAll(".set-body .acct-row")[1].querySelector(".chip-btn").click() },
       { wait: 200, check: "Use makes it the one new chats start on", fn: () => {
         const sent = window.__http.find((r) => r.method === "POST" && r.path === "accounts/default");
@@ -718,12 +722,12 @@
       { click: ".set-body .acct-add" },
       { wait: 200, check: "a sign-in under way says it waits on the browser, with its page and a way out", fn: () => {
         const row = document.querySelector(".set-body .acct-wait");
-        return !!row && !document.querySelector(".set-body .acct-add") && [...row.querySelectorAll("button")].map((b) => b.textContent).join() === "Open page,Cancel";
+        return !!row && document.querySelectorAll(".set-body .acct-add").length === 1 && [...row.querySelectorAll("button")].map((b) => b.textContent).join() === "Open page,Cancel";
       } },
       { run: () => document.querySelector(".acct-wait button").click() },
       { wait: 50, check: "Open page opens it in the browser again", fn: () => (window.__urls ?? []).join() === "https://claude.ai/oauth/authorize?code=true" },
       { run: () => document.querySelector(".acct-wait button:last-child").click() },
-      { wait: 250, check: "Cancel gives it up and the button is back", fn: () => !document.querySelector(".set-body .acct-wait") && !!document.querySelector(".set-body .acct-add")
+      { wait: 250, check: "Cancel gives it up and the button is back", fn: () => !document.querySelector(".set-body .acct-wait") && document.querySelectorAll(".set-body .acct-add").length === 2
         && window.__http.some((r) => r.path === "accounts/login/cancel" && r.body.provider === "claude") },
       { run: () => { const i = document.querySelector(".acct-key"); i.value = "what-is-this"; i.dispatchEvent(new Event("input")); } },
       { check: "a key nobody's says nothing yet", fn: () => document.querySelector(".acct-found").textContent === "" && !document.querySelector(".acct-key-row .primary").disabled },
@@ -759,6 +763,26 @@
       { run: () => [...document.querySelectorAll("#popover .provider-tab")].find((t) => t.textContent === "Claude").click() },
       { wait: 400, check: "and back on its own tab the menu is as it was, the new login named", fn: () => !document.querySelector("#popover").hidden
         && document.querySelector("#popover .model-list:not([hidden]) .login-row").textContent.startsWith("API key ····4f2a") },
+    ] },
+    // Two Codex logins whose plans have different models: the list is the picked one's, and a model it hasn't got moves on.
+    loginmodels: { ...base, http: { "GET models": (query) => {
+      const luna = { id: "gpt-6-luna", label: "GPT-6 Luna", description: "Fast and affordable" }, all = [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra", description: "Most capable" }, luna];
+      const plus = { id: "main", provider: "codex", kind: "login", label: "dom@example.com", plan: "Plus", default: true, models: all };
+      return { tabs: [{ tab: "Codex", provider: "codex", models: all, account: plus, accounts: [plus, { ...plus, id: "f1", label: "dom@work.example", plan: "Free", default: false, models: [luna] }], can_add: { login: true, key: false } }],
+        efforts: ["low", "medium"].map((e) => ({ id: e, label: e, description: "" })), current: query?.model || "gpt-6.3-astra", effort: "medium" };
+    } }, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 200, check: "the Plus login lists both models", fn: () => document.querySelectorAll("#popover .model-item").length === 2 },
+      { run: () => { document.querySelector("#popover .model-list:not([hidden]) .login-row").click(); } },
+      { wait: 100, run: () => document.querySelectorAll("#popover .login-picker .login-item")[1].click() },
+      { wait: 400, check: "the Free one lists its own, on the one it has, and only the account is sent", fn: () => {
+        const items = [...document.querySelectorAll("#popover .model-item")];
+        return items.length === 1 && items[0].classList.contains("on") && items[0].textContent.startsWith("GPT-6 Luna") && sentOf("account")[0]?.account === "f1" && !sentOf("model").length;
+      } },
+      { run: () => { document.querySelector("#popover .model-list:not([hidden]) .login-row").click(); } },
+      { wait: 100, run: () => document.querySelectorAll("#popover .login-picker .login-item")[0].click() },
+      { wait: 400, check: "back on Plus both are there and the pick stays", fn: () => document.querySelectorAll("#popover .model-item").length === 2
+        && document.querySelector("#popover .model-item.on").textContent.startsWith("GPT-6 Luna") },
     ] },
     // The pictures of it are scenes of their own, a step or two long: on the harness's virtual clock a menu's
     // opening never plays out in a long scene, and the shot would catch it still invisible.

@@ -1622,6 +1622,8 @@ function popover(anchor: HTMLElement, content: HTMLElement, width = 320, align: 
 interface ModelLogins {
   can(provider: string): boolean;
   pick(provider: string, account: string): void;
+  /** The account picked hasn't the model: the menu is on `model` now, and `apply` picks it like a click would. */
+  moved(model: string, effort: string, apply: () => void): void;
   manage(): void;
   /** Whose pick it is, as the picker's heading says it: "this chat", "the new chat". */
   whose: string;
@@ -1743,8 +1745,8 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
         if (a.id !== tab.account.id) {
           tab.account = a;
           logins!.pick(tab.provider, a.id);
-          const fresh = loginRow(tab);
-          row.replaceWith(fresh);
+          if (Array.isArray(a.models)) useModels(tab, a.models);
+          else row.replaceWith(loginRow(tab));
         }
         close();
       };
@@ -1796,15 +1798,25 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     list.classList.add(dir);
     placeMarker();
   };
-  tabs.forEach((tab, i) => {
-    const t = el("button", "provider-tab" + (i === shown ? " on" : ""), tab.tab);
-    t.onclick = (ev) => { ev.stopPropagation(); show(i); };
-    bar.append(t);
-    tabBtns.push(t);
-    const list = el("div", "model-list");
-    list.hidden = i !== shown;
-    // Left on, the slide would play again whenever the list is put back (from the logins) or copied (closing).
-    list.onanimationend = (ev) => { if (ev.target === list) list.classList.remove("from-right", "from-left"); };
+  // Another account's plan may have other models: the list becomes that one's. A model it hasn't got moves to its
+  // first, as the computer does with an open chat's; the new chat's is picked here.
+  const useModels = (tab: Json, models: Json[]) => {
+    const had = (tab.models as Json[]).some((m) => m.id === model);
+    tab.models = models;
+    const moved = had && models.length > 0 && !models.some((m) => m.id === model);
+    if (moved) model = models[0].id;
+    fill(tab, listOf[tabs.indexOf(tab)]);
+    if (!moved) return;
+    const now = model;
+    levels(now).then((next) => {
+      if (model !== now) return;
+      lastEfforts = next.efforts ?? [];
+      if (!lastEfforts.some((e) => e.id === effort)) effort = next.effort ?? lastEfforts[0]?.id ?? effort;
+      ease(() => drawEfforts(lastEfforts));
+    }).catch(() => { /* keep the old levels */ }).finally(() => { if (model === now) logins!.moved(model, effort, apply); });
+  };
+  const fill = (tab: Json, list: HTMLElement) => {
+    list.replaceChildren();
     if (tab.account) list.append(loginRow(tab));
     for (const m of tab.models ?? []) {
       const b = el("button", "menu-item model-item" + (m.id === model ? " on" : ""));
@@ -1829,6 +1841,17 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
       };
       list.append(b);
     }
+  };
+  tabs.forEach((tab, i) => {
+    const t = el("button", "provider-tab" + (i === shown ? " on" : ""), tab.tab);
+    t.onclick = (ev) => { ev.stopPropagation(); show(i); };
+    bar.append(t);
+    tabBtns.push(t);
+    const list = el("div", "model-list");
+    list.hidden = i !== shown;
+    // Left on, the slide would play again whenever the list is put back (from the logins) or copied (closing).
+    list.onanimationend = (ev) => { if (ev.target === list) list.classList.remove("from-right", "from-left"); };
+    fill(tab, list);
     lists.append(list);
     listOf.push(list);
   });
@@ -1858,8 +1881,9 @@ async function openModels() {
   // A draft's own picks stand in for the defaults the computer answered with.
   if (forDraft) for (const tab of data.tabs ?? []) {
     const mine = (tab.accounts ?? []).find((a: Json) => a.id === draft!.accounts?.[tab.provider]);
-    if (mine) tab.account = mine;
+    if (mine) { tab.account = mine; tab.models = mine.models ?? tab.models; }
   }
+  const own = modelProvider(data, data.current);  // settled now: a pick of account can take the model off its list
   modelMenu($("model"), data, (model) => http("GET", "models", forDraft ? { model } : { chat: chat!, model }), (model, effort, label) => {
     if (forDraft) {
       if (!draft) return;
@@ -1872,13 +1896,18 @@ async function openModels() {
     }
   }, {
     // A chat picks among its own provider's accounts (another provider's come with a switch to it); a new chat among any.
-    can: (provider) => forDraft || provider === modelProvider(data, data.current),
+    can: (provider) => forDraft || provider === own,
     pick: (provider, account) => {
       if (!forDraft) { send({ type: "account", chat, account }); return; }
       if (!draft) return;
       (draft.accounts ??= {})[provider] = account;
-      draft.provider ??= modelProvider(data, data.current);
+      draft.provider ??= own;
       usage.followChat();  // …and the picked account's
+    },
+    // An open chat's model is moved by the computer, with the account; sending it again would switch it twice.
+    moved: (model, effort, apply) => {
+      if (forDraft) apply();
+      else { data.current = model; data.effort = effort; }
     },
     manage: () => settings.open("accounts"),
     whose: forDraft ? "the new chat" : "this chat",

@@ -262,10 +262,10 @@ def tier(model: str) -> str:
 def auto_model(provider: str, level: str = "heavy") -> str:
     """The model automatic selection uses for `provider` at a tier: its best listed match. Heavy falls
     back to the provider's default; light returns "" where the provider has no cheap model to trust."""
-    from vision.models import _LISTS, provider_default
+    from vision.models import listed, provider_default
 
     for want in AUTO_PICKS[level].get(provider, ()):
-        for m in _LISTS.get(provider) or []:
+        for m in listed(provider):
             if m.alias == want or want in m.alias.split("-"):
                 return m.alias
     return provider_default(provider) if level == "heavy" else ""
@@ -275,7 +275,14 @@ _codex_seen: tuple[float, dict | None] = (0.0, None)
 
 
 def codex_limits() -> dict | None:
-    """The newest rate_limits Codex wrote to any session (a local read, cached a minute)."""
+    """The newest rate_limits Codex wrote to any session (a local read, cached a minute). With several
+    accounts, the default one's (what a worker starts on): a session does not say whose limits it holds."""
+    from vision import accounts
+
+    if accounts.saved("codex"):
+        from vision.codex import kept_limits
+
+        return (kept_limits() or {}).get("rate_limits")
     global _codex_seen
     import glob
     import json

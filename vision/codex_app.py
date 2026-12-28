@@ -359,7 +359,7 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
                 state["error"] = (err.get("message") if isinstance(err, dict) else str(err or "")) or ""
 
     sandbox = sandbox_for(brain.cfg)
-    rpc = AppServerTurn(brain.codex, brain.workdir, brain_env("codex", getattr(brain, "chat_id", ""), denied=turn_denied(brain)), brain.cfg.stall_s)
+    rpc = AppServerTurn(brain.codex, brain.workdir, brain_env("codex", getattr(brain, "chat_id", ""), brain.cfg.account, denied=turn_denied(brain)), brain.cfg.stall_s)
     with brain._lock:
         brain._rpc = rpc
     try:

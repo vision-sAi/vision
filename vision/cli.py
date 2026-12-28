@@ -668,7 +668,7 @@ def _usage_brain(cfg: Config, brain, provider: str | None):
 
     from vision.brain import create_brain
 
-    return create_brain(replace(cfg.brain, model=provider_default(provider)), continue_session=True)
+    return create_brain(replace(cfg.brain, model=provider_default(provider), account=""), continue_session=True)
 
 
 def _usage_selection(cfg: Config, brain, provider: str | None, full: bool = False):
@@ -929,7 +929,7 @@ def _menu_commands(cfg: Config, brain_ref: Callable[[], object]) -> list[SlashCo
     return [
         SlashCommand("model", "switch model for this session", models),
         SlashCommand("providers", "which providers /model offers", lambda: [(n, "") for n in providers_registry()]),
-        SlashCommand("login", "which account this chat runs on; add a login or an API key", lambda: [("add", "sign in to another account"), ("claude", "Claude's accounts")]),
+        SlashCommand("login", "which account this chat runs on; add a login or an API key", lambda: [("add", "sign in to another account"), ("claude", "Claude's accounts"), ("codex", "Codex's accounts")]),
         SlashCommand("effort", "reasoning effort for this session", efforts),
         SlashCommand("fast", "toggle faster, higher-usage inference", lambda: [("on", "use the fast service tier"), ("off", "use standard inference")]),
         SlashCommand("default", "choose and save the default model + effort", lambda: [("reset", f"back to {FACTORY_LABEL}")]),
@@ -1879,7 +1879,10 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         transcript = _handoff_text(brain, history)
 
         def make_brain(pick):
+            from vision import accounts
+
             bc = copy.deepcopy(cfg.brain)
+            bc.account = accounts.carried(bc.account, bc.model, pick.model)
             bc.model, bc.effort = pick.model, pick.effort
             bc.mode = "plan"  # read-only: two brains at once must not both edit the working tree
             bc.keep_alive_s = 0  # one turn, then gone
@@ -2017,10 +2020,12 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             records = turn_journal.read()
             brain.switch_account(account, _handoff_text(brain, recover(records)["history"] if records else None))
             journal_event("account", account=account)
+            if moved := getattr(brain, "moved", ""):
+                journal_event("model", model=cfg.brain.model, effort=cfg.brain.effort, session_id=brain.session_id, account=account)
             warm_brain()
             conversation.follow()  # talk mode spends the same plan
             state["quota"] = None  # the new account's figure comes with its first turn
-            note(f"account → {who['label']}" + (f" ({who['plan']})" if who["plan"] else ""))
+            note(f"account → {who['label']}" + (f" ({who['plan']})" if who["plan"] else "") + (f"; {moved}" if moved else ""))
             return True
         except Exception as e:  # noqa: BLE001
             note(f"[err]account switch failed: {e}[/err]")
@@ -3541,7 +3546,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
                     "question": f"Which {label} account should this chat use?", "header": "Account", "multiSelect": False, "other": False,
                     "options": [{"label": a["label"], "description": " · ".join(x for x in (a["plan"], "this chat" if a["id"] == current else "", "default" if a["default"] else "") if x)}
                                 for a in rows]
-                    + [{"label": ADD, "description": f"sign in to another {label} account in the browser (an API key: /login <key>)"}],
+                    + [{"label": ADD, "description": f"sign in to another {label} account in the browser" + (" (an API key: /login <key>)" if prov.REGISTRY[provider].key_env else "")}],
                 }
 
                 def picked(answers):

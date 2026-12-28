@@ -222,7 +222,7 @@ REGISTRY: dict[str, Provider] = {p.name: p for p in (
         "codex", "Codex", "Codex", "via Codex CLI · ChatGPT Subscription",
         "install the Codex CLI (npm i -g @openai/codex), then run `codex login`",
         "vision.codex:CodexBrain", "OpenAI Codex",
-        cli="codex", home_env="CODEX_HOME", npm_package="@openai/codex", reads_instructions=("AGENTS.md",),
+        cli="codex", home_env="CODEX_HOME", logins=True, npm_package="@openai/codex", reads_instructions=("AGENTS.md",),
         install_hint="npm i -g @openai/codex, then run `codex login`", models_args=("debug", "models"),
         install_cmd="npm i -g @openai/codex", install_needs="npm", login_cmd=("codex", "login"),
         has_usage=True, banked_resets=True, conversation="vision.codex_voice:CodexConversation",
@@ -513,18 +513,26 @@ def forget_ready() -> None:
         _ready_cache.clear()
 
 
-def model_tabs(cfg, *, setup_rows: bool = True, stale: bool = False) -> list[tuple[str, list, str]]:
+def model_tabs(cfg, *, setup_rows: bool = True, stale: bool = False, brain=None) -> list[tuple[str, list, str]]:
     """/model's tabs: every enabled provider, its models when it is ready, else (setup_rows) one row that
     says how to set it up. Without setup_rows (the phone, which cannot install anything) a provider
-    that is not ready is left out. `stale` is ready()'s: open at once on the last answers."""
+    that is not ready is left out. `stale` is ready()'s: open at once on the last answers. `brain`: the
+    chat's BrainConfig (else cfg's own), whose account decides what its provider's tab lists; another
+    provider's tab lists what its default account has."""
     from vision import clis
-    from vision.models import MODEL_TABS
+    from vision.models import MODEL_TABS, _LISTS, listed, provider_for
+
+    brain = brain or getattr(cfg, "brain", None)
+    own = provider_for(brain.model) if brain is not None else ""
 
     clis.follow_claude()
     rows_by_label = {tab: (rows, note) for tab, rows, note in MODEL_TABS}
     tabs = []
     for p in enabled(cfg):
         rows, note = rows_by_label.get(p.label, ([], p.note))
+        models = listed(p.name, brain.account if p.name == own else "")
+        if models and models is not _LISTS.get(p.name):
+            rows = [(m.alias, m.label, m.description) for m in models]
         up = ready(p.name, cfg, stale=stale)
         if up and rows:
             tabs.append((p.label, rows, note))

@@ -3,8 +3,8 @@
 A provider's CLI knows one login, the one in its own config folder. Vision keeps the others beside it:
 
 - A login is a config folder of its own (DATA_DIR/accounts/<provider>/<id>), which the CLI is pointed at
-  for that account's turns (Provider.home_env; Claude Code documents this as the way to stay signed in to
-  several accounts). The folder shares everything but the sign-in with the CLI's own: sessions, settings,
+  for that account's turns (Provider.home_env: CLAUDE_CONFIG_DIR, which Claude Code documents as the way to
+  stay signed in to several accounts, and CODEX_HOME). The folder shares everything but the sign-in with the CLI's own: sessions, settings,
   skills and plugins are links back to it (sync_home), so a chat is the same Claude on another plan and
   its conversation can be resumed after a switch.
 - A key is an API key the CLI reads from its environment (Provider.key_env), in the CLI's own folder.
@@ -20,6 +20,7 @@ becomes an account here; one for a hosted API (OpenRouter, OpenAI, Groq, xAI) be
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -40,14 +41,21 @@ FILE = DATA_DIR / "accounts.json"
 
 # What a turn on a picked login must not find in its environment: each outranks the stored login, so the
 # chat would run (and bill) as something other than the account it shows.
-AUTH_ENV = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")}
+AUTH_ENV = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"),
+            "codex": ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")}
 # What outranks the key in key_env.
 OVER_KEY = {"claude": ("ANTHROPIC_AUTH_TOKEN",)}
 # What an account's folder shares with the CLI's own, by name. A list of what is shared rather than of
-# what is not: a file a later CLI adds for the sign-in must never be shared by default.
+# what is not: a file a later CLI adds for the sign-in must never be shared by default. The first folder is
+# the sessions'. Codex's .sandbox* and cap_sid are its Windows sandbox: the machine has one set of sandbox
+# users, so a folder that set up its own would change their passwords under the other's. Its SQLite files stay
+# apart: it fills them from the sessions as it needs them (0.180: a thread goes to another folder and back whole).
 SHARED = {"claude": (("projects", "skills", "plugins", "agents", "commands", "rules", "output-styles", "file-history",
                       "tasks", "todos", "plans"),
-                     ("settings.json", "CLAUDE.md", "keybindings.json"))}
+                     ("settings.json", "CLAUDE.md", "keybindings.json")),
+          "codex": (("sessions", "archived_sessions", "skills", "plugins", "prompts", "rules", "thread-writer-locks",
+                     ".sandbox", ".sandbox-bin", ".sandbox-secrets"),
+                    ("config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json", "cap_sid"))}
 # The first Claude Code that continues a session on another sign-in when told to (--allow-account-switch).
 CLAUDE_SWITCH_CLI = (2, 1, 341)
 
@@ -120,6 +128,15 @@ def resolve(provider: str, account: str = "") -> str:
     return default_id(provider)
 
 
+def carried(account: str, model: str, to_model: str) -> str:
+    """The account a copy of a chat's settings runs on when its model changes (a worker, a comparison): the
+    chat's own on the same provider, else "" (the other one's default). An id means nothing to another
+    provider, and MAIN would mean the wrong thing."""
+    from vision.models import provider_for
+
+    return account if provider_for(model) == provider_for(to_model) else ""
+
+
 # ---------------------------------------------------------------- who an account is
 def main_home(provider: str) -> str:
     """The CLI's own config folder."""
@@ -173,8 +190,56 @@ def _claude_identity(home: str | None) -> dict:
     return found
 
 
+CODEX_PLANS = {"prolite": "Pro Lite", "edu": "Edu"}  # the ones capitalising does not spell
+
+
+def _codex_identity(home: str | None) -> dict:
+    """Who is signed in to a Codex folder (None: its own), from the login it keeps there, as
+    _claude_identity gives it. {} when nobody is, or when the login is in the system's keyring."""
+    path = os.path.join(home or main_home("codex"), "auth.json")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return {}
+    hit = _identities.get(path)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    found = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            auth = json.load(f)
+        token = (auth.get("tokens") or {}).get("id_token") or ""
+        if token:
+            body = token.split(".")[1]  # only read for the name on it: Codex is who checks the token
+            who = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+            chatgpt = who.get("https://api.openai.com/auth") or {}
+            plan = str(chatgpt.get("chatgpt_plan_type") or "")
+            # One person can be in several workspaces, each with limits of its own: both make the account.
+            ids = [str(x) for x in (chatgpt.get("chatgpt_account_id"), chatgpt.get("chatgpt_user_id") or who.get("sub")) if x]
+            found = {"uid": ":".join(ids) or str(who.get("email") or ""), "label": str(who.get("email") or "ChatGPT account"),
+                     "plan": CODEX_PLANS.get(plan) or plan.replace("_", " ").title()}
+        elif auth.get("OPENAI_API_KEY"):
+            found = {"uid": "", "label": _tail(auth["OPENAI_API_KEY"]), "plan": "Pay per use"}
+    except (OSError, ValueError, IndexError, AttributeError, TypeError):
+        found = {}
+    _identities[path] = (mtime, found, time.monotonic())
+    return found
+
+
+def _codex_keyring() -> bool:
+    """Codex is set to keep its logins in the system's keyring, where Vision cannot see whose they are."""
+    import tomllib
+
+    try:
+        with open(os.path.join(main_home("codex"), "config.toml"), "rb") as f:
+            return tomllib.load(f).get("cli_auth_credentials_store") in ("keyring", "auto")
+    except (OSError, ValueError):
+        return False
+
+
 def identity(provider: str, home: str | None) -> dict:
-    return _claude_identity(home) if provider == "claude" else {}
+    read = {"claude": _claude_identity, "codex": _codex_identity}.get(provider)
+    return read(home) if read else {}
 
 
 def _tail(key: str) -> str:
@@ -198,7 +263,7 @@ def describe(provider: str, account: str = "") -> dict:
     who = identity(provider, None)
     if who:
         return {**row, "label": who["label"], "plan": who["plan"]}
-    if provider == "claude":
+    if provider == "claude" or (provider == "codex" and not _codex_keyring()):
         return {**row, "kind": "none", "label": "Not signed in"}
     return {**row, "label": f"{p.label if p else provider} login"}  # a CLI whose login Vision cannot read the name of
 
@@ -209,6 +274,10 @@ def listing(provider: str) -> list[dict]:
     rows = [describe(provider, MAIN)] + [describe(provider, a["id"]) for a in saved(provider)]
     if rows[0]["kind"] == "none" and len(rows) > 1:
         rows = rows[1:]
+    names = [r["label"] for r in rows]
+    for r in rows:  # one e-mail in two workspaces: the plan tells them apart (the pickers go by the label)
+        if names.count(r["label"]) > 1 and r["plan"]:
+            r["label"] = f"{r['label']} ({r['plan']})"
     default = default_id(provider)
     return [{**r, "default": r["id"] == default} for r in rows]
 
@@ -375,6 +444,12 @@ def _signed_in(provider: str, home: str) -> bool:
                 return bool(status["loggedIn"])
         except Exception:  # noqa: BLE001  an old CLI, or one that would not start: the file says
             pass
+    elif provider == "codex":
+        try:
+            return subprocess.run([find_cli(provider), "login", "status"], capture_output=True, timeout=30,
+                                  env=_auth_env(provider, home), stdin=subprocess.DEVNULL).returncode == 0
+        except Exception:  # noqa: BLE001
+            pass
     return bool(identity(provider, home))
 
 
@@ -485,6 +560,9 @@ def add_login(provider: str, timeout: float = 600, on_line=None) -> dict:
     except BaseException:
         _remove_home(home)
         raise
+    from vision.clis import refresh_account_models
+
+    refresh_account_models(provider, account)  # what its plan can run, before the first menu is opened on it
     return describe(provider, account)
 
 
@@ -522,11 +600,13 @@ def remove(provider: str, account: str) -> bool:
             data["default"].pop(provider)
         _save(data)
     if gone.get("kind") == "login" and gone.get("home"):
-        if provider == "claude" and sys.platform == "darwin":  # the login itself is in the Keychain there
+        # A login kept outside the folder (the Mac's Keychain, Codex's keyring) is taken out by the CLI.
+        logout = ["auth", "logout"] if provider == "claude" and sys.platform == "darwin" else ["logout"] if provider == "codex" and _codex_keyring() else None
+        if logout:
             from vision.clis import find_cli
 
             try:
-                subprocess.run([find_cli(provider), "auth", "logout"], capture_output=True, timeout=30,
+                subprocess.run([find_cli(provider), *logout], capture_output=True, timeout=30,
                                env=_auth_env(provider, gone["home"]), stdin=subprocess.DEVNULL)
             except Exception:  # noqa: BLE001
                 pass

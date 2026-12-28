@@ -87,7 +87,7 @@ function loginRow(host: SettingsHost, p: Json, busy: boolean, page: string): HTM
   if (busy) {
     const row = el("div", "set-row acct-wait");
     const text = el("div", "set-text");
-    text.append(el("div", "", "Waiting for the browser"), el("div", "dim small", "Sign in there as the other account and approve Claude Code."));
+    text.append(el("div", "", "Waiting for the browser"), el("div", "dim small", `Sign in there as the other account and approve ${p.provider === "claude" ? "Claude Code" : p.label}.`));
     const side = el("div", "set-buttons");
     if (page) {
       const open = el("button", "chip-btn bordered", "Open page");

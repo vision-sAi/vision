@@ -143,8 +143,11 @@ def claude_login_status(thorough: bool = False, timeout: float = 120, account: s
     return False, _short(r.stderr or r.stdout)
 
 
-def codex_login_status(thorough: bool = False, timeout: float = 30) -> tuple[bool, str]:
-    r = subprocess.run([find_cli("codex"), "login", "status"], capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace")
+def codex_login_status(thorough: bool = False, timeout: float = 30, account: str = "") -> tuple[bool, str]:
+    from vision import accounts
+
+    r = subprocess.run([find_cli("codex"), "login", "status"], capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace",
+                       env=accounts.turn_env(dict(os.environ), "codex", account))
     return r.returncode == 0, _short(r.stdout or r.stderr) or ("authenticated" if r.returncode == 0 else "")
 
 
@@ -594,7 +597,27 @@ def refresh_cli_models(provider: str) -> bool:
     """A CLI that rewrites its own models cache when asked (Provider.models_args), then re-read it."""
     subprocess.run([find_cli(provider), *_registry.get(provider).models_args], capture_output=True, timeout=60,
                    env=_env(), stdin=subprocess.DEVNULL, cwd=os.path.expanduser("~"))
+    from vision import accounts
+
+    for a in accounts.saved(provider):  # each login has a list of its own
+        refresh_account_models(provider, a["id"], reload=False)
     return models.reload_cli_cache(provider)
+
+
+def refresh_account_models(provider: str, account: str, *, reload: bool = True) -> None:
+    """Have the CLI write the models list of one saved login, in its own folder. Never raises. Off under tests."""
+    from vision import accounts
+
+    p = _registry.get(provider)
+    if not models.CATALOGUES_ON or p is None or not p.models_args or not accounts.home_of(provider, account):
+        return
+    try:
+        subprocess.run([find_cli(provider), *p.models_args], capture_output=True, timeout=60,
+                       env=accounts.turn_env(_env(), provider, account), stdin=subprocess.DEVNULL, cwd=os.path.expanduser("~"))
+    except Exception:  # noqa: BLE001 - offline, signed out: that account keeps the list it has
+        pass
+    if reload:
+        models.reload_cli_cache(provider)
 
 
 def refresh_models_soon(providers=None, *, max_age: float = MODELS_TTL) -> None:

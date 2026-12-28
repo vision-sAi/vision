@@ -491,14 +491,14 @@ def _claude_forget(account: str = "") -> None:
         pass
 
 
-def use_codex_reset(credit_id: str | None = None) -> dict:
+def use_codex_reset(credit_id: str | None = None, account: str = "") -> dict:
     """Codex's own reset spend, through `codex app-server`; without a credit id the backend picks."""
     import uuid
 
-    from vision.codex import CodexError, consume_reset_credit, find_codex
+    from vision.codex import CodexError, account_env, consume_reset_credit, find_codex
 
     try:
-        outcome = consume_reset_credit(find_codex(), str(uuid.uuid4()), credit_id)
+        outcome = consume_reset_credit(find_codex(), str(uuid.uuid4()), credit_id, env=account_env(account))
     except CodexError as e:
         return {"ok": False, "outcome": "error", "message": str(e)}
     messages = {

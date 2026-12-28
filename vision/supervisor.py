@@ -576,7 +576,10 @@ def worker_config(base, model: str | None, effort: str | None, denied: list[str]
     extra = [d for d in (denied or []) if d not in base.denied_tools]
     changes = {"denied_tools": list(base.denied_tools) + extra}
     if model:
+        from vision import accounts
+
         changes["model"] = model
+        changes["account"] = accounts.carried(base.account, base.model, model)
     if effort:
         changes["effort"] = effort
     cfg = dataclasses.replace(base, **changes)
