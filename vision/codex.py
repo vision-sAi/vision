@@ -271,6 +271,7 @@ class CodexBrain:
         self._rpc = None  # the running turn's app-server (vision.codex_app.AppServerTurn), for steer and cancel
         self._cancelled_app = False
         self.switched = False  # the thread was last run under another account's sign-in (switch_account)
+        self.moved = ""  # what the last switch of account did to the model, for the chat to say
         self._switch_transcript: str | None = None
         self._ran_since: float | None = None  # when this brain's first turn on its current account began
 
@@ -310,7 +311,10 @@ class CodexBrain:
         """Run on another account (accounts.py) from the next turn on. The accounts share their threads, so
         the conversation is resumed under the new sign-in; where Codex will not have that, the next turn
         starts a fresh thread from `transcript`, the conversation so far (see ask)."""
+        from vision.models import fit_account
+
         self.cfg.account = account
+        self.moved = fit_account(self.cfg)  # another plan may not have the model: the note says what it runs on now
         self.switched = True
         self._switch_transcript = transcript
         self._ran_since = None  # the limits in the thread so far are the other account's

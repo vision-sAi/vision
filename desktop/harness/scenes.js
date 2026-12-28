@@ -764,6 +764,26 @@
       { wait: 400, check: "and back on its own tab the menu is as it was, the new login named", fn: () => !document.querySelector("#popover").hidden
         && document.querySelector("#popover .model-list:not([hidden]) .login-row").textContent.startsWith("API key ····4f2a") },
     ] },
+    // Two Codex logins whose plans have different models: the list is the picked one's, and a model it hasn't got moves on.
+    loginmodels: { ...base, http: { "GET models": (query) => {
+      const luna = { id: "gpt-6-luna", label: "GPT-6 Luna", description: "Fast and affordable" }, all = [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra", description: "Most capable" }, luna];
+      const plus = { id: "main", provider: "codex", kind: "login", label: "dom@example.com", plan: "Plus", default: true, models: all };
+      return { tabs: [{ tab: "Codex", provider: "codex", models: all, account: plus, accounts: [plus, { ...plus, id: "f1", label: "dom@work.example", plan: "Free", default: false, models: [luna] }], can_add: { login: true, key: false } }],
+        efforts: ["low", "medium"].map((e) => ({ id: e, label: e, description: "" })), current: query?.model || "gpt-6.3-astra", effort: "medium" };
+    } }, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 200, check: "the Plus login lists both models", fn: () => document.querySelectorAll("#popover .model-item").length === 2 },
+      { run: () => { document.querySelector("#popover .model-list:not([hidden]) .login-row").click(); } },
+      { wait: 100, run: () => document.querySelectorAll("#popover .login-picker .login-item")[1].click() },
+      { wait: 400, check: "the Free one lists its own, on the one it has, and only the account is sent", fn: () => {
+        const items = [...document.querySelectorAll("#popover .model-item")];
+        return items.length === 1 && items[0].classList.contains("on") && items[0].textContent.startsWith("GPT-6 Luna") && sentOf("account")[0]?.account === "f1" && !sentOf("model").length;
+      } },
+      { run: () => { document.querySelector("#popover .model-list:not([hidden]) .login-row").click(); } },
+      { wait: 100, run: () => document.querySelectorAll("#popover .login-picker .login-item")[0].click() },
+      { wait: 400, check: "back on Plus both are there and the pick stays", fn: () => document.querySelectorAll("#popover .model-item").length === 2
+        && document.querySelector("#popover .model-item.on").textContent.startsWith("GPT-6 Luna") },
+    ] },
     // The pictures of it are scenes of their own, a step or two long: on the harness's virtual clock a menu's
     // opening never plays out in a long scene, and the shot would catch it still invisible.
     loginrow: { ...base, http: LOGIN_MODELS, steps: [

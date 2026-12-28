@@ -332,6 +332,61 @@ class CodexTests(_Store):
         accounts.set_default("codex", work)
         self.assertEqual(failover.codex_limits()["primary"]["used_percent"], 5)
 
+    def catalogues(self, work: str) -> None:
+        """Each account's own models cache, as Codex writes it: the main one has two models, the other one of them."""
+        from vision import models
+
+        def write(home, *slugs):
+            rows = [{"slug": s, "display_name": s.upper(), "visibility": "list", "priority": i, "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}]}
+                    for i, s in enumerate(slugs)]
+            (Path(home) / "models_cache.json").write_text(json.dumps({"models": rows}), encoding="utf-8")
+
+        write(self.codex, "gpt-9-astra", "gpt-9-luna")
+        write(accounts.home_of("codex", work), "gpt-9-luna", "gpt-9-nova")
+        kept = list(models.CODEX_MODELS)
+        self._stack.callback(models._swap, "codex", kept)
+        self._stack.enter_context(patch.object(models, "CATALOGUES_ON", True))
+        self._stack.enter_context(patch.object(models, "CODEX_MODELS_CACHE", str(self.codex / "models_cache.json")))
+        self._stack.enter_context(patch.object(models, "LIVE", set(models.LIVE)))
+        self.assertTrue(models.reload_cli_cache("codex"))
+
+    def test_each_account_offers_the_models_its_own_plan_has(self):
+        from types import SimpleNamespace
+
+        from vision import failover, models, providers
+
+        work = self.second()
+        self.catalogues(work)
+        names = lambda account="": [m.alias for m in models.listed("codex", account)]  # noqa: E731
+        self.assertEqual((names("main"), names(work)), (["gpt-9-astra", "gpt-9-luna"], ["gpt-9-luna", "gpt-9-nova"]))
+        self.assertTrue(models.find("gpt-9-nova"))  # one only the other account has is still known by name
+        self.assertEqual(failover.auto_model("codex", "heavy"), "gpt-9-astra")
+
+        def menu(account):
+            cfg = SimpleNamespace(brain=BrainConfig(model="gpt-9-luna", account=account))
+            with patch.object(providers, "enabled", return_value=[providers.REGISTRY["codex"]]), patch.object(providers, "ready", return_value=True), \
+                    patch("vision.clis.follow_claude"):
+                return [r[0] for r in providers.model_tabs(cfg)[0][1]]
+
+        self.assertEqual(menu(work), ["gpt-9-luna", "gpt-9-nova"])
+        self.assertEqual(menu("main"), ["gpt-9-astra", "gpt-9-luna"])
+        accounts.set_default("codex", work)
+        self.assertEqual(models.provider_default("codex"), "gpt-9-luna")
+        self.assertEqual(failover.auto_model("codex", "heavy"), "gpt-9-luna")  # what a worker starts on, too
+        os.unlink(Path(accounts.home_of("codex", work)) / "models_cache.json")
+        self.assertEqual(names(work), ["gpt-9-astra", "gpt-9-luna"])  # never read: nothing is hidden
+
+    def test_a_switch_to_a_plan_without_the_model_moves_to_one_it_has(self):
+        work = self.second()
+        self.catalogues(work)
+        brain = self.brain("main", "sess-1")
+        brain.cfg.model, brain.cfg.effort = "gpt-9-astra", "medium"
+        brain.switch_account(work, "t")
+        self.assertEqual((brain.cfg.model, brain.cfg.effort, brain.session_id), ("gpt-9-luna", "medium", "sess-1"))
+        self.assertIn("isn't on this account's plan", brain.moved)
+        brain.switch_account("main", "t")
+        self.assertEqual((brain.cfg.model, brain.moved), ("gpt-9-luna", ""))  # both have it: it stays
+
     def test_a_worker_on_another_provider_starts_on_that_providers_default(self):
         from vision.supervisor import worker_config
 

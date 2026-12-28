@@ -229,12 +229,34 @@ def _codex_label(display_name: str, slug: str) -> str:
     return display_name or slug
 
 
-def _codex_models_from_cache() -> list[ModelInfo] | None:
-    """The models Codex itself lists, with their reasoning levels, from its local cache."""
-    if not CATALOGUES_ON:
-        return None
+_codex_read: dict[str, tuple[int, list[ModelInfo] | None]] = {}  # models cache file → (mtime, what it listed)
+
+
+def _codex_models_in(path: str) -> list[ModelInfo] | None:
+    """What one Codex folder's models cache lists: the models its login's plan has. Read again when it changes."""
     try:
-        with open(CODEX_MODELS_CACHE, encoding="utf-8") as f:
+        mtime = os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+    hit = _codex_read.get(path)
+    if hit is None or hit[0] != mtime:
+        hit = _codex_read[path] = (mtime, _parse_codex_cache(path))
+    return hit[1]
+
+
+def _codex_models_from_cache() -> list[ModelInfo] | None:
+    """The models Codex itself lists, with their reasoning levels, from its local cache: its own login's.
+    Another account's are listed()."""
+    return _codex_models_in(CODEX_MODELS_CACHE) if CATALOGUES_ON else None
+
+
+def _codex_cache_of(account: dict) -> str:
+    return os.path.join(account.get("home") or "", "models_cache.json")
+
+
+def _parse_codex_cache(path: str) -> list[ModelInfo] | None:
+    try:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
         rows = [m for m in data.get("models", []) if m.get("visibility", "list") == "list" and m.get("slug")]
     except (OSError, ValueError, AttributeError):
@@ -530,11 +552,38 @@ def endpoint_model(alias: str) -> str:
     return rest if sep and head in _REGISTRY and not _REGISTRY[head].builtin else alias
 
 
-def provider_default(provider: str) -> str:
+def listed(provider: str, account: str = "") -> list[ModelInfo]:
+    """The models an account of a provider can run ("" = its default account). Codex lists them per login, as
+    a Free plan has fewer than a Plus; an account whose list was never read, and every other provider, has
+    the provider's whole list."""
+    everything = _LISTS.get(provider) or []
+    if provider != "codex":
+        return everything
+    from vision import accounts
+
+    if not accounts.saved("codex"):
+        return everything
+    own = accounts.get("codex", accounts.resolve("codex", account))
+    return _codex_models_in(_codex_cache_of(own) if own else CODEX_MODELS_CACHE) or everything
+
+
+def fit_account(cfg) -> str:
+    """Move a chat's settings (a BrainConfig) to a model its account can run, when the one picked is not among
+    them: that account's first. Returns the note to show, "" when nothing changed."""
+    provider = provider_for(cfg.model)
+    models = listed(provider, cfg.account)
+    if provider != "codex" or models is _LISTS.get(provider) or not cfg.model or any(m.alias == cfg.model for m in models):
+        return ""
+    was, cfg.model = cfg.model, provider_default(provider, cfg.account)
+    cfg.effort, _ = coerce_effort(cfg.model, cfg.effort)
+    return f"{model_label(was)} isn't on this account's plan; using {model_label(cfg.model)}"
+
+
+def provider_default(provider: str, account: str = "") -> str:
     """The model a provider means when none is named: for Claude the one Claude Code itself starts on,
     else the provider's first listed model (Codex's own priority order, Grok's newest, whatever the local
-    server serves)."""
-    models = _LISTS.get(provider) or []
+    server serves). `account`: whose list, for a provider with several ("" = its default one's)."""
+    models = listed(provider, account)
     preferred = _REGISTRY[provider].default_model if provider in _REGISTRY else ""
     for alias in ((_CLAUDE_OWN_DEFAULT[0] if provider == "claude" else ""), preferred):
         if alias and any(m.alias == alias for m in models):
@@ -558,7 +607,15 @@ def find(alias: str) -> ModelInfo | None:
     for m in MODELS:
         if m.alias == a:
             return m
-    return None
+    return _only_on_an_account(a) if CATALOGUES_ON and a.startswith(("gpt-", "codex-")) else None
+
+
+def _only_on_an_account(alias: str) -> ModelInfo | None:
+    """A Codex model that its own login does not list and another account does. (Looked up when asked: accounts.py
+    reads the config, which reads this module, so its accounts cannot be in the lists from the start.)"""
+    from vision import accounts
+
+    return next((m for a in accounts.saved("codex") for m in _codex_models_in(_codex_cache_of(a)) or [] if m.alias == alias), None)
 
 
 def usable_model(alias: str) -> tuple[str, str]:

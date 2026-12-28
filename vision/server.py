@@ -1552,11 +1552,15 @@ class Chat:
         try:
             transcript = await loop.run_in_executor(None, _handoff_text, self.brain, history)
             await loop.run_in_executor(None, self.brain.switch_account, account, transcript)
+            moved = getattr(self.brain, "moved", "")
             if self.journal:
                 self.journal.append("account", account=account)
+                if moved:
+                    self.journal.append("model", model=self.cfg.brain.model, effort=self.cfg.brain.effort,
+                                        session_id=self.brain.session_id, account=account)
             self.conversation.follow()  # a call on this chat spends the same plan
             who = accounts.describe(provider, account)
-            self.mark(f"Now on {who['label']}" + (f" ({who['plan']})" if who["plan"] else ""))
+            self.mark(f"Now on {who['label']}" + (f" ({who['plan']})" if who["plan"] else "") + (f". {moved}." if moved else ""))
             if not during_turn:
                 warm_soon(self.brain)
             return True
@@ -2698,10 +2702,13 @@ class Hub:
         if mode:
             cfg.brain.mode = mode
         from vision import accounts
-        from vision.models import provider_for
+        from vision.models import fit_account, provider_for
 
         provider = provider_for(cfg.brain.model)
         cfg.brain.account = accounts.resolve(provider, account or cfg.brain.account) if accounts.supported(provider) else ""
+        if moved := fit_account(cfg.brain):  # the saved default may be a model this account's plan has not got
+            retired = f"{retired} {moved}".strip()
+            self.log(moved)
         return create_brain(cfg.brain, voice_mode=False, continue_session=False), cfg, retired
 
     def open_chat(self, brain=None, cfg: Config | None = None, title: str = "",
@@ -5159,10 +5166,10 @@ def create_app(hub: Hub) -> FastAPI:
             base_model, base_effort = (saved_brain_defaults() or (hub.cfg.brain.model, hub.cfg.brain.effort)) if hub.follow_defaults else (hub.cfg.brain.model, hub.cfg.brain.effort)
             if picked := hub.picked_cfg(model or base_model, effort):
                 return defaults_payload(picked.brain.model, picked.brain.effort)
-            return defaults_payload(base_model, base_effort)
+            return defaults_payload(*startable(base_model, base_effort))
         tabs = [
             {"tab": tab, "models": [{"id": v, "label": label, "description": desc} for v, label, desc in entries], **tab_account(tab, c)}
-            for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False, stale=True)  # enabled + set up: the phone can't install
+            for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False, stale=True, brain=c.cfg.brain if isinstance(c, Chat) else None)  # enabled + set up: the phone can't install
         ]
         # `model`: one being looked at in the picker, so its own levels show before the switch is made.
         shown = model if model and find(model) else c.model_id
@@ -5173,9 +5180,17 @@ def create_app(hub: Hub) -> FastAPI:
     def tab_account(tab: str, c=None) -> dict:
         """What a /model tab says of its provider's login: {"provider", "account" (the one the chat is on
         when the tab is its own provider's, else the one a chat would start on; None when there is no
-        login to name), "accounts" (every one to pick from, for a provider that can have several)}."""
+        login to name), "accounts" (every one to pick from, for a provider that can have several; with its
+        own "models" where the accounts' plans differ in them)}."""
         from vision import accounts
+        from vision.models import listed
         from vision.providers import enabled
+
+        def own_models(provider: str, a: dict) -> dict:
+            if provider != "codex" or not accounts.saved(provider):
+                return {}
+            rows = listed(provider, a["id"])
+            return {"models": [{"id": m.alias, "label": m.label, "description": m.description} for m in rows]}
 
         p = next((p for p in enabled(hub.cfg) if p.label == tab), None)
         if p is None:
@@ -5185,9 +5200,19 @@ def create_app(hub: Hub) -> FastAPI:
                 return {"provider": p.name, "account": accounts.endpoint_account(p.name)}
             mine = c is not None and c.provider == p.name and isinstance(c, Chat)
             return {"provider": p.name, "account": chat_account(c.brain) if mine else accounts.describe(p.name),
-                    "accounts": accounts.listing(p.name), "can_add": {"login": p.logins, "key": bool(p.key_env)}}
+                    "accounts": [{**a, **own_models(p.name, a)} for a in accounts.listing(p.name)], "can_add": {"login": p.logins, "key": bool(p.key_env)}}
         except Exception:  # noqa: BLE001  (a state file half written): the models must still be listed
             return {"provider": p.name, "account": None}
+
+    def startable(model: str, effort: str) -> tuple[str, str]:
+        """The saved default as a new chat would really start: on a model its provider's default account has."""
+        from dataclasses import replace
+
+        from vision.models import fit_account
+
+        brain = replace(hub.cfg.brain, model=model, effort=effort, account="")
+        fit_account(brain)
+        return brain.model, brain.effort
 
     def defaults_payload(model: str, effort: str) -> dict:
         from vision.models import effort_choices
@@ -5211,7 +5236,7 @@ def create_app(hub: Hub) -> FastAPI:
 
             clis.follow_claude(wait=3)  # as in /models
             model, effort = saved_brain_defaults() or (hub.cfg.brain.model, hub.cfg.brain.effort)
-            return defaults_payload(model, effort)
+            return defaults_payload(*startable(model, effort))
 
         return await asyncio.get_running_loop().run_in_executor(None, read)
 

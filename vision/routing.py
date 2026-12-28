@@ -85,9 +85,9 @@ def agent_model(cfg: RouterConfig, agent: str) -> str:
     if model:
         return model
     if name == "codex":
-        from vision.models import CODEX_MODELS
+        from vision.models import provider_default
 
-        return CODEX_MODELS[0].alias if CODEX_MODELS else ""
+        return provider_default("codex")
     if name == "opus":
         return "opus"
     return ""

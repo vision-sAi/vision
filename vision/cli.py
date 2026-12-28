@@ -2020,10 +2020,12 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             records = turn_journal.read()
             brain.switch_account(account, _handoff_text(brain, recover(records)["history"] if records else None))
             journal_event("account", account=account)
+            if moved := getattr(brain, "moved", ""):
+                journal_event("model", model=cfg.brain.model, effort=cfg.brain.effort, session_id=brain.session_id, account=account)
             warm_brain()
             conversation.follow()  # talk mode spends the same plan
             state["quota"] = None  # the new account's figure comes with its first turn
-            note(f"account → {who['label']}" + (f" ({who['plan']})" if who["plan"] else ""))
+            note(f"account → {who['label']}" + (f" ({who['plan']})" if who["plan"] else "") + (f"; {moved}" if moved else ""))
             return True
         except Exception as e:  # noqa: BLE001
             note(f"[err]account switch failed: {e}[/err]")

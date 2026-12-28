@@ -597,7 +597,27 @@ def refresh_cli_models(provider: str) -> bool:
     """A CLI that rewrites its own models cache when asked (Provider.models_args), then re-read it."""
     subprocess.run([find_cli(provider), *_registry.get(provider).models_args], capture_output=True, timeout=60,
                    env=_env(), stdin=subprocess.DEVNULL, cwd=os.path.expanduser("~"))
+    from vision import accounts
+
+    for a in accounts.saved(provider):  # each login has a list of its own
+        refresh_account_models(provider, a["id"], reload=False)
     return models.reload_cli_cache(provider)
+
+
+def refresh_account_models(provider: str, account: str, *, reload: bool = True) -> None:
+    """Have the CLI write the models list of one saved login, in its own folder. Never raises. Off under tests."""
+    from vision import accounts
+
+    p = _registry.get(provider)
+    if not models.CATALOGUES_ON or p is None or not p.models_args or not accounts.home_of(provider, account):
+        return
+    try:
+        subprocess.run([find_cli(provider), *p.models_args], capture_output=True, timeout=60,
+                       env=accounts.turn_env(_env(), provider, account), stdin=subprocess.DEVNULL, cwd=os.path.expanduser("~"))
+    except Exception:  # noqa: BLE001 - offline, signed out: that account keeps the list it has
+        pass
+    if reload:
+        models.reload_cli_cache(provider)
 
 
 def refresh_models_soon(providers=None, *, max_age: float = MODELS_TTL) -> None:

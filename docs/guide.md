@@ -612,6 +612,8 @@ the one picked for it, so two chats can spend two plans at the same time:
 - **Another login** of Codex works the same way, in a folder of its own that `CODEX_HOME` points at. It shares
   `~/.codex`'s sessions, `config.toml`, `AGENTS.md`, skills and Windows sandbox, so a chat keeps its thread after
   a switch; if the new account can't carry the thread on, it starts a fresh one from the transcript.
+  Each account offers the models its own plan has: a chat moved to one without its model carries on with that
+  account's first, and says so.
 - **An API key** runs Claude Code on `ANTHROPIC_API_KEY`, billed by the token, in Claude Code's own folder.
 - Paste any key and its prefix says whose it is: `sk-ant-api…` becomes a Claude account once Anthropic has
   listed its models with it (nothing is billed); `sk-or-…`, `gsk_…`, `xai-…` and other `sk-…` keys become

@@ -560,6 +560,9 @@ def add_login(provider: str, timeout: float = 600, on_line=None) -> dict:
     except BaseException:
         _remove_home(home)
         raise
+    from vision.clis import refresh_account_models
+
+    refresh_account_models(provider, account)  # what its plan can run, before the first menu is opened on it
     return describe(provider, account)
 
 
