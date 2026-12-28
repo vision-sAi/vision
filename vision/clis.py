@@ -143,8 +143,11 @@ def claude_login_status(thorough: bool = False, timeout: float = 120, account: s
     return False, _short(r.stderr or r.stdout)
 
 
-def codex_login_status(thorough: bool = False, timeout: float = 30) -> tuple[bool, str]:
-    r = subprocess.run([find_cli("codex"), "login", "status"], capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace")
+def codex_login_status(thorough: bool = False, timeout: float = 30, account: str = "") -> tuple[bool, str]:
+    from vision import accounts
+
+    r = subprocess.run([find_cli("codex"), "login", "status"], capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace",
+                       env=accounts.turn_env(dict(os.environ), "codex", account))
     return r.returncode == 0, _short(r.stdout or r.stderr) or ("authenticated" if r.returncode == 0 else "")
 
 

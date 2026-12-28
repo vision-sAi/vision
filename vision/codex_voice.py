@@ -86,6 +86,19 @@ class CodexConversation:
         return {"model": conv.model, "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": True,
                 "baseInstructions": self._prompt(), "config": config}
 
+    def _account(self) -> str:
+        """The chat's own account when its brain is Codex too, as ClaudeConversation has it; else the default one."""
+        from vision.models import provider_for
+
+        brain = self.cfg.brain
+        return getattr(brain, "account", "") if provider_for(getattr(brain, "model", "")) == "codex" else ""
+
+    def _key_of(self, settings: dict) -> str:
+        """What a running thread is compared on: its settings and the account it is signed in as."""
+        from vision import accounts
+
+        return json.dumps([settings, accounts.resolve("codex", self._account())], sort_keys=True)
+
     def _start(self, settings: dict) -> None:
         from vision.brain import brain_env
         from vision.codex import find_codex
@@ -93,7 +106,7 @@ class CodexConversation:
 
         self._cwd = tempfile.TemporaryDirectory(prefix="vision-conversation-", ignore_cleanup_errors=True)  # a moment-late exit holds it on Windows
         try:
-            rpc = AppServerTurn(find_codex(), self._cwd.name, brain_env("codex"), stall_s=0)
+            rpc = AppServerTurn(find_codex(), self._cwd.name, brain_env("codex", account=self._account()), stall_s=0)
             self._rpc = rpc
             rpc.call("initialize", {"clientInfo": {"name": "vision", "title": "Vision", "version": "0.1.0"},
                                     "capabilities": {"experimentalApi": True}}, lambda *_: None)
@@ -105,7 +118,7 @@ class CodexConversation:
         except BaseException:
             self.close()
             raise
-        self._key = json.dumps(settings, sort_keys=True)
+        self._key = self._key_of(settings)
 
     def close(self) -> None:
         with self._lock:
@@ -132,7 +145,7 @@ class CodexConversation:
         """Start the app-server and its thread during audio warm-up, without a model request."""
         with self._lock:
             settings = self._settings()
-            if self._rpc is not None and (self._key != json.dumps(settings, sort_keys=True) or self._rpc.proc.poll() is not None):
+            if self._rpc is not None and (self._key != self._key_of(settings) or self._rpc.proc.poll() is not None):
                 self.close()
             if self._rpc is None:
                 self._start(settings)
@@ -153,7 +166,7 @@ class CodexConversation:
                     previous_history = (self._previous or {}).get("history", [])
                     history = packet.get("history", [])
                     pruned = bool(previous_history and (not history or history[0] != previous_history[0]))
-                    if self._rpc is not None and (self._key != json.dumps(settings, sort_keys=True) or self._rpc.proc.poll() is not None
+                    if self._rpc is not None and (self._key != self._key_of(settings) or self._rpc.proc.poll() is not None
                                                   or pruned or self._sent_chars > HISTORY_CHARS + 24_000 or self._calls >= 20):
                         self.close()
                     cold = self._rpc is None

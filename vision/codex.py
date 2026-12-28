@@ -43,6 +43,9 @@ USAGE_FILE = STATE_DIR / "usage.codex.json"
 SANDBOXES = ("read-only", "workspace-write", "danger-full-access")
 CODEX_HOME = os.path.expanduser(os.environ.get("CODEX_HOME", "~/.codex"))
 CODEX_SESSIONS = os.path.join(CODEX_HOME, "sessions")
+LIMITS_FILE = STATE_DIR / "codex_limits.json"  # {account id: {"rate_limits", "at"}}, kept once there are several (accounts.py)
+# A thread the other account's sign-in cannot carry on: its stored reasoning is sealed to the account that made it.
+OTHER_ACCOUNT = re.compile(r"encrypted[_ ]content|different (?:account|organi[sz]ation|workspace)|organization_id|no rollout found|thread not found", re.IGNORECASE)
 APP_SERVER_TIMEOUT = 15.0  # seconds to wait for `codex app-server` to answer account/rateLimits/read
 
 
@@ -93,13 +96,49 @@ def _snake(obj):
     return obj
 
 
-def app_server_call(exe: str, method: str, params: dict, timeout: float = APP_SERVER_TIMEOUT) -> dict | None:
+def account_env(account: str = "") -> dict[str, str]:
+    """The environment of a side call (usage, a reset): Vision's own, as one of Codex's accounts."""
+    from vision import accounts
+
+    return accounts.turn_env(dict(os.environ), "codex", account)
+
+
+def kept_limits(account: str = "") -> dict | None:
+    """The limits an account's last reply reported ({"rate_limits", "source", "at"}), from LIMITS_FILE."""
+    from vision import accounts
+
+    try:
+        kept = json.loads(LIMITS_FILE.read_text(encoding="utf-8")).get(accounts.resolve("codex", account))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return {**kept, "source": "rollout"} if isinstance(kept, dict) and kept.get("rate_limits") else None
+
+
+_limits_lock = threading.Lock()
+
+
+def _keep_limits(account: str, limits: dict) -> None:
+    with _limits_lock:
+        try:
+            kept = json.loads(LIMITS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            kept = {}
+        kept = kept if isinstance(kept, dict) else {}
+        kept[account] = {"rate_limits": limits["rate_limits"], "at": limits.get("at") or time.time()}
+        try:
+            LIMITS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            LIMITS_FILE.write_text(json.dumps(kept), encoding="utf-8")
+        except OSError:
+            pass
+
+
+def app_server_call(exe: str, method: str, params: dict, timeout: float = APP_SERVER_TIMEOUT, env: dict | None = None) -> dict | None:
     """One JSON-RPC request to a throwaway `codex app-server` (stdio): the whole reply ({"result"} or
-    {"error"}), or None when the CLI is missing or slow to answer."""
+    {"error"}), or None when the CLI is missing or slow to answer. `env`: whose sign-in (account_env)."""
     try:
         proc = subprocess.Popen(
             [exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, bufsize=1, env=dict(os.environ),
+            text=True, bufsize=1, env=dict(os.environ) if env is None else env,
             encoding="utf-8",
         )
     except OSError:
@@ -165,14 +204,14 @@ def app_server_call(exe: str, method: str, params: dict, timeout: float = APP_SE
     return reply
 
 
-def fetch_rate_limits(exe: str, timeout: float = APP_SERVER_TIMEOUT) -> dict | None:
+def fetch_rate_limits(exe: str, timeout: float = APP_SERVER_TIMEOUT, env: dict | None = None) -> dict | None:
     """Live subscription windows from `codex app-server` (JSON-RPC over stdio), no model call.
 
     Returns the same shape the rollout's token_count event carries (`primary`/`secondary` with
     used_percent, window_minutes, resets_at; plan_type) so one renderer serves both. None when the
     CLI is missing, not logged in, or slow to answer.
     """
-    reply = app_server_call(exe, "account/rateLimits/read", {}, timeout)
+    reply = app_server_call(exe, "account/rateLimits/read", {}, timeout, env)
     if not reply or not isinstance(reply.get("result"), dict):
         return None
     limits = reply["result"].get("rateLimits")
@@ -189,12 +228,12 @@ def fetch_rate_limits(exe: str, timeout: float = APP_SERVER_TIMEOUT) -> dict | N
     return rl
 
 
-def consume_reset_credit(exe: str, key: str, credit_id: str | None = None, timeout: float = APP_SERVER_TIMEOUT) -> str:
+def consume_reset_credit(exe: str, key: str, credit_id: str | None = None, timeout: float = APP_SERVER_TIMEOUT, env: dict | None = None) -> str:
     """Spend one banked reset: `credit_id`'s, or the backend's pick without one. `key` names this attempt, so a retry with
     the same key cannot spend a second one. The outcome: reset, nothingToReset, noCredit or
     alreadyRedeemed. Raises CodexError when the app-server refuses or never answers."""
     params = {"idempotencyKey": key, **({"creditId": credit_id} if credit_id else {})}
-    reply = app_server_call(exe, "account/rateLimitResetCredit/consume", params, timeout)
+    reply = app_server_call(exe, "account/rateLimitResetCredit/consume", params, timeout, env)
     if not reply:
         raise CodexError("Codex didn't answer; try again in a minute")
     if isinstance(reply.get("error"), dict):
@@ -231,6 +270,9 @@ class CodexBrain:
         self.context: tuple[int, int] | None = None
         self._rpc = None  # the running turn's app-server (vision.codex_app.AppServerTurn), for steer and cancel
         self._cancelled_app = False
+        self.switched = False  # the thread was last run under another account's sign-in (switch_account)
+        self._switch_transcript: str | None = None
+        self._ran_since: float | None = None  # when this brain's first turn on its current account began
 
     # -- session helpers -------------------------------------------------
     # The CLI's path: found when the brain is made if it is there, else looked up again when a turn
@@ -264,7 +306,18 @@ class CodexBrain:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             LAST_SESSION_FILE.write_text(json.dumps({"id": self.session_id, "model": self.cfg.model, "at": time.time()}), encoding="utf-8")
 
+    def switch_account(self, account: str, transcript: str | None = None) -> None:
+        """Run on another account (accounts.py) from the next turn on. The accounts share their threads, so
+        the conversation is resumed under the new sign-in; where Codex will not have that, the next turn
+        starts a fresh thread from `transcript`, the conversation so far (see ask)."""
+        self.cfg.account = account
+        self.switched = True
+        self._switch_transcript = transcript
+        self._ran_since = None  # the limits in the thread so far are the other account's
+
     def new_session(self) -> None:
+        self.switched = False
+        self._switch_transcript = None
         self.session_id = None
         self.last_usage = None
         self.handoff = None
@@ -354,7 +407,24 @@ class CodexBrain:
             return [self.codex, "exec", "resume", self.session_id, *common, "--all", "-c", f"sandbox_mode={toml_str(sandbox)}"]
         return [self.codex, "exec", *common, "-s", sandbox, "-C", self.workdir]
 
-    def ask(
+    def ask(self, prompt: str, *args, **kwargs) -> Turn:
+        """One user turn (_ask). The first after a switch of account runs again on a fresh thread, handed the
+        conversation so far, when the new account cannot carry the old thread on."""
+        if self._ran_since is None:
+            self._ran_since = time.time()
+        resumed = bool(self.session_id)
+        turn = self._ask(prompt, *args, **kwargs)
+        if turn.is_error and self.switched and resumed and not turn.tools and not turn.text and OTHER_ACCOUNT.search(turn.error or ""):
+            transcript = self._switch_transcript
+            self.new_session()
+            self.handoff = transcript
+            turn = self._ask(prompt, *args, **kwargs)
+        if not turn.is_error:
+            self.switched, self._switch_transcript = False, None
+        self._note_limits()
+        return turn
+
+    def _ask(
         self,
         prompt: str,
         on_text: Callable[[str], None] | None = None,
@@ -377,7 +447,7 @@ class CodexBrain:
             return run_turn(self, prompt, on_text=on_text, on_status=on_status, on_agent=on_agent, on_tool=on_tool)
         from vision.brain import Turn, brain_env, inject_handoff, turn_denied
 
-        env = brain_env("codex", getattr(self, "chat_id", ""), denied=turn_denied(self))
+        env = brain_env("codex", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self))
         turn = Turn(session_id=self.session_id, model=self.cfg.model or None)
         prompt = inject_handoff(self, prompt)
         requested = self.session_id
@@ -637,12 +707,33 @@ class CodexBrain:
 
         Returns {"rate_limits": {...}, "source": "live" | "rollout", "at": ts} or None.
         """
-        live = fetch_rate_limits(self.codex)
+        live = fetch_rate_limits(self.codex, env=account_env(self.cfg.account))
         if live:
             return {"rate_limits": live, "source": "live", "at": time.time()}
         return self._rollout_rate_limits()
 
+    def _note_limits(self) -> None:
+        """Keep what this account's reply said of its limits: a thread's file does not say whose they are."""
+        from vision import accounts
+
+        if accounts.saved("codex") and (seen := self._seen_limits()):
+            _keep_limits(accounts.resolve("codex", self.cfg.account), seen)
+
+    def _seen_limits(self) -> dict | None:
+        """The limits in this thread's file, when a turn of this brain on its current account wrote them."""
+        found = self._thread_limits() if self._ran_since is not None and self.session_id else None
+        return found if found and (found.get("at") or 0) >= self._ran_since else None
+
     def _rollout_rate_limits(self) -> dict | None:
+        """The limits as last reported with a reply. With one account that is the thread's file; with several,
+        only what is known to be this one's: never another account's figures."""
+        from vision import accounts
+
+        if accounts.saved("codex"):
+            return self._seen_limits() or kept_limits(self.cfg.account)
+        return self._thread_limits()
+
+    def _thread_limits(self) -> dict | None:
         """The last token_count event in this thread's rollout file (a snapshot from that reply)."""
         sid = self.session_id or self.last_session_id()
         if not sid:

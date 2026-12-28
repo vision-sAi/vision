@@ -191,6 +191,155 @@ class LoginRunTests(unittest.TestCase):
         accounts._cancelled.discard("claude")
 
 
+class CodexTests(_Store):
+    """A second ChatGPT login: a CODEX_HOME of its own that shares the threads and nothing of the sign-in."""
+
+    def setUp(self):
+        super().setUp()
+        self.codex = self.tmp / "codex-home"
+        (self.codex / "sessions" / "2026").mkdir(parents=True)
+        (self.codex / "config.toml").write_text('model = "gpt-6-sol"\n', encoding="utf-8")
+        self._stack.enter_context(patch.dict(os.environ, {"CODEX_HOME": str(self.codex)}))
+        for name in ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN"):
+            os.environ.pop(name, None)
+        self._stack.enter_context(patch("vision.codex.LIMITS_FILE", self.tmp / "codex_limits.json"))
+        self._stack.enter_context(patch("vision.codex.CODEX_SESSIONS", str(self.codex / "sessions")))
+        self._stack.enter_context(patch("vision.codex.find_codex", return_value="codex"))
+        self.signed(self.codex, "me@example.com", "ws-me")
+
+    def signed(self, home: Path, email: str, workspace: str, plan: str = "plus") -> None:
+        import base64
+
+        claims = {"email": email, "sub": "s", "https://api.openai.com/auth": {"chatgpt_account_id": workspace, "chatgpt_user_id": "u", "chatgpt_plan_type": plan}}
+        body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        (home / "auth.json").write_text(json.dumps({"tokens": {"id_token": f"h.{body}.s"}}), encoding="utf-8")
+        accounts._identities.clear()
+
+    def second(self, email: str = "work@example.com", workspace: str = "ws-work", plan: str = "pro") -> str:
+        def fake_login(cmd, env, timeout, on_line=None, key=""):
+            self.signed(Path(env["CODEX_HOME"]), email, workspace, plan)
+            return ""
+
+        with patch("vision.clis.login_cmd", return_value=["codex", "login"]), patch.object(accounts, "_run_login", side_effect=fake_login), \
+                patch.object(accounts, "_signed_in", return_value=True):
+            return accounts.add_login("codex")["id"]
+
+    def brain(self, account: str, session: str | None = None):
+        from vision.codex import CodexBrain
+
+        return CodexBrain(BrainConfig(model="gpt-6-sol", account=account), session_id=session)
+
+    def rollout(self, sid: str, used: float, at: float) -> None:
+        from datetime import datetime, timezone
+
+        folder = self.codex / "sessions" / "2026" / "12" / "27"
+        folder.mkdir(parents=True, exist_ok=True)
+        row = {"timestamp": datetime.fromtimestamp(at, timezone.utc).isoformat(), "type": "event_msg",
+               "payload": {"type": "token_count", "rate_limits": {"primary": {"used_percent": used, "window_minutes": 300}}}}
+        with open(folder / f"rollout-x-{sid}.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+
+    def test_a_second_login_is_named_by_its_own_sign_in_and_shares_the_threads(self):
+        work = self.second()
+        home = Path(accounts.home_of("codex", work))
+        self.assertEqual([(a["label"], a["plan"]) for a in accounts.listing("codex")], [("me@example.com", "Plus"), ("work@example.com", "Pro")])
+        (home / "sessions" / "2026" / "new.jsonl").write_text("a thread", encoding="utf-8")
+        self.assertTrue((self.codex / "sessions" / "2026" / "new.jsonl").exists())
+        self.assertEqual((home / "config.toml").read_text(encoding="utf-8"), 'model = "gpt-6-sol"\n')
+        with self.assertRaisesRegex(accounts.AccountError, "already here"):
+            self.second()
+        with self.assertRaisesRegex(accounts.AccountError, "already signed in"):
+            self.second("me@example.com", "ws-me")
+        self.assertTrue(accounts.remove("codex", work))
+        self.assertFalse(home.exists())
+        self.assertTrue((self.codex / "sessions" / "2026" / "new.jsonl").exists())
+        self.assertTrue((self.codex / "auth.json").exists())
+
+    def test_one_email_in_two_workspaces_is_two_accounts_told_apart(self):
+        self.second("me@example.com", "ws-team", "business")
+        self.assertEqual([a["label"] for a in accounts.listing("codex")], ["me@example.com (Plus)", "me@example.com (Business)"])
+
+    def test_nobody_signed_in_is_said_unless_the_login_is_in_the_keyring(self):
+        (self.codex / "auth.json").unlink()
+        self.assertEqual(accounts.describe("codex", "main")["kind"], "none")
+        (self.codex / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n', encoding="utf-8")
+        self.assertEqual(accounts.describe("codex", "main")["label"], "Codex login")
+
+    def test_turns_and_side_calls_run_as_the_chats_account(self):
+        from vision.brain import brain_env
+        from vision.codex import account_env
+
+        work = self.second()
+        home = accounts.home_of("codex", work)
+        with patch.dict(os.environ, {"CODEX_API_KEY": "sk-env"}):
+            self.assertEqual(brain_env("codex", account=work)["CODEX_HOME"], home)
+            self.assertNotIn("CODEX_API_KEY", account_env(work))  # it would run instead of the login picked
+            self.assertEqual(account_env("main")["CODEX_API_KEY"], "sk-env")
+        with patch("vision.codex.fetch_rate_limits", return_value={"primary": {}}) as read:
+            self.brain(work).rate_limits()
+        self.assertEqual(read.call_args.kwargs["env"]["CODEX_HOME"], home)
+        from vision import usage
+
+        with patch("vision.codex.consume_reset_credit", return_value="reset") as spend:
+            self.assertTrue(usage.use_banked("codex", None, work)["ok"])
+        self.assertEqual(spend.call_args.kwargs["env"]["CODEX_HOME"], home)
+
+    def test_a_switch_keeps_the_thread_or_starts_afresh_from_the_transcript(self):
+        from vision.brain import Turn
+
+        work, seen = self.second(), []
+        brain = self.brain("main", "sess-1")
+        brain.switch_account(work, "user: hi")
+        with patch.object(brain, "_ask", side_effect=lambda *a, **k: seen.append((brain.session_id, brain.handoff)) or Turn(text="ok")):
+            brain.ask("next")
+        self.assertEqual(seen, [("sess-1", None)])
+        self.assertFalse(brain.switched)
+        brain.switch_account("main", "user: hi again")
+        replies = [Turn(is_error=True, error="invalid_encrypted_content: could not be verified"), Turn(text="carried on")]
+        seen.clear()
+        with patch.object(brain, "_ask", side_effect=lambda *a, **k: seen.append((brain.session_id, brain.handoff)) or replies.pop(0)):
+            self.assertEqual(brain.ask("and then?").text, "carried on")
+        self.assertEqual(seen, [("sess-1", None), (None, "user: hi again")])
+        # Any other failure is the turn's own: it is not run twice.
+        brain.session_id = "sess-2"
+        brain.switch_account(work, "t")
+        with patch.object(brain, "_ask", return_value=Turn(is_error=True, error="usage limit reached")) as once:
+            brain.ask("again")
+        self.assertEqual(once.call_count, 1)
+
+    def test_a_threads_limits_are_never_shown_as_the_other_accounts(self):
+        from vision import failover
+        from vision.brain import Turn
+
+        work = self.second()
+        brain = self.brain("main", "sess-1")
+
+        def turn(used):
+            return lambda *a, **k: self.rollout("sess-1", used, time.time() + 0.01) or Turn(text="ok")
+
+        with patch.object(brain, "_ask", side_effect=turn(97)):
+            brain.ask("a")
+        used = lambda b: ((b._rollout_rate_limits() or {}).get("rate_limits") or {}).get("primary", {}).get("used_percent")  # noqa: E731
+        self.assertEqual(used(brain), 97)
+        time.sleep(0.05)
+        brain.switch_account(work, "t")
+        self.assertIsNone(used(brain))  # the thread's last figure is the first account's
+        with patch.object(brain, "_ask", side_effect=turn(5)):
+            brain.ask("b")
+        self.assertEqual(used(brain), 5)
+        self.assertEqual(used(self.brain("main", "sess-1")), 97)  # each account's own, after a restart too
+        self.assertEqual(failover.codex_limits()["primary"]["used_percent"], 97)
+        accounts.set_default("codex", work)
+        self.assertEqual(failover.codex_limits()["primary"]["used_percent"], 5)
+
+    def test_a_worker_on_another_provider_starts_on_that_providers_default(self):
+        from vision.supervisor import worker_config
+
+        base = BrainConfig(model="opus", account="main")
+        self.assertEqual(worker_config(base, "gpt-6-sol", None, None).account, "")
+        self.assertEqual(worker_config(base, "sonnet", None, None).account, "main")
+
+
 class HomeTests(_Store):
     """An account's folder shares the CLI's own, by links that are made and removed for real."""
 
@@ -564,7 +713,7 @@ class ServerTests(_Store):
         self.assertEqual([a["label"] for a in gone.json()["providers"][0]["accounts"]], ["me@example.com", "work@example.com"])
         self.assertEqual(accounts.default_id("claude"), "main")
         self.assertEqual(client.post("/accounts/remove", json={"provider": "claude", "account": "main"}, headers=auth).status_code, 404)
-        self.assertEqual(client.post("/accounts/login", json={"provider": "codex"}, headers=auth).status_code, 400)
+        self.assertEqual(client.post("/accounts/login", json={"provider": "grok"}, headers=auth).status_code, 400)
         # A reset is spent on the account the app names, not on whichever chat was last active.
         with patch("vision.usage.use_banked", return_value={"ok": True, "outcome": "reset", "message": ""}) as spend, \
                 patch("vision.usage.usage_fresh", return_value={"provider": "claude"}) as fresh:

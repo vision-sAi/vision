@@ -275,7 +275,14 @@ _codex_seen: tuple[float, dict | None] = (0.0, None)
 
 
 def codex_limits() -> dict | None:
-    """The newest rate_limits Codex wrote to any session (a local read, cached a minute)."""
+    """The newest rate_limits Codex wrote to any session (a local read, cached a minute). With several
+    accounts, the default one's (what a worker starts on): a session does not say whose limits it holds."""
+    from vision import accounts
+
+    if accounts.saved("codex"):
+        from vision.codex import kept_limits
+
+        return (kept_limits() or {}).get("rate_limits")
     global _codex_seen
     import glob
     import json

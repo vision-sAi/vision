@@ -222,7 +222,7 @@ REGISTRY: dict[str, Provider] = {p.name: p for p in (
         "codex", "Codex", "Codex", "via Codex CLI · ChatGPT Subscription",
         "install the Codex CLI (npm i -g @openai/codex), then run `codex login`",
         "vision.codex:CodexBrain", "OpenAI Codex",
-        cli="codex", home_env="CODEX_HOME", npm_package="@openai/codex", reads_instructions=("AGENTS.md",),
+        cli="codex", home_env="CODEX_HOME", logins=True, npm_package="@openai/codex", reads_instructions=("AGENTS.md",),
         install_hint="npm i -g @openai/codex, then run `codex login`", models_args=("debug", "models"),
         install_cmd="npm i -g @openai/codex", install_needs="npm", login_cmd=("codex", "login"),
         has_usage=True, banked_resets=True, conversation="vision.codex_voice:CodexConversation",
