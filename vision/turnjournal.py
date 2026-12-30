@@ -149,16 +149,29 @@ def saved_chats(directory: Path | None = None) -> list[tuple[str, list[dict]]]:
     return chats
 
 
-_BRAINS_CACHE: dict[Path, tuple[float, int, dict[str, tuple[str, str]], dict[str, str]]] = {}
+_BRAINS_CACHE: dict[Path, tuple[float, int, dict[str, tuple[str, str]], dict[str, str], dict[Path, dict]]] = {}
+# The records a session's facts are made of. A journal is nearly all streamed pieces (delta, tool, agent), and
+# parsing those too took 19 s for 660 chats: `append` writes the event first, so the others are passed over unparsed.
+_FACT_LINE = re.compile(rb'\{"event": "(?:chat|model|title|base|start|done)"')
+
+
+def _fact_records(path: Path) -> list[dict]:
+    with path.open("rb") as file:
+        return [parsed for line in file if line.endswith(b"\n") and _FACT_LINE.match(line)
+                if (parsed := _parse_json(line.decode("utf-8", "replace"))) is not None]
 
 
 def _session_facts(directory: Path | None, which: int) -> dict:
-    """What every chat's journal says of the provider sessions it ran: their models (`which` 2) or their
-    titles (3). A file is re-read only when it has changed since the last call."""
+    """What every chat's journal says of the provider sessions it ran: their models (`which` 2), their titles
+    (3), or what each chat ran, by its file (4, see kept_sessions). A file is re-read only when it has changed
+    since the last call."""
+    from vision.sessions import HISTORY_LIMIT
+
     root = directory or JOURNAL_DIR
     out: dict = {}
     if not root.exists():
         return out
+    hits = []
     for path in root.glob("*.jsonl"):
         try:
             st = path.stat()
@@ -166,8 +179,21 @@ def _session_facts(directory: Path | None, which: int) -> dict:
             if not hit or hit[:2] != (st.st_mtime, st.st_size):
                 found: dict[str, tuple[str, str]] = {}
                 sids: list[str] = []
-                model = effort = title = ""
-                for r in ChatJournal(path.stem, root).read():
+                model = effort = title = given = first = workdir = began = ""
+                opened = 0.0
+                last = {"id": "", "model": "", "at": 0.0}  # the session the chat ran last, and when
+                ran: dict[str, float] = {}  # session → its last reply here
+                cut = False  # opened on a conversation too long to be given whole (session_files)
+                for r in _fact_records(path):
+                    if r.get("event") == "chat":
+                        given, workdir, began = r.get("title") or "", r.get("workdir") or "", r.get("session_id") or ""
+                        opened = r.get("at") or 0.0
+                    elif r.get("event") == "base":
+                        base = r.get("history") or []
+                        cut = len(base) >= HISTORY_LIMIT
+                        first = first or next((m["text"] for m in base if m.get("role") == "user" and m.get("text")), "")
+                    elif not first and r.get("event") == "start":
+                        first = r.get("text") or ""
                     if r.get("event") in ("chat", "model"):
                         model, effort = r.get("model") or model, r.get("effort") or ""
                     if r.get("event") == "title":
@@ -177,9 +203,18 @@ def _session_facts(directory: Path | None, which: int) -> dict:
                         sids.append(sid)
                         if model:
                             found[sid] = (model, effort)
-                hit = _BRAINS_CACHE[path] = (st.st_mtime, st.st_size, found, {sid: title for sid in sids} if title else {})
+                        if r["event"] == "done" and (r.get("text") or not r.get("error")):
+                            last = {"id": sid, "model": model, "at": r.get("at") or st.st_mtime}
+                            ran[sid] = last["at"]
+                        elif r["event"] == "done":  # failed without a word: it may be a try to resume a deleted session
+                            ran.setdefault(sid, 0.0)  # so any other chat's record of that one comes before this
+                kept = {path: {**last, "title": title or given, "first": first, "workdir": workdir, "began": began,
+                               "opened": opened, "ran": ran, "cut": cut}}
+                hit = _BRAINS_CACHE[path] = (st.st_mtime, st.st_size, found, {sid: title for sid in sids} if title else {}, kept)
         except (OSError, ValueError):
             continue
+        hits.append(hit)
+    for hit in sorted(hits, key=lambda h: h[0]):  # of several chats that ran one session, the last to write has the say
         out.update(hit[which])
     return out
 
@@ -194,6 +229,85 @@ def session_titles(directory: Path | None = None) -> dict[str, str]:
     """The title a chat gave each provider session it ran, where it has one of its own (the user's rename, or
     the one vision/titles.py wrote): {session_id: title}. The session's file only knows its first message."""
     return _session_facts(directory, 3)
+
+
+def kept_sessions(directory: Path | None = None) -> list[dict]:
+    """The provider session each chat ran last, oldest first, for finding a chat whose session file is gone
+    (Claude Code deletes them after 30 days): {id, model, at, title, first (the first message), workdir, began
+    (the session the chat was opened on, which it may have left for a new one), opened (when)}. A session
+    several chats ran is here once for each."""
+    return sorted((r for r in _session_facts(directory, 4).values() if r["id"]), key=lambda r: r["at"])
+
+
+def session_files(directory: Path | None = None) -> dict[str, list[Path]]:
+    """The journals that hold each provider session's conversation: that of the chat that ran it last, then,
+    where that chat was opened on an earlier conversation and given only its last rows, those with the rest."""
+    chats = _session_facts(directory, 4)
+    by_session: dict[str, list[Path]] = {}
+    for path, sid in sorted(((p, sid) for p, r in chats.items() for sid in r["ran"]), key=lambda k: -chats[k[0]]["ran"][k[1]]):
+        by_session.setdefault(sid, []).append(path)
+    out = {}
+    for sid, paths in by_session.items():
+        files = out[sid] = paths[:1]
+        while chats[files[-1]]["cut"]:
+            older = next((p for p in by_session.get(chats[files[-1]]["began"], []) if p not in files), None)
+            if older is None:
+                break
+            files.append(older)
+    return out
+
+
+def session_turns(session_id: str, directory: Path | None = None, files: list[Path] | None = None) -> list[dict]:
+    """The conversation as the chats that ran this provider session kept it, up to that session's last reply; []
+    when no chat here did. For a session whose own file is gone. `files`: its session_files, when at hand."""
+    files = session_files(directory).get(session_id, []) if files is None else files
+    parts = []
+    for path in files:
+        try:
+            records = ChatJournal(path.stem, path.parent).read()
+        except (OSError, ValueError):
+            break
+        records = _through(records, session_id, running=in_use(path))
+        if not records:
+            break
+        # `requeue`: a message still waiting at that point is no part of the conversation yet.
+        parts.append(recover(records, requeue=True)["history"])
+        session_id = records[0].get("session_id") or ""
+    rows: list[dict] = []
+    for part in reversed(parts):
+        rows = _joined(rows, part)
+    return rows
+
+
+def _through(records: list[dict], session_id: str, running: bool) -> list[dict]:
+    """A chat's records up to the end of that session: its last reply there, and a turn after it that was cut
+    off. Not one still under way, which a running chat's (`running`) newest is taken for."""
+    ends = [i for i, r in enumerate(records) if r.get("event") == "done" and r.get("session_id") == session_id]
+    if not ends or records[0].get("event") != "chat":
+        return []
+    after = range(ends[-1] + 1, len(records))
+    end = next((i for i in after if records[i].get("event") in ("done", "model", "compacted")), len(records))
+    if running if end == len(records) else records[end].get("event") == "done":  # that one's turn is another session's
+        end = max((i for i in after if i < end and records[i].get("event") == "start"), default=end)
+    return records[:end]
+
+
+def _joined(earlier: list[dict], rows: list[dict]) -> list[dict]:
+    """`rows`, with what came before them put back from `earlier`, an older record of the same conversation:
+    the two meet at the first messages in `rows`. As they are when they don't."""
+    def said(turns):  # a note is one too: the rounds of a /goal are, and can be all there is
+        return [(i, m.get("text")) for i, m in enumerate(turns) if m.get("role") in ("user", "note")]
+
+    here, there = said(rows), said(earlier)
+    # Three in a row where there are, but one record can have a message the other lacks (sent during a reply)
+    # or has in other words (its attachments).
+    for size in (3, 2, 1):
+        for k in range(min(3, len(here) - size + 1)):
+            want = [text for _, text in here[k:k + size]]
+            for n in range(len(there) - size, -1, -1):
+                if [text for _, text in there[n:n + size]] == want:
+                    return earlier[:there[n][0]] + rows[here[k][0]:]
+    return rows
 
 
 def interrupted_journals(directory: Path | None = None) -> list[tuple[str, dict]]:

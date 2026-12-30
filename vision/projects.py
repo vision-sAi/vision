@@ -1473,6 +1473,8 @@ class ProjectStore:
             project = self._projects.get(pid)
             if project is None:
                 return None
+            if project.get("chat") and project["chat"] != chat_id:  # closed since: delete_project takes its journal too
+                project["old_chats"] = [*(project.get("old_chats") or []), project["chat"]]
             project["chat"] = chat_id
             project["updated"] = time.time()
             self._save(project)

@@ -827,9 +827,9 @@ def limit_notice(ev: dict) -> str:
     return text if text and scout_limit(text) else ""
 
 
-# What Claude Code says when a session cannot be resumed under the sign-in it is run with: it began
-# under another one and this Claude Code is not told (or too old) to carry it over, or its file is not
-# where this account looks.
+# What Claude Code says when a session cannot be resumed: it began under another sign-in and this Claude
+# Code is not told (or too old) to carry it over, or its file is not where this account looks, or is gone
+# (Claude Code deletes a session 30 days after its last use).
 OTHER_SIGN_IN = re.compile(r"session was started with|allow-account-switch|no conversation found", re.IGNORECASE)
 
 
@@ -1155,16 +1155,35 @@ class Brain:
         return cmd
 
     def ask(self, prompt: str, *args, **kwargs) -> Turn:
-        """One user turn (_ask). After a switch of account the session is resumed under the new sign-in;
-        when Claude Code will not have that (an older one, or the session is out of the new account's
-        reach), the turn runs again on a fresh session that is handed the conversation so far."""
-        resumed = bool(self.session_id)  # a failed resume can already have dropped the session id (see _ask)
+        """One user turn (_ask). When Claude Code will not resume the session (it began under another sign-in
+        and cannot be carried over, or Claude Code has deleted it), the turn runs again on a fresh one that is
+        handed the conversation so far. With no conversation to hand over the error stands and the session id
+        stays: a model that knows nothing of this chat must not answer in it."""
+        resumed, pending = self.session_id, self.handoff
+        shell = getattr(self, "shell", None)  # delivered with the first try's prompt: the second needs it too
         turn = self._ask(prompt, *args, **kwargs)
-        if turn.is_error and self.switched and resumed and OTHER_SIGN_IN.search(turn.error or ""):
-            transcript = self._switch_transcript
+        if not (turn.is_error and resumed and not turn.text and not turn.tools and OTHER_SIGN_IN.search(turn.error or "")):
+            return turn
+        self.session_id = turn.session_id = resumed
+        if self.task_mode and not self.switched:
+            return turn  # a worker's conversation is not kept, and its supervisor decides what comes next
+        from vision.sessions import format_transcript, session_history
+
+        # At most half the new session's window (4 characters a token), the newest turns kept.
+        saved = format_transcript(session_history(self.provider, resumed, limit=0, include_context=True), 2 * self.context_window())
+        # The other two can have what the session never saw: spoken turns, or a chat it was to begin with.
+        transcript = max((t for t in (saved, self._switch_transcript, pending) if t),
+                         key=lambda t: f"\n\n{t}".count("\n\nUser: "), default=None)
+        self.close()  # the first try's process: gone before Stop is looked at, as it can take a moment
+        if self._cancelled:  # Stop, since the first try
+            turn.error = "cancelled"
+        elif transcript:
+            untaken = self.take_untaken_steers()  # sent during the first try: still the caller's to queue
             self.new_session()
-            self.handoff = transcript
+            self.handoff, self.shell = transcript, shell
             turn = self._ask(prompt, *args, **kwargs)
+            with self._stdin_lock:
+                self._pending_steers = {**{str(uuid.uuid4()): text for text in untaken}, **self._pending_steers}
         return turn
 
     def _ask(
@@ -1898,7 +1917,12 @@ class Brain:
                     if self.task_mode:
                         turn.data = ev.get("structured_output")
                     if turn.is_error:
-                        turn.error = ev.get("result") or ev.get("error") or ev.get("subtype", "error")
+                        # A refused start says why in `errors` alone (2.1.358). Those of a turn that failed on the
+                        # way are diagnostics, and could pass for a usage limit or a lost session.
+                        errors = "\n".join(str(e) for e in ev.get("errors") or [])
+                        if not ev.get("startup_failure_reason") and not OTHER_SIGN_IN.search(errors):
+                            errors = ""
+                        turn.error = ev.get("result") or ev.get("error") or errors or ev.get("subtype", "error")
                     elif not saw_delta and ev.get("result"):
                         final_text_from_message = [ev["result"]]
                     was_steered, steered[0] = steered[0], False
@@ -1986,9 +2010,6 @@ class Brain:
         elif proc.returncode not in (0, None) and not turn.text:
             turn.is_error = True
             turn.error = turn.error or (stderr.strip().splitlines() or ["claude exited with code %s" % proc.returncode])[-1]
-            if "resume" in turn.error.lower() or "session" in turn.error.lower():
-                # Stale session id: drop it so the next turn starts clean.
-                self.session_id = None
         else:
             self.session_id = turn.session_id
             self.handoff = None  # delivered with this turn; the session carries it from now on
@@ -2253,6 +2274,7 @@ class Brain:
         with self._stdin_lock:
             running = self._stdin_open
         if not running:
+            self._cancelled = True  # for a turn between its two tries (ask); the next turn starts by clearing it
             self.close()  # nothing to cancel: a process kept between turns just goes
             return
         with self._lock:

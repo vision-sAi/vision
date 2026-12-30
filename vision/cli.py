@@ -1145,7 +1145,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
     state["guest"] = None
     if not recovery:
         turn_journal.append("chat", source="terminal", model=cfg.brain.model, effort=cfg.brain.effort,
-                            session_id=brain.session_id)
+                            session_id=brain.session_id, workdir=brain.workdir)
         turn_journal.append("base", history=session_history(brain.provider, brain.session_id or ""))
 
     def journal_event(kind: str, **fields):
@@ -1160,7 +1160,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         turn_journal = ChatJournal(f"terminal-{uuid.uuid4().hex}")
         turn_journal.claim()
         turn_journal.append("chat", source="terminal", model=cfg.brain.model, effort=cfg.brain.effort,
-                            session_id=brain.session_id)
+                            session_id=brain.session_id, workdir=brain.workdir)
         turn_journal.append("base", history=session_history(brain.provider, brain.session_id or ""))
     if speak and cfg.voice.enabled:
         state["speaker"] = _speaker(cfg)
@@ -5410,7 +5410,7 @@ def _sessions_providers(provider: str) -> tuple[str, ...] | None:
 def _print_sessions(provider: str, n: int) -> None:
     from vision.sessions import list_sessions, PROVIDER_TITLES
 
-    rows = [s for p in (_sessions_providers(provider) or PROVIDER_TITLES) for s in list_sessions(p, limit=n)]
+    rows = [s for p in (_sessions_providers(provider) or PROVIDER_TITLES) for s in list_sessions(p, limit=n, kept=True)]
     if not rows:
         console.print("[dim]no earlier conversations[/dim]")
         return

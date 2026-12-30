@@ -649,6 +649,10 @@ class RestoreTest(unittest.TestCase):
                 patch("vision.brain.create_brain", side_effect=lambda cfg, **kw: _Brain(cfg, **kw)):
             store = ProjectStore()
             p = store.upsert({"goal": "Keep going", "workdir": tmp})
+            store.set_chat(p["id"], "chat8")  # closed since, and opened again as chat9
+            earlier = ChatJournal("chat8", Path(tmp))
+            earlier.append("chat", title="Keep going", model="opus", effort="high", session_id=None)
+            earlier.append("close")
             store.set_chat(p["id"], "chat9")
             journal = ChatJournal("chat9", Path(tmp))
             journal.append("chat", title="Keep going", model="opus", effort="high", session_id="s1")
@@ -659,6 +663,11 @@ class RestoreTest(unittest.TestCase):
             self.assertEqual(chat.summary()["project"], p["id"])
             self.assertIn("Goal: Keep going", chat.brain.project_prompt)
             self.assertEqual(hub.hello()["projects"][0]["id"], p["id"])
+
+            # Deleted for good: its chat goes from History too, which would list it from its journal.
+            hub.delete_project(p)
+            self.assertNotIn("chat9", hub.chats)
+            self.assertFalse(journal.path.exists() or earlier.path.exists())
 
 
 class CliTest(unittest.TestCase):

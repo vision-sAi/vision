@@ -497,6 +497,7 @@ QUESTION_TIMEOUT_S = 900  # how long a turn waits for the phone to answer an Ask
 # ---------------------------------------------------------------- folders (where a chat works)
 FOLDERS_MAX = 500  # subfolders listed for one folder; a bigger one is browsed by its first that many
 RECENT_FOLDERS = 8
+HISTORY_SESSIONS = 2000  # the most conversations of one provider in the apps' History
 
 
 def tilde(path: str) -> str:
@@ -4296,6 +4297,14 @@ class Hub:
             chat.cancel()
             self.close_chat(chat, already_cancelled=True)
             self.post({"type": "chat_closed", "chat": chat.id})
+        if self.journal_enabled and deleted is not None:
+            from vision.turnjournal import ChatJournal
+
+            for chat_id in filter(None, [*(deleted.get("old_chats") or []), deleted.get("chat")]):
+                try:  # else History would list the chat from its journal for good
+                    ChatJournal(chat_id).path.unlink(missing_ok=True)
+                except (OSError, ValueError) as e:
+                    self.log(f"project {pid}: the journal of its chat {chat_id} stays: {e}")
         self.log(f"project deleted: {pid} {project.get('title')!r}" + "".join(f"; {k}" for k in kept))
         self.post({"type": "project_removed", "project": pid})
         return kept
@@ -5468,7 +5477,8 @@ def create_app(hub: Hub) -> FastAPI:
         from vision.turnjournal import session_brains, session_titles
 
         loop = asyncio.get_running_loop()
-        rows = await loop.run_in_executor(None, list_all_sessions)
+        # Every one, those whose session file Claude Code has deleted included: the apps' History is the only list of them.
+        rows = await loop.run_in_executor(None, lambda: list_all_sessions(limit=HISTORY_SESSIONS, kept=True))
         brains = await loop.run_in_executor(None, session_brains)  # the model and effort each one last ran on
         titles = await loop.run_in_executor(None, session_titles)  # a chat's own title (a rename, or titles.py's) over its first message
         rows.sort(key=lambda s: s.last_active, reverse=True)  # every provider merged, newest first

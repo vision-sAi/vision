@@ -259,8 +259,11 @@ that takes an argument (`/model `, `/effort `, `/voice `, `/session `) the menu 
 and resumes the one you pick from the next message on. Same provider keeps that native thread;
 another provider continues the transcript here on the current brain. `/session 7eb17c64` resumes by
 id prefix (current provider first, then the others), `/session id` shows the current id.
-Conversations are read from Claude Code's, Codex's and Grok's own session stores, so nothing extra
-is written. `vision -c` / `vision talk -c` continues the last conversation.
+Conversations are read from Claude Code's, Codex's and Grok's own session stores. Claude Code deletes a
+session 30 days after its last use (`cleanupPeriodDays` in `~/.claude/settings.json`). Such a chat is then
+read from Vision's own record of it (`~/.local/share/vision/chat-journals`): it stays in History and in
+`vision sessions`, and its next message carries on in a new session that is handed the conversation.
+`vision -c` / `vision talk -c` continues the last conversation.
 `/export` saves the current conversation as markdown (a title line, then a `## You` / `## Vision`
 section per turn, tool calls left out) to `~/Documents/vision/<date>-<title>.md`; `/export <file>` or
 `/export <folder>` puts it elsewhere. From the shell, `vision sessions` lists every conversation,

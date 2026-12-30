@@ -8,6 +8,8 @@ directory per session under ~/.grok/sessions/<cwd-encoded>/<id>/; Vision's are t
 system_prompt.txt contains the persona.
 
 Listing reads only the head of each file (title, cwd, marker); the file's mtime is "last active".
+Claude Code deletes a session file 30 days after its last use (its cleanupPeriodDays). A chat that ran in Vision
+is then read from Vision's own journal of it (turnjournal.py): `kept_sessions` lists it, `session_history` reads it.
 A Claude ↔ Codex ↔ Grok switch reads the whole file for user/assistant text. `claude --resume <id>`
 finds a session from any working directory (verified with claude 2.1.272).
 """
@@ -19,8 +21,10 @@ import os
 import re
 import threading
 import time
+from collections.abc import Iterator
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import islice
 
 CLAUDE_PROJECTS = os.path.expanduser("~/.claude/projects")
 HEAD_BYTES = 256 * 1024  # enough to reach the first real prompt past the environment attachments
@@ -215,56 +219,99 @@ def local_session_paths() -> list[str]:
     return glob.glob(os.path.join(str(SESSIONS_DIR), "*.json"))
 
 
-def list_sessions(provider: str, limit: int = 15) -> list[SessionInfo]:
-    """The most recently active Vision conversations for a provider, newest first."""
+_INFOS: dict[str, tuple[int, int, SessionInfo | None]] = {}  # path → (mtime, size, what the file's head said)
+
+
+def _parse_info(parse, path: str) -> SessionInfo | None:
+    """`parse(path)`, read again only when the file has changed."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return parse(path)  # a provider whose sessions are not files
+    hit = _INFOS.get(path)
+    if not hit or hit[:2] != (st.st_mtime_ns, st.st_size):
+        hit = _INFOS[path] = (st.st_mtime_ns, st.st_size, parse(path))
+    return replace(hit[2]) if hit[2] else None
+
+
+def kept_sessions(provider: str) -> list[SessionInfo]:
+    """The conversations whose own file is gone and that Vision still has as a chat, newest first. Claude's
+    alone: it is Claude Code that deletes them, and Brain.ask that can carry one on."""
+    from vision import turnjournal
+    from vision.models import provider_for
+
+    if provider != "claude":
+        return []
+    chats = turnjournal.kept_sessions()
+    last = {r["id"]: r for r in chats}  # of several chats that ran one session, the latest
+    # Taken up by a later chat that carried on in a new session.
+    left = {r["began"] for r in chats if r["began"] in last and r["began"] != r["id"] and r["opened"] >= last[r["began"]]["at"]}
+    rows = [r for r in last.values() if r["id"] not in left and r["model"] and provider_for(r["model"]) == provider]
+    # Every store has the session's id in the path. All of them: a model no longer listed passes for Claude's.
+    stores = [p.hook("session_paths") for p in map(_provider, _providers()) if p] if rows else []
+    there = "\n".join(path for paths_of in stores if paths_of for path in paths_of())
+    out = [SessionInfo(r["id"], provider, _clean_title(r["title"] or r["first"] or "(no prompt)"), r["at"], r["workdir"])
+           for r in rows if r["id"] not in there and not _worker_prompt(r["first"])]
+    return sorted(out, key=lambda s: s.last_active, reverse=True)
+
+
+def _each_session(provider: str) -> Iterator[SessionInfo]:
+    """A provider's Vision conversations that have their file, newest first."""
     p = _provider(provider)
     paths_of, parse = (p.hook("session_paths"), p.hook("parse_session")) if p else (None, None)
     if paths_of is None or parse is None:
-        return []
-    paths = paths_of()
-    out: list[SessionInfo] = []
+        return
     seen: set[str] = set()
-    for path in _newest_first(paths):
-        info = parse(path)
+    for path in _newest_first(paths_of()):
+        info = _parse_info(parse, path)
         if info and info.provider != provider:
+            _INFOS.pop(path, None)  # whose it is depends on which models are listed now
             continue  # the local-server providers share one folder; each file says whose it is
         if info and info.id not in seen:
             seen.add(info.id)
-            out.append(info)
-            if len(out) >= limit:
-                break
+            yield info
+
+
+def list_sessions(provider: str, limit: int = 15, kept: bool = False) -> list[SessionInfo]:
+    """The most recently active Vision conversations for a provider, newest first. `kept`: with those whose own
+    file is gone, where there is room (they are the oldest)."""
+    out = list(islice(_each_session(provider), limit))
+    if kept and len(out) < limit:
+        out.extend(kept_sessions(provider)[:limit - len(out)])
+        out.sort(key=lambda s: s.last_active, reverse=True)
     return out
 
 
-def list_all_sessions(limit: int = 15) -> list[SessionInfo]:
+def list_all_sessions(limit: int = 15, kept: bool = False) -> list[SessionInfo]:
     """Vision conversations for every provider, Claude, Codex, Grok then Local, newest first within each."""
     out: list[SessionInfo] = []
     for provider in _providers():
-        out.extend(list_sessions(provider, limit=limit))
+        out.extend(list_sessions(provider, limit=limit, kept=kept))
     return out
 
 
-def find_session(provider: str, prefix: str, limit: int = 200) -> SessionInfo | None:
+def find_session(provider: str, prefix: str) -> SessionInfo | None:
     """A session whose id starts with `prefix` (case-insensitive), or None."""
     prefix = prefix.strip().lower()
     if not prefix:
         return None
-    for info in list_sessions(provider, limit=limit):
-        if info.id.lower().startswith(prefix):
-            return info
-    return None
+
+    def match(infos) -> SessionInfo | None:
+        return next((info for info in infos if info.id.lower().startswith(prefix)), None)
+
+    return match(_each_session(provider)) or match(kept_sessions(provider))
 
 
-def find_any_session(prefix: str, prefer: str | None = None, limit: int = 200) -> SessionInfo | None:
+def find_any_session(prefix: str, prefer: str | None = None) -> SessionInfo | None:
     """Like find_session, but walks every provider. `prefer` is tried first (the active brain)."""
     if prefer:
-        hit = find_session(prefer, prefix, limit=limit)
+        hit = find_session(prefer, prefix)
         if hit:
             return hit
     for provider in _providers():
         if provider == prefer:
             continue
-        hit = find_session(provider, prefix, limit=limit)
+        hit = find_session(provider, prefix)
         if hit:
             return hit
     return None
@@ -670,6 +717,13 @@ def session_history(provider: str, session_id: str, limit: int = HISTORY_LIMIT, 
     p = _provider(provider) or _provider("claude")
     read = p.hook("history")
     history = read(session_id, limit, include_context=include_context) if read else []
+    if not history:  # its file is gone (or empty): the chat's own journal
+        from vision.turnjournal import session_turns
+
+        rows = session_turns(session_id)
+        if include_context:
+            rows = [r for r in rows if r.get("role") in ("user", "assistant") and r.get("text")]
+        return rows[-limit:]
     if include_context:
         return history
     from vision.agentlog import attach
@@ -838,14 +892,20 @@ def transcript_path(info: SessionInfo) -> str | None:
         return None
 
 
-def _plain_history(info: SessionInfo) -> list[dict]:
-    """A conversation's user/assistant text, without the agent rows session_history attaches."""
+def _plain_history(info: SessionInfo, journals: list | None = None) -> list[dict]:
+    """A conversation's user/assistant text, without the agent rows session_history attaches. `journals`: its
+    session_files (turnjournal.py), when at hand."""
     p = _provider(info.provider) or _provider("claude")
     read = p.hook("history") if p else None
     try:
-        return read(info.id, 0, include_context=False) if read else []
+        history = read(info.id, 0, include_context=False) if read else []
     except (OSError, ValueError):
-        return []
+        history = []
+    if not history:
+        from vision.turnjournal import session_turns
+
+        history = [r for r in session_turns(info.id, files=journals) if r.get("role") in ("user", "assistant")]
+    return history
 
 
 def _file_may_contain(path: str, needles: list[str]) -> bool:
@@ -870,13 +930,18 @@ def grep_sessions(words: list[str], per_session: int = GREP_LINES, providers: tu
     needles = [w.lower() for w in words if w.strip()]
     if not needles:
         return []
+    from vision.turnjournal import session_files
+
+    journals = session_files()  # once for all: it looks at every chat's journal
     out: list[SessionMatch] = []
     for provider in providers or _providers():
-        for info in list_sessions(provider, limit=10**6):
+        for info in list_sessions(provider, limit=10**6, kept=True):
             path = transcript_path(info)
-            if path is None or not _file_may_contain(path, needles):
+            kept = [] if path else journals.get(info.id, [])
+            files = [path] if path else kept
+            if len(files) == 1 and not _file_may_contain(files[0], needles):
                 continue
-            history = _plain_history(info)
+            history = _plain_history(info, kept)
             if not all(n in "\n".join(m.get("text") or "" for m in history).lower() for n in needles):
                 continue
             lines = [(m.get("role") or "assistant", ln.strip())
