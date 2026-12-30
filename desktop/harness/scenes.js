@@ -921,6 +921,25 @@
       { check: "a reply's local picture loads and draws", fn: () => { const img = document.querySelector(".md .picture"); return img?.src.startsWith("blob:") && img.complete && img.naturalWidth > 0; } },
     ] },
 
+    // Links to files on the Vision computer: a sound plays under its line, the rest is opened by the native side.
+    "file-links": { ...base, chats: CHATS.map((c) => (c.chat === "c1" ? { ...c, workdir: "/home/me/code/vision" } : c)), history: { ...HISTORY, c1: [
+      { role: "user", text: "blend the exhale into the coughs" },
+      { role: "assistant", text: "I also replaced the inhale and blended the exhale into all six coughs. Godot checks passed.\n\n[Listen to the new mix](C:/Users/me/OneMoreSpin/.backup/pipe%20heat/preview.mp3)\n\nThe timing is in [heat.gd](src/heat.gd:42), the notes in [notes.pdf](file:///C:/Users/me/notes.pdf), the shape in [this picture](/home/me/wave.png), and Godot's side in [their docs](https://docs.godotengine.org).", duration_ms: 327000 },
+    ] }, steps: [
+      { run: () => [...document.querySelectorAll("#transcript .md a")].forEach((a) => (window.__links ??= {})[a.textContent] = a) },
+      { check: "a file link says where it goes", fn: () => window.__links["Listen to the new mix"].title === "C:/Users/me/OneMoreSpin/.backup/pipe heat/preview.mp3" },
+      { run: () => window.__links["Listen to the new mix"].click() },
+      { wait: 400, check: "a sound plays under its line", fn: () => { const a = document.querySelector("#transcript audio.sound"); return a?.controls && a.duration > 0 && a.previousElementSibling.textContent === "Listen to the new mix"; } },
+      { run: () => window.__links["Listen to the new mix"].click() },
+      { wait: 200, check: "the link again doesn't add a second player", fn: () => document.querySelectorAll("audio.sound").length === 1 && !window.__openedFiles },
+      { run: () => { window.__links["heat.gd"].click(); window.__links["notes.pdf"].click(); } },
+      { wait: 100, check: "other files are opened, from the chat's folder where the link is relative", fn: () => JSON.stringify(window.__openedFiles) === JSON.stringify(["/home/me/code/vision/src/heat.gd", "C:/Users/me/notes.pdf"]) },
+      { check: "a web link keeps its address", fn: () => window.__links["their docs"].href === "https://docs.godotengine.org/" && !window.__links["their docs"].dataset.file },
+      { run: () => window.__links["this picture"].click() },
+      { wait: 200, check: "a picture opens full size", fn: () => !document.querySelector("#viewer").hidden && document.querySelector("#viewer img")?.src.startsWith("blob:") },
+      { run: () => document.querySelector("#viewer").click() },
+    ] },
+
     // A scout's thread shows its work so far: a note with a picture under it, from history and as it arrives.
     preview: { ...base, http: SCOUT_HTTP, history: { ...HISTORY, sc1: [
       { role: "user", text: "make the dealer look like he's been dead a week" },

@@ -179,6 +179,10 @@ came from stays as it was. The new chat shows the earlier turns, and its model s
 handed over as text (as a switch to another provider's model does), so it works the same on every brain
 (`branch {chat, at, was, text, images?}`: `at` is the message's row in `GET /history?limit=200`, `was` its
 text, for when the app's copy of the history is behind).
+A link to a file in a reply opens in the desktop app when Vision runs on the same computer: a document in
+its usual app, anything that could run (a program, a script) only shown in its folder. Sounds play under
+the link and pictures open full size, from another computer as well.
+
 The desktop app's search box looks inside the open chats too, not only their titles: under the titles
 that match, **In messages** lists each chat where every word turned up in one message, with that line,
 and a click opens the chat there (`GET /search?q=`; scout chats count).

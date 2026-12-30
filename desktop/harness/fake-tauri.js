@@ -168,10 +168,12 @@
       case "upload": return "/home/me/.local/share/vision/uploads/20261024-120000-abc123-file.png";
       case "fetch_bytes":
         (window.__fetched ??= []).push(args.path + (args.query?.h264 ? "?h264" : ""));
+        if (args.path === "audio") { if (scene.noAudio) throw "HTTP 404"; return WAV; }
         if (!args.path.startsWith("videos/")) return PNG;
         return scene.badVideo === "always" || (scene.badVideo && !args.query?.h264) ? PNG : MP4;
       case "upload_path": return { name: args.path.split("/").pop(), path: `/home/me/.local/share/vision/uploads/x-${args.path.split("/").pop()}` };
       case "paste_files": return scene.clipboard ?? [];
+      case "open_file": (window.__openedFiles ??= []).push(args.path); return;
       case "speak": (window.__spoken ??= []).push(args.text); return WAV;
       case "voice_open":
         window.__voiceOpens = (window.__voiceOpens || 0) + 1;

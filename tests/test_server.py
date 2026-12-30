@@ -196,7 +196,14 @@ class UploadTests(unittest.TestCase):
             self.assertEqual((ok.status_code, ok.content, ok.headers["content-type"]), (200, b"png bytes", "image/png"))
             self.assertEqual(client.get("/image", params={"path": str(png)}).status_code, 401)
             self.assertEqual(client.get("/image", params={"path": str(txt)}, headers=auth).status_code, 404)
+            mix = Path(d, "mix.MP3")
+            mix.write_bytes(b"sound bytes")
+            ok = client.get("/audio", params={"path": str(mix)}, headers=auth)
+            self.assertEqual((ok.status_code, ok.content, ok.headers["content-type"]), (200, b"sound bytes", "audio/mpeg"))
+            self.assertEqual(client.get("/audio", params={"path": str(mix)}).status_code, 401)
+            self.assertEqual(client.get("/audio", params={"path": str(txt)}, headers=auth).status_code, 404)
         self.assertEqual(client.get("/image", params={"path": "/tmp/../etc/passwd"}, headers=auth).status_code, 404)
+        self.assertEqual(client.get("/audio", params={"path": "/tmp/../etc/passwd"}, headers=auth).status_code, 404)
         self.assertFalse(server.image_path_allowed(__import__("pathlib").Path("/usr/share/pixmaps/x.png")))
         # The user's own temp folder counts too: on macOS that is /private/var/folders/…, not /tmp.
         with tempfile.TemporaryDirectory() as d:
