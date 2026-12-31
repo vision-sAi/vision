@@ -1009,7 +1009,21 @@ vision project show <id>       # ids can be shortened to their first letters
 vision project edit <id> --instructions "…"   # the chat takes it from its next turn
 vision project open <id>       # joins the project's chat in this terminal
 vision project archive <id>    # keeps the chat and schedule for when you resume it
+vision project to-chat <id>    # turns the scout into an ordinary chat
 ```
+
+**Turning a scout into a chat.** An ordinary chat can do what a scout does: it starts agents that outlive its
+reply (`vision agent`) and runs a prompt by the clock (`vision schedule`). `vision project to-chat <id>`, or
+**Turn into a chat** in the scout's ⋯ menu in the desktop app, makes one of the other. The scout's chat keeps its
+conversation and is an ordinary chat from then on; its schedule becomes that chat's scheduled prompt, on the same
+times, with the goal (and the standing instructions) as its words; its threads become the chat's agents under the
+same ids, each with its branch and its copy of the repository, so work that waited for review now waits for Merge
+on the chat's Agents card; and the model is told the goal, the instructions, the scout's rules and where its
+memory is. Where the scout left merging to you (**Wait for review**), the chat's model doesn't merge that work
+either. The schedule of a scout that was paused or retired comes along switched off: Coming up turns it on. A
+scout that is working, or waiting for usage, is turned once it has stopped. It can't be turned back: the project
+is retired for good and listed nowhere, though nothing in its folder is deleted (`threads.json` is kept as
+`threads.moved.json`). Its rules were hard limits on a scout; in a chat they are instructions to the model.
 
 Creating a scout leaves it idle. As on desktop, include the schedule in the goal, for example
 `vision project new "Triage new issues every weekday at 9 AM"`. Use `vision project show <id>` to see

@@ -20,6 +20,8 @@ export interface ScoutsHost {
   pickFolder: (anchor: HTMLElement, pick: (path: string, label: string) => void) => void;
   /** The All activity board. */
   showBoard: () => void;
+  /** Show an ordinary chat (what a scout has just been turned into). */
+  openChat: (chat: string) => void;
   /** Something the page shows changed (draw the header and the sidebar again). */
   changed: () => void;
 }
@@ -325,7 +327,7 @@ function menu(anchor: HTMLElement, p: Json, deleting = false) {
   else if (p.status === "paused") item("Play", "Resume", () => post(`projects/${p.id}/resume`));
   else item("Pause", "Pause", () => post(`projects/${p.id}/pause`));
   // Tauri's webview has no window.confirm (it returns false unseen), so these ask in the menu itself.
-  const ask = (glyph: "Archive" | "Trash2", label: string, question: string, verb: string, doing: string, run: () => Promise<unknown>) => {
+  const ask = (glyph: "Archive" | "Trash2" | "MessageSquare", label: string, question: string, verb: string, doing: string, run: () => Promise<unknown>) => {
     const b = el("button", "menu-item" + (glyph === "Trash2" ? " danger" : ""));
     b.append(icon(glyph, 15), el("span", "menu-text", label));
     b.onclick = (e) => {
@@ -349,6 +351,13 @@ function menu(anchor: HTMLElement, p: Json, deleting = false) {
     box.append(b);
     return b;
   };
+  // A scout is a chat with a goal, a schedule and agents, all of which an ordinary chat has too: it can become one.
+  if (!isRetired(p)) ask("MessageSquare", "Turn into a chat",
+    `Turn ${nameOf(p)} into a normal chat? Its conversation, its schedule and its work come along, and the scout itself is gone. It can't be turned back.`,
+    "Turn into a chat", "Moving…", async () => {
+      const done = await post(`projects/${p.id}/to_chat`);
+      if (done?.chat?.chat) { host.toast(`${taskOf(p)} is a chat now`); host.openChat(done.chat.chat); }
+    });
   const last = isRetired(p) ? ask("Trash2", "Delete for good", deleteQuestion(p), "Delete", "Deleting…", () => remove(p))
     : ask("Archive", "Retire scout", `Retire ${nameOf(p)}? It stops working until you bring it back. Nothing is deleted.`,
     "Retire", "Retiring…", async () => { if (await post(`projects/${p.id}`, "DELETE")) host.toast(`${nameOf(p)} retired`); });

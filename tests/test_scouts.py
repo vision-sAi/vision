@@ -1,6 +1,7 @@
 import os
 """Scouts: every project's name, colour and trait (projects.suggest_scout), the
 mood its buddy is shown in (projects.mood), its activity log, and how the server hands all three out."""
+import asyncio
 import json
 import tempfile
 import threading
@@ -12,6 +13,8 @@ from unittest.mock import patch
 
 import _nopush  # noqa: F401  (keeps the suite off the real phones)
 from test_projects import _Brain
+
+from test_carry import _Chats as _ChatsBase
 
 from vision import projects
 from vision.projects import (ACTIVITY_KEEP, CHECKIN_PREFIX, PROUD_S, SCOUT_NAMES, TRAITS, ProjectStore,
@@ -734,6 +737,217 @@ class QuickScoutTest(unittest.TestCase):
             self.assertEqual([(n["kind"], n["name"], n["id"]) for n in needs],
                              [("review", "Wren", "t3"), ("review", "Atlas", "t1")])
             self.assertEqual((needs[0]["text"], needs[0]["can_apply"], needs[1]["can_apply"]), ("British spelling", False, True))
+
+
+class ToChatTest(unittest.TestCase):
+    """A scout turned into an ordinary chat (Hub.scout_to_chat)."""
+
+    setUp = CheckinServerTest.setUp
+    _idle = CheckinServerTest._idle
+
+    def test_it_keeps_its_conversation_schedule_and_threads(self):
+        from fastapi.testclient import TestClient
+        from test_crew import git, make_repo
+
+        from vision import crew as crews
+        from vision import runs
+
+        work = make_repo(self.tmp / "work")
+        with patch.object(crews, "CREW_DIR", self.tmp / "crews"), patch.object(runs, "WORKTREE_DIR", self.tmp / "trees"), \
+                TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/projects", json={"goal": "Triage new issues", "instructions": "Never close an issue.", "workdir": str(work),
+                                           "scout": {"name": "Atlas"}}, headers=self.auth).json()
+            pid = p["id"]
+            tc.post(f"/projects/{pid}/checkins", json={"repeat": "daily", "time": "07:00"}, headers=self.auth)
+            due = self.hub.schedule.for_project(pid)["next_run"]
+            folder = self.hub.projects.root / pid
+            projects.remember(folder, ["Use the triage label."], source="thread Fix login")
+            pt = self.hub.project_threads(self.hub.projects.get(pid))
+            tree, branch = runs.add_worktree(str(work), self.tmp / "trees" / pid / "ab12cd", "vision/fix-login-ab12cd")
+            (Path(tree) / "b.txt").write_text("two\n", encoding="utf-8")
+            git(tree, "add", "-A"), git(tree, "commit", "-qm", "second")
+            done = {"status": "completed", "summary": "Fixed it.", "changes": ["b.txt"]}
+            pt.store.update("ab12cd", title="Fix login", objective="Fix the login", state="ready_for_review", model="opus", effort="", edits=True,
+                            branch=branch, worktree=tree, workdir=tree, created=1, last_result=done, reported=True)
+            pt.store.update("cd34ef", title="Read the issues", objective="Read", state="idle", model="opus", effort="", edits=False,
+                            branch="", worktree="", workdir=str(work), created=2, last_result={**done, "changes": []}, reported=True,
+                            home_model="gpt-6.3-astra", home_effort="high")  # it had moved to a backup model at a limit
+            seen = pt.store.get("cd34ef")["updated"]
+            cid = tc.post(f"/projects/{pid}/open", headers=self.auth).json()["chat"]
+            chat = self.hub.chats[cid]
+
+            # At work, it stays a scout; paused in the middle of something too.
+            pt.store.update("cd34ef", state="working")
+            r = tc.post(f"/projects/{pid}/to_chat", headers=self.auth)
+            self.assertEqual((r.status_code, r.json()["detail"]), (409, "it's working: turn it into a chat once it has stopped"))
+            self.hub.projects.upsert({"id": pid, "status": "paused"})
+            self.assertIn("it's paused with work that isn't finished", tc.post(f"/projects/{pid}/to_chat", headers=self.auth).json()["detail"])
+            self.hub.projects.upsert({"id": pid, "status": "active"})
+            pt.store.adopt([{**pt.store.get("cd34ef"), "state": "idle", "updated": seen}])
+            self.assertEqual(self.hub.projects.get(pid)["chat"], cid)
+            chat.retry_at = time.time() + 600  # its coordinator waits for usage
+            self.assertIn("waiting for usage", tc.post(f"/projects/{pid}/to_chat", headers=self.auth).json()["detail"])
+            chat.retry_at = 0.0
+            self.assertFalse(chat.busy)
+
+            r = tc.post(f"/projects/{pid}/to_chat", headers=self.auth)
+            self.assertEqual(r.status_code, 200, r.text)
+            view = r.json()["chat"]
+            self.assertEqual((view["chat"], view["project"], view["title"]), (cid, "", "Triage new issues"))
+            self.assertEqual([(t["title"], t["words"], t["next"]) for t in view["scheduled"]], [("Triage new issues", "every day at 7 AM", round(due, 1))])
+            self.assertEqual([(a["id"], a["state"], a["to_merge"]) for a in view["crew"]], [("ab12cd", "review", True)])
+
+            # The scout is gone from every list, and can't be brought back beside its chat.
+            self.assertEqual(tc.get("/projects", params={"all": True}, headers=self.auth).json(), [])
+            for path in (f"/projects/{pid}", f"/projects/{pid}/threads"):
+                self.assertEqual(tc.get(path, headers=self.auth).status_code, 404)
+            self.assertEqual(tc.post(f"/projects/{pid}/resume", headers=self.auth).status_code, 404)
+            self.assertEqual(tc.post(f"/projects/{pid}/to_chat", headers=self.auth).status_code, 404)
+            self.assertEqual(tc.post("/projects", json={"id": pid, "status": "active"}, headers=self.auth).status_code, 404)
+            self.assertEqual((self.hub.projects.by_chat(cid), self.hub.projects.get(pid)), (None, None))
+            self.assertEqual(projects.ProjectStore(self.hub.projects.root).list(include_archived=True), [])  # nor after a restart
+            # Nothing it kept is deleted.
+            self.assertEqual(sorted(x.name for x in folder.iterdir() if x.suffix != ".jsonl"), ["memory.md", "project.json", "threads.moved.json"])
+
+            task, = self.hub.schedule.list()
+            self.assertEqual((task["kind"], task["chat"], task["next_run"], task.get("project")), ("task", cid, due, None))
+            self.assertEqual(task["prompt"], "Triage new issues\n\nStanding instructions:\nNever close an issue.")
+            mine = self.hub.crews.of(chat).list()
+            self.assertEqual([(t["id"], t["project"], t["holds"], t["own"]) for t in mine], [("ab12cd", f"chat-{cid}", True, True), ("cd34ef", f"chat-{cid}", False, False)])
+            self.assertEqual(mine[1]["updated"], seen)  # as it was: it doesn't look like something that just ended
+            self.assertEqual((mine[1]["home_model"], mine[1]["home_effort"], mine[1]["model"]), ("", "", "opus"))  # an agent stays on the model it has
+            # It waited for the user's review: its work is still theirs to merge, and the model is told so.
+            self.assertTrue(all(t["review"] for t in mine))
+            with self.assertRaisesRegex(ValueError, "the user's to merge"):
+                self.hub.crews.merge(chat, "ab12cd", by_chat=True)
+            report = crews.report_message([mine[0]], 1, [])
+            self.assertIn('"merge": "the user\'s to do: it waits for their review"', report)
+            self.assertIn("leave it unmerged", report)
+            self.assertNotIn("then bring it in with", report)
+
+            told, = chat.shell_notes
+            for said in ("it was the scout “Atlas” (Triage new issues)", "Its 2 threads are this chat's own agents now", "Its goal was: Triage new issues",
+                         "which still hold: Never close an issue.", "scheduled prompt now (every day at 7 AM;", f"{folder / 'memory.md'} (1 line)",
+                         "Their work is the user's to merge, as it was", "merge finished work into the main branch only when the user tells you to"):
+                self.assertIn(said, told)
+            self.assertNotIn("`--merge <id>` brings", told)
+            rows = tc.get("/history", params={"chat": cid}, headers=self.auth).json()
+            self.assertEqual(rows[-1]["text"], "This scout is a chat now. Its conversation, its schedule and its agents came with it.")
+
+            # From here on it is a chat like any other: no project status with its turns, its agent's work merges, its prompt runs there.
+            self.hub.loop.call_soon_threadsafe(chat.queue, "hi", False, False)
+            time.sleep(0.2)
+            self._idle(cid)
+            self.assertEqual(_Reporter.prompts[-1], "hi")
+            self.assertEqual(tc.post(f"/chats/{cid}/agents/ab12cd/merge", json={}, headers=self.auth).status_code, 200)
+            self.assertTrue((work / "b.txt").exists())
+            asyncio_run(self.hub, self.hub.run_task_off_loop(self.hub.schedule.get(task["id"])))
+            self._idle(cid)
+            self.assertTrue(_Reporter.prompts[-1].startswith("[Scheduled] Triage new issues"))
+            self.assertNotIn("<vision-project>", _Reporter.prompts[-1])
+
+    def test_one_that_was_paused_keeps_its_schedule_off_and_one_that_merged_by_itself_still_may(self):
+        from fastapi.testclient import TestClient
+
+        from vision import crew as crews
+
+        with patch.object(crews, "CREW_DIR", self.tmp / "crews"), TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/projects", json={"goal": "Inbox", "workdir": self.dir.name, "settings": {"leash": "autonomous"}}, headers=self.auth).json()
+            tc.post(f"/projects/{p['id']}/checkins", json={"repeat": "daily", "time": "07:00"}, headers=self.auth)
+            pt = self.hub.project_threads(self.hub.projects.get(p["id"]))
+            pt.store.update("ab12cd", title="Sort it", objective="Sort", state="idle", model="opus", effort="", edits=False, branch="", worktree="",
+                            workdir=self.dir.name, created=1, last_result={"status": "completed", "summary": "Sorted."}, reported=True)
+            tc.post(f"/projects/{p['id']}/pause", headers=self.auth)
+            r = tc.post(f"/projects/{p['id']}/to_chat", headers=self.auth)
+            self.assertEqual(r.status_code, 200, r.text)
+            chat = self.hub.chats[r.json()["chat"]["chat"]]
+            task, = self.hub.schedule.list()
+            self.assertEqual((task["kind"], task["chat"], task["enabled"], task["next_run"]), ("task", chat.id, False, None))
+            self.assertEqual(self.hub.schedule.due(time.time() + 3 * 86400), [])  # paused, it didn't run: nor does it now
+            self.assertEqual(r.json()["chat"]["scheduled"], [])
+            self.assertIn("(every day at 7 AM, switched off;", chat.shell_notes[0])
+            rows = tc.get("/history", params={"chat": chat.id}, headers=self.auth).json()
+            self.assertEqual(rows[-1]["text"], "This scout is a chat now. Its conversation, its schedule (switched off, as it was paused: Coming up turns it on) "
+                                               "and its agents came with it.")
+            mine, = self.hub.crews.of(chat).list()
+            self.assertNotIn("review", mine)  # it merged its work by itself: so may the chat
+            self.assertIn("`--merge <id>` brings its work in", chat.shell_notes[0])
+            self.assertNotIn("merge finished work", chat.shell_notes[0])
+
+    def test_one_that_never_ran_and_has_nothing(self):
+        from fastapi.testclient import TestClient
+
+        from vision import crew as crews
+
+        with patch.object(crews, "CREW_DIR", self.tmp / "crews"), TestClient(self.server.create_app(self.hub)) as tc:
+            p = tc.post("/projects", json={"goal": "Look into it", "workdir": self.dir.name}, headers=self.auth).json()
+            r = tc.post(f"/projects/{p['id']}/to_chat", headers=self.auth)
+            self.assertEqual(r.status_code, 200, r.text)
+            chat = self.hub.chats[r.json()["chat"]["chat"]]
+            self.assertEqual((chat.project, chat.title, self.hub.schedule.list(), chat.summary()["crew"]), ("", "Look into it", [], []))
+            self.assertIn("Its goal was: Look into it", chat.shell_notes[0])
+            self.assertNotIn("thread", chat.shell_notes[0].split("this chat.", 1)[1])
+            self.assertEqual(tc.get("/history", params={"chat": chat.id}, headers=self.auth).json()[-1]["text"], "This scout is a chat now. Its conversation came with it.")
+            p = tc.post("/projects", json={"goal": "Tell me the news", "workdir": self.dir.name}, headers=self.auth).json()
+            tc.post(f"/projects/{p['id']}/checkins", json={"repeat": "weekdays", "time": "08:00"}, headers=self.auth)
+            cid = tc.post(f"/projects/{p['id']}/to_chat", headers=self.auth).json()["chat"]["chat"]
+            self.assertEqual(tc.get("/history", params={"chat": cid}, headers=self.auth).json()[-1]["text"],
+                             "This scout is a chat now. Its conversation and its schedule came with it.")
+
+
+class ToChatRestartTest(_ChatsBase):
+    """What turning a scout into a chat sets is still so when Vision has started again."""
+
+    def test_over_a_restart(self):
+        from test_carry import LIMIT
+
+        from vision import crew as crews
+        from vision.scheduled import Schedule
+
+        async def go():
+            for target, new in ((projects, self.tmp / "projects"), (crews, self.tmp / "crews")):
+                self.stack.enter_context(patch.object(target, "STORE_DIR" if target is projects else "CREW_DIR", new))
+            hub = self.hub()
+            hub.schedule = Schedule(self.tmp / "scheduled.json")
+            project = hub.projects.upsert({"goal": "Triage new issues\nand label them", "title": "Triage", "workdirs": [str(self.tmp)]})
+            chat = await hub.open_project_chat(project)
+            # Its last turn ran into the plan's limit, which a project's chat doesn't settle in its journal.
+            chat.journal.append("start", text="[Check-in] Scheduled run", voice=False)
+            chat.journal.append("done", text="", error=LIMIT, session_id="s1")
+            turned = await hub.scout_to_chat(project["id"])
+            self.assertIs(turned, chat)
+            told, = chat.shell_notes
+            again = self.restarted(hub)
+            again.schedule = Schedule(self.tmp / "scheduled.json")
+            back = again.chats[chat.id]
+            await asyncio.sleep(0.2)
+            self.assertEqual((back.project, back.title, back.carry, back.brain.asked), ("", "Triage", None, []))  # the old turn isn't taken up again
+            self.assertEqual(back.shell_notes, [told])  # the model is still to be told what it is now
+            self.assertGreater(back.spoke_at, 0)
+            self.assertIsNone(again.projects.get(project["id"]))
+            back.queue("hello", False, False)
+            await self.idle(back)
+            self.assertEqual((back.brain.asked, back.shell_notes), (["hello"], []))
+            later = self.restarted(again)
+            self.assertEqual(later.chats[chat.id].shell_notes, [])  # told once
+        self.run_async(go())
+
+
+class ToChatCommandTest(unittest.TestCase):
+    def test_the_command_asks_the_server(self):
+        from typer.testing import CliRunner
+
+        from vision import cli
+
+        asked = []
+
+        def call(path, body=None, method="", **_):
+            asked.append((path, body))
+            return {"chat": {"chat": "c1", "title": "Triage new issues"}}
+        with patch.object(cli, "_serve_call", call):
+            out = CliRunner().invoke(cli.app, ["project", "to-chat", "ab12"])
+        self.assertEqual((out.exit_code, asked), (0, [("/projects/ab12/to_chat", {})]), out.output)
+        self.assertIn("Triage new issues is a chat now", out.output)
 
 
 def asyncio_run(hub, coro):

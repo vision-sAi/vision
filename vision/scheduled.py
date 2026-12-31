@@ -396,6 +396,22 @@ class Schedule:
                     t["chat"] = chat
                     self._save()
 
+    def to_chat(self, tid: str, chat: str, prompt: str, title: str, off: bool = False) -> dict | None:
+        """A scout's schedule becomes a prompt of `chat` on the same times (Hub.scout_to_chat): when it is next due, what
+        an interval counts from and whether it is on stay as they are. `off`: the scout was paused or retired, which
+        kept its schedule from running: so does switching the prompt off."""
+        with self._lock:
+            for t in self._tasks:
+                if t["id"] == tid:
+                    prompt = prompt.strip()
+                    t.update(kind="task", chat=chat, prompt=prompt, title=" ".join(title.split())[:80] or prompt.splitlines()[0][:60])
+                    t.pop("project", None)
+                    if off:
+                        t.update(enabled=False, next_run=None)
+                    self._save()
+                    return dict(t)
+        return None
+
     def for_project(self, pid: str) -> dict | None:
         """The project's check-in, if it has one."""
         with self._lock:

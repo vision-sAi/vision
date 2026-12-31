@@ -486,6 +486,13 @@ class ThreadStore:
             raise ValueError(f"{ref!r} fits more than one thread")
         return dict(hits[0]) if hits else None
 
+    def adopt(self, threads: list[dict]) -> None:
+        """Take in records kept elsewhere, as they are (a scout's threads, when it becomes a chat)."""
+        with self._lock:
+            for t in threads:
+                self._threads[t["id"]] = dict(t)
+            self._save()
+
     def update(self, tid: str, **changes) -> dict:
         with self._lock:
             t = self._threads.setdefault(tid, {"id": tid})
