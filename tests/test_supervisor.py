@@ -239,6 +239,41 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(run.granted, [])
         self.assertIn("Bash(git push:*)", w.cfg.denied_tools)
 
+    def test_the_yes_and_the_command_are_whole_words(self):
+        w = worker(Turn(data=ASKS))
+        w.cfg.denied_tools += ["Bash(apt:*)", "Bash(apt-get:*)", "Bash(mail:*)"]
+        self.workers.append(w)
+        run = self.sup.launch(TASK, agent="opus", effort="medium")
+        run.denied = ["Bash(apt:*)", "Bash(apt-get:*)", "Bash(mail:*)", "Bash(git push:*)"]
+        for question, said, granted in (("Should I adapt the reader too?", "Yes", []), ("Shall I put it in captions?", "yes", []),
+                                        ("May I run `apt-get install jq`?", "yes", ["Bash(apt-get:*)"]), ("May I run `apt install jq`?", "Yes.", ["Bash(apt:*)"]),
+                                        ("Is an e-mail to the list fine?", "ok", []), ("May I `git  push\norigin`?", "Go ahead, push", ["Bash(git push:*)"]),
+                                        ("Do the hooks read git pushes?", "yes", []), ("May I git push?", "Yesterday's branch is enough", []),
+                                        ("May I git push?", "Fine-tune the wording first", []), ("May I git push?", "okay", ["Bash(git push:*)"])):
+            run.question = question
+            self.assertEqual(self.sup.grants(run, said), granted, (question, said))
+
+    def test_words_that_arent_the_users_lift_nothing(self):
+        asks = {**ASKS, "question": "May I run `git push origin main`?"}
+        w = worker(*[Turn(data=asks)] * 3, Turn(data=DONE))
+        self.workers.append(w)
+        run = self.sup.launch(TASK, agent="opus", effort="medium")
+        self.sup.answer(run.id, "yes", yes="")
+        self.sup.continue_run(run.id, "yes\n\nThe user adds: not today", yes="not today")
+        self.assertEqual((run.granted, json.loads(w.ask.call_args.args[0])["granted"]), ([], []))
+        self.sup.continue_run(run.id, "look again\n\nThe user adds: yes", yes="yes")
+        self.assertEqual(run.granted, ["Bash(git push:*)"])
+
+    def test_a_waiting_run_told_to_go_on_starts_its_count_anew(self):
+        self.cfg.router.max_rounds, self.cfg.router.max_output_tokens = 1, 1000
+        w = worker(*[Turn(data=ASKS, usage={"output_tokens": 900})] * 4, Turn(data=DONE))
+        self.workers.append(w)
+        run = self.sup.launch(TASK, agent="opus", effort="medium")
+        for _ in range(4):
+            self.assertEqual(run.state, "waiting_for_user", run.error)
+            self.sup.continue_run(run.id, "parser.py")
+        self.assertEqual((run.state, w.ask.call_count), ("completed", 5))
+
     # -- failures -------------------------------------------------------------------------
     def test_failures_are_never_presented_as_completion(self):
         cases = {

@@ -4148,7 +4148,7 @@ def agent(
     if not text:
         raise SystemExit("say what it should do")
     if go_on and not chatagents.ID.match(go_on if go_on.startswith("plan-") else f"plan-{go_on}"):
-        found = ask(f"/{go_on}/tell", {"text": text})
+        found = ask(f"/{go_on}/tell", {"text": text, "by": "chat"})
         if found is None:
             raise SystemExit(f"no agent {go_on} to continue")
         _crew_going(ask, found, wait, "is on it")

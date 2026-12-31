@@ -38,7 +38,7 @@ from vision.routing import Route, agent_for_model, agent_model, agent_names, red
 ROUTING_LOG = STATE_DIR / "routing.jsonl"
 STATES = ("queued", "starting", "running", "waiting_for_user", "completed", "failed", "cancelled", "timed_out")
 FINAL = ("completed", "failed", "cancelled", "timed_out")
-_YES = re.compile(r"^\s*(?:yes|yep|yeah|yup|sure|ok|okay|go ahead|go on|do it|approved?|fine|please do|allowed?|granted|y)\b", re.IGNORECASE)
+_YES = re.compile(r"^\s*(?:yes|yep|yeah|yup|sure|ok|okay|go ahead|go on|do it|approved?|fine|please do|allowed?|granted|y)(?![\w'’-])", re.IGNORECASE)
 _RULE = re.compile(r"^Bash\((.*?)(?::\*)?\)$")
 RESUME_MESSAGE = ("Vision restarted while you were working, and your last step may have been cut off. Check the state "
                   "of your work (files, builds, anything half-done), carry on with the task, then return the result.")
@@ -96,6 +96,13 @@ def _set(run: Run, state: str) -> None:
 def _prefix(rule: str) -> str:
     m = _RULE.match(rule.strip())
     return m.group(1) if m else ""
+
+
+def _names(question: str, command: str) -> bool:
+    """Whether `question` speaks of `command`, as words of its own: "apt" is not in "adapt", nor in "apt-get"."""
+    command, question = " ".join(command.lower().split()), " ".join(question.lower().split())
+    ends = r"(?![\w/@-]|\.\w)" if command[-1:].isalnum() else ""
+    return bool(command) and re.search(r"(?<![\w./@-])" + re.escape(command) + ends, question) is not None
 
 
 class Supervisor:
@@ -233,16 +240,17 @@ class Supervisor:
         self._execute(run, prompt, on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status)
         return run
 
-    def continue_run(self, run_id: str, message: str, *, on_agent=None, on_question=None, on_tool=None, on_status=None) -> Run:
+    def continue_run(self, run_id: str, message: str, *, yes: str | None = None, on_agent=None, on_question=None, on_tool=None, on_status=None) -> Run:
         """More work for a run that has stopped (finished, failed, timed out or cancelled), sent into the
         same worker session so it carries on from what it knows: how a project thread takes a follow-up.
-        A run waiting for an answer gets `message` as its answer instead. Each continuation starts with
-        fresh rounds and a fresh token budget."""
+        A run waiting for an answer gets `message` as its answer instead (`yes`: as for `answer`). Each continuation
+        starts with fresh rounds and a fresh token budget."""
         run = self.runs.get(run_id)
         if run is None:
             raise SupervisorError(f"no run {run_id}")
         if run.state == "waiting_for_user":
-            return self.answer(run_id, message, on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status)
+            run.rounds = run.output_tokens = run.input_tokens = 0
+            return self.answer(run_id, message, yes=yes, on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status)
         if not run.final:
             raise SupervisorError(f"the {run.agent or 'worker'} run is still {run.state.replace('_', ' ')}")
         if run.worker is None:
@@ -255,10 +263,10 @@ class Supervisor:
                       on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status)
         return run
 
-    def answer(self, run_id: str, text: str, *, on_agent=None, on_question=None, on_tool=None, on_status=None) -> Run:
-        """The user's answer to a waiting run, sent back into the same worker session. A `yes` to a
-        question about an approval-only command lifts that rule for the rest of the run; only this
-        method, fed by the user's own words, ever grants one."""
+    def answer(self, run_id: str, text: str, *, yes: str | None = None, on_agent=None, on_question=None, on_tool=None, on_status=None) -> Run:
+        """The answer to a waiting run, sent back into the same worker session. A `yes` to a question about an
+        approval-only command lifts that rule for the rest of the run; only this method, fed by the user's own
+        words, ever grants one. `yes`: which of the words are the user's, when `text` isn't all theirs ("" for none)."""
         run = self.runs.get(run_id)
         if run is None:
             raise SupervisorError(f"no run {run_id}")
@@ -277,7 +285,7 @@ class Supervisor:
             run.result = failure(run.error)
             self.log("over_budget", run=run)
             return run
-        granted = self.grants(run, text)
+        granted = self.grants(run, text if yes is None else yes)
         if granted:
             run.granted += granted
             run.denied = [d for d in run.denied if d not in granted]
@@ -298,8 +306,7 @@ class Supervisor:
         names. A `no`, or a question that names none, grants nothing."""
         if not run.question or not _YES.match(text or ""):
             return []
-        q = run.question.lower()
-        return [rule for rule in run.denied if (p := _prefix(rule)) and p.lower() in q]
+        return [rule for rule in run.denied if _names(run.question, _prefix(rule))]
 
     # -- running -------------------------------------------------------------------------
     def _execute(self, run: Run, prompt: str, *, on_agent, on_question, on_tool, on_status) -> None:

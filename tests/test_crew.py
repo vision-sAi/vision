@@ -15,16 +15,16 @@ from unittest.mock import patch
 
 import _nopush  # noqa: F401  (keeps the suite off the real phones)
 from test_carry import _Brain, _Chats
-from test_runs import DONE, LOOKED, FakeWorker, wait_for
+from test_runs import ASKS, DONE, LOOKED, FakeWorker, wait_for
 from typer.testing import CliRunner
 
 from vision import crew as crews
-from vision import runs
+from vision import carry, goal, runs, scheduled
 from vision.brain import Turn
 from vision.config import BrainConfig, Config
 from vision.crew import Crew, SameLogin, agent_view, report_message, state_of
 from vision.persona import system_prompt
-from vision.projects import unwrap_turn
+from vision.projects import unwrap_turn, users_own
 
 SPENT = "You've hit your 5-hour limit · resets 6:20pm"
 
@@ -992,6 +992,74 @@ class ChatTests(_Serve):
             self.assertTrue(hub.crews.merge(chat, t["id"], by_chat=True)["landed"])
         self.run_async(go())
 
+    def test_whose_turn_it_is(self):
+        report = report_message([{"id": "a", "title": "Fix", "state": "review", "last_result": {"summary": "Done."}}], 1, [])
+        for text, own in (("fix it", True), ("/compact", True), ("", False), (carry.Carry(0, text="fix it", begun=True).turn(), True),
+                          (report, False), (carry.Carry(0, text=report, begun=True).turn(), False),
+                          (scheduled.turn({"title": "News", "prompt": "What is new?"}), False),
+                          (goal.next_prompt(goal.Goal("tests pass"), "2 fail."), False)):
+            self.assertEqual(users_own(text), own, text)
+
+    def test_a_yes_of_the_chats_model_allows_an_agent_nothing(self):
+        async def go():
+            hub = self.hub()
+            chat = self.chat(hub)
+            worker, push = FakeWorker(*[{**ASKS, "question": "May I run `git push origin main`?"}] * 30), "Bash(git push:*)"
+            self.workers = [worker]
+            t = hub.crews.start(chat, {"task": "Publish it", "title": "Publish"})
+            crew, ask = hub.crews.of(chat), chat.brain.ask
+
+            async def all_quiet():
+                await self.until(lambda: not (crew.busy() or crew.unreported() or chat.busy or chat._pending))
+
+            async def told(prompt, steered=""):
+                """What a yes of the chat's model allows in a turn that starts with `prompt`."""
+                await all_quiet()
+                n = len(worker.prompts)
+
+                def tells(message, **k):
+                    chat.brain.ask = ask
+                    if steered:
+                        chat._steer_landed(steered)
+                    hub.crews.tell(chat, t["id"], "Yes, go ahead.", by_chat=True)
+                    return ask(message, **k)
+                chat.brain.ask = tells
+                chat.queue(prompt, False, False)
+                await self.until(lambda: len(worker.prompts) > n)
+                return worker.prompts[n]["granted"]
+            await all_quiet()
+            report = report_message([crew.find(t["id"])], 1, [])
+            self.assertEqual(await told(report), [])
+            self.assertEqual(await told(scheduled.turn({"title": "Morning", "prompt": "Publish what is ready"})), [])
+            await all_quiet()
+            n = len(worker.prompts)
+            hub.crews.tell(chat, t["id"], "Yes, go ahead.", by_chat=True)  # with no turn at all
+            await all_quiet()
+            self.assertEqual(worker.prompts[n]["granted"], [])
+            self.assertEqual(await told(report, steered="it may push"), [push])  # the user's, passed on
+        self.run_async(go())
+
+    def test_what_waits_to_be_told_keeps_whose_words_they_are(self):
+        async def go():
+            hub = self.hub()
+            chat = self.chat(hub)
+            asks = {**ASKS, "question": "May I run `git push origin main`?"}
+            for lines, granted in (([("Yes, go ahead.", True)], 0), ([("Yes, go ahead.", True), ("not that branch", False)], 0),
+                                   ([("Look again.", True), ("Yes", False)], 1), ([("Yes", False), ("And the docs.", True)], 1)):
+                worker = FakeWorker(*[asks] * 9)
+                self.workers = [worker]
+                t = hub.crews.start(chat, {"task": "Publish it", "title": "Publish"})
+                crew = hub.crews.of(chat)
+                await self.until(lambda: not crew.busy())
+                n = len(worker.prompts)
+                with patch("vision.crew.Crew._pump", lambda self: None):  # the others are at it: it waits its turn
+                    for text, by_chat in lines:
+                        hub.crews.tell(chat, t["id"], text, by_chat)
+                crew._pump()
+                await self.until(lambda: not crew.busy())
+                self.assertEqual(len(worker.prompts[n]["granted"]), granted, lines)
+        self.run_async(go())
+
     def test_a_chat_opened_in_a_terminal_doesnt_carry_on_beside_it(self):
         async def go():
             from vision.carry import Carry
@@ -1195,6 +1263,10 @@ class HttpTests(_Serve):
             self.assertIn("vision agent --merge", crews.report_text(one))
             self.assertIn("to merge from", crews.line_of(one))
             self.assertEqual([f["path"] for f in tc.get(f"{at}/{made['id']}/diff").json()["files"]], ["work.txt"])
+            with patch.object(hub.crews, "tell", side_effect=lambda chat, ref, text, by_chat: (heard.append((text, by_chat)), hub.crews.find(chat, ref))[1]):
+                heard = []
+                tc.post(f"{at}/{made['id']}/tell", json={"text": "Yes"}), tc.post(f"{at}/{made['id']}/tell", json={"text": "Yes", "by": "chat"})
+            self.assertEqual(heard, [("Yes", False), ("Yes", True)])  # an app's word is the user's
             self.assertEqual(tc.post(f"{at}/{made['id']}/dance", json={}).status_code, 404)
             self.assertEqual(tc.post(f"{at}/zzz/stop", json={}).status_code, 404)
             self.assertTrue(tc.post(f"{at}/{made['id']}/close", json={}).json()["gone"])
@@ -1236,7 +1308,7 @@ class CommandTests(unittest.TestCase):
 
     def test_the_rest_of_it(self):
         for args, path, body in ((("--merge", "ab12"), "/ab12/merge", {"by": "chat"}), (("--stop", "ab12"), "/ab12/stop", {"by": "chat"}),
-                                 (("--continue", "ab12cd", "and", "docs"), "/ab12cd/tell", {"text": "and docs"})):
+                                 (("--continue", "ab12cd", "and", "docs"), "/ab12cd/tell", {"text": "and docs", "by": "chat"})):
             out, asked, here = self.run_it(*args, answers={"/chats/c1/agents" + path: self.ROW})
             self.assertEqual((out.exit_code, asked), (0, [("/chats/c1/agents" + path, body)]), out.output)
         self.assertNotEqual(self.run_it("--merge", "zz")[0].exit_code, 0)

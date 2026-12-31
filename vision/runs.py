@@ -425,6 +425,11 @@ def left_open(result: dict, question: str, made: bool) -> dict:
             "findings": [*(result.get("findings") or []), f"Left open: {question}"]}
 
 
+def _said(kind: str, message: str, yes: str | None) -> dict:
+    """What a thread waits to be told. `yes`: which of its words are the user's, kept when that isn't all of them."""
+    return {"kind": kind, "message": message, **({} if yes is None else {"yes": yes})}
+
+
 def _left_open(thread: dict) -> dict:
     """A saved thread that was waiting on an answer, as one that has work to review or couldn't finish."""
     result = thread.get("last_result") or {}
@@ -1060,6 +1065,7 @@ class ProjectThreads:
     def _go(self, thread: dict, pending: dict) -> None:
         """Run one step of a thread (start, continue, answer or resume) to its next stop, then record it."""
         tid, kind, message = thread["id"], pending.get("kind") or "start", pending.get("message") or ""
+        yes = pending.get("yes")  # the user's own words in it, None when it is all theirs (tell)
         began = time.monotonic()
         with self._lock:
             self._goes[tid] = {"before": (int(thread.get("tokens_in") or 0), int(thread.get("tokens_out") or 0))}
@@ -1075,7 +1081,7 @@ class ProjectThreads:
             if tid in self._stopping:
                 raise RuntimeError("stopped before it started")
             if run is not None and run.worker is not None and kind in ("continue", "answer"):
-                run = self.supervisor.continue_run(run.id, message, **self._hooks(thread))
+                run = self.supervisor.continue_run(run.id, message, yes=yes, **self._hooks(thread))
             else:
                 # A new thread, or one with no worker in this process (a restart since): a fresh run, on
                 # the thread's own session when it has one.
@@ -1100,12 +1106,12 @@ class ProjectThreads:
                     halted = self._suspended or tid in self._held or tid in self._stopping
                 if halted or run.state != "waiting_for_user" or run.output_tokens > self.supervisor.cfg.router.max_output_tokens:
                     break
-                run = self.supervisor.answer(run.id, NOBODY_MESSAGE, **self._hooks(thread))
+                run = self.supervisor.answer(run.id, NOBODY_MESSAGE, yes="", **self._hooks(thread))
         except Exception as e:  # noqa: BLE001  (a thread that can't start says why)
             if self._suspended:
                 return
             try:
-                if self._hold(tid, kind, message) or self._retry_limit(thread, str(e)):
+                if self._hold(tid, kind, message, yes=yes) or self._retry_limit(thread, str(e)):
                     return
             except Exception:  # noqa: BLE001  (the reason it couldn't start is the one to tell)
                 pass
@@ -1163,7 +1169,7 @@ class ProjectThreads:
         while not self._suspended and time.monotonic() < until:
             time.sleep(0.05)
 
-    def _hold(self, tid: str, kind: str, message: str, run=None) -> bool:
+    def _hold(self, tid: str, kind: str, message: str, run=None, yes: str | None = None) -> bool:
         """A worker stopped because its project was paused: the thread stays `working` and `paused`, queued
         to carry on in its session at resume. False when this thread isn't being paused."""
         with self._lock:
@@ -1179,7 +1185,7 @@ class ProjectThreads:
             go = self._goes.pop(tid, None)
         # A step that hadn't begun keeps what it was for; one under way carries on, told why it stopped.
         if kind in ("continue", "answer") and run is None:
-            pending = {"kind": kind, "message": message}
+            pending = _said(kind, message, yes)
         elif session:
             pending = {"kind": "continue", "message": PAUSED_MESSAGE}
         else:
@@ -1270,10 +1276,11 @@ class ProjectThreads:
             pass
 
     # -- talking to a thread
-    def tell(self, ref: str, message: str) -> dict:
+    def tell(self, ref: str, message: str, users: bool = True) -> dict:
         """A message to one thread: steers it while it works, gives it more work
         when it has stopped, in a fresh session when its own has grown heavy or cold (why_fresh). A closed
-        one isn't reopened: a new thread follows it, and that is what's returned."""
+        one isn't reopened: a new thread follows it, and that is what's returned. `users`: it is the user's word, so a
+        yes in it may allow the command the thread asked about."""
         message = message.strip()
         if not message:
             raise ValueError("say something to it")
@@ -1286,6 +1293,8 @@ class ProjectThreads:
             if thread.get("queued"):
                 pending = dict(thread.get("pending") or {})
                 if pending.get("kind") in ("continue", "answer"):  # waiting to carry on (paused, or behind others)
+                    if not users or "yes" in pending:
+                        pending["yes"] = "\n\n".join(x for x in (pending.get("yes", pending.get("message")), message if users else "") if x)
                     pending["message"] = "\n\n".join(x for x in (pending.get("message"), f"The user adds: {message}") if x)
                     return self._changed(self.store.update(thread["id"], pending=pending))
                 if pending.get("kind") == "resume":
@@ -1328,7 +1337,7 @@ class ProjectThreads:
             if (self.store.get(thread["id"]) or {}).get("state") != thread["state"]:
                 raise ValueError("it changed just now: try again in a moment")
             t = self.store.update(thread["id"], state="working", queued=True, question="", error="", reported=True,
-                                  pending={"kind": kind, "message": message}, **changes)
+                                  pending=_said(kind, message, None if users else ""), **changes)
         self._changed(t)
         self._pump()
         return t

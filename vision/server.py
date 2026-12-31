@@ -153,7 +153,7 @@ from vision.procs import WINDOWS, hidden
 from vision.voicemodel import VoiceModels
 from vision.voicesetup import VoiceSetup
 from vision.goal import CLEAR as GOAL_CLEAR, argument as goal_argument
-from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX, goes_alone
+from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX, goes_alone, users_own
 from vision.reply import status_label
 from vision.tts import SAMPLE_RATE, Speaker, StreamingSpeaker, log_voice_line
 
@@ -1251,6 +1251,10 @@ class Chat:
             return
         self.busy = True  # reserve the turn before yielding to a scheduled task
         self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk, push_title))
+
+    def users_turn(self) -> bool:
+        """Whether the reply under way answers the user: they started its turn, or have said something in it."""
+        return self.busy and any(users_own(text) for text in (self.user_text, *(text for _, text, _ in self._steers)))
 
     def runs_task(self, tid: str) -> bool:
         """Whether a run of the scheduled prompt `tid` is under way here or waits its turn (queued, or held with the reply
@@ -5912,7 +5916,7 @@ def create_app(hub: Hub) -> FastAPI:
         body = body or {}
         by_chat = body.get("by") == "chat"
         if what == "tell":
-            return agent_full(await crew_call(chat_id, hub.crews.tell, aid, str(body.get("text") or "")))
+            return agent_full(await crew_call(chat_id, hub.crews.tell, aid, str(body.get("text") or ""), by_chat))
         do = {"stop": hub.crews.stop, "merge": hub.crews.merge, "close": hub.crews.close}.get(what)
         if do is None:
             raise HTTPException(status_code=404, detail="not something an agent does")
