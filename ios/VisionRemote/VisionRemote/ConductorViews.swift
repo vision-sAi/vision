@@ -1178,9 +1178,9 @@ struct JobPage: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .softScrollEdges()
+        .accessibilityIdentifier("conductor-job")   // before the field, or the field is called this too
         .safeAreaInset(edge: .bottom, spacing: 0) { field }
         .modifier(ActivityPage(title: "", conductor: conductor))
-        .accessibilityIdentifier("conductor-job")
         .task(id: loadKey) { await load() }
         .onChange(of: live?.steps, initial: true) { _, steps in
             if let steps, !steps.isEmpty { log.take(steps) }

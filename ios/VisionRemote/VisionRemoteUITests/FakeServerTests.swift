@@ -3108,8 +3108,13 @@ final class FakeServerTests: XCTestCase {
         try call("_push", ["type": "conductor", "chat": "k0", "counts": ["needs": 1, "working": 0], "needs": [item], "working": [], "background": [], "done": []])
         try call("_push", ["type": "start", "chat": "k0", "text": "Export my notes"])
         try call("_push", ["type": "delta", "chat": "k0", "text": "One question about the export."])
+        // The machine has the turn, cards and all, by the time it says it is done: the app reads it again then.
+        try call("_history", ["chat": "k0", "rows": [["role": "user", "text": "Export my notes"],
+                                                     ["role": "assistant", "text": "One question about the export.", "cards": [item]]]])
         try call("_push", ["type": "done", "chat": "k0", "text": "One question about the export.", "error": "", "busy": false, "duration_ms": 900, "cards": [item]])
         XCTAssertTrue(conductorCard(app, "Notes: Export").waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(conductorCard(app, "Notes: Export").exists, "and it stays once the chat was read again")
         XCTAssertEqual(app.buttons["conductor-strip"].value as? String, "1 needs you")
     }
 

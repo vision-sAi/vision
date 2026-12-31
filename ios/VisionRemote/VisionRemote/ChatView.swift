@@ -1643,7 +1643,7 @@ struct ChatView: View {
         if shellMode { return "Run a command on the computer" }
         if client.onConductor {
             if client.answering != nil { return "Your answer" }
-            if !planMode { return "Message Conductor" }
+            if !planMode { return "Ask for anything" }   // its name is in the title, and wouldn't fit on a line here
         }
         if planMode { return "Plan with Vision" }
         return compactComposer ? collapsedPlaceholder : "Message Vision"

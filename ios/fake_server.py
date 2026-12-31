@@ -1093,7 +1093,7 @@ async def agent_act(cid: str, aid: str, action: str, request: Request) -> JSONRe
     frames.append({"type": f"_agent_{action}", "chat": cid, "agent": aid, **(await request.json())})
     if refused := _refusal(action):
         return refused
-    await asyncio.sleep(0.6)  # long enough for the button to be seen at work
+    await asyncio.sleep(1.6)  # long enough for a test, which looks once a second, to see the button at work
     old = _take(f"job:{key}")
     if action == "tell" and agent["merged"]:
         if old is not None:
