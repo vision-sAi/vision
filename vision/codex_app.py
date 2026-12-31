@@ -429,7 +429,7 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
         turn.error = state["error"] or state["last_error"] or rpc._last_words() or "codex app-server ended the turn early"
         if requested and not turn.session_id:
             brain.session_id = None
-            if not brain.task_mode:
+            if not (brain.task_mode or brain.aside):
                 try:
                     LAST_SESSION_FILE.unlink()
                 except FileNotFoundError:

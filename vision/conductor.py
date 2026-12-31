@@ -937,7 +937,7 @@ class Conductor:
 
     def dress(self, brain) -> None:
         """What makes a brain this chat's (Chat.brain): told what it is, on every turn, whichever model it is moved to."""
-        brain.cfg.chat_note = NOTE
+        brain.cfg.chat_note, brain.aside = NOTE, True
 
     def on_loop(self, fn: Callable, *args) -> None:
         """`fn` on the server's event loop, where turns are started; not at all when there is none (nothing serves)."""

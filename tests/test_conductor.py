@@ -521,6 +521,22 @@ class AlwaysThereTests(_Conducts):
         self.run_async(go())
 
 
+class ContinueTests(unittest.TestCase):
+    def test_vision_c_goes_on_with_the_last_conversation_somebody_had(self):
+        from vision import brain, codex, grok, local
+
+        ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+        for module, cls in ((brain, brain.Brain), (codex, codex.CodexBrain), (grok, grok.GrokBrain), (local, local.LocalBrain)):
+            with self.subTest(cls.__name__), TemporaryDirectory() as d, patch.object(module, "STATE_DIR", Path(d)), \
+                    patch.object(module, "LAST_SESSION_FILE", Path(d) / "last"), patch.object(local, "SESSIONS_DIR", Path(d) / "sessions"), \
+                    patch.object(grok, "remember_session_id", lambda sid: None):
+                theirs, own = cls(BrainConfig()), cls(BrainConfig())
+                theirs.resume(ids[0])
+                conductor.Conductor.dress(None, own)  # as every brain its chat is given (Chat.brain)
+                own.resume(ids[1])  # a check nobody asked for ends the same way
+                self.assertEqual(cls.last_session_id(), ids[0])
+
+
 class JobTests(_Conducts):
     def test_two_jobs_in_two_folders_a_restart_and_one_notification_each(self):
         async def go():
