@@ -131,12 +131,13 @@ def closed(records: list[dict]) -> bool:
     return any(r.get("event") == "close" for r in records)
 
 
-def saved_chats(directory: Path | None = None) -> list[tuple[str, list[dict]]]:
+def saved_chats(directory: Path | None = None, only: str = "") -> list[tuple[str, list[dict]]]:
+    """The chats that weren't closed, with their records. `only`: that one, without reading the others."""
     root = directory or JOURNAL_DIR
     if not root.exists():
         return []
     chats = []
-    for path in root.glob("*.jsonl"):
+    for path in [root / f"{only}.jsonl"] if only else root.glob("*.jsonl"):
         # Scheduled runs create a new chat every time. Keep their journals on disk,
         # but stop opening old completed runs at every server startup.
         try:

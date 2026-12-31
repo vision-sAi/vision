@@ -204,8 +204,9 @@ class Crew(ProjectThreads):
         return mine
 
     def _again(self, thread: dict) -> dict:
+        # One of Conductor's stays one: it may ask, and what it makes is the user's to merge.
         return {"model": thread["model"], "effort": thread["effort"], "own": thread.get("own", True), "account": thread.get("account"),
-                "keep": {k: True for k in ("review", "may_ask") if thread.get(k)}}
+                "keep": {"review": True, "may_ask": True} if thread.get("may_ask") else {}}
 
     def tell(self, ref: str, message: str, users: bool = True) -> dict:
         t = self.store.find(ref)
@@ -747,6 +748,7 @@ class Crews:
         self.all: dict[str, Crew] = {}   # chat id → its agents, made when first needed
         self.limits = SameLogin()
         self._heard: dict[str, float] = {}  # agent id → when --wait last asked for it
+        self.bringing: set[str] = set()  # chats whose report is being put together (_bring)
         self._waits: dict[str, tuple[float, int]] = {}  # …and any --wait, one nobody hears any more too: (when, the reply it began in)
         self._lock = threading.RLock()
         self._swept = time.time()
@@ -947,29 +949,79 @@ class Crews:
     def report(self, chat) -> None:
         """On the event loop: a turn for every agent of `chat` that stopped and hasn't been told of. A chat that's replying,
         or waiting for usage, gets it afterwards (run_turn's end and tick ask again)."""
-        crew = self.of(chat)
-        if crew is None or chat.closed or self.hub.restarting or self.hub.restart_wanted:
-            return
-        if chat.busy or chat._pending or chat.carry is not None:
+        crew, conductor = self.of(chat), self._conductor(chat)
+        if conductor:
+            conductor.caught_up()
+        if crew is None or not self._free(chat):
             return
         now = time.time()
         due = [t for t in crew.unreported() if now - self._heard.get(t["id"], 0) > self.HEARD_S]
+        if conductor and chat.goal is None and (merged := [t["id"] for t in due if t.get("landed")]):
+            crew.mark_reported(merged)  # the user has merged it already: there is nothing left to check, and its model knows (merge)
+            due = [t for t in due if t["id"] not in merged]
         if not due:
             return
-        conductor = self._conductor(chat)
         if not conductor and (owner := next((c for c in list(self.hub.links.values())
                                              if c.session_id and (c.provider, c.session_id) == (chat.provider, chat.session_id)), None)):
             self.tell_terminal(chat, owner)
             return
-        chat.auto_steps += 1
-        spoken = chat.on_call()  # said in a line by the call's model, as a scout's report is
-        chat.log(f"{len(due)} agent{'s' if len(due) != 1 else ''} back")
         working = [t["title"] for t in crew.list() if t["state"] == "working"]
-        if conductor:  # it goes over the work before the user hears of it, so its own model answers, on a call too
-            chat.queue(conductor.report(due, chat.auto_steps, working, chat.goal is not None), speak=spoken, voice=False)
-        else:
-            chat.queue(report_message(due, chat.auto_steps, working, chat.goal is not None), speak=spoken, voice=spoken)
-        crew.mark_reported(t["id"] for t in due)
+        if conductor:
+            self._bring(chat, conductor, due, working)
+            return
+        spoken = chat.on_call()  # said in a line by the call's model, as a scout's report is
+        self._report_in(chat, due, report_message(due, chat.auto_steps + 1, working, chat.goal is not None), spoken, voice=spoken)
+
+    def _free(self, chat) -> bool:
+        """Whether a report can go in now."""
+        return not (chat.closed or chat.busy or chat._pending or chat.carry is not None or self.hub.restarting or self.hub.restart_wanted)
+
+    def _report_in(self, chat, due: list[dict], text: str, speak: bool, voice: bool) -> None:
+        chat.auto_steps += 1
+        chat.log(f"{len(due)} agent{'s' if len(due) != 1 else ''} back")
+        chat.queue(text, speak=speak, voice=voice)
+        self.of(chat).mark_reported(t["id"] for t in due)
+
+    def _bring(self, chat, conductor, due: list[dict], working: list[str]) -> None:
+        """Conductor's: it goes over the work before the user hears of it, so its own model answers, on a call too. What it is
+        given to do that takes git and the notebook, so it is put together on a thread, and goes in if the chat is still free
+        by then and none of these agents has gone on."""
+        from vision.conductor import run_key
+
+        loop = self.hub.loop
+        if chat.id in self.bringing or loop is None:
+            return
+        self.bringing.add(chat.id)
+        step, goal = chat.auto_steps + 1, chat.goal is not None
+
+        def call_off() -> None:
+            try:
+                conductor.not_brought(due)
+            except OSError as e:
+                chat.log(f"conductor: {e}")
+            finally:
+                self.bringing.discard(chat.id)
+                self.report_soon(chat, self.SOON_S)
+
+        def go_in(text: str) -> None:
+            crew = self.of(chat)
+            stand = {t["id"]: run_key(t) for t in crew.unreported()} if crew is not None else {}
+            if not self._free(chat) or any(stand.get(t["id"]) != run_key(t) for t in due):
+                threading.Thread(target=call_off, daemon=True, name="crew-report").start()
+                return
+            try:
+                self._report_in(chat, due, text, chat.on_call(), voice=False)
+            finally:
+                self.bringing.discard(chat.id)
+
+        def put_together() -> None:
+            try:
+                text = conductor.report(due, step, working, goal)
+                loop.call_soon_threadsafe(go_in, text)
+            except Exception as e:  # noqa: BLE001  (tick tries again; a closed loop: Vision is stopping)
+                self.bringing.discard(chat.id)
+                chat.log(f"an agent's report didn't go in: {e}")
+        threading.Thread(target=put_together, daemon=True, name="crew-report").start()
 
     def tell_terminal(self, chat, owner) -> None:
         """The conversation is open in a terminal now (`owner`), and two at work in one session would clash: what is still to be
@@ -1007,15 +1059,15 @@ class Crews:
 
         return any(t["state"] == "working" for t in ThreadStore(CREW_DIR / cid).list())
 
-    def restore(self) -> None:
-        """At start-up: agents that were at work pick their sessions back up."""
+    def restore(self, only: str = "") -> None:
+        """At start-up: agents that were at work pick their sessions back up. `only`: those of one chat, opened later."""
         try:
             kept = sorted(p.name for p in CREW_DIR.iterdir() if (p / "threads.json").is_file())
         except OSError:
             return
         for cid in kept:
             chat = self.hub.chats.get(cid)
-            if chat is None or chat.source != "server":
+            if chat is None or chat.source != "server" or (only and cid != only):
                 continue  # another Vision has it, or it was closed with work left on a branch
             crew = self.of(chat, make=True)
             if crew.busy() or any(t["state"] == "landing" for t in crew.list()):

@@ -1466,6 +1466,9 @@ class Chat:
         if self._over:
             self._waiting.extend(self._typed())  # no reply is running: these were sent behind the one that ended
         back, tasks = [_as_sent(text) for text, _ in self._waiting], [title for _, title in self._waiting if title]
+        if conductor := conductor_of(self):
+            for text, _ in self._waiting:
+                conductor.taken_back(text)
         self._waiting.clear()
         had, self.carry = self.carry, None
         if had or back or self._over:
@@ -1642,8 +1645,10 @@ class Chat:
 
     def unqueue(self, text: str) -> bool:
         """Take a queued message back out (the first one reading `text`); False if it already ran."""
-        if self._out_of_queue(text) is None:
+        if (taken := self._out_of_queue(text)) is None:
             return False
+        if conductor := conductor_of(self):
+            conductor.taken_back(taken[0])
         self.hub.post(self.summary())
         return True
 
@@ -2464,7 +2469,8 @@ class Chat:
                 self.journal.append("queued", text=t, front=True)
                 self.journal.append("steer_failed", text=t)
             self._pending.appendleft((t, False, False, False, ""))
-        cards = conductor.turn_cards(text) if conductor and not cut else []  # what it reported on or asked, under its reply
+        # What it reported on or asked, under its reply.
+        cards = await loop.run_in_executor(None, conductor.turn_cards, text) if conductor and not cut else []
         if self.journal and not cut:
             self.journal.append("done", text=reply, error=error,
                                 session_id=session_id or self.brain.session_id, **({"cards": cards} if cards else {}))
@@ -2523,7 +2529,7 @@ class Chat:
             **({"cards": cards} if cards else {}),
         })
         if conductor:
-            conductor.turn_over(text, reply, error, again=cut or waits, stopped=self._user_stopped)
+            await loop.run_in_executor(None, lambda: conductor.turn_over(text, reply, error, again=cut or waits, stopped=self._user_stopped))
         if waits:
             self.hub.post(self.summary())  # how the chat goes on is being settled: what is sent now waits (`deciding`)
         self.log(f"  {'✗ ' + error if error else '✓'} {time.time() - started:.1f} s")
@@ -3202,7 +3208,7 @@ class Hub:
         graceful = take_restart_marker()  # the last process restarted on purpose: its queued messages run
         failover = order(getattr(self.cfg.brain, "failover", "ask"))
         off = Notebook.kept_id() if self.conductor is None else ""  # turned off: its chat stays as it is, unopened
-        for chat_id, records in saved_chats():
+        for chat_id, records in saved_chats(only=only):
             if (only and chat_id != only) or chat_id == off or (self.conductor and self.conductor.not_ours(chat_id, records)):
                 continue
             try:
@@ -3875,6 +3881,8 @@ class Hub:
     async def _watch_carries(self) -> None:
         while True:
             await asyncio.sleep(self.CARRY_POLL)
+            if self.conductor is not None:
+                self.conductor.caught_up()
             try:
                 self.carry_one()
             except Exception as e:  # noqa: BLE001
@@ -5055,7 +5063,9 @@ class Hub:
         chat = self.chats.get(ev.get("chat") or "")
         if getattr(chat, "_push_title", "") or getattr(chat, "project", ""):
             return False
-        if (conductor := conductor_of(chat)) and not conductor.users_turn:
+        from vision.conductor import data_in
+
+        if (conductor := conductor_of(chat)) and (not conductor.users_turn or data_in(chat.user_text)):
             return False  # it tells the phones of those itself (Conductor.turn_over)
         # The last of a chat's agents is back: what the user asked for is done, however short this reply was.
         took = int(ev.get("duration_ms") or 0) >= self.REPLY_PUSH_MS or (getattr(chat, "auto_steps", 0) > 0 and not self.crews.busy(chat))
@@ -6064,7 +6074,9 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/conductor/later", dependencies=[Depends(bearer)])
     async def conductor_later(body: dict) -> dict:
         """Not yet: {id: one of `needs`, on}."""
-        return await conductor_call(conductor_or_404().later, str(body.get("id") or ""), body.get("on") is not False)
+        c = conductor_or_404()
+        by_conductor(body)
+        return await conductor_call(c.later, str(body.get("id") or ""), body.get("on") is not False)
 
     @app.post("/conductor/questions", dependencies=[Depends(bearer)])
     async def conductor_ask(body: dict) -> dict:
@@ -6079,6 +6091,8 @@ def create_app(hub: Hub) -> FastAPI:
         """answer {text}: the user's answer, which goes to Conductor as their message. dismiss: they put it aside. answered
         {text?}: Conductor heard the answer in the conversation."""
         c, text = conductor_or_404(), str((body or {}).get("text") or "")
+        if by_conductor(body or {}) and not (c.users_turn and c.chat.busy):
+            raise HTTPException(status_code=409, detail="only when the user has answered it in the message you are answering")
         if what == "answer":
             return await conductor_call(c.answer, qid, text)
         if what not in ("dismiss", "answered"):
