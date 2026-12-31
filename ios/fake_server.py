@@ -149,6 +149,7 @@ def _thread(pid: str, given: dict) -> dict:
 
 PARTS = ("needs", "working", "background", "done")  # of Conductor's list, as the app shows them
 ENDS = {"merged": "Merged", "stopped": "Closed", "done": "Done"}  # vision/conductor.py SETTLED: how a job ended
+PASSING_ON = "Conductor is passing your answer on"  # its line on a job, from the answer until the agent has it
 
 
 def _line(text: str, chars: int) -> str:
@@ -1083,7 +1084,9 @@ def _card(card: dict) -> dict:
     if part == "working" and card["kind"] == "job":
         if now["line"] == "Merging":
             return {**card, **now, "settled": "Merging"}
-        asks = (scene["agents"].get(card["id"].partition(":")[2]) or {}).get("question")  # still: its answer is on its way
+        if now["line"] == PASSING_ON:
+            return {**card, **now, "settled": "Answered"}
+        asks = (scene["agents"].get(card["id"].partition(":")[2]) or {}).get("question")  # Conductor is looking at that first
         return {**card, "settled": "" if asks else "Went back to work"}
     return {**card, **now}
 
@@ -1136,7 +1139,7 @@ async def conductor_question(qid: str, action: str, request: Request) -> JSONRes
     scene["ended"][iid] = f"Answered: {_line(text, 80)}" if action == "answer" else "Put aside"
     key = f"{asked['chat']}/{asked['agent']}"
     if action == "answer" and key in scene["agents"]:
-        _move(key, "working", state="working", place=asked["place"], line="Passing your answer on", began=time.time())
+        _move(key, "working", state="working", place=asked["place"], line=PASSING_ON, began=time.time())
     _touch()
     return JSONResponse({"ok": True})
 

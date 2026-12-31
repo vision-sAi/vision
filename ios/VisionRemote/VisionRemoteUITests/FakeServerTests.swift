@@ -3284,7 +3284,7 @@ final class FakeServerTests: XCTestCase {
         let answer = try frame { $0["type"] as? String == "_conductor_answer" }
         XCTAssertEqual(answer?["id"] as? String, "q1")
         XCTAssertEqual(answer?["text"] as? String, "Its own switch")
-        expectation(for: NSPredicate(format: "label CONTAINS 'Passing your answer on'"), evaluatedWith: state)
+        expectation(for: NSPredicate(format: "label CONTAINS 'Conductor is passing your answer on'"), evaluatedWith: state)
         waitForExpectations(timeout: 8)
         XCTAssertFalse(named(app, "Its own switch").isHittable)
         XCTAssertTrue(try sent("_agent_tell").isEmpty, "Conductor passes it on")
