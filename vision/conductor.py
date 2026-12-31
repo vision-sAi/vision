@@ -32,6 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from vision.config import DATA_DIR
+from vision.projects import users_own
 
 FOLDER = DATA_DIR / "conductor"
 NAME = "Conductor"
@@ -197,16 +198,6 @@ def _ago(at: float, now: float | None = None) -> str:
             n = int(s // size)
             return f"{n} {name}{'s' if n != 1 else ''} ago"
     return "just now"
-
-
-def users_own(text: str) -> bool:
-    """Whether the turn `text` starts is the user's: something they said, or the reply to it taken up again after it was
-    cut off. Not an agent's report, a scheduled prompt, a watch or a goal's next round."""
-    from vision import carry, scheduled
-    from vision.projects import unwrap_turn
-
-    said = carry.asked(text)
-    return bool(said.strip()) and carry.unwrap(said) is None and scheduled.unwrap(said) is None and unwrap_turn(said)[0] == "user"
 
 
 # ---------------------------------------------------------------- places

@@ -19,12 +19,12 @@ from test_runs import ASKS, DONE, LOOKED, FakeWorker, wait_for
 from typer.testing import CliRunner
 
 from vision import crew as crews
-from vision import runs, scheduled
+from vision import carry, goal, runs, scheduled
 from vision.brain import Turn
 from vision.config import BrainConfig, Config
 from vision.crew import Crew, SameLogin, agent_view, report_message, state_of
 from vision.persona import system_prompt
-from vision.projects import unwrap_turn
+from vision.projects import unwrap_turn, users_own
 
 SPENT = "You've hit your 5-hour limit · resets 6:20pm"
 
@@ -1006,6 +1006,14 @@ class ChatTests(_Serve):
             chat._steer_landed("merge it after all")
             self.assertTrue(hub.crews.merge(chat, t["id"], by_chat=True)["landed"])
         self.run_async(go())
+
+    def test_whose_turn_it_is(self):
+        report = report_message([{"id": "a", "title": "Fix", "state": "review", "last_result": {"summary": "Done."}}], 1, [])
+        for text, own in (("fix it", True), ("/compact", True), ("", False), (carry.Carry(0, text="fix it", begun=True).turn(), True),
+                          (report, False), (carry.Carry(0, text=report, begun=True).turn(), False),
+                          (scheduled.turn({"title": "News", "prompt": "What is new?"}), False),
+                          (goal.next_prompt(goal.Goal("tests pass"), "2 fail."), False)):
+            self.assertEqual(users_own(text), own, text)
 
     def test_a_yes_of_the_chats_model_allows_an_agent_nothing(self):
         async def go():

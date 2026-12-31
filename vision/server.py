@@ -153,7 +153,7 @@ from vision.procs import WINDOWS, hidden
 from vision.voicemodel import VoiceModels
 from vision.voicesetup import VoiceSetup
 from vision.goal import CLEAR as GOAL_CLEAR, argument as goal_argument
-from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX, goes_alone
+from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX, goes_alone, users_own
 from vision.reply import status_label
 from vision.tts import SAMPLE_RATE, Speaker, StreamingSpeaker, log_voice_line
 
@@ -1263,8 +1263,6 @@ class Chat:
 
     def users_turn(self) -> bool:
         """Whether the reply under way answers the user: they started its turn, or have said something in it."""
-        from vision.conductor import users_own
-
         return self.busy and any(users_own(text) for text in (self.user_text, *(text for _, text, _ in self._steers)))
 
     def runs_task(self, tid: str) -> bool:
@@ -2396,8 +2394,6 @@ class Chat:
         from vision.cli import _turn_brain
 
         conductor = conductor_of(self)
-        if conductor:
-            from vision.conductor import users_own
         # What comes to Conductor by itself (an agent's report to go over, a scheduled prompt) takes its shell, which the front end hasn't got.
         driver = self._driver = _turn_brain(self.brain, self.conversation, voice, text, talk=talk, own=bool(conductor) and not users_own(text))
         if self.shell_notes and driver is self.brain:

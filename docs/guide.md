@@ -612,7 +612,9 @@ vision agent --list | --merge <id> | --stop <id> | --close <id>
 It works in `vision serve`, not in the reply, so the chat stays free: it goes on when the reply is over and when Vision
 restarts, and when the plan's usage runs out it waits for the reset, on the same login. Its report comes to the chat as
 a message of its own, which the model reads and answers. It gets the task it is given and nothing of the conversation, it
-can't start agents itself, and it never pushes or publishes anything. Four work side by side in a chat; the rest wait.
+can't start agents itself, and it never pushes or publishes anything. One that asks to is allowed that command only by a
+yes of yours, passed on by the model in a reply to you, never by one the model gives by itself. Four work side by side in
+a chat; the rest wait.
 
 In a git repository it works in a copy of the last commit, on a branch of its own (`vision/agents/<title>-<id>`), so two
 agents can't get in each other's way. The model merges that branch into your folder once it has looked at it, or leaves it
