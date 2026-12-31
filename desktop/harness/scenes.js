@@ -631,7 +631,8 @@
       { run: () => document.querySelector("#popover .out-row").click() },
       { wait: 150, run: () => document.querySelectorAll("#popover .out-picker .login-item")[2].click() },
       { wait: 150, check: "its own order starts from the one in Settings, to change from there", fn: () => { const rows = [...document.querySelectorAll("#popover .out-picker .order-row")]; return rows.length === 2 && !rows.some((r) => r.textContent.includes("dom@example.com") && r.textContent.includes("Max")) && sentOf("when_out").at(-1)?.mode === "custom" && sentOf("when_out").at(-1)?.rows.length === 2; } },
-      { check: "each row names a model and an effort: there is no leaving it open", fn: () => [...document.querySelectorAll("#popover .out-picker .order-row")].every((r) => { const [m, e] = r.querySelectorAll(".order-pick"); return m.value && e.value && ![...m.options, ...e.options].some((o) => o.value === ""); }) },
+      { check: "each row names a model and an effort: there is no leaving it open", fn: () => [...document.querySelectorAll("#popover .out-picker .order-row")].every((r) => { const [m, e] = r.querySelectorAll(".order-pick"); return m.value && e.value && ![...m.options, ...e.options].some((o) => o.value === ""); })
+        && [...document.querySelectorAll("#popover .out-picker .order-row")].map((r) => [...r.querySelectorAll(".order-pick")].map((x) => x.value).join("/")).join() === "opus/high,gpt-6.3-astra/medium" },
     ] },
     // The picture of the chat's three choices.
     "when-out-menu": { ...base, chats: [{ ...CHATS[0], provider: "claude", account: { id: "main", kind: "login" }, when_out: { mode: "", rows: [] } }, ...CHATS.slice(1)],

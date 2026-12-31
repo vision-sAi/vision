@@ -31,6 +31,7 @@ function select(options: [string, string][], value: string, pick: (v: string) =>
   for (const [v, label] of options) {
     const o = el("option", "", label) as HTMLOptionElement;
     o.value = v;
+    if (v === value) o.setAttribute("selected", "");  // as an attribute too: a copy of the row (the menu easing to its size) keeps the pick
     s.append(o);
   }
   s.value = options.some(([v]) => v === value) ? value : "";
