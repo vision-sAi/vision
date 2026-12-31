@@ -1199,6 +1199,15 @@ def unwrap_turn(text: str) -> tuple[str, str]:
     return ("note", note) if note is not None else ("user", text)
 
 
+def users_own(text: str) -> bool:
+    """Whether the turn `text` starts is the user's: something they said, or the reply to it taken up again after it was
+    cut off. Not an agent's report, a scheduled prompt, a watch or a goal's next round."""
+    from vision import carry, scheduled
+
+    said = carry.asked(text)
+    return bool(said.strip()) and carry.unwrap(said) is None and scheduled.unwrap(said) is None and unwrap_turn(said)[0] == "user"
+
+
 # -- check-ins: a scout's turn on its own, on its schedule
 def _ago(seconds: float) -> str:
     minutes = int(seconds // 60)
