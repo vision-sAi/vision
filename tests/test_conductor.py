@@ -577,6 +577,44 @@ class JobTests(_Conducts):
             self.assertEqual((row["state"], row["settled"], row["line"]), ("merged", "Merged", "Merged"))
         self.run_async(go())
 
+    def test_only_the_users_yes_allows_a_job_a_command(self):
+        async def go():
+            hub = self.hub()
+            c, chat = hub.conductor, hub.conductor.chat
+            worker = FakeWorker(*[{**ASKS, "question": "May I run `git push origin main`?"}] * 9)
+            self.workers, heard = [worker], []
+
+            def says_yes(text):
+                hub.crews.tell(chat, t["id"], "Yes, go ahead and push it.", by_chat=True)
+                return "It goes on."
+            chat.brain.does = [says_yes]
+            t = self.job(hub, self.site)
+            await self.turns(hub, 2)
+            heard.append(worker.prompts[-1]["granted"])  # in the turn of its report: nobody allowed it
+            chat.brain.does = [says_yes]
+            chat.queue(carry.Carry(0, text=conductor._report("Agent “Fix” finished", [{"agent": t["id"]}], []), begun=True).turn(), False, False)
+            await self.turns(hub, 4)
+            heard.append(worker.prompts[-1]["granted"])  # …nor in that turn taken up again after a restart
+            q = c.ask("May the website's job push?", ["Yes", "No"], job=t["id"])
+            chat.brain.does = [says_yes]
+            c.answer(q["id"], "Yes")
+            await self.turns(hub, 6)
+            heard.append(worker.prompts[-1]["granted"])  # what the user answered in an app, passed on
+            self.assertEqual(heard, [[], [], ["Bash(git push:*)"]])
+        self.run_async(go())
+
+    def test_the_users_own_yes_in_an_app_allows_it(self):
+        async def go():
+            hub = self.hub()
+            worker = FakeWorker({**ASKS, "question": "May I run `git push origin main`?"}, DONE)
+            self.workers = [worker]
+            t = self.job(hub, self.site)
+            await self.turns(hub, 1)
+            hub.crews.tell(hub.conductor.chat, t["id"], "Yes")
+            await self.turns(hub, 2)
+            self.assertEqual(worker.prompts[-1]["granted"], ["Bash(git push:*)"])
+        self.run_async(go())
+
     def test_a_word_from_the_user_in_a_running_turn_makes_it_theirs(self):
         async def go():
             hub = self.hub()

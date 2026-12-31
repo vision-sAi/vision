@@ -207,7 +207,7 @@ class Crew(ProjectThreads):
         return {"model": thread["model"], "effort": thread["effort"], "own": thread.get("own", True), "account": thread.get("account"),
                 "keep": {k: True for k in ("review", "may_ask") if thread.get(k)}}
 
-    def tell(self, ref: str, message: str) -> dict:
+    def tell(self, ref: str, message: str, users: bool = True) -> dict:
         t = self.store.find(ref)
         said = message.strip()
         if t is not None and t["state"] == "working":
@@ -216,7 +216,7 @@ class Crew(ProjectThreads):
             self.limits.clear(self.limits.whose(t), t["model"])  # it was asked for: its plan is tried again, whatever was known
             if (t.get("note") or "").startswith(f"not {self.MERGED}"):
                 self.store.update(t["id"], note="")  # why it couldn't be merged is what it is told to see to
-        told = super().tell(ref, message)
+        told = super().tell(ref, message, users)
         # Kept for a fresh session (_wait): what it was sent last goes with the old one.
         return self.store.update(told["id"], asked=said) if t is not None and told["id"] == t["id"] else told
 
@@ -816,9 +816,11 @@ class Crews:
             raise KeyError(ref)
         return t
 
-    def tell(self, chat, ref: str, text: str) -> dict:
+    def tell(self, chat, ref: str, text: str, by_chat: bool = False) -> dict:
+        """`by_chat`: in the words of the chat's model. A yes of its own allows an agent nothing: only one it passes on in a
+        turn that is the user's."""
         t = self.find(chat, ref)
-        t = self.of(chat).tell(t["id"], text)
+        t = self.of(chat).tell(t["id"], text, users=not by_chat or chat.users_turn())
         chat.log(f"agent {t['id']} told: {text.strip()[:80]}")
         return t
 

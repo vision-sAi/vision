@@ -1005,7 +1005,7 @@ class Conductor:
         try:
             files = ", ".join(left[:12]) + (f" and {len(left) - 12} more" if len(left) > 12 else "")
             crew.tell(t["id"], f"You left changes in your copy that aren't committed: {files}. Commit what belongs to the work on your branch, "
-                      "and delete what doesn't (caches, build output, trial files). Then return your result again, for the whole task.")
+                      "and delete what doesn't (caches, build output, trial files). Then return your result again, for the whole task.", users=False)
         except (ValueError, KeyError, OSError):
             return False
         crew.store.update(t["id"], asked=asked)  # what it was asked for stays what is checked
