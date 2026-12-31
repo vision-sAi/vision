@@ -617,7 +617,7 @@ def item(iid: str, kind: str, **more) -> dict:
 # What an agent is doing (supervisor.progress_label), as a person would say it.
 _DOING = {"running tests": "Running the tests", "working with git": "Going over its changes", "running a command": "Running a command",
           "inspecting the workspace": "Reading the code", "editing files": "Making the changes", "searching the web": "Looking things up",
-          "delegating to a subagent": "Working on a part of it", "asking a question": "Working", "": "Getting started",
+          "delegating to a subagent": "Working on a part of it", "asking a question": "Working", "writing its report": "Writing its report", "": "Getting started",
           "resuming after a restart": "Picking up where it was"}
 
 

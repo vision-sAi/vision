@@ -372,6 +372,7 @@ class SupervisorTests(unittest.TestCase):
         call = SimpleNamespace(name="Bash", detail="pytest tests -q")
         self.assertEqual(progress_label("Opus 5", call), "Opus 5 is running tests…")
         self.assertEqual(progress_label("Opus 5", SimpleNamespace(name="Read", detail="x.py")), "Opus 5 is inspecting the workspace…")
+        self.assertEqual(progress_label("Opus 5", SimpleNamespace(name="StructuredOutput", detail="")), "Opus 5 is writing its report…")
 
     def test_the_log_records_decisions_without_secrets_or_worker_output(self):
         self.sup.launch({**TASK, "objective": "deploy with token=abc123secret"}, agent="opus", effort="medium")
