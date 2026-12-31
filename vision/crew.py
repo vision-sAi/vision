@@ -38,6 +38,13 @@ SHOWN = 12                # finished agents an app is sent, the newest
 SPENT_MESSAGE = ("Your plan's usage ran out while you were working, and it's back now. Check where your work stands (a command may have "
                  "been cut off), carry on with the task, then return the result.")
 
+NEVER_ASKS = ("Nobody is there to answer a question, so never return needs_input. Where something is open, make the sensible choice "
+              "and note it in `decisions`.")
+ASKS = ("Where something is open, make the sensible choice and note it in `decisions`. Only when the choice is truly the user's to make (it changes "
+        "what they get, the task doesn't settle it, and a wrong guess would waste the work) return needs_input: put the question in `question` so "
+        "that it can be answered without seeing your work, with the ways to go and which one you would take, and commit what you have. Do first "
+        "whatever doesn't depend on it. You are then told the answer, and go on. Never ask for permission to run something.")
+
 
 def no_copy(home: str) -> str:
     """Why a copy of `home`'s repository shouldn't be made for want of room, "" when there is room."""
@@ -161,11 +168,12 @@ class Crew(ProjectThreads):
         super()._broke(tid, kind, began, error)
 
     # -- starting
-    def start(self, objective: str, *, own: bool = True, account: str | None = None, **more) -> dict:
+    def start(self, objective: str, *, own: bool = True, account: str | None = None, keep: dict | None = None, **more) -> dict:
+        """`keep`: what is remembered of it besides (`review`: merging it is the user's; `may_ask`: it may stop with a question)."""
         if self._over():
             raise ValueError("the chat was closed")
         account = self._account(more.get("model") or self.base().model) if account is None else account
-        t = super().start(objective, own=own, keep={"own": own, "account": account}, **more)
+        t = super().start(objective, own=own, keep={**(keep or {}), "own": own, "account": account}, **more)
         if self._over():  # while its copy was being made: the chat's agents were stopped without it
             self.resolve(t["id"])
             raise ValueError("the chat was closed")
@@ -196,7 +204,8 @@ class Crew(ProjectThreads):
         return mine
 
     def _again(self, thread: dict) -> dict:
-        return {"model": thread["model"], "effort": thread["effort"], "own": thread.get("own", True), "account": thread.get("account")}
+        return {"model": thread["model"], "effort": thread["effort"], "own": thread.get("own", True), "account": thread.get("account"),
+                "keep": {k: True for k in ("review", "may_ask") if thread.get(k)}}
 
     def tell(self, ref: str, message: str) -> dict:
         t = self.store.find(ref)
@@ -261,9 +270,8 @@ class Crew(ProjectThreads):
         base = self.base()
 
         def build(model, effort, denied):
-            note = self._note(thread) + (
-                "\nNobody is there to answer a question, so never return needs_input. Where something is open, make the sensible choice "
-                "and note it in `decisions`. Skip what you may not run" + (f" (refused here: {', '.join(denied)})" if denied else "")
+            note = self._note(thread) + "\n" + (ASKS if thread.get("may_ask") else NEVER_ASKS) + (
+                " Skip what you may not run" + (f" (refused here: {', '.join(denied)})" if denied else "")
                 + ", finish the rest and list it in `findings`. Return blocked only when the task itself can't be done.")
             # On the login it was started on, wherever the chat has moved since (the model with it: an account is one provider's).
             account = thread["account"] if thread.get("account") is not None else self._account(thread["model"])
@@ -279,7 +287,9 @@ class Crew(ProjectThreads):
 
     def _task(self, thread: dict) -> dict:
         task = super()._task(thread)
-        task["constraints"][0] = "This runs in the background. Never return needs_input: decide, or skip it and say so."
+        task["constraints"][0] = "This runs in the background. " + (
+            "Return needs_input only for a choice that is truly the user's to make; decide everything else and say so." if thread.get("may_ask")
+            else "Never return needs_input: decide, or skip it and say so.")
         return task
 
     # -- out of usage: it waits, on the same login and in its own session
@@ -597,6 +607,8 @@ def state_of(t: dict) -> str:
         return "working"
     if t.get("landed"):
         return "finished"  # all of it that counts, however it ended
+    if t.get("question"):
+        return "stopped"  # until it is answered (`question` in agent_view says what it asks)
     if t["state"] == "ready_for_review":
         return "review" if to_merge(t) else "finished"
     if str(t.get("error") or "").startswith("stopped"):
@@ -626,6 +638,7 @@ def agent_view(t: dict) -> dict:
         "to_merge": to_merge(t),
         "summary": r.get("summary") or "", "changes": list(r.get("changes") or [])[:12], "checks": list(r.get("checks") or [])[:8],
         "findings": list(r.get("findings") or [])[:8], "error": "" if t.get("landed") else t.get("error") or "", "note": t.get("note") or "",
+        "question": t.get("question") or "",  # it stopped with one, for its chat to answer (Conductor's only)
     }
 
 
@@ -666,6 +679,8 @@ def stop_line(t: dict) -> tuple[str, bool]:
     """One line on an agent that stopped, and whether it failed."""
     r = t.get("last_result") or {}
     name, how = f"“{t.get('title') or t['id']}”", ended(t)
+    if t.get("question"):
+        return f"{name} has a question: {_cut(t['question'], 240)}", False
     if how == "failed":
         return f"{name} couldn't finish: {_cut(t.get('error') or r.get('summary') or 'it failed.', 240)}", True
     if how == "stopped":
@@ -781,11 +796,18 @@ class Crews:
         if provider != chat.brain.provider and (provider not in {p.name for p in providers.enabled(self.hub.cfg)} or not providers.ready(provider, self.hub.cfg)):
             raise ValueError(f"{provider_label(provider)} isn't set up here")
         home = home_for(str(body.get("folder") or ""), chat.workdir)
-        crew = self.of(chat, make=True)
+        crew, conductor = self.of(chat, make=True), self._conductor(chat)
         t = crew.start(task, title=label_of(task, str(body.get("title") or "")), model=model, effort=str(body.get("effort") or "").lower(),
-                       edits=body.get("edits") is not False, own=body.get("own") is not False, home=home)
+                       edits=body.get("edits") is not False, own=body.get("own") is not False, home=home,
+                       keep={"review": True, "may_ask": True} if conductor else None)
         chat.log(f"agent {t['id']} started {t['title']!r}" + (f" on {t['branch']}" if t.get("branch") else ""))
+        if conductor:
+            conductor.job_started(t)
         return t
+
+    def _conductor(self, chat):
+        """Conductor (conductor.py) when `chat` is its chat, else None."""
+        return self.hub.conductor_of(chat) if hasattr(self.hub, "conductor_of") else None
 
     def find(self, chat, ref: str) -> dict:
         crew = self.of(chat)
@@ -810,7 +832,9 @@ class Crews:
         before = self.find(chat, ref)
         if by_chat and gone(before) and (before.get("closed_by_user") or 0) > chat.spoke_at:
             raise ValueError("the user closed it without merging: leave it, unless they ask for it")
-        if by_chat and before.get("review"):
+        if by_chat and before.get("review") and (conductor := self._conductor(chat)):
+            conductor.may_merge()  # when the user has just said so
+        elif by_chat and before.get("review"):
             raise ValueError("this one is the user's to merge (it is from a scout that waited for their review): it has a Merge button "
                              "in the Agents card")
         t = self.of(chat).land(before["id"], pulls=not by_chat)
@@ -876,11 +900,14 @@ class Crews:
     # -- what happens to them (called from their workers' threads)
     def changed(self, chat, t: dict) -> None:
         if not chat.closed:
+            if conductor := self._conductor(chat):
+                conductor.follow(t)
             chat.post({"type": "crew", "agent": agent_view(t)})
 
     def stopped(self, chat, t: dict) -> None:
         crew = self.of(chat)
-        self.report_soon(chat, self.SOON_S if state_of(t) == "failed" or crew is None or not crew.busy() else self.BATCH_S)
+        soon = state_of(t) == "failed" or t.get("question") or crew is None or not crew.busy()
+        self.report_soon(chat, self.SOON_S if soon else self.BATCH_S)
 
     def halted(self, chat, t: dict) -> None:
         """Stopped on purpose. The chat's model hears of the user's own stop with their next message, or at once when a
@@ -925,14 +952,19 @@ class Crews:
         due = [t for t in crew.unreported() if now - self._heard.get(t["id"], 0) > self.HEARD_S]
         if not due:
             return
-        if owner := next((c for c in list(self.hub.links.values()) if c.session_id and (c.provider, c.session_id) == (chat.provider, chat.session_id)), None):
+        conductor = self._conductor(chat)
+        if not conductor and (owner := next((c for c in list(self.hub.links.values())
+                                             if c.session_id and (c.provider, c.session_id) == (chat.provider, chat.session_id)), None)):
             self.tell_terminal(chat, owner)
             return
         chat.auto_steps += 1
         spoken = chat.on_call()  # said in a line by the call's model, as a scout's report is
         chat.log(f"{len(due)} agent{'s' if len(due) != 1 else ''} back")
-        chat.queue(report_message(due, chat.auto_steps, [t["title"] for t in crew.list() if t["state"] == "working"], chat.goal is not None),
-                   speak=spoken, voice=spoken)
+        working = [t["title"] for t in crew.list() if t["state"] == "working"]
+        if conductor:  # it goes over the work before the user hears of it, so its own model answers, on a call too
+            chat.queue(conductor.report(due, chat.auto_steps, working, chat.goal is not None), speak=spoken, voice=False)
+        else:
+            chat.queue(report_message(due, chat.auto_steps, working, chat.goal is not None), speak=spoken, voice=spoken)
         crew.mark_reported(t["id"] for t in due)
 
     def tell_terminal(self, chat, owner) -> None:
