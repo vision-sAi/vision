@@ -126,12 +126,12 @@ export function updateAgent(a: Agent, ev: Json) {
 // ---------------------------------------------------------------- pictures
 
 /** Draws a picture that lives on the Vision computer: main.ts fetches it (GET /image) into a blob URL. */
-let loadPicture: (path: string) => Promise<string> = async () => "";
+export let loadPicture: (path: string) => Promise<string> = async () => "";
 export function setPictureLoader(load: (path: string) => Promise<string>) {
   loadPicture = load;
 }
 /** Opens a picture full size (main.ts's viewer). */
-let showPicture: (src: string, caption: string) => void = () => {};
+export let showPicture: (src: string, caption: string) => void = () => {};
 export function setPictureViewer(show: (src: string, caption: string) => void) {
   showPicture = show;
 }
@@ -179,10 +179,18 @@ function picture(path: string, caption = "", cls = "picture"): HTMLElement {
 /** A local path rather than a web address: a picture on the Vision computer (`/x`, `~/x`, `C:\x`, `C:/x`). */
 const isLocal = (src: string) => /^(\/|~[\\/]|[A-Za-z]:[\\/])/.test(src);
 
-// DOMPurify reads `C:/x` as a URL with an unknown `c:` scheme and drops it: keep it on pictures only.
+// DOMPurify reads `C:/x` as a URL with an unknown `c:` scheme and drops it: keep it on pictures, and on links,
+// which `markdown` turns into file links before anything can follow them. The same for a link's `file:///C:/x`.
 DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
-  if (node.nodeName === "IMG" && data.attrName === "src" && /^[A-Za-z]:(\\|\/|%5C)/i.test(data.attrValue)) data.forceKeepAttr = true;
+  const drive = /^[A-Za-z]:(\\|\/|%5C)/i.test(data.attrValue);
+  if (drive && node.nodeName === "IMG" && data.attrName === "src") data.forceKeepAttr = true;
+  if (node.nodeName === "A" && data.attrName === "href" && (drive || /^file:\/\/\//i.test(data.attrValue))) data.forceKeepAttr = true;
 });
+
+/** A link's address as written, its %20s read (a stray % is left as it is). */
+function unescaped(href: string): string {
+  try { return decodeURI(href).replace(/%23/g, "#"); } catch { return href; }
+}
 
 // ---------------------------------------------------------------- markdown
 
@@ -194,6 +202,14 @@ export function markdown(text: string): HTMLElement {
     const src = img.getAttribute("src") ?? "";
     if (isLocal(decodeURI(src))) img.replaceWith(picture(decodeURI(src), img.alt));
     else img.onclick = () => showPicture(img.src, img.alt);
+  }
+  // A link to a file: files.ts opens it. One without a scheme is a path too, from the folder the chat works in.
+  for (const a of body.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+    const href = unescaped(a.getAttribute("href")!);
+    if (/^(#|\/\/|\\\\)/.test(href) || (/^[a-z][a-z\d+.-]+:/i.test(href) && !/^file:\/\/\//i.test(href))) continue;
+    a.dataset.file = href;
+    a.setAttribute("href", "#");
+    a.title = href;
   }
   return body;
 }

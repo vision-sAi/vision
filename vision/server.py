@@ -296,6 +296,7 @@ def focus_terminal(pid: int) -> bool:
 
 IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".heic": "image/heic", ".webp": "image/webp", ".gif": "image/gif"}
 VIDEO_TYPES = {".mp4", ".mov", ".m4v"}
+AUDIO_TYPES = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac"}
 MAX_FILE_BYTES = 100 * 1024 * 1024   # any other file from the phone's Files picker; brains open it with their tools
 MAX_VIDEO_FRAMES = 24     # what a brain is handed for one clip, however long
 SCENE_THRESHOLD = 0.04    # ffmpeg scene score that counts as "the screen changed" (screen recordings change little)
@@ -350,7 +351,7 @@ def with_attachments(text: str, images) -> str:
 
 
 def image_path_allowed(path: Path) -> bool:
-    """Reply pictures come from the home folder or the temp folders, never the rest of the system. On macOS
+    """Reply pictures and sounds come from the home folder or the temp folders, never the rest of the system. On macOS
     the user's temp folder ($TMPDIR) is not /tmp but /private/var/folders/…, private to that user."""
     import tempfile
 
@@ -6540,13 +6541,21 @@ def create_app(hub: Hub) -> FastAPI:
     @app.get("/image", dependencies=[Depends(bearer)])
     async def reply_image(path: str) -> FileResponse:
         """A picture a reply shows (`![caption](/abs/path.png)`), for the phone to draw inline."""
+        return reply_file(path, IMAGE_TYPES, "no such image")
+
+    @app.get("/audio", dependencies=[Depends(bearer)])
+    async def reply_audio(path: str) -> FileResponse:
+        """A sound a reply links to (`[the mix](/abs/path.mp3)`), for an app to play in the chat."""
+        return reply_file(path, AUDIO_TYPES, "no such sound")
+
+    def reply_file(path: str, types: dict[str, str], missing: str) -> FileResponse:
         try:
             real = Path(path).expanduser().resolve(strict=True)
         except (OSError, RuntimeError):
-            raise HTTPException(status_code=404, detail="no such image")
-        if not real.is_file() or real.suffix.lower() not in IMAGE_TYPES or not image_path_allowed(real):
-            raise HTTPException(status_code=404, detail="no such image")
-        return FileResponse(real, media_type=IMAGE_TYPES[real.suffix.lower()])
+            raise HTTPException(status_code=404, detail=missing)
+        if not real.is_file() or real.suffix.lower() not in types or not image_path_allowed(real):
+            raise HTTPException(status_code=404, detail=missing)
+        return FileResponse(real, media_type=types[real.suffix.lower()])
 
     @app.get("/videos/{name}", dependencies=[Depends(bearer)])
     async def uploaded_video(name: str, h264: bool = False) -> FileResponse:

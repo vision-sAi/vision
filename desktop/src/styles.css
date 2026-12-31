@@ -254,6 +254,8 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .md > :last-child { margin-bottom: 0; }
 .md a { color: var(--accent); text-decoration: none; }
 .md a:hover { text-decoration: underline; }
+.md a.loading { opacity: 0.6; }
+.md .sound { display: block; width: min(100%, 420px); height: 40px; margin: -4px 0 14px; }
 .md code { background: color-mix(in srgb, var(--accent) 12%, transparent); color: color-mix(in srgb, var(--accent) 70%, var(--text)); padding: 1px 5px; border-radius: 5px; }
 .md pre { background: var(--code); border: 1px solid var(--line); border-radius: 12px; padding: 0; overflow-x: auto; }
 .md pre code { color: var(--text); }

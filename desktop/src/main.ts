@@ -13,6 +13,7 @@ import * as scouts from "./scouts";
 import * as schedules from "./schedules";
 import * as usage from "./usage";
 import * as history from "./history";
+import * as files from "./files";
 import * as settings from "./settings";
 import { selfUpdates } from "./settings/about";
 import * as notifications from "./settings/notifications";
@@ -2689,12 +2690,12 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (e.dataTransfer?.files.length) attach(e.dataTransfer.files);
   });
 
-  // A link in a reply opens in the browser: followed here, it would replace the whole window.
-  $("transcript").addEventListener("click", (e) => {
-    const a = (e.target as HTMLElement).closest("a[href]") as HTMLAnchorElement | null;
+  // No link is followed in this window, which it would replace.
+  document.addEventListener("click", (e) => {
+    const a = (e.target as HTMLElement).closest?.("a[href]") as HTMLAnchorElement | null;
     if (!a) return;
     e.preventDefault();
-    if (/^(https?|mailto):/i.test(a.href)) openUrl(a.href).catch((err) => toast(String(err)));
+    files.follow(a, { toast, here: () => isLocal(paired?.url), computer: computerName, folder: () => chats.get(active ?? "")?.workdir ?? draft?.workdir ?? "" });
   });
   // Clicking the button of the menu that's open closes it, rather than opening it again (caught before the
   // button's own handler runs).

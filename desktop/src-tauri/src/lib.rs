@@ -504,6 +504,46 @@ async fn fetch_bytes(link: State<'_, Link>, path: String, query: Option<HashMap<
     Ok(tauri::ipc::Response::new(resp.bytes().await.map_err(|e| e.to_string())?.to_vec()))
 }
 
+/// The kinds of file a reply's link opens in the app that owns them. A list of what is safe, not of what isn't:
+/// opening a script or a program runs it (on Windows a `.js` or `.py` as well), and a reply can hold a link that
+/// came from a page or a file the model read.
+const OPENS: &[&str] = &[
+    "pdf", "txt", "md", "log", "csv", "tsv", "json", "html", "htm", "rtf", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp",
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "svg", "tif", "tiff", "psd",
+    "mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "flac", "mp4", "mov", "m4v", "webm", "mkv", "avi",
+];
+
+/// The file a link names, on this computer: absolute, `~` read as the home folder, and none on another
+/// machine (`\\server\share`, which Windows would sign in to just by looking).
+fn linked_file(path: &str, home: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    let path = match path.strip_prefix('~') {
+        Some(rest) if rest.starts_with(['/', '\\']) => home?.join(rest.trim_start_matches(['/', '\\'])),
+        _ => std::path::PathBuf::from(path),
+    };
+    let text = path.to_string_lossy().replace('\\', "/");
+    if !path.is_absolute() || text.starts_with("//") {
+        return None;
+    }
+    // Explorer takes only its own separators.
+    Some(if cfg!(windows) { text.replace('/', "\\").into() } else { path })
+}
+
+fn opens(path: &std::path::Path) -> bool {
+    path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| OPENS.contains(&e.to_lowercase().as_str()))
+}
+
+/// Open a file a reply links to in its usual app, or show it in its folder when it isn't one of `OPENS`.
+#[tauri::command]
+fn open_file(app: AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let file = linked_file(&path, dirs::home_dir()).ok_or("That isn't a file on this computer.")?;
+    if !file.exists() {
+        return Err("it isn't there any more.".into());
+    }
+    let opener = app.opener();
+    if opens(&file) { opener.open_path(file.to_string_lossy(), None::<&str>) } else { opener.reveal_item_in_dir(&file) }.map_err(|e| e.to_string())
+}
+
 /// One piece of a reply in Vision's voice (POST /speak), as WAV bytes for the page to play.
 #[tauri::command]
 async fn speak(link: State<'_, Link>, text: String) -> Result<tauri::ipc::Response, String> {
@@ -1091,7 +1131,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe, dictation::voice_open, dictation::voice_key])
+        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, open_file, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe, dictation::voice_open, dictation::voice_key])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -1110,6 +1150,33 @@ mod tests {
         assert!(!holds(&dirs, "winget.exe"));
         assert!(!holds(&dirs[..1], "git.exe"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_link_opens_documents_and_only_shows_what_would_run() {
+        let dir = std::env::temp_dir().join(format!("vision-opens-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder.pdf")).unwrap();
+        for name in ["mix.MP3", "notes.txt", "run.bat", "tool.js", "setup.exe", "script.py", "plain"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        for name in ["mix.MP3", "notes.txt"] {
+            assert!(opens(&dir.join(name)), "{name}");
+        }
+        for name in ["run.bat", "tool.js", "setup.exe", "script.py", "plain", "folder.pdf", "gone.pdf"] {
+            assert!(!opens(&dir.join(name)), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_link_names_a_file_on_this_computer() {
+        let home = std::env::temp_dir();
+        assert_eq!(linked_file("~/a/mix.mp3", Some(home.clone())), Some(home.join("a").join("mix.mp3")));
+        for path in ["notes.txt", "../notes.txt", "//server/share/a.pdf", "\\\\server\\share\\a.pdf", "~other/a.pdf", ""] {
+            assert_eq!(linked_file(path, Some(home.clone())), None, "{path}");
+        }
+        #[cfg(windows)]
+        assert_eq!(linked_file("C:/Users/me/mix.mp3", None), Some(std::path::PathBuf::from("C:\\Users\\me\\mix.mp3")));
     }
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
