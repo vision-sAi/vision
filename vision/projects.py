@@ -31,7 +31,9 @@ finishing never restarts the brain's process. Archiving (retiring) hides a proje
 its chat its own, so making it active again brings it back as it was; nothing on disk is deleted. Deleting
 (`delete`, a retired project only) takes its folder away for good. An empty model setting means the chat's own.
 
-A scout can be turned into an ordinary chat (Hub.scout_to_chat): its chat stops being a project's, its schedule
+Scouts are on their way out: an ordinary chat does what they did (its own agents, a prompt by the clock). No new
+one is made (NEW_SCOUTS), and each one left becomes a chat when the server starts (Hub.scouts_to_chats).
+A scout is turned into an ordinary chat by Hub.scout_to_chat: its chat stops being a project's, its schedule
 becomes that chat's scheduled prompt and its threads the chat's agents. The project is then retired for good
 (`moved_to`: the chat) and no longer loaded; its folder stays, with threads.json renamed threads.moved.json.
 
@@ -90,6 +92,9 @@ TITLE_CHARS = 60
 GOAL_CHARS = 2000
 INSTRUCTION_CHARS = 8000
 MEMORY_FILE = "memory.md"
+NEW_SCOUTS = False  # whether a new scout can still be made (the tests of what the old ones do make theirs)
+NO_SCOUTS = ("Scouts are chats now. Ask in a chat instead: it can start agents that keep working by themselves, and run a job by "
+             "the clock (“every morning at 7, …”).")
 MEMORY_SHOWN = 4000   # characters of memory, the newest, that go to the coordinator and each thread
 MEMORY_MAX = 12000    # the file itself: past this the oldest facts drop off
 FACT_CHARS = 300

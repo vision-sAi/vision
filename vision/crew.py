@@ -174,15 +174,22 @@ class Crew(ProjectThreads):
     def _over(self) -> bool:
         return self.project["status"] == "archived"
 
-    def adopt(self, threads: list[dict], home: str, review: bool = False) -> list[dict]:
+    def adopt(self, threads: list[dict], home: str, review: bool = False, halt: bool = False) -> list[dict]:
         """A scout's threads become this chat's agents (Hub.scout_to_chat): each as it stands, with its branch and its copy
-        of the repository where they are. None of them is at work: the scout had to be idle. `review`: the scout left
-        merging to the user, so the chat's model doesn't merge these either (Crews.merge)."""
+        of the repository where they are. None of them is running: the scout was idle, or the server is only starting
+        (one that was at work then goes on as an agent: Crews.restore). `review`: the scout left merging to the user, so
+        the chat's model doesn't merge these either (Crews.merge). `halt`: the scout was paused or retired, so one that
+        was to go on doesn't by itself: it is stopped, to be continued when the chat or the user says."""
         mine = []
         for t in threads:
+            if halt and t["state"] == "working":
+                t = {**t, "state": "idle", "queued": False, "paused": False, "pending": None, "activity": "", "retry_at": 0,
+                     "began_at": 0, "error": "stopped while its scout was paused", "reported": True}
             # (Where it stood among a scout's backup models means nothing here: an agent stays on the model it has.)
             t = {**t, "project": self.project["id"], "home": t.get("home") or home, "own": bool(t.get("branch")),
                  "home_model": "", "home_effort": "", "next_model": "", "next_effort": "", **({"review": True} if review else {})}
+            if t.get("account") is None:  # the login it waits on and goes on with: the chat's, for its provider
+                t["account"] = self._account(t.get("model") or self.base().model)
             t["holds"] = self._holds(t, t["state"] == "ready_for_review")
             mine.append(t)
         self.store.adopt(mine)

@@ -9,7 +9,6 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { Update, check } from "@tauri-apps/plugin-updater";
 import * as agents from "./agents";
 import { drawWorking, initWorking } from "./working";
-import * as scouts from "./scouts";
 import * as schedules from "./schedules";
 import * as usage from "./usage";
 import * as history from "./history";
@@ -24,7 +23,7 @@ import * as unread from "./unread";
 import * as mic from "./mic";
 import * as call from "./call";
 import * as devices from "./devices";
-import { buddy, visionFace } from "./buddy";
+import { visionFace } from "./buddy";
 import { IconName, icon, placeIcons } from "./icons";
 import { closeSetup, firstRun, setupInit, step } from "./setup";
 import { initFind, openFind, refreshFind } from "./find";
@@ -46,8 +45,7 @@ interface Draft {
 const chats = new Map<string, Json>();          // chat id → its latest summary (`chat` frame)
 const transcripts = new Map<string, Msg[]>();   // chat id → what the window shows
 const questions = new Map<string, Question[]>(); // chat id → the form waiting for an answer
-let projects: Json[] = [];
-let view: "chat" | "agents" | "scout" | "scheduled" = "chat"; // "scout": scouts.current's page, around its project chat; "scheduled": Coming up
+let view: "chat" | "agents" | "scheduled" = "chat"; // "scheduled": Coming up
 let active: string | null = null;
 let draft: Draft | null = null;
 let machine = "";
@@ -93,8 +91,7 @@ function row(r: Json): Msg {
   const role = r.role === "checkin" ? "assistant" : r.role === "user" || r.role === "assistant" ? r.role : "note";  // (checkin: an older server's)
   const sent = role === "user" ? splitAttachments(r.text ?? "") : { text: r.text ?? "", images: [] };
   return {
-    role, text: sent.text, images: sent.images, picture: role === "note" && typeof r.picture === "string" && r.picture ? r.picture : undefined,
-    durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
+    role, text: sent.text, images: sent.images, durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
     tools: Array.isArray(r.tools) ? r.tools.map(toolOf) : [],
     agents: Array.isArray(r.agents) ? r.agents.map(agentOf) : [],
   };
@@ -115,9 +112,7 @@ async function prefetch(chat: string) {
 
 /** Fetch the latest chats one after another, once the list has come in. */
 async function prefetchRecent() {
-  const scoutChats = new Set(projects.map((p) => p.chat));
-  const recent = [...chats.values()].filter((c) => !scoutChats.has(c.chat) && !c.project)
-    .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 8);
+  const recent = [...chats.values()].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, 8);
   for (const c of recent) await prefetch(c.chat);
 }
 
@@ -264,8 +259,6 @@ function handle(ev: Json) {
       updateHow = ev.update ?? null;
       serverProtocol = typeof ev.protocol === "number" ? ev.protocol : null;
       drawNotice();
-      projects = ev.projects ?? [];
-      loadRetired();
       settings.refresh("voice");  // back after the restart that ends a voice setup: the page says it's ready
       const seen = new Set<string>();
       for (const c of ev.chats ?? []) { chats.set(c.chat, c); seen.add(c.chat); }
@@ -273,12 +266,10 @@ function handle(ev: Json) {
       for (const c of ev.chats ?? []) {
         if (c.waiting && c.questions?.length) questions.set(c.chat, c.questions); else questions.delete(c.chat);
       }
-      for (const c of ev.chats ?? []) if (!ofScout(c)) unread.caughtUp(placeOf(c.chat), !!c.busy, !!c.busy && !!(c.user_text || c.user_note)); // (a compaction is busy with no words of yours, nor a line of Vision's)
+      for (const c of ev.chats ?? []) unread.caughtUp(placeOf(c.chat), !!c.busy, !!c.busy && !!(c.user_text || c.user_note)); // (a compaction is busy with no words of yours, nor a line of Vision's)
       agents.setAsleep(ev.asleep ?? []);
       agents.loadAll();
-      if (view === "scout" && !scouts.project(scouts.current)) view = "chat";
-      if (active && !chats.has(active)) { const was = placeOf(active); active = null; if (view === "scout") carryUnsent(was, placeOf(null)); else startDraft(was); } // gone while away: never another chat in its place
-      if (view === "scout" && scouts.current && !active) { openScout(scouts.current); return; }
+      if (active && !chats.has(active)) { const was = placeOf(active); active = null; startDraft(was); } // gone while away: never another chat in its place
       if (!active && !draft) { active = newestChat(); if (!active) startDraft(); }
       if (active) loadHistory(active, true);
       drawAll();
@@ -293,7 +284,7 @@ function handle(ev: Json) {
       if (ev.opened && wantNew) { wantNew = false; opened(ev.chat); return; }
       if (ev.opened && resuming) { resuming = false; select(ev.chat); return; }
       drawSidebar();
-      if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); drawScout(); }
+      if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); }
       if (!ev.busy && streamingMsg(ev.chat)) loadHistory(ev.chat); // it ended without a word here: the server's transcript has how
       crewChanged(ev.chat);
       return;
@@ -324,36 +315,17 @@ function handle(ev: Json) {
       drawBadge(); // its agents aren't counted any more
       return;
     case "project":
-      keepProject(ev.project);
-      return;
-    case "activity":
-      scouts.onActivity(ev.project, ev.event ?? {});
-      return;
-    case "checkin":
-      scouts.onCheckin(ev);
-      if (ev.state === "done" && !document.hasFocus()) {
-        const p = scouts.project(ev.project);
-        if (p) notify(scouts.taskOf(p), ev.needs_you ? `${ev.needs_you} to review` : String(ev.summary ?? "").split("\n")[0].slice(0, 160), "reports");
-      }
-      return;
+    case "project_removed":
     case "thread":
-      agents.onThread(ev.project, ev.thread);
-      return;
+    case "activity":
+    case "checkin":
+      return;  // an older server's scouts: there are none here
     case "scheduled":
       agents.onScheduled();
       schedules.onScheduled();
       return;
     case "slept":
       agents.onSlept({ from: ev.from, to: ev.to });
-      scouts.onSlept();
-      return;
-    case "project_removed":
-      // Retired: it stays, dimmed, with a Bring back (it's gone for good only if the server no longer has it).
-      http("GET", `projects/${ev.project}`).then((p) => keepProject(p), () => {
-        projects = projects.filter((x) => x.id !== ev.project);
-        if (view === "scout" && scouts.current === ev.project) { view = "chat"; scouts.setCurrent(null); drawAll(); }
-        else drawSidebar();
-      });
       return;
     case "update":
       updateHow = ev.update ?? null;
@@ -401,8 +373,8 @@ function handle(ev: Json) {
       const c = chats.get(chat);
       if (c) { c.busy = true; c.background = ""; c.jobs = []; }
       if (ev.text || ev.note === undefined) ranAgents.delete(chat); // compacting isn't a new turn
-      if (c && !ofScout(c) && (ev.text || ev.note === undefined)) unread.began(placeOf(chat)); // a note alone: compacting, not a reply
-      if (chat === active) { drawDock(); drawScout(); }
+      if (c && (ev.text || ev.note === undefined)) unread.began(placeOf(chat)); // a note alone: compacting, not a reply
+      if (chat === active) drawDock();
       if (!list) break;
       let from = list.length;
       if (ev.note) list.push(blank("note", ev.note));
@@ -500,7 +472,7 @@ function handle(ev: Json) {
       const c = chats.get(chat);
       if (c) { c.busy = !!ev.busy; c.background = ""; c.jobs = []; }
       // `handed_back`: no reply ended. A chat's wait was called off, and what was queued behind it is back, not sent.
-      if (c && !ofScout(c) && !ev.busy && ev.compacted === undefined && !ev.handed_back) unread.ended(placeOf(chat), inFront(chat));
+      if (c && !ev.busy && ev.compacted === undefined && !ev.handed_back) unread.ended(placeOf(chat), inFront(chat));
       questions.delete(chat);
       if (!document.hasFocus() && !ev.busy && !ev.compacted && !ev.handed_back) {
         const said = String(ev.text ?? "").replace(/[#*`>_\[\]]/g, "").split("\n").find((l) => l.trim()) ?? "";
@@ -510,12 +482,11 @@ function handle(ev: Json) {
       // What the reply said of its limits moves the ring at once; one that said nothing has them read again.
       if (!usage.seen(ev.usage) && !ev.busy && chat === active) usage.refreshRing();
       drawSidebar();
-      if (chat === active) { drawQuestion(); drawDock(); drawScout(); }
+      if (chat === active) { drawQuestion(); drawDock(); }
       break;
     }
     case "note":
-      // A scout thread's preview is a note with a picture under it.
-      list?.push({ ...blank("note", ev.text ?? ""), picture: typeof ev.picture === "string" && ev.picture ? ev.picture : undefined });
+      list?.push(blank("note", ev.text ?? ""));
       break;
     case "shell": {
       // A `!` command: a frame when it starts, then one with what it printed when it ends.
@@ -542,39 +513,19 @@ function sameTurn(sent: string, echoed: string | undefined) {
   return echoed !== undefined && (sent === echoed || echoed.startsWith(sent));
 }
 
-/** A project as the server has it now (a retired one too): in the list, and drawn wherever it shows. */
-function keepProject(p: Json) {
-  projects = [...projects.filter((x) => x.id !== p.id), p];
-  drawSidebar();
-  if (p.id === scouts.current || view === "agents") agents.redraw();
-  drawBadge();
-}
-
-/** The hello frame has the live scouts only; the retired ones come from the full list. */
-async function loadRetired() {
-  try {
-    const all: Json[] = await http("GET", "projects", { all: "true" });
-    const known = new Set(projects.map((p) => p.id));
-    const gone = all.filter((p) => p.status === "archived" && !known.has(p.id));
-    if (gone.length) { projects = [...projects, ...gone]; drawSidebar(); }
-  } catch { /* an older server: retired scouts just don't show */ }
-}
-
 function newestChat(): string | null {
-  const scoutChats = new Set(projects.map((p) => p.chat));
-  const all = [...chats.values()].filter((c) => !scoutChats.has(c.chat)).sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
+  const all = [...chats.values()].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
   return all[0]?.chat ?? null;
 }
 
 // ---------------------------------------------------------------- unsent messages
 
-/** Where this window's unsent message for `chat` is kept; null: the new-chat page, or a scout's chat not open yet. */
-const placeOf = (chat: string | null) =>
-  drafts.place(paired?.url ?? "", chat ?? (view === "scout" ? `scout:${scouts.current}` : ""));
+/** Where this window's unsent message for `chat` is kept; null: the new-chat page. */
+const placeOf = (chat: string | null) => drafts.place(paired?.url ?? "", chat ?? "");
 
 /** The composer shows the unsent message of the chat on screen: called by every redraw, it acts on a change of chat. */
 function syncComposer() {
-  if (!active && !draft && view !== "scout") return; // not connected yet
+  if (!active && !draft) return; // not connected yet
   const here = placeOf(active);
   if (here === unsentAt) return;
   if (unsentAt === EARLY) drafts.move(EARLY, here);
@@ -594,18 +545,14 @@ function carryUnsent(from: string, to: string) {
   if (unsentAt === from) unsentAt = ""; // the next redraw takes it up again
 }
 
-/** A scout's own chat, or one of its threads': those say what needs you their own way (scouts.ts). */
-const ofScout = (c: Json) => !!c.project || projects.some((p) => p.chat === c.chat);
-
 /** The user is looking at this chat: it's on screen, in the window they're using. */
-const inFront = (chat: string) => chat === active && !draft && (view === "chat" || view === "scout") && document.hasFocus();
+const inFront = (chat: string) => chat === active && !draft && view === "chat" && document.hasFocus();
 
 function select(chat: string) {
   active = chat;
   draft = null;
   view = "chat";
   unread.read(placeOf(chat), !!chats.get(chat)?.busy);
-  scouts.setCurrent(null);
   drawAll();
   loadHistory(chat);
   $("input").focus();
@@ -664,26 +611,11 @@ function modelLabel(data: Json, model: string, effort: string): string {
   return [model, effort].filter(Boolean).join(" · ");
 }
 
-/** A scout's page: its project's chat (opened on the server first if it isn't), with its header. */
-function openScout(pid: string) {
-  const p = scouts.project(pid);
-  if (!p) return;
-  view = "scout";
-  draft = null;
-  scouts.setCurrent(pid);
-  const chat = p.chat && chats.has(p.chat) ? p.chat : null;
-  active = chat;
-  if (chat) loadHistory(chat);
-  else { wantNew = true; send({ type: "new", project: pid }); }
-  drawAll();
-}
-
-/** The server opened the draft's chat (or a scout's): switch to it and send what was typed. */
+/** The server opened the draft's chat: switch to it and send what was typed. */
 function opened(chat: string) {
   carryUnsent(placeOf(null), placeOf(chat)); // typed while it was opening
   active = chat;
   draft = null;
-  if (view === "scout") { drawAll(); loadHistory(chat); return; }
   transcripts.set(chat, []);
   const first = pendingSend;
   pendingSend = null;
@@ -716,7 +648,6 @@ function openedBranch(chat: string) {
   active = chat;
   draft = null;
   view = "chat";
-  scouts.setCurrent(null);
   transcripts.set(chat, [...b.earlier, { ...blank("user", b.text), images: b.images }]);
   drawAll();
 }
@@ -790,7 +721,6 @@ function drawAll() {
   drawSidebar();
   drawHeader();
   drawView();
-  drawScout();
   drawTranscript(true);
   drawWelcome();
   drawQuestion();
@@ -845,12 +775,8 @@ function drawSidebar() {
   redrawingSidebar = true;  // taking the field out mustn't count as leaving it
   nav.replaceChildren();
   redrawingSidebar = false;
-  scouts.drawSidebar(nav, "", view === "scout");
-  const scoutChats = new Set(projects.map((p) => p.chat).filter(Boolean));
 
-  const all = [...chats.values()]
-    .filter((c) => !scoutChats.has(c.chat) && !(c.project && projects.some((p) => p.id === c.project)))
-    .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
+  const all = [...chats.values()].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
   let heading = "";
   for (const c of all) {
     const group = groupOf(c.updated ?? 0);
@@ -911,8 +837,7 @@ let findInChat = "";  // a hit was opened: the words to bring into view once its
 /** A History search hit in an open chat: its transcript, with the newest message holding the words in view. */
 function openHit(chat: string, query: string) {
   findInChat = query;
-  const p = projects.find((x) => x.chat === chat);
-  if (p) openScout(p.id); else select(chat);
+  select(chat);
 }
 
 /** After a hit is opened: the newest message holding the words scrolls into view and flashes. */
@@ -933,10 +858,6 @@ function bringFoundIntoView() {
  *  gives itself, else its address. */
 function computerName(): string {
   return paired?.name?.trim() || machine || hostOf(paired?.url);
-}
-
-function projectName(p: Json): string {
-  return p.title || p.name || p.goal || "Project";
 }
 
 function hostOf(url?: string): string {
@@ -1031,20 +952,11 @@ function drawView() {
   const board = view === "agents";
   $("agents").hidden = !board;
   $("main").classList.toggle("is-agents", board);
-  $("main").classList.toggle("is-scout", view === "scout");
   if (board) agents.draw($("agents"));
   const coming = view === "scheduled";
   $("scheduled").hidden = !coming;
   $("main").classList.toggle("is-scheduled", coming);
   if (coming) schedules.draw($("scheduled"));
-}
-
-/** A scout's header, when its page is on screen. */
-function drawScout() {
-  const p = view === "scout" ? scouts.project(scouts.current) : undefined;
-  $("scout-head").hidden = !p;
-  document.querySelector(".title-wrap")!.classList.toggle("hidden-for-scout", !!p);
-  if (p) scouts.drawHead($("scout-head"), p);
 }
 
 let asked = false; // the system was asked for permission once (Settings › Notifications can ask again)
@@ -1093,17 +1005,11 @@ function drawHeader() {
     sched.replaceChildren(icon("Clock", 13), el("span", "", jobs.length > 1 ? `${words}, and ${jobs.length - 1} more` : words));
     sched.title = `${schedLine(jobs)}. Click to pause or cancel it.`;
   }
-  $("usage-ring").hidden = view !== "chat" && view !== "scout";  // top right in a chat, a scout's too, as on the phone
+  $("usage-ring").hidden = view !== "chat";  // top right in a chat, as on the phone
   usage.followChat();  // another chat may run on another brain
   $("chat-title").title = "";
   $("chat-folder").classList.remove("head-folder");
   $("chat-folder").title = "";
-  if (view === "scout") {
-    const p = scouts.project(scouts.current);
-    $("chat-title").textContent = p ? scouts.taskOf(p) : "";
-    $("chat-folder").textContent = "";
-    return;
-  }
   if (view === "agents") {
     $("chat-title").textContent = "All activity";
     $("chat-folder").textContent = agents.summary() || "Nothing running";
@@ -1168,16 +1074,13 @@ function msgActions() {
     // Runs the provider's login on the computer Vision is on (its browser opens there); a toast says how it went.
     signIn: (provider: string) => active && send({ type: "provider_login", chat: active, provider }),
     stopShell: () => active && send({ type: "shell_stop", chat: active }),
-    // Not in a scout's chat: its check-ins and reports don't make a plain chat.
-    editable: (m: Msg) => { const r = rowAt.get(m); return !!r && !chats.get(r.chat)?.project && !projects.some((p) => p.chat === r.chat); },
+    editable: (m: Msg) => rowAt.has(m),
     resend: resendEdited,
   };
 }
 
-/** Draw a chat's finished bubbles while the window is idle, so opening it later only has to place them.
- * Not a scout's: its notes and check-ins draw as cards of their own. */
+/** Draw a chat's finished bubbles while the window is idle, so opening it later only has to place them. */
 function warm(chat: string) {
-  if (projects.some((p) => p.chat === chat) || chats.get(chat)?.project) return;
   // WebKit may lack requestIdleCallback: then a few milliseconds' work every other frame or so
   const idle = window.requestIdleCallback ?? ((f: (d: { timeRemaining(): number }) => void) => {
     setTimeout(() => { const end = performance.now() + 6; f({ timeRemaining: () => end - performance.now() }); }, 30);
@@ -1201,13 +1104,6 @@ function drawTranscript(jump: boolean) {
   const typing = box.contains(document.activeElement) ? document.activeElement as HTMLElement : null; // a message being edited
   box.replaceChildren();
   const list = active ? transcripts.get(active) ?? [] : [];
-  const scout = view === "scout" ? scouts.project(scouts.current) : undefined;
-  if (scout && active && transcripts.has(active) && !list.length) {
-    const empty = el("div", "scout-empty");
-    empty.append(el("h3", "", `${scouts.nameOf(scout)} is ready`),
-      el("p", "dim", "It works on its goal in the background and reports back here."));
-    box.append(empty);
-  }
   const actions = msgActions();
   const before = active ? drawnCount.get(active) : undefined;
   if (active) drawnCount.set(active, list.length);
@@ -1227,7 +1123,6 @@ function drawTranscript(jump: boolean) {
     box.append(node);
   });
   drawQueued();
-  drawThreads();
   drawWorking();
   stuck = pinned;
   if (pinned) box.scrollTop = box.scrollHeight;
@@ -1237,80 +1132,6 @@ function drawTranscript(jump: boolean) {
   if (typing?.isConnected) typing.focus({ preventScroll: true });  // its drawn bubble was put back: so is the caret
   bringFoundIntoView();
   refreshFind();
-}
-
-let runningClock = 0; // ticks the running threads' times while any show
-
-/** The time and tokens at the end of a running thread's row. */
-function drawSpent(row: HTMLElement, t: Json) {
-  const { text, title } = agents.spent(t), at = row.querySelector<HTMLElement>(".running-spent")!;
-  const elapsed = t.queued ? "" : text.split(" · ")[0];
-  if (at.textContent !== elapsed) at.textContent = elapsed;
-  at.title = title;
-}
-
-const runningRows = new Map<string, HTMLElement>(); // "<scout>/<thread>" → its row, kept so an update only changes its words
-
-/** Keep all active work in the dock, independently of transcript scroll. */
-function drawThreads() {
-  const p = view === "scout" ? scouts.project(scouts.current) : undefined;
-  const box = $("dock");
-  const list = p ? agents.runningIn(p.id) : [];
-  const reviews = p ? agents.reviewsIn(p.id) : [];
-  const recent = p ? agents.threadsOf(p.id).filter(t => t.landed && Date.now() / 1000 - t.landed < 5) : [];
-  const total = list.length + reviews.length + recent.length;
-  let wrap = box.querySelector<HTMLDetailsElement>(":scope > .running-threads:not(.jobs)");
-  const keys = new Set(list.map((t) => `${p!.id}/${t.id}`));
-  for (const k of runningRows.keys()) if (!keys.has(k)) runningRows.delete(k);
-  clearInterval(runningClock);
-  if (!total) { wrap?.remove(); return; }
-  runningClock = window.setInterval(() => {
-    if (recent.some(t => Date.now() / 1000 - t.landed >= 5)) { drawThreads(); return; }
-    for (const t of list) {
-      const row = runningRows.get(p!.id + "/" + t.id);
-      if (row) drawSpent(row, t);
-    }
-  }, 1000);
-  if (!wrap) {
-    wrap = document.createElement("details");
-    wrap.className = "running-threads";
-    wrap.open = localStorage.getItem("threads-folded") !== "yes";
-    wrap.ontoggle = () => localStorage.setItem("threads-folded", wrap!.open ? "no" : "yes");
-    wrap.append(el("summary"), el("div", "running-list"));
-    box.prepend(wrap);
-  }
-  const summary = wrap.querySelector("summary")!;
-  summary.textContent = agents.disconnected() ? "Reconnecting…" : total + (total === 1 ? " thread" : " threads");
-  const container = wrap.lastElementChild!;
-  const rows = list.map((t) => {
-    const k = `${p!.id}/${t.id}`;
-    let row = runningRows.get(k);
-    if (!row) {
-      row = el("div", "running-row");
-      const stop = el("button", "icon-btn running-stop");
-      stop.append(icon("Square", 12));
-      stop.title = "Stop it";
-      stop.onclick = () => agents.stop(t);
-      const open = el("button", "running-open");
-      open.onclick = () => agents.openThread(t);
-      open.append(el("span", "state"), el("span", "running-title"), el("span", "running-doing"), el("span", "running-spent"));
-      row.append(open, stop);
-      runningRows.set(k, row);
-    }
-    row.querySelector(".state")!.className = "state " + (t.queued ? "waiting" : "running");
-    row.querySelector(".running-title")!.textContent = t.title || "Thread";
-    row.querySelector(".running-doing")!.textContent = agents.doing(t);
-    drawSpent(row, t);
-    return row;
-  });
-  rows.push(...reviews.map(agents.reviewCard));
-  for (const t of recent) {
-    const merged = el("button", "running-open merged");
-    merged.append(icon("Check", 15), el("span", "running-title", t.title), el("span", "", "Merged"));
-    merged.onclick = () => agents.openThread(t);
-    rows.push(merged);
-  }
-  if (rows.length !== container.children.length || rows.some((r, i) => container.children[i] !== r)) container.replaceChildren(...rows);
 }
 
 /** Messages waiting for the running reply to finish, as the server lists them. */
@@ -1461,9 +1282,7 @@ function drawDock() {
   const working = replying(c);
   $("stop").hidden = !working;
   $("composer").classList.toggle("busy", working);
-  const scout = view === "scout" ? scouts.project(scouts.current) : undefined;
-  $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : working ? "Queue a message"
-    : scout ? agents.waitsForReview(scout) && agents.reviewsIn(scout.id).length ? "Ask about it, or say what to change…" : `Tell ${scouts.nameOf(scout)} what to do next…` : "Message Vision";
+  $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : working ? "Queue a message" : "Message Vision";
   // A new chat's folder is a chip in the composer's bar ("Home" for ~, else the folder's own name; the full path
   // on hover); an open chat's shows in the header and the + menu.
   $("folder-text").textContent = draft ? folderChip(draft.folder) : "";
@@ -1498,14 +1317,6 @@ function planOn(): boolean {
   return (draft ? draft.mode : c?.mode ?? "auto") === "plan";
 }
 
-/** The "+" menu's Threads at once, in a scout's chat: a row that isn't a button, as its − and + are. */
-function threadsItem(stepper: HTMLElement): HTMLElement {
-  const row = el("div", "menu-item round-item fixed threads-item"), ic = el("span", "round-ic");
-  ic.append(icon("Layers", 17));
-  row.append(ic, el("span", "menu-text", "Threads at once"), stepper);
-  return row;
-}
-
 /** The "+": attach, paste, the folder and plan mode, in a menu that blooms out of it. */
 function openPlus() {
   const plus = $("plus");
@@ -1533,8 +1344,6 @@ function openPlus() {
   const p = row("CirclePause", "Plan mode", busy ? null : () => { closePopover(); setMode(plan ? "auto" : "plan"); },
     { key: "Shift+Tab", trailing: "Check", on: plan, cls: "plan-item" });
   p.title = busy ? "Switch modes once this reply has finished" : plan ? "Back to Auto: Vision runs tools as it goes" : "Vision proposes a plan and waits for your yes";
-  const threads = !draft && c?.project ? scouts.liveThreads(c.project) : null;
-  if (threads) box.append(threadsItem(threads));
   popover(plus, box, 300, "left");
 }
 
@@ -2218,7 +2027,7 @@ async function pairWith(url: string, token: string, name = "") {
 /** Saved computers, without keys; `current` is the one this window talks to. */
 interface Computer { url: string; name: string; current: boolean }
 
-/** Talk to another saved computer: its chats, scouts and settings take the window's place. */
+/** Talk to another saved computer: its chats and settings take the window's place. */
 async function switchComputer(url: string) {
   if (url === paired?.url) return;
   try {
@@ -2250,7 +2059,7 @@ async function forgetComputer(url?: string) {
 /** What one computer showed goes, before another's comes in. */
 function forgetAll() {
   usage.forget();
-  chats.clear(); transcripts.clear(); questions.clear(); projects = []; active = null; draft = null; machine = ""; lastDefaults = { modelLabel: "" }; startAccounts = {};
+  chats.clear(); transcripts.clear(); questions.clear(); active = null; draft = null; machine = ""; lastDefaults = { modelLabel: "" }; startAccounts = {};
 }
 
 /** Just connected (paired, switched or forgotten into another): start the window over on it. */
@@ -2374,16 +2183,15 @@ function act(action: string) {
     case "model": openModels(); break;
     case "stop": if (active && replying(chats.get(active))) send({ type: "cancel", chat: active }); break;
     case "open_terminal": {
-      const c = active && !draft && view !== "agents" ? chats.get(active) : undefined;  // on a scout's page, its chat
+      const c = active && !draft && view !== "agents" ? chats.get(active) : undefined;
       if (!c) toast("Open a chat first.");
       else if (c.source === "terminal") toast("That chat is already open in a terminal.");
       else send({ type: "open_terminal", chat: c.chat });  // the server says how it went, as a toast
       break;
     }
     case "settings": settings.open(); break;
-    case "agents": view = "agents"; scouts.setCurrent(null); drawAll(); agents.loadAll(); break;
-    case "new_scout": scouts.openNew(); break;
-    case "scheduled": view = "scheduled"; scouts.setCurrent(null); drawAll(); schedules.load(); break;
+    case "agents": view = "agents"; drawAll(); agents.loadAll(); break;
+    case "scheduled": view = "scheduled"; drawAll(); schedules.load(); break;
     case "usage": usage.open(); break;
   }
 }
@@ -2518,7 +2326,7 @@ function submit() {
 function drawGoal() {
   const c = active && !draft ? chats.get(active) : undefined;
   const goal = c?.goal;
-  const typed = goalOn && !c?.project && /^\s*\/goal(\s|$)/i.test($<HTMLTextAreaElement>("input").value);
+  const typed = goalOn && /^\s*\/goal(\s|$)/i.test($<HTMLTextAreaElement>("input").value);
   $("composer").classList.toggle("goal-mode", !!goal || typed);
   $("goal").hidden = !goal;
   if (!goal) return;
@@ -2570,46 +2378,22 @@ function grow(t: HTMLTextAreaElement) {
   t.classList.toggle("overflowing", t.scrollHeight > 240);
 }
 
-scouts.setHost({
-  http, toast, projects: () => projects,
-  chatOf: (p) => (p.chat ? chats.get(p.chat) : undefined),
-  open: (pid, p) => {
-    if (p && !projects.some((x) => x.id === p.id)) projects = [...projects, p]; // before its `project` frame
-    openScout(pid);
-  },
-  pickFolder: (anchor, pick) => folderMenu(anchor, "", pick),
-  showBoard: () => act("agents"),
-  openChat: (chat) => {
-    // Its `project_removed` frame may still be on its way: it is no scout's chat from here on.
-    projects = projects.filter((x) => x.chat !== chat);
-    scouts.setCurrent(null);
-    view = "chat";
-    if (chats.has(chat)) select(chat); else drawAll();
-  },
-  changed: () => { drawSidebar(); drawScout(); },
-});
-agents.onRedraw(() => { drawSidebar(); if (view === "scout") { drawScout(); drawThreads(); drawDock(); } });
-
 agents.setHost({
   origin: () => [view, active],
-  http, toast, projectName, projects: () => projects, chats: () => [...chats.values()],
+  http, toast, chats: () => [...chats.values()],
   openChat: (chat) => { if (chats.has(chat)) select(chat); else { active = chat; view = "chat"; } },
   changed: () => { drawBadge(); drawWorking(); },
-  notify,
 });
 
 schedules.setHost({
   http, toast, active: () => active,
-  chats: () => {
-    const scoutChats = new Set(projects.map((p) => p.chat));
-    return [...chats.values()].filter((c) => !scoutChats.has(c.chat) && !c.project).sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
-  },
+  chats: () => [...chats.values()].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)),
   openChat: (chat) => { if (chats.has(chat)) select(chat); else { active = chat; view = "chat"; } },
   changed: () => { if (view === "scheduled") drawHeader(); },
 });
 
 usage.setHost({
-  http, chat: () => (view === "chat" || view === "scout" ? active : null),
+  http, chat: () => (view === "chat" ? active : null),
   provider: () => (draft ? draft.provider ?? null : active ? chats.get(active)?.provider ?? null : null),
   account: (provider) => {
     const c = !draft && active ? chats.get(active) : null;
@@ -2617,13 +2401,12 @@ usage.setHost({
   },
 });
 history.setHost({
-  http, openHit, scoutName: (chat) => { const p = projects.find((x) => x.chat === chat); return p ? scouts.taskOf(p) : null; },
+  http, openHit,
   title: (chat) => (chats.has(chat) ? chats.get(chat)!.title || "New chat" : null),
   resume: (id, provider) => { resuming = true; send({ type: "resume", session_id: id, ...(provider ? { provider } : {}) }); },
 });
 
 let hasTray = false;
-if ((window as any).SCENES) (window as any).__buddy = buddy; // the screenshot harness draws every mood with it
 
 window.addEventListener("DOMContentLoaded", async () => {
   placeIcons();
@@ -2653,7 +2436,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   for (const b of document.querySelectorAll<HTMLElement>("[data-action]")) b.onclick = () => act(b.dataset.action!);
   initFind({ chat: () => active, scrolled: () => { stuck = nearBottom($("transcript")); } });
   initWorking({
-    chat: () => (active && !draft && (view === "chat" || view === "scout") ? chats.get(active) : undefined),
+    chat: () => (active && !draft && view === "chat" ? chats.get(active) : undefined),
     agents: (chat) => ranAgents.get(chat) ?? (chats.get(chat)?.busy ? turnAgents(chat) : []),
     send, say: (text) => sendText(text, []),
   });

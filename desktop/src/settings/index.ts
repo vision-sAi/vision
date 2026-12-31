@@ -100,7 +100,6 @@ export function open(id?: string) {
   if (id) current = id;
   const sheet = document.getElementById("settings")!;
   const card = document.getElementById("settings-card")!;
-  card.classList.remove("scout-sheet");
   card.classList.add("set-paged");
   const pages = PAGES.filter((p) => p.shown?.(host) ?? true);
   if (!pages.some((p) => p.id === current)) current = pages[0].id;

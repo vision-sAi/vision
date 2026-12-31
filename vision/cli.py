@@ -5846,14 +5846,19 @@ _THREAD_COLOURS = {"working": "accent", "ready_for_review": "ok", "landing": "#5
 def _thread_project(ref: str) -> dict:
     if ref:
         return _project_call(ref)
-    if chat := os.environ.get("VISION_CHAT", ""):
-        if found := _project_call("", query=f"chat={chat}"):
-            return found[0]
+    chat = os.environ.get("VISION_CHAT", "")
+    if chat and (found := _project_call("", query=f"chat={chat}")):
+        return found[0]
     projects = _project_call("")
+    if chat or not projects:
+        # A chat that was a scout's is told so with its next turn; one that still tries is told here, and never lands in
+        # the one scout that happens to be left.
+        raise SystemExit("this chat is no scout's (scouts are chats now): its own agents are started and followed with `vision agent` "
+                         "(`vision agent --list` shows them)"
+                         + ("; for a scout that is left, name it with --project: " + ", ".join(f"{p['id']} ({p['title']})" for p in projects) if projects else ""))
     if len(projects) == 1:
         return projects[0]
-    raise SystemExit("say which project with --project" + (": " + ", ".join(f"{p['id']} ({p['title']})" for p in projects) if projects else
-                                                            "; there are none yet (`vision project new`)"))
+    raise SystemExit("say which project with --project: " + ", ".join(f"{p['id']} ({p['title']})" for p in projects))
 
 
 def _thread_state(t: dict) -> str:

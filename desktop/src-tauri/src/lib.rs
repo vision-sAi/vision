@@ -680,7 +680,6 @@ mod portal {
 fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let item = |id: &str, label: &str, keys: &str| MenuItemBuilder::with_id(id, label).accelerator(keys).build(app);
     let new_chat = item("new_chat", "New Chat", "CmdOrCtrl+N")?;
-    let new_scout = item("new_scout", "New Scout…", "CmdOrCtrl+Shift+N")?;
     let settings = item("settings", "Settings…", "CmdOrCtrl+,")?;
     let connect = MenuItemBuilder::with_id("connect", "Connect to Another Computer…").build(app)?;
     let search = item("search", "Search Chats", "CmdOrCtrl+K")?;
@@ -693,7 +692,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let stop = item("stop", "Stop Reply", "CmdOrCtrl+.")?;
     let terminal = item("open_terminal", "Open in Terminal", "CmdOrCtrl+Shift+T")?;
 
-    let mut file = SubmenuBuilder::new(app, "File").item(&new_chat).item(&new_scout).separator().item(&connect);
+    let mut file = SubmenuBuilder::new(app, "File").item(&new_chat).separator().item(&connect);
     let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().separator().item(&find).build()?;
     let view = SubmenuBuilder::new(app, "View").item(&board).item(&coming).item(&usage).separator().item(&sidebar).item(&search).separator().fullscreen().build()?;
     let chat = SubmenuBuilder::new(app, "Chat").item(&model).item(&stop).separator().item(&terminal).build()?;

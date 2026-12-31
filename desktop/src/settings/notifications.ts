@@ -8,13 +8,11 @@ import { refresh } from "./index";
 import { section, setRow, toggle } from "./ui";
 
 /** What a notification is about: each has its switch. */
-export type Kind = "replies" | "asks" | "review" | "reports";
+export type Kind = "replies" | "asks";
 
 const KINDS: [Kind, string, string][] = [
   ["replies", "Replies", "A reply finishes, a scheduled prompt's too, while you're in another window."],
   ["asks", "Questions", "A chat asks you something."],
-  ["review", "Finished work", "An agent's thread is ready for you to review."],
-  ["reports", "Scout reports", "A scout reports back from a scheduled run."],
 ];
 
 interface Prefs { off: Kind[]; sound: boolean; quiet: { on: boolean; from: string; to: string } }

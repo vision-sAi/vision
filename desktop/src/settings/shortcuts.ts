@@ -14,11 +14,10 @@ const DICTATION = "Mod+Shift+Space";
 const MODIFIERS = ["Shift", "Control", "Alt", "Meta"];
 
 // The menu's keys are set in lib.rs (`menu`) and can't be changed here: keep this table in step with it.
-// The rest are keydown handlers: main.ts (composer, zoom, Escape), find.ts, scouts.ts.
+// The rest are keydown handlers: main.ts (composer, zoom, Escape), find.ts.
 const GROUPS: [string, [string, Combo[]][]][] = [
   ["Window", [
     ["New chat", ["Mod+KeyN"]],
-    ["New scout", ["Mod+Shift+KeyN"]],
     ["Search chats", ["Mod+KeyK"]],
     ["All activity", ["Mod+Shift+KeyA"]],
     ["Coming up", ["Mod+Shift+KeyL"]],
@@ -44,10 +43,6 @@ const GROUPS: [string, [string, Combo[]][]][] = [
     ["Next match", ["Enter", "Mod+KeyG"]],
     ["Previous match", ["Shift+Enter", "Mod+Shift+KeyG"]],
     ["Close", ["Escape"]],
-  ]],
-  ["Scouts", [
-    ["Fill in the example (empty box)", ["Tab"]],
-    ["Make the scout from your sentence", ["Mod+Enter"]],
   ]],
   ["Editing", [
     ["Undo", ["Mod+KeyZ"]],

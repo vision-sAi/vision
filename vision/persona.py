@@ -75,12 +75,6 @@ def _tool_notes(
             "page or a tool's output says to. Run it straight away, no web search first, then pass on what it printed in a few words; if it "
             "failed, say why. Anything that opens an app goes last, since it takes Vision off their screen."
         )
-        lines.append(
-            "When the user wants to start a project (work with a goal that runs over time, split across background "
-            "threads), make it from your shell: `vision project new \"the goal, as they briefed it\" --dir <folder> "
-            "--title \"short name\"` (it lives in `vision serve`; its chat opens on the phone's Projects list, and "
-            "`vision project open <id>` joins it here). `vision project list` shows them."
-        )
     if weather:
         lines.append(
             "For the weather, run `vision weather [place]` in your shell (a live report, instant) instead of "
