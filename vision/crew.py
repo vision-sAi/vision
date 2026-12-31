@@ -906,6 +906,8 @@ class Crews:
 
     def stopped(self, chat, t: dict) -> None:
         crew = self.of(chat)
+        if (conductor := self._conductor(chat)) and conductor.not_done(t):
+            return
         soon = state_of(t) == "failed" or t.get("question") or crew is None or not crew.busy()
         self.report_soon(chat, self.SOON_S if soon else self.BATCH_S)
 

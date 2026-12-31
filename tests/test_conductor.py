@@ -628,6 +628,54 @@ class JobTests(_Conducts):
             self.assertEqual((cards[0], [c["agent"] for c in cards[1]]), (None, [t["id"]]))
         self.run_async(go())
 
+    def test_one_that_forgot_to_commit_is_sent_back_before_anybody_looks(self):
+        async def go():
+            hub = self.hub()
+            chat, tree = hub.conductor.chat, []
+
+            class Forgets(FakeWorker):
+                def ask(self, prompt, on_question=None, on_tool=None):
+                    turn = super().ask(prompt, on_question, on_tool)
+                    if len(self.prompts) == 1:
+                        Path(tree[0], "a.txt").write_text("changed\n", encoding="utf-8")
+                        Path(tree[0], "new.txt").write_text("new\n", encoding="utf-8")
+                    elif self.commits:
+                        git(tree[0], "add", "-A"), git(tree[0], "commit", "-qm", "all of it")
+                    return turn
+
+            for commits in (True, False):
+                self.pushed.clear()
+                hold, asked = threading.Event(), len(chat.brain.asked)
+                worker = Forgets(hold, LOOKED, LOOKED)
+                worker.commits, self.workers = commits, [worker]
+                t = self.job(hub, self.site, "Menu", "Fix the menu")
+                tree[:] = [t["workdir"]]
+                hold.set()
+                await self.turns(hub, asked + 1)
+                self.assertEqual(len(worker.prompts), 2)
+                self.assertIn("a.txt, new.txt", json.dumps(worker.prompts[1]))
+                row, = conductor.data_in(strip_status(chat.brain.asked[-1]))
+                self.assertEqual((row.get("uncommitted"), row.get("then")), (None if commits else ["a.txt", "new.txt"], None))  # once: then its model sees to it
+                await self.quiet(hub, 0.2)
+                self.assertEqual((len(chat.brain.asked), len(self.told())), (asked + 1, 1))
+        self.run_async(go())
+
+    def test_the_phone_gets_what_it_came_to(self):
+        async def go():
+            hub = self.hub()
+            chat = hub.conductor.chat
+
+            def talks(text):
+                chat.partial = "Let me look at the diff first."
+                chat.tools["t1"] = {"id": "t1", "name": "Bash", "at": len(chat.partial), "done": True}
+                chat.partial += "\n\nThe `menu` opens on **phones** now."
+                return chat.partial
+            chat.brain.does = [talks]
+            self.job(hub, self.site, "Menu")
+            await self.turns(hub, 1)
+            self.assertEqual(self.told(), [("Website: Menu", "The menu opens on phones now.")])
+        self.run_async(go())
+
     def test_two_that_end_together_are_one_turn_and_one_notification(self):
         async def go():
             hub = self.hub()
