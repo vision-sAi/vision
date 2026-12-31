@@ -92,16 +92,16 @@
   // GET /usage_order as vision/usageorder.py answers: `n` plans (the key is the last), the switch `on` or not.
   const ORDER_HTTP = (n = 4, on = false) => {
     const plans = [
-      { provider: "claude", account: "main", model: "opus", effort: "", label: "Claude · dom@example.com", plan: "Max", bills: false },
-      { provider: "claude", account: "w1", model: "opus", effort: "", label: "Claude · dom@work.example", plan: "Pro", bills: false },
-      { provider: "codex", account: "main", model: "gpt-6.3-astra", effort: "", label: "GPT · dom@example.com", plan: "Plus", bills: false },
-      { provider: "claude", account: "k1", model: "opus", effort: "", label: "Claude · API key ····4f2a", plan: "Pay per use", bills: true }].slice(0, n);
+      { provider: "claude", account: "main", model: "opus", effort: "high", label: "Claude · dom@example.com", plan: "Max", bills: false },
+      { provider: "claude", account: "w1", model: "opus", effort: "high", label: "Claude · dom@work.example", plan: "Pro", bills: false },
+      { provider: "codex", account: "main", model: "gpt-6.3-astra", effort: "medium", label: "GPT · dom@example.com", plan: "Plus", bills: false },
+      { provider: "claude", account: "k1", model: "opus", effort: "high", label: "Claude · API key ····4f2a", plan: "Pay per use", bills: true }].slice(0, n);
     const efforts = ["low", "medium", "high"].map((e) => ({ id: e, label: e[0].toUpperCase() + e.slice(1) }));
     const models = { claude: [{ id: "opus", label: "Opus 5.5", efforts }, { id: "sonnet", label: "Sonnet 5.5", efforts }], codex: [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra", efforts }] };
     const state = { on, rows: null };
-    const full = (r) => ({ ...plans.find((p) => p.provider === r.provider && p.account === r.account), model: r.model ?? "", effort: r.effort ?? "" });
+    const full = (r) => { const p = plans.find((x) => x.provider === r.provider && x.account === r.account); return { ...p, model: r.model || p.model, effort: r.effort || p.effort }; };
     const view = () => ({ on: state.on, automatic: state.rows === null, can: plans.length > 1, plans, models,
-      rows: (state.rows ?? plans.filter((p) => !p.bills).map((p) => ({ ...p, model: "" }))).map(full) });
+      rows: (state.rows ?? plans.filter((p) => !p.bills)).map(full) });
     return { "GET usage_order": view, "POST usage_order": (q, b) => { if ("on" in b) state.on = b.on; if (b.rows) state.rows = b.rows; if (b.automatic) state.rows = null; return view(); } };
   };
   const LOGIN_MODELS = { "GET models": (query) => ({
@@ -630,7 +630,8 @@
       { wait: 150, check: "Wait is this chat's alone", fn: () => sentOf("when_out").at(-1)?.mode === "wait" && sentOf("when_out").at(-1)?.chat === "c1" && document.querySelector("#popover .out-row").textContent.includes("Wait for the reset") },
       { run: () => document.querySelector("#popover .out-row").click() },
       { wait: 150, run: () => document.querySelectorAll("#popover .out-picker .login-item")[2].click() },
-      { wait: 150, check: "its own order starts from the one in Settings, to change from there", fn: () => document.querySelectorAll("#popover .out-picker .order-row").length === 3 && sentOf("when_out").at(-1)?.mode === "custom" && sentOf("when_out").at(-1)?.rows.length === 3 },
+      { wait: 150, check: "its own order starts from the one in Settings, to change from there", fn: () => { const rows = [...document.querySelectorAll("#popover .out-picker .order-row")]; return rows.length === 2 && !rows.some((r) => r.textContent.includes("dom@example.com") && r.textContent.includes("Max")) && sentOf("when_out").at(-1)?.mode === "custom" && sentOf("when_out").at(-1)?.rows.length === 2; } },
+      { check: "each row names a model and an effort: there is no leaving it open", fn: () => [...document.querySelectorAll("#popover .out-picker .order-row")].every((r) => { const [m, e] = r.querySelectorAll(".order-pick"); return m.value && e.value && ![...m.options, ...e.options].some((o) => o.value === ""); }) },
     ] },
     // The picture of the chat's three choices.
     "when-out-menu": { ...base, chats: [{ ...CHATS[0], provider: "claude", account: { id: "main", kind: "login" }, when_out: { mode: "", rows: [] } }, ...CHATS.slice(1)],

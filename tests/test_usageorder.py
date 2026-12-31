@@ -35,11 +35,11 @@ class OrderTest(unittest.TestCase):
 
     def test_worked_out_it_stays_with_the_provider_first_and_never_bills(self):
         rows = usageorder.order(None, None, first="claude")
-        self.assertEqual([(r["provider"], r["account"], r["model"]) for r in rows], [("claude", "main", ""), ("claude", "w1", ""), ("codex", "main", "")])
+        self.assertEqual([(r["provider"], r["account"], r["model"]) for r in rows], [("claude", "main", "opus"), ("claude", "w1", "opus"), ("codex", "main", "gpt-6.3-astra")])
         self.assertEqual(usageorder.next_row(rows, "claude", "", set())["account"], "w1")
         self.assertEqual(usageorder.next_row(rows, "claude", "", {("claude", "w1")})["provider"], "codex")
         self.assertIsNone(usageorder.next_row(rows, "claude", "", {("claude", "w1"), ("codex", "main")}))
-        self.assertEqual(usageorder.model_of(rows[1], "claude", "sonnet"), "sonnet")  # the chat's own model on its provider's other login
+        self.assertEqual(usageorder.model_of(rows[1], "claude", "sonnet"), "opus")  # the model its row names, whatever the chat was on
 
     def test_the_users_own_list(self):
         self.assertEqual(usageorder.load(), {"on": False, "rows": None})
@@ -47,7 +47,7 @@ class OrderTest(unittest.TestCase):
                                        {"provider": "claude", "account": "gone"}, {"provider": "claude", "account": "k1"}, "junk"])
         view = usageorder.view(None)
         self.assertEqual((view["on"], view["automatic"], view["can"], len(view["plans"])), (True, False, True, 4))
-        self.assertEqual([(r["account"], r["model"], r["effort"], r["bills"]) for r in view["rows"]], [("k1", "haiku", "low", True), ("main", "", "", False)])
+        self.assertEqual([(r["account"], r["model"], r["effort"], r["bills"]) for r in view["rows"]], [("k1", "haiku", "low", True), ("main", "gpt-6.3-astra", "", False)])
         self.assertEqual(usageorder.model_of(view["rows"][0], "claude", "opus"), "haiku")
         self.assertEqual([r["provider"] for r in usageorder.rows_for(None, "", [], "claude")], ["claude", "codex"])  # the switch is on
         self.assertEqual(usageorder.rows_for(None, "wait", [], "claude"), [])

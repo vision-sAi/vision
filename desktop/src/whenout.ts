@@ -43,9 +43,11 @@ function select(options: [string, string][], value: string, pick: (v: string) =>
  * there; it is dragged to another place, or taken out. `view` is what GET /usage_order answers (its `plans` and
  * `models`); `change` gets the rows whenever they change.
  */
-export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => void): HTMLElement {
+export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => void, skip?: Json): HTMLElement {
   const box = el("div", "order-list");
-  let list = rows.map((r) => ({ ...r }));
+  // (`skip`: the plan a chat is on. It can't go to that one, so its own order doesn't list it.)
+  if (skip) view = { ...view, plans: (view.plans ?? []).filter((p: Json) => !same(p, skip)) };
+  let list = rows.filter((r) => !skip || !same(r, skip)).map((r) => ({ ...r }));
   let dragged = -1;
   const out = () => change(list.map((r) => ({ provider: r.provider, account: r.account || "", model: r.model || "", effort: r.effort || "" })));
   const draw = () => {
@@ -66,11 +68,13 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
         name.append(bills);
       }
       const models: Json[] = view.models?.[r.provider] ?? [];
-      const model = select([["", "Same model"], ...models.map((m): [string, string] => [m.id, m.label])], r.model || "",
+      // Each row names its model and its effort outright: nothing is left to be guessed.
+      if (!models.some((m) => m.id === r.model) && models.length) r.model = models.some((m) => m.id === plan.model) ? plan.model : models[0].id;
+      const model = select(models.length ? models.map((m): [string, string] => [m.id, m.label]) : [[r.model || "", r.model || "Its usual model"]], r.model || "",
         (v) => { r.model = v; r.effort = ""; out(); draw(); }, "The model to work with on this plan");
       const efforts: Json[] = models.find((m) => m.id === r.model)?.efforts ?? [];
-      const effort = select([["", "Usual effort"], ...efforts.map((e): [string, string] => [e.id, e.label])], r.effort || "",
-        (v) => { r.effort = v; out(); }, "How hard it thinks there");
+      if (efforts.length && !efforts.some((e) => e.id === r.effort)) r.effort = (efforts.find((e) => e.id === plan.effort) ?? efforts[Math.min(2, efforts.length - 1)]).id;
+      const effort = select(efforts.map((e): [string, string] => [e.id, e.label]), r.effort || "", (v) => { r.effort = v; out(); }, "How hard it thinks there");
       effort.hidden = !efforts.length;
       const remove = el("button", "icon-btn order-remove");
       remove.title = "Take it out of the order";
@@ -96,7 +100,7 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
       const add = select([["", "+ Add a plan"], ...rest.map((p, i): [string, string] => [String(i), p.label + (p.bills ? " (bills you)" : "")])], "", (v) => {
         if (v === "") return;
         const p = rest[+v];
-        list.push({ provider: p.provider, account: p.account, model: "", effort: "" });
+        list.push({ provider: p.provider, account: p.account, model: p.model ?? "", effort: p.effort ?? "" });
         out(); draw();
       }, "Add a plan to the order");
       add.classList.add("order-add");

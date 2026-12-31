@@ -1638,7 +1638,10 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
         b.onclick = (ev) => {
           ev.stopPropagation();
           // Its own order starts from the one in Settings, to change from there.
-          if (m === "custom" && !o.rows.length) o.rows = (o.view.rows ?? []).map((r: Json) => ({ provider: r.provider, account: r.account, model: r.model, effort: r.effort }));
+          if (m === "custom" && !o.rows.length) {
+            o.rows = (o.view.rows ?? []).filter((r: Json) => !(r.provider === o.provider && (r.account || "main") === (o.account || "main")))
+              .map((r: Json) => ({ provider: r.provider, account: r.account, model: r.model, effort: r.effort }));
+          }
           o.own = m;
           o.pick(m, m === "custom" ? o.rows : undefined);
           if (m === "custom") ease(draw); else close();
@@ -1646,7 +1649,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
         picker.append(b);
       }
       if (mode === "custom") {
-        picker.append(el("div", "menu-sep"), whenout.orderList(o.view, o.rows, (rows) => { o.rows = rows; o.pick("custom", rows); }));
+        picker.append(el("div", "menu-sep"), whenout.orderList(o.view, o.rows, (rows) => { o.rows = rows; o.pick("custom", rows); }, { provider: o.provider, account: o.account || "main" }));
       }
     };
     draw();

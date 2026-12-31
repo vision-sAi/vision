@@ -2,8 +2,8 @@
 
 One switch for the computer (off: a chat waits for its plan's reset, as before) and one list, kept in
 <data>/usage_order.json: {"on": bool, "rows": [{provider, account, model, effort}] | null}. A row is one plan and how
-to work on it: an account of a provider (accounts.py), a model of that provider ("": the one the chat is on when the
-provider is the same, else the provider's usual one), an effort ("": the model's own). With
+to work on it: an account of a provider (accounts.py), a model of that provider and an effort, each named outright:
+a row Vision fills in starts on the provider's usual model and the effort new chats have. With
 no list saved the order is worked out: the other logins of the provider a chat is on first (the conversation carries
 over whole), then the other providers'. An API key is never in an order Vision worked out, since it bills by the
 token: the user adds one themselves.
@@ -68,8 +68,9 @@ def plans(cfg) -> list[dict]:
     """Every plan there is to work on here: an account of a provider that is switched on and set up, with the model a
     row on it starts with. {provider, account, model, effort, label, plan, bills}."""
     from vision import accounts, providers
-    from vision.models import provider_default, provider_label
+    from vision.models import coerce_effort, provider_default, provider_label
 
+    usual = getattr(getattr(cfg, "brain", None), "effort", "") or ""
     out = []
     for p in providers.enabled(cfg):
         if not providers.ready(p.name, cfg):
@@ -77,14 +78,15 @@ def plans(cfg) -> list[dict]:
         model = provider_default(p.name)
         if not model:
             continue
+        effort = coerce_effort(model, usual)[0] or ""
         if not accounts.supported(p.name):
-            out.append({"provider": p.name, "account": "", "model": model, "effort": "", "label": provider_label(p.name), "plan": "",
+            out.append({"provider": p.name, "account": "", "model": model, "effort": effort, "label": provider_label(p.name), "plan": "",
                         "bills": False})
             continue
         for a in accounts.listing(p.name):
             if a["kind"] == "none":
                 continue
-            out.append({"provider": p.name, "account": a["id"], "model": model, "effort": "",
+            out.append({"provider": p.name, "account": a["id"], "model": model, "effort": effort,
                         "label": f"{provider_label(p.name)} · {a['label']}", "plan": a.get("plan") or "", "bills": a["kind"] == "key"})
     return out
 
@@ -99,12 +101,12 @@ def order(cfg, rows: list[dict] | None = None, first: str = "") -> list[dict]:
     among them."""
     there = plans(cfg)
     if rows is None:
-        auto = [{**p, "model": ""} for p in there if not p["bills"]]  # ("": the chat's own model where the provider is the same)
+        auto = [p for p in there if not p["bills"]]
         return sorted(auto, key=lambda p: p["provider"] != first) if first else auto
     out = []
     for r in rows:
         if plan := next((p for p in there if _same(r, p)), None):
-            out.append({**plan, "model": r.get("model") or "", "effort": r.get("effort") or ""})
+            out.append({**plan, "model": r.get("model") or plan["model"], "effort": r.get("effort") or plan["effort"]})
     return out
 
 
@@ -140,7 +142,8 @@ def next_row(rows: list[dict], provider: str, account: str, tried: set | None = 
 
 
 def model_of(row: dict, provider: str, model: str) -> str:
-    """The model work that was on `model` (of `provider`) goes on with on `row`."""
+    """The model work goes on with on `row` (one from before a row named its own: the model it was on, where the
+    provider is the same)."""
     from vision.models import provider_default
 
     return row.get("model") or (model if row["provider"] == provider else provider_default(row["provider"]))
