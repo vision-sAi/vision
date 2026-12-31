@@ -221,7 +221,7 @@ class BankedResetTests(unittest.TestCase):
         body = {"cedar_ember": {"eligible": True, "grants": [GRANT]}}
         with tempfile.TemporaryDirectory() as td:
             Path(td, ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": "t", "expiresAt": 9e12}}))
-            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": td}), patch.object(usage_ui, "_claude_throttled_until", 0.0), \
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": td}), patch.object(usage_ui, "_claude_throttled_until", {}), \
                     patch.object(usage_ui, "_claude_banked_file", return_value=Path(td, "banked.json")):
                 with patch("urllib.request.urlopen", side_effect=throttled) as urlopen:
                     self.assertIsNone(usage_ui.claude_banked())  # nothing saved yet
@@ -230,6 +230,44 @@ class BankedResetTests(unittest.TestCase):
                     with patch.object(usage_ui, "CLAUDE_BANKED_MAX_AGE", -1):
                         self.assertIsNone(usage_ui.claude_banked())  # too old to trust
                 self.assertEqual(urlopen.call_count, 1)  # the 429 left it alone for the cooldown
+
+    def test_claude_saved_answer_is_the_answer_for_two_minutes_but_not_for_spending(self):
+        body = {"cedar_ember": {"eligible": True, "grants": [GRANT]}}
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": "t", "expiresAt": 9e12}}))
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": td}), patch.object(usage_ui, "_claude_throttled_until", {}), \
+                    patch.object(usage_ui, "_claude_banked_file", return_value=Path(td, "banked.json")), \
+                    patch("urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(json.dumps(body).encode())) as urlopen:
+                self.assertEqual(usage_ui.claude_banked(), usage_ui.claude_banked_from(body))
+                self.assertEqual(usage_ui.claude_banked(), usage_ui.claude_banked_from(body))
+                self.assertEqual(urlopen.call_count, 1)  # the second look made no request
+                usage_ui._claude_grants(max_age=0)  # a spend asks now: usable_now may have just turned
+                self.assertEqual(urlopen.call_count, 2)
+                with patch.object(usage_ui, "CLAUDE_BANKED_FRESH", -1):
+                    usage_ui.claude_banked()  # past its two minutes
+                self.assertEqual(urlopen.call_count, 3)
+
+    def test_claude_refusal_is_left_alone_for_as_long_as_it_asks_and_only_for_that_account(self):
+        import urllib.error
+        def locked_out(*a, **k):
+            raise urllib.error.HTTPError(usage_ui.CLAUDE_USAGE_URL, 429, "Too Many Requests", {"Retry-After": "300"}, None)
+        until: dict = {}
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": "t", "expiresAt": 9e12}}))
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": td}), patch.object(usage_ui, "_claude_throttled_until", until), \
+                    patch.object(usage_ui, "_claude_banked_file", return_value=Path(td, "banked.json")), \
+                    patch("urllib.request.urlopen", side_effect=locked_out) as urlopen:
+                self.assertIsNone(usage_ui.claude_banked())
+                (who, left), = ((k, v - time.time()) for k, v in until.items())
+                self.assertTrue(290 < left <= 300, left)  # its Retry-After, not the minute Vision would guess
+                with patch.object(usage_ui.time, "time", return_value=time.time() + 200):
+                    self.assertIsNone(usage_ui.claude_banked())
+                self.assertEqual(urlopen.call_count, 1)
+                until["someone-else"] = until.pop(who)  # another login's lockout is not this one's
+                self.assertIsNone(usage_ui.claude_banked())
+                self.assertEqual(urlopen.call_count, 2)
+        self.assertEqual(usage_ui._retry_after(urllib.error.HTTPError("u", 429, "x", {"Retry-After": "soon"}, None)), 0.0)
+        self.assertEqual(usage_ui._retry_after(urllib.error.HTTPError("u", 429, "x", None, None)), 0.0)
 
     def test_claude_spends_the_next_usable_grant(self):
         now = {**GRANT, "usable_now": True}
@@ -264,7 +302,7 @@ class BankedResetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             Path(td, ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": "t", "expiresAt": 9e12}}))
             Path(td, ".claude.json").write_text(json.dumps({"oauthAccount": {"organizationUuid": "org-1"}}))
-            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": td}), patch.object(usage_ui, "_claude_throttled_until", 0.0), \
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": td}), patch.object(usage_ui, "_claude_throttled_until", {}), \
                     patch.object(usage_ui, "_claude_banked_file", return_value=Path(td, "banked.json")), \
                     patch("urllib.request.urlopen", side_effect=urlopen):
                 out = usage_ui.use_claude_reset()
@@ -508,3 +546,81 @@ class ClaudeUsageReportTests(unittest.TestCase):
         wins = usage_ui._claude_windows(Brain())["windows"]
         self.assertEqual([(w["label"], w["used_percent"]) for w in wins], [("Current session", 7.0), ("Current week", 10.0), ("Fable", 9.0)])
         self.assertEqual(wins[0]["resets"], "Dec 14, 9:50am")
+
+    LIMITS = {
+        "subscription_type": "max", "rate_limits_available": True,
+        "rate_limits": {
+            "five_hour": {"utilization": 7, "utilization_precise": 7.2, "resets_at": "2026-12-14T14:50:00+00:00"},
+            "seven_day": {"utilization": 53, "resets_at": "2027-01-02T03:00:00+00:00"},
+            "seven_day_opus": None, "seven_day_sonnet": {"utilization": 4, "resets_at": None}, "cedar_ember": None,
+            "model_scoped": [{"display_name": "Fable", "utilization": 22, "utilization_precise": 21.8, "resets_at": "2027-01-02T03:00:00+00:00"}],
+        },
+    }
+
+    def test_claude_codes_own_read_comes_first_under_the_texts_names(self):
+        limits = self.LIMITS
+
+        class Brain:
+            def usage_limits(self):
+                return limits
+
+            def usage_report(self):
+                raise AssertionError("the slow read was not needed")
+
+        data = usage_ui._claude_windows(Brain())
+        self.assertEqual(data["source"], "live")
+        self.assertEqual([(w["label"], w["used_percent"]) for w in data["windows"]],
+                         [("Current session", 7.0), ("Current week", 53.0), ("Fable", 22.0), ("Current week (Sonnet)", 4.0)])
+        self.assertEqual(data["windows"][1]["resets_at"], 1798858800.0)
+        self.assertEqual(data["windows"][1]["resets"], usage_ui.resets_cell(1798858800.0))
+        self.assertIsNone(data["windows"][3]["resets_at"])
+        no_session = {"rate_limits": {**limits["rate_limits"], "five_hour": None}}
+        self.assertEqual(usage_ui.claude_limit_windows(no_session)[0]["label"], "Current week")  # a plan without that limit
+
+    def test_an_answer_without_limits_shows_the_last_replys_and_skips_the_slow_read(self):
+        class Brain:
+            last_usage = {"info": {"unifiedWindows": {"seven_day": {"utilization": 0.5, "resetsAt": 1798858800}}}, "at": 5.0}
+
+            def usage_limits(self):
+                return {"subscription_type": "max", "rate_limits_available": True, "rate_limits": None}
+
+            def usage_report(self):
+                raise AssertionError("the same read, ten times slower")
+
+        data = usage_ui._claude_windows(Brain())
+        self.assertEqual((data["source"], data["at"]), ("snapshot", 5.0))
+        self.assertEqual([(w["label"], w["used_percent"]) for w in data["windows"]], [("Current week", 50.0)])
+
+    def test_a_claude_code_without_the_quick_read_still_gives_its_text(self):
+        class Brain:
+            def usage_limits(self):
+                return None
+
+            def usage_report(self):
+                return "Current week (all models): 10% used · day 3 of 7 · resets Dec 18, 10pm (America/New_York)\n"
+
+        self.assertEqual([w["label"] for w in usage_ui._claude_windows(Brain())["windows"]], ["Current week"])
+
+    def test_the_quick_read_is_one_control_request_and_no_prompt(self):
+        from types import SimpleNamespace
+
+        from vision.brain import Brain
+
+        def answer(payload):
+            return SimpleNamespace(returncode=0, stderr="", stdout="\n".join((
+                json.dumps({"type": "system", "subtype": "init"}), "not json",
+                json.dumps({"type": "control_response", "response": {"request_id": "vision-usage", **payload}}))))
+
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"XDG_DATA_HOME": td, "XDG_STATE_HOME": td}), \
+                patch("vision.brain.find_claude", return_value="/x/claude"):
+            brain = Brain(BrainConfig(account="main"))
+            with patch("vision.brain.subprocess.run", return_value=answer({"subtype": "success", "response": self.LIMITS})) as run:
+                self.assertEqual(brain.usage_limits(), self.LIMITS)
+            cmd, sent = run.call_args.args[0], json.loads(run.call_args.kwargs["input"])
+            self.assertEqual(cmd[:2], ["/x/claude", "-p"])
+            self.assertNotIn("/usage", cmd)
+            self.assertEqual(sent["request"], {"subtype": "get_usage", "skip_behaviors": True})
+            with patch("vision.brain.subprocess.run", return_value=answer({"subtype": "error", "error": "Unsupported control request subtype: get_usage"})):
+                self.assertIsNone(brain.usage_limits())  # an older Claude Code
+            with patch("vision.brain.subprocess.run", side_effect=OSError("gone")):
+                self.assertIsNone(brain.usage_limits())

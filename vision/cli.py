@@ -635,9 +635,23 @@ def _render_usage(usage: dict | None, refreshed: bool):
     console.print(_usage_fallback_renderable(usage))
 
 
+def _usage_windows_renderable(windows: list[dict]):
+    """The same table from Claude Code's structured read (usage_ui.claude_limit_windows)."""
+    t = usage_ui.usage_table("Claude")
+    for w in windows:
+        usage_ui.add_window(t, w["label"], w["used_percent"], w["resets"] or "?")
+    usage_ui.add_banked(t, usage_ui.claude_banked())
+    return usage_ui.usage_group(t)
+
+
 def _usage_for(brain, full: bool = False):
     if not cap(brain.provider, "usage_from_text", False):
         return brain.usage_renderable(full)
+    if not full:  # the quick read has the windows; only the text has what `full` adds beneath them
+        read = getattr(brain, "usage_limits", None)
+        windows = usage_ui.claude_limit_windows(read() if callable(read) else None)
+        if windows:
+            return _usage_windows_renderable(windows)
     text = brain.usage_report()
     return _usage_renderable(text, full) if text else _usage_fallback_renderable(brain.last_usage or brain.cached_usage())
 
