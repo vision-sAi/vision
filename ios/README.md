@@ -114,6 +114,7 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   and a scout's Land button and a chat's Allow and Deny answer that computer.
 - lists its open chats in the drawer, beside the one in use. Each row says which computer it is on; a
   computer that isn't answering keeps its rows, dimmed. Tapping another computer's row switches to it.
+  (Each has a Conductor of its own: the row on top is that of the one in use, and says which.)
 - can take a chat over: long-press a chat, then **Continue on ▸** another computer, and pick the folder
   it should work in there. The conversation goes across as text (the other computer's model starts a
   fresh session knowing what was said and that the files stayed behind), the new chat opens on that
@@ -170,6 +171,12 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   Force-quitting the app ends iOS background audio.
 - When Vision asks a question, a form appears; Skip lets it carry on without answers.
 - Menu: new conversation, earlier conversations (for the active provider), model + effort, settings.
+- **Conductor**, on top of the drawer, is the one chat that runs the rest (computers with a Vision new enough to have
+  it): its row says how much is at work and how much needs you. In its chat a job to merge, a question or work that
+  got stuck is a card with its buttons, under the reply it belongs to; settled, it is one quiet line. The strip at
+  the top opens **Activity**: what needs you, what is at work, what waits in the background and what is done. A job
+  opens to what was asked, its steps as they come, what it came back with and its changes, with a field to tell it
+  something and Stop. Settings › Notifications has a switch for what it sends.
 - The app wears Panes, the desktop app's look: violet on a soft glow, the chat floating beside the drawer as a
   card. It follows the phone's light and dark; there is no other theme to pick.
 - Scouts are a section of the drawer, with no screen of their own: each is a row by its task with its name and what

@@ -31,6 +31,7 @@ struct Message: Identifiable, Equatable {
     var shellCode: Int?                  // …its exit code; nil while it runs, or when it was stopped
     var shellRunning = false
     var picture: String?                 // a note with a picture: a scout's thread showing its work so far (a file on the machine)
+    var cards: [ConductorItem] = []      // what a reply of Conductor's reported on or asked, drawn under it (Conductor.swift)
 
     init(id: UUID = UUID(), role: Role, text: String, status: String = "", streaming: Bool = false, isError: Bool = false,
          images: [UIImage] = [], imagePaths: [String] = [], files: [String] = []) {
@@ -266,6 +267,9 @@ struct ChatCrewAgent: Identifiable, Equatable {
     let summary: String
     let error: String
     let queued: Bool
+    let steps: [String]     // what it did, the last twenty, oldest first
+    let beganAt: Double
+    let retryAt: Double     // out of usage: when it goes on
 
     init?(_ raw: [String: Any]) {
         guard let id = raw["id"] as? String, !id.isEmpty, raw["gone"] as? Bool != true else { return nil }
@@ -277,6 +281,9 @@ struct ChatCrewAgent: Identifiable, Equatable {
         summary = raw["summary"] as? String ?? ""
         error = raw["error"] as? String ?? ""
         queued = raw["queued"] as? Bool ?? false
+        steps = raw["steps"] as? [String] ?? []
+        beganAt = raw["began_at"] as? Double ?? 0
+        retryAt = raw["retry_at"] as? Double ?? 0
     }
 
     var needsAttention: Bool { state == "working" || state == "review" || state == "failed" || queued }
@@ -662,6 +669,7 @@ struct ChatInfo: Identifiable, Equatable {
     var project = ""           // the project this is the chat of ("" for an ordinary chat, or from an older Vision)
     var account: BrainAccount? // the login or key it runs on; nil where there is none to name
     var pinned = false         // pinned to the top of the list, the same on every app (the machine keeps it)
+    var conductor = false      // Conductor's own chat: a row above the list, never one in it (Conductor.swift)
     var created: Double
     var updated: Double
     /// Listed from another paired computer than the one in use (VisionClient's light links): which one, its name,
@@ -724,6 +732,7 @@ struct ChatInfo: Identifiable, Equatable {
         goal = ChatGoal(ev["goal"] as? [String: Any])
         project = ev["project"] as? String ?? ""
         pinned = ev["pinned"] as? Bool ?? false
+        conductor = ev["conductor"] as? Bool ?? false
         created = ev["created"] as? Double ?? 0
         updated = ev["updated"] as? Double ?? 0
     }
@@ -1154,7 +1163,7 @@ struct ThreadDiff: Decodable, Hashable {
     var cut: Bool?
 }
 
-private extension KeyedDecodingContainer {
+extension KeyedDecodingContainer {
     /// The value under `key`, or `fallback` when it is missing, null or of another type.
     func lenient<T: Decodable>(_ key: Key, _ fallback: T) -> T {
         (try? decodeIfPresent(T.self, forKey: key)) ?? fallback
@@ -1323,6 +1332,7 @@ struct HistoryItem: Decodable {
     let code: Int?             // …and its exit code (null: stopped)
     let running: Bool?
     let picture: String?       // a note: the picture a scout's thread showed with it
+    let cards: [ConductorItem]?   // a reply of Conductor's: what it reported on or asked, and how each ended
 }
 
 /// A tool call as the machine keeps it with a past reply (the same fields as a live `tool` frame).

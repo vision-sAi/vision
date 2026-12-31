@@ -20,8 +20,15 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "permissions": {allow, ask, deny, builtin, scouts, claude} (GET/POST /permissions),
                 "vision_memory": {topic ("" = the core): {about, facts: [line…]}} (GET/POST /memory…),
                 "name": "what the computer calls itself", "machine": "its machine id",
-                "continue": bool (hello's "continue": POST /chats/continue and /chats/{id}/note answer)}
+                "continue": bool (hello's "continue": POST /chats/continue and /chats/{id}/note answer),
+                "conductor": {"chat": id, "needs": [item…], "working": […], "background": […], "done": […]} (hello's
+                "conductor" and its frame; an item needs an id, and what a test looks at; None: a Vision from before it),
+                "agents": {"<chat>/<agent>": agent (task, steps, result: vision/crew.py agent_full)} (its chat's crew too),
+                "places": [{"name": …}] (GET /conductor/places),
+                "refuse": {action: "why not"} (the next answer, dismiss, later, cancel, merge, tell or stop: a 409, once)}
                                                                      reset: what the next hello and /health carry
+An agent's changes are in "diffs" under its key, as a thread's are under its id. What the app asks of Conductor lands in
+/_frames as "_conductor_…" and "_agent_…" frames, moves the item as the real server would, and sends the `conductor` frame.
 Two of these on two ports stand for two paired computers (the app's light links, Continue on…). HTTP calls the
 app makes that a test checks (push/register, chats/continue, chats/{id}/note) land in /_frames as "_http" frames.
   POST /_push  {frame}                                               send a frame to every connected app
@@ -101,6 +108,16 @@ async def set_scene(request: Request) -> dict:
     scene["usage_down"] = body.get("usage_down") or []  # providers whose GET /usage fails
     scene["scheduled"] = body.get("scheduled") or []  # GET /scheduled's tasks
     scene["permissions"] = body.get("permissions")  # GET /permissions' rules; None: a Vision from before them
+    board = body.get("conductor")  # None: a Vision from before Conductor, or one with it turned off
+    scene["conductor"] = None if board is None else {"chat": board["chat"], **{
+        part: [_item(board["chat"], i) for i in board.get(part) or []] for part in PARTS}}
+    for rows in scene["history"].values() if board else ():
+        for row in rows:
+            if row.get("cards"):
+                row["cards"] = [_item(board["chat"], c) for c in row["cards"]]
+    scene["agents"] = {key: _agent(key, a) for key, a in (body.get("agents") or {}).items()}
+    scene["places"] = body.get("places") or []  # GET /conductor/places
+    scene["refuse"] = body.get("refuse") or {}  # what the next of these is refused with
     new_chat.update({"model": "opus", "effort": "high", "workdir": "", "mode": "auto"})
     frames.clear()
     return {"ok": True}
@@ -115,6 +132,34 @@ def _thread(pid: str, given: dict) -> dict:
               "error": None, "note": None, "tokens_out": 0, "runs": [], "context": None}
     thread.update(given)
     return thread
+
+
+PARTS = ("needs", "working", "background", "done")  # of Conductor's list, as the app shows them
+
+
+def _item(chat: str, given: dict) -> dict:
+    """An item of Conductor's list or a card under its reply, filled out from the few fields a test names. A job's chat
+    and agent come from its id, and its kind from the id's first word."""
+    kind, _, rest = given["id"].partition(":")
+    owner, _, agent = rest.partition("/") if kind == "job" else (chat, "", "")
+    if kind == "chat":
+        owner = rest
+    item = {"id": given["id"], "kind": "prompt" if kind == "scheduled" else kind, "place": "", "title": "", "state": "",
+            "line": "", "chat": owner, "chat_title": "Conductor" if owner == chat else "", "agent": agent, "mine": owner == chat,
+            "began": 0.0, "at": 0.0, "next": 0.0, "model": "Opus", "files": None, "text": "", "options": [], "later": False,
+            "settled": ""}
+    item.update(given)
+    return item
+
+
+def _agent(key: str, given: dict) -> dict:
+    """An agent as vision/crew.py's agent_full answers with one."""
+    agent = {"id": key.partition("/")[2], "title": "", "state": "working", "queued": False, "model": "Opus", "effort": "high",
+             "task": "", "activity": "", "steps": [], "tools": 0, "tokens_in": 0, "tokens_out": 0, "created": 0.0, "began_at": 0.0,
+             "worked_s": 0.0, "updated": 0.0, "retry_at": 0.0, "folder": "~/code/website", "branch": "", "merged": False,
+             "merging": False, "to_merge": False, "summary": "", "error": "", "note": "", "result": None}
+    agent.update(given)
+    return agent
 
 
 def _threads(pid: str) -> list[dict]:
@@ -232,7 +277,10 @@ async def add_history(request: Request) -> dict:
 
 @app.post("/_push")
 async def push(request: Request) -> dict:
-    await _send_all(await request.json())
+    frame = await request.json()
+    if frame.get("cards") and scene.get("conductor"):
+        frame["cards"] = [_item(scene["conductor"]["chat"], c) for c in frame["cards"]]
+    await _send_all(frame)
     return {"sent": len(sockets)}
 
 
@@ -696,18 +744,24 @@ async def scheduled_save(request: Request) -> dict:
 @app.delete("/scheduled/{tid}")
 async def scheduled_delete(tid: str) -> JSONResponse:
     before = len(_scheduled())
+    if refused := _refusal("cancel"):
+        return refused
     scene["scheduled"] = [t for t in _scheduled() if t["id"] != tid]
-    if len(scene["scheduled"]) == before:
+    listed = _take(f"scheduled:{tid}")
+    if len(scene["scheduled"]) == before and listed is None:
         return JSONResponse({"detail": "no such task"}, status_code=404)
     frames.append({"type": "_scheduled_delete", "id": tid})
     await _send_all({"type": "scheduled"})
+    if listed is not None:
+        await _send_all(_board())
     return JSONResponse({"ok": True})
 
 
 @app.post("/scheduled/{tid}/run")
 async def scheduled_run(tid: str) -> JSONResponse:
     """Recorded as `_scheduled_run`; opens no chat."""
-    if not any(t["id"] == tid for t in _scheduled()):
+    listed = any(i["id"] == f"scheduled:{tid}" for i in (scene.get("conductor") or {}).get("background", []))
+    if not listed and not any(t["id"] == tid for t in _scheduled()):
         return JSONResponse({"detail": "no such task"}, status_code=404)
     frames.append({"type": "_scheduled_run", "id": tid})
     return JSONResponse({})
@@ -922,6 +976,151 @@ async def threads_act(pid: str, tid: str, action: str, request: Request) -> JSON
     return JSONResponse(thread)
 
 
+# Conductor (vision/conductor.py): its list, its questions, and the agents its jobs are.
+
+def _board() -> dict | None:
+    """What hello, GET /conductor and the `conductor` frame carry."""
+    board = scene.get("conductor")
+    if board is None:
+        return None
+    return {"type": "conductor", "chat": board["chat"], **{part: board[part] for part in PARTS},
+            "counts": {"needs": sum(not i["later"] for i in board["needs"]), "working": len(board["working"])}}
+
+
+def _take(iid: str) -> dict | None:
+    """The item, out of whichever part of the list it is in."""
+    for part in PARTS:
+        for item in (scene.get("conductor") or {}).get(part, []):
+            if item["id"] == iid:
+                scene["conductor"][part].remove(item)
+                return item
+    return None
+
+
+def _settle(iid: str, words: str) -> None:
+    """How a thing ended, on the cards about it, as the server works them out each time the history is read."""
+    for rows in scene["history"].values():
+        for row in rows:
+            for card in row.get("cards") or []:
+                if card["id"] == iid:
+                    card["settled"] = words
+
+
+def _refusal(action: str) -> JSONResponse | None:
+    why = (scene.get("refuse") or {}).pop(action, None)
+    return JSONResponse({"detail": why}, status_code=409) if why else None
+
+
+@app.get("/conductor")
+async def conductor() -> JSONResponse:
+    board = _board()
+    return JSONResponse({"detail": "Conductor is off"}, status_code=404) if board is None else JSONResponse(board)
+
+
+@app.get("/conductor/places")
+async def conductor_places() -> list[dict]:
+    return scene.get("places") or []
+
+
+@app.post("/conductor/questions/{qid}/{action}")
+async def conductor_question(qid: str, action: str, request: Request) -> JSONResponse:
+    text = str((await request.json()).get("text") or "")
+    frames.append({"type": f"_conductor_{action}", "id": qid, "text": text})
+    if refused := _refusal(action):
+        return refused
+    if _take(f"question:{qid}") is None:
+        return JSONResponse({"detail": "no such question"}, status_code=404)
+    _settle(f"question:{qid}", f"Answered: {text}" if action == "answer" else "Closed")
+    await _send_all(_board())
+    return JSONResponse({"ok": True})
+
+
+@app.post("/conductor/later")
+async def conductor_later(request: Request) -> JSONResponse:
+    body = await request.json()
+    frames.append({"type": "_conductor_later", **body})
+    if refused := _refusal("later"):
+        return refused
+    item = _take(body["id"])
+    if item is None:
+        return JSONResponse({"detail": "no such item"}, status_code=404)
+    item["later"] = bool(body.get("on", True))
+    needs = scene["conductor"]["needs"]
+    needs.insert(len(needs) if item["later"] else 0, item)
+    await _send_all(_board())
+    return JSONResponse({"ok": True})
+
+
+@app.delete("/watches/{wid}")
+async def watch_delete(wid: str) -> JSONResponse:
+    frames.append({"type": "_watch_delete", "id": wid})
+    if refused := _refusal("cancel"):
+        return refused
+    if _take(f"watch:{wid}") is None:
+        return JSONResponse({"detail": "no such watch"}, status_code=404)
+    await _send_all({"type": "watches"})
+    await _send_all(_board())
+    return JSONResponse({"ok": True})
+
+
+@app.get("/chats/{cid}/agents/{aid}")
+async def agent_one(cid: str, aid: str) -> JSONResponse:
+    agent = scene.get("agents", {}).get(f"{cid}/{aid}")
+    return JSONResponse({"detail": "no such agent"}, status_code=404) if agent is None else JSONResponse(agent)
+
+
+@app.get("/chats/{cid}/agents/{aid}/diff")
+async def agent_diff(cid: str, aid: str, path: str = "") -> JSONResponse:
+    diff = (scene.get("diffs") or {}).get(f"{cid}/{aid}")
+    if diff is None:
+        return JSONResponse({"detail": "it worked in the folder itself, so there's no branch to compare"}, status_code=409)
+    out = {"base": "main", "commits": diff.get("commits", 1), "files": diff.get("files", []), "more": diff.get("more", 0)}
+    if path:
+        out["patch"], out["cut"] = (diff.get("patches") or {}).get(path, ""), False
+    return JSONResponse(out)
+
+
+@app.post("/chats/{cid}/agents/{aid}/{action}")
+async def agent_act(cid: str, aid: str, action: str, request: Request) -> JSONResponse:
+    """tell, stop and merge: the agent moves, its item with it, and both are sent. Told once its work is merged, a new
+    agent carries it on and is what comes back."""
+    import time
+
+    key = f"{cid}/{aid}"
+    agent = scene.get("agents", {}).get(key)
+    if agent is None or action not in ("tell", "stop", "merge"):
+        return JSONResponse({"detail": "no such agent"}, status_code=404)
+    frames.append({"type": f"_agent_{action}", "chat": cid, "agent": aid, **(await request.json())})
+    if refused := _refusal(action):
+        return refused
+    await asyncio.sleep(1.6)  # long enough for a test, which looks once a second, to see the button at work
+    old = _take(f"job:{key}")
+    if action == "tell" and agent["merged"]:
+        if old is not None:
+            scene["conductor"]["done"].insert(0, dict(old))
+        key = f"{cid}/{aid}b"
+        agent = scene["agents"][key] = _agent(key, {"title": agent["title"], "task": agent["task"], "folder": agent["folder"]})
+    if action == "tell":
+        agent.update(state="working", steps=[], error="", result=None, to_merge=False, began_at=time.time())
+        part, change = "working", {"state": "working", "line": "Reading your message", "files": None, "later": False,
+                                   "began": time.time(), "settled": ""}
+    elif action == "stop":
+        agent.update(state="stopped", activity="")
+        part, change = "done", {"state": "stopped", "line": "Stopped"}
+        _settle(f"job:{key}", "Stopped")
+    else:
+        agent.update(state="finished", merged=True, to_merge=False)
+        part, change = "done", {"state": "merged", "line": "Merged"}
+        _settle(f"job:{key}", "Merged")
+    await _send_all({"type": "crew", "chat": cid, "agent": {k: v for k, v in agent.items() if k not in ("folder", "result")}})
+    if scene.get("conductor") is not None:
+        given = old or {"title": agent["title"]}
+        item = _item(scene["conductor"]["chat"], {**given, "id": f"job:{key}", "agent": agent["id"], **change, "at": time.time()})
+        scene["conductor"][part].insert(0, item)
+        await _send_all(_board())
+    return JSONResponse(agent)
+
+
 def _project(pid: str) -> dict | None:
     return next((p for p in scene.get("projects", []) if p["id"] == pid), None)
 
@@ -1100,7 +1299,10 @@ async def ws(websocket: WebSocket) -> None:
     await websocket.accept()
     sockets.add(websocket)
     try:
-        hello = {"type": "hello", "chats": scene["chats"], "update": scene.get("update"),
+        crews = scene.get("agents") or {}
+        chats_now = [{**c, "crew": [a for key, a in crews.items() if key.startswith(f"{c.get('chat')}/")]} if crews else c
+                     for c in scene["chats"]]
+        hello = {"type": "hello", "chats": chats_now, "update": scene.get("update"),
                  "projects": [_counted(p) for p in _live()]}
         if scene.get("shell"):
             hello["shell"] = True
@@ -1124,6 +1326,8 @@ async def ws(websocket: WebSocket) -> None:
             hello["transcribe"] = scene["transcribe"]
         if scene.get("protocol", PROTOCOL) is not None:
             hello["protocol"] = scene.get("protocol", PROTOCOL)
+        if scene.get("conductor") is not None:
+            hello["conductor"] = _board()
         for key in ("name", "machine", "continue"):
             if scene.get(key):
                 hello[key] = scene[key]

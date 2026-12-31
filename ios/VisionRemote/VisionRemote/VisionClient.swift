@@ -210,8 +210,23 @@ final class VisionClient: ObservableObject {
     /// The phone chat a call's first words just opened (the call began on its empty draft): the call goes with it.
     var callMovedTo: String?
 
+    // MARK: Conductor (Conductor.swift; its requests are at the end of this file)
+    /// Everything its views draw from, on an object of its own (see ConductorModel).
+    let conductor = ConductorModel()
+    /// Its chat on the computer in use; nil when that computer has no Conductor (an older Vision, or turned off).
+    @Published private(set) var conductorChat: String?
+    /// The question the composer is answering in words (a card's Something else): the next send goes to it.
+    @Published private(set) var answering: ConductorItem?
+    /// Each other computer's as it was when it was left, so its row is in place at once on the way back.
+    private var heldConductors: [UUID: (state: ConductorState, chat: ChatInfo)] = [:]
+
     // The chat on screen: none while a new one is being drafted.
-    var active: ChatInfo? { draft != nil ? nil : chats.first { $0.id == activeChatID } ?? chats.last }
+    var active: ChatInfo? { draft != nil ? nil : chats.first { $0.id == activeChatID } ?? lastChat }
+    /// The chat to show when none was picked. Never Conductor's: it is always open, so it would come up each time the
+    /// last of the others is closed.
+    private var lastChat: ChatInfo? { chats.last { $0.id != conductorChat } }
+    /// Conductor's chat is the one on screen.
+    var onConductor: Bool { conductorChat != nil && active?.id == conductorChat }
     /// Where the chat the next message opens will work, with no chat on screen: the draft's folder, else the
     /// one last picked on this machine, else the machine's own. Home written as ~, like a chat's `folder`.
     var nextFolder: String? { (draft?.folder ?? lastFolder).map(homeAsTilde) ?? machineFolder }
@@ -407,11 +422,12 @@ final class VisionClient: ObservableObject {
         // The computer left keeps this phone on its notifications (every paired one does) and its chats stay
         // listed, as another computer's, until the next look at it.
         if otherServer, let left = currentConnection {
-            let kept = chats.filter { $0.source != "phone" && $0.project.isEmpty }.map { $0.elsewhere(on: left) }
+            let kept = chats.filter { $0.source != "phone" && $0.project.isEmpty && !$0.conductor }.map { $0.elsewhere(on: left) }
             otherChats = otherChats.filter { $0.machine != left.id } + kept
         }
         if otherServer, let left = currentConnection {
             heldDrafts[left.id] = (nextModel, nextEffort, nextAccounts, machineFolder)
+            if let state = conductor.state, let chat = chats.first(where: { $0.id == state.chat }) { heldConductors[left.id] = (state, chat) }
             shelved[left.id] = transcripts.filter { id, list in
                 !list.isEmpty && !phoneRecords.contains { $0.id == id }
             }.mapValues { list in
@@ -435,6 +451,10 @@ final class VisionClient: ObservableObject {
             nextEffort = held.effort
             nextAccounts = held.accounts
             machineFolder = held.folder
+        }
+        if otherServer, let now = currentConnection, let held = heldConductors.removeValue(forKey: now.id) {
+            chats.append(held.chat)
+            take(conductor: held.state)
         }
         if let now = currentConnection {
             // Its chats as last seen stand in until it says hello: the drawer keeps its rows where they were, and a
@@ -482,6 +502,7 @@ final class VisionClient: ObservableObject {
         savedConnections.removeAll { $0.id == saved.id }
         shelved[saved.id] = nil
         heldDrafts[saved.id] = nil
+        heldConductors[saved.id] = nil
         otherChats.removeAll { $0.machine == saved.id }
         unreachableMachines.remove(saved.id)
     }
@@ -521,6 +542,7 @@ final class VisionClient: ObservableObject {
         usageFailed = [:]
         liveAgents = [:]
         crewAgents = [:]
+        take(conductor: nil)
         providers = []
         for cache in [uploadCache, replyImageCache, thumbCache] { cache.removeAllObjects() }
         replyImageSizes.removeAll()
@@ -840,8 +862,11 @@ final class VisionClient: ObservableObject {
 
     // MARK: a sent message again
 
-    /// Whether one of your sent messages can be reworded: a chat on the computer, not one on this phone or a scout's.
-    var canRewrite: Bool { connection == .online && active.map { $0.source != "phone" && $0.project.isEmpty } ?? false }
+    /// Whether one of your sent messages can be reworded: a chat on the computer, not one on this phone, a scout's or
+    /// Conductor's (there is only one of it, so nothing can carry on from the middle in a new chat).
+    var canRewrite: Bool {
+        connection == .online && !onConductor && active.map { $0.source != "phone" && $0.project.isEmpty } ?? false
+    }
 
     /// Edit on a sent message: its words go to the composer, and the next send opens a new chat from there.
     func rewrite(_ message: Message) {
@@ -1536,7 +1561,8 @@ final class VisionClient: ObservableObject {
 
     private func handle(_ ev: [String: Any]) {
         let kind = ev["type"] as? String ?? ""
-        if kind != "delta" { flushDeltas() }   // text still dripping lands before anything that follows it
+        // Text still dripping lands before anything that follows it. (Conductor's list comes at any moment, about other work.)
+        if kind != "delta" && kind != "conductor" { flushDeltas() }
         switch kind {
         case "hello":
             reconnectAttempt = 0
@@ -1548,6 +1574,9 @@ final class VisionClient: ObservableObject {
             return
         case "chat":
             applyChat(ev)
+            return
+        case "conductor":
+            take(conductor: ConductorState.from(ev))
             return
         case "chat_closed":
             // `moved_to`: the machine closed a duplicate of a conversation a terminal has open; follow it there.
@@ -1774,6 +1803,7 @@ final class VisionClient: ObservableObject {
             if let full = text, let cut = splitAt[chat], cut > 0 { text = Self.dropCodePoints(full, cut) }
             splitAt[chat] = 0
             finishStreaming(chat, text: text, error: ev["error"] as? String ?? "", durationMs: ev["duration_ms"] as? Int)
+            if let cards = Self.cards(ev["cards"]) { putCards(cards, chat: chat) }
             let stillBusy = ev["busy"] as? Bool ?? false
             if let seen = ev["usage"] as? [String: Any] { takeUsage(seen) }
             setBusy(chat, stillBusy)
@@ -1877,6 +1907,7 @@ final class VisionClient: ObservableObject {
         applyUpdate(ev["update"] as? String)
         if ev["phone_actions"] as? Bool ?? false { sendFrame(["type": "phone_can", "can": PhoneRemote.can]) }
         if let state = Self.threadsCard(ev["threads_live"]) { ThreadsLiveActivity.shared.apply(state) }
+        take(conductor: ConductorState.from(ev["conductor"]))
         let snapshots = ev["chats"] as? [[String: Any]] ?? []
         let list = snapshots.compactMap(ChatInfo.init) + chats.filter { $0.source == "phone" }
         chats = list
@@ -1907,7 +1938,7 @@ final class VisionClient: ObservableObject {
             }
         }
         if activeChatID.map({ !ids.contains($0) }) ?? true {
-            activeChatID = list.last?.id
+            activeChatID = lastChat?.id
         }
         for snapshot in snapshots {
             guard let chat = ChatInfo(snapshot) else { continue }
@@ -1934,7 +1965,7 @@ final class VisionClient: ObservableObject {
         // so say so, rather than leave stop, model and answers aimed at no chat. Not while a chat of our
         // own is on its way (`new` sent, `opened` not back): adopting a stranger then would make our
         // chat's arrival look like a switch away, which ends a call started on the empty screen.
-        if activeChatID == nil && !wantsNewChat && draft == nil { activeChatID = info.id }
+        if activeChatID == nil && !wantsNewChat && draft == nil && info.id != conductorChat { activeChatID = info.id }
         syncQuestions(for: info, from: ev)
         applyCrew(ev["crew"], chat: info.id)
         let opened = ev["opened"] as? Bool ?? false
@@ -2168,7 +2199,7 @@ final class VisionClient: ObservableObject {
             if let movedTo, chats.contains(where: { $0.id == movedTo }) {
                 select(chat: movedTo)
             } else {
-                activeChatID = chats.last?.id
+                activeChatID = lastChat?.id
                 pendingQuestions = active.flatMap { questionsByChat[$0.id] }
             }
         }
@@ -2593,8 +2624,10 @@ final class VisionClient: ObservableObject {
             m.agents = (item.agents ?? []).map(AgentRow.init)
             m.tools = (item.tools ?? []).map(ToolRow.init)
             m.durationMs = item.duration_ms
+            m.cards = (item.cards ?? []).filter { !$0.id.isEmpty }
             return m
         }
+        Message.oneCardEach(&fresh)
         if now.busy, !now.userText.isEmpty, let i = fresh.lastIndex(where: { $0.sameTurn(as: inFlight) }) {
             // The session log may already hold the in-flight turn; the streaming bubble owns it until done.
             fresh.removeSubrange(i...)
@@ -2608,6 +2641,7 @@ final class VisionClient: ObservableObject {
             guard fresh[i].sameTurn(as: shown[j]) else { break }
             let restoredAgents = fresh[i].agents
             let restoredTools = fresh[i].tools
+            let restoredCards = fresh[i].cards
             let took = fresh[i].durationMs ?? shown[j].durationMs   // the machine forgets it on a restart; the screen keeps it
             let shell = fresh[i]
             fresh[i] = Message(id: shown[j].id, role: fresh[i].role, text: fresh[i].text, images: shown[j].images, imagePaths: fresh[i].imagePaths, files: fresh[i].files)
@@ -2618,6 +2652,7 @@ final class VisionClient: ObservableObject {
             fresh[i].agents = restoredAgents.isEmpty ? shown[j].agents : restoredAgents
             fresh[i].tools = restoredTools.isEmpty ? shown[j].tools : restoredTools
             fresh[i].durationMs = took
+            fresh[i].cards = restoredCards
             matched += 1
         }
         // The machine agrees with what is on screen: leave the list alone.  Swapping it for the (limit-trimmed,
@@ -2629,6 +2664,7 @@ final class VisionClient: ObservableObject {
                     updated[i].agents = message.agents
                     updated[i].tools = message.tools
                     updated[i].durationMs = message.durationMs
+                    updated[i].cards = message.cards
                 }
             }
             // A thread's preview shown while this phone was away: the machine has it and the screen doesn't, and
@@ -2645,6 +2681,7 @@ final class VisionClient: ObservableObject {
                 updated.insert(row, at: at)
                 have.insert(picture)
             }
+            Message.oneCardEach(&updated)
             if updated != current { transcripts[id] = updated }
             loadedHistory[id] = wanted
             return
@@ -3227,6 +3264,7 @@ final class VisionClient: ObservableObject {
     /// switched to first. On a cold launch the chat list is not here yet: `applyHello` keeps the id as long as the
     /// machine still lists it.
     func open(notifiedChat id: String, machine: String? = nil) {
+        conductor.sheet = nil   // Activity would be left over the chat
         if let machine, switchFor(machine: machine) {
             activeChatID = id
             pendingHistory = id
@@ -3360,7 +3398,7 @@ extension VisionClient {
         PhoneChatStore.save(phoneRecords)
         chats.removeAll { $0.id == id }
         transcripts[id] = nil
-        if activeChatID == id { activeChatID = chats.last?.id }
+        if activeChatID == id { activeChatID = lastChat?.id }
     }
 
     /// A message to the phone's own model, and its reply streamed in as it is written.
@@ -3551,7 +3589,8 @@ extension VisionClient {
             guard saved.id != currentConnection?.id, savedConnections.contains(where: { $0.id == saved.id }) else { continue }
             let named = savedConnections.first { $0.id == saved.id } ?? saved
             otherChats = otherChats.filter { $0.machine != saved.id }
-                + found.chats.filter { $0.source != "phone" && $0.project.isEmpty }.map { $0.elsewhere(on: named) }
+                // (Each computer has a Conductor of its own: only the one in use is shown, on top of the drawer.)
+                + found.chats.filter { $0.source != "phone" && $0.project.isEmpty && !$0.conductor }.map { $0.elsewhere(on: named) }
             if let machine = found.machine, let i = savedConnections.firstIndex(where: { $0.id == saved.id }),
                savedConnections[i].machine != machine {
                 savedConnections[i].machine = machine
@@ -3696,5 +3735,186 @@ extension VisionClient {
         dropNextPick()   // one kept from when that computer was last in use
         // It is still saying hello, which startNewChat reads as away: this chat is for that computer, not the phone.
         phoneDraftModel = nil
+    }
+}
+
+// MARK: - Conductor
+
+/// Conductor on the computer in use: what it says about itself, and what its views ask of it. What a button is doing
+/// and why it couldn't land on the thing it is about (ConductorModel), so a card in the chat and the same thing in
+/// Activity say the same.
+extension VisionClient {
+    /// The computer's list, from its hello or its `conductor` frame; nil where there is none.
+    private func take(conductor new: ConductorState?) {
+        if conductorChat != new?.chat { conductorChat = new?.chat }
+        guard let new else {
+            if conductor.state != nil { conductor.reset() }
+            if answering != nil { answering = nil }
+            return
+        }
+        let ended = conductor.apply(new)
+        if let asked = answering, new.item(asked.id)?.needsYou != true { answering = nil }   // answered elsewhere
+        // Settled or closed, here or on another device: its card's last words come with the history.
+        if !ended.isEmpty, transcripts[new.chat]?.contains(where: { $0.cards.contains { ended.contains($0.id) && $0.settled.isEmpty } }) ?? false {
+            Task { await fetchHistory(chat: new.chat) }
+        }
+    }
+
+    private static func cards(_ raw: Any?) -> [ConductorItem]? {
+        guard let rows = raw as? [[String: Any]], !rows.isEmpty, let data = try? JSONSerialization.data(withJSONObject: rows) else { return nil }
+        return (try? JSONDecoder().decode([ConductorItem].self, from: data))?.filter { !$0.id.isEmpty }
+    }
+
+    /// The cards a reply finished with, under it.
+    private func putCards(_ cards: [ConductorItem], chat: String) {
+        guard var list = transcripts[chat], let i = list.lastIndex(where: { $0.role == .assistant }) else { return }
+        list[i].cards = cards
+        Message.oneCardEach(&list)
+        transcripts[chat] = list
+    }
+
+    /// Its chat on screen (the row on top of the drawer).
+    func openConductor() {
+        guard let id = conductorChat else { return }
+        select(chat: id)
+    }
+
+    /// The chat something of another chat's is about, on screen in place of Activity.
+    func openChat(of item: ConductorItem) {
+        guard chats.contains(where: { $0.id == item.chat }) else {
+            toast = "That chat is closed."
+            return
+        }
+        open(notifiedChat: item.chat)
+    }
+
+    /// One of its buttons: `doing` stands in for the buttons meanwhile, `settled` for the card once it's done.
+    @discardableResult
+    private func act(_ id: String, _ doing: String, settled: String? = nil, patience: TimeInterval = 60,
+                     _ path: String, method: String = "POST", json: [String: Any]? = [:]) async -> Bool {
+        guard conductor.begin(id, doing) else { return false }
+        do {
+            var req = try request(path, method: method, json: json)
+            req.timeoutInterval = patience
+            _ = try await perform(req)
+            conductor.finish(id, settled: settled)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            return true
+        } catch {
+            conductor.refuse(id, ConductorWords.explain(error))
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return false
+        }
+    }
+
+    /// Bring a worker's branch into the folder it came from. (A pull request's checks can take their time.)
+    @discardableResult
+    func merge(_ job: ConductorJobRef) async -> Bool {
+        await act(job.item, "Merging…", settled: "Merged", patience: 180, "chats/\(job.chat)/agents/\(job.agent)/merge")
+    }
+
+    /// Set a worker that got stuck going again.
+    @discardableResult
+    func tryAgain(_ job: ConductorJobRef) async -> Bool {
+        await act(job.item, "Starting again…", settled: "Trying again", "chats/\(job.chat)/agents/\(job.agent)/tell", json: ["text": "Try that again."])
+    }
+
+    @discardableResult
+    func answer(_ question: ConductorItem, _ text: String) async -> Bool {
+        await act(question.id, "Sending your answer…", settled: "Answered: \(text)", "conductor/questions/\(question.ownID)/answer", json: ["text": text])
+    }
+
+    /// The question no longer matters.
+    @discardableResult
+    func dismiss(_ question: ConductorItem) async -> Bool {
+        await act(question.id, "Closing…", settled: "Closed", "conductor/questions/\(question.ownID)/dismiss")
+    }
+
+    /// Not yet (or back again): it moves at once, and goes back with the reason when the computer won't have it.
+    func putOff(_ item: ConductorItem, _ on: Bool) {
+        conductor.putOff(item.id, on)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Task {
+            do {
+                _ = try await perform(request("conductor/later", method: "POST", json: ["id": item.id, "on": on]))
+            } catch {
+                conductor.putOff(item.id, !on)
+                conductor.refuse(item.id, ConductorWords.explain(error))
+            }
+        }
+    }
+
+    /// Stop a watch, or take a reminder or a scheduled prompt off the list.
+    func cancel(_ item: ConductorItem) async {
+        let path = item.kind == .watch ? "watches/\(item.ownID)" : "scheduled/\(item.ownID)"
+        await act(item.id, item.kind == .watch ? "Stopping…" : "Cancelling…", path, method: "DELETE", json: nil)
+    }
+
+    /// Run a scheduled prompt now, whatever its time.
+    func runNow(_ item: ConductorItem) async {
+        await act(item.id, "Starting…", "scheduled/\(item.ownID)/run")
+    }
+
+    /// Answer a question in words: the composer takes it, and its next send is the answer.
+    func startAnswering(_ question: ConductorItem) {
+        let covered = conductor.sheet != nil
+        conductor.sheet = nil
+        openConductor()
+        answering = question
+        Task {
+            // From Activity: the keyboard only comes up once the sheet has gone.
+            if covered { try? await Task.sleep(for: .milliseconds(450)) }
+            if answering?.id == question.id { editDraft = EditDraft(text: "", attachments: []) }
+        }
+    }
+
+    func cancelAnswer() { answering = nil }
+
+    /// Send what was typed as the answer. The words come back to the composer when they couldn't be sent. An answer with
+    /// pictures or files goes as a message saying what it answers, as the answer itself takes only words.
+    func sendAnswer(_ text: String, images: [String] = [], thumbnails: [UIImage] = []) {
+        guard let question = answering else { return }
+        answering = nil
+        guard images.isEmpty else {
+            send("About “\(question.text.isEmpty ? question.headline : question.text)”\n\n\(text)", images: images, thumbnails: thumbnails)
+            return
+        }
+        Task {
+            guard await !answer(question, text) else { return }
+            toast = conductor.refused[question.id] ?? "Couldn't send your answer."
+            guard onConductor, conductor.state?.item(question.id) != nil else { return }
+            answering = question
+            editDraft = EditDraft(text: text, attachments: [])
+        }
+    }
+
+    // A worker's page.
+
+    func fetchJob(_ job: ConductorJobRef) async throws -> ConductorJob {
+        try JSONDecoder().decode(ConductorJob.self, from: await perform(request("chats/\(job.chat)/agents/\(job.agent)")))
+    }
+
+    /// Tell a worker something: one at work takes it in, one that has stopped goes on with it. Answers with the worker
+    /// that has it now, which is a new one when the old one's work was already merged.
+    func tell(_ job: ConductorJobRef, _ text: String) async throws -> ConductorJob {
+        try JSONDecoder().decode(ConductorJob.self, from: await perform(
+            request("chats/\(job.chat)/agents/\(job.agent)/tell", method: "POST", json: ["text": text])))
+    }
+
+    func stop(_ job: ConductorJobRef) async throws -> ConductorJob {
+        try JSONDecoder().decode(ConductorJob.self, from: await perform(
+            request("chats/\(job.chat)/agents/\(job.agent)/stop", method: "POST", json: [:])))
+    }
+
+    /// What merging it would bring in; with a path, that file's lines too.
+    func changes(_ job: ConductorJobRef, path: String = "") async throws -> WorkDiff {
+        try JSONDecoder().decode(WorkDiff.self, from: await perform(
+            request("chats/\(job.chat)/agents/\(job.agent)/diff", query: path.isEmpty ? [:] : ["path": path])))
+    }
+
+    /// The folders it knows, for the empty chat's examples.
+    func fetchPlaces() async -> [ConductorPlace] {
+        guard let req = try? request("conductor/places"), let data = try? await perform(req) else { return [] }
+        return (try? JSONDecoder().decode([ConductorPlace].self, from: data)) ?? []
     }
 }
