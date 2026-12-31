@@ -28,9 +28,9 @@
   window.__sent = [];
   window.__notified = [];
   // Every scene shares one browser profile: Settings choices one scene makes mustn't reach the next.
-  for (const key of ["notifications", "dictation-keys", "dictation-engine", "mic-device", "speaker-device", "unsent", "unread", "working-card"]) localStorage.removeItem(key);
+  for (const key of ["notifications", "dictation-keys", "dictation-engine", "mic-device", "speaker-device", "unsent", "unread", "working-card", "activity-panel", "sleep-seen"]) localStorage.removeItem(key);
   for (const [key, value] of Object.entries(scene.stored ?? {})) localStorage.setItem(key, value);  // kept from an earlier run
-  window.Notification = function (title, options) { window.__notified.push({ title, body: options?.body, sound: options?.sound }); };
+  window.Notification = function (title, options) { window.__notified.push({ title, body: options?.body, sound: options?.sound, extra: options?.extra }); };
   window.Notification.permission = scene.notifyPermission ?? "granted";  // "default": not asked yet
   window.Notification.requestPermission = async () => (window.Notification.permission = "granted");
 
@@ -211,7 +211,11 @@
       case "install_kind": return scene.installKind ?? "app";
       case "plugin:updater|check": return scene.appUpdate ? { rid: 1, currentVersion: "0.1.0", version: scene.appUpdate, date: "", body: "", rawJson: {} } : null;
       case "set_tray_status": window.__tray = args.text; return null;
+      case "set_conductor": window.__conductorMenu = args.on; return null;
       case "set_keep_in_tray": return true;
+      case "plugin:notification|register_listener":  // a click on the last notification shown, as the system reports it
+        window.__clickNotification = () => args.handler.onmessage({ actionId: "tap", notification: window.__notified.at(-1) });
+        return null;
       case "plugin:notification|is_permission_granted": return window.Notification.permission === "granted";
       default: throw new Error(`fake tauri has no command ${cmd}`);
     }
@@ -227,7 +231,7 @@
   /** The socket comes up and the server says hello. */
   function connectNow() {
     emit("connection", { state: "online", detail: "" });
-    emitFrame({ type: "hello", name: "studio", read_aloud: true, shell: true, goal: true, compact: scene.compact ?? true, voice_on: !!scene.voiceOn, voice_warm: scene.voiceWarm ?? true, voice_mode: scene.voiceMode ?? true, voice_idle_s: scene.voiceIdle, end_silence_ms: scene.endSilence, transcribe: !!scene.transcribe, version: "0.9.3", asleep: scene.asleep ?? [], update: scene.update ?? null, protocol: scene.protocol ?? 1, chats: scene.chats ?? [], projects: scene.projects ?? [] });
+    emitFrame({ type: "hello", name: "studio", read_aloud: true, shell: true, goal: true, compact: scene.compact ?? true, voice_on: !!scene.voiceOn, voice_warm: scene.voiceWarm ?? true, voice_mode: scene.voiceMode ?? true, voice_idle_s: scene.voiceIdle, end_silence_ms: scene.endSilence, transcribe: !!scene.transcribe, version: "0.9.3", asleep: scene.asleep ?? [], update: scene.update ?? null, protocol: scene.protocol ?? 1, conductor: (scene.conductors?.[currentUrl] ?? scene.conductor) ?? null, chats: scene.chats ?? [], projects: scene.projects ?? [] });
   }
 
   /** Run the scene's steps in order (once: after connecting, or from the start on a first run). */

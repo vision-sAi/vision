@@ -3,11 +3,13 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import { isPermissionGranted, onAction, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { Update, check } from "@tauri-apps/plugin-updater";
+import * as activity from "./activity";
 import * as agents from "./agents";
+import * as conductor from "./conductor";
 import { drawWorking, initWorking } from "./working";
 import * as schedules from "./schedules";
 import * as usage from "./usage";
@@ -94,6 +96,7 @@ function row(r: Json): Msg {
     role, text: sent.text, images: sent.images, durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
     tools: Array.isArray(r.tools) ? r.tools.map(toolOf) : [],
     agents: Array.isArray(r.agents) ? r.agents.map(agentOf) : [],
+    cards: Array.isArray(r.cards) && r.cards.length ? r.cards : undefined,
   };
 }
 
@@ -269,8 +272,9 @@ function handle(ev: Json) {
       for (const c of ev.chats ?? []) unread.caughtUp(placeOf(c.chat), !!c.busy, !!c.busy && !!(c.user_text || c.user_note)); // (a compaction is busy with no words of yours, nor a line of Vision's)
       agents.setAsleep(ev.asleep ?? []);
       agents.loadAll();
+      takeConductor(ev.conductor ?? null);
       if (active && !chats.has(active)) { const was = placeOf(active); active = null; startDraft(was); } // gone while away: never another chat in its place
-      if (!active && !draft) { active = newestChat(); if (!active) startDraft(); }
+      if (!active && !draft) { active = conductor.on() && chats.has(conductor.chat()) ? conductor.chat() : newestChat(); if (!active) startDraft(); }
       if (active) loadHistory(active, true);
       drawAll();
       prefetchRecent();
@@ -297,6 +301,12 @@ function handle(ev: Json) {
       else if (was) list[at] = a;
       else c.crew = [...list, a];
       crewChanged(ev.chat, was?.state !== a.state || !!was?.to_merge !== !!a.to_merge || !!a.gone);
+      return;
+    }
+    case "conductor": {
+      const had = conductor.on();
+      takeConductor(ev);
+      if (had !== conductor.on()) drawAll();  // turned on or off meanwhile: the list and the pages change with it
       return;
     }
     case "chat_closed":
@@ -448,7 +458,7 @@ function handle(ev: Json) {
     }
     case "question":
       questions.set(chat, ev.questions ?? []);
-      if (!document.hasFocus()) notify(chats.get(chat)?.title || "Vision", `Asks: ${(ev.questions?.[0]?.question ?? "").split("\n")[0]}`, "asks");
+      if (!document.hasFocus()) notify(chats.get(chat)?.title || "Vision", `Asks: ${(ev.questions?.[0]?.question ?? "").split("\n")[0]}`, conductor.is(chat) ? "conductor" : "asks", chat);
       if (chat === active) drawQuestion();
       return;
     case "answered":
@@ -468,6 +478,7 @@ function handle(ev: Json) {
         m.error = ev.error || undefined;
         m.login = ev.login || undefined;
         m.durationMs = ev.duration_ms;
+        if (ev.cards?.length) m.cards = ev.cards;
       }
       const c = chats.get(chat);
       if (c) { c.busy = !!ev.busy; c.background = ""; c.jobs = []; }
@@ -476,7 +487,7 @@ function handle(ev: Json) {
       questions.delete(chat);
       if (!document.hasFocus() && !ev.busy && !ev.compacted && !ev.handed_back) {
         const said = String(ev.text ?? "").replace(/[#*`>_\[\]]/g, "").split("\n").find((l) => l.trim()) ?? "";
-        notify(c?.title || "Vision", ev.error ? `Stopped: ${ev.error}` : said.slice(0, 160) || "Replied", "replies");
+        notify(c?.title || "Vision", ev.error ? `Stopped: ${ev.error}` : said.slice(0, 160) || "Replied", conductor.is(chat) ? "conductor" : "replies", chat);
       }
       if (!ev.busy) loadHistory(chat);  // the server's transcript is the one to keep (it times each part)
       // What the reply said of its limits moves the ring at once; one that said nothing has them read again.
@@ -513,9 +524,10 @@ function sameTurn(sent: string, echoed: string | undefined) {
   return echoed !== undefined && (sent === echoed || echoed.startsWith(sent));
 }
 
+/** The chat that moved last. Conductor's only when there is no other: it isn't one among the rest. */
 function newestChat(): string | null {
   const all = [...chats.values()].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
-  return all[0]?.chat ?? null;
+  return (all.find((c) => !conductor.is(c.chat)) ?? all[0])?.chat ?? null;
 }
 
 // ---------------------------------------------------------------- unsent messages
@@ -657,7 +669,7 @@ function openedBranch(chat: string) {
 /** A chat's name as a field, in its sidebar row or the title above it: Return keeps it, Escape puts the old one back. */
 function startRename(chat: string, where: "side" | "head") {
   const c = chats.get(chat);
-  if (!c || renaming?.chat === chat) return;
+  if (!c || renaming?.chat === chat || conductor.is(chat)) return;
   if (renaming) endRename(true);
   const input = el("input", "rename-input") as HTMLInputElement;
   input.value = c.title || "";
@@ -769,6 +781,7 @@ function spinner() {
 function drawSidebar() {
   if (active && inFront(active)) unread.read(placeOf(active), !!chats.get(active)?.busy); // however it came on screen
   $("machine").textContent = computerName() || "Vision";
+  drawConductorRow();
   const nav = $("chats");
   const naming = renaming?.where === "side" ? renaming : null; // a row's name being edited keeps its field, and the caret in it
   const refocus = !!naming && document.activeElement === naming.input;
@@ -776,7 +789,7 @@ function drawSidebar() {
   nav.replaceChildren();
   redrawingSidebar = false;
 
-  const all = [...chats.values()].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
+  const all = [...chats.values()].filter((c) => !conductor.is(c.chat)).sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
   let heading = "";
   for (const c of all) {
     const group = groupOf(c.updated ?? 0);
@@ -828,6 +841,46 @@ function drawSidebar() {
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=new_chat]")) b.classList.toggle("active", !!draft && view === "chat");
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=agents]")) b.classList.toggle("active", view === "agents");
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=scheduled]")) b.classList.toggle("active", view === "scheduled");
+}
+
+/** Conductor's row over the list. What All activity and Coming up show is in the panel beside its chat, so with a
+ *  Conductor those two aren't in the sidebar as well. */
+function drawConductorRow() {
+  const id = conductor.chat(), on = conductor.on();
+  conductor.drawRow($("conductor-row"), {
+    active: active === id && !draft && view === "chat", summary: chats.get(id),
+    unread: on && !chats.get(id)?.busy && unread.has(placeOf(id)), draft: on && drafts.has(placeOf(id)),
+  });
+  for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=agents], .side-row[data-action=scheduled]")) b.hidden = on;
+}
+
+let hadConductor: boolean | null = null; // what the menu and the tray were last told
+
+/** Conductor's word on how everything stands, or that there is none here. */
+function takeConductor(next: Json | null) {
+  conductor.take(next);
+  if (conductor.on() && view === "agents") view = "chat";  // the panel shows that now
+  if (hadConductor !== conductor.on()) {
+    hadConductor = conductor.on();
+    invoke("set_conductor", { on: hadConductor }).catch(() => {});
+  }
+  conductorChanged();
+}
+
+/** …and everything that shows it. */
+function conductorChanged() {
+  drawConductorRow();
+  conductor.refreshCards();
+  activity.changed();
+  drawBadge();
+}
+
+/** Its chat, with the panel when that was asked for. */
+function openConductor(panel = false) {
+  const id = conductor.chat();
+  if (!chats.has(id)) return;
+  if (active !== id || draft || view !== "chat") select(id);
+  if (panel) activity.show();
 }
 
 // ---------------------------------------------------------------- History's search hits
@@ -957,25 +1010,33 @@ function drawView() {
   $("scheduled").hidden = !coming;
   $("main").classList.toggle("is-scheduled", coming);
   if (coming) schedules.draw($("scheduled"));
+  activity.place();
 }
 
 let asked = false; // the system was asked for permission once (Settings › Notifications can ask again)
 
-/** A notification, unless Settings › Notifications mutes its kind or it's quiet hours. */
-async function notify(title: string, body: string, kind: notifications.Kind) {
+/** A notification, unless Settings › Notifications mutes its kind or it's quiet hours. A click on it opens `chat`. */
+async function notify(title: string, body: string, kind: notifications.Kind, chat: string) {
   if (!notifications.allowed(kind)) return;
   let granted = false;
   try {
     granted = await isPermissionGranted();
     if (!granted && !asked) { asked = true; granted = (await requestPermission()) === "granted"; }
   } catch { granted = false; }
-  if (granted) sendNotification({ title, body, ...notifications.sound() });
+  if (granted) sendNotification({ title, body, extra: { chat, computer: paired?.url ?? "" }, ...notifications.sound() });
+}
+
+/** One was clicked: the window comes up (lib.rs), on the chat it was about. */
+function notificationClicked(n: Json) {
+  const { chat, computer } = n?.notification?.extra ?? n?.extra ?? {};
+  if (chat && chats.has(chat) && computer === (paired?.url ?? "")) select(chat);
 }
 
 /** A chat's agents changed: its card, an agent's page and, when what stands on a row or the board may have (`all`), those. */
 function crewChanged(chat: string, all = true) {
   agents.onCrew();
   if (chat === active) drawWorking();
+  if (conductor.on()) activity.changed();
   if (view === "agents") agents.redraw();
   if (!all) return;
   drawSidebar();
@@ -985,7 +1046,7 @@ function crewChanged(chat: string, all = true) {
 const crewAtWork = (c: Json): number => (c.crew ?? []).filter((a: Json) => a.state === "working").length;
 
 function drawBadge() {
-  invoke("set_tray_status", { text: agents.summary() }).catch(() => {});
+  invoke("set_tray_status", { text: conductor.on() ? conductor.summary() : agents.summary() }).catch(() => {});
   const c = agents.counts();
   const badge = $("agents-badge");
   const n = c.review || c.working;
@@ -997,7 +1058,10 @@ function drawBadge() {
 
 function drawHeader() {
   const c0 = view === "chat" && active && !draft ? chats.get(active) : undefined;
-  const jobs: Json[] = c0?.scheduled ?? [];
+  const conducting = !!c0 && conductor.is(active);
+  $("conductor-mark").hidden = !conducting;
+  $("head-back").hidden = !(view === "scheduled" && conductor.on());
+  const jobs: Json[] = conducting ? [] : c0?.scheduled ?? [];  // (Conductor's own are in the panel beside it)
   const sched = $("chat-sched");  // what this chat does by the clock; a click opens Coming up, where it is paused or cancelled
   sched.hidden = !jobs.length;
   if (jobs.length) {
@@ -1024,11 +1088,14 @@ function drawHeader() {
   const naming = renaming?.where === "head" && renaming.chat === c?.chat ? renaming.input : null;
   if (!naming) $("chat-title").textContent = c ? c.title || "New chat" : "";
   else if (naming.parentElement !== $("chat-title")) $("chat-title").replaceChildren(naming);
-  $("chat-title").title = c && !draft && !naming ? "Double-click to rename" : "";
+  $("chat-title").title = c && !draft && !naming && !conducting ? "Double-click to rename" : "";
   // Its folder, as the new chat's chip named it: a folder icon and "Home" or the folder's name, the path on hover.
   const head = $("chat-folder");
   head.replaceChildren();
-  if (c?.folder) {
+  if (conducting) {
+    $("chat-title").textContent = "Conductor";
+    head.textContent = isLocal(paired?.url) ? "Everything Vision is doing for you" : `Everything Vision is doing on ${computerName()}`;
+  } else if (c?.folder) {
     head.classList.add("head-folder");
     head.title = c.folder;
     head.append(icon("Folder", 13), el("span", "", folderChip(c.folder)));
@@ -1074,8 +1141,9 @@ function msgActions() {
     // Runs the provider's login on the computer Vision is on (its browser opens there); a toast says how it went.
     signIn: (provider: string) => active && send({ type: "provider_login", chat: active, provider }),
     stopShell: () => active && send({ type: "shell_stop", chat: active }),
-    editable: (m: Msg) => rowAt.has(m),
+    editable: (m: Msg) => rowAt.has(m) && !conductor.is(rowAt.get(m)!.chat),  // (Conductor's is one conversation: it has no branches)
     resend: resendEdited,
+    card: conductor.card,
   };
 }
 
@@ -1097,10 +1165,18 @@ function warm(chat: string) {
   idle(step);
 }
 
+let hello: { of: string; box: HTMLElement } | null = null;
+/** The first open of a Conductor, kept while it is on screen so that it doesn't flicker as the chat is drawn again. */
+function helloFor(chat: string): HTMLElement {
+  if (hello?.of !== chat) hello = { of: chat, box: conductor.welcome() };
+  return hello.box;
+}
+
 function drawTranscript(jump: boolean) {
   agents.checkThreadOrigin(view, active);
   const box = $("transcript");
-  const pinned = jump || stuck;
+  const greeted = !!hello?.box.isConnected;
+  const pinned = jump || stuck || greeted;
   const typing = box.contains(document.activeElement) ? document.activeElement as HTMLElement : null; // a message being edited
   box.replaceChildren();
   const list = active ? transcripts.get(active) ?? [] : [];
@@ -1122,10 +1198,14 @@ function drawTranscript(jump: boolean) {
     }
     box.append(node);
   });
+  const greets = !!active && conductor.is(active) && transcripts.has(active) && !list.length;
+  if (greets) box.append(helloFor(active!));
+  if (conductor.on()) { conductor.refreshCards(); activity.place(); }
   drawQueued();
   drawWorking();
-  stuck = pinned;
-  if (pinned) box.scrollTop = box.scrollHeight;
+  stuck = pinned && !greets;  // a welcome taller than the window is read from its top
+  if (stuck) box.scrollTop = box.scrollHeight;
+  else if (greets && !greeted) box.scrollTop = 0;
   follow.disconnect();
   follow.observe(box);
   for (const n of box.children) follow.observe(n);
@@ -1282,7 +1362,7 @@ function drawDock() {
   const working = replying(c);
   $("stop").hidden = !working;
   $("composer").classList.toggle("busy", working);
-  $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : working ? "Queue a message" : "Message Vision";
+  $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : working ? "Queue a message" : conductor.is(active) ? "Message Conductor" : "Message Vision";
   // A new chat's folder is a chip in the composer's bar ("Home" for ~, else the folder's own name; the full path
   // on hover); an open chat's shows in the header and the + menu.
   $("folder-text").textContent = draft ? folderChip(draft.folder) : "";
@@ -2059,6 +2139,7 @@ async function forgetComputer(url?: string) {
 /** What one computer showed goes, before another's comes in. */
 function forgetAll() {
   usage.forget();
+  activity.forget(); conductor.forget(); hello = null;
   chats.clear(); transcripts.clear(); questions.clear(); active = null; draft = null; machine = ""; lastDefaults = { modelLabel: "" }; startAccounts = {};
 }
 
@@ -2148,6 +2229,8 @@ function setConnection(state: string, detail: string) {
   $("computer").title = detail || `${where} · switch computer`;
   if (state === "online") repairedLocal = false;
   agents.setOffline(state !== "online");
+  conductor.setOffline(state !== "online");
+  activity.setOffline(state !== "online");
 }
 
 // ---------------------------------------------------------------- appearance and commands
@@ -2190,7 +2273,10 @@ function act(action: string) {
       break;
     }
     case "settings": settings.open(); break;
-    case "agents": view = "agents"; drawAll(); agents.loadAll(); break;
+    case "conductor": if (conductor.on()) openConductor(); break;
+    case "agents":  // with a Conductor that is the panel beside its chat: shown, or put away when it is there
+      if (conductor.on()) { if (activity.isShown()) activity.hide(); else openConductor(true); break; }
+      view = "agents"; drawAll(); agents.loadAll(); break;
     case "scheduled": view = "scheduled"; drawAll(); schedules.load(); break;
     case "usage": usage.open(); break;
   }
@@ -2232,6 +2318,7 @@ settings.setHost({
   voiceIdle: () => voiceIdle,
   setVoiceWarm: (on) => { voiceWarm = on; },
   hasTray: () => hasTray,
+  conductor: () => conductor.on(),
   defaultsChanged: () => { if (draft && !$<HTMLTextAreaElement>("input").value.trim()) { draft.workdir = ""; startDraft(); } },
   folderMenu: (anchor, current, pick) => folderMenu(anchor, current, pick),
   serverUpdate: () => updateHow ?? (serverProtocol === null || serverProtocol < PROTOCOL ? "vision upgrade" : null),
@@ -2392,6 +2479,19 @@ schedules.setHost({
   changed: () => { if (view === "scheduled") drawHeader(); },
 });
 
+conductor.setHost({
+  http, openChat: (chat) => { if (chats.has(chat)) select(chat); else toast("That chat is closed. It is in History."); },
+  elsewhere: () => (isLocal(paired?.url) ? "" : computerName()),
+  write: (text) => {
+    const input = $<HTMLTextAreaElement>("input");
+    input.value = text;
+    input.dispatchEvent(new Event("input"));
+    input.focus();
+  },
+  changed: conductorChanged,
+  reload: () => { if (conductor.is(active)) loadHistory(conductor.chat()); },
+});
+
 usage.setHost({
   http, chat: () => (view === "chat" ? active : null),
   provider: () => (draft ? draft.provider ?? null : active ? chats.get(active)?.provider ?? null : null),
@@ -2425,6 +2525,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   if (localStorage.getItem("sidebar") === "hidden") document.documentElement.classList.add("collapsed");
   await listen<Json>("appearance", (e) => applyAppearance(e.payload));
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyAppearance());  // repaints the title bar
+  onAction((n) => notificationClicked(n as Json)).catch(() => {});  // (a system whose notifications can't be clicked)
   await listen<string>("menu", (e) => act(e.payload));
   await listen<Json>("frame", (e) => handle(e.payload));
   await listen<Json>("connection", (e) => {
@@ -2435,8 +2536,21 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   for (const b of document.querySelectorAll<HTMLElement>("[data-action]")) b.onclick = () => act(b.dataset.action!);
   initFind({ chat: () => active, scrolled: () => { stuck = nearBottom($("transcript")); } });
+  activity.init({
+    http, toast,
+    onScreen: () => view === "chat" && !draft && conductor.is(active),
+    blank: () => transcripts.get(conductor.chat())?.length === 0,
+    crew: (chat, agent) => (chats.get(chat)?.crew ?? []).find((a: Json) => a.id === agent),
+    chatTitle: (chat) => chats.get(chat)?.title ?? "",
+    openChat: (chat) => { if (chats.has(chat)) select(chat); else toast("That chat is closed. It is in History."); },
+    openComing: () => act("scheduled"),
+    openUsage: () => usage.open(),
+  });
+  $("conductor-row").onclick = () => openConductor();
+  $("head-back").onclick = () => openConductor();
   initWorking({
-    chat: () => (active && !draft && view === "chat" ? chats.get(active) : undefined),
+    // Conductor's agents are the panel's; the pill is left with what its own reply has going.
+    chat: () => { const c = active && !draft && view === "chat" ? chats.get(active) : undefined; return c && conductor.is(active) ? { ...c, crew: [] } : c; },
     agents: (chat) => ranAgents.get(chat) ?? (chats.get(chat)?.busy ? turnAgents(chat) : []),
     send, say: (text) => sendText(text, []),
   });
@@ -2583,6 +2697,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     else if (!$("pair").hidden && paired) hidePairing();  // over Settings when adding a computer: it goes first
     else if (!$("settings").hidden && $("popover").hidden) $("settings").hidden = true;
     else if (!$("popover").hidden) closePopover();
+    else if (activity.escape()) return;
     else act("stop");
   });
 

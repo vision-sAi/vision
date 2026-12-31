@@ -23,6 +23,9 @@ The address and key are kept in the app's config folder (`~/.config/com.vision.d
   one that began and ended in between isn't (the server doesn't say).
 - Esc stops the reply (or closes whatever is open).
 - Ctrl/Cmd-N new chat, Ctrl/Cmd-K search, Ctrl/Cmd-B sidebar, Ctrl/Cmd-Shift-M model, Ctrl/Cmd-, settings.
+- With Conductor on (the chat above the others, which runs the rest): Ctrl/Cmd-J opens it, and Ctrl/Cmd-Shift-A shows
+  or hides Activity beside it, where All activity used to be. In a narrow window Activity opens over the chat, and Esc
+  puts it away.
 
 ## Building
 

@@ -8,9 +8,10 @@ import { refresh } from "./index";
 import { section, setRow, toggle } from "./ui";
 
 /** What a notification is about: each has its switch. */
-export type Kind = "replies" | "asks";
+export type Kind = "conductor" | "replies" | "asks";
 
 const KINDS: [Kind, string, string][] = [
+  ["conductor", "Conductor", "Something it runs for you is done, is stuck, or needs an answer."],
   ["replies", "Replies", "A reply finishes, a scheduled prompt's too, while you're in another window."],
   ["asks", "Questions", "A chat asks you something."],
 ];
@@ -57,7 +58,7 @@ export const page: Page = {
   icon: "Bell",
   async build(body, host) {
     const p = prefs();
-    body.append(section("Notify me about", ...KINDS.map(([kind, label, hint]) => {
+    body.append(section("Notify me about", ...KINDS.filter(([kind]) => kind !== "conductor" || host.conductor()).map(([kind, label, hint]) => {
       const row = setRow(label, hint, toggle(!p.off.includes(kind), (on) =>
         save((q) => { q.off = q.off.filter((k) => k !== kind); if (!on) q.off.push(kind); })));
       row.dataset.kind = kind;

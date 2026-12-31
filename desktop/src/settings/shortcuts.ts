@@ -5,7 +5,7 @@
 // that order, and last the key's KeyboardEvent.code. One order means two combos can be compared as strings.
 
 import { el } from "../render";
-import type { Page } from "./index";
+import type { Page, SettingsHost } from "./index";
 import { section, setRow } from "./ui";
 
 type Combo = string;
@@ -19,6 +19,7 @@ const GROUPS: [string, [string, Combo[]][]][] = [
   ["Window", [
     ["New chat", ["Mod+KeyN"]],
     ["Search chats", ["Mod+KeyK"]],
+    ["Conductor", ["Mod+KeyJ"]],
     ["All activity", ["Mod+Shift+KeyA"]],
     ["Coming up", ["Mod+Shift+KeyL"]],
     ["Usage", ["Mod+Shift+KeyU"]],
@@ -51,6 +52,10 @@ const GROUPS: [string, [string, Combo[]][]][] = [
     ["Select all", ["Mod+KeyA"]],
   ]],
 ];
+/** The keys as they are on this Vision: with a Conductor, All activity is the panel beside its chat. */
+const rowsHere = (rows: [string, Combo[]][], host: SettingsHost): [string, Combo[]][] => host.conductor()
+  ? rows.map(([what, combos]) => [what === "All activity" ? "Show or hide Activity" : what, combos])
+  : rows.filter(([what]) => what !== "Conductor");
 // Taken by the system's own menu items (lib.rs: quit, close, hide, minimize) though not listed above.
 const RESERVED = ["Mod+KeyQ", "Mod+KeyW", "Mod+KeyH", "Mod+KeyM"];
 
@@ -190,11 +195,11 @@ export const page: Page = {
   id: "shortcuts",
   label: "Shortcuts",
   icon: "Keyboard",
-  build(body) {
+  build(body, host) {
     stopListening();  // a page drawn again (or left) stops waiting for keys
     body.append(section("Dictation", dictationRow(), setRow("Take the dictated words back out", "", keycaps(["Escape"]))));
     for (const [title, rows] of GROUPS) {
-      body.append(section(title, ...rows.map(([what, combos]) => setRow(what, "", keycaps(combos)))));
+      body.append(section(title, ...rowsHere(rows, host).map(([what, combos]) => setRow(what, "", keycaps(combos)))));
     }
   },
 };
