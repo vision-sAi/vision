@@ -725,6 +725,14 @@ class ProjectCallTests(unittest.TestCase):
         self.assertIn("fits several threads", json.dumps(events))
         self.assertTrue(turn.text.endswith("Which one, the tests or the build?"))
 
+    def test_a_connection_gets_the_project_again_only_when_it_has_changed(self):
+        talks = ClaudeConversation(self.cfg)
+        packet = {"history": [], "turn": {"id": "1", "user": "hi", "events": []}, "coding_context": "", "memory": "", "project": {"status": "two at work"}}
+        self.assertEqual(talks._payload(packet)["project"], packet["project"])
+        talks._previous = copy.deepcopy(packet)
+        self.assertNotIn("project", talks._payload(packet))
+        self.assertEqual(talks._payload({**packet, "project": {"status": "one at work"}})["project"], {"status": "one at work"})
+
     def test_find_thread(self):
         from vision.conversation import find_thread
 

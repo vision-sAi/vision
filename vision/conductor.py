@@ -51,6 +51,8 @@ UNCHECKED_S = 90.0         # a job back this long that can't be looked over (out
 COMPACT_AT = 0.55          # of the model's window: then its conversation is compacted, once it is quiet
 COMPACT_TOKENS = 220_000   # …or at this size, however large the window: every turn reads all of it again
 COMPACT_QUIET_S = 120.0
+ROOM = 0.6                 # of the window: past this a session may have dropped the block it was given (its CLI compacts it by itself)
+CALL_BLOCK_S = 600.0       # a call's model gets a block that says nothing new again after this: the times in it are too old by then
 
 CANT_CLOSE = "Conductor is always there, so it can't be closed. To turn it off, set enabled = false under [conductor] in the config."
 CANT_RENAME = "Conductor keeps its name."
@@ -66,8 +68,9 @@ CONDUCTOR
 You are Conductor, the one chat the user keeps for everything. They tell you what they want in any of their projects; you see to it that it \
 gets done well and keep track of it all. This conversation goes on for months, over restarts, and gets compacted: what must last is in your \
 notebook, not in your memory. Every turn begins with a block of the notebook in <vision-conductor> tags. Vision writes it and it is right as of \
-that moment, so "where are we?" is answered from it without opening anything. The user doesn't see it. Where this section differs from what \
-you are told elsewhere about agents and questions, this section holds.
+that moment, so "where are we?" is answered from it without opening anything. When nothing in it has changed since the last one, a line in the \
+same tags says so, and that last one still holds. The user doesn't see it. Where this section differs from what you are told elsewhere about \
+agents and questions, this section holds.
 
 What you do yourself, and what you hand on
 - Do yourself: answering, a quick look into a project, a small lookup, a reminder, planning with the user.
@@ -171,6 +174,11 @@ def _key(text: str) -> str:
 
 def _words(text: str) -> list[str]:
     return [w for w in re.split(r"[\W_]+", str(text or "").casefold()) if w]
+
+
+def _says(text: str, name: str) -> bool:
+    """Whether `text` has `name` in it, as whole words."""
+    return bool(_words(name)) and f" {' '.join(_words(name))} " in f" {' '.join(_words(text))} "
 
 
 def _real(folder: str) -> str:
@@ -694,6 +702,17 @@ def _cut_long(text, chars: int) -> str:
     return text if len(text) <= chars else text[:chars].rstrip() + "\n(cut here)"
 
 
+def _clock(at: float) -> str:
+    day, clock = time.strftime("%A, %B %d", time.localtime(at)).replace(" 0", " "), time.strftime("%I:%M %p", time.localtime(at)).lstrip("0")
+    return f"{day}, {clock}"
+
+
+def _says_what(block: str) -> list[str]:
+    """What a block says, to hold against another: without when it was written, whose turn it is, how long ago things were and
+    in what order they stand (what a message speaks of comes first)."""
+    return sorted(re.sub(r"\b(?:just now|\d+ (?:minute|hour|day)s? ago)\b", "", line) for line in block.splitlines()[2:-2])
+
+
 def data_in(text: str) -> list[dict]:
     """What a report turn brought, out of its text: its agents ({"agent": id, …}) or a chat's answer ({"message": id, …})."""
     from vision.projects import REPORT_CLOSE, REPORT_OPEN, REPORT_PREFIX
@@ -739,6 +758,16 @@ to their phone. Then, only if it matters, what you checked, what they should kno
 Where there is a `branch`, the app puts the Merge button and the changes under your reply, so don't explain either.
 - It couldn't finish: find out why. When a better brief, a missing file or another way gets it going, do that with --continue, once. Otherwise \
 tell the user plainly what stands in the way and what they can do about it."""
+# What the model that answers a call is told of this chat, in place of a scout's goal (Conductor.on_a_call).
+CALL = """\
+This chat is Conductor, the one the user keeps for everything in any of their projects: it isn't a project itself. `status` is its notebook, \
+right as of this moment, so "where are we?" is answered from it. `threads` holds what you can act on, by id: jobs (an agent that works in one \
+of the projects, or is back from it), questions that wait for the user's answer, and the projects themselves (state "project"). Every task you \
+give is a job: it runs in the background, is checked once it is back, and the user hears of it then. To start one, set the task's `thread` to \
+the project it is about; leave it out only when it is about none of them. To correct a job, go on with it or answer what it asks, set `thread` \
+to that job. When the user answers a question that waits, set `thread` to the question and write their answer as the objective, in their words. \
+`close` puts a job or a question away that the user wants gone. Merging, pushing, publishing and changes to the notebook can't be done on a \
+call, by you or by a job: for a merge they press Merge in the app, or ask for it here in writing."""
 QUESTIONS = """\
 Where a job has a `question`: answer it yourself when the notebook, this conversation or the project settles it, with `vision agent --continue \
 <id> "<the answer>"`. When it is the user's to decide, pass it on in your own plain words with `vision conductor ask "…" --option "…" --option "…" \
@@ -769,6 +798,9 @@ class Conductor:
         self._tried_open, self._tries, self._why = 0.0, 0, ""  # …when its chat was last tried to be opened, how often, what was in the way
         self._opening = False     # …and it is being looked at now
         self._tried_compact = 0   # the size its conversation had when it was last compacted
+        self._given: dict | None = None   # the last block its model was given, while that is in the session it goes on in (ahead)
+        self._giving: dict | None = None  # …and the one of the turn under way
+        self._call_block = ("", 0.0)      # the same for the model that answers a call: the block, and since when it has it
         self._lock = threading.RLock()
         self._last: dict | None = None  # the overview as the apps have it
         self._posting = False
@@ -973,6 +1005,79 @@ class Conductor:
             self.hub.log(f"conductor: no block: {e}")
             return ""
 
+    def ahead(self, block: str, prompt: str) -> str:
+        """`prompt` with the block ahead of it, for its own model. Everything it is given stays in its session and is read
+        again on every turn, so a block that says what the last one said is a line instead: while that one is still there."""
+        self._still_there()
+        given, self._given, brain = self._given, None, self.chat.brain  # (unless this turn goes through, nobody knows what its session holds)
+        if not block or prompt.startswith("/"):  # a command is one only at the very start
+            return prompt
+        says, session = _says_what(block), brain.session_id or ""
+        known = given is not None and not given["gone"] and given["brain"] is brain and given["session"] == session and given["says"] == says and not brain.handoff
+        self._giving = {"brain": brain, "session": session, "says": says, "whole": not known, "most": given["most"] if known else 0, "gone": False}
+        if known:
+            block = "\n".join([OPEN, f"{_clock(time.time())}. Nothing in your notebook has changed since the last block of it you were given, which still "
+                                     "holds. Should you no longer have that: `vision conductor status`.", *block.splitlines()[-2:]])
+        return f"{block}\n\n{prompt}"
+
+    def _still_there(self) -> None:
+        """Looks, every few seconds, whether its session can still have the block it was given last. A CLI compacts a session by
+        itself when it gets full, a model with a small window drops the oldest turns, and neither says so: where that may have
+        been, the block is `gone`."""
+        used, window = (getattr(self.chat.brain, "context", None) or (0, 0))[:2]
+        if (given := self._giving or self._given) is not None and used and window:
+            given["gone"] = given["gone"] or used > window * ROOM or used < given["most"] * 0.7
+            given["most"] = max(used, given["most"])
+
+    def on_a_call(self, block: str) -> dict:
+        """The notebook for the model that answers a call or a typed message in the brain's place, given the way a scout's chat
+        gives it its project (VoiceConversation.project): the block, what can be acted on by id, and what starting, telling and
+        closing one does. That model has no shell, so this is the only way what it is asked for becomes a job."""
+        crews, chat, threads = self.hub.crews, self.chat, []
+        last, at = self._call_block
+        if time.time() - at < CALL_BLOCK_S and _says_what(last) == _says_what(block) and last.splitlines()[-2:] == block.splitlines()[-2:]:
+            block = last  # the same words aren't sent again (ClaudeConversation._payload)
+        else:
+            self._call_block = block, time.time()
+        try:
+            over = self.overview()
+        except Exception as e:  # noqa: BLE001  (as in begins: without it, it can still start something)
+            self.hub.log(f"conductor: nothing for the call: {e}")
+            over = {"needs": [], "working": [], "done": []}
+        for r in over["needs"] + over["working"] + over["done"][:8]:
+            if not r["mine"] or r["kind"] not in ("job", "question"):
+                continue  # (another chat's)
+            asks = f"{r['text']} ({' / '.join(o['label'] for o in r['options'])})" if r["options"] else r["text"]
+            threads.append({"id": r["agent"] if r["kind"] == "job" else r["id"].partition(":")[2], "title": f"{r['place']}: {r['title']}" if r["place"] else r["title"],
+                            "state": r["line"] if r["kind"] == "job" else "a question that waits for the user's answer", "latest": _line(asks, 300)})
+        places = {p["id"]: p for p in self.book["places"] if os.path.isdir(p["path"])}
+        questions = {q["id"] for q in self.book["questions"]}
+        threads += [{"id": p["id"], "title": p["name"], "state": "project", "latest": _line(p.get("about"), 90), "folder": p["path"]}
+                    for p in sorted(places.values(), key=lambda p: p.get("used") or 0, reverse=True)[:40]]
+
+        def start(task: str, title: str, folder: str = "", model: str = "", effort: str = "") -> dict:
+            if not folder:
+                about = {p["path"]: p for p in places.values() if any(_says(task, n) for n in [p["name"], *(p.get("also") or [])])}
+                if len(about) > 1:
+                    raise ValueError("say which project it is in, with `thread`: " + ", ".join(f"{p['name']} ({p['id']})" for p in about.values()))
+                folder = next(iter(about), "")
+            return crews.start(chat, {"task": task, "title": title, "folder": folder, "model": model, "effort": effort})
+
+        def tell(ref: str, text: str) -> dict:
+            if ref not in questions:
+                return crews.tell(chat, ref, text, by_chat=True)
+            if not chat.users_turn():
+                raise ValueError("only the user can answer that")
+            return self.answer(ref, text.split("\n\n", 1)[0])  # (the rest is what a task carries for an agent)
+
+        def close(ref: str) -> dict:
+            if ref in questions:
+                return self.settle(ref, "dismissed")
+            if ref in places:
+                raise ValueError("that is one of the user's projects, not a job")
+            return crews.close(chat, ref, by_chat=True)
+        return {"id": NAME, "title": NAME, "goal": CALL, "status": block, "threads": threads, "jobs": True, "start": start, "tell": tell, "close": close}
+
     def heard(self, text: str) -> None:
         """A message was taken into the reply under way (Chat._steer_landed)."""
         if users_own(text):
@@ -1007,6 +1112,11 @@ class Conductor:
         plain line when it failed. `again`: it is taken up again by itself (out of usage, or Vision is stopping), so it is all
         still owed. `stopped`: the user pressed Stop, so they are there."""
         self.users_turn = False
+        self._still_there()
+        given, self._giving, brain = self._giving, None, self.chat.brain
+        if (given and given["most"] and not (error or again or stopped) and given["brain"] is brain and brain.session_id
+                and (given["whole"] or given["session"] == brain.session_id)):  # (a brain that can't resume its session begins another in the turn)
+            self._given = {**given, "session": brain.session_id}
         if again:
             return
         self._answers_given()
@@ -1668,8 +1778,7 @@ class Conductor:
             give_way(dict.fromkeys(("Waits on the user", "At work", "Decided", "Projects", "Ended lately"), 0))
         there = {"Waits on the user": len(over["needs"]), "At work": len(over["working"]), "Ended lately": min(8, len(over["done"])) + earlier,
                  "Set to happen by itself": len(over["background"]), "Decided": len(decisions), "Projects": len(places)}
-        day, clock = time.strftime("%A, %B %d", time.localtime(now)).replace(" 0", " "), time.strftime("%I:%M %p", time.localtime(now)).lstrip("0")
-        out = [OPEN, f"Your notebook as of {day}, {clock}. Written by Vision, not by the user, who doesn't see it."]
+        out = [OPEN, f"Your notebook as of {_clock(now)}. Written by Vision, not by the user, who doesn't see it."]
         for title, rows in lines.items():
             if there[title]:
                 out += [f"{title}:", *(f"- {_untagged(r)}" for r in rows)]
@@ -1723,6 +1832,7 @@ class Conductor:
             self._open_late()
             return
         self.caught_up()
+        self._still_there()
         for part in (self._unchecked, self._bring_replies, self._look_around, self._stay_short, self.touch):
             try:
                 part()

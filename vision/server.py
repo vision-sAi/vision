@@ -2395,7 +2395,11 @@ class Chat:
 
         from vision.cli import _turn_brain
 
-        driver = self._driver = _turn_brain(self.brain, self.conversation, voice, text, talk=talk)
+        conductor = conductor_of(self)
+        if conductor:
+            from vision.conductor import users_own
+        # What comes to Conductor by itself (an agent's report to go over, a scheduled prompt) takes its shell, which the front end hasn't got.
+        driver = self._driver = _turn_brain(self.brain, self.conversation, voice, text, talk=talk, own=bool(conductor) and not users_own(text))
         if self.shell_notes and driver is self.brain:
             self.brain.shell, self.shell_notes = "\n\n".join(self.shell_notes), []  # inject_handoff puts them ahead of the message
         self.brain.on_mode_change = self._mode_switched
@@ -2407,11 +2411,14 @@ class Chat:
         self.brain.on_background = lambda label: _hold(self, label)
         self.brain.on_jobs = self._jobs_changed
         prompt = goals.first_prompt(wanted) if wanted else text
-        if conductor := conductor_of(self):
+        self.conversation.project = None
+        if conductor:
             block = await loop.run_in_executor(None, conductor.begins, text)
             self.brain.unattended = not conductor.users_turn
-            if block and driver is self.brain and not prompt.startswith("/"):  # (a command is one only at the very start)
-                prompt = f"{block}\n\n{prompt}"
+            if driver is not self.brain:
+                self.conversation.project = await loop.run_in_executor(None, conductor.on_a_call, block)
+            else:
+                prompt = conductor.ahead(block, prompt)
         if self.project:
             # The coordinator sees the project as it is now: its threads, memory and Library. The brain gets
             # it ahead of the message (history views take it off again); the conversation model on a call
@@ -2432,8 +2439,6 @@ class Chat:
                 prompt = f"{status}\n\n{text}" if status else text
             else:
                 self.conversation.project = self.hub.voice_project(self.project, status)
-        else:
-            self.conversation.project = None
         try:
             turn = await loop.run_in_executor(
                 None, lambda: driver.ask(prompt, on_text=on_text, on_status=on_status, on_question=on_question, on_agent=on_agent, on_tool=on_tool)

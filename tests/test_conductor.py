@@ -16,11 +16,13 @@ from unittest.mock import patch
 
 import _nopush  # noqa: F401  (keeps the suite off the real phones)
 from test_carry import LIMIT, _Brain, _Turn
+from test_conversation import FakeModel
 from test_crew import _Serve, git, make_repo
 from test_runs import ASKS, DONE, LOOKED, FakeWorker
 from typer.testing import CliRunner
 
 from vision import carry, conductor, folderprompt, goal, scheduled, server
+from vision.cli import _turn_brain as TURN_BRAIN
 from vision.conductor import BLOCK_CHARS, CLOSE, NAME, NOTE, OPEN, Notebook
 from vision.config import DEFAULT_CONFIG, BrainConfig, Config
 from vision.projects import strip_status, unwrap_turn
@@ -238,6 +240,7 @@ class _Mind(_Brain):
             return _Turn("", "cancelled")
         if self.errors and (error := self.errors.pop(0)):
             return _Turn("", error)
+        self.handoff = None  # delivered with this turn
         said = self.does.pop(0)(text) if self.does else "ok"
         return said if isinstance(said, _Turn) else _Turn(said)
 
@@ -1447,6 +1450,106 @@ class QuestionTests(_Conducts):
         self.run_async(go())
 
 
+class CallTests(_Conducts):
+    """What the user says on a call is answered by another model, which has no shell: it gets the notebook as data."""
+
+    def setUp(self):
+        super().setUp()
+        for target, new in (("vision.cli._turn_brain", TURN_BRAIN), ("vision.conversation.local_handoff", lambda brain: ""), ("vision.memory.facts", list),
+                            ("vision.conversation.prefetch_weather", lambda *a, **k: None), ("vision.conversation.prefetch_usage", lambda *a, **k: None)):
+            self.stack.enter_context(patch(target, new))
+        self.stack.enter_context(patch.object(server.Hub, "speaker", side_effect=RuntimeError("no voice here")))  # (what comes in meanwhile is said)
+
+    async def says(self, hub, text, *answers, voice=True):
+        """The user says `text`, and the call's model answers with these. What it was given."""
+        chat = hub.conductor.chat
+        talks = chat.conversation
+        talks.follow, talks.model = lambda: None, FakeModel(*answers)
+        chat.queue(text, False, voice)
+        await self.until(lambda: not chat.busy and not chat._pending)
+        return talks.model.packets
+
+    def task(self, objective, thread=None, **more):
+        return {"speech": "On it.", "task": {"objective": objective, "context": "", "constraints": [], "success_criteria": ["It works"], "thread": thread, **more}}
+
+    def test_it_knows_its_jobs_and_what_is_asked_of_it_becomes_one(self):
+        async def go():
+            hub = self.hub()
+            c, chat = hub.conductor, hub.conductor.chat
+            site = c.book.add_place(str(self.site))
+            c.book.add_place(str(self.app), name="Recipes app")
+            menu = self.job(hub, self.site, "Menu")
+            await self.turns(hub, 1)
+            packet, = await self.says(hub, "where are we?", {"speech": "The menu is ready to merge.", "task": None})
+            self.assertIn(f"job {menu['id']}, Website: Menu: Ready to merge", packet["project"]["status"])
+            rows = {t["id"]: (t["title"], t["state"]) for t in packet["project"]["threads"]}
+            self.assertEqual((rows[menu["id"]], rows[site["id"]]), (("Website: Menu", "Ready to merge. tests: passed"), ("Website", "project")))
+            self.assertEqual((len(chat.brain.asked), len(self.built)), (1, 1))
+
+            await self.says(hub, "have the footer fixed, by opus", self.task("Fix the footer", "Website", model="opus"))
+            await self.turns(hub, 2)  # its report is gone over by Conductor's own model
+            footer = next(t for t in hub.crews.of(chat).list() if t["id"] != menu["id"])
+            self.assertEqual((footer["home"], bool(footer["branch"]), footer["review"], self.configs[1].model), (str(self.site), True, True, "opus"))
+            self.assertIn("Done when: It works", c.book.job(footer["id"])["ask"])
+            self.assertEqual([r["agent"] for r in conductor.data_in(strip_status(chat.brain.asked[1]))], [footer["id"]])
+            self.assertRaises(ValueError, hub.crews.merge, chat, footer["id"], True)
+
+            await self.says(hub, "make the recipes app print", self.task("Let the Recipes app print a recipe"))  # it left out which project
+            await self.turns(hub, 3)
+            self.assertEqual({t["home"] for t in hub.crews.of(chat).list()}, {str(self.site), str(self.app)})
+            packets = await self.says(hub, "and both", self.task("Give the Website and the Recipes app a dark look"), {"speech": "Which first?", "task": None})
+            self.assertIn("say which project it is in", json.dumps(packets[1]["turn"]["events"]))
+            self.assertEqual(len(self.built), 3)
+        self.run_async(go())
+
+    def test_a_job_is_told_and_a_question_answered(self):
+        async def go():
+            hub = self.hub()
+            c, chat = hub.conductor, hub.conductor.chat
+            self.workers = [FakeWorker(ASKS, DONE)]
+            t = self.job(hub, self.site, "Menu")
+            await self.turns(hub, 1)
+            await self.says(hub, "tell it blue", self.task("Blue", t["id"]))
+            await self.turns(hub, 2)
+            self.assertTrue(self.built[0].prompts[1]["answer"].startswith("Blue"))
+            q = c.ask("Ship it on Friday?", ["Yes", "No"])
+            packets = await self.says(hub, "yes, Friday", self.task("Yes, on Friday", q["id"]))
+            self.assertIn("Ship it on Friday? (Yes / No)", json.dumps(packets[0]["project"]["threads"]))
+            await self.turns(hub, 3)
+            self.assertEqual((c.book.question(q["id"])["state"], c.book.question(q["id"])["answer"]), ("answered", "Yes, on Friday"))
+            self.assertTrue(strip_status(chat.brain.asked[2]).endswith("Yes, on Friday"))
+            await self.says(hub, "forget the menu", {"speech": "Gone.", "task": None, "close": ["Website: Menu"]})
+            self.assertEqual(c.overview()["needs"], [])
+        self.run_async(go())
+
+    def test_with_the_router_on_it_goes_over_reports_itself(self):
+        async def go():
+            hub = self.hub()
+            c, chat = hub.conductor, hub.conductor.chat
+            c.book.add_place(str(self.site))
+            chat.conversation.cfg.router.mode = "on"
+            packets = await self.says(hub, "fix the footer", self.task("Fix the footer", "Website"), voice=False)
+            self.assertEqual((packets[0]["front_end"]["delegation"], packets[0]["project"]["title"]), ("allowed", NAME))
+            await self.turns(hub, 1)
+            self.assertEqual((len(self.built), len(chat.conversation.model.packets)), (1, 1))
+            self.assertEqual(len(conductor.data_in(strip_status(chat.brain.asked[0]))), 1)
+            self.assertEqual(self.told(), [("Website: Fix the footer", "ok")])
+        self.run_async(go())
+
+    def test_the_same_notebook_isnt_sent_to_it_again(self):
+        async def go():
+            hub = self.hub()
+            c, now = hub.conductor, time.time()
+            c.book.add_place(str(self.site))
+            c.begins("hello")
+            one = c.on_a_call(c.block("hello"))["status"]
+            with patch("vision.conductor.time.time", lambda: now + 180):
+                self.assertEqual(c.on_a_call(c.block("hello"))["status"], one)
+                c.book.decide("Dates in full")
+                self.assertIn("Dates in full", c.on_a_call(c.block("hello"))["status"])
+        self.run_async(go())
+
+
 class BlockTests(_Conducts):
     def test_it_stays_within_its_bound_and_keeps_what_is_open(self):
         hub = self.hub()
@@ -1493,6 +1596,51 @@ class BlockTests(_Conducts):
             self.assertNotIn(OPEN, json.dumps([e for e in hub.events_seen], default=str))
         self.run_async(go())
 
+    def test_a_session_gets_the_same_block_once(self):
+        async def go():
+            hub = self.hub()
+            c, chat, n = hub.conductor, hub.conductor.chat, 0
+            c.book.add_place(str(self.site)), c.book.add_place(str(self.app))
+
+            async def whole(text="where are we?", error="") -> bool:
+                """Whether that message goes to its model with the whole block, or with a line that says it still holds."""
+                nonlocal n
+                chat.brain.errors = [error]
+                chat.brain.context = chat.brain.context or (30_000, 200_000)
+                chat.queue(text, False, False)
+                n += 1
+                await self.turns(hub, n)
+                said = chat.brain.asked[-1]
+                self.assertEqual((strip_status(said), said.splitlines()[-4]), (text, "This turn is the user's own message."))
+                self.assertNotEqual("Projects:" in said, "Nothing in your notebook has changed" in said)
+                return "Projects:" in said
+            self.assertEqual([await whole(text) for text in ("where are we?", "and the recipes?", "and the website?")], [True, False, False])
+            now = time.time()
+            with patch("vision.conductor.time.time", lambda: now + 7300):
+                self.assertFalse(await whole())  # time alone is no news
+            c.book.decide("Dates in full")
+            self.assertEqual([await whole(), await whole()], [True, False])
+            for full in ((130_000, 200_000), (20_000, 200_000)):  # its CLI may have compacted it, and here it has
+                c.tick()
+                chat.brain.context = full
+                c.tick()
+                chat.brain.context = (30_000, 200_000)
+                self.assertEqual([await whole(), await whole()], [True, False], full)
+            self.assertEqual([await whole(error="the network is down"), await whole(), await whole()], [False, True, False])
+            chat.brain.does = [lambda text: setattr(chat.brain, "session_id", "s2") or "ok"]  # it couldn't be resumed, and went on in another
+            self.assertEqual([await whole(), await whole(), await whole()], [False, True, False])
+            self.assertEqual(chat.start_compact(), "")
+            await self.until(lambda: not chat.busy)
+            n += 1
+            self.assertEqual([await whole(), await whole()], [True, False])
+            hub = await self.up_again(hub)
+            chat, n = hub.conductor.chat, 0
+            self.assertEqual([await whole(), await whole()], [True, False])
+            hub = await self.up_again(hub)
+            chat, n = hub.conductor.chat, 0
+            chat.brain.context = (0, 0)  # a model that doesn't say how full its session is
+            self.assertEqual([await whole(), await whole()], [True, True])
+        self.run_async(go())
 
     def test_words_in_it_dont_end_it(self):
         async def go():

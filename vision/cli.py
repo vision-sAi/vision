@@ -132,12 +132,12 @@ def _brain(cfg: Config, voice_mode: bool, cont: bool, new: bool):
     return create_brain(cfg.brain, voice_mode=voice_mode, continue_session=cont and not new)
 
 
-def _turn_brain(brain, conversation, from_voice: bool, text: str = "", talk: bool = False):
+def _turn_brain(brain, conversation, from_voice: bool, text: str = "", talk: bool = False, own: bool = False):
     """Input origin selects the model; enabling playback never changes that routing. While a voice
     conversation is on (`talk`), typed turns go to the conversation model too, so one model answers
     the whole chat. Otherwise a typed turn goes to the front end when the router is on (`[router]
     typed`), when the message is one of its commands (/agent, /local, /search, /weather, /cancel) or
-    when one was set for the next message."""
+    when one was set for the next message. `own`: a typed one that is the brain's, whatever is set."""
     from vision.routing import Override, parse_command
 
     conversation.agent = brain
@@ -146,10 +146,10 @@ def _turn_brain(brain, conversation, from_voice: bool, text: str = "", talk: boo
         conversation.follow()  # the voice model is the chat's own pick whenever it can be
     if from_voice or talk:
         return conversation
-    rc = getattr(getattr(conversation, "cfg", None), "router", None)
+    rc = None if own else getattr(getattr(conversation, "cfg", None), "router", None)
     if rc is not None and getattr(rc, "mode", None) == "on" and getattr(rc, "typed", False) is True:
         return conversation
-    if isinstance(getattr(conversation, "pending_override", None), Override):
+    if not own and isinstance(getattr(conversation, "pending_override", None), Override):
         return conversation
     try:
         if text and rc is not None and parse_command(text, rc) is not None:
