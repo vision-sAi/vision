@@ -28,25 +28,33 @@ enum PushKey {
         return q
     }
 
-    static func load() -> SymmetricKey? {
+    static func load() -> SymmetricKey? { stored() ?? copied() }
+
+    /// The keychain's, the only one the notification extension can read.
+    private static func stored() -> SymmetricKey? {
         var q = query
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        if SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data, data.count == 32 {
-            return SymmetricKey(data: data)
-        }
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data, data.count == 32 else { return nil }
+        return SymmetricKey(data: data)
+    }
+
+    /// The app group's copy.
+    private static func copied() -> SymmetricKey? {
         guard let shared, let data = try? Data(contentsOf: shared), data.count == 32 else { return nil }
         return SymmetricKey(data: data)
     }
 
     /// The key, made on first use. Readable after the first unlock, so a push that lands on a locked phone opens.
+    /// A phone restored from a backup can have the copy and no keychain entry: the copy goes back into the
+    /// keychain, or the extension could open nothing and every notification would be the stand-in.
     static func loadOrCreate() -> SymmetricKey {
-        if let key = load() {
+        if let key = stored() {
             share(key)
             return key
         }
-        let key = SymmetricKey(size: .bits256)
+        let key = copied() ?? SymmetricKey(size: .bits256)
         var q = query
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         q[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
