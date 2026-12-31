@@ -808,6 +808,12 @@ private struct ToolCallLine: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                if !row.done, let latest = row.output.split(whereSeparator: \.isNewline).last {
+                    Text(String(latest))
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
             .padding(.vertical, 12)
             Spacer(minLength: 0)
@@ -847,7 +853,7 @@ private struct ToolCallPage: View {
                     }
                 }
                 field("Output") {
-                    if row.done {
+                    if row.done || !row.output.isEmpty {
                         Text(row.output.isEmpty ? "(no output)" : row.output)
                             .font(mono)
                             .foregroundStyle(row.isError ? Color.red : Color.primary)
@@ -1258,6 +1264,55 @@ private struct AgentDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).themeFont(.headline)
             content()
+        }
+    }
+}
+
+/// Work that belongs to this chat, including agents that outlive a reply.
+struct ChatCrewBar: View {
+    let chatID: String
+    @EnvironmentObject private var client: VisionClient
+    @State private var open = false
+
+    private var agents: [ChatCrewAgent] { client.crewAgents[chatID] ?? [] }
+    private var running: Int { agents.filter { $0.state == "working" || $0.queued }.count }
+    private var title: String {
+        running > 0 ? "\(running) background agent\(running == 1 ? "" : "s")" : "Background agents"
+    }
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkle").foregroundStyle(.cyan)
+                Text(title).fixedSize()
+                Text(agents.first(where: { $0.state == "working" })?.title ?? "")
+                    .foregroundStyle(.secondary).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.up").foregroundStyle(.tertiary)
+            }
+            .themeFont(.footnote, weight: .medium)
+            .padding(.horizontal, 16).frame(minHeight: 38)
+            .background(.regularMaterial, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chat-crew-bar")
+        .accessibilityHint("Shows background agent progress")
+        .sheet(isPresented: $open) {
+            NavigationStack {
+                List(agents) { agent in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(agent.title).themeFont(.body, weight: .medium)
+                        Text(agent.status).themeFont(.subheadline).foregroundStyle(.secondary)
+                        if !agent.model.isEmpty { Text(agent.model).themeFont(.caption).foregroundStyle(.tertiary) }
+                        if !agent.summary.isEmpty { Text(agent.summary).themeFont(.subheadline) }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .navigationTitle("Background agents")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
     }
 }

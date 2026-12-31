@@ -718,6 +718,24 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.buttons["agents-bar"].waitForNonExistence(timeout: 5))
     }
 
+    func testBackgroundAgentsStayVisibleAfterTheReply() throws {
+        let agent: [String: Any] = ["id": "worker1", "title": "Fix search", "state": "working",
+                                    "model": "Codex", "activity": "Reading files"]
+        try call("_scene", ["chats": [["chat": "c1", "title": "Chat", "busy": false,
+                                      "history_id": "h1", "crew": [agent]]], "history": ["c1": []]])
+        let app = launch(["-activeChatID", "c1"])
+        let bar = app.buttons["chat-crew-bar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 10), "An agent remains visible while the chat is idle")
+        bar.tap()
+        XCTAssertTrue(text(app, containing: "Reading files").waitForExistence(timeout: 5))
+        try call("_push", ["type": "crew", "chat": "c1", "agent": ["id": "worker1", "title": "Fix search",
+                         "state": "working", "model": "Codex", "activity": "Running checks"]])
+        XCTAssertTrue(text(app, containing: "Running checks").waitForExistence(timeout: 5))
+        try call("_push", ["type": "crew", "chat": "c1", "agent": ["id": "worker1", "title": "Fix search",
+                         "state": "finished", "summary": "Search is ready"]])
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+    }
+
     /// A message sent mid-reply and taken in while the phone was away: it has left the queue and no `steered` frame
     /// ever reached the phone, so the snapshot's `steers` put it back, between what came before it and after.
     func testAMessageTakenInWhileThePhoneWasAwayIsStillThere() throws {

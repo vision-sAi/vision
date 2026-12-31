@@ -211,6 +211,7 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   play something, set a timer or an alarm, open an app or a website, or run a Shortcut, and it runs `vision phone …`,
   which the app carries out with the same code Apple's model uses. Vision has to be on screen: iOS won't let it open
   another app from the background. Reminders, the calendar and where you are stay with the models on the phone.
+- **Background agents** stay visible above the composer while they work, even after the reply that started them ends. Tap the bar to see each agent's current activity.
 - If the app is backgrounded during a silent text reply, the machine carries on; on return the reply is
   picked up, and the combined typed/voice transcript comes back from the server. Voice history lasts while the server runs;
   resuming an older native session restores its typed history.

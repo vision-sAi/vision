@@ -282,7 +282,7 @@ class CodexProtocolTests(unittest.TestCase):
         self.assertEqual(turn.text, "Cloudy, 65.")
         self.assertEqual(statuses, ["thinking", "Bash", "reading", "writing"])
 
-    def test_narration_before_a_tool_is_dropped(self):
+    def test_codex_progress_before_a_tool_is_shown(self):
         events = [
             {"type": "thread.started", "thread_id": self.thread_id},
             {"type": "turn.started"},
@@ -301,7 +301,7 @@ class CodexProtocolTests(unittest.TestCase):
              patch("vision.codex.USAGE_FILE", Path(td) / "usage"), \
              patch("vision.codex.subprocess.Popen", return_value=_Process(events)):
             turn = CodexBrain(_cfg()).ask("what's the weather", on_text=streamed.append)
-        self.assertEqual(turn.text, "Cloudy, 65.\n\nHigh of 73.")
+        self.assertEqual(turn.text, "I'm checking Springfield.\n\nCloudy, 65.\n\nHigh of 73.")
         self.assertEqual("".join(streamed), turn.text)
         self.assertEqual(turn.tools_used, ["Bash"])
 

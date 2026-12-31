@@ -762,7 +762,7 @@ class WordsTests(unittest.TestCase):
 
     def test_what_the_model_is_told(self):
         told = system_prompt(False, tools=["Bash"], crew=True, opened=["claude"])
-        for said in ("`vision agent \"the task\"", "never wait for it", "of the same provider", "`codex`, `grok` are blocked"):
+        for said in ("`vision agent \"the task\"", "keep them informed", "of the same provider", "`codex`, `grok` are blocked"):
             self.assertIn(said, told)
         self.assertIn("the Codex subscription", system_prompt(False, tools=["Bash"], crew=True, opened=["codex"]))
         for kind in (dict(project="# A project"), dict(mode="plan"), dict(crew=False)):

@@ -225,17 +225,18 @@ class AppServerTurn:
 
 def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, on_agent=None, on_tool=None) -> "Turn":
     """One Codex turn over the app-server, with the same results and side effects as the exec path."""
-    from vision.brain import ToolCall, Turn, brain_env, inject_handoff, one_line, tool_input, turn_denied, unified_diff_hunks
+    from vision.brain import TOOL_OUTPUT_CHARS, ToolCall, Turn, brain_env, inject_handoff, one_line, tool_input, turn_denied, unified_diff_hunks
     from vision.codex import LAST_SESSION_FILE, _is_uuid, sandbox_for
     from vision.subagents import AgentTracker, codex_item
 
     turn = Turn(session_id=brain.session_id, model=brain.cfg.model or None)
     prompt = inject_handoff(brain, prompt)
     requested = brain.session_id
-    reply = ReplyText(on_text)
+    reply = ReplyText(on_text, keep_progress=True)
     on_status = dedupe_status(on_status)
     subs = AgentTracker(turn, on_agent, model=brain.cfg.model or "", effort=brain.cfg.effort or "")
     tools: dict[str, ToolCall] = {}
+    output_sent: dict[str, float] = {}
     streamed: set[str] = set()  # agent messages that arrived as deltas
     state = {"done": False, "status": "", "error": "", "last_error": "", "usage": None, "before": None, "last_message": None}
     brain.spent = (0, 0)  # tokens read and written so far this turn
@@ -270,12 +271,12 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
         if kind == "agentMessage":
             text = item.get("text") or ""
             if item.get("id") not in streamed and text:
-                reply.add(("\n\n" if reply.parts or reply._held else "") + text)
+                reply.add(("\n\n" if (reply.parts or reply._held) and not reply._after_tool else "") + text)
             state["last_message"] = text or state["last_message"]
         elif kind in TOOL_LABELS:
             call = tools.get(item.get("id") or "")
             if call is not None:
-                call.output = item.get("aggregatedOutput") or ""
+                call.output = (item.get("aggregatedOutput") or call.output)[-TOOL_OUTPUT_CHARS:]
                 call.is_error = item.get("status") == "failed" or (item.get("exitCode") not in (None, 0))
                 if kind == "fileChange":  # each change may carry its unified diff
                     call.diff = unified_diff_hunks("\n".join(
@@ -308,9 +309,18 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
             if delta:
                 if item_id not in streamed:
                     streamed.add(item_id)
-                    if reply.parts or reply._held:
+                    if (reply.parts or reply._held) and not reply._after_tool:
                         delta = "\n\n" + delta  # a new message of the same reply: its own paragraph
                 reply.add(delta)
+        elif method == "item/commandExecution/outputDelta":
+            call = tools.get(params.get("itemId") or "")
+            delta = params.get("delta") or ""
+            if call is not None and isinstance(delta, str) and delta:
+                call.output = (call.output + delta)[-TOOL_OUTPUT_CHARS:]
+                now = time.monotonic()
+                if now - output_sent.get(call.id, 0) >= 0.2:
+                    output_sent[call.id] = now
+                    tool_changed(call)
         elif method in ("item/started", "item/completed", "item/updated"):
             item = params.get("item") or {}
             norm = _normalized(item)
@@ -373,8 +383,10 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
         if brain.session_id:
             try:
                 thread = rpc.call("thread/resume", {"threadId": brain.session_id, **settings}, notification).get("thread")
-            except AppServerError:
-                thread = None  # unknown or unreadable thread: a fresh one, as exec does
+            except AppServerError as error:
+                raise AppServerError(f"Could not resume the Codex conversation: {error}") from error
+            if not thread or not thread.get("id"):
+                raise AppServerError("Could not resume the Codex conversation: the server returned no thread")
         if not thread:
             thread = rpc.call("thread/start", settings, notification).get("thread") or {}
         rpc.thread_id = thread.get("id")

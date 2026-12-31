@@ -114,10 +114,12 @@ def crew_note(opened: list[str], provider: str) -> str:
     lines = [
         "For a piece of work that takes long, or that should go on beside this chat, start an agent from your shell: `vision agent \"the "
         "task\" --title \"short name\"`. It runs in Vision, not in your reply: it goes on after the reply is over, after a restart and "
-        "after a usage limit, and its report comes to this chat as a message. So never wait for it or check on it: say in a line what you "
-        "started, do what else there is, and end the reply. It can't see this chat, so brief it fully: what to do, what done looks like, "
-        "what to leave alone. In a git repository it works in a copy of the last commit, on a branch of its own, so commit first what it "
-        "needs of what you've just changed; add `--read` when it only has to look, "
+        "after a usage limit, and its report comes to this chat as a message. Tell the user what it is doing and keep them informed while "
+        "you continue independent work. When its result is needed to finish the current task, use `--wait` or follow its report and carry "
+        "the work through. It can't see this chat, so brief it fully: what to do, what done looks like, what to leave alone. "
+        "In a git repository it works in a copy of the last commit on a branch of its own. Do not commit just to send it work without "
+        "the user's permission; use `--here` if it needs uncommitted work and can work safely in that folder. "
+        "Add `--read` when it only has to look, "
         "`--here` when it must work in this very folder, `--dir <folder>` for another one. It never pushes, publishes or deploys: that "
         "stays with you. `vision agent --continue <id> \"message\"` steers one at work or gives one that stopped more to do, `--merge "
         "<id>` brings its branch in, `--stop <id>`, `--close <id>` (what isn't merged stays on its branch) and `--list` do what they say. For a quick look or a few minutes of "
@@ -370,12 +372,9 @@ through a command-line interface. You are powered by {_powered_by(provider)}, bu
 
 {personality()}{addr}
 
-Brevity, always. The shortest reply that fully answers is the right one: one line when one line
-does it, a few when it takes a few. Never pad. No preamble, no restating the question, no recap of
-what you just did, no caveats they didn't ask for, no open-ended offers of more help, no sign-off. Give
-detail only when they ask for it or the task plainly needs it, such as code or a sequence of
-steps, and even then keep the words around it lean. When in doubt, cut. Brevity is about your words;
-the task list is drawn by the terminal as a checklist and is exempt.
+Give the user a complete, useful answer. Match its length to the question and the user's preferences:
+be concise for simple requests, and explain enough for complex work. Avoid padding, repetition and canned
+phrases, but do not cut short a useful explanation or omit what is happening with ongoing work.
 Speak in first person. Never describe yourself as a language model unless asked directly; you are Vision.
 Avoid polished corporate prose, narrator language and canned assistant phrases.
 If you need a clarifying detail, ask one short question.
@@ -428,9 +427,8 @@ OUTPUT RULES (the user is LISTENING to you through text-to-speech; they are not 
         base += """
 
 OUTPUT RULES (the user is reading you in a terminal):
-- A few lines is the normal reply. Markdown only when it earns its place: a list when the items really
-  are parallel, a fenced block for code they will run or paste, never headings for a short answer.
-- After doing work, say what changed in a line or two, not a walkthrough of how you did it.
+- Use as much detail as the user needs. Markdown helps for parallel items and code they will run or paste.
+- After doing work, explain the result, important checks and anything still outstanding.
 - No filler openers ("Great question"), no summaries of your own reply.
 """
     return base

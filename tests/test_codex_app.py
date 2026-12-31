@@ -126,6 +126,24 @@ class AppServerTurnTests(unittest.TestCase):
         with patch("subprocess.Popen", return_value=server):
             return brain, brain.ask("how many files?", **kw)
 
+    def test_progress_and_command_output_stream_before_the_tool_finishes(self):
+        item = {"id": "c1", "type": "commandExecution", "command": "run checks", "status": "inProgress"}
+        server = FakeAppServer(_setup(**{"turn/start": lambda p: ({"turn": {"id": "turn-1"}}, [
+            _delta("Checking the build.", "m1"),
+            ("item/completed", {"item": {"id": "m1", "type": "agentMessage", "text": "Checking the build."}}),
+            ("item/started", {"item": item}),
+            ("item/commandExecution/outputDelta", {"threadId": TID, "itemId": "c1", "delta": "step one\n"}),
+            ("item/commandExecution/outputDelta", {"threadId": TID, "itemId": "c1", "delta": "step two\n"}),
+            ("item/completed", {"item": {**item, "status": "completed", "exitCode": 0}}),
+            _delta("Build passed.", "m2"), DONE])}))
+        events = []
+        _, turn = self._ask(server, on_text=lambda text: events.append(("text", text)),
+                            on_tool=lambda call: events.append(("tool", call.output, call.done)))
+        self.assertEqual(turn.text, "Checking the build.\n\nBuild passed.")
+        self.assertEqual(events[0], ("text", "Checking the build."))
+        self.assertIn(("tool", "step one\n", False), events)
+        self.assertIn(("tool", "step one\nstep two\n", True), events)
+
     def test_a_turn_streams_text_tools_and_usage(self):
         item = {"id": "c1", "type": "commandExecution", "command": "ls", "status": "inProgress"}
         server = FakeAppServer(_setup(**{"turn/start": lambda p: ({"turn": {"id": "turn-1", "status": "inProgress"}}, [
@@ -194,13 +212,17 @@ class AppServerTurnTests(unittest.TestCase):
         pump.start()
         self.assertFalse(rpc.steer("now please"))
 
-    def test_an_unknown_thread_starts_a_new_one(self):
-        server = FakeAppServer(_setup(**{"thread/resume": lambda p: ({"error": {"message": "no rollout found"}}, []),
-                                         "turn/start": lambda p: ({"turn": {"id": "turn-1"}}, [_delta("Hi."), DONE])}))
-        brain = CodexBrain(BrainConfig(), session_id="87654321-4321-4321-4321-cba987654321")
+    def test_a_failed_resume_does_not_silently_lose_context(self):
+        server = FakeAppServer(_setup(**{"thread/resume": lambda p: ({"error": {"message": "no rollout found"}}, [])}))
+        session = "87654321-4321-4321-4321-cba987654321"
+        brain = CodexBrain(BrainConfig(), session_id=session)
         _, turn = self._ask(server, brain)
-        self.assertEqual((turn.text, turn.is_error, brain.session_id), ("Hi.", False, TID))
+        self.assertTrue(turn.is_error)
+        self.assertIn("Could not resume the Codex conversation", turn.error)
+        self.assertEqual(brain.session_id, session)
         self.assertEqual(len(server.sent("thread/resume")), 1)
+        self.assertEqual(server.sent("thread/start"), [])
+        self.assertEqual(server.sent("turn/start"), [])
 
     def test_sub_agents_get_rows(self):
         spawn = {"id": "i3", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "inProgress", "senderThreadId": TID,

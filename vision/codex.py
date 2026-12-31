@@ -456,7 +456,7 @@ class CodexBrain:
         turn = Turn(session_id=self.session_id, model=self.cfg.model or None)
         prompt = inject_handoff(self, prompt)
         requested = self.session_id
-        reply = ReplyText(on_text, paragraphs=True)
+        reply = ReplyText(on_text, paragraphs=True, keep_progress=True)
         on_status = dedupe_status(on_status)
         last_error = ""
         turn_id: str | None = None

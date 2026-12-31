@@ -572,16 +572,16 @@ the box. Esc dismisses it and Claude carries on without the answers. The answers
 Code's stdio control channel (`--input-format stream-json --permission-prompt-tool stdio`); Codex and
 Grok have no equivalent.
 
-GPT turns run through `codex exec --json` and resume with Codex's native thread IDs. Codex does not have
-Claude's per-tool allow/deny interface, so the modes map to its sandbox: plan mode is `read-only`, auto
+GPT turns normally use Codex app-server, streaming messages, command output and tool activity while retaining
+Codex's native thread IDs. `[codex].transport = "exec"` uses `codex exec --json` instead. In app-server
+mode, if a saved thread cannot be resumed, Vision reports the error instead of silently starting a
+conversation without its history. Codex does not have Claude's per-tool allow/deny interface, so the modes map to its sandbox: plan mode is `read-only`, auto
 mode is `danger-full-access` unless `[codex].sandbox` names `workspace-write` or `read-only`.
 `denied_tools` is included as firm model guidance but cannot be mechanically enforced by Codex.
 
-Codex and Grok both like to announce a tool before using it ("I'm checking the forecast."), which the
-persona cannot reliably talk them out of. Vision holds a short one-sentence message back until the next
-event and drops it when a tool call follows (`vision/reply.py`); the reply then starts with the answer.
-Anything longer than a sentence, such as a warning before a destructive command, streams through as
-written, and text that is followed by nothing is always shown.
+Codex's progress messages stream into the conversation before and between tool calls, and a running
+command's output is available on its tool page. Grok's short tool announcements are still held back and
+dropped when a tool call follows; longer messages and final text are shown.
 
 Grok turns run through `grok --prompt-file --output-format streaming-json --resume <id>`, passing
 Vision's persona via `--rules`. Auto mode is `--always-approve` with Grok's kernel sandbox (`off` unless
