@@ -1474,9 +1474,12 @@ class ServerTest(ThreadsTestBase):
         self.workers = [w]
         from fastapi.testclient import TestClient
 
-        with TestClient(self.server.create_app(self.hub)):
-            pt = self.hub.threads[p["id"]]
-            wait_for(lambda: pt.find("t1")["state"] == "ready_for_review")
+        # As the server starts its scout becomes a chat (Hub.scouts_to_chats), and the thread goes on as that chat's agent.
+        with patch("vision.crew.CREW_DIR", self.tmp / "crews"), patch("vision.crew.make_worker", self._make), \
+                TestClient(self.server.create_app(self.hub)):
+            crew, = self.hub.crews.all.values()
+            wait_for(lambda: crew.find("t1")["state"] == "ready_for_review", 20)
+            self.assertEqual((self.hub.projects.get(p["id"]), self.hub.threads), (None, {}))
         self.assertEqual(w.resumed, "s7")
 
     def test_restart_does_not_wait_for_threads(self):

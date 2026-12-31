@@ -568,9 +568,20 @@ class CheckinServerTest(unittest.TestCase):
 
         p = self.hub.projects.upsert({"goal": "Inbox", "workdirs": [self.dir.name], "settings": {"leash": "on_call"}})
         self.hub.schedule.upsert({"kind": "checkin", "project": p["id"], "repeat": "daily", "time": "08:00"})
-        with TestClient(self.server.create_app(self.hub)):
-            self.assertEqual(self.hub.projects.get(p["id"])["settings"]["leash"], "checkins")
-            self.assertFalse(self.hub.schedule.for_project(p["id"])["enabled"])
+        self.hub.retire_on_call()
+        self.assertEqual(self.hub.projects.get(p["id"])["settings"]["leash"], "checkins")
+        self.assertFalse(self.hub.schedule.for_project(p["id"])["enabled"])
+
+    def test_on_call_turned_into_a_chat_keeps_its_schedule_off(self):
+        from fastapi.testclient import TestClient
+
+        p = self.hub.projects.upsert({"goal": "Inbox", "workdirs": [self.dir.name], "settings": {"leash": "on_call"}})
+        self.hub.schedule.upsert({"kind": "checkin", "project": p["id"], "repeat": "daily", "time": "08:00"})
+        with TestClient(self.server.create_app(self.hub)) as tc:  # as the server starts it becomes a chat
+            task, = self.hub.schedule.list()
+            self.assertEqual((task["kind"], task["enabled"], self.hub.projects.list(include_archived=True)), ("task", False, []))
+            rows = tc.get("/history", params={"chat": task["chat"]}, headers=self.auth).json()
+            self.assertIn("its schedule (switched off, as it was on call: Coming up turns it on)", rows[-1]["text"])
 
 
 class QuickScoutTest(unittest.TestCase):
@@ -816,6 +827,7 @@ class ToChatTest(unittest.TestCase):
             self.assertEqual([(t["id"], t["project"], t["holds"], t["own"]) for t in mine], [("ab12cd", f"chat-{cid}", True, True), ("cd34ef", f"chat-{cid}", False, False)])
             self.assertEqual(mine[1]["updated"], seen)  # as it was: it doesn't look like something that just ended
             self.assertEqual((mine[1]["home_model"], mine[1]["home_effort"], mine[1]["model"]), ("", "", "opus"))  # an agent stays on the model it has
+            self.assertTrue(all(t.get("account") is not None for t in mine))  # the login it waits on, and is woken for
             # It waited for the user's review: its work is still theirs to merge, and the model is told so.
             self.assertTrue(all(t["review"] for t in mine))
             with self.assertRaisesRegex(ValueError, "the user's to merge"):
@@ -895,6 +907,112 @@ class ToChatTest(unittest.TestCase):
                              "This scout is a chat now. Its conversation and its schedule came with it.")
 
 
+class GoneTest(unittest.TestCase):
+    """Scouts are chats now: the ones left become chats as the server starts, and no new one is made."""
+
+    setUp = CheckinServerTest.setUp
+    _idle = CheckinServerTest._idle
+
+    def thread(self, pid, tid, state, **more):
+        pt = self.hub.project_threads(self.hub.projects.get(pid))
+        return pt.store.update(tid, title=more.pop("title", tid), objective="Do it", state=state, model="opus", effort="", edits=False, branch="",
+                               worktree="", workdir=self.dir.name, created=1, last_result=None, reported=True, **more)
+
+    def test_as_the_server_starts_each_becomes_a_chat(self):
+        import asyncio
+
+        from fastapi.testclient import TestClient
+        from test_runs import DONE, FakeWorker
+
+        from vision import crew as crews
+
+        make = lambda goal, **more: self.hub.projects.upsert({"goal": goal, "workdirs": [self.dir.name], **more})  # noqa: E731
+        daily = lambda p: self.hub.schedule.upsert({"kind": "checkin", "project": p["id"], "title": p["title"], "prompt": "", "repeat": "daily", "time": "07:00"})  # noqa: E731
+        working = make("Fix the build")  # it was at work when Vision stopped
+        daily(working)
+        self.thread(working["id"], "aa11aa", "working", queued=False, session_id="s1", pending=None, title="Fix it")
+        paused = make("Sort the inbox")
+        daily(paused)
+        self.thread(paused["id"], "bb22bb", "working", queued=True, paused=True, session_id="s1", pending={"kind": "resume"})
+        self.hub.projects.upsert({"id": paused["id"], "status": "paused"})
+        retired = make("Old news")
+        daily(retired)
+        asyncio.run(self.hub.open_project_chat(retired))
+        self.hub.projects.archive(retired["id"])
+        shelved = make("Never ran")
+        self.hub.projects.archive(shelved["id"])
+        stuck = make("Can't be turned")
+        turn = self.hub.scout_to_chat
+
+        async def turn_or_fail(pid, starting=False):
+            if pid == stuck["id"]:
+                raise RuntimeError("its folder can't be read")
+            return await turn(pid, starting)
+        workers = []
+
+        def worker(cfg, workdir, model, effort, denied, note=""):
+            workers.append(FakeWorker(DONE))
+            return workers[-1]
+        with patch.object(crews, "CREW_DIR", self.tmp / "crews"), patch.object(crews, "make_worker", worker), \
+                patch.object(self.hub, "scout_to_chat", turn_or_fail), TestClient(self.server.create_app(self.hub)) as tc:
+            left = {p["id"]: p["status"] for p in self.hub.projects.list(include_archived=True)}
+            self.assertEqual(left, {shelved["id"]: "archived", stuck["id"]: "active"})  # one put away unrun, one that failed: as they were
+            chats = {c["title"]: c for c in tc.get("/chats", headers=self.auth).json()}
+            self.assertEqual({t: c["project"] for t, c in chats.items()}, {"Fix the build": "", "Sort the inbox": "", "Old news": ""})
+            tasks = {t["title"]: t for t in self.hub.schedule.list() if t["kind"] == "task"}
+            self.assertEqual({t: (x["chat"], x["enabled"]) for t, x in tasks.items()},
+                             {"Fix the build": (chats["Fix the build"]["chat"], True), "Sort the inbox": (chats["Sort the inbox"]["chat"], False),
+                              "Old news": (chats["Old news"]["chat"], False)})
+            # What was at work goes on as the chat's agent, and reports there; what was paused stays stopped.
+            fix = self.hub.chats[chats["Fix the build"]["chat"]]
+            end = time.time() + 20
+            while time.time() < end and not any(str(x).startswith("[Thread report] Agent “Fix it” finished") for x in _Reporter.prompts):
+                time.sleep(0.05)
+            self.assertTrue(any(str(x).startswith("[Thread report] Agent “Fix it” finished") for x in _Reporter.prompts), _Reporter.prompts)
+            self.assertEqual((len(workers), workers[0].resumed), (1, "s1"))
+            self._idle(fix.id)
+            held, = self.hub.crews.of(self.hub.chats[chats["Sort the inbox"]["chat"]]).list()
+            self.assertEqual((held["state"], held["error"], held["session_id"], held["queued"]), ("idle", "stopped while its scout was paused", "s1", False))
+
+    def test_what_was_due_while_vision_was_off_runs_in_the_chats(self):
+        from fastapi.testclient import TestClient
+
+        from vision import crew as crews
+
+        for goal in ("Morning brief", "Check the build"):
+            p = self.hub.projects.upsert({"goal": goal, "workdirs": [self.dir.name]})
+            self.hub.schedule.upsert({"kind": "checkin", "project": p["id"], "title": p["title"], "prompt": "", "repeat": "daily", "time": "07:00"})
+        for t in self.hub.schedule._tasks:  # both fell due two hours ago, with Vision off
+            t["next_run"] = time.time() - 7200
+        with patch.object(crews, "CREW_DIR", self.tmp / "crews"), TestClient(self.server.create_app(self.hub)):
+            end = time.time() + 20
+            ran = lambda: sorted(str(x).splitlines()[0].split(" (was due")[0] for x in _Reporter.prompts if str(x).startswith("[Scheduled] "))  # noqa: E731
+            while time.time() < end and len(ran()) < 2:
+                time.sleep(0.05)
+            self.assertEqual(ran(), ["[Scheduled] Check the build", "[Scheduled] Morning brief"])  # neither lost, neither run as a scout's
+            self.assertEqual(self.hub.projects.list(include_archived=True), [])
+            self.assertFalse(any(str(x).startswith(CHECKIN_PREFIX) for x in _Reporter.prompts))
+
+    def test_no_new_one_is_made(self):
+        from fastapi.testclient import TestClient
+
+        from vision.persona import system_prompt
+
+        left = self.hub.projects.upsert({"goal": "Never ran", "workdirs": [self.dir.name]})
+        self.hub.projects.archive(left["id"])
+        with patch.object(projects, "NEW_SCOUTS", False), TestClient(self.server.create_app(self.hub)) as tc:
+            for path, body in (("/scouts", {"text": "Triage issues every morning"}),
+                               ("/projects", {"goal": "Triage issues", "workdir": self.dir.name}), ("/projects/adopt", {"chat": "c1"})):
+                r = tc.post(path, json=body, headers=self.auth)
+                self.assertEqual((r.status_code, r.json()["detail"]), (410, projects.NO_SCOUTS), path)
+            self.assertEqual(self.hub.projects.list(), [])
+            # One that is left can still be edited (an older app), and is turned into a chat when it is brought back and Vision next starts.
+            self.assertEqual(tc.post("/projects", json={"id": left["id"], "title": "Shelved"}, headers=self.auth).json()["title"], "Shelved")
+            draft = tc.post("/scouts/draft", json={"text": "Triage issues every morning at 8"}, headers=self.auth)  # its edit sheet asks as it is typed
+            self.assertEqual((draft.status_code, draft.json()["words"]), (200, "Runs every morning at 8 AM and does this each time"))
+        self.assertNotIn("vision project", system_prompt(False, tools=["Bash"], crew=True, opened=["claude"]))
+
+
 class ToChatRestartTest(_ChatsBase):
     """What turning a scout into a chat sets is still so when Vision has started again."""
 
@@ -948,6 +1066,19 @@ class ToChatCommandTest(unittest.TestCase):
             out = CliRunner().invoke(cli.app, ["project", "to-chat", "ab12"])
         self.assertEqual((out.exit_code, asked), (0, [("/projects/ab12/to_chat", {})]), out.output)
         self.assertIn("Triage new issues is a chat now", out.output)
+
+    def test_a_chats_shell_never_lands_in_the_one_scout_that_is_left(self):
+        from vision import cli
+
+        left = [{"id": "ab12", "title": "Old news"}]
+        with patch.object(cli, "_project_call", lambda path, body=None, method="", query="": [] if query else left):
+            with patch.dict(os.environ, {"VISION_CHAT": "c1"}), self.assertRaisesRegex(SystemExit, "this chat is no scout's .*ab12 \\(Old news\\)"):
+                cli._thread_project("")
+            with patch.dict(os.environ, {"VISION_CHAT": ""}):
+                self.assertEqual(cli._thread_project(""), left[0])  # a plain terminal means the only one there is
+        with patch.object(cli, "_project_call", lambda path, body=None, method="", query="": []), patch.dict(os.environ, {"VISION_CHAT": ""}), \
+                self.assertRaisesRegex(SystemExit, "scouts are chats now"):
+            cli._thread_project("")
 
 
 def asyncio_run(hub, coro):

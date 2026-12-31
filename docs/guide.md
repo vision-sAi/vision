@@ -862,9 +862,8 @@ typing is answered out loud as well. During a call the bar shows mute, where the
 which sends `hush`; opening another chat hangs up too. Where the web view has no echo canceller the call is
 half duplex: nothing is heard while Vision talks.
 
-The desktop app notifies when a reply finishes or a chat asks something while its window isn't in front, when
-an agent's thread is ready for review, and when a
-scout reports back from a scheduled run. Settings › Notifications has a switch for each, the system's message sound,
+The desktop app notifies when a reply finishes or a chat asks something while its window isn't in front.
+Settings › Notifications has a switch for each, the system's message sound,
 and quiet hours: every day between two times nothing notifies, while the sidebar and the tray still keep
 count. It also says whether the system lets Vision notify (with a button to ask) and sends a test. Reminders
 are notified by the computer Vision runs on (and a paired phone), not the app. Settings › Shortcuts lists
@@ -994,6 +993,15 @@ keeps it; close that chat and the next run opens another, which the app says as 
 
 ### Projects
 
+**Scouts are on their way out.** An ordinary chat now does what a scout did: it starts agents that outlive its
+reply ([A chat's agents](#a-chats-agents)) and runs a prompt by the clock (Reminders and scheduled prompts, above).
+So no new scout is made: an app or a command that asks for one is told to ask in a chat instead. Each scout that
+is left becomes a chat when `vision serve` starts, the way **Turn into a chat** does it (below): one that was at
+work goes on as that chat's agents, and the schedule of one that was paused, retired or on call comes along
+switched off. A scout retired before it ever ran stays in its folder. The desktop app has no Scouts section any
+more; the phones still show an empty one until they follow. What this section says further down describes the
+scouts that are left on a computer that hasn't been updated, and goes with them.
+
 A project is a goal, a folder and standing instructions around one chat of `vision serve`'s. The
 project's chat works in that folder and is told the goal and instructions on every turn, whichever
 provider runs it. (Instructions that belong to a folder rather than a piece of work go in a
@@ -1096,7 +1104,7 @@ Every project is also a **scout** in the apps: it gets a name (Atlas, Juniper, W
 trait for its avatar, a small creature whose mood shows what the project is doing: asleep, curious
 (a thread is reading), focused (one is editing or running things), proud (work is ready to review, or it landed something in the last hour) or worried (a thread failed).
 Its page is its chat; what its threads did is kept in `activity.jsonl` in the project's folder (the last 200 events).
-The desktop app shows scouts in its sidebar. **Wait for review** says where a scout stops.
+**Wait for review** says where a scout stops.
 On (the default), it builds and checks the work, opens the pull request and stops at ready for review; you
 merge. Off, it does the same and then merges the work itself once the checks pass (its pull request, or its
 branch where there's no GitHub remote). In settings these are `leash=checkins` and `leash=autonomous`
@@ -1118,8 +1126,7 @@ curl other than opening a pull request on GitHub) is skipped. A scout may reach 
 rsync) to build and try work there. Rules are enforced for Claude and local models by how a command starts, so
 they catch the usual commands and not every way to write one: protect the main branch on GitHub if nothing may
 merge without you. Codex, Grok and ACP agents get them in their prompt only. An `rm -r` inside the thread's own
-worktree is fine. `scout_rules` under `[brain]`
-(Settings › Permissions › Scouts) sets an action for every scout that hasn't set its own:
+worktree is fine. `scout_rules` under `[brain]` sets an action for every scout that hasn't set its own:
 `scout_rules = { publish = "asks" }`.
 
 ```bash
@@ -1138,9 +1145,7 @@ no time has none. Name and look holds its name, colour and look. The apps list a
 small quick model writes that from a long goal, as it does a chat's title (`[remote] titles`), and Edit scout changes it.
 
 **To review** gathers every scout's finished work into one list, newest first (`GET /needs`). Merge merges it;
-a row opens its scout. On the desktop the Scouts heading's count opens the list, and a scout's chat shows its
-threads under its latest reply: a line for each one running (Stop is at its end), and a card for finished work with
-Merge, its pull request, and what it found and decided under Details. To ask about it or have something changed, say so in the chat.
+a row opens its scout.
 
 On the phone, the drawer's **Scouts** page lists them by their buddies, with those that have work to review first. A
 scout's chat shows a scheduled run and a stopped thread as one quiet line each, with its reply under it; the pill at its top opens its sheet: its threads, Library and memory. Its settings

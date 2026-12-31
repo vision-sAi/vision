@@ -5498,16 +5498,30 @@ class Hub:
         self.post_project(project)
         return project
 
-    async def scout_to_chat(self, pid: str) -> Chat:
+    async def scouts_to_chats(self) -> None:
+        """Scouts are chats now: as the server starts, each one left becomes the chat it was built around (scout_to_chat),
+        as it stands. Nothing is running yet, so one that was at work goes on as that chat's agents. A retired one comes
+        along when it has a chat; one put away before it ever ran stays in its folder. One that can't be turned stays a
+        scout, and the log says why."""
+        for project in self.projects.list(include_archived=True):
+            if project.get("status") == "archived" and self.project_chat(project) is None:
+                continue
+            try:
+                await self.scout_to_chat(project["id"], starting=True)
+            except Exception as e:  # noqa: BLE001  (one scout's trouble keeps none of the others)
+                self.log(f"project {project['id']} stays a scout: {e}")
+
+    async def scout_to_chat(self, pid: str, starting: bool = False) -> Chat:
         """A scout becomes the ordinary chat it was built around. Its chat keeps the conversation and is no project's any
         more; its schedule becomes that chat's scheduled prompt, on the same times (switched off if the scout was paused
         or retired); its threads become the chat's agents, each with its branch and its copy of the repository (the
         user's to merge when the scout waited for their review); and the model is told its goal, its standing
         instructions, its rules and where its memory is. The project is retired for good and known nowhere; nothing in
         its folder is deleted. ValueError while it is at work; KeyError when there is no such scout (or it is a chat
-        already)."""
+        already). `starting`: the server is, and nothing runs yet: a scout that was at work is turned too, and its
+        threads go on as the chat's agents (those of a paused or retired one stay stopped)."""
         from vision import scheduled
-        from vision.projects import MEMORY_FILE, effective_rules, memory_lines, rules_words
+        from vision.projects import MEMORY_FILE, effective_rules, goes_alone, memory_lines, rules_words
 
         project = self.projects.get(pid)
         if project is None:
@@ -5515,7 +5529,7 @@ class Hub:
         paused = project.get("status") == "paused"
         busy = ("it's paused with work that isn't finished: resume it and let that end, or stop it, then turn it into a chat"
                 if paused else "it's working: turn it into a chat once it has stopped")
-        if pid in self._starting_scouts or self.scout_running(project):
+        if pid in self._starting_scouts or (self.scout_running(project) and not starting):
             raise ValueError(busy)
         self._starting_scouts.add(pid)  # no run of it starts meanwhile
         chat, held = None, False
@@ -5523,7 +5537,8 @@ class Hub:
             pt = await asyncio.to_thread(self.project_threads, project)
             chat = await self.open_project_chat(project)
             project = self.projects.get(pid)
-            if project is None or chat.busy or chat._pending or chat.carry is not None or any(t["state"] in ("working", "landing") for t in pt.list()):
+            at_work = not starting and any(t["state"] in ("working", "landing") for t in pt.list())
+            if project is None or chat.busy or chat._pending or chat.carry is not None or at_work:
                 raise ValueError(busy)
             if chat.retry_at:  # (its retry would find no project to go on for)
                 raise ValueError("it's waiting for usage: turn it into a chat once it has gone on")
@@ -5534,7 +5549,7 @@ class Hub:
             review = effective_rules(project)["land"] != "does"
             # Its threads first: from here on they are the chat's, and nothing of the project can touch them.
             crew = self.crews.of(chat, make=True)
-            await asyncio.to_thread(crew.adopt, threads, home, review)
+            await asyncio.to_thread(crew.adopt, threads, home, review, project.get("status") != "active")
             with self._lock:
                 self.threads.pop(pid, None)
             try:
@@ -5543,9 +5558,11 @@ class Hub:
                 pass  # it never had any
             goal, rules = str(project.get("goal") or "").strip(), str(project.get("instructions") or "").strip()
             task = self.schedule.for_project(pid)
+            # What kept its schedule from running, if anything did: that still does, as the prompt comes along switched off.
+            idle = "paused" if paused else "retired" if project.get("status") != "active" else "" if goes_alone(project) else "on call"
             if task is not None:
                 task = self.schedule.to_chat(task["id"], chat.id, goal + (f"\n\nStanding instructions:\n{rules}" if rules else ""), project["title"],
-                                             off=project.get("status") != "active")
+                                             off=bool(idle))
             chat.set_project(None)
             if chat.journal:
                 # A project's chat never settles in its journal how a reply that was cut off goes on: an ordinary one would
@@ -5577,7 +5594,7 @@ class Hub:
                 told.append(f"What it remembered is in {folder / MEMORY_FILE} ({len(kept)} line{'s' if len(kept) != 1 else ''}): read it before you go on with the work.")
             chat.tell_model(" ".join(told), acted=True)  # (what its threads did until now is behind it: the card shows what still waits)
             came = ["its conversation", *([] if task is None else ["its schedule"] if task.get("enabled") else
-                                          [f"its schedule (switched off, as it was {'paused' if paused else 'retired'}: Coming up turns it on)"]),
+                                          [f"its schedule (switched off, as it was{' ' + idle if idle else ''}: Coming up turns it on)"]),
                     *(["its agents"] if threads else [])]
             listed = ", ".join(came[:-1]) + " and " + came[-1] if len(came) > 1 else came[0]
             chat.mark(f"This scout is a chat now. {listed[0].upper()}{listed[1:]} came with it.")
@@ -5665,6 +5682,10 @@ def create_app(hub: Hub) -> FastAPI:
     async def lifespan(app: FastAPI):
         hub.loop = asyncio.get_running_loop()
         hub.events = asyncio.Queue()
+        # Before anything starts, the watchers below too: a check-in that is due would otherwise be taken off the list as its
+        # scout is turned, and so be lost. What a scout had to do then runs as its chat's prompt, and its threads go on as
+        # its chat's agents.
+        await hub.scouts_to_chats()
         asyncio.create_task(hub.pump())
         asyncio.create_task(hub._watch_links())
         asyncio.create_task(hub._watch_schedule())
@@ -6689,6 +6710,13 @@ def create_app(hub: Hub) -> FastAPI:
         """One project, by its id or the start of one."""
         return hub.view_project(project_or_404(ref))
 
+    def no_new_scouts() -> None:
+        """Scouts are on their way out (projects.py): an app or a command that still asks for one is told what to do instead."""
+        from vision import projects
+
+        if not projects.NEW_SCOUTS:
+            raise HTTPException(status_code=410, detail=projects.NO_SCOUTS)
+
     def scout_brief(text: str) -> dict:
         from vision.projects import parse_brief
         from vision.scheduled import next_run
@@ -6707,6 +6735,8 @@ def create_app(hub: Hub) -> FastAPI:
         """Make a project, or edit one (`id` set): {goal, title?, instructions?, workdir? | workdirs?,
         status?, settings?}. A new project with no folder works in the server's default one. Creation and edits may send
         `brief` in place of `goal`: the schedule is read out of its words too, and one that names no time has none."""
+        if not body.get("id"):
+            no_new_scouts()
         body = {k: v for k, v in body.items() if k != "chat"}  # the chat is the server's to set
         brief = scout_brief(str(body.pop("brief") or "")) if "brief" in body else None
         if brief is not None:
@@ -6747,7 +6777,8 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/scouts/draft", dependencies=[Depends(bearer)])
     async def scouts_draft(body: dict) -> dict:
         """What one sentence {text} would make: {goal, reports, words ("Runs every morning at 8 AM and does this each time"),
-        scout: {name, hue, trait}}. Nothing is saved; the apps show it as you type."""
+        scout: {name, hue, trait}}. Nothing is saved; the apps show it as you type (also while a scout that is left is
+        edited, so this one still answers)."""
         return scout_draft(body)
 
     @app.post("/scouts", dependencies=[Depends(bearer)])
@@ -6772,6 +6803,7 @@ def create_app(hub: Hub) -> FastAPI:
         or {session_id, provider?} for a conversation held elsewhere (a terminal's own), which is opened
         here first. {goal?, instructions?, settings?}: the goal defaults to what the user first asked
         for in the chat, the title to the chat's. Returns {project, chat} (the chat, to join)."""
+        no_new_scouts()
         if cid := body.get("chat"):
             chat = hub.chat(str(cid))
             if chat is None:

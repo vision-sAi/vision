@@ -1,7 +1,7 @@
 // The Coming up page: reminders and scheduled prompts (GET /scheduled), each with when it next runs and how it
 // repeats, Run now, a switch to pause it and Cancel; and a short form for a new one, in a chat that is open or
-// in one of its own. A scout's check-ins are on the scout's page, so they're left out here. main.ts hands in
-// `scheduled` frames.
+// in one of its own. An older server still lists its scouts' check-ins (kind `checkin`): they're left out here.
+// main.ts hands in `scheduled` frames.
 
 import { icon } from "./icons";
 import { Json, el } from "./render";
@@ -97,7 +97,7 @@ export function draw(box: HTMLElement) {
   };
   group("Reminders", list.filter((t) => t.kind === "reminder"));
   group("Scheduled prompts", list.filter((t) => t.kind !== "reminder"));
-  groups.append(el("p", "dim small sched-foot", "These run while Vision is on, by the clock of the computer it runs on. A prompt missed while that computer slept runs once when it wakes. A scout's check-ins are on its own page."));
+  groups.append(el("p", "dim small sched-foot", "These run while Vision is on, by the clock of the computer it runs on. A prompt missed while that computer slept runs once when it wakes."));
 }
 
 function row(t: Json): HTMLElement {

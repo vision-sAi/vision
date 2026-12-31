@@ -1,11 +1,11 @@
 // Permissions: what a brain may do without asking, on the computer this window talks to. Three lists of rules
 // in Vision's config (`GET/POST /permissions`, vision/permissions.py): asks first, always allowed (exceptions
-// to what asks) and never allowed; every scout's defaults per action; and, read only, Claude Code's own rules.
+// to what asks) and never allowed; and, read only, Claude Code's own rules.
 
 import { icon } from "../icons";
 import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
-import { section, segmented, setRow } from "./ui";
+import { section, segmented } from "./ui";
 
 type Kind = "allow" | "ask" | "deny";
 const KINDS: [Kind, string][] = [["allow", "Allow"], ["ask", "Ask"], ["deny", "Never"]];
@@ -73,7 +73,6 @@ function draw(body: HTMLElement, host: SettingsHost, data: Json) {
   body.append(el("p", "dim small perm-note",
     "Open chats take a change from their next step. A chat running in a terminal takes it when it starts again."));
 
-  body.append(scoutsSection(data, save));
   body.append(whoSection());
   if (data.claude) body.append(claudeSection(data.claude));
   body.scrollTop = keep;
@@ -176,26 +175,6 @@ export function describe(rule: string): Node[] {
     return words("Use ", [name.replace(/\*/g, "…")], " from ", [server === "*" ? "any connector" : server]);
   }
   return spec ? words("Use ", [tool], " on ", [spec]) : words("Use ", [tool]);
-}
-
-/** Every scout's default per action: follow whether it waits for review, or the same for all. A scout's own setting still wins. */
-function scoutsSection(data: Json, save: (change: Json) => void): HTMLElement {
-  const box = section("Scouts");
-  box.classList.add("perm-scouts");
-  box.append(el("div", "dim small perm-hint",
-    "What every scout does on its own, unless you set it differently on the scout itself. Scouts keep to their own rules: " +
-    "the exceptions above don't apply to them."));
-  const word: Record<string, string> = { does: "does this", asks: "leaves this to you", never: "never does this" };
-  for (const s of data.scouts ?? []) {
-    const [waits, merges] = [s.leash?.checkins, s.leash?.autonomous].map((r) => word[r] ?? word.asks);
-    const leash = waits === merges ? `By default it ${waits}.` : `By default it ${waits} when it waits for review, and ${merges} when it doesn't.`;
-    const row = setRow(s.label, leash, segmented(
-      [["default", "Default"], ["does", "Does it"], ["asks", "Leaves it to me"], ["never", "Never"]], s.rule || "default",
-      (v) => save({ scouts: { [s.action]: v } })));
-    row.dataset.action = s.action;
-    box.append(row);
-  }
-  return box;
 }
 
 /** Which brains hold to the rules and which are only told them. */

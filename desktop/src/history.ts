@@ -13,9 +13,8 @@ export interface HistoryHost {
   resume: (id: string, provider: string) => void;
   /** Show an open chat, with the newest message holding `query` in view ("" for none). */
   openHit: (chat: string, query: string) => void;
-  /** An open chat's title, and a scout's name when the chat is a scout's. */
+  /** An open chat's title (null: it isn't open). */
   title: (chat: string) => string | null;
-  scoutName: (chat: string) => string | null;
 }
 
 let host: HistoryHost;
@@ -187,7 +186,7 @@ function row(r: Json): HTMLElement {
 /** A search hit in an open chat: its title, and the line that matched with the words picked out. */
 function hitRow(h: Json): HTMLElement {
   const item = el("button", "history-row");
-  item.append(el("span", "history-title", host.scoutName(h.chat) ?? host.title(h.chat) ?? h.title ?? "Chat"));
+  item.append(el("span", "history-title", host.title(h.chat) ?? h.title ?? "Chat"));
   const line = el("span", "history-meta history-snippet");
   const words = query.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const parts = String(h.snippet ?? "").split(new RegExp(`(${words.join("|")})`, "ig"));
