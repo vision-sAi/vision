@@ -825,7 +825,7 @@ class Conductor:
         brain.cfg.chat_note = NOTE
 
     def on_loop(self, fn: Callable, *args) -> None:
-        """`fn` on the server's event loop, where turns are started; here and now when there is none (nothing serves yet)."""
+        """`fn` on the server's event loop, where turns are started; not at all when there is none (nothing serves)."""
         loop = self.hub.loop
         if loop is None:
             return
@@ -1392,15 +1392,18 @@ class Conductor:
         """Something changed (`ev`: that frame went out): the apps get the overview again, soon and not too often."""
         if self.chat is None or (ev is not None and ev.get("type") not in self.TOUCHED_BY):
             return
+        loop = self.hub.loop
         with self._lock:
-            if self._posting or self.hub.loop is None:
+            if self._posting or loop is None:
                 return
             self._posting = True
-        self.on_loop(lambda: self.hub.loop.call_later(max(0.1, self._posted + POST_S - time.monotonic()), self._post))
+        self.on_loop(lambda: loop.call_later(max(0.1, self._posted + POST_S - time.monotonic()), self._post))
 
     def _post(self) -> None:
         with self._lock:
             self._posting = False
+        if self.hub.loop is None:
+            return  # Vision is stopping
         self._posted = time.monotonic()
         now = self.shown()
         if now is not None and now != self._last:
