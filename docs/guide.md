@@ -682,8 +682,9 @@ restart; answer with a button or in words. The chat stays free meanwhile.
 own among the kinds a phone can turn off. Work that ends together is told together. If the checking itself fails (the
 plan's usage ran out, say), the plain line goes out instead: which agent, and how it ended.
 
-The same list also shows what goes on elsewhere: other chats that are replying or wait for you, their agents, and your
-watches, reminders and scheduled prompts.
+**What is going on.** `vision conductor status`, and Activity in the apps, show it at any time: what needs you, what is at
+work and what is done, along with other chats that are replying or wait for you, their agents, and your watches,
+reminders and scheduled prompts.
 
 To do without it, set `enabled = false` under `[conductor]` in config.toml and restart Vision. The chat goes from the
 list; its conversation and notebook stay on disk, and are there again when you turn it back on.
