@@ -226,6 +226,7 @@ final class VisionClient: ObservableObject {
     /// The running turn's agents by chat, whichever bubble their rows were drawn in: a message sent mid-reply splits
     /// the reply, and leaves them up the page. Gone when the turn ends.
     @Published private(set) var liveAgents: [String: [AgentRow]] = [:]
+    @Published private(set) var crewAgents: [String: [ChatCrewAgent]] = [:]
     var modelLabel: String { active?.model ?? "" }
     /// How full the active chat's context is, once its brain has reported a turn.
     var context: (tokens: Int, window: Int)? {
@@ -519,6 +520,7 @@ final class VisionClient: ObservableObject {
         usageError = nil
         usageFailed = [:]
         liveAgents = [:]
+        crewAgents = [:]
         providers = []
         for cache in [uploadCache, replyImageCache, thumbCache] { cache.removeAllObjects() }
         replyImageSizes.removeAll()
@@ -1708,6 +1710,13 @@ final class VisionClient: ObservableObject {
             withStreaming(chat) { $0.status = label }
         case "background":
             setBackground(chat, ev["label"] as? String ?? "")
+        case "crew":
+            guard let raw = ev["agent"] as? [String: Any], let id = raw["id"] as? String else { return }
+            var agents = crewAgents[chat] ?? []
+            agents.removeAll { $0.id == id }
+            if let agent = ChatCrewAgent(raw) { agents.append(agent) }
+            crewAgents[chat] = agents
+            return
         case "agent":
             guard let id = ev["id"] as? String else { return }
             noteAgent(ev, id: id, chat: chat)
@@ -1883,6 +1892,7 @@ final class VisionClient: ObservableObject {
         threads = threads.filter { id, _ in projects.contains { $0.id == id } }
         let ids = Set(list.map(\.id))
         transcripts = transcripts.filter { ids.contains($0.key) }
+        crewAgents = crewAgents.filter { ids.contains($0.key) }
         // A form answered elsewhere (the machine, another phone) while we were away is gone.
         let waiting = Set(list.filter(\.waiting).map(\.id))
         questionsByChat = questionsByChat.filter { waiting.contains($0.key) }
@@ -1902,6 +1912,7 @@ final class VisionClient: ObservableObject {
         for snapshot in snapshots {
             guard let chat = ChatInfo(snapshot) else { continue }
             syncQuestions(for: chat, from: snapshot)
+            applyCrew(snapshot["crew"], chat: chat.id)
             reconcile(chat)
             if chat.busy {
                 applyAgents(snapshot["agents"], chat: chat.id)
@@ -1925,6 +1936,7 @@ final class VisionClient: ObservableObject {
         // chat's arrival look like a switch away, which ends a call started on the empty screen.
         if activeChatID == nil && !wantsNewChat && draft == nil { activeChatID = info.id }
         syncQuestions(for: info, from: ev)
+        applyCrew(ev["crew"], chat: info.id)
         let opened = ev["opened"] as? Bool ?? false
         if opened, let sent = branching, !wantsNewChat {
             // The chat a reworded message opened: shown at once with the turns before it and the message, which the
@@ -1968,6 +1980,11 @@ final class VisionClient: ObservableObject {
             applyTools(ev["tools"], chat: info.id)
         }
         if info.id == active?.id { pendingQuestions = questionsByChat[info.id] }
+    }
+
+    private func applyCrew(_ raw: Any?, chat: String) {
+        guard let rows = raw as? [[String: Any]] else { return }
+        crewAgents[chat] = rows.compactMap(ChatCrewAgent.init)
     }
 
     private func questionForm(_ raw: Any?) -> QuestionForm? {
@@ -2143,6 +2160,7 @@ final class VisionClient: ObservableObject {
         chats.removeAll { $0.id == id }
         transcripts[id] = nil
         liveAgents[id] = nil
+        crewAgents[id] = nil
         questionsByChat[id] = nil
         loadedHistory[id] = nil
         if activeChatID == id {

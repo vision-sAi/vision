@@ -1,12 +1,13 @@
 """Assembling a provider's reply text without the narration models write before a tool call.
 
-Codex and Grok tend to say "I'm checking the forecast." as a message of its own, run the tool, then
-answer; the user then reads (or hears) a stage direction before the reply. `ReplyText` holds a short
+Some providers say "I'm checking the forecast." as a message of their own before calling a tool.
+By default, `ReplyText` holds a short
 first line back until the next event: a tool call drops it (the status line already says a tool is
 running), anything else flushes it as ordinary text. After each tool the hold applies again, so
 "Now let me look at X." between tools goes the same way. Text longer than a line, or spanning
 lines, or running to a second sentence, is never held: it is an answer or a warning ("This wipes
-the build directory. Running it now."), and streams straight through.
+the build directory. Running it now."), and streams straight through. Providers that should show
+progress can opt out of the hold with `keep_progress`.
 """
 from __future__ import annotations
 
@@ -62,15 +63,17 @@ _SECOND_SENTENCE = re.compile(r"[.!?]\s+\S")  # a sentence ended and another beg
 
 
 class ReplyText:
-    def __init__(self, on_text: Callable[[str], None] | None = None, paragraphs: bool = False):
+    def __init__(self, on_text: Callable[[str], None] | None = None, paragraphs: bool = False, keep_progress: bool = False):
         """`paragraphs`: separate every emitted message with a blank line (Codex sends whole
-        messages); otherwise only text that follows a tool call starts a new paragraph."""
+        messages); otherwise only text that follows a tool call starts a new paragraph. `keep_progress`
+        streams short progress messages instead of suppressing them before a tool call."""
         self.on_text = on_text
         self.paragraphs = paragraphs
+        self.keep_progress = keep_progress
         self.parts: list[str] = []
         self.dropped: list[str] = []  # the narration lines that were held and then dropped
         self._held = ""
-        self._holding = True
+        self._holding = not keep_progress
         self._after_tool = False
 
     def add(self, chunk: str) -> None:
@@ -92,7 +95,7 @@ class ReplyText:
         if self._holding and self._held.strip():
             self.dropped.append(self._held.strip())
         self._held = ""
-        self._holding = True
+        self._holding = not self.keep_progress
         self._after_tool = True
 
     def finish(self) -> str:

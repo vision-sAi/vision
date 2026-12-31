@@ -1259,6 +1259,11 @@ struct ChatView: View {
             if client.messages.contains(where: \.queued) {   // no empty slot (and its spacing) when nothing waits
                 QueuedStrip(messages: client.messages.filter(\.queued), client: client)
             }
+            if let chat = client.active, !client.inCall,
+               let crew = client.crewAgents[chat.id], crew.contains(where: \.needsAttention) {
+                ChatCrewBar(chatID: chat.id)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let chat = client.active, chat.busy, !client.inCall, AgentsBar.shows(client.liveAgents[chat.id] ?? [], background: chat.background) {
                 AgentsBar(rows: client.liveAgents[chat.id] ?? [], background: chat.background, chatID: chat.id)
                     .transition(.move(edge: .bottom).combined(with: .opacity))

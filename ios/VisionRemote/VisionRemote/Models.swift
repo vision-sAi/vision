@@ -256,6 +256,42 @@ struct DiffLine: Hashable {
     let text: String
 }
 
+/// A chat-owned agent can keep working after the reply that started it ends.
+struct ChatCrewAgent: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let state: String
+    let model: String
+    let activity: String
+    let summary: String
+    let error: String
+    let queued: Bool
+
+    init?(_ raw: [String: Any]) {
+        guard let id = raw["id"] as? String, !id.isEmpty, raw["gone"] as? Bool != true else { return nil }
+        self.id = id
+        title = raw["title"] as? String ?? "Agent"
+        state = raw["state"] as? String ?? "working"
+        model = raw["model"] as? String ?? ""
+        activity = raw["activity"] as? String ?? ""
+        summary = raw["summary"] as? String ?? ""
+        error = raw["error"] as? String ?? ""
+        queued = raw["queued"] as? Bool ?? false
+    }
+
+    var needsAttention: Bool { state == "working" || state == "review" || state == "failed" || queued }
+    var status: String {
+        if queued { return "Waiting" }
+        switch state {
+        case "working": return activity.isEmpty ? "Working" : activity
+        case "review": return "Ready for review"
+        case "failed": return error.isEmpty ? "Failed" : error
+        case "stopped": return "Stopped"
+        default: return "Finished"
+        }
+    }
+}
+
 /// One tool call of the reply itself, rebuilt from the machine's `tool` frames: `Bash  git status`, and
 /// what came back (shown on a tap).
 struct ToolRow: Identifiable, Hashable {
