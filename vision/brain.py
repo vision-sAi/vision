@@ -850,6 +850,7 @@ class Brain:
             pass
         self.voice_mode = voice_mode
         self.task_mode = False  # a separate worker session, never a typed conversation
+        self.aside = False  # Conductor's: `vision -c` goes on with the last conversation somebody had, not with this one
         self.unattended = False  # a scout working with the user away: a call that asks first is skipped (toolrules.gate)
         self.session_id = session_id
         self._proc: subprocess.Popen | None = None
@@ -962,7 +963,7 @@ class Brain:
             return None
 
     def _remember_session(self) -> None:
-        if self.task_mode:
+        if self.task_mode or self.aside:
             return  # a voice worker must not replace the typed --continue target
         if self.session_id:
             STATE_DIR.mkdir(parents=True, exist_ok=True)

@@ -283,7 +283,7 @@ Conversations are read from Claude Code's, Codex's and Grok's own session stores
 session 30 days after its last use (`cleanupPeriodDays` in `~/.claude/settings.json`). Such a chat is then
 read from Vision's own record of it (`~/.local/share/vision/chat-journals`): it stays in History and in
 `vision sessions`, and its next message carries on in a new session that is handed the conversation.
-`vision -c` / `vision talk -c` continues the last conversation.
+`vision -c` / `vision talk -c` continues the last conversation, never Conductor's (`vision conductor` opens that).
 `/export` saves the current conversation as markdown (a title line, then a `## You` / `## Vision`
 section per turn, tool calls left out) to `~/Documents/vision/<date>-<title>.md`; `/export <file>` or
 `/export <folder>` puts it elsewhere. From the shell, `vision sessions` lists every conversation,
@@ -666,17 +666,26 @@ itself, which uses them from its shell, but they are yours too.
 
 **What it keeps.** Its notebook is in `~/.local/share/vision/conductor`: the projects, the work it handed on and how that
 ended, what you decided, and the questions still open. Vision writes it, not the model, and a short piece of it goes with
-each message, so "where are we?" is answered right after a restart, or once the conversation has been compacted. It
-finds the projects in the folders you have had chats in, takes the line about each from its README, and looks beside
-those folders for a name it doesn't know. When the conversation grows long it is compacted by itself, while nothing is
-going on.
+each message, or a line when nothing in it has changed since the last one, so "where are we?" is answered right after a
+restart, or once the conversation has been compacted. It finds the projects in the folders you have had chats in, takes
+the line about each from its README, and looks beside those folders for a name it doesn't know. When the conversation
+grows long it is compacted by itself, while nothing is going on.
 
 **Merging is yours.** What an agent of Conductor's made in a git repository waits on its branch until you press **Merge**
 or tell Conductor to merge it. In a turn you didn't start (a report coming in, a scheduled prompt) Vision refuses it the
 merge. An agent that finished but left changes uncommitted is sent back once to commit them before anyone looks.
+Pushing, installing and deploying stay off for its agents too: one that asks to is allowed that command only by a yes of
+your own, given to Conductor or to the agent in an app, never by one Conductor gives by itself.
 
 **Questions.** What only you can decide comes as a question with buttons, which waits as long as you like and survives a
 restart; answer with a button or in words. The chat stays free meanwhile.
+
+**On a call** the one that talks to you has no shell, as in any chat, but it has the same notebook: ask it where things
+are, have it start something in one of your projects, pass a word on to a job, answer an open question or put one away.
+What it starts is a job like any other, on Conductor's model unless you name one, and Conductor checks it when it is back.
+What a call can't do is merge, push or publish, note a decision or add a project: press **Merge**, or write it in the
+chat. Typed messages work the same way while the router is on (`[router] mode = "on"`); reports still go to Conductor
+itself.
 
 **Notifications.** One when something is done, one when it is stuck and one when it asks you something, a switch of its
 own among the kinds a phone can turn off. Work that ends together is told together. If the checking itself fails (the

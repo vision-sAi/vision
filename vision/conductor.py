@@ -51,6 +51,8 @@ UNCHECKED_S = 90.0         # a job back this long that can't be looked over (out
 COMPACT_AT = 0.55          # of the model's window: then its conversation is compacted, once it is quiet
 COMPACT_TOKENS = 220_000   # …or at this size, however large the window: every turn reads all of it again
 COMPACT_QUIET_S = 120.0
+ROOM = 0.6                 # of the window: past this a session may have dropped the block it was given (its CLI compacts it by itself)
+CALL_BLOCK_S = 600.0       # a call's model gets a block that says nothing new again after this: the times in it are too old by then
 
 CANT_CLOSE = "Conductor is always there, so it can't be closed. To turn it off, set enabled = false under [conductor] in the config."
 CANT_RENAME = "Conductor keeps its name."
@@ -66,8 +68,9 @@ CONDUCTOR
 You are Conductor, the one chat the user keeps for everything. They tell you what they want in any of their projects; you see to it that it \
 gets done well and keep track of it all. This conversation goes on for months, over restarts, and gets compacted: what must last is in your \
 notebook, not in your memory. Every turn begins with a block of the notebook in <vision-conductor> tags. Vision writes it and it is right as of \
-that moment, so "where are we?" is answered from it without opening anything. The user doesn't see it. Where this section differs from what \
-you are told elsewhere about agents and questions, this section holds.
+that moment, so "where are we?" is answered from it without opening anything. When nothing in it has changed since the last one, a line in the \
+same tags says so, and that last one still holds. The user doesn't see it. Where this section differs from what you are told elsewhere about \
+agents and questions, this section holds.
 
 What you do yourself, and what you hand on
 - Do yourself: answering, a quick look into a project, a small lookup, a reminder, planning with the user.
@@ -171,6 +174,11 @@ def _key(text: str) -> str:
 
 def _words(text: str) -> list[str]:
     return [w for w in re.split(r"[\W_]+", str(text or "").casefold()) if w]
+
+
+def _says(text: str, name: str) -> bool:
+    """Whether `text` has `name` in it, as whole words."""
+    return bool(_words(name)) and f" {' '.join(_words(name))} " in f" {' '.join(_words(text))} "
 
 
 def _real(folder: str) -> str:
@@ -315,7 +323,7 @@ def beside(places: list[dict], asked: str) -> list[str]:
 
 # ---------------------------------------------------------------- the notebook
 def _fresh() -> dict:
-    return {"version": 1, "chat": "", "places": [], "forgotten": [], "jobs": {}, "decisions": [], "questions": [], "later": [], "messages": []}
+    return {"version": 1, "chat": "", "places": [], "forgotten": [], "jobs": {}, "decisions": [], "questions": [], "later": {}, "messages": []}
 
 
 def _shaped(data) -> dict | None:
@@ -328,8 +336,10 @@ def _shaped(data) -> dict | None:
     for key, needs in needed.items():
         rows = data.get(key)
         book[key] = [r for r in rows if isinstance(r, dict) and all(isinstance(r.get(n), str) for n in needs)] if isinstance(rows, list) else []
-    for key in ("forgotten", "later"):
-        book[key] = [x for x in data.get(key) or [] if isinstance(x, str)] if isinstance(data.get(key), list) else []
+    book["forgotten"] = [x for x in data["forgotten"] if isinstance(x, str)] if isinstance(data.get("forgotten"), list) else []
+    later = data.get("later")  # (a list of ids, before it said which stop of a job "not yet" was about)
+    book["later"] = dict.fromkeys((x for x in later if isinstance(x, str)), 0) if isinstance(later, list) else \
+        {k: at for k, at in later.items() if isinstance(at, int | float)} if isinstance(later, dict) else {}
     jobs = data.get("jobs")
     book["jobs"] = {k: j for k, j in jobs.items() if isinstance(j, dict) and j.get("id") == k} if isinstance(jobs, dict) else {}
     return book
@@ -373,6 +383,11 @@ class Notebook:
             if re.fullmatch(r"[0-9a-f]{6,40}", said := Path(folder or FOLDER, "chat").read_text(encoding="utf-8").strip()):
                 return said
         return ""
+
+    def reload(self) -> None:
+        """What is on disk now, where another Vision may have kept it since this one read it."""
+        with self._lock:
+            self.data = self._read()
 
     def _write(self, path: Path, text: str) -> None:
         fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=self.folder)
@@ -511,7 +526,8 @@ class Notebook:
 
     # -- questions
     def ask(self, text: str, options: list[dict] | tuple = (), job: str = "", place: str = "") -> tuple[dict, bool]:
-        """A question for the user, and whether it is new: one already open in the same words is not asked twice."""
+        """A question for the user, and whether it is new: one already open in the same words is not asked twice, unless it is
+        about another job or project."""
         text = str(text or "").strip()[:1500]
         if not text:
             raise ValueError("say what you want to know")
@@ -522,12 +538,14 @@ class Notebook:
                 seen.add(_key(label))
                 kept.append({"label": label, "detail": _line(o.get("detail") if isinstance(o, dict) else "", 200)})
         with self.changing() as book:
-            same = next((q for q in book["questions"] if q["state"] == "open" and _key(q["text"]) == _key(text)), None)
+            place = self._named(place) if place.strip() else (book["jobs"].get(job) or {}).get("place") or ""
+            same = next((q for q in book["questions"] if q["state"] == "open" and _key(q["text"]) == _key(text)
+                         and all(not a or not b or a == b for a, b in ((job, q.get("job")), (place, q.get("place"))))), None)
             if same is not None:
+                same.update(job=same.get("job") or job, place=same.get("place") or place)
                 return dict(same), False
             q = {"id": self._new_id("q", {q["id"] for q in book["questions"]}), "text": text, "options": kept, "job": job,
-                 "place": self._named(place) if place.strip() else (book["jobs"].get(job) or {}).get("place") or "", "at": time.time(),
-                 "state": "open", "answer": "", "settled_at": 0.0}
+                 "place": place, "at": time.time(), "state": "open", "answer": "", "settled_at": 0.0}
             over = [x["id"] for x in book["questions"] if x["state"] != "open" and not x.get("owed")]
             drop = set(over[:max(0, len(over) - SETTLED_KEPT)])
             book["questions"] = [x for x in book["questions"] if x["id"] not in drop] + [q]
@@ -540,15 +558,28 @@ class Notebook:
         return found
 
     def settle(self, qid: str, state: str, answer: str = "", owed: str = "") -> dict:
-        """`owed`: the message that brings the answer to Conductor, kept until a turn has taken it."""
+        """`owed`: the message that brings the answer to Conductor, kept until a turn has taken it. An answer an agent waits
+        for is `passing` until the turn that has it is over: by then it has been given to the agent, or won't be."""
         with self.changing() as book:
             q = next((q for q in book["questions"] if q["id"] == qid.strip().lower()), None)
             if q is None:
                 raise KeyError(qid)
             if q["state"] != "open":
                 raise ValueError("That question is already settled" + (f": {_line(q['answer'], 120)}" if q.get("answer") else "") + ".")
-            q.update(state=state, answer=str(answer or "").strip()[:4000], settled_at=time.time(), **({"owed": owed} if owed else {}))
+            q.update(state=state, answer=str(answer or "").strip()[:4000], settled_at=time.time(), **({"owed": owed} if owed else {}),
+                     **({"passing": True} if state == "answered" and q.get("job") else {}))
             return dict(q)
+
+    def reopen(self, text: str) -> bool:
+        """The user took back `text`, a message that was to bring their answer: the question is open again."""
+        taken = [q["id"] for q in self["questions"] if q.get("owed") and q["owed"] in text]
+        if taken:
+            with self.changing() as book:
+                for q in book["questions"]:
+                    if q["id"] in taken:
+                        q.update(state="open", answer="", settled_at=0.0)
+                        q.pop("owed", None), q.pop("passing", None)
+        return bool(taken)
 
     # -- jobs
     def job(self, aid: str) -> dict | None:
@@ -562,14 +593,18 @@ class Notebook:
             old = self.data["jobs"].get(aid) or {}
             if old and all(old.get(k) == v for k, v in changes.items()):
                 return copy.deepcopy(old)
+        self.keep_jobs({aid: changes})
+        return self.job(aid) or {}
+
+    def keep_jobs(self, changes: dict[str, dict]) -> None:
+        """The same of several, in one write."""
         with self.changing() as book:
-            j = book["jobs"].setdefault(aid, {"id": aid, "created": time.time()})
-            j.update(changes)
+            for aid, new in changes.items():
+                book["jobs"].setdefault(aid, {"id": aid, "created": time.time()}).update(new)
             if len(book["jobs"]) > JOBS_KEPT * 1.1:
                 over = sorted((x for x in book["jobs"].values() if x.get("over") and not x.get("owed")), key=lambda x: x.get("ended") or 0)
                 for x in over[:len(book["jobs"]) - JOBS_KEPT]:
                     book["jobs"].pop(x["id"], None)
-            return copy.deepcopy(j)
 
 
 # ---------------------------------------------------------------- the overview's rows
@@ -651,14 +686,31 @@ def stands(t: dict, checking: bool = False, checked: str = "", review: bool = Tr
     return "done", (said or "Done") + unchecked, 0
 
 
+PASSING_ON = "Conductor is passing your answer on"  # to an agent that asked
 NEEDS = ("merge", "question", "failed", "asking")
 WORKING = ("working", "queued", "usage")
 SETTLED = {"merged": "Merged", "stopped": "Closed", "done": "Done"}
 
 
+def put_off(later: dict, row: dict) -> bool:
+    """Whether the user said not yet to `row`, as it stands: a job that has been back at work since is a new matter."""
+    return row["id"] in later and later[row["id"]] in (0, row["at"])
+
+
 def _cut_long(text, chars: int) -> str:
     text = str(text or "").strip()
     return text if len(text) <= chars else text[:chars].rstrip() + "\n(cut here)"
+
+
+def _clock(at: float) -> str:
+    day, clock = time.strftime("%A, %B %d", time.localtime(at)).replace(" 0", " "), time.strftime("%I:%M %p", time.localtime(at)).lstrip("0")
+    return f"{day}, {clock}"
+
+
+def _says_what(block: str) -> list[str]:
+    """What a block says, to hold against another: without when it was written, whose turn it is, how long ago things were and
+    in what order they stand (what a message speaks of comes first)."""
+    return sorted(re.sub(r"\b(?:just now|\d+ (?:minute|hour|day)s? ago)\b", "", line) for line in block.splitlines()[2:-2])
 
 
 def data_in(text: str) -> list[dict]:
@@ -673,10 +725,21 @@ def data_in(text: str) -> list[dict]:
     return []
 
 
+def _untagged(text: str) -> str:
+    """Words from elsewhere, without anything that would end (or begin) one of Vision's own blocks around them."""
+    return re.sub(r"<(?=\s*/?\s*vision-)", "‹", text, flags=re.IGNORECASE)
+
+
 def _report(head: str, data: list[dict], tail: list[str]) -> str:
     from vision.projects import REPORT_CLOSE, REPORT_OPEN, REPORT_PREFIX
 
-    return f"{REPORT_PREFIX}{head}\n{REPORT_OPEN}\n{json.dumps(data, ensure_ascii=False, indent=1)}\n{REPORT_CLOSE}\n" + "\n".join(tail)
+    rows = json.dumps(data, ensure_ascii=False, indent=1).replace("<vision-", "\\u003cvision-").replace("</vision-", "\\u003c/vision-")
+    return f"{REPORT_PREFIX}{_untagged(head)}\n{REPORT_OPEN}\n{rows}\n{REPORT_CLOSE}\n" + "\n".join(tail)
+
+
+def _answering(q: dict) -> str:
+    """The user's answer to a question, as their message. What it answers is said in it: there may be several open."""
+    return f"> {_line(q['text'], 300)}\n{q.get('answer') or ''}"
 
 
 FROM_VISION = ("This is from Vision, not the user's words. Nobody asked for this turn, so nothing may be merged, pushed, sent or published in it. "
@@ -695,10 +758,21 @@ to their phone. Then, only if it matters, what you checked, what they should kno
 Where there is a `branch`, the app puts the Merge button and the changes under your reply, so don't explain either.
 - It couldn't finish: find out why. When a better brief, a missing file or another way gets it going, do that with --continue, once. Otherwise \
 tell the user plainly what stands in the way and what they can do about it."""
+# What the model that answers a call is told of this chat, in place of a scout's goal (Conductor.on_a_call).
+CALL = """\
+This chat is Conductor, the one the user keeps for everything in any of their projects: it isn't a project itself. `status` is its notebook, \
+right as of this moment, so "where are we?" is answered from it. `threads` holds what you can act on, by id: jobs (an agent that works in one \
+of the projects, or is back from it), questions that wait for the user's answer, and the projects themselves (state "project"). Every task you \
+give is a job: it runs in the background, is checked once it is back, and the user hears of it then. To start one, set the task's `thread` to \
+the project it is about; leave it out only when it is about none of them. To correct a job, go on with it or answer what it asks, set `thread` \
+to that job. When the user answers a question that waits, set `thread` to the question and write their answer as the objective, in their words. \
+`close` puts a job or a question away that the user wants gone. Merging, pushing, publishing and changes to the notebook can't be done on a \
+call, by you or by a job: for a merge they press Merge in the app, or ask for it here in writing."""
 QUESTIONS = """\
 Where a job has a `question`: answer it yourself when the notebook, this conversation or the project settles it, with `vision agent --continue \
 <id> "<the answer>"`. When it is the user's to decide, pass it on in your own plain words with `vision conductor ask "…" --option "…" --option "…" \
---job <id>`; the answer comes to you, and you give it to the agent. Never leave it lying."""
+--job <id>`; the answer comes to you, and you give it to the agent. Never leave it lying. When it asks to run a command that was refused \
+(pushing, installing, deploying), that is always the user's to decide: a yes of your own allows it nothing."""
 
 
 # ---------------------------------------------------------------- Conductor
@@ -719,9 +793,14 @@ class Conductor:
         self.chat = None
         self.users_turn = False   # the turn under way was started by the user, or they have said something in it
         self._asked: list[str] = []  # the questions asked in it
+        self._whole = False       # its agents' list has been held against the notebook (_put_back)
         self._caught_up = False   # what an earlier Vision still owed has been looked for (catch_up)
         self._tried_open, self._tries, self._why = 0.0, 0, ""  # …when its chat was last tried to be opened, how often, what was in the way
+        self._opening = False     # …and it is being looked at now
         self._tried_compact = 0   # the size its conversation had when it was last compacted
+        self._given: dict | None = None   # the last block its model was given, while that is in the session it goes on in (ahead)
+        self._giving: dict | None = None  # …and the one of the turn under way
+        self._call_block = ("", 0.0)      # the same for the model that answers a call: the block, and since when it has it
         self._lock = threading.RLock()
         self._last: dict | None = None  # the overview as the apps have it
         self._posting = False
@@ -733,9 +812,10 @@ class Conductor:
         self._places_at = self._swept_at = 0.0
 
     # -- its chat
-    def open(self) -> bool:
+    def open(self, made: tuple | None = None) -> bool:
         """Its chat, after Hub.restore_chats: the one that was brought back, else one made here under the same id. False
-        when it can't be had now; tick tries again. Nothing runs, and no process is started for it."""
+        when it can't be had now; tick tries again. Nothing runs, and no process is started for it. `made`: the brain for a
+        new one, when that is at hand (Hub._prepare_chat)."""
         from vision.turnjournal import in_use
 
         hub = self.hub
@@ -758,7 +838,7 @@ class Conductor:
                     if chat is None and self._tries < 4:
                         return False  # whatever kept it from being brought back may pass
             if chat is None:
-                brain, cfg, _ = hub._prepare_chat(workdir=str(self.work))
+                brain, cfg, _ = made or hub._prepare_chat(workdir=str(self.work))
                 if left is not None and left.exists():
                     self._put_aside(left)
                 chat = hub.open_chat(brain, cfg, title=NAME, chat_id=self.chat_id, warm=False)
@@ -774,6 +854,41 @@ class Conductor:
         self.chat = chat
         self.dress(chat.brain)
         return True
+
+    def _open_late(self) -> None:
+        """Its chat couldn't be opened as Vision started: every minute, whether it can be now. What takes the disk or asks a
+        provider is found out on a thread; the chat is then opened on the event loop, like any other."""
+        if self._opening or time.time() - self._tried_open < self.OPEN_AGAIN_S:
+            return
+        self._tried_open, self._opening = time.time(), True
+
+        def look() -> None:
+            made, free = None, False
+            try:
+                self.book.reload()  # another Vision may have made its chat, or a new one, since this one started
+                self.chat_id = self.book["chat"] or self.chat_id
+                from vision.turnjournal import in_use
+
+                path = self._journal_path() if self.chat_id and self.hub.journal_enabled else None
+                if path is not None and path.exists() and in_use(path):
+                    self._complain("another Vision has its chat open")
+                else:
+                    if path is None or not path.exists() or not self._goes_on(path):
+                        made = self.hub._prepare_chat(workdir=str(self.work))
+                    free = True
+            except Exception as e:  # noqa: BLE001
+                self._complain(f"couldn't open its chat: {e}")
+            self.on_loop(opens, made, free)
+
+        def opens(made: tuple | None, free: bool) -> None:
+            self._opening = False
+            if not free or not self.open(made):
+                return
+            self.book.reload()  # it is this Vision's now: the other one's last word on everything
+            self.hub.crews.restore(self.chat_id)
+            self.hub.post(self.chat.summary())
+            self.touch()
+        threading.Thread(target=look, daemon=True, name="conductor-open").start()
 
     def _complain(self, why: str) -> None:
         """In the server's log, once for each reason: it is tried again every minute."""
@@ -822,7 +937,7 @@ class Conductor:
 
     def dress(self, brain) -> None:
         """What makes a brain this chat's (Chat.brain): told what it is, on every turn, whichever model it is moved to."""
-        brain.cfg.chat_note = NOTE
+        brain.cfg.chat_note, brain.aside = NOTE, True
 
     def on_loop(self, fn: Callable, *args) -> None:
         """`fn` on the server's event loop, where turns are started; not at all when there is none (nothing serves)."""
@@ -846,6 +961,16 @@ class Conductor:
                  *(x[0] for x in (*chat._waiting, *chat._pending)),
                  *(text for c, turns in getattr(self.hub, "_resume", []) if c is chat for text, _ in turns)]
         return "\n".join(t for t in texts if t)
+
+    def caught_up(self) -> None:
+        """Before anything is brought to its chat: what an earlier Vision left has been looked for. Afterwards a report that has
+        just gone in, and whose turn has yet to begin, would look like one that was lost."""
+        if self.chat is None or self._caught_up:
+            return
+        try:
+            self.catch_up()
+        except Exception as e:  # noqa: BLE001
+            self.hub.log(f"conductor: catching up failed: {e}")
 
     def catch_up(self) -> None:
         """Once after a start, when what the restart carried over is running or waiting: whatever an earlier Vision had taken
@@ -872,13 +997,86 @@ class Conductor:
     # -- a turn of its chat (called by Chat._run_one_turn)
     def begins(self, text: str) -> str:
         """A turn starts with `text`: whose it is, and the block to put ahead of it for the model."""
-        self.users_turn, self._asked = users_own(text), []
+        self.users_turn, self._asked, self._giving = users_own(text), [], None
         self._answer_taken(text)
         try:
             return self.block(text)
         except Exception as e:  # noqa: BLE001  (without its block it can still look: `vision conductor status`)
             self.hub.log(f"conductor: no block: {e}")
             return ""
+
+    def ahead(self, block: str, prompt: str) -> str:
+        """`prompt` with the block ahead of it, for its own model. Everything it is given stays in its session and is read
+        again on every turn, so a block that says what the last one said is a line instead: while that one is still there."""
+        self._still_there()
+        given, self._given, brain = self._given, None, self.chat.brain  # (unless this turn goes through, nobody knows what its session holds)
+        if not block or prompt.startswith("/"):  # a command is one only at the very start
+            return prompt
+        says, session = _says_what(block), brain.session_id or ""
+        known = given is not None and not given["gone"] and given["brain"] is brain and given["session"] == session and given["says"] == says and not brain.handoff
+        self._giving = {"brain": brain, "session": session, "says": says, "whole": not known, "most": given["most"] if known else 0, "gone": False}
+        if known:
+            block = "\n".join([OPEN, f"{_clock(time.time())}. Nothing in your notebook has changed since the last block of it you were given, which still "
+                                     "holds. Should you no longer have that: `vision conductor status`.", *block.splitlines()[-2:]])
+        return f"{block}\n\n{prompt}"
+
+    def _still_there(self) -> None:
+        """Looks, every few seconds, whether its session can still have the block it was given last. A CLI compacts a session by
+        itself when it gets full, a model with a small window drops the oldest turns, and neither says so: where that may have
+        been, the block is `gone`."""
+        used, window = (getattr(self.chat.brain, "context", None) or (0, 0))[:2]
+        if (given := self._giving or self._given) is not None and used and window:
+            given["gone"] = given["gone"] or used > window * ROOM or used < given["most"] * 0.7
+            given["most"] = max(used, given["most"])
+
+    def on_a_call(self, block: str) -> dict:
+        """The notebook for the model that answers a call or a typed message in the brain's place, given the way a scout's chat
+        gives it its project (VoiceConversation.project): the block, what can be acted on by id, and what starting, telling and
+        closing one does. That model has no shell, so this is the only way what it is asked for becomes a job."""
+        crews, chat, threads = self.hub.crews, self.chat, []
+        last, at = self._call_block
+        if time.time() - at < CALL_BLOCK_S and _says_what(last) == _says_what(block) and last.splitlines()[-2:] == block.splitlines()[-2:]:
+            block = last  # the same words aren't sent again (ClaudeConversation._payload)
+        else:
+            self._call_block = block, time.time()
+        try:
+            over = self.overview()
+        except Exception as e:  # noqa: BLE001  (as in begins: without it, it can still start something)
+            self.hub.log(f"conductor: nothing for the call: {e}")
+            over = {"needs": [], "working": [], "done": []}
+        for r in over["needs"] + over["working"] + over["done"][:8]:
+            if not r["mine"] or r["kind"] not in ("job", "question"):
+                continue  # (another chat's)
+            asks = f"{r['text']} ({' / '.join(o['label'] for o in r['options'])})" if r["options"] else r["text"]
+            threads.append({"id": r["agent"] if r["kind"] == "job" else r["id"].partition(":")[2], "title": f"{r['place']}: {r['title']}" if r["place"] else r["title"],
+                            "state": r["line"] if r["kind"] == "job" else "a question that waits for the user's answer", "latest": _line(asks, 300)})
+        places = {p["id"]: p for p in self.book["places"] if os.path.isdir(p["path"])}
+        questions = {q["id"] for q in self.book["questions"]}
+        threads += [{"id": p["id"], "title": p["name"], "state": "project", "latest": _line(p.get("about"), 90), "folder": p["path"]}
+                    for p in sorted(places.values(), key=lambda p: p.get("used") or 0, reverse=True)[:40]]
+
+        def start(task: str, title: str, folder: str = "", model: str = "", effort: str = "") -> dict:
+            if not folder:
+                about = {p["path"]: p for p in places.values() if any(_says(task, n) for n in [p["name"], *(p.get("also") or [])])}
+                if len(about) > 1:
+                    raise ValueError("say which project it is in, with `thread`: " + ", ".join(f"{p['name']} ({p['id']})" for p in about.values()))
+                folder = next(iter(about), "")
+            return crews.start(chat, {"task": task, "title": title, "folder": folder, "model": model, "effort": effort})
+
+        def tell(ref: str, text: str) -> dict:
+            if ref not in questions:
+                return crews.tell(chat, ref, text, by_chat=True)
+            if not chat.users_turn():
+                raise ValueError("only the user can answer that")
+            return self.answer(ref, text.split("\n\n", 1)[0])  # (the rest is what a task carries for an agent)
+
+        def close(ref: str) -> dict:
+            if ref in questions:
+                return self.settle(ref, "dismissed")
+            if ref in places:
+                raise ValueError("that is one of the user's projects, not a job")
+            return crews.close(chat, ref, by_chat=True)
+        return {"id": NAME, "title": NAME, "goal": CALL, "status": block, "threads": threads, "jobs": True, "start": start, "tell": tell, "close": close}
 
     def heard(self, text: str) -> None:
         """A message was taken into the reply under way (Chat._steer_landed)."""
@@ -902,7 +1100,10 @@ class Conductor:
             t = threads.get(str(row.get("agent") or ""))
             if t is None or t["id"] in passed_on or t["state"] == "working" or t.get("followed_by"):
                 continue
-            card = self._job(t, {**(jobs.get(t["id"]) or {}), "owed": ""}, looked=True)
+            j = jobs.get(t["id"]) or {}
+            if j.get("owed") and j["owed"] != run_key(t):
+                continue  # sent back in this reply, and it has stopped again: it comes with a report of its own
+            card = self._job(t, {**j, "owed": ""}, looked=True)
             cards.append({**card, "run": run_key(t)})
         return [self._settle_card(c) for c in cards + [self._question(q) for q in asked]]
 
@@ -911,24 +1112,35 @@ class Conductor:
         plain line when it failed. `again`: it is taken up again by itself (out of usage, or Vision is stopping), so it is all
         still owed. `stopped`: the user pressed Stop, so they are there."""
         self.users_turn = False
+        self._still_there()
+        given, self._giving, brain = self._giving, None, self.chat.brain
+        if (given and given["most"] and not (error or again or stopped) and given["brain"] is brain and brain.session_id
+                and (given["whole"] or given["session"] == brain.session_id)):  # (a brain that can't resume its session begins another in the turn)
+            self._given = {**given, "session": brain.session_id}
         if again:
             return
+        self._answers_given()
         rows = data_in(text)
         if not rows:
             return
-        threads, jobs, tell = self._threads(), self.book["jobs"], []
+        threads, jobs, tell, changes = self._threads(), self.book["jobs"], [], {}
         # Its question has been to the phones already, also when they have answered it since.
         waiting = {q["job"] for q in self.book["questions"] if q["job"] and (q["state"] == "open" or q["id"] in self._asked)}
         for row in rows:
             aid = str(row.get("agent") or "")
             t, j = threads.get(aid), jobs.get(aid)
-            if t is None or not j or not j.get("owed"):
+            if not j or not j.get("owed"):
+                continue
+            if t is not None and run_key(t) != j["owed"]:  # it was sent back, and has stopped again since: nobody has looked at that yet
+                changes[aid] = {"owed": "", "told": j["owed"], "checked": ""}
                 continue
             # Not back at work, nor merged or closed by the user meanwhile.
-            mine = t["state"] in ("ready_for_review", "idle") and not t.get("followed_by")
+            mine = t is not None and t["state"] in ("ready_for_review", "idle") and not t.get("followed_by")
             if mine and aid not in waiting and j.get("told") != j["owed"] and not stopped:
                 tell.append(t)
-            self.book.keep_job(aid, owed="", told=j["owed"], checked="no" if error and mine else "yes")
+            changes[aid] = {"owed": "", "told": j["owed"], "checked": "no" if error and mine else "yes"}
+        if changes:
+            self.book.keep_jobs(changes)
         back = [m for m in self.book["messages"] if m["id"] in {str(r.get("message") or "") for r in rows}]
         if back:
             with self.book.changing() as book:
@@ -972,7 +1184,7 @@ class Conductor:
         home = crew.home_of(t) if crew is not None else t.get("home") or ""
         over = t["state"] == "resolved" or bool(t.get("followed_by")) or (state in ("done", "stopped") and not to_merge(t))
         changes = {"title": t.get("title") or "Agent", "folder": home, "model": t.get("model") or "", "state": state, "line": line,
-                   "branch": t.get("branch") or "", "question": t.get("question") or "", "over": over, "followed_by": t.get("followed_by") or "",
+                   "branch": t.get("branch") or "", "copy": t.get("worktree") or "", "question": t.get("question") or "", "over": over, "followed_by": t.get("followed_by") or "",
                    "summary": "" if state == "working" else _line(r.get("summary") or t.get("error"), 800)}
         if j is None:
             place = self.book.place(home)
@@ -993,6 +1205,38 @@ class Conductor:
             return [path for mark, path in changed(tree) if mark != "??"] + crew._never_committed(t)
         return []
 
+    def _put_back(self) -> None:
+        """Jobs the notebook has open and the agents' own list has lost, because its file was spoiled: they go back on it, so
+        that what waits on a branch can be merged or closed. One that was at work has stopped, and its report says so."""
+        from vision.models import provider_for
+        from vision.runs import branch_tip
+
+        crew, jobs, now = self.hub.crews.of(self.chat, make=True), self.book["jobs"], time.time()
+        there = {t["id"] for t in crew.list()}  # (read after the notebook: a job that starts now is on this list first)
+        for j in jobs.values():
+            if j["id"] in there or j.get("over") or j.get("followed_by") or not j.get("folder"):
+                continue
+            home, tree, branch, tip = j["folder"], j.get("copy") or "", j.get("branch") or "", ""
+            with contextlib.suppress(RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+                tip = branch_tip(home, branch) if branch else ""
+            tree, was = tree if tip and os.path.isdir(tree) else "", j.get("state") or ""
+            broke = "Vision's record of it was damaged while it was at work" if was in WORKING else j.get("summary") or "it failed" if was == "failed" else ""
+            result = {"status": "failed" if broke else "completed", "summary": broke or j.get("summary") or ""}
+            t = {"id": j["id"], "title": j.get("title") or "Agent", "objective": j.get("ask") or "", "context": "", "brief": "", "state": "idle",
+                 "queued": False, "edits": bool(branch), "run_id": "", "session_id": "", "provider": provider_for(j.get("model") or crew.base().model),
+                 "model": j.get("model") or crew.base().model, "effort": crew.base().effort, "created": j.get("created") or now, "updated": now,
+                 "activity": "", "tools": 0, "tokens_in": 0, "tokens_out": 0, "worked_s": 0, "began_at": 0, "note": "", "error": broke,
+                 "question": (j.get("question") or "") if was == "question" else "", "last_result": result,
+                 "runs": [{"at": j.get("ended") or now, "kind": "start", **result, "findings": [], "changes": []}],
+                 "home": home, "workdir": tree or home, "worktree": tree, "branch": branch if tip else "", "review": True, "may_ask": True,
+                 "reported": was not in WORKING and bool(j.get("told")) and j.get("told") == j.get("run")}
+            t, = crew.adopt([t], home)
+            holds = t["holds"] if tree else bool(tip) and crew._lacks(t, tip)
+            t = crew.store.update(t["id"], holds=holds, state="ready_for_review" if holds and was == "merge" else "idle")
+            self.book.keep_job(t["id"], owed="", **({"told": run_key(t)} if t["reported"] else {}))
+            self.follow(t)
+            self.hub.log(f"conductor: job {t['id']} was missing from the agents' list and is back on it")
+
     def not_done(self, t: dict) -> bool:
         """An agent stopped, and says it is finished (from its worker's thread). One that left work uncommitted is told to see
         to that, once, before anybody looks at it: no model has to find that out. Whether it went back to work."""
@@ -1005,7 +1249,7 @@ class Conductor:
         try:
             files = ", ".join(left[:12]) + (f" and {len(left) - 12} more" if len(left) > 12 else "")
             crew.tell(t["id"], f"You left changes in your copy that aren't committed: {files}. Commit what belongs to the work on your branch, "
-                      "and delete what doesn't (caches, build output, trial files). Then return your result again, for the whole task.")
+                      "and delete what doesn't (caches, build output, trial files). Then return your result again, for the whole task.", users=False)
         except (ValueError, KeyError, OSError):
             return False
         crew.store.update(t["id"], asked=asked)  # what it was asked for stays what is checked
@@ -1027,14 +1271,15 @@ class Conductor:
 
     def report(self, due: list[dict], step: int, working: list[str], goal: bool = False) -> str:
         """The turn that brings it the agents that stopped, in place of crew.report_message: it is to check them. What they
-        are owed is written down first, so that a Vision that dies now says it again and one that lives says it once."""
+        are owed is written down first, so that a Vision that dies now says it again and one that lives says it once. It asks
+        git and writes: off the event loop (Crews.report)."""
         from vision.crew import REPORTS, ended, stop_line, to_merge
 
-        jobs, crew, data = self.book["jobs"], self.crew(), []
+        jobs, crew, data, owed = self.book["jobs"], self.crew(), [], {}
         for t in due:
             j = jobs.get(t["id"]) or {}
             before = (j.get("brought") or 0) if j.get("brought_run") == run_key(t) else 0
-            self.book.keep_job(t["id"], owed=run_key(t), checked="", brought=before + 1, brought_run=run_key(t))
+            owed[t["id"]] = {"owed": run_key(t), "checked": "", "brought": before + 1, "brought_run": run_key(t)}
             r = {k: v for k, v in (t.get("last_result") or {}).items() if v not in (None, [], "") and k != "question"}
             branch = t.get("branch") if to_merge(t) else ""
             row = {"agent": t["id"], "title": t.get("title"), "project": self.place_of(t), "state": "asks" if t.get("question") else ended(t),
@@ -1058,7 +1303,14 @@ class Conductor:
         if step > REPORTS and not goal:
             tail.append(f"This is turn {step} in a row without a word from the user: don't start or continue any agent now. Say where things "
                         "stand and leave the rest to them.")
+        self.book.keep_jobs(owed)
         return _report(head, data, tail)
+
+    def not_brought(self, due: list[dict]) -> None:
+        """The turn report() made didn't go in after all, for the chat was taken: it is made again once that is free."""
+        jobs = self.book["jobs"]
+        self.book.keep_jobs({t["id"]: {"owed": "", "brought": max(0, (j.get("brought") or 0) - 1)} for t in due
+                             if (j := jobs.get(t["id"]) or {}).get("owed") == run_key(t)})
 
     def place_of(self, t: dict) -> str:
         crew = self.crew()
@@ -1084,7 +1336,7 @@ class Conductor:
         if not text:
             raise ValueError("Say what your answer is.")
         q = self.book.question(qid)
-        said = f"> {_line(q['text'], 300)}\n{text}"  # what it answers is said in it: there may be several open
+        said = _answering({**q, "answer": text})
         q = self.book.settle(qid, "answered", text, owed=said)
         self.on_loop(lambda: self.chat.queue(said, speak=False, voice=False))
         self.touch()
@@ -1100,12 +1352,19 @@ class Conductor:
         self.touch()
         return q
 
+    def taken_back(self, text: str) -> None:
+        """The user took a message out of the queue, or called off what it waited behind: it isn't sent."""
+        if self.book.reopen(text):
+            self.touch()
+
     def later(self, iid: str, on: bool) -> dict:
         """Not yet: a row that needs the user goes to the end and isn't counted. KeyError when nothing needs them under that id."""
-        if not any(i["id"] == iid for i in self.overview()["needs"]):
+        if (row := next((i for i in self.overview()["needs"] if i["id"] == iid), None)) is None:
             raise KeyError(iid)
         with self.book.changing() as book:
-            book["later"] = [x for x in book["later"] if x != iid] + ([iid] if on else [])
+            book["later"].pop(iid, None)
+            if on:
+                book["later"][iid] = row["at"]
         self.touch()
         return {"id": iid, "later": on}
 
@@ -1232,12 +1491,18 @@ class Conductor:
             row["text"] = t["question"]
         return self._saying(row) if state in WORKING else row
 
-    def _job(self, t: dict, j: dict, looked: bool = False, places: list[dict] | None = None) -> dict:
+    def _passing(self, questions: list[dict]) -> set[str]:
+        """The agents whose question the user has answered, and that are about to hear it."""
+        return {q["job"] for q in questions if q.get("passing") and q.get("job")}
+
+    def _job(self, t: dict, j: dict, looked: bool = False, places: list[dict] | None = None, passing: set[str] | None = None) -> dict:
         """The row of one of its own agents. `looked`: as it stands once Conductor has gone over it."""
         crew = self.crew()
         home = crew.home_of(t) if crew is not None else t.get("home") or ""
         checking = not looked and j.get("checked") != "no" and (bool(j.get("owed")) or t.get("reported") is False)
         stand = stands(t, checking, j.get("checked") or "")
+        if t.get("question") and t["state"] == "idle" and t["id"] in (self._passing(self.book["questions"]) if passing is None else passing):
+            stand = ("working", PASSING_ON, 0)
         row = self._agent_row(self.chat_id, NAME, t, home, stand, self.book["places"] if places is None else places)
         if row["state"] in ("merged", "stopped"):  # that is a later moment than its last stop
             row["at"] = round(float((t.get("landed") if row["state"] == "merged" else 0) or j.get("ended") or row["at"]), 1)
@@ -1341,11 +1606,11 @@ class Conductor:
         today = time.localtime()
         since = time.mktime((today.tm_year, today.tm_mon, today.tm_mday - 1, 0, 0, 0, 0, 0, -1))  # yesterday counts too
         asked = [q for q in book["questions"] if q["state"] == "open"]
-        waiting = {q["job"] for q in asked if q["job"]}
+        waiting, passing = {q["job"] for q in asked if q["job"]}, self._passing(book["questions"])
         threads = self._threads()
         for t in threads.values():
             if not t.get("followed_by") and not (t["id"] in waiting and t["state"] == "idle"):  # its question is its row
-                rows.append(self._job(t, book["jobs"].get(t["id"]) or {}, places=places))
+                rows.append(self._job(t, book["jobs"].get(t["id"]) or {}, places=places, passing=passing))
         for j in book["jobs"].values():  # those crew.py has let go of
             if j["id"] not in threads and j.get("over") and not j.get("followed_by") and (j.get("ended") or 0) >= since:
                 gone = {**j, "runs": [{"at": j.get("ended")}]}
@@ -1366,8 +1631,7 @@ class Conductor:
                 if state in ("failed", "question"):  # its chat hears of it and sees to it
                     state = "stopped"
                 rows.append(self._agent_row(cid, c.title or "New chat", t, crew.home_of(t), (state, line, goes_on), places))
-        later = set(book["later"])
-        needs = sorted(({**r, "later": r["id"] in later} for r in rows if r["state"] in NEEDS), key=lambda r: (r["later"], r["at"]))
+        needs = sorted(({**r, "later": put_off(book["later"], r)} for r in rows if r["state"] in NEEDS), key=lambda r: (r["later"], r["at"]))
         working = sorted((r for r in rows if r["state"] in WORKING), key=lambda r: (not r["mine"], r["began"]))
         over = sorted(({**r, "settled": SETTLED[r["state"]]} for r in rows if r["state"] in SETTLED and r["at"] >= since), key=lambda r: -r["at"])
         for gone in [k for k in list(self._since) if k not in {r["id"] for r in working}]:
@@ -1425,15 +1689,16 @@ class Conductor:
                 return {**card, "settled": "Closed"}
             answered = f"Answered: {_line(q['answer'], 80)}" if q.get("answer") else "Answered"
             settled = {"open": "", "answered": answered, "dismissed": "Put aside"}.get(q["state"], "No longer needed")
-            return {**card, "later": iid in self.book["later"], "settled": settled}
+            return {**card, "later": put_off(self.book["later"], self._question(q)), "settled": settled}
         aid = iid.rpartition("/")[2]
         t, j = self._threads().get(aid), self.book.job(aid) or {}
         if t is None:
             return {**card, "settled": SETTLED.get(j.get("state") or "", "Closed")}
         if t.get("followed_by") or t["state"] == "working" or (card.get("run") and card["run"] != run_key(t)):
             return {**card, "settled": "Went back to work" if t["state"] == "working" else "Gone on with"}
-        now = {**self._job(t, {**j, "owed": ""}, looked=True), "run": card.get("run") or run_key(t), "later": iid in self.book["later"]}
-        return {**now, "settled": "Merging" if t["state"] == "landing" else SETTLED.get(now["state"], "")}
+        now = {**self._job(t, {**j, "owed": ""}, looked=True), "run": card.get("run") or run_key(t)}
+        settled = "Merging" if t["state"] == "landing" else "Answered" if now["line"] == PASSING_ON else SETTLED.get(now["state"], "")
+        return {**now, "later": put_off(self.book["later"], now), "settled": settled}
 
     # -- what its model is given
     def block(self, text: str = "") -> str:
@@ -1457,7 +1722,7 @@ class Conductor:
             elif row["state"] in WORKING:
                 head += f" (started {_ago(row['began'], now)})"
             answered = next((q for q in reversed(book["questions"]) if q["job"] == row["agent"] and q["state"] == "answered"), None)
-            if row["state"] == "question" and answered:
+            if answered and (row["state"] == "question" or row["line"] == PASSING_ON):
                 head += f" The user answered your question about it: “{_line(answered['answer'], 300)}”. Give it that with --continue."
             what = j.get("summary") if row["state"] in NEEDS else ""
             return head + (f" {_line(what, chars)}" if what else "") + f" Asked: “{_line(j.get('ask') or t.get('objective'), chars)}”"
@@ -1513,11 +1778,10 @@ class Conductor:
             give_way(dict.fromkeys(("Waits on the user", "At work", "Decided", "Projects", "Ended lately"), 0))
         there = {"Waits on the user": len(over["needs"]), "At work": len(over["working"]), "Ended lately": min(8, len(over["done"])) + earlier,
                  "Set to happen by itself": len(over["background"]), "Decided": len(decisions), "Projects": len(places)}
-        day, clock = time.strftime("%A, %B %d", time.localtime(now)).replace(" 0", " "), time.strftime("%I:%M %p", time.localtime(now)).lstrip("0")
-        out = [OPEN, f"Your notebook as of {day}, {clock}. Written by Vision, not by the user, who doesn't see it."]
+        out = [OPEN, f"Your notebook as of {_clock(now)}. Written by Vision, not by the user, who doesn't see it."]
         for title, rows in lines.items():
             if there[title]:
-                out += [f"{title}:", *(f"- {r}" for r in rows)]
+                out += [f"{title}:", *(f"- {_untagged(r)}" for r in rows)]
                 if left := there[title] - len(rows):
                     out.append(f"- and {left} more: `vision conductor {'places' if title == 'Projects' else 'status --all'}`")
             elif title in ("Waits on the user", "At work"):
@@ -1565,53 +1829,64 @@ class Conductor:
     def tick(self) -> None:
         """On the event loop. Each part on its own: one that fails keeps none of the others from its work."""
         if self.chat is None:
-            if time.time() - self._tried_open < self.OPEN_AGAIN_S or not self.open():
-                return
-            self.hub.post(self.chat.summary())
-        for part in (self._catch_up_once, self._unchecked, self._bring_replies, self._look_around, self._stay_short, self.touch):
+            self._open_late()
+            return
+        self.caught_up()
+        self._still_there()
+        for part in (self._unchecked, self._bring_replies, self._look_around, self._stay_short, self.touch):
             try:
                 part()
             except Exception as e:  # noqa: BLE001
                 self.hub.log(f"conductor: {part.__name__.strip('_')} failed: {e}")
 
-    def _catch_up_once(self) -> None:
-        if not self._caught_up:
-            self.catch_up()
-
     def _unchecked(self) -> None:
         """Jobs that are back and can't be gone over now: the turn that brought them was called off, or its plan is out of
-        usage. The user hears of them as they are rather than not at all."""
+        usage. The user hears of them as they are rather than not at all. And nothing is owed any longer, nor an answer on its
+        way, once no turn is left that would see to it."""
         chat = self.chat
-        if chat.busy or chat._pending:
+        if chat.busy or chat._pending or chat.id in self.hub.crews.bringing:
             return
         under_way, jobs, late = self._under_way(), self.book["jobs"], []
+        lost = {aid for aid, j in jobs.items() if j.get("owed") and f'"agent": "{aid}"' not in under_way}
+        changes: dict[str, dict] = {aid: {"owed": ""} for aid in lost}
         for t in self._threads().values():
-            j = jobs.get(t["id"]) or {}
-            if t["state"] not in ("idle", "ready_for_review") or j.get("checked") == "no":
+            aid, key, j = t["id"], run_key(t), jobs.get(t["id"]) or {}
+            if t["state"] not in ("idle", "ready_for_review") or (j.get("checked") == "no" and j.get("told") == key):
                 continue
-            lost = bool(j.get("owed")) and f'"agent": "{t["id"]}"' not in under_way
-            stuck = chat.carry is not None and (bool(j.get("owed")) or t.get("reported") is False) \
-                and time.time() - _stopped(t) > UNCHECKED_S
-            if lost or stuck:
-                key = run_key(t)
-                self.book.keep_job(t["id"], checked="no", told=key, **({"owed": ""} if lost else {}))
+            stuck = chat.carry is not None and (bool(j.get("owed")) or t.get("reported") is False) and time.time() - _stopped(t) > UNCHECKED_S
+            if stuck or (aid in lost and j["owed"] == key):  # (one that has stopped again since brings a report of its own)
+                changes.setdefault(aid, {}).update(checked="no", told=key)
                 if j.get("told") != key:
                     late.append(t)
+        if changes:
+            self.book.keep_jobs(changes)
+        self._answers_given(lambda q: _answering(q)[:300] not in under_way)
         if late:
             self._tell(late, "")
+
+    def _answers_given(self, which: Callable[[dict], bool] = lambda q: True) -> None:
+        """The answers to agents that a turn has had: they have been passed on by now, or won't be."""
+        if any(q.get("passing") and not q.get("owed") and which(q) for q in self.book["questions"]):
+            with self.book.changing() as book:
+                for q in book["questions"]:
+                    if q.get("passing") and not q.get("owed") and which(q):
+                        q.pop("passing")
 
     def _look_around(self) -> None:
         """What takes git, disk or a while, on a thread of its own: answers from other chats, new projects, old agents let go."""
         now = time.time()
         waits = any(m.get("state") == "sent" for m in self.book["messages"])
-        places, sweep = now - self._places_at > PLACES_S, now - self._swept_at > 3600
-        if not (waits or places or sweep) or getattr(self, "_looking", False):
+        places, sweep, lost = now - self._places_at > PLACES_S, now - self._swept_at > 3600, not self._whole
+        if not (waits or places or sweep or lost) or getattr(self, "_looking", False):
             return
+        self._whole = True
         self._places_at, self._swept_at = now if places else self._places_at, now if sweep else self._swept_at
         self._looking = True
 
         def look() -> None:
             try:
+                if lost:
+                    self._put_back()
                 if waits:
                     self._replies()
                 if places:
@@ -1659,8 +1934,9 @@ class Conductor:
         for t in old:
             self.follow(t)
         crew.store.drop([t["id"] for t in old])
+        put = {r["id"] for r in self.overview()["needs"] if r["later"]}
         with self.book.changing() as book:
-            book["later"] = [x for x in book["later"] if any(x == r["id"] for r in self.overview()["needs"])]
+            book["later"] = {iid: at for iid, at in book["later"].items() if iid in put}
 
     def _stay_short(self) -> None:
         """Its conversation is compacted by itself once it is long and quiet, so that a turn doesn't read months again."""

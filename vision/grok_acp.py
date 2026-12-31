@@ -512,10 +512,8 @@ def run_turn(brain: "GrokBrain", prompt: str, *, on_text=None, on_status=None, o
         turn.is_error, turn.error = True, error
         if requested and not rpc.session_id:
             brain.session_id = None
-            try:
-                LAST_SESSION_FILE.unlink()
-            except FileNotFoundError:
-                pass
+            if not brain.aside:
+                LAST_SESSION_FILE.unlink(missing_ok=True)
     if rpc.session_id and (not turn.is_error or cancelled):
         brain.session_id = rpc.session_id
         brain._remember_session()

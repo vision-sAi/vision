@@ -219,7 +219,7 @@ class _Chats(unittest.TestCase):
             ("vision.failover.candidates", lambda cfg, current, tried=None: [m for m in self.models if m[0] not in {"opus"} and current not in (tried or ())]),
             ("vision.failover.back_at", lambda brain, error="", now=None: self.back),
             # What is said on a call is another model's to answer: never the real one here.
-            ("vision.cli._turn_brain", lambda brain, _conversation, voice, _text, talk=False: self.talker if voice or talk else brain),
+            ("vision.cli._turn_brain", lambda brain, _conversation, voice, _text, talk=False, **_k: self.talker if voice or talk else brain),
             ("vision.accounts.resolve", lambda provider, account: account or "main"),
             ("vision.accounts.describe", lambda provider, account: {"id": account or "main", "label": f"{account or 'me'}@example.com", "plan": "Max", "kind": "login"}),
         ):
@@ -843,7 +843,7 @@ class LimitTests(_Chats):
             chat.conversation.ask = lambda text, **k: _Turn("it is four")
             chat.queue("first", False, False)
             await self.until(lambda: chat._question is not None)
-            with patch("vision.cli._turn_brain", lambda brain, talk_to, voice, text, talk=False: talk_to if voice or talk else brain):
+            with patch("vision.cli._turn_brain", lambda brain, talk_to, voice, text, talk=False, **_k: talk_to if voice or talk else brain):
                 chat.queue("what time is it", False, True)
                 await self.idle(chat)
             self.assertEqual(self.rows(chat)[-1], ("assistant", "it is four"))
