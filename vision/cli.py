@@ -5757,6 +5757,13 @@ def project_archive(ref: str = typer.Argument(..., help="The project's id, or th
     console.print(f"archived {escape(p['title'])} [dim]({p['id']})[/dim]")
 
 
+@project_app.command("to-chat")
+def project_to_chat(ref: str = typer.Argument(..., help="The project's id, or the start of it.")):
+    """Turn a scout into an ordinary chat: its conversation, its schedule and its threads (as the chat's agents) go with it."""
+    chat = _project_call(f"{ref}/to_chat", {})["chat"]
+    console.print(f"{escape(chat.get('title') or 'It')} is a chat now [dim]({chat['chat']})[/dim]")
+
+
 @project_app.command("pause")
 def project_pause(ref: str = typer.Argument("", help="The project's id, or the start of it (default: this chat's).")):
     """Pause a project: its threads stop where they are and nothing new starts until you resume it."""

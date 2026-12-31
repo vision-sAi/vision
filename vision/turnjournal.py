@@ -402,6 +402,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     carried_at = 0.0
     replied = False  # nothing has happened since a reply that went through: a goal's check comes next
     spoke = 0.0  # when the user last said something that ran
+    told: list[str] = []  # what the model is still to be told with its next turn (server.Chat.tell_model)
     cut_at: int | None = None  # where in `history` the reply it takes up again begins: nothing has run since
     updated = meta.get("at") or time.time()
     from vision import scheduled
@@ -451,6 +452,8 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             cut_at, replied = None, False
             if unwrap_turn(text)[0] != "note" or scheduled.unwrap(text) is not None:  # (what they scheduled is their word too)
                 spoke = updated
+            if not record.get("voice"):
+                told.clear()  # the chat's own model took them in with this turn
         elif active and kind == "stop":
             active["stopped"] = True  # by the user: if Vision goes before the reply has ended, it stays stopped
         elif active and kind == "delta":
@@ -509,6 +512,10 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
                 sent_since.clear()
             for text in record.get("returned") or []:  # called off: what waited with it is handed back, not sent
                 history.extend(turn_entries(text, "", record.get("error") or "", "", [], [], []))
+        elif kind == "told":
+            told.append(record.get("text") or "")
+            if record.get("acted"):  # with something the user did that counts as their word (a scout turned into this chat)
+                spoke = updated
         elif kind == "title":
             title = record.get("title") or title  # renamed by the user, or written by titles.py (`auto`)
             title_auto = int(record.get("auto") or 0)
@@ -544,7 +551,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             "carry": carry, "carried": carried, "carried_at": carried_at, "cut_off": bool(active) or cut_at is not None,
             "active": active, "replied": replied, "limited": limited, "unsent": unsent,
             "spoken": [text for text in spoken if text in pending], "sent_since": [text for text in sent_since if text in pending],
-            "spoke": spoke}
+            "spoke": spoke, "told": [text for text in told if text]}
 
 
 def _interrupted(active: dict) -> list[dict]:

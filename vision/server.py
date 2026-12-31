@@ -848,7 +848,7 @@ class Chat:
         self._turn_task: asyncio.Task | None = None
         self.partial = ""
         self.user_text = ""
-        self.shell_notes: list[str] = []  # shell-mode commands (brain.shell_note) from the phone or a joined terminal, for the brain's next typed turn
+        self.shell_notes: list[str] = list((restored or {}).get("told") or [])  # shell-mode commands (brain.shell_note) from the phone or a joined terminal, and what tell_model left, for the brain's next typed turn
         self._shell = None  # the phone's shell-mode command while it runs (a Popen; True before it has started)
         self._started = 0.0  # when the running reply part began (summary's elapsed_ms), moved on by time spent waiting on a question
         self._asked = 0.0  # when the open question was asked: elapsed_ms holds still from here until it is answered
@@ -1007,10 +1007,15 @@ class Chat:
 
         return shellmode.stop(self._shell if self._shell is not True else None)
 
-    def tell_model(self, text: str) -> None:
+    def tell_model(self, text: str, acted: bool = False) -> None:
         """Something the user did in the app that the model should know: it goes in ahead of their next message, with the
-        commands they ran."""
+        commands they ran, also when Vision has started again by then. `acted`: it counts as their word here (the agents
+        that ended before it leave the card)."""
         self.shell_notes.append(text)
+        if acted:
+            self.spoke_at = time.time()
+        if self.journal:
+            self.journal.append("told", text=text, **({"acted": True} if acted else {}))
 
     def remind(self, text: str) -> None:
         """A reminder falling due: a line in this chat, now and when it is next opened. No model runs."""
@@ -5493,6 +5498,100 @@ class Hub:
         self.post_project(project)
         return project
 
+    async def scout_to_chat(self, pid: str) -> Chat:
+        """A scout becomes the ordinary chat it was built around. Its chat keeps the conversation and is no project's any
+        more; its schedule becomes that chat's scheduled prompt, on the same times (switched off if the scout was paused
+        or retired); its threads become the chat's agents, each with its branch and its copy of the repository (the
+        user's to merge when the scout waited for their review); and the model is told its goal, its standing
+        instructions, its rules and where its memory is. The project is retired for good and known nowhere; nothing in
+        its folder is deleted. ValueError while it is at work; KeyError when there is no such scout (or it is a chat
+        already)."""
+        from vision import scheduled
+        from vision.projects import MEMORY_FILE, effective_rules, memory_lines, rules_words
+
+        project = self.projects.get(pid)
+        if project is None:
+            raise KeyError(pid)
+        paused = project.get("status") == "paused"
+        busy = ("it's paused with work that isn't finished: resume it and let that end, or stop it, then turn it into a chat"
+                if paused else "it's working: turn it into a chat once it has stopped")
+        if pid in self._starting_scouts or self.scout_running(project):
+            raise ValueError(busy)
+        self._starting_scouts.add(pid)  # no run of it starts meanwhile
+        chat, held = None, False
+        try:
+            pt = await asyncio.to_thread(self.project_threads, project)
+            chat = await self.open_project_chat(project)
+            project = self.projects.get(pid)
+            if project is None or chat.busy or chat._pending or chat.carry is not None or any(t["state"] in ("working", "landing") for t in pt.list()):
+                raise ValueError(busy)
+            if chat.retry_at:  # (its retry would find no project to go on for)
+                raise ValueError("it's waiting for usage: turn it into a chat once it has gone on")
+            chat.busy = held = True  # before the first wait: nothing starts in it meanwhile (a thread's report, a message)
+            threads = pt.list()
+            folder = self.projects.root / pid
+            home = next((d for d in project.get("workdirs") or [] if os.path.isdir(d)), chat.workdir)
+            review = effective_rules(project)["land"] != "does"
+            # Its threads first: from here on they are the chat's, and nothing of the project can touch them.
+            crew = self.crews.of(chat, make=True)
+            await asyncio.to_thread(crew.adopt, threads, home, review)
+            with self._lock:
+                self.threads.pop(pid, None)
+            try:
+                os.replace(folder / "threads.json", folder / "threads.moved.json")
+            except OSError:
+                pass  # it never had any
+            goal, rules = str(project.get("goal") or "").strip(), str(project.get("instructions") or "").strip()
+            task = self.schedule.for_project(pid)
+            if task is not None:
+                task = self.schedule.to_chat(task["id"], chat.id, goal + (f"\n\nStanding instructions:\n{rules}" if rules else ""), project["title"],
+                                             off=project.get("status") != "active")
+            chat.set_project(None)
+            if chat.journal:
+                # A project's chat never settles in its journal how a reply that was cut off goes on: an ordinary one would
+                # take that old turn up again after a restart.
+                chat.journal.append("carry", carry=None, cut=True)
+            project = self.projects.moved(pid, chat.id) or project
+            chat.rename(project["title"])  # (kept with its journal: a scout's title wasn't)
+            name = (project.get("scout") or {}).get("name") or "a scout"
+            kept = await asyncio.to_thread(memory_lines, folder)
+            told = [f"Vision changed what this chat is, and the user knows: it was the scout “{name}” ({project['title']}) and is an ordinary chat "
+                    "from now on. No project status comes with your turns any more, and `vision thread` and `vision project` are not for "
+                    "this chat."]
+            if threads:
+                told.append(f"Its {len(threads)} thread{'s are' if len(threads) != 1 else ' is'} this chat's own agent{'s' if len(threads) != 1 else ''} now, "
+                            "under the same ids: `vision agent --list` shows them and `--continue <id> \"…\"` goes on with one."
+                            + (" Their work is the user's to merge, as it was (the Merge button in the Agents card): look it over and say what "
+                               "you found, but don't merge it." if review else " `--merge <id>` brings its work in."))
+            told.append("Work that should run beside the chat is started with `vision agent` from here on.")
+            if goal:
+                told.append(f"Its goal was: {goal}")
+            if rules:
+                told.append(f"Its standing instructions, which still hold: {rules}")
+            if limits := rules_words(project):
+                told.append(f"The user's rules for it, which still hold: {limits}.")
+            if task is not None:
+                told.append(f"Its schedule is this chat's scheduled prompt now ({scheduled.words(task)}{'' if task.get('enabled') else ', switched off'}; "
+                            "`vision scheduled` lists it).")
+            if kept:
+                told.append(f"What it remembered is in {folder / MEMORY_FILE} ({len(kept)} line{'s' if len(kept) != 1 else ''}): read it before you go on with the work.")
+            chat.tell_model(" ".join(told), acted=True)  # (what its threads did until now is behind it: the card shows what still waits)
+            came = ["its conversation", *([] if task is None else ["its schedule"] if task.get("enabled") else
+                                          [f"its schedule (switched off, as it was {'paused' if paused else 'retired'}: Coming up turns it on)"]),
+                    *(["its agents"] if threads else [])]
+            listed = ", ".join(came[:-1]) + " and " + came[-1] if len(came) > 1 else came[0]
+            chat.mark(f"This scout is a chat now. {listed[0].upper()}{listed[1:]} came with it.")
+            self.log(f"project {pid} {project['title']!r} is chat {chat.id[:4]} now ({len(threads)} threads" + (", its schedule" if task else "") + ")")
+            self.post({"type": "project_removed", "project": pid})
+            self.scheduled_changed(task)
+            return chat
+        finally:
+            self._starting_scouts.discard(pid)
+            if held:
+                chat.busy = False
+                self.post(chat.summary())
+                chat.go_on()  # a message sent meanwhile belongs after it, to the chat it is now
+
     def cancel(self) -> None:
         self.stopping = True
         self.voice_setup.stop()
@@ -6696,6 +6795,19 @@ def create_app(hub: Hub) -> FastAPI:
         except ValueError as e:
             raise HTTPException(status_code=409, detail=str(e)) from None
         return {"project": hub.view_project(project), "chat": chat.summary()}
+
+    @app.post("/projects/{ref}/to_chat", dependencies=[Depends(bearer)])
+    async def projects_to_chat(ref: str) -> dict:
+        """Turn a scout into an ordinary chat (Hub.scout_to_chat): its conversation, schedule and threads go with it.
+        409 while it is working. Answers {chat}: the chat's summary."""
+        project = project_or_404(ref)
+        try:
+            chat = await hub.scout_to_chat(project["id"])
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"no project {ref!r}") from None
+        except (ValueError, ProjectGone) as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+        return {"chat": chat.summary()}
 
     @app.post("/projects/{ref}/pause", dependencies=[Depends(bearer)])
     async def projects_pause(ref: str) -> dict:

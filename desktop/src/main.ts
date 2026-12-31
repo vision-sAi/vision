@@ -2579,6 +2579,13 @@ scouts.setHost({
   },
   pickFolder: (anchor, pick) => folderMenu(anchor, "", pick),
   showBoard: () => act("agents"),
+  openChat: (chat) => {
+    // Its `project_removed` frame may still be on its way: it is no scout's chat from here on.
+    projects = projects.filter((x) => x.chat !== chat);
+    scouts.setCurrent(null);
+    view = "chat";
+    if (chats.has(chat)) select(chat); else drawAll();
+  },
   changed: () => { drawSidebar(); drawScout(); },
 });
 agents.onRedraw(() => { drawSidebar(); if (view === "scout") { drawScout(); drawThreads(); drawDock(); } });

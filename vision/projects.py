@@ -31,6 +31,10 @@ finishing never restarts the brain's process. Archiving (retiring) hides a proje
 its chat its own, so making it active again brings it back as it was; nothing on disk is deleted. Deleting
 (`delete`, a retired project only) takes its folder away for good. An empty model setting means the chat's own.
 
+A scout can be turned into an ordinary chat (Hub.scout_to_chat): its chat stops being a project's, its schedule
+becomes that chat's scheduled prompt and its threads the chat's agents. The project is then retired for good
+(`moved_to`: the chat) and no longer loaded; its folder stays, with threads.json renamed threads.moved.json.
+
 Beside project.json: threads.json (runs.py), memory.md (the project memory: one dated fact a line, fed
 by the threads' `decisions` and by the coordinator), library.json (library.py's project index) and
 activity.jsonl (what its threads did, one event a line, the last ACTIVITY_KEEP of them: `log_activity`) and
@@ -261,6 +265,20 @@ def effective_rules(project: dict | None) -> dict[str, str]:
     settings = clean_settings({}, (project or {}).get("settings"))
     leash = "checkins" if settings["leash"] == "on_call" else settings["leash"]
     return {a: settings["rules"].get(a) or DEFAULT_RULES.get(a) or spec["defaults"][leash] for a, spec in ACTIONS.items()}
+
+
+def rules_words(project: dict | None) -> str:
+    """What a scout left to the user or never did, as instructions ("" when it did everything itself): "merge finished
+    work into the main branch only when the user tells you to; never push or open a pull request"."""
+    said = []
+    for action, rule in effective_rules(project).items():
+        label = ACTIONS[action]["label"]
+        label = label[0].lower() + label[1:]
+        if rule == "asks":
+            said.append(f"{label} only when the user tells you to")
+        elif rule == "never":
+            said.append(f"never {label}")
+    return "; ".join(said)
 
 
 def goes_alone(project: dict | None) -> bool:
@@ -1385,7 +1403,7 @@ class ProjectStore:
                 data = json.loads((folder / "project.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if isinstance(data, dict) and data.get("id") == folder.name and data.get("goal"):
+            if isinstance(data, dict) and data.get("id") == folder.name and data.get("goal") and not data.get("moved_to"):
                 data["settings"] = clean_settings({}, data.get("settings"))
                 if not data.get("modes") and data["settings"]["leash"] == "autonomous":
                     data["settings"] = clean_settings({"leash": "checkins"}, data["settings"])
@@ -1484,6 +1502,18 @@ class ProjectStore:
             project["updated"] = time.time()
             self._save(project)
             return dict(project)
+
+    def moved(self, pid: str, chat_id: str) -> dict | None:
+        """The project is a chat now (Hub.scout_to_chat): retired for good, and that chat is no longer its own. Its folder
+        stays as it is, so nothing it kept is lost, but the store knows it no more: it is in no list and behind no door
+        (a client that still holds it can neither open, edit nor resume it)."""
+        with self._lock:
+            project = self._projects.get(pid)
+            if project is None:
+                return None
+            project.update(status="archived", chat="", moved_to=chat_id, updated=time.time())
+            self._save(project)
+            return dict(self._projects.pop(pid))
 
     def delete(self, pid: str) -> dict | None:
         """Gone for good: out of the store and its folder (memory, threads, activity, approvals) deleted.

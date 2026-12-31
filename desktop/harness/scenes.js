@@ -1771,6 +1771,28 @@
       { wait: 100, check: "one that hasn't begun says it's waiting", fn: () => document.querySelectorAll(".running-row").length === 2 && document.querySelector(".running-threads").textContent.includes("Waiting to start") },
     ] },
 
+    // A scout turned into an ordinary chat: asked once in its menu, then it is a chat among the others, with its schedule and its work.
+    "scout-to-chat": { ...base, http: { ...SCOUT_HTTP,
+      "GET projects/p1": () => { if (window.__moved) throw "404 that scout is a chat now"; return PROJECTS[0]; },
+      "POST projects/p1/to_chat": () => {
+        window.__moved = true;
+        const now_ = { ...CHATS.find((c) => c.chat === "sc1"), project: "", scheduled: [{ id: "k1", title: "Vision desktop app", words: "every day at 8 AM", next: TONIGHT + 8 * 3600 + 60 }],
+          crew: [DONE({ id: "t-review", title: "Add notifications for finished replies" })] };
+        window.__frame(now_);
+        window.__frame({ type: "project_removed", project: "p1" });
+        return { chat: now_ };
+      },
+    }, steps: [
+      openAtlas,
+      { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+      { wait: 80, check: "a scout's menu offers it", fn: () => [...document.querySelectorAll("#popover .menu-item")].some((b) => b.textContent === "Turn into a chat") },
+      { run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Turn into a chat").click() },
+      { wait: 80, check: "and asks first, saying what comes along", fn: () => /Its conversation, its schedule and its work come along/.test(document.querySelector("#popover .menu-confirm-text").textContent) && !window.__http.some((r) => r.path === "projects/p1/to_chat") },
+      { run: () => [...document.querySelectorAll("#popover .menu-confirm-row button")].find((b) => b.textContent === "Turn into a chat").click() },
+      { wait: 400, check: "then it is a chat among the chats, and the scout is gone", fn: () => { const rows = [...document.querySelectorAll(".chat-item")]; const mine = rows.find((r) => r.textContent.includes("Vision desktop app")); return !!mine && !mine.classList.contains("scout") && mine.classList.contains("active") && !document.querySelector(".chat-item.scout.active") && ![...document.querySelectorAll(".chat-item.scout")].some((r) => r.textContent.includes("Atlas")); } },
+      { check: "on screen as one, with its schedule on its row and at the top", fn: () => document.querySelector("#chat-title").textContent === "Vision desktop app" && document.querySelector("#chat-sched").textContent === "Every day at 8 AM" && !!document.querySelector(".chat-item.active .chat-sched") && document.querySelector("#scout-head").hidden },
+      { check: "and its work to merge on the card", fn: () => /1 to merge/.test(pillText()) },
+    ] },
     checkin: { ...base, http: SCOUT_HTTP, steps: [
       openAtlas,
       { check: "a scout whose thread is working has no Run now", fn: () => !document.querySelector(".scout-head .run-now") },

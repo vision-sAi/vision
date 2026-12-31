@@ -174,6 +174,20 @@ class Crew(ProjectThreads):
     def _over(self) -> bool:
         return self.project["status"] == "archived"
 
+    def adopt(self, threads: list[dict], home: str, review: bool = False) -> list[dict]:
+        """A scout's threads become this chat's agents (Hub.scout_to_chat): each as it stands, with its branch and its copy
+        of the repository where they are. None of them is at work: the scout had to be idle. `review`: the scout left
+        merging to the user, so the chat's model doesn't merge these either (Crews.merge)."""
+        mine = []
+        for t in threads:
+            # (Where it stood among a scout's backup models means nothing here: an agent stays on the model it has.)
+            t = {**t, "project": self.project["id"], "home": t.get("home") or home, "own": bool(t.get("branch")),
+                 "home_model": "", "home_effort": "", "next_model": "", "next_effort": "", **({"review": True} if review else {})}
+            t["holds"] = self._holds(t, t["state"] == "ready_for_review")
+            mine.append(t)
+        self.store.adopt(mine)
+        return mine
+
     def _again(self, thread: dict) -> dict:
         return {"model": thread["model"], "effort": thread["effort"], "own": thread.get("own", True), "account": thread.get("account")}
 
@@ -668,10 +682,14 @@ def report_message(due: list[dict], step: int, working: list[str], goal: bool = 
         branch = t.get("branch") if to_merge(t) else ""  # (one that failed can have work there too)
         data.append({k: v for k, v in {
             "agent": t["id"], "title": t.get("title"), "state": ended(t), "branch": branch or None,
+            "merge": "the user's to do: it waits for their review" if branch and t.get("review") else None,
             "folder": t.get("workdir"), "note": t.get("note") or None, "error": t.get("error") or None,
             "result": {k: v for k, v in (t.get("last_result") or {}).items() if v not in (None, [], "")} or None}.items() if v is not None})
     tail = ["This is from Vision, not the user's words. Check what came back before you rely on it."]
-    if any(d.get("branch") for d in data):
+    if any(d.get("merge") for d in data):
+        tail.append("Where it says the merge is the user's to do, look the work over and tell them what you found, but leave it unmerged: "
+                    "it has a Merge button in the Agents card.")
+    if any(d.get("branch") and not d.get("merge") for d in data):
         tail.append("Work on a branch isn't in the user's folder yet: look it over (`git diff HEAD...<branch>`), then bring it in with "
                     "`vision agent --merge <id>` (files it made for the user come along), or say what to change with `vision agent --continue <id> \"message\"`. Leave it unmerged when "
                     "the user wants to look first: it has a Merge button in the Agents card.")
@@ -785,6 +803,9 @@ class Crews:
         before = self.find(chat, ref)
         if by_chat and gone(before) and (before.get("closed_by_user") or 0) > chat.spoke_at:
             raise ValueError("the user closed it without merging: leave it, unless they ask for it")
+        if by_chat and before.get("review"):
+            raise ValueError("this one is the user's to merge (it is from a scout that waited for their review): it has a Merge button "
+                             "in the Agents card")
         t = self.of(chat).land(before["id"], pulls=not by_chat)
         if before.get("landed"):
             return t
