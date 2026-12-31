@@ -50,7 +50,7 @@ class FakeWorker:
         self.prompts.append(json.loads(prompt))
         step = self.script.pop(0) if self.script else DONE
         if isinstance(step, threading.Event):
-            self.session_id = self.session  # a real worker has its session from its first event
+            self.on_session(self.session)  # a real worker says its session at its first event
             if on_tool:
                 on_tool(SimpleNamespace(name="Bash", detail="pytest -q"))
             step.wait(5)

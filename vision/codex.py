@@ -248,6 +248,7 @@ class CodexBrain:
     """Same interface as the Claude brain so the CLI does not care which one is thinking."""
 
     provider = "codex"
+    on_session = None  # called with its session once the provider has given it, long before the turn is over
 
     def __init__(self, cfg: BrainConfig, voice_mode: bool = False, session_id: str | None = None):
         self.cfg = cfg
@@ -354,7 +355,7 @@ class CodexBrain:
             provider="codex", sandbox=sandbox, denied_tools=self.cfg.denied_tools, mode=self.cfg.mode,
             weather=weather_ready(self.cfg), project=getattr(self, "project_prompt", ""),
             folder=for_brain(self.workdir, self.cfg), ask_tools=getattr(self.cfg, "ask_tools", None),
-            opened=open_providers(self.cfg.denied_tools),
+            opened=open_providers(self.cfg.denied_tools), crew=bool(getattr(self, "chat_id", "")),
         )
 
     def _transport(self) -> str:
@@ -451,7 +452,7 @@ class CodexBrain:
             return run_turn(self, prompt, on_text=on_text, on_status=on_status, on_agent=on_agent, on_tool=on_tool)
         from vision.brain import Turn, brain_env, inject_handoff, turn_denied
 
-        env = brain_env("codex", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self))
+        env = brain_env("codex", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self), agent=getattr(self, "agent_ref", ""))
         turn = Turn(session_id=self.session_id, model=self.cfg.model or None)
         prompt = inject_handoff(self, prompt)
         requested = self.session_id
@@ -499,6 +500,8 @@ class CodexBrain:
                         # Codex could not find the thread and quietly started a new one.
                         last_error = "previous conversation not found; started a new one"
                     turn.session_id = tid or turn.session_id
+                    if self.on_session and tid:
+                        self.on_session(tid)
                 elif t == "turn.started":
                     turn_id = ev.get("turn_id") or turn_id
                 elif t in ("item.started", "item.updated", "item.completed") and codex_item(subs, ev.get("item", {}), t == "item.completed"):

@@ -397,7 +397,7 @@ def run_turn(brain: "GrokBrain", prompt: str, *, on_text=None, on_status=None, o
         return None  # ask_user_question, plan-mode tools: headless turned them off; refused here
 
     sandbox = sandbox_for(brain.cfg)
-    env = brain_env("grok", getattr(brain, "chat_id", ""), denied=turn_denied(brain))
+    env = brain_env("grok", getattr(brain, "chat_id", ""), denied=turn_denied(brain), agent=getattr(brain, "agent_ref", ""))
     env["GROK_SANDBOX"] = sandbox
     cmd = [brain.grok, "agent", "--no-leader"]
     if model:
@@ -441,6 +441,8 @@ def run_turn(brain: "GrokBrain", prompt: str, *, on_text=None, on_status=None, o
             if not rpc.session_id:
                 rpc.session_id = rpc.call("session/new", setup, notification, request).get("sessionId")
         turn.session_id = rpc.session_id or turn.session_id
+        if brain.on_session and rpc.session_id:
+            brain.on_session(rpc.session_id)
         state["prompting"] = True
         with rpc.lock:
             rpc.taking = True

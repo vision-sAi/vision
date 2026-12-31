@@ -11,6 +11,7 @@ export interface AgentsHost {
   toast: (text: string) => void;
   projectName: (p: Json) => string;
   projects: () => Json[];
+  chats: () => Json[];
   openChat: (chat: string) => void;
   /** The board's counts changed (the sidebar badge). */
   changed: () => void;
@@ -122,6 +123,10 @@ export function counts(): { working: number; review: number } {
     else if (REVIEW.includes(t.state)) working++;
     else if (WORKING.includes(t.state) || t.queued) working++;
   }
+  for (const c of host.chats()) for (const a of c.crew ?? []) {
+    if (mergeable(a)) review++;
+    else if (a.state === "working") working++;
+  }
   return { working, review };
 }
 
@@ -140,8 +145,14 @@ export function ago(ts: number): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
-function clock(ts: number): string {
+export function clock(ts: number): string {
   return new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** When something goes on by itself ("4:10 PM", with the day when it isn't today, or the date when it's a week off). */
+export function whenAt(ts: number): string {
+  const then = new Date(ts * 1000), days = Math.round((new Date(then).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 86400000);
+  return days <= 0 ? clock(ts) : `${then.toLocaleDateString([], days < 7 ? { weekday: "short" } : { month: "short", day: "numeric" })} ${clock(ts)}`;
 }
 
 function span(seconds: number): string {
@@ -201,7 +212,7 @@ export function runningIn(pid: string): Json[] {
 /** What a running thread is doing, in a few words. */
 export function doing(t: Json): string {
   if (offline) return "Reconnecting…";
-  if (t.retry_at) return "Usage limit · retry at " + clock(t.retry_at);
+  if (t.retry_at) return "Usage limit · retry at " + whenAt(t.retry_at);
   if (t.next_model) return "Switching model";
   if (t.paused) return "Paused";
   if (t.queued) return "Waiting to start";
@@ -318,7 +329,7 @@ export function reviewCard(t: Json): HTMLElement {
     row.append(a);
   }
   const close = el("button", "chip-btn review-close", "Close") as HTMLButtonElement;
-  close.title = t.branch ? "Put it away without merging. Its branch is kept" : "Put it away";
+  close.title = t.branch ? "Put it away without merging. Its work stays on its branch" : "Put it away";
   close.onclick = () => finishReview(t, "resolve");
   if (manual(t) && !busy) row.append(close);
   card.append(row);
@@ -339,29 +350,32 @@ export function draw(box: HTMLElement) {
 
   const all = [...threads.values()].filter((t) => t.state !== "resolved").sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
   // Four columns, always in the same places once anything runs; the dot by each title says its kind.
-  const lane = (title: string, tone: string, list: Json[], empty: string) => {
+  const crew = host.chats().flatMap((c) => (c.crew ?? []).map((a: Json) => ({ chat: c, a })));
+  const lane = (title: string, tone: string, list: Json[], empty: string, own: (a: Json) => boolean = () => false) => {
     const section = el("section", `lane tone-${tone}`);
     const head = el("div", "lane-head");
-    head.append(el("h3", "", title), el("span", "lane-count", String(list.length)));
+    const mine = crew.filter((x) => own(x.a));
+    head.append(el("h3", "", title), el("span", "lane-count", String(list.length + mine.length)));
     section.append(head);
     const grid = el("div", "thread-grid");
+    for (const x of mine) grid.append(crewCard(x.chat, x.a));
     for (const t of list) grid.append(threadCard(t));
-    if (!list.length) grid.append(el("p", "dim small lane-empty", empty));
+    if (!list.length && !mine.length) grid.append(el("p", "dim small lane-empty", empty));
     section.append(grid);
     lanes.append(section);
   };
-  if (all.length) {
-    lane("Ready for review", "ready", all.filter(t => t.state === "ready_for_review" && manual(t)), "Nothing to look at yet.");
-    lane("Working", "busy", all.filter((t) => t.state === "landing" || (t.state === "ready_for_review" && !manual(t)) || WORKING.includes(t.state) || (t.queued && !REVIEW.includes(t.state))), "Nothing running.");
-    lane("Idle", "idle", all.filter((t) => t.state === "idle" && !t.queued), "Finished, with nothing to merge.");
+  if (all.length || crew.length) {
+    lane("Ready for review", "ready", all.filter(t => t.state === "ready_for_review" && manual(t)), "Nothing to look at yet.", mergeable);
+    lane("Working", "busy", all.filter((t) => t.state === "landing" || (t.state === "ready_for_review" && !manual(t)) || WORKING.includes(t.state) || (t.queued && !REVIEW.includes(t.state))), "Nothing running.", (a) => a.state === "working");
+    lane("Idle", "idle", all.filter((t) => t.state === "idle" && !t.queued), "Finished, with nothing to merge.", (a) => a.state !== "working" && !mergeable(a));
   }
 
   const history = [...threads.values()].filter(t => t.state === "resolved").sort((a, b) => b.updated - a.updated);
   if (history.length) lane("Finished", "idle", history, "");
-  if (!all.length && !history.length) {
+  if (!all.length && !history.length && !crew.length) {
     const empty = el("div", "board-empty");
     empty.append(icon("Bot", 28), el("h3", "", "No agents running"),
-      el("p", "dim", "This is what your scouts' threads are doing: work that runs in the background, on this computer, while you do something else. Send a scout from the sidebar to get one going."));
+      el("p", "dim", "Work that runs in the background, on this computer, while you do something else shows here: agents your chats start, and your scouts'. Ask for something big in a chat to get one going."));
     lanes.append(empty);
   }
 
@@ -396,6 +410,20 @@ function threadCard(t: Json): HTMLElement {
   where.append(icon("Layers", 12), document.createTextNode(project ? host.projectName(project) : t.project));
   card.append(top, el("div", "thread-title", t.title || t.objective || "Thread"), el("div", "thread-line", lineOf(t)), where);
   card.onclick = () => openThread(t);
+  return card;
+}
+
+/** A chat's own agent on the board: it opens its chat, where its row is. */
+function crewCard(c: Json, a: Json): HTMLElement {
+  const tone = a.state === "failed" ? "ask" : mergeable(a) ? "ready" : a.state === "working" ? "busy" : "idle";
+  const card = el("button", `thread-card tone-${tone}`);
+  const top = el("div", "thread-top");
+  top.append(el("span", "thread-when dim small", ago(a.updated ?? 0)));
+  const where = el("div", "thread-project dim small");
+  where.append(icon("MessageSquare", 12), document.createTextNode(c.title || "Chat"));
+  card.append(top, el("div", "thread-title", a.title || "Agent"),
+    el("div", "thread-line", a.state === "working" ? crewWaits(a) || a.activity || "Working" : a.error || a.summary || (a.merged ? "Merged" : "Finished")), where);
+  card.onclick = () => host.openChat(c.chat);
   return card;
 }
 
@@ -680,6 +708,130 @@ export function openThread(thread: Json) {
   refresh();
   box.tabIndex = -1;
   box.focus();
+}
+
+// ---------------------------------------------------------------- a chat's own agents (vision/crew.py)
+
+const crewDoing = new Map<string, string>();  // "<chat>/<agent>" → what was asked of it and isn't done
+const crewNo = new Map<string, string>();     // …and why its merge didn't go through
+const crewOf = (chat: string, id: string): Json | undefined =>
+  host.chats().find((c) => c.chat === chat)?.crew?.find((a: Json) => a.id === id);
+
+export const crewBusy = (chat: string, a: Json): string => crewDoing.get(key(chat, a.id)) ?? (a.merging ? "Merging…" : "");
+export const crewRefused = (chat: string, a: Json): string => (mergeable(a) ? crewNo.get(key(chat, a.id)) ?? "" : "");
+/** It has stopped, finished or not, with work on its branch that isn't in the folder it came from. */
+export const mergeable = (a: Json): boolean => a.to_merge ?? a.state === "review";
+/** Why one that is to work isn't at it right now, "" when it is. */
+export const crewWaits = (a: Json): string => (a.state !== "working" ? "" : a.retry_at * 1000 > Date.now() ? `Out of usage, goes on at ${whenAt(a.retry_at)}` : a.queued ? "Waits for one of the others" : "");
+
+/** Merge a finished agent's work, or put it away. Its row changes when the server says it has (a `crew` frame). */
+export async function finishAgent(chat: string, a: Json, what: "merge" | "close"): Promise<boolean> {
+  const k = key(chat, a.id);
+  if (crewDoing.has(k)) return false;
+  crewDoing.set(k, what === "merge" ? "Merging…" : "Closing…");
+  crewNo.delete(k);
+  host.changed();
+  let ok = true;
+  try {
+    await host.http("POST", `chats/${chat}/agents/${a.id}/${what}`, undefined, {});
+    host.toast(`${what === "merge" ? "Merged" : "Closed"} “${a.title || "Agent"}”`);
+  } catch (e) {
+    ok = false;
+    crewNo.set(k, String(e).replace(/^Error: /, "").replace(/^not (landed|merged): /, "Not merged: "));
+  }
+  crewDoing.delete(k);
+  host.changed();
+  page?.refresh();
+  return ok;
+}
+
+/** A chat's agent in full: what it was asked, its steps, its result and the files it changed. What to do next is said
+ *  to the chat, so there's no message box here. */
+export function openAgent(chat: string, id: string) {
+  page?.close();
+  const first = crewOf(chat, id);
+  if (!first) return;
+  const box = el("section", "thread-page");
+  const head = el("header", "thread-heading");
+  const back = el("button", "icon-btn thread-back");
+  back.title = "Back";
+  back.append(icon("ChevronRight", 20));
+  const titles = el("div", "thread-titles"), status = el("div", "dim small"), actions = el("div", "thread-actions");
+  titles.append(el("h2", "", first.title || "Agent"), status);
+  head.append(back, titles, actions);
+  const body = el("div", "thread-body"), asked = el("div", "thread-history"), progress = el("div", "thread-progress"), result = el("div", "thread-result");
+  body.append(asked, progress, result);
+  box.append(head, body);
+  document.getElementById("main")!.append(box);
+  const task = el("div", "thread-request");
+  task.append(markdown(first.task || first.title || ""));
+  asked.append(task);
+  // The card has the start of what it was asked; here is all of it.
+  host.http("GET", `chats/${chat}/agents/${id}`).then((full) => { if (full?.task && box.isConnected) task.replaceChildren(markdown(full.task)); }).catch(() => {});
+
+  const timer = window.setInterval(() => showStatus(crewOf(chat, id)), 1000);
+  const close = () => { clearInterval(timer); box.remove(); page = undefined; };
+  back.onclick = close;
+  box.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  function showStatus(a?: Json) {
+    if (!a) return;
+    const word = crewBusy(chat, a) || (offline ? "Reconnecting…" : a.merged ? "Merged" : crewWaits(a) ? crewWaits(a)
+      : ({ working: "Working", review: "Ready to merge", finished: "Done", failed: "Couldn't finish", stopped: "Stopped" } as Record<string, string>)[a.state]);
+    const time = (a.worked_s ?? 0) + (a.began_at && !a.queued ? Math.max(0, Date.now() / 1000 - a.began_at) : 0);
+    status.textContent = [word, a.model, time >= 1 && lasted(time)].filter(Boolean).join(" · ");
+  }
+  let previous = "";
+  const lines = (title: string, list: string[]) => {
+    if (!list?.length) return;
+    const part = el("div");
+    part.append(el("b", "", title), markdown(list.map((x) => `- ${x}`).join("\n")));
+    result.append(part);
+  };
+  function refresh() {
+    const a = crewOf(chat, id);
+    if (!a) { close(); return; } // put away, or the next message took it off the card
+    showStatus(a);
+    const busy = crewBusy(chat, a), no = crewRefused(chat, a);
+    const sig = JSON.stringify([a.state, a.steps, a.summary, a.error, a.note, a.merged, a.to_merge, busy, no]);
+    if (sig === previous) return;
+    previous = sig;
+    actions.replaceChildren();
+    if (mergeable(a) && !busy) {
+      const merge = el("button", "primary land", "Merge"), put = el("button", "chip-btn bordered", "Close");
+      merge.onclick = () => finishAgent(chat, a, "merge");
+      put.title = "Put it away without merging. Its work stays on its branch";
+      put.onclick = () => finishAgent(chat, a, "close");
+      actions.append(put, merge);
+    }
+    progress.replaceChildren();
+    if (a.state === "working") for (const s of a.steps ?? []) progress.append(el("div", "dim", String(s)[0].toUpperCase() + String(s).slice(1)));
+    const open = result.querySelector("details")?.open;
+    result.replaceChildren();
+    if (a.state === "working") return;
+    if (no) result.append(el("div", "reply-error", no));
+    if (a.error) result.append(el("div", a.state === "stopped" ? "dim" : "reply-error", a.error));
+    if (a.summary && a.summary !== a.error) result.append(markdown(a.summary));
+    lines("Changed", a.changes);
+    lines("Checked", a.checks);
+    lines("Found", a.findings);
+    if (mergeable(a)) {
+      const files = document.createElement("details");
+      files.append(el("summary", "dim", "File changes"));
+      files.ontoggle = () => { if (files.open && files.childElementCount === 1) drawChanges(files, `chats/${chat}/agents/${id}`); };
+      files.open = !!open;
+      result.append(files);
+    }
+  }
+  page = { close, refresh, origin: host.origin() };
+  refresh();
+  box.tabIndex = -1;
+  box.focus();
+}
+
+/** A chat's agents changed: why one couldn't be merged is forgotten once it has moved on, and an open page follows. */
+export function onCrew() {
+  for (const c of host.chats()) for (const a of c.crew ?? []) if (!mergeable(a) && !a.merging) crewNo.delete(key(c.chat, a.id));
+  page?.refresh();
 }
 
 async function drawChanges(pane: HTMLElement, base: string) {

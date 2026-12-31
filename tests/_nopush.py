@@ -8,7 +8,7 @@ test_push.py takes the real `send` back from REAL_SEND."""
 import tempfile
 from pathlib import Path
 
-from vision import config, liveactivity, projects, push, titles
+from vision import config, crew, liveactivity, projects, push, titles
 
 REAL_SEND = push.send
 _DIR = tempfile.TemporaryDirectory(prefix="vision-nopush-")
@@ -20,3 +20,4 @@ titles.ask = lambda *a, **kw: None  # …and off the real models: no chat here i
 liveactivity.TOKENS = Path(_DIR.name) / "live_activity.json"
 config.MACHINE_ID_FILE = Path(_DIR.name) / "machine_id"  # hello and push name one
 projects.STORE_DIR = Path(_DIR.name) / "projects"  # …and off the real projects and threads
+crew.CREW_DIR = Path(_DIR.name) / "chat-agents"  # …and off the real chats' agents

@@ -97,8 +97,9 @@ _WORDS = {
 def prompt(why: str, text: str) -> str:
     """The turn that takes a cut-off reply up again: its first line is what the chat shows, as a note."""
     line, cause = _WORDS[why]
-    return (f"{PREFIX}{line}\n{OPEN}\nThis is from Vision, not the user's words. Your last reply was cut off: {cause}. Agents and background "
-            "commands you had running most likely stopped with it: look before you start one again. First look at what is already done "
+    return (f"{PREFIX}{line}\n{OPEN}\nThis is from Vision, not the user's words. Your last reply was cut off: {cause}. Your own subagents and "
+            "background commands most likely stopped with it: look before you start one again. Agents of `vision agent` go on by themselves and "
+            "report back here. First look at what is already done "
             f"(files, commits, what was sent), so nothing is done twice, then finish it. If it turns out to be finished, say so in a line.\n\n{ASKED}{text}\n{CLOSE}")
 
 

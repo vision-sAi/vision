@@ -4085,22 +4085,100 @@ def talk(
     chat(speak=False, model=model, effort=effort, voice=voice, cont=cont, talk=True, ptt=ptt)
 
 
-# ---------------------------------------------------------------- agents on another subscription
+# ---------------------------------------------------------------- a chat's agents
 @app.command()
 def agent(
     task: list[str] = typer.Argument(None, help="What it should do, as you would brief someone. Omit to read from stdin."),
-    model: str = typer.Option("", "--model", "-m", help="The model it runs on (e.g. gpt-6.3-astra); its subscription pays."),
+    model: str = typer.Option("", "--model", "-m", help="The model it runs on (default: the chat's); its subscription pays."),
     effort: Optional[str] = typer.Option(None, "--effort", help="Reasoning effort (model-dependent)."),
     title: str = typer.Option("", "--title", "-t", help="A short name (default: from the task)."),
-    folder: str = typer.Option("", "--dir", "-d", help="The folder it works in (default: this one)."),
-    go_on: str = typer.Option("", "--continue", "-c", help="The id of an agent that has stopped: go on with it."),
+    folder: str = typer.Option("", "--dir", "-d", help="The folder it works in, or whose repository it gets a copy of (default: this one)."),
+    go_on: str = typer.Option("", "--continue", "-c", help="An agent's id: steer it while it works, or give it more to do once it stopped."),
+    read: bool = typer.Option(False, "--read", help="It only looks: no copy of the repository, nothing changed."),
+    here: bool = typer.Option(False, "--here", help="It works in the folder itself, not in a copy of its own."),
+    wait: bool = typer.Option(False, "--wait", help="Stay until it stops and print its report, instead of having it come to the chat."),
+    listed: bool = typer.Option(False, "--list", help="The chat's agents and how each stands."),
+    merge: str = typer.Option("", "--merge", help="An agent's id: bring its branch into the folder it came from."),
+    stop_one: str = typer.Option("", "--stop", help="An agent's id: stop it; it can be continued."),
+    close: str = typer.Option("", "--close", help="An agent's id: put it away. A branch with unmerged work is kept."),
 ):
-    """An agent on another subscription, for the chat that starts it: it works the task and prints its report."""
-    from vision import chatagents
+    """An agent for the chat that starts it: it works the task on its own, and its report comes back to the chat."""
+    from vision import chatagents, crew
+
+    if os.environ.get("VISION_AGENT"):
+        raise SystemExit(chatagents.NESTED)
+    chat = os.environ.get("VISION_CHAT", "")
+
+    def ask(path: str = "", body: dict | None = None):
+        """The chat's `vision serve` (None: this chat isn't one of its own, or it is an older Vision)."""
+        from vision.remote import running_server
+
+        if not chat or running_server() is None:
+            return None
+        # Copying or merging a big repository takes as long as it takes (runs.GIT_LONG_S).
+        return _serve_call(f"/chats/{chat}/agents{path}", body, timeout=30 if body is None else 2000, none_on=(404, 405))
+
+    for ref, what, said in ((merge, "merge", "merged"), (stop_one, "stop", "stopping"), (close, "close", "closed")):
+        if ref:
+            found = ask(f"/{ref}/{what}", {"by": "chat"})
+            if found is None:
+                raise SystemExit(f"no agent {ref}")
+            print(f"agent {found['id']} {said}" + (f": {found['note']}" if found.get("note") else ""))
+            return
+    if listed:
+        for a in ask() or []:
+            print(crew.line_of(a))
+        return
 
     text = (" ".join(task) if task else sys.stdin.read()).strip()
     if not text:
         raise SystemExit("say what it should do")
+    if go_on and not chatagents.ID.match(go_on if go_on.startswith("plan-") else f"plan-{go_on}"):
+        found = ask(f"/{go_on}/tell", {"text": text})
+        if found is None:
+            raise SystemExit(f"no agent {go_on} to continue")
+        _crew_going(ask, found, wait, "is on it")
+        return
+    if not go_on:
+        if folder and not Path(folder).expanduser().is_dir():
+            raise SystemExit(f"no folder {folder}")
+        body = {"task": text, "title": title, "model": model, "effort": effort or "", "folder": str(Path(folder or os.getcwd()).expanduser().resolve()),
+                "edits": not read, "own": not here}
+        found = ask("", body)
+        if found and not found.get("threads"):
+            _crew_going(ask, found, wait, "started")
+            return
+    _agent_here(text, model, effort, title, folder, go_on)
+
+
+def _crew_going(ask, found: dict, wait: bool, verb: str) -> None:
+    """What `vision agent` says of an agent that is under way in the chat's `vision serve`: with `wait`, its report once it stops."""
+    from vision import crew
+
+    where = f"in a copy of the repository, on the branch {found['branch']}" if found.get("branch") else f"in {found.get('folder')}"
+    print(f"agent {found['id']} {verb}, on {found['model']}, {where}" + (f" ({found['note']})" if found.get("note") else ""), flush=True)
+    if not wait:
+        waits = crew.waits_for(found)
+        print("Its report comes to this chat as a message: don't wait for it." + (f" Right now it is {waits}." if waits else ""))
+        return
+    ref = found["id"]
+    while found["state"] == "working":
+        time.sleep(3)
+        try:
+            found = ask(f"/{ref}?wait=1")
+        except SystemExit:  # Vision is restarting: the agent goes on with it
+            found = None
+        if found is None:
+            raise SystemExit("Vision went away while it was working. It goes on when Vision is back, and its report comes to the chat.")
+    print(crew.report_text(found))
+    if found["state"] in ("failed", "stopped"):
+        raise typer.Exit(1)
+
+
+def _agent_here(text: str, model: str, effort: str | None, title: str, folder: str, go_on: str) -> None:
+    """The agent of a chat that isn't one of `vision serve`'s own (a terminal's): it runs in this process, and ends with it."""
+    from vision import chatagents
+
     before = None
     if go_on:
         try:
@@ -5201,8 +5279,9 @@ SCOUT_POLL_S = 20  # how often the chat asks vision serve for its scouts (the st
 
 # ---------------------------------------------------------------- reminders and scheduled turns
 def _serve_call(path: str, body: dict | None = None, method: str = "",
-                why: str = "scheduled tasks and reminders fire from it") -> object:
-    """One request to the `vision serve` on this machine; exits with a plain line when it can't be made."""
+                why: str = "scheduled tasks and reminders fire from it", timeout: float = 30, none_on: tuple[int, ...] = ()) -> object:
+    """One request to the `vision serve` on this machine; exits with a plain line when it can't be made. `none_on`: the
+    answers (404) that are None instead."""
     import urllib.error
     import urllib.request
 
@@ -5215,9 +5294,11 @@ def _serve_call(path: str, body: dict | None = None, method: str = "",
                                  method=method or ("GET" if body is None else "POST"),
                                  headers={"Authorization": f"Bearer {server['token']}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  (our own loopback server)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  (our own loopback server)
             return json.loads(resp.read().decode() or "null")
     except urllib.error.HTTPError as e:
+        if e.code in none_on:
+            return None
         try:
             detail = json.loads(e.read().decode()).get("detail")
         except (ValueError, AttributeError):

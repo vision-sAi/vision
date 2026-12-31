@@ -1,10 +1,12 @@
 // What the open chat has at work besides the reply itself: its agents and its background commands. A pill in the
 // header counts them, and opens a card in the chat's top right corner with a row for each. Agents stay
 // after the turn ends, until the next one starts; the reply they were sent from keeps them too (render.ts).
+// Two sorts of agent share it: the reply's own, and the chat's (vision/crew.py, `crew` in its summary), which go on
+// without a reply and may come back with work to merge: that one's row stays, with a Merge button, until it's dealt with.
 
-import { lasted } from "./agents";
+import { crewBusy, crewRefused, crewWaits, finishAgent, lasted, mergeable, openAgent } from "./agents";
 import { icon } from "./icons";
-import { Agent, Flow, Json, agentDetail, el } from "./render";
+import { Agent, Flow, Json, agentDetail, el, markdown } from "./render";
 
 export interface Host {
   chat: () => Json | undefined;       // the chat on screen, or none (another page, a new chat)
@@ -13,12 +15,15 @@ export interface Host {
   say: (text: string) => void;        // a message to the open chat
 }
 
-type State = "working" | "failed" | "stopped" | "finished"; // stopped: cut off before it could finish or fail
+// stopped: cut off before it could finish or fail; review: done, its work waiting to be merged
+type State = "working" | "review" | "failed" | "stopped" | "finished";
 type Kind = "agents" | "workflows" | "commands";
 interface Item {
   id: string; kind: Kind; state: State; title: string; now: string; meta: string; started: number; ms: number;
   stop: Json | null; own: boolean;    // `own`: its stop stops it alone, not everything
   flow?: Flow;
+  crew?: Json;                        // one of the chat's own agents, as the server sent it
+  merge?: boolean;                    // …which has stopped, finished or not, with work to bring in: its row stays till that's settled
   detail: () => HTMLElement[];
 }
 interface Row { box: HTMLElement; time: HTMLElement; item: Item; sig: string }
@@ -59,6 +64,7 @@ function itemsOf(c: Json): Item[] {
     started: j.started ?? 0, ms: 0, stop: j.can_stop ? { type: "stop_job", chat: c.chat, id: j.id } : all, own: !!j.can_stop,
     detail: () => (j.command ? [el("pre", "card-cmd", `$ ${j.command}`)] : []),
   }));
+  for (const a of c.crew ?? []) items.push(crewItem(c.chat, a));
   for (const a of host.agents(c.chat)) {
     if (a.replaced) continue; // its workflow was resumed: the new attempt has a row of its own
     const flow = flowOf(a);
@@ -79,10 +85,49 @@ function itemsOf(c: Json): Item[] {
   return items;
 }
 
+/** One of the chat's own agents. It has worked `worked_s` before the go under way, which `began_at` starts. */
+function crewItem(chat: string, a: Json): Item {
+  const state: State = a.state ?? "working", busy = crewBusy(chat, a), refused = crewRefused(chat, a);
+  const waits = crewWaits(a);
+  return {
+    id: `crew:${a.id}`, kind: "agents", state, title: a.title || "Agent", crew: a, merge: mergeable(a),
+    now: busy || refused || waits || (a.merged ? "Merged" : state === "failed" ? String(a.error || a.summary).split("\n")[0] : ""),
+    meta: [a.model, a.tools ? `${a.tools} tool${a.tools === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "),
+    started: a.began_at && !waits ? a.began_at - (a.worked_s ?? 0) : 0, ms: (a.worked_s ?? 0) * 1000,
+    stop: state === "working" && !a.merging ? { type: "stop_agent", chat, id: a.id } : null, own: true,
+    detail: () => crewDetail(chat, a),
+  };
+}
+
+/** What it was asked, its latest steps, what it reported, and where to see more. */
+function crewDetail(chat: string, a: Json): HTMLElement[] {
+  const parts: HTMLElement[] = [];
+  if (a.task) parts.push(el("div", "card-prompt", a.task));
+  if (a.steps?.length && a.state === "working") {
+    const list = el("div", "card-steps");
+    for (const s of a.steps) list.append(el("div", "step", String(s)[0].toUpperCase() + String(s).slice(1)));
+    parts.push(list);
+  }
+  if (a.error && a.error !== a.summary) parts.push(el("div", "work-meta", a.error));
+  if (a.summary && a.state !== "working") parts.push(markdown(a.summary));
+  const more = el("div", "work-more");
+  const open = el("button", "chip-btn", mergeable(a) ? "See the changes" : "Open");
+  open.onclick = () => openAgent(chat, a.id);
+  more.append(open);
+  if (mergeable(a)) {
+    const close = el("button", "chip-btn", "Close");
+    close.title = "Put it away without merging. Its work stays on its branch";
+    close.onclick = () => finishAgent(chat, a, "close");
+    more.append(close);
+  }
+  parts.push(more);
+  return parts;
+}
+
 const timeOf = (i: Item) => (stopping.has(i.id) && i.state === "working" ? "Stopping…" : i.state !== "working" ? (i.ms ? lasted(i.ms / 1000) : "") : i.started ? lasted(Date.now() / 1000 - i.started) : "");
 
 function mark(state: State): HTMLElement {
-  const s = el("span", "state " + (state === "working" ? "running" : state === "finished" ? "ok" : state));
+  const s = el("span", "state " + (state === "working" ? "running" : state === "finished" || state === "review" ? "ok" : state));
   if (state !== "working") s.append(icon(state === "failed" ? "X" : state === "stopped" ? "Square" : "Check", state === "stopped" ? 11 : 14));
   return s;
 }
@@ -102,7 +147,8 @@ function rowOf(i: Item): HTMLElement {
   const open = openRow === i.id;
   const wait = stopping.has(i.id) && i.state === "working";
   const stop = i.state === "working" ? i.stop : null;
-  const sig = JSON.stringify([i.state, i.title, i.now, i.meta, open, wait, stop]);
+  const merge = i.crew && i.merge && !crewBusy(shown, i.crew) ? i.crew : null;
+  const sig = JSON.stringify([i.state, i.title, i.now, i.meta, open, wait, stop, !!merge, open && i.crew ? [i.crew.steps, i.crew.summary, i.crew.error] : 0]);
   let r = rows.get(i.id);
   if (!r) rows.set(i.id, (r = { box: el("div"), time: el("span", "work-time"), item: i, sig: "" }));
   const was = r.item;
@@ -115,7 +161,7 @@ function rowOf(i: Item): HTMLElement {
   const at = steps && steps.scrollHeight - steps.scrollTop - steps.clientHeight > 4 ? steps.scrollTop : -1;
   const focus = r.box.contains(document.activeElement) ? (document.activeElement as HTMLElement).className : "";
   r.sig = sig;
-  r.box.className = `work-item ${i.state}` + (open ? " open" : "") + (stop && !wait ? " stoppable" : "") + (i.flow && i.state === "working" ? " of-flow" : "");
+  r.box.className = `work-item ${i.state}` + (open ? " open" : "") + (merge ? " mergeable" : "") + (i.crew && crewRefused(shown, i.crew) ? " refused" : "") + (stop && !wait ? " stoppable" : "") + (i.flow && i.state === "working" ? " of-flow" : "");
   const head = el("button", "work-open");
   head.setAttribute("aria-expanded", String(open));
   head.title = i.title;
@@ -126,6 +172,13 @@ function rowOf(i: Item): HTMLElement {
   r.box.replaceChildren(head);
   if (stop) {
     r.box.append(stopButton(i.own ? "Stop it" : "Stop everything still running", i.title, wait, () => { host.send(stop); markStopping([i.id]); }));
+  }
+  if (merge) {
+    const b = el("button", "work-merge", "Merge");
+    b.title = "Bring its work into the folder";
+    b.setAttribute("aria-label", `Merge: ${i.title}`);
+    b.onclick = () => finishAgent(shown, merge, "merge");
+    r.box.append(b);
   }
   if (open) {
     const more = el("div", "work-detail");
@@ -219,9 +272,9 @@ function runningNodes(items: Item[], every: Item[], all: Json | null): HTMLEleme
   for (const [kind, name] of KINDS) {
     const mine = items.filter((i) => i.kind === kind);
     if (!mine.length) continue;
-    const working = mine.filter((i) => i.state === "working").length;
+    const working = mine.filter((i) => i.state === "working").length, done = mine.filter((i) => i.merge).length;
     const flows = [...new Map(mine.filter((i) => i.flow).map((i) => [i.flow!.id, i.flow!])).values()];
-    nodes.push(sectionHead(kind, name, folded.has(kind) ? `${working} working` : String(flows.length || mine.length)));
+    nodes.push(sectionHead(kind, name, folded.has(kind) ? [working && `${working} working`, done && `${done} to merge`].filter(Boolean).join(" · ") : String(flows.length || mine.length)));
     if (folded.has(kind)) continue;
     if (kind !== "workflows") { nodes.push(...mine.map(rowOf)); continue; }
     for (const flow of flows) {
@@ -294,15 +347,20 @@ function draw() {
   if (!items.length) { rows.clear(); heads.clear(); order = []; hovering = false; return; }
   const of = (state: State) => items.filter((i) => i.state === state);
   const working = of("working");
-  drawPill(pill, working.length, of("failed").length, of("stopped").length, of("finished").length, open);
+  const toMerge = items.filter((i) => i.merge);
+  drawPill(pill, working.length, toMerge.length, of("failed").length, of("stopped").length, of("finished").length, open);
   if (!open) { hovering = false; return; }
 
   if (!card.childElementCount) build(card);
   const byId = new Map(items.map((i) => [i.id, i]));
-  const now = working.map((i) => i.id);
+  const now = [...working, ...toMerge].map((i) => i.id);
   if (hovering) {
     // One that ends under the pointer stays where it is, marked, until the pointer leaves.
-    for (const id of order) if (!byId.has(id) && rows.has(id)) byId.set(id, { ...rows.get(id)!.item, state: "finished", stop: null });
+    // (One of the chat's own agents that left the card was put away: there's nothing to do with it any more.)
+    for (const id of order) if (!byId.has(id) && rows.has(id)) {
+      const was = rows.get(id)!.item;
+      byId.set(id, { ...was, state: "finished", stop: null, ...(was.crew ? { crew: undefined, merge: false, now: "", detail: () => [] } : {}) });
+    }
     order = [...order.filter((id) => byId.has(id)), ...now.filter((id) => !order.includes(id))];
   } else order = now;
   const inPlace = new Set(order);
@@ -310,7 +368,7 @@ function draw() {
   running.hidden = !order.length;
   const all = c!.background ? { type: "cancel", chat } : null;
   place(running, runningNodes(order.map((id) => byId.get(id)!), items, all));
-  FOLDS.forEach((state, n) => drawFold(folds[n], state, of(state).filter((i) => !inPlace.has(i.id)), of(state).length));
+  FOLDS.forEach((state, n) => drawFold(folds[n], state, of(state).filter((i) => !inPlace.has(i.id)), of(state).filter((i) => !i.merge).length));
   for (const id of rows.keys()) if (!byId.has(id)) rows.delete(id);
   if (working.length) clock = window.setInterval(() => {
     for (const r of rows.values()) if (r.item.state === "working") r.time.textContent = timeOf(r.item);
@@ -320,7 +378,7 @@ function draw() {
   }, 1000);
 }
 
-function drawPill(pill: HTMLElement, working: number, failed: number, stopped: number, finished: number, open: boolean) {
+function drawPill(pill: HTMLElement, working: number, review: number, failed: number, stopped: number, finished: number, open: boolean) {
   pill.classList.toggle("on", open);
   pill.setAttribute("aria-expanded", String(open));
   pill.title = (open ? "Hide" : "Show") + (working ? " what's running" : " what ran");
@@ -331,7 +389,7 @@ function drawPill(pill: HTMLElement, working: number, failed: number, stopped: n
     if (!working) s.append(icon("Check", 14));
     pill.replaceChildren(s, el("span", "work-pill-text"), el("span", "work-pill-failed"));
   }
-  pill.querySelector(".work-pill-text")!.textContent = working ? `${working} working` : finished || !stopped ? `${finished} done` : `${stopped} stopped`;
+  pill.querySelector(".work-pill-text")!.textContent = working ? `${working} working` : review ? `${review} to merge` : finished || !stopped ? `${finished} done` : `${stopped} stopped`;
   pill.querySelector(".work-pill-failed")!.textContent = failed ? `${failed} failed` : "";
 }
 

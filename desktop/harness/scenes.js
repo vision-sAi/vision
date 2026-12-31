@@ -288,6 +288,11 @@
   const memText = () => [...document.querySelectorAll(".mem-fact .mem-text")].map((t) => t.textContent);
   const memEditor = () => document.querySelector(".mem-edit");
 
+  const CREW = (id, more = {}) => ({ id, title: id, state: "working", queued: false, model: "Opus 5.5", effort: "", task: "Raise the upload limit to 8 MB and check nothing else reads it.", activity: "", steps: [], tools: 3,
+    tokens_in: 0, tokens_out: 0, created: Date.now() / 1000 - 300, began_at: Date.now() / 1000 - 90, worked_s: 0, updated: Date.now() / 1000, retry_at: 0, branch: `vision/agents/${id}`, merged: false, merging: false,
+    summary: "", changes: [], checks: [], findings: [], error: "", note: "", ...more });
+  const DONE = (more = {}) => CREW("a1", { title: "Fix the upload limit", state: "review", began_at: 0, worked_s: 252, tools: 21, summary: "The upload limit is one setting now and takes 8 MB.",
+    changes: ["vision/server.py: LIMIT is 8"], checks: ["test_server: 91 passed"], ...more });
   const workRows = () => [...document.querySelectorAll(".work-running .work-item")];
   const pillText = () => document.querySelector(".work-pill-text")?.textContent;
   const sentText = () => window.__sent.map((x) => JSON.stringify(x));
@@ -998,6 +1003,101 @@
     ] },
 
     // A chat that was cut off and goes on by itself: the strip, the time in its row, and the way to call it off.
+    // A chat's own agents (vision/crew.py): on its card with its reply's, each with a Stop, and a Merge once there's work to bring in.
+    "chat-agents": { ...base, http: {
+      "POST chats/c1/agents/a1/merge": () => { if (!window.__free) throw "not landed: the folder has changes of its own in vision/server.py"; return { merged: true }; },
+      "POST chats/c1/agents/a1/close": () => ({ closed: true }),
+      "GET chats/c1/agents/a1/diff": () => ({ base: "main", commits: 1, files: [{ path: "vision/server.py", added: 3, removed: 1, patch: "@@ -1,3 +1,5 @@\n import os\n-LIMIT = 4\n+LIMIT = 8\n+\n+# one per upload" }], totals: { files: 1, added: 3, removed: 1 } }),
+    }, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: false, crew: [
+        CREW("a1", { title: "Fix the upload limit", steps: ["read vision/server.py", "ran the upload tests"], tools: 12, worked_s: 60 }),
+        CREW("a2", { title: "Write the upload tests", retry_at: TONIGHT, model: "Sonnet 5.5" }),
+        CREW("a3", { title: "Check the docs", queued: true, began_at: 0 })] } },
+      { wait: 200, click: "#working-pill" },
+      { wait: 200, check: "a chat whose reply is over still shows its agents at work", fn: () => pillText() === "3 working" && workRows().length === 3 && document.querySelectorAll(".work-running .work-stop").length === 3 },
+      { check: "one out of usage says when it goes on, one waiting its turn says that", fn: () => workRows()[1].querySelector(".work-now").textContent === `Out of usage, goes on at ${clockOf(TONIGHT)}` && workRows()[2].querySelector(".work-now").textContent === "Waits for one of the others" },
+      { check: "its time counts what it worked before", fn: () => /^2m/.test(workRows()[0].querySelector(".work-time").textContent) },
+      { check: "and the chat's row in the sidebar says something is at work", fn: () => document.querySelectorAll(".chat-item .spinner").length === 2 },
+      { run: () => workRows()[0].querySelector(".work-open").click() },
+      { wait: 100, check: "a click shows its task and steps", fn: () => workRows()[0].querySelector(".card-prompt").textContent.startsWith("Raise the upload limit") && [...workRows()[0].querySelectorAll(".step")].map((x) => x.textContent).join() === "Read vision/server.py,Ran the upload tests" },
+      { frame: { type: "crew", chat: "c1", agent: CREW("a1", { title: "Fix the upload limit", steps: ["read vision/server.py", "ran the upload tests", "edited vision/server.py"], tools: 13, worked_s: 60 }) } },
+      { wait: 100, check: "a new step shows in the open row", fn: () => workRows()[0].querySelectorAll(".step").length === 3 },
+      { run: () => workRows()[2].querySelector(".work-stop").click() },
+      { wait: 100, check: "a stop stops that one alone", fn: () => sentOf("stop_agent").length === 1 && sentOf("stop_agent")[0].id === "a3" && sentOf("stop_agent")[0].chat === "c1" && !sentOf("cancel").length },
+      { frame: { type: "crew", chat: "c1", agent: CREW("a3", { title: "Check the docs", state: "stopped", began_at: 0, error: "stopped by hand" }) } },
+      { frame: { type: "crew", chat: "c1", agent: CREW("a2", { title: "Write the upload tests", state: "failed", began_at: 0, worked_s: 200, error: "The tests can't run here: no database" }) } },
+      { frame: { type: "crew", chat: "c1", agent: DONE() } },
+      { wait: 200, check: "one that's done with work to bring in keeps its row, with Merge", fn: () => workRows().length === 1 && workRows()[0].querySelector(".work-merge")?.textContent === "Merge" && pillText() === "1 to merge" && !workRows()[0].querySelector(".work-stop") },
+      { check: "stopped and failed fold away under it", fn: () => !!document.querySelector(".work-fold.stopped") && !!document.querySelector(".work-fold.failed") },
+      { check: "Activity counts it as something to look at", fn: () => document.querySelector("#agents-badge").textContent === "1" && document.querySelector("#agents-badge").classList.contains("ready") },
+      { check: "nothing here writes to an agent", fn: () => !document.querySelector("#working textarea, #working input") },
+      { run: () => workRows()[0].querySelector(".work-merge").click() },
+      { wait: 200, check: "a merge that's refused says why under its row, and can be tried again", fn: () => workRows()[0].querySelector(".work-now").textContent === "Not merged: the folder has changes of its own in vision/server.py" && !!workRows()[0].querySelector(".work-merge") },
+    ] },
+    // One that couldn't finish but has work on its branch, a reset days off, a report coming in, a refusal that has passed.
+    "chat-agents-odd": { ...base, chats: [{ ...CHATS[0], busy: true, user_text: "[Vision: agents]\ndata for the model", user_note: "Agent “Look” finished: Read it all." }, ...CHATS.slice(1)], http: { "POST chats/c1/agents/a1/merge": () => { throw "not landed: the folder isn't on a branch"; } }, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: true, crew: [
+        DONE({ state: "failed", to_merge: true, error: "No network." }), CREW("a2", { title: "Write_the_upload_tests_".repeat(8), retry_at: TONIGHT + 2 * 86400 })] } },
+      { wait: 200, check: "a report being answered is shown as a note, not as the user's words", fn: () => document.querySelector("#transcript").textContent.includes("Agent “Look” finished: Read it all.") && !document.querySelector("#transcript").textContent.includes("data for the model") },
+      { click: "#working-pill" },
+      { wait: 200, check: "one that failed with work on its branch keeps its row and its Merge", fn: () => workRows().length === 2 && workRows().filter((r) => r.querySelector(".work-merge")).length === 1 },
+      { check: "a reset that isn't today comes with its day", fn: () => workRows().some((r) => /goes on at [A-Z][a-z]+\.? \d/.test(r.querySelector(".work-now")?.textContent ?? "")) },
+      { run: () => document.querySelector(".work-merge").click() },
+      { wait: 200, check: "why it couldn't be merged is under it", fn: () => document.querySelector("#working").textContent.includes("Not merged: the folder isn't on a branch") },
+      { frame: { type: "crew", chat: "c1", agent: CREW("a1", { title: "Fix the upload limit", to_merge: false }) } },
+      { wait: 100, frame: { type: "crew", chat: "c1", agent: DONE({ to_merge: true }) } },
+      { wait: 200, check: "and forgotten once it has gone on", fn: () => !document.querySelector("#working").textContent.includes("Not merged") && !!document.querySelector(".work-merge") },
+      { click: "[data-action=agents]" },
+      { wait: 200, check: "Activity says it waits for usage, and a long name stays inside its card", fn: () => { const card = [...document.querySelectorAll(".thread-card")].find((x) => x.textContent.includes("Write_the_upload")); return /Out of usage, goes on at/.test(card.textContent) && card.scrollWidth <= card.clientWidth + 1 && document.querySelector(".thread-grid").scrollWidth <= document.querySelector(".thread-grid").clientWidth + 1; } },
+      { frame: { type: "crew", chat: "c1", agent: CREW("a2", { title: "Short now", activity: "running the tests" }) } },
+      { wait: 200, check: "and it follows them while it is open", fn: () => [...document.querySelectorAll(".thread-card")].some((x) => x.textContent.includes("Short now") && x.textContent.includes("running the tests")) },
+    ] },
+    "chat-agents-put-away": { ...base, http: { "POST chats/c1/agents/a1/close": () => { window.__frame({ type: "crew", chat: "c1", agent: { ...DONE({ state: "finished", to_merge: false }), gone: true } }); return {}; } }, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: false, crew: [DONE(), CREW("a2", { title: "Write the upload tests", queued: true, retry_at: Date.now() / 1000 - 3600 })] } },
+      { wait: 200, click: "#working-pill" },
+      { wait: 200, check: "usage is back: what it waits for now is a free place", fn: () => workRows().some((r) => r.querySelector(".work-now")?.textContent === "Waits for one of the others") },
+      { run: () => { document.querySelector("#working").dispatchEvent(new MouseEvent("mouseenter")); document.querySelector(".work-merge").closest(".work-item").querySelector(".work-open").click(); } },
+      { wait: 100, run: () => [...document.querySelectorAll(".work-more .chip-btn")].find((b) => b.textContent === "Close").click() },
+      { wait: 300, check: "one put away under the pointer has nothing left to click", fn: () => workRows().length === 2 && !document.querySelector(".work-merge") && !document.querySelector("#working").textContent.includes("Closing…") && ![...document.querySelectorAll(".work-more .chip-btn")].some((b) => b.textContent === "Close") },
+      { run: () => document.querySelector("#working").dispatchEvent(new MouseEvent("mouseleave")) },
+      { wait: 200, check: "and goes when the pointer does", fn: () => workRows().length === 1 },
+      { frame: { type: "crew", chat: "c1", agent: DONE() } },
+      { wait: 100, check: "Activity counts work to merge", fn: () => document.querySelector("#agents-badge").textContent === "1" },
+      { frame: { type: "chat_closed", chat: "c1" } },
+      { wait: 200, check: "not that of a chat that was closed", fn: () => document.querySelector("#agents-badge").textContent !== "1" || document.querySelector("#agents-badge").hidden },
+    ] },
+    "chat-agents-merged": { ...base, http: { "POST chats/c1/agents/a1/merge": () => ({ merged: true }) }, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: false, crew: [DONE()] } },
+      { wait: 200, click: "#working-pill" },
+      { wait: 200, run: () => workRows()[0].querySelector(".work-merge").click() },
+      { wait: 200, check: "Merge asks for it once and says so", fn: () => window.__http.filter((r) => r.path === "chats/c1/agents/a1/merge").length === 1 && document.body.textContent.includes("Merged “Fix the upload limit”") },
+      { frame: { type: "crew", chat: "c1", agent: DONE({ state: "finished", merged: true }) } },
+      { wait: 200, check: "then it's done like any other", fn: () => pillText() === "1 done" && !document.querySelector(".work-merge") },
+      { frame: { type: "crew", chat: "c1", agent: { id: "a1", gone: true } } },
+      { wait: 200, check: "and one put away leaves the card", fn: () => document.querySelector("#working").hidden || !document.querySelector(".work-item") },
+    ] },
+    "chat-agent-page": { ...base, http: {
+      "GET chats/c1/agents/a1": () => ({ ...DONE(), task: "Raise the upload limit to 8 MB and check nothing else reads it.\n\nThe end of a long request." }),
+      "GET chats/c1/agents/a1/diff": () => ({ base: "main", commits: 1, files: [{ path: "vision/server.py", added: 3, removed: 1, patch: "@@ -1,3 +1,5 @@\n import os\n-LIMIT = 4\n+LIMIT = 8\n+\n+# one per upload" }], totals: { files: 1, added: 3, removed: 1 } }),
+    }, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: false, crew: [DONE()] } },
+      { wait: 200, click: "#working-pill" },
+      { wait: 200, run: () => workRows()[0].querySelector(".work-open").click() },
+      { wait: 100, run: () => workRows()[0].querySelector(".work-more .chip-btn").click() },
+      { wait: 200, check: "the agent's page: its task, its report, and no message box", fn: () => document.querySelector(".thread-request").textContent.startsWith("Raise the upload limit") && document.querySelector(".thread-result").textContent.includes("takes 8 MB") && !document.querySelector(".thread-page textarea") },
+      { check: "all of what it was asked, not the start alone", fn: () => document.querySelector(".thread-request").textContent.includes("The end of a long request.") },
+      { check: "with Merge and Close on top", fn: () => [...document.querySelectorAll(".thread-actions button")].map((b) => b.textContent).join() === "Close,Merge" },
+      { run: () => { document.querySelector(".thread-result details").open = true; } },
+      { wait: 300, check: "and the files it changed", fn: () => document.querySelector(".thread-result").textContent.includes("vision/server.py") },
+    ] },
+    "chat-agents-board": { ...base, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: false, crew: [DONE(), CREW("a2", { title: "Write the upload tests", activity: "running the tests" })] } },
+      { wait: 100, click: "[data-action=agents]" },
+      { wait: 200, check: "Activity lists chats' agents with the scouts' threads", fn: () => [...document.querySelectorAll(".thread-card .thread-title")].filter((x) => /upload (limit|tests)/.test(x.textContent)).length >= 2 },
+      { run: () => [...document.querySelectorAll(".thread-card")].find((x) => x.textContent.includes("Fix the upload limit")).click() },
+      { wait: 200, check: "a click opens its chat", fn: () => pillText() === "1 working" && document.querySelector(".chat-item.active")?.textContent.includes("Fix the flaky upload test") },
+      { click: "[data-action=agents]" }, { wait: 200 },
+    ] },
     "carry-on": { ...base, steps: [
       { wait: 300, check: "no strip on a chat with nothing waiting", fn: () => document.querySelector("#carry").hidden },
       began("c1", { text: "Do it" }), reply("c1", { text: "", error: "You've hit your 5-hour limit" }),

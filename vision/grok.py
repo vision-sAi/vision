@@ -290,6 +290,7 @@ class GrokBrain:
     """Same interface as the Claude brain so the CLI does not care which one is thinking."""
 
     provider = "grok"
+    on_session = None  # called with its session once the provider has given it, long before the turn is over
 
     def __init__(self, cfg: BrainConfig, voice_mode: bool = False, session_id: str | None = None):
         self.cfg = cfg
@@ -412,7 +413,7 @@ class GrokBrain:
             provider="grok", sandbox=sandbox, denied_tools=self.cfg.denied_tools, mode=self.cfg.mode,
             weather=weather_ready(self.cfg), project=getattr(self, "project_prompt", ""),
             folder=for_brain(self.workdir, self.cfg), ask_tools=getattr(self.cfg, "ask_tools", None),
-            opened=open_providers(self.cfg.denied_tools),
+            opened=open_providers(self.cfg.denied_tools), crew=bool(getattr(self, "chat_id", "")),
         )
 
     def _transport(self) -> str:
@@ -468,7 +469,7 @@ class GrokBrain:
         except Exception as e:  # noqa: BLE001  (that provider's own "not installed" message)
             turn.is_error, turn.error = True, str(e)
             return turn
-        env = brain_env("grok", getattr(self, "chat_id", ""), denied=turn_denied(self))
+        env = brain_env("grok", getattr(self, "chat_id", ""), denied=turn_denied(self), agent=getattr(self, "agent_ref", ""))
         sandbox = sandbox_for(self.cfg)
         if self._transport() != "headless" and not self.task_mode:
             from vision.grok_acp import run_turn

@@ -164,7 +164,8 @@ const turnAgents = (chat: string): Agent[] =>
 /** A turn already running when the window joined: its question and the reply so far. */
 function liveFrom(c: Json): Msg[] {
   const out: Msg[] = [];
-  if (c.user_text) out.push({ role: "user", text: c.user_text, tools: [], agents: [] });
+  if (c.user_note) out.push(blank("note", c.user_note)); // Vision's own turn (an agent's report), not the user's words
+  else if (c.user_text) out.push({ role: "user", text: c.user_text, tools: [], agents: [] });
   out.push({
     role: "assistant", text: c.partial ?? "", streaming: true, status: "Working…",
     resting: !!c.background, durationMs: c.background ? c.elapsed_ms : undefined,
@@ -293,6 +294,17 @@ function handle(ev: Json) {
       drawSidebar();
       if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); drawScout(); }
       if (!ev.busy && streamingMsg(ev.chat)) loadHistory(ev.chat); // it ended without a word here: the server's transcript has how
+      crewChanged(ev.chat);
+      return;
+    }
+    case "crew": { // one of a chat's own agents, started, a step further or stopped (vision/crew.py)
+      const c = chats.get(ev.chat), a = ev.agent;
+      if (!c || !a) return;
+      const list: Json[] = c.crew ?? [], at = list.findIndex((x) => x.id === a.id), was = list[at];
+      if (a.gone) { if (was) c.crew = list.filter((x) => x !== was); }
+      else if (was) list[at] = a;
+      else c.crew = [...list, a];
+      crewChanged(ev.chat, was?.state !== a.state || !!was?.to_merge !== !!a.to_merge || !!a.gone);
       return;
     }
     case "chat_closed":
@@ -308,6 +320,7 @@ function handle(ev: Json) {
       unread.drop(placeOf(ev.chat)); // moved too: it was opened in a terminal, and seen there
       closing.delete(ev.chat);
       drawAll();
+      drawBadge(); // its agents aren't counted any more
       return;
     case "project":
       keepProject(ev.project);
@@ -803,8 +816,8 @@ function groupOf(updated: number, now = new Date()): string {
 /** …and on one that goes on by itself: when. */
 function carryMark(carry: Json) {
   const mark = el("span", "chat-when");
-  mark.append(icon("Clock", 11), carryTime(carry.at));
-  mark.title = `Carries on at ${carryTime(carry.at)}`;
+  mark.append(icon("Clock", 11), agents.whenAt(carry.at));
+  mark.title = `Carries on at ${agents.whenAt(carry.at)}`;
   return mark;
 }
 
@@ -850,7 +863,7 @@ function drawSidebar() {
       dot.setAttribute("aria-label", "Unread");
       top.append(dot);
     }
-    if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy ? spinner() : c.carry_on ? carryMark(c.carry_on) : el("span", "chat-when", rowStatus(c)));
+    if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy || (crewAtWork(c) && !c.carry_on) ? spinner() : c.carry_on ? carryMark(c.carry_on) : el("span", "chat-when", rowStatus(c)));
     text.append(top);
     const sub = el("span", "chat-sub");
     if (!(c.chat === active && view === "chat") && drafts.has(placeOf(c.chat))) sub.append(el("span", "chat-draft", "Draft"));
@@ -1032,6 +1045,18 @@ async function notify(title: string, body: string, kind: notifications.Kind) {
   } catch { granted = false; }
   if (granted) sendNotification({ title, body, ...notifications.sound() });
 }
+
+/** A chat's agents changed: its card, an agent's page and, when what stands on a row or the board may have (`all`), those. */
+function crewChanged(chat: string, all = true) {
+  agents.onCrew();
+  if (chat === active) drawWorking();
+  if (view === "agents") agents.redraw();
+  if (!all) return;
+  drawSidebar();
+  drawBadge();
+}
+
+const crewAtWork = (c: Json): number => (c.crew ?? []).filter((a: Json) => a.state === "working").length;
 
 function drawBadge() {
   invoke("set_tray_status", { text: agents.summary() }).catch(() => {});
@@ -2479,15 +2504,6 @@ function drawGoal() {
   $("goal-text").title = goal.condition;
 }
 
-/** When a chat goes on by itself ("4:10 PM", with the day when it isn't today, or the date when it's a week off). */
-function carryTime(at: number): string {
-  const then = new Date(at * 1000), today = new Date();
-  const clock = then.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const days = Math.round((new Date(then).setHours(12, 0, 0, 0) - today.setHours(12, 0, 0, 0)) / 86400000);
-  if (days <= 0) return clock;
-  return `${then.toLocaleDateString([], days < 7 ? { weekday: "short" } : { month: "short", day: "numeric" })} ${clock}`;
-}
-
 /** A chat that was cut off (out of usage, Vision stopped) and goes on by itself: when, over the composer, with the way
  *  to do it now or not at all. The form that asks about a used-up plan says the same, so not while that is open. */
 function drawCarry() {
@@ -2496,7 +2512,7 @@ function drawCarry() {
   $("carry").hidden = !carry || !!c?.waiting;
   if (!carry) return;
   $("carry-now").hidden = !!c?.busy; // answering something sent meanwhile: it goes on after that, or waits again
-  $("carry-when").textContent = carry.at * 1000 > Date.now() ? `Carries on at ${carryTime(carry.at)}` : "Carries on in a moment";
+  $("carry-when").textContent = carry.at * 1000 > Date.now() ? `Carries on at ${agents.whenAt(carry.at)}` : "Carries on in a moment";
   $("carry-why").textContent = carry.why === "stopped" ? "Vision stopped during this reply" : "This plan is out of usage";
 }
 
@@ -2546,9 +2562,9 @@ agents.onRedraw(() => { drawSidebar(); if (view === "scout") { drawScout(); draw
 
 agents.setHost({
   origin: () => [view, active],
-  http, toast, projectName, projects: () => projects,
+  http, toast, projectName, projects: () => projects, chats: () => [...chats.values()],
   openChat: (chat) => { if (chats.has(chat)) select(chat); else { active = chat; view = "chat"; } },
-  changed: drawBadge,
+  changed: () => { drawBadge(); drawWorking(); },
   notify,
 });
 

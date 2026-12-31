@@ -277,11 +277,12 @@ def turn_denied(brain) -> list[str] | None:
     return getattr(brain.cfg, "denied_tools", None)
 
 
-def brain_env(provider: str, chat: str = "", account: str = "", denied: list[str] | None = None) -> dict[str, str]:
+def brain_env(provider: str, chat: str = "", account: str = "", denied: list[str] | None = None, agent: str = "") -> dict[str, str]:
     """Environment for a brain subprocess (the model's shell inherits it).
 
     `chat` is the `vision serve` chat this brain answers (its `chat_id`, set by the chat): VISION_CHAT
-    tells `vision remind` and `vision schedule`, run from the model's shell, where to come back to.
+    tells `vision remind`, `vision schedule` and `vision agent`, run from the model's shell, where to come back to.
+    `agent`: this brain is one of those agents (its `agent_ref`), which can't start its own (VISION_AGENT).
 
     Drops a parent Claude Code session's nesting guard, puts shims for `claude`, `codex` and `grok`
     first on PATH so a shell command cannot start another run, and points every *other* provider's
@@ -316,6 +317,8 @@ def brain_env(provider: str, chat: str = "", account: str = "", denied: list[str
     env.pop("VISION_CHAT", None)
     if chat:
         env["VISION_CHAT"] = chat
+    if agent:
+        env["VISION_AGENT"] = agent
     return env
 
 
@@ -836,6 +839,7 @@ OTHER_SIGN_IN = re.compile(r"session was started with|allow-account-switch|no co
 
 class Brain:
     provider = "claude"
+    on_session = None  # called with its session once the provider has given it, long before the turn is over
 
     def __init__(self, cfg: BrainConfig, voice_mode: bool = False, session_id: str | None = None):
         self.cfg = cfg
@@ -1071,7 +1075,7 @@ class Brain:
         except BrainError:
             return
         argv = self._process_key()
-        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self))
+        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self), agent=getattr(self, "agent_ref", ""))
         with self._lock:
             if self._turning:
                 return  # its process stays until the turn ends; ask() then starts the replacement
@@ -1108,7 +1112,7 @@ class Brain:
                    system_prompt(self.voice_mode, self.cfg.address_user_as, self.workdir, self.cfg.allowed_tools, mode=self.cfg.mode,
                                  weather=weather_ready(self.cfg), project=getattr(self, "project_prompt", ""),
                                  folder=for_brain(self.workdir, self.cfg), ask_tools=getattr(self.cfg, "ask_tools", None),
-                                 opened=open_providers(self.cfg.denied_tools)))
+                                 opened=open_providers(self.cfg.denied_tools), crew=bool(getattr(self, "chat_id", ""))))
         cmd = [
             self.claude,
             "-p",
@@ -1215,7 +1219,7 @@ class Brain:
         except BrainError as e:
             turn.is_error, turn.error = True, str(e)
             return turn
-        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self))
+        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self), agent=getattr(self, "agent_ref", ""))
         keep = self.keep_alive_s > 0  # the process stays for the next turn (see keep_alive_s)
         finished = False  # the read loop ran to the turn's end (no exception out of a callback)
         prompt = inject_handoff(self, prompt)
@@ -1671,6 +1675,8 @@ class Brain:
                         woke()
                 if t == "system" and ev.get("subtype") == "init":
                     turn.session_id = ev.get("session_id") or turn.session_id
+                    if self.on_session and turn.session_id:
+                        self.on_session(turn.session_id)
                     turn.model = ev.get("model") or turn.model
                     if turn.model:
                         self.model, self._model_seen_for = turn.model, self.cfg.model

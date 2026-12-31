@@ -401,8 +401,11 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     carry = carried = None  # what the chat is waiting to send again (carry.Carry.saved), and what it last sent that way
     carried_at = 0.0
     replied = False  # nothing has happened since a reply that went through: a goal's check comes next
+    spoke = 0.0  # when the user last said something that ran
     cut_at: int | None = None  # where in `history` the reply it takes up again begins: nothing has run since
     updated = meta.get("at") or time.time()
+    from vision.projects import unwrap_turn
+
     for record in records[1:]:
         kind = record.get("event")
         if kind != "title":  # a rename doesn't move the chat up the list
@@ -445,6 +448,8 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             active = {"text": text, "partial": "", "agents": {}, "tools": {}, "steers": [], "push_title": push_title,
                       "voice": record.get("voice"), "at": updated, "stopped": False}
             cut_at, replied = None, False
+            if unwrap_turn(text)[0] != "note":
+                spoke = updated
         elif active and kind == "stop":
             active["stopped"] = True  # by the user: if Vision goes before the reply has ended, it stays stopped
         elif active and kind == "delta":
@@ -521,7 +526,6 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             pending_turns.append((text, ""))
             pending.append(text)
     from vision.carry import asked
-    from vision.projects import unwrap_turn
 
     # A project's threads reporting in (or a goal's next turn) is not something the user asked: nothing to send again.
     unsent = [text for text in map(asked, pending) if unwrap_turn(text)[0] != "note"]
@@ -537,7 +541,8 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             # for a chat that goes on by itself (vision/carry.py)
             "carry": carry, "carried": carried, "carried_at": carried_at, "cut_off": bool(active) or cut_at is not None,
             "active": active, "replied": replied, "limited": limited, "unsent": unsent,
-            "spoken": [text for text in spoken if text in pending], "sent_since": [text for text in sent_since if text in pending]}
+            "spoken": [text for text in spoken if text in pending], "sent_since": [text for text in sent_since if text in pending],
+            "spoke": spoke}
 
 
 def _interrupted(active: dict) -> list[dict]:

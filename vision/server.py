@@ -90,6 +90,8 @@ from another computer (the phone's Continue on…): a new chat showing those row
 over (Hub.continue_chat); it answers with the chat's summary. POST /chats/{id}/note {text} adds a note line to a chat
 ("Continued on Mac mini"). Both only when hello has `continue`. POST /chats/{id}/pin {pinned} and
 POST /chats/{id}/close are the `pin` and `close` frames, for a phone that is using another computer.
+/chats/{id}/agents (GET, POST starts one {task, title?, model?, effort?, folder?, edits?, own?}) are a chat's own agents
+(crew.py), …/agents/{aid} one of them, with …/tell, …/stop, …/merge, …/close, …/diff and …/history.
 GET /search?q=&limit= finds what was said in the open chats: [{chat, title, project, role, snippet}], one per
 chat whose message (or title) holds every word of q, newest chat first, the snippet around the first hit.
 Projects (projects.py, runs.py): /projects (list, make or edit), /projects/adopt (POST {chat} or {session_id,
@@ -794,7 +796,8 @@ class Chat:
         self.project = ""  # the id of the project this chat is the chat of (projects.py), "" for none
         self._alone_text = ""  # a scout's goal, sent as its first turn (Hub.checkin): nobody is there to ask
         self._project_prompt = ""  # …and what its brain is told about it every turn
-        self.auto_steps = 0  # thread reports run here since the user last said anything (projects.AUTO_STEPS)
+        self.auto_steps = 0  # thread (or agent) reports run here since the user last said anything (projects.AUTO_STEPS)
+        self.spoke_at = float((restored or {}).get("spoke") or 0)  # when the user last did: agents that ended before it leave the card
         self._call_until = 0.0  # a call is taken to be on until then: a while after the last thing said on one
         self.retry_at = 0.0
         self._push_title = ""  # the scheduled task the running turn is, told to the phones when it ends
@@ -806,6 +809,8 @@ class Chat:
         self._asking_limit = False  # the form about a used-up plan is open: nothing runs, and the carry stands meanwhile
         self._limit_pick: tuple | None = None  # …a model or login picked from the menu instead of in the form
         self._own_turn = False  # the last turn ran on the chat's own brain, not on another model (a call, /weather)
+        self.reply_no = 0  # counts the turns run here (Crews.wait)
+        self._turn_note = ""  # the note the running turn is shown as, "" for the user's own message
         self._over = False  # the reply is over on every app, though the chat is busy yet: with that form (_spent)
         self._user_stopped = False  # Stop was pressed since the turn began
         self._turn_error = ""  # how the last turn failed ("cancelled" for Stop), "" when it didn't
@@ -992,6 +997,11 @@ class Chat:
 
         return shellmode.stop(self._shell if self._shell is not True else None)
 
+    def tell_model(self, text: str) -> None:
+        """Something the user did in the app that the model should know: it goes in ahead of their next message, with the
+        commands they ran."""
+        self.shell_notes.append(text)
+
     def remind(self, text: str) -> None:
         """A reminder falling due: a line in this chat, now and when it is next opened. No model runs."""
         self.history()
@@ -1144,6 +1154,7 @@ class Chat:
             "questions": self._questions if self._question is not None and not self._question.done() else [],
             "partial": self.partial if busy else "",
             "user_text": self.user_text if busy else "",
+            "user_note": self._turn_note if busy else "",  # …the line it is shown as when it is Vision's own turn, not the user's words
             # how long the running reply has taken so far, for a phone that opens mid-reply (its timer goes on from here)
             "elapsed_ms": _elapsed_ms(self) if busy else 0,
             "background": self._held if busy else "",  # the reply is done, only agents or jobs are left
@@ -1155,6 +1166,7 @@ class Chat:
             "goal": self.goal.view() if self.goal else None,  # the /goal under way: the apps' composer turns teal
             "carry_on": self.carry.view() if self.carry else None,  # it goes on by itself then: a strip over the composer
             "agents": list(self.agents.values()) if busy else [],
+            "crew": self.hub.crews.view(self) if getattr(self.hub, "crews", None) else [],  # its own agents, at work or back (crew.py)
             "tools": list(self.tools.values()) if busy else [],
             "project": self.project,
             "pinned": self.hub.is_pinned(self.id),
@@ -1278,6 +1290,9 @@ class Chat:
             return ""
         if self.hub.restart_wanted:
             return ""  # let the restart through; the next process takes it up again (Hub.restore_chats)
+        crew = self.hub.crews.of(self)
+        if crew is not None and (crew.busy() or crew.unreported()):
+            return ""  # its agents are at it, or just back: their report is a turn, and the goal is checked after that
         self.post({"type": "status", "tool": "", "label": "Checking the goal…"})
         with self._lock:
             rows = list(self._transcript or [])
@@ -1643,6 +1658,7 @@ class Chat:
 
     def _steer_landed(self, text: str) -> None:
         """A steered message reached the model: it sits in the reply where it went in."""
+        self.spoke_at = time.time()
         if self.journal:
             self.journal.append("steered", text=text)
         if text in self._sent:
@@ -1964,7 +1980,7 @@ class Chat:
 
         loop = asyncio.get_running_loop()
         before = context_figure(self.brain)
-        self.busy, self.partial, self.user_text = True, "", ""
+        self.busy, self.partial, self.user_text, self._turn_note = True, "", "", ""
         self.agents, self.tools, self._steers, self._parts, self._marks = {}, {}, [], [], []
         self._compact_stopped = False
         self._started = time.time()
@@ -2070,6 +2086,8 @@ class Chat:
                     return  # what is left to do is in the journal: the next start picks it up
                 if not self._turn_error:
                     self._tried = set()  # a long goal or queue may come back to one it left hours ago
+                    if self._own_turn:
+                        self.hub.crews.got_through(self)
                 if not (self.project or voice or talk or self.closed or self.hub.restarting):
                     if self._out_of_usage:
                         if again := await self._spent(text, push_title, before):
@@ -2123,6 +2141,8 @@ class Chat:
                 asyncio.ensure_future(self.switch_model(model, effort))
             elif self.project and not self.closed:
                 self.hub.report_soon(self.project, delay=0.5)  # threads that stopped while it was replying
+            elif not self.closed:
+                self.hub.crews.report_soon(self, 0.5)  # …or agents
             if self._title_due():
                 asyncio.ensure_future(self._write_title())
 
@@ -2211,11 +2231,13 @@ class Chat:
             note = turn[1]  # …and a goal's next turn
         if note is None:
             note = carry.unwrap(text)  # …and one that takes a cut-off reply up again
+        self._turn_note = note or ""
+        self.reply_no += 1
         wanted = "" if self.project else goals.condition(text)
         if wanted:
             self.set_goal(goals.Goal(wanted))
         if note is None:
-            self.auto_steps = 0
+            self.auto_steps, self.spoke_at = 0, self.updated
             self._title_turns += 1
         if not self.title:
             self.title = _title_from(wanted or text)
@@ -2971,6 +2993,9 @@ class Hub:
         self._land_locks = {}
         self._overlaps = set()
         self.threads: dict = {}  # project id → its ProjectThreads (runs.py), made when first needed
+        from vision.crew import Crews
+
+        self.crews = Crews(self)  # the ordinary chats' agents
         self._moods: dict[str, str] = {}  # project id → the mood its scout was last shown in
         self._titled: set[tuple[str, str]] = set()  # (project, goal) a title was asked for (title_soon)
         self._starting_scouts: set[str] = set()  # project ids reserved while opening a chat or reading changes
@@ -3090,7 +3115,10 @@ class Hub:
             try:
                 state = recover(records, requeue=True)
                 project = self.projects.by_chat(chat_id)
-                kept, over = (None, "") if project else taken_up(state, graceful, failover != "off")
+                # Its agents were at work and go on (crews.restore): their report brings its goal on, nothing has to be sent for it now.
+                agents = bool(state["goal"] and state["replied"]) and not (project or state["active"] or state["pending"] or state["carry"]) \
+                    and self.crews.at_work(chat_id)
+                kept, over = (None, "") if project or agents else taken_up(state, graceful, failover != "off")
                 if not (graceful or kept):
                     state = recover(records)  # nothing will run what was queued: it shows as lost
                 cfg = copy.deepcopy(self.cfg)
@@ -3143,7 +3171,9 @@ class Hub:
                             chat.journal.append("queued", text=text, **({"push_title": title} if title else {}))
                         self._resume.append((chat, now))
                     continue
-                if goal and graceful and not state["interrupted"] and not chat.project:
+                if goal and agents:
+                    chat.goal = goal
+                elif goal and graceful and not state["interrupted"] and not chat.project:
                     chat.goal = goal
                     if not state["pending"]:
                         state["pending_turns"] = [(next_prompt(goal, "Vision restarted, so carry on where you were."), "")]
@@ -3207,6 +3237,8 @@ class Hub:
                 close()  # a process kept between turns goes with the chat
         if isinstance(chat, Chat) and chat.journal:
             chat.journal.release()
+        if isinstance(chat, Chat):
+            self.crews.disband(chat)
         self.chats.pop(chat.id, None)
         if chat.id in self.pinned:
             self.pin(chat.id, False, announce=False)  # a closed chat is gone from every list: its pin goes with it
@@ -3330,6 +3362,11 @@ class Hub:
                     lost = "".join(f"\n- {asked(text)}" for text, _ in chat._waiting)
                     owner.remind(f"This chat was going to carry on by itself {when(chat.carry.at)}. It is open here now, so it won't: send a "
                                  "message to go on." + (f" Not sent, from its queue:{lost}" if lost else ""))
+                    chat._waiting.clear()
+                    chat.set_carry(None)
+                if self.crews.busy(chat):
+                    continue  # its agents finish first, and the terminal is told of them (Crews.report)
+                self.crews.tell_terminal(chat, owner)  # an agent that has only just stopped is not reported yet
                 self.close_chat(chat)
                 self.post({"type": "chat_closed", "chat": chat.id, "moved_to": owner.id})
                 self.log(f"[{chat.id[:4]}] closed: its conversation is open in a terminal (pid {owner.pid})")
@@ -3657,6 +3694,10 @@ class Hub:
                 self.carry_one()
             except Exception as e:  # noqa: BLE001
                 self.log(f"a chat didn't carry on: {e}")
+            try:
+                self.crews.tick()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"an agent's report didn't go in: {e}")
 
     def carry_one(self) -> None:
         """Have the chat that has been due longest carry on (vision/carry.py). One at a time: several cut off together
@@ -3682,6 +3723,7 @@ class Hub:
         def whose(name: str) -> str:
             return accounts.resolve(provider, name) if accounts.supported(provider) else ""
 
+        threading.Thread(target=self.crews.usage_back, args=(provider, whose(account)), daemon=True, name="crew-usage").start()
         for chat in list(self.chats.values()):
             if (isinstance(chat, Chat) and chat.carry is not None and chat.carry.why == "limit" and chat.brain.provider == provider
                     and whose(chat.cfg.brain.account) == whose(account)):
@@ -4824,7 +4866,9 @@ class Hub:
         chat = self.chats.get(ev.get("chat") or "")
         if getattr(chat, "_push_title", "") or getattr(chat, "project", ""):
             return False
-        return bool(ev.get("chat")) and int(ev.get("duration_ms") or 0) >= self.REPLY_PUSH_MS and not ev.get("error") and not ev.get("busy")
+        # The last of a chat's agents is back: what the user asked for is done, however short this reply was.
+        took = int(ev.get("duration_ms") or 0) >= self.REPLY_PUSH_MS or (getattr(chat, "auto_steps", 0) > 0 and not self.crews.busy(chat))
+        return bool(ev.get("chat")) and took and not ev.get("error") and not ev.get("busy")
 
     def clis(self) -> list[dict]:
         """The provider CLIs installed here, for Settings: each one's version, the newest release when a newer
@@ -5095,6 +5139,8 @@ class Hub:
             stop = getattr(getattr(chat, "_driver", None), "stop_agent", None)
             if isinstance(chat, Chat) and chat.stop_outside(ref):
                 pass  # an agent of `vision agent`, not the brain's
+            elif isinstance(chat, Chat) and any(a["id"] == ref for a in self.crews.view(chat)):
+                await asyncio.to_thread(self.crews.stop, chat, ref)
             elif stop is None or not await asyncio.to_thread(stop, ref):
                 await ws.send_json({"type": "toast", "text": "That agent can't be stopped by itself."})
         elif kind == "stop_job":
@@ -5355,6 +5401,7 @@ class Hub:
                 chat.halt()
         for pt in list(self.threads.values()):  # threads stay `working`: the next start resumes them
             pt.suspend()
+        self.crews.suspend()
 
     # -- speech helpers (thread pool)
     def transcribe_clip(self, data: bytes) -> str:
@@ -5430,6 +5477,7 @@ def create_app(hub: Hub) -> FastAPI:
             chat.resume_queued(turns)
         hub._resume.clear()
         hub.restore_threads()
+        hub.crews.restore()
         hub.warm_up()
         yield
         # The voice transport stays alive between requests; reap it when the server stops.
@@ -5572,6 +5620,76 @@ def create_app(hub: Hub) -> FastAPI:
             return await asyncio.to_thread(c.outside_agent, body)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
+
+    # -- a chat's agents (crew.py): `vision agent` in its shell, and the Agents card
+    async def crew_call(chat_id: str, fn, *args):
+        """`fn(chat, …)` off the loop; 404 for an unknown agent, 409 with why it can't."""
+        c = chat_or_404(chat_id)
+        if not isinstance(c, Chat):
+            raise HTTPException(status_code=404, detail="that chat runs in a terminal")
+        try:
+            return await asyncio.to_thread(fn, c, *args)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=f"no agent {e.args[0] if e.args else ''}".rstrip()) from None
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+
+    def agent_full(t: dict) -> dict:
+        from vision.crew import agent_view
+
+        return {**agent_view(t), "task": t.get("objective") or "", "folder": tilde(t.get("workdir") or ""), "result": t.get("last_result"), "session": bool(t.get("session_id"))}
+
+    @app.get("/chats/{chat_id}/agents", dependencies=[Depends(bearer)])
+    async def crew_list(chat_id: str) -> list[dict]:
+        """The chat's agents, oldest first, those put away left out."""
+        from vision.crew import gone
+
+        crew = await crew_call(chat_id, hub.crews.of)
+        return [agent_full(t) for t in (crew.list() if crew else []) if not gone(t)]
+
+    @app.post("/chats/{chat_id}/agents", dependencies=[Depends(bearer)])
+    async def crew_start(chat_id: str, body: dict) -> dict:
+        """Start an agent (Crews.start): {task, title?, model?, effort?, folder?, edits?, own?}. A scout's chat has threads
+        for that: {"threads": true}."""
+        if getattr(chat_or_404(chat_id), "project", ""):
+            return {"threads": True}
+        return agent_full(await crew_call(chat_id, hub.crews.start, body))
+
+    @app.get("/chats/{chat_id}/agents/{aid}", dependencies=[Depends(bearer)])
+    async def crew_get(chat_id: str, aid: str, wait: bool = False) -> dict:
+        """One agent. `wait`: asked every few seconds by `vision agent --wait`, which then brings its result itself."""
+        return agent_full(await crew_call(chat_id, hub.crews.wait if wait else hub.crews.find, aid))
+
+    @app.post("/chats/{chat_id}/agents/{aid}/{what}", dependencies=[Depends(bearer)])
+    async def crew_do(chat_id: str, aid: str, what: str, body: dict | None = None) -> dict:
+        """tell {text}, stop, merge (its branch into the folder it came from, or its pull request) or close (its branch is
+        kept when it has work that is nowhere else). {by: "chat"} when the chat's model does it, else it's the user."""
+        body = body or {}
+        by_chat = body.get("by") == "chat"
+        if what == "tell":
+            return agent_full(await crew_call(chat_id, hub.crews.tell, aid, str(body.get("text") or "")))
+        do = {"stop": hub.crews.stop, "merge": hub.crews.merge, "close": hub.crews.close}.get(what)
+        if do is None:
+            raise HTTPException(status_code=404, detail="not something an agent does")
+        return agent_full(await crew_call(chat_id, do, aid, by_chat))
+
+    @app.get("/chats/{chat_id}/agents/{aid}/diff", dependencies=[Depends(bearer)])
+    async def crew_diff(chat_id: str, aid: str, path: str = "") -> dict:
+        """What merging it would bring in, as a thread's …/diff."""
+        from vision.runs import branch_diff
+
+        def diff(chat, ref: str) -> dict:
+            t = hub.crews.find(chat, ref)
+            if not t.get("branch"):
+                raise ValueError("it worked in the folder itself, so there's no branch to compare")
+            return branch_diff(hub.crews.of(chat).home_of(t), t["branch"], path)
+        return await crew_call(chat_id, diff, aid)
+
+    @app.get("/chats/{chat_id}/agents/{aid}/history", dependencies=[Depends(bearer)])
+    async def crew_history(chat_id: str, aid: str) -> dict:
+        from vision.runs import thread_history
+
+        return {"messages": await crew_call(chat_id, lambda chat, ref: thread_history(hub.crews.find(chat, ref)), aid)}
 
     # Pin and Close over HTTP: a phone using another computer acts on this one's chats from its drawer.
     @app.post("/chats/{chat_id}/pin", dependencies=[Depends(bearer)])
