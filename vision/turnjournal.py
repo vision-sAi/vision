@@ -404,6 +404,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     spoke = 0.0  # when the user last said something that ran
     cut_at: int | None = None  # where in `history` the reply it takes up again begins: nothing has run since
     updated = meta.get("at") or time.time()
+    from vision import scheduled
     from vision.projects import unwrap_turn
 
     for record in records[1:]:
@@ -448,7 +449,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             active = {"text": text, "partial": "", "agents": {}, "tools": {}, "steers": [], "push_title": push_title,
                       "voice": record.get("voice"), "at": updated, "stopped": False}
             cut_at, replied = None, False
-            if unwrap_turn(text)[0] != "note":
+            if unwrap_turn(text)[0] != "note" or scheduled.unwrap(text) is not None:  # (what they scheduled is their word too)
                 spoke = updated
         elif active and kind == "stop":
             active["stopped"] = True  # by the user: if Vision goes before the reply has ended, it stays stopped
@@ -528,7 +529,8 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     from vision.carry import asked
 
     # A project's threads reporting in (or a goal's next turn) is not something the user asked: nothing to send again.
-    unsent = [text for text in map(asked, pending) if unwrap_turn(text)[0] != "note"]
+    # (A prompt they scheduled is: it is listed as it was while it waited.)
+    unsent = [scheduled.plain(text) for text in map(asked, pending) if unwrap_turn(text)[0] != "note" or scheduled.unwrap(text) is not None]
     for text in [] if requeue else unsent:
         history.extend(({"role": "user", "text": text}, {"role": "assistant", "text": "", "error": UNSENT}))
     return {"history": history, "session_id": session_id, "model": model, "effort": effort, "mode": mode,

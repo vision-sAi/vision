@@ -49,10 +49,13 @@ def _tool_notes(
         lines.append(
             "When the user wants telling or something done later, set it from your shell rather than promising to "
             "remember: `vision remind \"call the dentist\" --at 18:00` (or `--in 20m`, `--on tomorrow`, `--repeat "
-            "daily|weekdays|weekly`) sends the words back as a phone notification and a note in this chat, with no "
-            "model run; `vision schedule \"check the build and say what broke\"` with the same options runs that "
-            "prompt as a turn in this chat at that time. Times are this machine's local time. `vision scheduled` "
-            "lists them with ids and `vision scheduled --cancel <id>` removes one. Confirm with the time it is set for."
+            "daily|weekdays|weekly`, `--every 2h` with `--from 9am --until 11pm` for the hours it keeps to) sends the "
+            "words back as a phone notification and a note in this chat, with no model run; `vision schedule \"check "
+            "the build and say what broke\"` with the same options runs that prompt as a turn in this chat at that "
+            "time, each time when it repeats (a job for every morning is one of these, written so that it stands on "
+            "its own: it is all that turn is told). One missed while the computer slept runs once when it wakes. "
+            "Times are this machine's local time. `vision scheduled` lists them with ids and `vision scheduled "
+            "--cancel <id>` removes one. Confirm with the time it is set for."
         )
         lines.append(
             "When the user wants telling once something happens (a PR merged, a build broken, a page changed, a site "

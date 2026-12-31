@@ -5323,23 +5323,30 @@ def _ancestors() -> list[int]:
     return out
 
 
-def _schedule(kind: str, text: str, at: str, delay: str, on: str, repeat: str) -> None:
+def _schedule(kind: str, text: str, at: str, delay: str, on: str, repeat: str, every: str = "", start: str = "", until: str = "") -> None:
     from datetime import datetime
 
-    from vision.scheduled import parse_clock, when
+    from vision.scheduled import minutes, parse_clock, weekday, when, words
 
     text = text.strip()
     if not text:
         raise SystemExit("say what it is for")
-    if bool(at) == bool(delay):
-        raise SystemExit("give one of --at 18:00 or --in 20m")
+    if every and (at or delay or on or repeat):
+        raise SystemExit("--every goes with --from and --until only")
+    if (start or until) and not every:
+        raise SystemExit("--from and --until go with --every")
+    if not every and bool(at) == bool(delay):
+        raise SystemExit("give one of --at 18:00, --in 20m or --every 2h")
     try:
-        if repeat and repeat != "once":
-            if delay or on:
-                raise ValueError("a repeating one takes --at only")
+        if every:
+            body = {"repeat": "every", "every_minutes": minutes(every), **({"from": parse_clock(start)} if start else {}),
+                    **({"until": parse_clock(until)} if until else {})}
+        elif repeat and repeat != "once":
+            if delay or (on and repeat != "weekly"):
+                raise ValueError("a repeating one takes --at only (and --on monday for a weekly one)")
             body = {"repeat": repeat, "time": parse_clock(at)}
             if repeat == "weekly":
-                body["weekday"] = datetime.now().weekday()
+                body["weekday"] = weekday(on) if on else datetime.now().weekday()
         else:
             date, clock = when(delay, at, on)
             body = {"repeat": "once", "date": date, "time": clock}
@@ -5350,31 +5357,37 @@ def _schedule(kind: str, text: str, at: str, delay: str, on: str, repeat: str) -
     if not task.get("next_run"):
         _serve_call(f"/scheduled/{task['id']}", method="DELETE")
         raise SystemExit("that time has already passed")
-    due = datetime.fromtimestamp(task["next_run"]).strftime("%a %d %b %H:%M")
-    every = "" if task["repeat"] == "once" else f", then {task['repeat']}"
-    print(f"{task['id']}: {kind} set for {due}{every}" + ("" if task.get("chat") else " (no chat to come back to: it opens its own)" if kind == "task" else ""))
+    due = datetime.fromtimestamp(task["next_run"]).strftime("%a %d %b %I:%M %p")
+    often = "" if task["repeat"] == "once" else f", then {words(task)}"
+    print(f"{task['id']}: {kind} set for {due}{often}" + ("" if task.get("chat") else " (no chat to come back to: it opens one of its own, and keeps it)" if kind == "task" else ""))
 
 
 _AT = typer.Option("", "--at", help="A clock time: 18:00, 6pm. Today if still ahead, else tomorrow.")
 _IN = typer.Option("", "--in", help="A delay from now: 20m, 1h30m, 2d.")
-_ON = typer.Option("", "--on", help="The day for --at: YYYY-MM-DD or tomorrow.")
-_REPEAT = typer.Option("", "--repeat", help="daily, weekdays or weekly (on today's weekday); with --at.")
+_ON = typer.Option("", "--on", help="The day for --at: YYYY-MM-DD or tomorrow; with --repeat weekly, the day of the week (monday).")
+_REPEAT = typer.Option("", "--repeat", help="daily, weekdays or weekly (on today's weekday, or --on monday); with --at.")
+_EVERY = typer.Option("", "--every", help="Again and again, this far apart: 30m, 2h, 1d (15 minutes at least).")
+_FROM = typer.Option("", "--from", help="With --every: the time of day it starts from (9am).")
+_UNTIL = typer.Option("", "--until", help="With --every and --from: the time of day it stops for the day (11pm).")
 
 
 @app.command()
 def remind(text: list[str] = typer.Argument(..., help="What to be reminded of."),
-           at: str = _AT, delay: str = _IN, on: str = _ON, repeat: str = _REPEAT):
+           at: str = _AT, delay: str = _IN, on: str = _ON, repeat: str = _REPEAT,
+           every: str = _EVERY, start: str = _FROM, until: str = _UNTIL):
     """A reminder: the words come back at that time as a phone notification and a note in the chat
     it was set from. No model runs."""
-    _schedule("reminder", " ".join(text), at, delay, on, repeat)
+    _schedule("reminder", " ".join(text), at, delay, on, repeat, every, start, until)
 
 
 @app.command()
 def schedule(prompt: list[str] = typer.Argument(..., help="What Vision should do then, as you would ask it."),
-             at: str = _AT, delay: str = _IN, on: str = _ON, repeat: str = _REPEAT):
-    """A scheduled turn: Vision runs the prompt at that time, in the chat it was set from (a fresh
-    one when that chat has gone), and the phone is notified with the reply."""
-    _schedule("task", " ".join(prompt), at, delay, on, repeat)
+             at: str = _AT, delay: str = _IN, on: str = _ON, repeat: str = _REPEAT,
+             every: str = _EVERY, start: str = _FROM, until: str = _UNTIL):
+    """A scheduled turn: Vision runs the prompt at that time, in the chat it was set from (one of its own
+    when it has none, or that chat has gone), and the phone is notified with the reply. One that falls due
+    while the computer sleeps or Vision is off runs once when it is back."""
+    _schedule("task", " ".join(prompt), at, delay, on, repeat, every, start, until)
 
 
 @app.command()
@@ -5392,7 +5405,7 @@ def scheduled(cancel: str = typer.Option("", "--cancel", help="Remove the task o
         print(f"removed {cancel}")
         return
     for t in _serve_call("/scheduled"):
-        due = datetime.fromtimestamp(t["next_run"]).strftime("%a %d %b %H:%M") if t.get("next_run") else "off"
+        due = datetime.fromtimestamp(t["next_run"]).strftime("%a %d %b %I:%M %p") if t.get("next_run") else "off"
         print(f"{t['id']}  {due}  {t['repeat']:<8} {t.get('kind') or 'task':<8} {t['title']}")
 
 

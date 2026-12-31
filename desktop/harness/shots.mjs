@@ -76,7 +76,9 @@ for (const spec of wanted) {
   const name = `${scene}-${theme}${os === "linux" ? "" : "-" + os}`;
   // A scene made for another window says so on its first line: `size: "1700,900"`.
   const size = scenesSrc.match(new RegExp(`^    "?${scene}"?: \\{[^\\n]*size: "(\\d+,\\d+)"`, "m"))?.[1] ?? "1280,860";
+  // No crash reporter: where it can't reach its server (a VPN that blocks it) the browser hangs a minute and a half as it exits.
   const common = [`--headless=new`, `--user-data-dir=${profile}`, "--disable-gpu", "--hide-scrollbars", "--autoplay-policy=no-user-gesture-required", "--no-first-run",
+    "--disable-breakpad", "--disable-crash-reporter",
     `--window-size=${size}`, "--force-device-scale-factor=1", "--virtual-time-budget=6000"];
   await run([...common, `--screenshot=${join(out, name + ".png")}`, url]);
   const dom = await run([...common, "--dump-dom", url]);

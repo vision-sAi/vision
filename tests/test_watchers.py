@@ -129,7 +129,7 @@ class FiringTest(unittest.TestCase):
     def test_then_runs_its_prompt_in_the_chat_with_what_it_saw(self):
         with tempfile.TemporaryDirectory() as d:
             hub = self._hub(d)
-            chat = Mock(id="c1", closed=False, busy=False, _pending=[])
+            chat = Mock(id="c1", closed=False, busy=False, _pending=[])  # (a terminal's chat: it takes it as typed there)
             hub.chats = {"c1": chat}
             w = hub.watches.add({"cmd": "make", "title": "build", "then": "say what broke", "chat": "c1"})
             asyncio.run(hub.watch_fired(w, {"kind": "fired", "text": "changed", "detail": "+error: x"}))

@@ -1,6 +1,7 @@
-// The Coming up page: reminders and scheduled prompts set from chats (GET /scheduled), each with when it
-// next runs and how it repeats, Run now, a switch to pause it and Cancel; and a short form for a new one.
-// A scout's check-ins are on the scout's page, so they're left out here. main.ts hands in `scheduled` frames.
+// The Coming up page: reminders and scheduled prompts (GET /scheduled), each with when it next runs and how it
+// repeats, Run now, a switch to pause it and Cancel; and a short form for a new one, in a chat that is open or
+// in one of its own. A scout's check-ins are on the scout's page, so they're left out here. main.ts hands in
+// `scheduled` frames.
 
 import { icon } from "./icons";
 import { Json, el } from "./render";
@@ -79,7 +80,7 @@ export function draw(box: HTMLElement) {
   if (!list.length) {
     const empty = el("div", "board-empty");
     empty.append(icon("Clock", 28), el("h3", "", "Nothing coming up"),
-      el("p", "dim", "Ask in a chat (“remind me at six”, “in an hour, check the deploy”) or add one above, and it shows here. For a job that runs every day or week, send a scout."));
+      el("p", "dim", "Ask in a chat (“remind me at six”, “every morning at 7, check the build”) or add one above, and it shows here."));
     groups.append(empty);
     return;
   }
@@ -96,7 +97,7 @@ export function draw(box: HTMLElement) {
   };
   group("Reminders", list.filter((t) => t.kind === "reminder"));
   group("Scheduled prompts", list.filter((t) => t.kind !== "reminder"));
-  groups.append(el("p", "dim small sched-foot", "These run while Vision is on, by the clock of the computer it runs on. A scout's check-ins are on its own page."));
+  groups.append(el("p", "dim small sched-foot", "These run while Vision is on, by the clock of the computer it runs on. A prompt missed while that computer slept runs once when it wakes. A scout's check-ins are on its own page."));
 }
 
 function row(t: Json): HTMLElement {
@@ -107,7 +108,8 @@ function row(t: Json): HTMLElement {
   mark.append(icon(reminder ? "Bell" : "Clock", 15));
   const text = el("div", "sched-text");
   const chat = t.chat ? host.chats().find((c) => c.chat === t.chat) : undefined;
-  const how = [reminder ? "Reminder" : "", repeatText(t), !reminder && chat ? `in “${chat.title || "a chat"}”` : ""].filter(Boolean).join(" · ");
+  const where = reminder ? "" : chat ? `in “${chat.title || "a chat"}”` : "in a chat of its own";
+  const how = [reminder ? "Reminder" : "", repeatText(t), where].filter(Boolean).join(" · ");
   text.append(el("div", "sched-title", t.title || t.prompt), el("div", "dim small", how));
   if (t.enabled && t.next_run) text.append(el("div", "small sched-next", `Next ${nextText(t.next_run)}`));
   else text.append(el("div", "small sched-next dim", t.enabled || (t.repeat === "once" && t.last_run) ? "Done" : "Paused"));
@@ -147,7 +149,8 @@ function repeatText(t: Json): string {
     case "weekly": return `${DAYS[(t.weekday ?? 0) % 7]}s at ${at}`;
     case "every": {
       const m = t.every_minutes ?? 60;
-      return m % 60 ? `Every ${m} minutes` : m === 60 ? "Every hour" : `Every ${m / 60} hours`;
+      const often = m % 60 ? `Every ${m} minutes` : m === 60 ? "Every hour" : `Every ${m / 60} hours`;
+      return !t.from ? often : t.until ? `${often}, ${clockText(t.from)} to ${clockText(t.until)}` : `${often}, from ${clockText(t.from)}`;
     }
     default: {
       const d = t.date ? new Date(`${t.date}T00:00`) : null;
@@ -225,15 +228,19 @@ function newForm(): HTMLElement {
       if (was.includes("-") && [...day.options].some((o) => o.value === was)) day.value = was;
     }
   };
+  let picked: string | null = null;  // the chat chosen here ("": one of its own); until then, the one last on screen
   const fillChats = () => {
-    const was = chat.value || host.active() || "";
+    const was = picked ?? host.active() ?? "";
     chat.replaceChildren();
     for (const c of host.chats()) {
       const o = el("option", "", `in ${c.title || "New chat"}`) as HTMLOptionElement;
       o.value = c.chat;
       chat.append(o);
     }
-    if ([...chat.options].some((o) => o.value === was)) chat.value = was;
+    const own = el("option", "", "in a chat of its own") as HTMLOptionElement;  // one is opened for it the first time it runs
+    own.value = "";
+    chat.append(own);
+    chat.value = [...chat.options].some((o) => o.value === was) ? was : chat.options[0].value;
   };
   const sync = () => {
     reminderBtn.classList.toggle("on", kind === "reminder");
@@ -244,12 +251,13 @@ function newForm(): HTMLElement {
     chat.hidden = kind !== "task";
     hint.textContent = kind === "reminder"
       ? "Comes back to you as it is: a notification here and on your phone."
-      : chat.options.length ? "Sent to Vision as a message in that chat, which answers it." : "Open a chat first: a prompt is sent into one. For a job of its own, send a scout.";
-    add.disabled = !words.value.trim() || (kind === "task" && !chat.options.length);
+      : chat.value ? "Sent to Vision as a message in that chat, which answers it." : "Vision opens a chat for it the first time it runs, and it keeps to that one.";
+    add.disabled = !words.value.trim();
   };
   reminderBtn.onclick = () => { kind = "reminder"; sync(); };
   promptBtn.onclick = () => { kind = "task"; sync(); };
   repeat.onchange = () => { fillDays(); sync(); };
+  chat.onchange = () => { picked = chat.value; sync(); };
   words.addEventListener("input", sync);
   fillDays();
   day.value = iso(soon);  // tomorrow, when the next hour is past midnight
@@ -259,7 +267,7 @@ function newForm(): HTMLElement {
   box.onsubmit = async (e) => {
     e.preventDefault();
     const text = words.value.trim();
-    if (!text || (kind === "task" && !chat.value)) return;
+    if (!text) return;
     if (repeat.value === "once" && day.value === iso(new Date()) && time.value && time.value <= new Date().toTimeString().slice(0, 5)) {
       host.toast("That time has already gone today.");
       return;
@@ -267,7 +275,7 @@ function newForm(): HTMLElement {
     const body: Json = { prompt: text, kind, repeat: repeat.value, time: time.value || "09:00", enabled: true };
     if (repeat.value === "once") body.date = day.value;
     if (repeat.value === "weekly") body.weekday = Number(day.value);
-    if (kind === "task") body.chat = chat.value;
+    if (kind === "task" && chat.value) body.chat = chat.value;
     add.disabled = true;
     try {
       await host.http("POST", "scheduled", undefined, body);

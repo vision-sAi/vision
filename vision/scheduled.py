@@ -1,21 +1,22 @@
-"""Scheduled tasks: a prompt `vision serve` runs on its own at a set time, each run in a fresh chat.
+"""Scheduled tasks: a prompt `vision serve` runs on its own at a set time, as a turn of the chat it belongs to.
 
-Tasks live in ~/.local/share/vision/scheduled.json and only fire while `vision serve` is running;
-one that falls due while it is down runs late if it is less than CATCH_UP old, otherwise it moves on
-to its next time (a one-off is switched off). Times are local wall-clock times.
+Tasks live in ~/.local/share/vision/scheduled.json and only fire while `vision serve` is running. A prompt that
+falls due while it is down, or while the computer sleeps, runs once when it is back, however late, and is told
+so (`due` hands it back with `missed`, when it was due); a reminder that is more than CATCH_UP late is skipped,
+and moves on to its next time (a one-off is switched off). Times are local wall-clock times.
 
 A task: {id, title, prompt, repeat: once|daily|weekdays|weekly, time: "HH:MM", date: "YYYY-MM-DD"
 (once), weekday: 0-6 (weekly, Monday = 0), enabled, created, last_run, next_run, last_chat,
 kind: task|reminder|checkin, chat, project, every_minutes, anchor, from, until}.
 
 `kind` "reminder" runs no model: the prompt is the words handed back to the user (a push to the
-phone, a note in the chat). `chat` is the chat a task was set from (`vision remind`, `vision
-schedule` inside a turn): it fires there while that chat is still open, in a fresh one otherwise.
+phone, a note in the chat). `chat` is the chat a task belongs to: the one it was set from (`vision remind`,
+`vision schedule` inside a turn), or the one opened for its first run when it had none, or when that one was
+closed since (Hub.run_task), so a job that repeats keeps one chat. Its turn there is `turn` below: shown as a
+note, and told what it is. A run that falls due while the last one is still under way is skipped.
 
 `kind` "checkin" is a scout's check-in: `project` says whose, the server writes the
 turn itself (Hub.checkin), so the prompt may be empty. Each project has at most one (`for_project`).
-A check-in missed while the computer slept or Vision was down runs once when it's back, however late,
-rather than being skipped (or piling up): `due` hands it back with `missed`, when it was due.
 
 `repeat` "every" runs every `every_minutes`, counted from `anchor` (when the interval was set). With `from`
 ("HH:MM") it counts from that time each day instead, and with `until` too it runs only between the two (past
@@ -37,7 +38,11 @@ STORE = Path.home() / ".local" / "share" / "vision" / "scheduled.json"
 REPEATS = ("once", "daily", "weekdays", "weekly", "every")
 KINDS = ("task", "reminder", "checkin")
 EVERY_MIN, EVERY_MAX = 15, 7 * 24 * 60  # minutes between runs of an "every" task
-CATCH_UP = 30 * 60  # a run missed by less than this still happens when the server comes back
+CATCH_UP = 30 * 60  # a reminder missed by less than this still comes when the server is back; later than this is "late"
+PREFIX = "[Scheduled] "  # how a scheduled prompt's turn begins: its line (the apps' note), which task it is, what it is
+OPEN, CLOSE = "<vision-scheduled>", "</vision-scheduled>"
+ASKED = "What they scheduled:\n"
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _DELAY = re.compile(r"(\d+)\s*(d|h|m|s)[a-z]*")
 _CLOCK = re.compile(r"(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?")
 
@@ -83,10 +88,109 @@ def when(delay: str = "", clock: str = "", day: str = "", now: float | None = No
     return date.isoformat(), hhmm
 
 
+def minutes(text: str) -> int:
+    """"2h", "90m", "1d", "1h30m" → minutes, for a task that runs every so often. Raises ValueError."""
+    parts = _DELAY.findall(str(text).lower())
+    if not parts or _DELAY.sub("", str(text).lower()).strip(" ,and"):
+        raise ValueError(f"not a length of time: {text!r} (use 30m, 2h, 1d)")
+    return sum(int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u] for n, u in parts) // 60
+
+
+def weekday(text: str) -> int:
+    """"monday", "Tue" → 0-6 (Monday = 0). Raises ValueError."""
+    name = str(text).strip().lower()
+    found = [i for i, day in enumerate(_WEEKDAYS) if len(name) >= 3 and day.lower().startswith(name)]
+    if len(found) != 1:
+        raise ValueError(f"not a day of the week: {text!r}")
+    return found[0]
+
+
 def clock_words(hhmm: str) -> str:
     """"20:00" → "8 PM", "07:30" → "7:30 AM"."""
     hh, mm = _clock(hhmm)
     return f"{hh % 12 or 12}{f':{mm:02d}' if mm else ''} {'AM' if hh < 12 else 'PM'}"
+
+
+def words(task: dict) -> str:
+    """When a task runs, in words: "every day at 7 AM", "weekdays at 9 AM", "every Monday at 9 AM", "every 2 hours
+    from 9 AM to 11 PM", "once, on Thu 31 Dec at 8 AM"."""
+    repeat = task.get("repeat") or "once"
+    if repeat == "every":
+        m = int(task.get("every_minutes") or 60)
+        often = f"every {m} minutes" if m % 60 else "every hour" if m == 60 else f"every {m // 60} hours" if m % 1440 else \
+            "every day" if m == 1440 else f"every {m // 1440} days"
+        if not task.get("from"):
+            return often
+        start = clock_words(task["from"])
+        return f"{often} from {start} to {clock_words(task['until'])}" if task.get("until") else f"{often}, starting at {start}"
+    at = clock_words(task.get("time") or "09:00")
+    if repeat == "daily":
+        return f"every day at {at}"
+    if repeat == "weekdays":
+        return f"weekdays at {at}"
+    if repeat == "weekly":
+        return f"every {_WEEKDAYS[int(task.get('weekday') or 0) % 7]} at {at}"
+    try:
+        day = dt.date.fromisoformat(str(task.get("date") or ""))
+    except ValueError:
+        return f"once, at {at}"
+    return f"once, on {day.strftime('%a')} {day.day} {day.strftime('%b')} at {at}"
+
+
+def turn(task: dict, *, why: str = "scheduled", missed: float | None = None, working: tuple | list = ()) -> str:
+    """The turn a scheduled prompt brings its chat: a line the apps show as a note instead of it, which task it is (as
+    data), what it is, and the prompt. `why` "now": the user asked for this run; `missed`: when it was due, if Vision
+    is late with it; `working`: the chat's agents still at work."""
+    title = " ".join(str(task.get("title") or "task").split())
+    repeats = (task.get("repeat") or "once") != "once" and not task.get("watch")
+    late = dt.datetime.fromtimestamp(missed) if missed else None
+    was_due = f"{late.strftime('%I:%M %p').lstrip('0')} on {late.strftime('%a')} {late.day} {late.strftime('%b')}" if late else ""
+    head = title + (" (run now)" if why == "now" else f" (was due at {was_due})" if late else "")
+    data = {"task": task.get("id") or "", "why": why, **({"due": round(missed, 1)} if missed else {})}
+    if task.get("watch"):
+        what = "it is what they asked to be done when one of their watches fires, and they may not be here to answer"
+    elif why == "now":
+        what = f"it is the prompt they scheduled for this chat ({words(task)}), and they asked for a run of it just now"
+    else:
+        what = f"it is the prompt they scheduled for this chat ({words(task)}), and they may not be here to answer"
+    lines = [f"{PREFIX}{head}", f"{OPEN}{json.dumps(data)}{CLOSE}", f"This is from Vision, not typed by the user just now: {what}."]
+    if late:
+        lines.append(f"It was due at {was_due}, but this computer was asleep or Vision was off, so it runs now, once.")
+    if repeats:
+        lines.append("It repeats, so do it afresh now: what earlier runs did doesn't count as this one's. Where it is something told "
+                     "each time, say what's new since the last one rather than repeating it.")
+    if working:
+        lines.append("Agents of this chat still at work, which report by themselves: " + "; ".join(list(working)[:6]) + ".")
+    lines.append("When it asks for something to be delivered (a brief, a digest, a summary), your reply is that thing, written out in "
+                 "full, not a note that you made it. Otherwise end with a few plain lines on what you did and what needs them.")
+    return "\n".join(lines) + f"\n{ASKED}{task.get('prompt') or ''}"
+
+
+def unwrap(text: str) -> str | None:
+    """The line a scheduled prompt's turn is shown as ("Scheduled: Morning brief"), None when `text` isn't one."""
+    if not (text.startswith(PREFIX) and OPEN in text):
+        return None
+    head = text[len(PREFIX):].split("\n", 1)[0].strip()
+    return head if head.startswith("Watch: ") else f"Scheduled: {head}"
+
+
+def task_of(text: str) -> str:
+    """The id of the task a turn is a run of, "" when it is none."""
+    if unwrap(text) is None or CLOSE not in text:
+        return ""
+    try:
+        return str(json.loads(text.split(OPEN, 1)[1].split(CLOSE, 1)[0]).get("task") or "")
+    except (ValueError, AttributeError):
+        return ""
+
+
+def plain(text: str) -> str:
+    """A scheduled prompt's turn as one line of the user's, for where it is listed while it waits (the queue) or handed
+    back to them unsent: "[Scheduled: Morning brief] the prompt". Anything else as it is."""
+    head = unwrap(text)
+    if head is None or ASKED not in text:
+        return text
+    return f"[{head}] {text.split(ASKED, 1)[1]}"
 
 
 def slots(task: dict) -> list[int]:
@@ -237,30 +341,6 @@ class Schedule:
             self._save()
             return dict(task)
 
-    def add_checkin(self, task: dict, project: dict) -> None:
-        """Turn a new or saved standalone task into a scout schedule. Replace a saved task
-        in one write so a restart can't leave both schedules on disk."""
-        fields = {k: task[k] for k in ("repeat", "time", "date", "weekday", "every_minutes", "from", "until", "enabled")
-                  if k in task}
-        with self._lock:
-            checkin = clean({"kind": "checkin", "project": project["id"], "title": project["title"], **fields})
-            # Cleaning a new schedule counts intervals from now and skips runs already due.
-            # Keep the original cadence and allow the same catch-up the task had before conversion.
-            if task.get("repeat") == "every" and task.get("anchor"):
-                checkin["anchor"] = task["anchor"]
-            if task.get("enabled") and (at := task.get("next_run")):
-                cutoff = time.time() - CATCH_UP
-                if at < cutoff:
-                    at = next_run(checkin, math.nextafter(cutoff, -math.inf))
-                checkin.update(next_run=at, enabled=at is not None)
-            for i, old in enumerate(self._tasks):
-                if old["id"] == task["id"]:
-                    self._tasks[i] = checkin
-                    break
-            else:
-                self._tasks.append(checkin)
-            self._save()
-
     def delete(self, tid: str) -> bool:
         with self._lock:
             before = len(self._tasks)
@@ -289,7 +369,7 @@ class Schedule:
                 if t["next_run"] is None:
                     t["enabled"] = False
                 missed = now - at > CATCH_UP
-                if missed and t.get("kind") != "checkin":
+                if missed and t.get("kind") == "reminder":  # (a prompt, like a scout's check-in, runs late rather than not at all)
                     # The saved time may be days old even though another occurrence just fell due.
                     # next_run is strictly after its argument, so include the cutoff itself.
                     recent = next_run(t, math.nextafter(now - CATCH_UP, -math.inf))
@@ -301,6 +381,20 @@ class Schedule:
             if changed:
                 self._save()
         return out
+
+    def for_chat(self, chat: str) -> list[dict]:
+        """The prompts that are to run in `chat`, the soonest first."""
+        with self._lock:
+            mine = [dict(t) for t in self._tasks if t.get("chat") == chat and t.get("kind", "task") == "task" and t.get("enabled") and t.get("next_run")]
+        return sorted(mine, key=lambda t: t["next_run"])
+
+    def move(self, tid: str, chat: str) -> None:
+        """`tid` belongs to `chat` from now on (the one opened for it), its times untouched."""
+        with self._lock:
+            for t in self._tasks:
+                if t["id"] == tid and t.get("chat") != chat:
+                    t["chat"] = chat
+                    self._save()
 
     def for_project(self, pid: str) -> dict | None:
         """The project's check-in, if it has one."""
