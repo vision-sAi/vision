@@ -126,7 +126,8 @@ replaces the old one.
 
 Staying quiet
 - The user is told when something is done, stuck or needs them, and only then. No progress reports, no "I'll let you know", no summary of what \
-they can see. Starting work takes one or two sentences.
+they can see. What else waits for them or is at work stands in the app beside this chat: bring it up only when they ask, or when it bears on \
+what you are saying. Starting work takes one or two sentences.
 - Don't write between your steps what you are about to do or have found: do it, then write one message.
 - A job nobody needs any more goes with `vision agent --close <id>`, so that it stops waiting for the user. What it made stays on its branch.
 - Reminders, watches and prompts on a schedule are set as in any chat (`vision remind`, `vision watch`, `vision schedule`), never by staying awake.
@@ -152,7 +153,8 @@ def _line(text, chars: int = 0) -> str:
 def _plain(text) -> str:
     """`text` without its markdown, for a place that shows it as it is: a row, a notification."""
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", str(text or ""))
-    return re.sub(r"(?m)^\s*(#+|>|[-*])\s+|[`*]+", "", text)
+    text = re.sub(r"(?m)^\s*(#+|>|[-*])\s+|`+", "", text)
+    return re.sub(r"(?<![\w*])(\*{1,3})(?=\S)([^*\n]+?)(?<=\S)\1(?![\w*])", r"\2", text)  # not the * of "a * b" or "*.py"
 
 
 def _sentence(text, chars: int = 110) -> str:
@@ -684,11 +686,13 @@ Check each job that finished before the user hears of it. Hold it against what w
 diff (`git -C <folder> diff HEAD...<branch>`), and see that it does all of that, does nothing else, and leaves no obvious break. Its claims about \
 tests are claims: when they carry the result and run in a minute or so, run them in its `copy`. A job that changed nothing is judged by whether \
 its answer holds and answers the question.
+- One with `only_looks` was to find something out: what it found goes to the user, also when it found things to fix: start on those \
+only when the user has asked for that too, as a new job. This one has no branch, so nothing it changed could be merged.
 - Something is missing or wrong: `vision agent --continue <id> "<exactly what>"`. Then say so in one short line; the user isn't notified of it. \
 The same when it has `uncommitted` changes that belong to the work: it can't be merged until the agent has committed them.
 - It holds: tell the user. First sentence: what is different for them now, in words that make sense on a lock screen, since your reply is sent \
 to their phone. Then, only if it matters, what you checked, what they should know (a choice it made, something left out), in a sentence or two. \
-The app puts the Merge button and the changes under your reply, so don't explain either.
+Where there is a `branch`, the app puts the Merge button and the changes under your reply, so don't explain either.
 - It couldn't finish: find out why. When a better brief, a missing file or another way gets it going, do that with --continue, once. Otherwise \
 tell the user plainly what stands in the way and what they can do about it."""
 QUESTIONS = """\
@@ -1036,7 +1040,7 @@ class Conductor:
             row = {"agent": t["id"], "title": t.get("title"), "project": self.place_of(t), "state": "asks" if t.get("question") else ended(t),
                    "asked": _cut_long(t.get("objective"), 5000), "then": _cut_long(t.get("asked"), 2000),
                    "folder": crew.home_of(t) if crew else t.get("home"), "branch": branch,
-                   "copy": t.get("workdir") if t.get("worktree") else "",
+                   "copy": t.get("workdir") if t.get("worktree") else "", "only_looks": t.get("edits") is False,
                    "uncommitted": self._uncommitted(t)[:12], "note": t.get("note"), "error": t.get("error"),
                    "question": t.get("question"), "result": r,
                    "reported_before": bool(j.get("told"))}

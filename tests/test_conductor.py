@@ -539,6 +539,11 @@ class JobTests(_Conducts):
             self.assertTrue(os.path.isdir(row["copy"]))
             self.assertIn("Check each job that finished", text)
             self.assertTrue(hub.conductor.chat.brain.unattended)
+            self.assertNotIn("only_looks", row)
+            self.job(hub, self.site, "Look", edits=False)
+            await self.turns(hub, 2)
+            row, = conductor.data_in(strip_status(hub.conductor.chat.brain.asked[1]))
+            self.assertTrue(row["only_looks"] and "branch" not in row and "copy" not in row)
         self.run_async(go())
 
     def test_only_the_user_merges(self):
@@ -659,6 +664,12 @@ class JobTests(_Conducts):
                 await self.quiet(hub, 0.2)
                 self.assertEqual((len(chat.brain.asked), len(self.told())), (asked + 1, 1))
         self.run_async(go())
+
+    def test_a_line_without_its_markdown_keeps_what_isnt_markdown(self):
+        for text, plain in (("**Done:** `store.py` keeps *all* of them", "Done: store.py keeps all of them"), ("returns amount * factor", "returns amount * factor"),
+                            ("2*3*4 and *.py, *.md", "2*3*4 and *.py, *.md"), ("- one\n## Two\n[a page](http://x.test/a_b)", "one\nTwo\na page"),
+                            ("***Both*** my_file_name", "Both my_file_name")):
+            self.assertEqual(conductor._plain(text), plain)
 
     def test_the_phone_gets_what_it_came_to(self):
         async def go():
