@@ -3264,6 +3264,7 @@ final class VisionClient: ObservableObject {
     /// switched to first. On a cold launch the chat list is not here yet: `applyHello` keeps the id as long as the
     /// machine still lists it.
     func open(notifiedChat id: String, machine: String? = nil) {
+        conductor.sheet = nil   // Activity would be left over the chat
         if let machine, switchFor(machine: machine) {
             activeChatID = id
             pendingHistory = id
@@ -3784,7 +3785,6 @@ extension VisionClient {
             toast = "That chat is closed."
             return
         }
-        conductor.sheet = nil
         open(notifiedChat: item.chat)
     }
 

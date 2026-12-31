@@ -433,6 +433,7 @@ struct StepLog: Equatable {
 
     /// Not yet, or back again: shown at once, as the computer will have it in its next list.
     func putOff(_ id: String, _ on: Bool) {
+        refused[id] = nil
         guard var new = state, let i = new.needs.firstIndex(where: { $0.id == id }), new.needs[i].later != on else { return }
         new.needs[i].later = on
         let item = new.needs.remove(at: i)

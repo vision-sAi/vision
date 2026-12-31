@@ -352,7 +352,7 @@ struct ConductorCards: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(cards) { card in
                 ConductorCard(item: conductor.current(card), doing: conductor.doing[card.id],
-                              refused: conductor.refused[card.id], client: client)
+                              refused: conductor.refused[card.id], client: client) { conductor.openActivity($0) }
             }
         }
     }
@@ -367,6 +367,8 @@ struct ConductorCard: View {
     /// Why the last tap didn't work.
     let refused: String?
     let client: VisionClient
+    /// Go to these pages: in the sheet that is up already, or by opening it on them from the chat.
+    let show: ([ConductorPage]) -> Void
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var still
 
@@ -389,7 +391,7 @@ struct ConductorCard: View {
 
     /// What a tap on it opens: a worker's page, or the chat it is about.
     private var opener: (() -> Void)? {
-        if let job = item.job { return { client.conductor.openActivity([.job(job)]) } }
+        if let job = item.job { return { show([.job(job)]) } }
         if !item.mine, !item.chat.isEmpty { return { client.openChat(of: item) } }
         return nil
     }
@@ -455,7 +457,7 @@ struct ConductorCard: View {
                 if let work = item.worker {
                     Button("Merge") { Task { await client.merge(work) } }.buttonStyle(ConductorPill(look: .merge))
                     Button("See the changes") {
-                        client.conductor.openActivity(item.job.map { [.job($0), .changes($0)] } ?? [.changes(work)])
+                        show(item.job.map { [.job($0), .changes($0)] } ?? [.changes(work)])
                     }
                     .buttonStyle(ConductorPill())
                 }
@@ -528,7 +530,7 @@ struct ConductorCard: View {
     private var questionMenu: some View {
         Menu {
             if let worker = item.worker {
-                Button("Open the job", systemImage: "list.bullet") { client.conductor.openActivity([.job(worker)]) }
+                Button("Open the job", systemImage: "list.bullet") { show([.job(worker)]) }
             }
             Button("Answer later", systemImage: "clock") { client.putOff(item, true) }
             Button("Close the question", systemImage: "xmark") { Task { await client.dismiss(item) } }
@@ -802,7 +804,8 @@ struct ActivityView: View {
                 if !waiting.isEmpty {
                     title("Needs you")
                     ForEach(waiting) { item in
-                        ConductorCard(item: item, doing: conductor.doing[item.id], refused: conductor.refused[item.id], client: client)
+                        ConductorCard(item: item, doing: conductor.doing[item.id], refused: conductor.refused[item.id],
+                                      client: client) { path += $0 }
                             .padding(.bottom, 10)
                     }
                 }
