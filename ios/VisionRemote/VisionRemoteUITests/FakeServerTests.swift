@@ -98,6 +98,15 @@ final class FakeServerTests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
     }
 
+    private func waitUntilHittable(_ element: XCUIElement, timeout: TimeInterval = 10) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if element.exists && element.isHittable { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < end
+        return false
+    }
+
 
     // PROBE-TEMP
     func testProbeLongReply() throws {
@@ -1104,6 +1113,7 @@ final class FakeServerTests: XCTestCase {
         app.buttons["Chats"].tap()
         let field = app.textFields["searchChats"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertTrue(field.isHittable, "Search is visible and usable in the drawer")
         field.tap()
         field.typeText("restic")
         let hit = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "offsite box")).firstMatch
@@ -1113,6 +1123,116 @@ final class FakeServerTests: XCTestCase {
         XCTAssertNotNil(try frame { $0["type"] as? String == "_search" && $0["q"] as? String == "restic" })
         hit.tap()
         XCTAssertTrue(text(app, containing: "with restic").waitForExistence(timeout: 5), "the hit opens its chat")
+    }
+
+    func testSearchOpensAnOlderMessageAndShowsUnavailableOCR() throws {
+        var rows: [[String: String]] = [["role": "user", "text": "Old orchard lantern"]]
+        rows += (0..<80).map { ["role": "user", "text": "Recent message \($0)"] }
+        try call("_scene", ["chats": [["chat": "c1", "title": "Long chat", "busy": false, "history_id": "h1", "updated": 1]],
+                            "history": ["c1": rows], "history_limit": true, "search_ocr": "unavailable"])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        let field = app.textFields["searchChats"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("orchard")
+        XCTAssertTrue(text(app, containing: "Image text search is unavailable").waitForExistence(timeout: 5))
+        let hit = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Old orchard lantern")).firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        hit.tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_search_context" })
+        XCTAssertTrue(waitUntilHittable(text(app, containing: "Old orchard lantern")), "the old result is scrolled onscreen")
+        // Force the ordinary refresh down its replacement path: none of its 60 rows overlap the visible tail.
+        let later = (0..<65).map { ["role": "user", "text": "Later message \($0)"] }
+        try call("_history", ["chat": "c1", "rows": later])
+        try call("_push", ["type": "done", "chat": "c1", "text": "", "busy": false])
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_history_read" && $0["rows"] as? Int == 146 })
+        Thread.sleep(forTimeInterval: 1) // let the response land before checking the displayed result
+        XCTAssertTrue(waitUntilHittable(text(app, containing: "Old orchard lantern")), "the loaded result survives a later history refresh")
+    }
+
+    func testSearchReportsUnavailableMessage() throws {
+        try call("_scene", ["chats": [["chat": "c1", "title": "Chat", "busy": false, "history_id": "h1", "updated": 1]],
+                            "history": ["c1": [["role": "user", "text": "orchard lantern"]]], "search_context_failure": true])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        let field = app.textFields["searchChats"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("orchard")
+        let hit = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "orchard lantern")).firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        hit.tap()
+        XCTAssertTrue(text(app, containing: "Could not open that search result").waitForExistence(timeout: 5))
+    }
+
+    func testSearchReopensASavedConversation() throws {
+        try call("_scene", ["chats": [["chat": "c1", "title": "Current", "busy": false, "history_id": "h1", "updated": 1]],
+                            "history": ["c1": []], "saved_search": [["id": "saved1", "provider": "codex", "title": "Saved chat",
+                                "rows": [["role": "user", "text": "Old orchard lantern"]]]]])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        let field = app.textFields["searchChats"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("orchard")
+        let hit = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Old orchard lantern")).firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        hit.tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "resume" && $0["session_id"] as? String == "saved1" })
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_search_context" && $0["session_id"] as? String == "saved1" })
+        XCTAssertTrue(waitUntilHittable(text(app, containing: "Old orchard lantern")))
+    }
+
+    func testSearchOpensSavedImageTextResult() throws {
+        let row = ["role": "user", "text": "Receipt photograph\n[Attached image: /uploads/receipt.png]", "ocr": "ZEBRA 48291"]
+        try call("_scene", ["chats": [["chat": "c1", "title": "Current", "busy": false, "history_id": "h1", "updated": 1]],
+                            "history": ["c1": []], "saved_search": [["id": "saved1", "provider": "claude", "title": "Receipt",
+                                "rows": [row]]]])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        let field = app.textFields["searchChats"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("48291")
+        let hit = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "ZEBRA 48291")).firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        hit.tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "resume" && $0["session_id"] as? String == "saved1" })
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_search_context" && $0["session_id"] as? String == "saved1" })
+        XCTAssertTrue(waitUntilHittable(text(app, containing: "Receipt photograph")))
+    }
+
+    func testSearchShowsMessageEvenWhenTitleMatches() throws {
+        try call("_scene", ["chats": [["chat": "c1", "title": "Orchard notes", "busy": false, "history_id": "h1", "updated": 1]],
+                            "history": ["c1": [["role": "user", "text": "The orchard lantern is blue"]]]])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        let field = app.textFields["searchChats"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("orchard")
+        let hit = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The orchard lantern is blue")).firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        hit.tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_search_context" })
+        XCTAssertTrue(text(app, containing: "The orchard lantern is blue").waitForExistence(timeout: 10))
+    }
+
+    func testSearchIgnoresCancelledOlderQuery() throws {
+        try call("_scene", ["chats": [["chat": "c1", "title": "Chat", "busy": false, "history_id": "h1", "updated": 1]],
+                            "history": ["c1": [["role": "user", "text": "orchard only"], ["role": "user", "text": "orchard lantern"]]],
+                            "search_delays": ["orchard": 2]])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        let field = app.textFields["searchChats"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("orchard")
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_search" && $0["q"] as? String == "orchard" })
+        field.typeText(" lantern")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "orchard lantern")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "orchard only")).firstMatch.exists)
     }
 
     /// A pinned chat sits under Pinned above the others, and a long press pins another (the machine keeps it).

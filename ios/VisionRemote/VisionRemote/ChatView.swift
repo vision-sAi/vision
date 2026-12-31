@@ -949,6 +949,7 @@ struct ChatView: View {
             .onChange(of: client.activeChatID) { _, _ in openAtBottom(proxy) }
             // A hit in the chat already on screen: no opening to wait for.
             .onChange(of: client.findInChat) { _, words in if !words.isEmpty && !opening { jumpToFound(proxy) } }
+            .onChange(of: client.findMessage) { _, id in if id != nil && !opening { jumpToFound(proxy) } }
             .onChange(of: client.busy) { _, busy in
                 call.busyChanged(busy)
                 if !busy { following = false }
@@ -1064,9 +1065,16 @@ struct ChatView: View {
     /// middle and lit for a moment, once its chat has settled at the bottom. Not on the phone (it holds the last 60
     /// rows), the chat just stays at its bottom.
     private func jumpToFound(_ proxy: ScrollViewProxy) {
-        let words = client.findInChat.lowercased().split(separator: " ").map(String.init)
+        let target = client.findInChat
+        let words = target.lowercased().split(separator: " ").map(String.init)
+        let messageID = client.findMessage
         client.findInChat = ""
-        guard !words.isEmpty, let hit = shown.last(where: { m in words.allSatisfy { m.text.lowercased().contains($0) } }) else { return }
+        client.findMessage = nil
+        guard let hit = shown.last(where: { m in
+            if let messageID { return m.id == messageID }
+            if target.hasPrefix("image:") { return m.imagePaths.contains(String(target.dropFirst(6))) }
+            return !words.isEmpty && words.allSatisfy { m.text.lowercased().contains($0) }
+        }) else { return }
         heldBack = 0
         settling = false
         following = false

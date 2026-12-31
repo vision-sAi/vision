@@ -119,7 +119,8 @@ class RecordsTest(unittest.TestCase):
         events.keep(self.dir, {**events.new_record(_trigger(), 1000), "slots": [1000]}, 1000)
         self.assertEqual(events.looks(events.records(self.dir), 1001), 1)
         self.assertEqual(events.looks(events.records(self.dir), 1000 + events.DAY), 0)
-        self.assertEqual(os.stat(self.dir / events.FILE).st_mode & 0o777, 0o600)
+        if os.name == "posix":
+            self.assertEqual(os.stat(self.dir / events.FILE).st_mode & 0o777, 0o600)
 
     def test_records_that_count_today_outlast_the_ring(self):
         now = 1_000_000

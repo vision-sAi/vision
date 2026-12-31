@@ -238,3 +238,22 @@ In a `message` frame, `voice: true` identifies transcribed speech and selects th
 `~/.local/state/vision/machine_id`); every notification names it too, so a phone paired with several knows
 whose it is. `hello` and `done` include `history_id`, an opaque id for the combined transcript; `session_id` remains
 the typed agent's native session id and can be absent in a voice-only conversation.
+
+Conversation search in the drawer searches the connected computer's open chats and saved provider sessions.
+It searches readable message text and titles; words must occur in the same message. Saved results reopen the
+conversation. The server can also search retained Vision image uploads when `tesseract` is installed and on
+its PATH, using Tesseract's default language (normally English). OCR is local, cached in memory, and limited to
+readable image attachments under the uploads directory (up to 25 MB each); deleted uploads, embedded provider
+images, other files, remote machines, and unsupported image formats are not covered. Video frames are only
+covered when the retained frame files are under that directory and supported by Tesseract. OCR runs in a
+bounded background queue; the drawer reports when it is indexing, unavailable, or unable to read some images.
+OCR is cached in memory for up to 4,096 images and re-created after a server restart. Saved transcript reads are
+cached; the first text search may take longer. A result opens its conversation and loads a window around the
+matching message, including older messages that were not already on the phone. Unavailable provider transcripts
+or deleted attachments cannot be recovered by search.
+
+On Fedora, install the `tesseract` and `tesseract-langpack-eng` packages using the system package manager, then
+restart the Vision server so its service inherits a PATH containing `tesseract`. The search integration does not
+currently offer a language selector. Check availability from
+the server's environment with `tesseract --version` and `tesseract --list-langs`. Until the executable is
+available to the server, the drawer reports that image text search is unavailable; text search still works.

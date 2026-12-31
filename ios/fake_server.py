@@ -69,6 +69,11 @@ async def set_scene(request: Request) -> dict:
     body = await request.json()
     scene["chats"] = body.get("chats", [])
     scene["history"] = body.get("history", {})
+    scene["search_ocr"] = body.get("search_ocr", "ready")
+    scene["search_context_failure"] = body.get("search_context_failure", False)
+    scene["history_limit"] = body.get("history_limit", False)
+    scene["saved_search"] = body.get("saved_search", [])
+    scene["search_delays"] = body.get("search_delays", {})
     scene["status"] = body.get("status")  # None: a Vision from before /health reported it
     scene["folders"] = body.get("folders", {})  # path ("" = where the picker starts) → that folder's listing
     scene["voices"] = body.get("voices")  # what /voice answers; None: a Vision from before the voice could be picked
@@ -428,23 +433,62 @@ async def chat_close(cid: str) -> dict:
 
 @app.get("/history")
 async def history(chat: str = "", limit: int = 60) -> list[dict]:
-    return scene["history"].get(chat, [])
+    rows = scene["history"].get(chat, [])
+    frames.append({"type": "_history_read", "chat": chat, "rows": len(rows)})
+    return rows[-limit:] if scene.get("history_limit") else rows
+
+
+@app.get("/search/status")
+async def search_status() -> dict:
+    return {"ocr": scene.get("search_ocr", "ready")}
+
+
+@app.post("/search/context")
+async def search_context(request: Request):
+    from vision.chatsearch import row_ref
+    body = await request.json()
+    frames.append({"type": "_search_context", **body})
+    saved = next((s for s in scene.get("saved_search", []) if s.get("id") == body.get("session_id")
+                  and s.get("provider") == body.get("provider")), None)
+    rows = saved.get("rows", []) if saved else scene["history"].get(body.get("chat"), [])
+    index = next((i for i in range(len(rows) - 1, -1, -1) if row_ref(rows[i]) == body.get("ref")), None)
+    if index is None or scene.get("search_context_failure"):
+        return JSONResponse(status_code=404, content={"detail": "message unavailable"})
+    start = max(0, index - 20)
+    return {"rows": rows[start:index + 21], "target": index - start, "start": start}
 
 
 @app.get("/search")
 async def search(q: str = "", limit: int = 30) -> list[dict]:
     """vision/server.py Hub.search over the scene: chats whose message holds every word, newest message's text."""
+    from vision.chatsearch import row_ref
     words = q.lower().split()
     frames.append({"type": "_search", "q": q})
+    if delay := scene.get("search_delays", {}).get(q):
+        await asyncio.sleep(float(delay))
     if len(q.strip()) < 2 or not words:
         return []
+    def matching_row(rows):
+        for row in reversed(rows):
+            text = str(row.get("text", ""))
+            if all(w in text.lower() for w in words):
+                return row, row.get("role", ""), " ".join(text.split())[:140]
+            ocr = str(row.get("ocr", ""))  # fixture: text recognised in this row's image
+            if all(w in ocr.lower() for w in words):
+                return row, "image", ocr[:140]
+        return None
     hits = []
     for c in scene["chats"]:
         rows = scene["history"].get(c["chat"], [])
-        row = next((r for r in reversed(rows) if all(w in str(r.get("text", "")).lower() for w in words)), None)
-        if row:
+        if match := matching_row(rows):
+            row, role, snippet = match
             hits.append({"chat": c["chat"], "title": c.get("title", ""), "project": c.get("project", ""),
-                         "role": row.get("role", ""), "snippet": " ".join(str(row["text"]).split())[:140]})
+                         "role": role, "snippet": snippet, "ref": row_ref(row)})
+    for saved in scene.get("saved_search", []):
+        if match := matching_row(saved.get("rows", [])):
+            row, role, snippet = match
+            hits.append({"chat": "", "title": saved.get("title", ""), "project": "", "provider": saved["provider"],
+                         "session_id": saved["id"], "role": role, "snippet": snippet, "ref": row_ref(row)})
     return hits[:limit]
 
 
@@ -1308,6 +1352,19 @@ async def ws(websocket: WebSocket) -> None:
                 await _rename(msg)
             elif msg.get("type") == "branch":
                 await _branch(websocket, msg)
+            elif msg.get("type") == "resume":
+                saved = next((s for s in scene.get("saved_search", []) if s["id"] == msg.get("session_id")
+                              and s["provider"] == msg.get("provider")), None)
+                if saved:
+                    cid = "resumed-" + saved["id"]
+                    new = {"type": "chat", "chat": cid, "session_id": saved["id"], "provider": saved["provider"],
+                           "title": saved.get("title", ""), "history_id": cid, "busy": False}
+                    scene["chats"].append(new)
+                    scene["history"][cid] = saved.get("rows", [])
+                    await websocket.send_json({**new, "opened": True})
+                    await _send_all(new)
+                else:
+                    await websocket.send_json({"type": "error", "text": "no such conversation"})
             elif msg.get("type") == "account":
                 await _switch_account(msg)
             elif msg.get("type") == "compact" and scene.get("compact"):

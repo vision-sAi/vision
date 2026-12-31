@@ -707,7 +707,11 @@ struct SearchHit: Decodable, Identifiable, Equatable {
     let project: String
     let role: String
     let snippet: String
-    var id: String { chat }
+    let provider: String?
+    let session_id: String?
+    let anchor: String?
+    let ref: String?
+    var id: String { chat.isEmpty ? "\(provider ?? ""):\(session_id ?? "")" : chat }
 }
 
 struct ProjectInfo: Identifiable, Equatable {
