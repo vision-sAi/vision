@@ -22,9 +22,6 @@ struct ChatsView: View, Equatable {
     /// said (GET /search), listed under In messages.
     @State private var query = ""
     @State private var hits: [SearchHit] = []
-    @State private var searchPending = false
-    @State private var searchFailed = false
-    @State private var ocrStatus: String?
     @FocusState private var searchFocused: Bool
     /// A chat being carried on on another computer: that computer's folder picker is up.
     @State private var renaming: ChatInfo?   // the chat whose new title is being typed
@@ -87,9 +84,10 @@ struct ChatsView: View, Equatable {
     /// Pinned chats, above the rest (the machine keeps the pins, so the desktop app shows the same).
     private var pinnedRows: [ChatInfo] { titled.filter(\.pinned) }
     private var rows: [ChatInfo] { titled.filter { !$0.pinned } }
-    /// Message matches remain tappable even when the same chat's title also matches.
+    /// The machine's hits that a title match above doesn't already show (a scout's chat counts too).
     private var messageHits: [SearchHit] {
-        return searching ? hits.filter { hit in (hit.role != "title" || !titled.contains { $0.id == hit.chat }) && (hit.chat.isEmpty || client.chats.contains { $0.id == hit.chat }) } : []
+        let shown = Set(titled.map(\.id))
+        return searching ? hits.filter { hit in hit.role != "title" && !shown.contains(hit.chat) && client.chats.contains { $0.id == hit.chat } } : []
     }
 
     @ViewBuilder private func chatRow(_ chat: ChatInfo) -> some View {
@@ -149,8 +147,6 @@ struct ChatsView: View, Equatable {
                 header
                     .padding(.top, 8)
                     .padding(.bottom, 10)
-                searchField
-                    .padding(.bottom, 8)
                 if !searching {
                     navRow("Library", icon: "books.vertical", sheet: .library)
                     navRow("Chat history", icon: "bubble.left.and.bubble.right", sheet: .sessions)
@@ -174,7 +170,7 @@ struct ChatsView: View, Equatable {
             Group {
                 if !searching || !rows.isEmpty { sectionTitle("Recents") }
                 if searching && titled.isEmpty && messageHits.isEmpty {
-                    Text(searchPending ? "Searching this computer…" : searchFailed ? "Search unavailable" : "Nothing matches on this computer")
+                    Text("Nothing matches")
                         .themeFont(.body)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
@@ -193,11 +189,6 @@ struct ChatsView: View, Equatable {
 
             ForEach(rows) { chat in chatRow(chat) }
 
-            if searching, let status = ocrStatus, status != "ready" {
-                Text(status == "indexing" ? "Reading image text…" : status == "partial" ? "Some images could not be read" : "Image text search is unavailable on this computer")
-                    .themeFont(.footnote).foregroundStyle(.secondary)
-                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
-            }
             if !messageHits.isEmpty {
                 Group { sectionTitle("In messages") }
                     .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
@@ -208,24 +199,11 @@ struct ChatsView: View, Equatable {
         }
         .task(id: query) {
             let q = query.trimmingCharacters(in: .whitespaces)
-            hits = []
-            searchFailed = false
-            ocrStatus = nil
-            guard q.count >= 2 else { searchPending = false; return }
-            searchPending = true
+            guard q.count >= 2 else { hits = []; return }
             try? await Task.sleep(for: .milliseconds(250))   // a pause in typing, not every letter
             guard !Task.isCancelled else { return }
-            repeat {
-                let found = await client.searchChats(q)
-                let status = await client.searchOCRStatus()
-                guard !Task.isCancelled else { return }
-                hits = found ?? []
-                searchFailed = found == nil
-                searchPending = false
-                ocrStatus = status
-                if status != "indexing" || found == nil { break }
-                try? await Task.sleep(for: .seconds(2))
-            } while !Task.isCancelled
+            let found = await client.searchChats(q)
+            if !Task.isCancelled { hits = found }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -512,7 +490,7 @@ struct ChatsView: View, Equatable {
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(name).themeFont(size: 17).foregroundStyle(.primary).lineLimit(1)
-                Text(hit.role == "title" ? "Saved conversation" : (hit.role == "image" ? "Image: " : "") + hit.snippet).themeFont(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                Text(marked(hit.snippet)).themeFont(.footnote).foregroundStyle(.secondary).lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
@@ -544,14 +522,8 @@ struct ChatsView: View, Equatable {
     }
 
     private func openHit(_ hit: SearchHit) {
-        let words = hit.anchor ?? query.trimmingCharacters(in: .whitespaces)
-        if let chat = client.chats.first(where: { $0.id == hit.chat }) {
-            open(chat)
-            Task { await client.openSearchResult(chat: chat.id, ref: hit.ref, words: words) }
-        } else if let session = hit.session_id, let provider = hit.provider {
-            client.resumeSearch(sessionID: session, provider: provider, words: words, ref: hit.ref)
-            close()
-        }
+        client.findInChat = query.trimmingCharacters(in: .whitespaces)
+        if let chat = client.chats.first(where: { $0.id == hit.chat }) { open(chat) }
     }
 
     private func open(_ chat: ChatInfo) {

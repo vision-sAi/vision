@@ -1334,21 +1334,12 @@ final class VisionClient: ObservableObject {
         sendFrame(frame)
     }
 
-    private var pendingSearch: (session: String, provider: String, words: String, ref: String?)?
-    private var searchNavigation = UUID()
-
-    func resumeSearch(sessionID: String, provider: String, words: String, ref: String?) {
-        pendingSearch = (sessionID, provider, words, ref)
-        resume(sessionID: sessionID, provider: provider)
-    }
-
     /// Called just before the chat on screen changes, with nothing changed yet: the chat screen pictures the
     /// transcript going, to cross-fade from.
     var willSwitchChat: (() -> Void)?
 
     func select(chat id: String) {
         guard id != activeChatID || draft != nil else { return }
-        searchNavigation = UUID()
         willSwitchChat?()
         player.stop()   // only the chat on screen is heard
         landing = nil
@@ -1366,60 +1357,10 @@ final class VisionClient: ObservableObject {
         sendFrame(["type": "close"], chat: id)
     }
 
-    /// Search this machine's open and saved conversations. Nil means the search failed.
-    func searchChats(_ query: String) async -> [SearchHit]? {
-        guard let req = try? request("search", query: ["q": query]), let data = try? await perform(req) else { return nil }
-        return try? JSONDecoder().decode([SearchHit].self, from: data)
-    }
-
-    func searchOCRStatus() async -> String? {
-        struct Status: Decodable { let ocr: String }
-        guard let req = try? request("search/status"), let data = try? await perform(req) else { return nil }
-        return (try? JSONDecoder().decode(Status.self, from: data))?.ocr
-    }
-
-    @Published var findMessage: UUID?
-
-    func openSearchResult(chat: String, ref: String?, words: String, sessionID: String? = nil, provider: String? = nil) async {
-        let generation = UUID()
-        searchNavigation = generation
-        guard let ref else { findInChat = words; return } // older server
-        do {
-            var body: [String: Any] = ["chat": chat, "ref": ref]
-            if let sessionID, let provider { body["session_id"] = sessionID; body["provider"] = provider }
-            let data = try await perform(request("search/context", method: "POST", json: body))
-            struct Context: Decodable { let rows: [HistoryItem]; let target: Int; let start: Int? }
-            let context = try JSONDecoder().decode(Context.self, from: data)
-            guard activeChatID == chat, searchNavigation == generation, context.rows.indices.contains(context.target) else { return }
-            // Fetch before insertion, so a pending ordinary history load cannot immediately replace this window.
-            await fetchHistory(chat: chat)
-            guard activeChatID == chat, searchNavigation == generation else { return }
-            let existing = transcripts[chat] ?? []
-            let history = context.rows.map { item in
-                Message.fromServer(role: item.role == "user" ? .user : item.role == "note" ? .note : .assistant, text: item.text)
-            }
-            let target = history[context.target]
-            let existingTarget = existing.last(where: { $0.sameTurn(as: target) })
-            let additions = history.enumerated().filter { _, row in !existing.contains(where: { $0.sameTurn(as: row) }) }
-            if !additions.isEmpty {
-                historyGeneration[chat, default: 0] += 1
-                if let historyID = chats.first(where: { $0.id == chat })?.historyID {
-                    let previous = searchHistory[chat].flatMap { $0.historyID == historyID ? $0.messages : nil } ?? []
-                    let added = additions.map { (index: (context.start ?? 0) + $0.offset, message: $0.element) }
-                    let ordered = (previous + added).sorted { $0.index < $1.index }
-                    searchHistory[chat] = (historyID, ordered)
-                    let previousIDs = Set(previous.map { $0.message.id })
-                    transcripts[chat] = ordered.map { $0.message } + existing.filter { !previousIDs.contains($0.id) }
-                } else {
-                    transcripts[chat] = additions.map { $0.element } + existing
-                }
-                loadImages(chat: chat)
-            }
-            findMessage = existingTarget?.id ?? target.id
-        } catch {
-            guard activeChatID == chat, searchNavigation == generation else { return }
-            toast = "Could not open that search result."
-        }
+    /// What was said in the open chats (GET /search): an older Vision has no such route, and nothing comes back.
+    func searchChats(_ query: String) async -> [SearchHit] {
+        guard let req = try? request("search", query: ["q": query]), let data = try? await perform(req) else { return [] }
+        return (try? JSONDecoder().decode([SearchHit].self, from: data)) ?? []
     }
 
     /// The words a search hit was opened for: the chat scrolls its newest message holding them into view, once.
@@ -1597,7 +1538,6 @@ final class VisionClient: ObservableObject {
             if let id = ev["chat"] as? String { remove(chat: id, movedTo: ev["moved_to"] as? String) }
             return
         case "error":
-            pendingSearch = nil
             let text = ev["text"] as? String ?? "error"
             if let failed = branching {
                 // The reworded message's chat couldn't open: the words go back where they were being edited.
@@ -2010,11 +1950,6 @@ final class VisionClient: ObservableObject {
             // away from that one and hangs the call up before its first reply is heard.
             if inCall && activeChatID != info.id { callMovedTo = info.id }
             activeChatID = info.id
-            if let pending = pendingSearch {
-                pendingSearch = nil
-                Task { await self.openSearchResult(chat: info.id, ref: pending.ref, words: pending.words,
-                                                   sessionID: pending.session, provider: pending.provider) }
-            }
             pendingQuestions = questionsByChat[info.id]
             if let queued = pendingSend {
                 pendingSend = nil
@@ -2404,10 +2339,8 @@ final class VisionClient: ObservableObject {
         transcripts[chat] = list
     }
 
-    private var historyGeneration: [String: Int] = [:]
     private var loadedHistory: [String: String] = [:]   // chat id → history_id the transcript was loaded from
     private var missedEvents: Set<String> = []   // scouts' chats that may lack cards from while the socket was down
-    private var searchHistory: [String: (historyID: String, messages: [(index: Int, message: Message)])] = [:]
     /// The chat's transcript is the machine's, not just the one kept from last time (a chat on this phone always is).
     func historyLanded(_ id: String?) -> Bool {
         guard let id else { return true }
@@ -2600,11 +2533,9 @@ final class VisionClient: ObservableObject {
         // Whatever came back, the chat opened from another computer's row has had its look.
         defer { if landing == id, connection == .online { landing = nil } }
         guard let wanted = chats.first(where: { $0.id == id })?.historyID else { return }
-        let generation = historyGeneration[id, default: 0]
         guard let req = try? request("history", query: ["limit": "60", "chat": id]), let data = try? await perform(req),
               let items = try? JSONDecoder().decode([HistoryItem].self, from: data) else { return }
-        guard let now = chats.first(where: { $0.id == id }), now.historyID == wanted,
-              generation == historyGeneration[id, default: 0] else { return }
+        guard let now = chats.first(where: { $0.id == id }), now.historyID == wanted else { return }
         missedEvents.remove(id)
         let current = transcripts[id] ?? []
         // The part of the transcript history must not touch: the turn in flight (its user bubble onward)
@@ -2707,11 +2638,9 @@ final class VisionClient: ObservableObject {
             loadedHistory[id] = wanted
             return
         }
-        // Keep historical search results and avoid duplicating previews or cards.
+        // A preview or a card that arrived on the socket is in the machine's history too: it is kept once.
         let fetched = Set(fresh.compactMap(\.kept))
-        let retained = searchHistory[id].flatMap { $0.historyID == wanted ? $0.messages.map { $0.message } : nil } ?? []
-        let older = retained.filter { row in !fresh.contains(where: { $0.sameTurn(as: row) }) && !tail.contains(where: { $0.sameTurn(as: row) }) }
-        transcripts[id] = older + fresh + tail.filter { $0.kept.map { !fetched.contains($0) } ?? true }
+        transcripts[id] = fresh + tail.filter { $0.kept.map { !fetched.contains($0) } ?? true }
         loadedHistory[id] = wanted
         loadImages(chat: id)
     }

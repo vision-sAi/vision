@@ -723,7 +723,7 @@ def session_history(provider: str, session_id: str, limit: int = HISTORY_LIMIT, 
         rows = session_turns(session_id)
         if include_context:
             rows = [r for r in rows if r.get("role") in ("user", "assistant") and r.get("text")]
-        return rows[-limit:] if limit else rows
+        return rows[-limit:]
     if include_context:
         return history
     from vision.agentlog import attach

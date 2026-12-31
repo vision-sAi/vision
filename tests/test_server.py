@@ -1901,12 +1901,10 @@ class PinTests(unittest.TestCase):
         self.assertEqual(client.post("/chats/c1/close").status_code, 401)
 
 
-@patch("vision.sessions.list_all_sessions", return_value=[])
-@patch("vision.turnjournal.session_titles", return_value={})
 class SearchTests(unittest.TestCase):
     """GET /search: what was said in the open chats, one hit per chat, newest first, with a snippet."""
 
-    def test_every_word_must_turn_up_in_one_message_and_the_newest_mention_is_shown(self, _titles, _sessions):
+    def test_every_word_must_turn_up_in_one_message_and_the_newest_mention_is_shown(self):
         from types import SimpleNamespace
 
         hub = SimpleNamespace(chats={
@@ -1926,7 +1924,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(search("x"), [], "too short to search")
         self.assertEqual(search("router", limit=1)[0]["project"], "p1")
 
-    def test_a_snippet_is_cut_around_the_first_hit_at_whole_words(self, _titles, _sessions):
+    def test_a_snippet_is_cut_around_the_first_hit_at_whole_words(self):
         text = " ".join(f"word{i}" for i in range(60)) + " the needle is here " + " ".join(f"tail{i}" for i in range(60))
         cut = server.snippet(text, "needle", width=80)
         self.assertIn("needle", cut)
