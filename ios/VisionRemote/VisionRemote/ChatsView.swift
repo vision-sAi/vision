@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The side drawer, laid out like the ChatGPT app's: the title, a column of plain icon rows (Library, Chat history),
-/// the scouts, then every other chat open on the machine. Tap a chat to switch to it, long-press it for a preview and
+/// The side drawer, laid out like the ChatGPT app's: the title, Conductor's row, a column of plain icon rows (Library,
+/// Chat history), the scouts if there are any, then every other chat open on the machine. Tap a chat to switch to it, long-press it for a preview and
 /// Close; the floating Chat pill starts a new one and the gear opens Settings. A chat open in a terminal on the machine
 /// is listed too (terminal icon); it closes from its own window.
 /// Scouts (every project is one) have no screen of their own: they are a section here, each a row that opens its
@@ -77,8 +77,10 @@ struct ChatsView: View, Equatable {
     private var listed: [ChatInfo] {
         // A scout's chat is its row in the Scouts section; a retired scout's chat (no longer listed there) comes back here.
         let projectChats = Set(client.projects.map(\.chat))
-        // The other paired computers' chats join in (light links), each labelled with its computer.
-        return (client.chats.filter { !closed.contains($0.id) && !projectChats.contains($0.id) } + client.otherChats)
+        // Conductor's is a row of its own on top. The other paired computers' chats join in (light links), each labelled
+        // with its computer.
+        return (client.chats.filter { !closed.contains($0.id) && !projectChats.contains($0.id) && $0.id != client.conductorChat }
+                + client.otherChats)
             .sorted { ($0.busy ? 1 : 0, $0.updated) > ($1.busy ? 1 : 0, $1.updated) }
     }
 
@@ -163,11 +165,15 @@ struct ChatsView: View, Equatable {
                 }
                 if searching { searchFilters.padding(.bottom, 8) }
                 if !searching {
+                    if client.conductorChat != nil { conductorRow.padding(.bottom, 6) }
                     navRow("Library", icon: "books.vertical", sheet: .library)
                     navRow("Chat history", icon: "bubble.left.and.bubble.right", sheet: .sessions)
-                    scoutsTitle
-                    ForEach(drawerScouts) { scout in scoutRow(scout) }
-                    if !retired.isEmpty { retiredRow }
+                    // No scouts, no section (a computer that still has some shows them).
+                    if !drawerScouts.isEmpty || !retired.isEmpty {
+                        scoutsTitle
+                        ForEach(drawerScouts) { scout in scoutRow(scout) }
+                        if !retired.isEmpty { retiredRow }
+                    }
                 }
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
@@ -319,6 +325,21 @@ struct ChatsView: View, Equatable {
 
     private func navRow(_ title: String, icon: String, sheet target: Sheet) -> some View {
         pageRow(title, icon: icon, id: target.rawValue) { sheet = target }
+    }
+
+    /// Conductor's chat, above everything. It is always there, so it has none of a chat's menu: nothing to close, rename
+    /// or unpin. With several computers it is that of the one in use, and says which.
+    private var conductorRow: some View {
+        Button {
+            flash("conductor") {
+                client.openConductor()
+                DispatchQueue.main.async { close() }
+            }
+        } label: {
+            ConductorRow(conductor: client.conductor, machine: client.hasOtherMachines ? client.currentConnection?.name : nil)
+        }
+        .buttonStyle(DrawerRowStyle(selected: client.onConductor, flashed: flashed == "conductor"))
+        .accessibilityIdentifier("conductor-row")
     }
 
     /// The Scouts section's title, as Recents', with what there is to review beside it (a tap lists it all) and

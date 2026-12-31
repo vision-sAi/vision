@@ -10,6 +10,7 @@ struct NotificationPrefs: Codable, Equatable {
         ("reminder", "Reminders", "What you asked to be reminded of"),
         ("scheduled", "Scheduled tasks", "A task's reply, when it runs"),
         ("ask", "Chats waiting on you", "Run this? and questions, with Allow and Deny"),
+        ("conductor", "Conductor", "Its work is done, stuck, or needs an answer from you"),
         ("watch", "Watchers and goals", "Something you're watching changed, or a goal ended"),
         ("scout", "Scouts", "Their reports and requests (each scout's own setting still applies)"),
         ("reply", "Long replies", "A reply that took 20 seconds or more, while Vision is closed"),
@@ -137,7 +138,8 @@ struct NotificationsView: View {
 
     private var kindsSection: some View {
         Section {
-            ForEach(NotificationPrefs.kinds, id: \.id) { kind in
+            // (Conductor's only where there is one: an older Vision has none.)
+            ForEach(NotificationPrefs.kinds.filter { $0.id != "conductor" || client.conductorChat != nil }, id: \.id) { kind in
                 Toggle(isOn: Binding(get: { prefs.wants(kind.id) }, set: { prefs.kinds[kind.id] = $0 })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(kind.title)
