@@ -89,6 +89,21 @@
   };
   const sentOf = (type) => window.__sent.filter((f) => f.type === type);
   // A computer whose /models names each tab's login (vision/accounts.py): Claude with three to pick from.
+  // GET /usage_order as vision/usageorder.py answers: `n` plans (the key is the last), the switch `on` or not.
+  const ORDER_HTTP = (n = 4, on = false) => {
+    const plans = [
+      { provider: "claude", account: "main", model: "opus", effort: "", label: "Claude · dom@example.com", plan: "Max", bills: false },
+      { provider: "claude", account: "w1", model: "opus", effort: "", label: "Claude · dom@work.example", plan: "Pro", bills: false },
+      { provider: "codex", account: "main", model: "gpt-6.3-astra", effort: "", label: "GPT · dom@example.com", plan: "Plus", bills: false },
+      { provider: "claude", account: "k1", model: "opus", effort: "", label: "Claude · API key ····4f2a", plan: "Pay per use", bills: true }].slice(0, n);
+    const efforts = ["low", "medium", "high"].map((e) => ({ id: e, label: e[0].toUpperCase() + e.slice(1) }));
+    const models = { claude: [{ id: "opus", label: "Opus 5.5", efforts }, { id: "sonnet", label: "Sonnet 5.5", efforts }], codex: [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra", efforts }] };
+    const state = { on, rows: null };
+    const full = (r) => ({ ...plans.find((p) => p.provider === r.provider && p.account === r.account), model: r.model ?? "", effort: r.effort ?? "" });
+    const view = () => ({ on: state.on, automatic: state.rows === null, can: plans.length > 1, plans, models,
+      rows: (state.rows ?? plans.filter((p) => !p.bills).map((p) => ({ ...p, model: "" }))).map(full) });
+    return { "GET usage_order": view, "POST usage_order": (q, b) => { if ("on" in b) state.on = b.on; if (b.rows) state.rows = b.rows; if (b.automatic) state.rows = null; return view(); } };
+  };
   const LOGIN_MODELS = { "GET models": (query) => ({
       tabs: [
         { tab: "Claude", provider: "claude", models: [{ id: "opus", label: "Opus 5.5", description: "Most capable" }, { id: "sonnet", label: "Sonnet 5.5", description: "Fast and capable" }],
@@ -586,6 +601,54 @@
     ] },
 
     // Settings › Accounts: each provider's logins and keys, the one new chats start on ticked, and the box any key goes in.
+    // When usage runs out: one switch in Settings with the order of plans under it, and a chat's own choice in its model menu.
+    "when-out": { ...base, http: { "GET accounts": { signing_in: [], providers: [] }, ...ORDER_HTTP() }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=accounts]" },
+      { wait: 250, check: "off, it is one switch and nothing more", fn: () => { const box = document.querySelector(".when-out"); return !!box && box.querySelector(".set-row").textContent.startsWith("Switch to my next plan") && !box.querySelector(".toggle").classList.contains("on") && !box.querySelector(".order-list"); } },
+      { run: () => document.querySelector(".when-out .toggle").click() },
+      { wait: 200, check: "on, the plans are listed in the order worked out, none of them one that bills", fn: () => { const rows = [...document.querySelectorAll(".when-out .order-row")]; return rows.length === 3 && rows[0].textContent.includes("Claude · dom@example.com") && rows[0].textContent.includes("Max") && rows[2].textContent.includes("GPT") && !document.querySelector(".when-out .bills") && window.__http.some((r) => r.method === "POST" && r.path === "usage_order" && r.body?.on === true); } },
+      { run: () => { const add = document.querySelector(".when-out .order-add"); add.value = "0"; add.dispatchEvent(new Event("change")); } },
+      { wait: 100, check: "a key can be added, and says that it bills", fn: () => document.querySelectorAll(".when-out .order-row").length === 4 && !!document.querySelectorAll(".when-out .order-row")[3].querySelector(".bills") },
+      { run: () => { const pick = document.querySelectorAll(".when-out .order-row")[1].querySelector(".order-pick"); pick.value = "sonnet"; pick.dispatchEvent(new Event("change")); } },
+      { wait: 100, check: "a row names its model, and the list is saved as it changes", fn: () => { const last = window.__http.filter((r) => r.method === "POST" && r.path === "usage_order").at(-1).body.rows; return last.length === 4 && last[1].model === "sonnet" && last[1].account === "w1"; } },
+      { run: () => document.querySelectorAll(".when-out .order-row")[0].querySelector(".order-remove").click() },
+      { wait: 100, check: "and one is taken out", fn: () => document.querySelectorAll(".when-out .order-row").length === 3 && document.querySelector(".when-out .order-n").textContent === "1" },
+    ] },
+    "when-out-one": { ...base, http: { "GET accounts": { signing_in: [], providers: [] }, ...ORDER_HTTP(1) }, steps: [
+      { wait: 300, click: "[data-action=settings]" },
+      { wait: 100, click: ".set-nav-item[data-page=accounts]" },
+      { wait: 250, check: "with one plan the switch is greyed out, and says why", fn: () => { const row = document.querySelector(".when-out .set-row"); return row.classList.contains("off") && row.querySelector(".toggle").disabled && row.textContent.includes("Needs another login or provider") && !document.querySelector(".order-list"); } },
+    ] },
+    "when-out-chat": { ...base, chats: [{ ...CHATS[0], provider: "claude", account: { id: "main", kind: "login" }, when_out: { mode: "", rows: [] } }, ...CHATS.slice(1)],
+      http: { ...LOGIN_MODELS, ...ORDER_HTTP(3, true) }, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 250, check: "the model menu says what this chat does, under its login", fn: () => { const row = document.querySelector("#popover .out-row"); return !!row && row.textContent.startsWith("When usage runs out") && row.textContent.includes("Switch to my next plan · Claude · dom@work.example"); } },
+      { run: () => document.querySelector("#popover .out-row").click() },
+      { wait: 150, check: "three choices in plain words, the one in force ticked", fn: () => { const items = [...document.querySelectorAll("#popover .out-picker .login-item")]; return items.map((b) => b.querySelector(".menu-text span").textContent).join("|") === "Wait for the reset|Switch to my next plan|Switch, in a different order…" && items[1].classList.contains("on"); } },
+      { run: () => document.querySelectorAll("#popover .out-picker .login-item")[0].click() },
+      { wait: 150, check: "Wait is this chat's alone", fn: () => sentOf("when_out").at(-1)?.mode === "wait" && sentOf("when_out").at(-1)?.chat === "c1" && document.querySelector("#popover .out-row").textContent.includes("Wait for the reset") },
+      { run: () => document.querySelector("#popover .out-row").click() },
+      { wait: 150, run: () => document.querySelectorAll("#popover .out-picker .login-item")[2].click() },
+      { wait: 150, check: "its own order starts from the one in Settings, to change from there", fn: () => document.querySelectorAll("#popover .out-picker .order-row").length === 3 && sentOf("when_out").at(-1)?.mode === "custom" && sentOf("when_out").at(-1)?.rows.length === 3 },
+    ] },
+    // The picture of the chat's three choices.
+    "when-out-menu": { ...base, chats: [{ ...CHATS[0], provider: "claude", account: { id: "main", kind: "login" }, when_out: { mode: "", rows: [] } }, ...CHATS.slice(1)],
+      http: { ...LOGIN_MODELS, ...ORDER_HTTP(3, true) }, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 250, run: () => document.querySelector("#popover .out-row").click() },
+      { wait: 300, check: "the three choices", fn: () => document.querySelectorAll("#popover .out-picker .login-item").length === 3 },
+    ] },
+    "when-out-row": { ...base, chats: [{ ...CHATS[0], provider: "claude", account: { id: "main", kind: "login" }, when_out: { mode: "", rows: [] } }, ...CHATS.slice(1)],
+      http: { ...LOGIN_MODELS, ...ORDER_HTTP(3, true) }, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 400, check: "the row under the login", fn: () => !!document.querySelector("#popover .out-row") },
+    ] },
+    "when-out-chat-one": { ...base, chats: [{ ...CHATS[0], provider: "claude", account: { id: "main", kind: "login" }, when_out: { mode: "", rows: [] } }, ...CHATS.slice(1)],
+      http: { ...LOGIN_MODELS, ...ORDER_HTTP(1) }, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 250, check: "with one plan the chat's row is greyed out too, and opens nothing", fn: () => { const row = document.querySelector("#popover .out-row"); row.click(); return row.classList.contains("off") && row.textContent.includes("Needs another login or provider") && !document.querySelector("#popover .out-picker"); } },
+    ] },
     accounts: { ...base, http: {
       "GET accounts": () => (window.__accounts ??= { signing_in: [], providers: [
         { provider: "claude", label: "Claude", can_add: { login: true, key: true }, accounts: [

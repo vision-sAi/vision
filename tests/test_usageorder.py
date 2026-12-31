@@ -157,6 +157,7 @@ class HttpTest(unittest.TestCase):
                 patch.object(usageorder, "plans", lambda cfg: [dict(MAX), dict(PRO), dict(KEY)]):
             posted = []
             hub = SimpleNamespace(authorized=lambda t: t == "t", log=lambda _: None, post=posted.append, cfg=None)
+            self.enterContext(patch("vision.providers.model_tabs", lambda cfg, **kw: []))
             tc = TestClient(server.create_app(hub), headers={"Authorization": "Bearer t"})
             view = tc.get("/usage_order").json()
             self.assertEqual((view["on"], view["automatic"], view["can"], [r["account"] for r in view["rows"]]), (False, True, True, ["main", "w1"]))

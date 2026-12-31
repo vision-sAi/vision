@@ -6456,9 +6456,24 @@ def create_app(hub: Hub) -> FastAPI:
     async def usage_order_get() -> dict:
         """When usage runs out (usageorder.py): {on, automatic, rows: [{provider, account, model, effort, label, plan,
         bills}], plans: [the same, every plan there is], can: whether there is more than one plan}."""
-        from vision import usageorder
+        return await run_off_loop(usage_order_view)
 
-        return await run_off_loop(usageorder.view, hub.cfg)
+    def usage_order_view() -> dict:
+        """…with `models`: {provider: [{id, label, efforts: [{id, label}]}]}, what a row can be set to."""
+        from vision import usageorder
+        from vision.models import effort_choices
+        from vision.providers import model_tabs
+
+        view = usageorder.view(hub.cfg)
+        models: dict = {}
+        try:
+            for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False, stale=True):
+                provider = tab_account(tab).get("provider") or ""
+                models[provider] = [{"id": v, "label": label, "efforts": [{"id": e, "label": words} for e, words, _ in effort_choices(v)]}
+                                    for v, label, _ in entries]
+        except Exception as e:  # noqa: BLE001  (a provider that can't list its models now: the rows keep the ones they have)
+            hub.log(f"usage order: models not listed: {e}")
+        return {**view, "models": models}
 
     @app.post("/usage_order", dependencies=[Depends(bearer)])
     async def usage_order_set(body: dict) -> dict:
@@ -6468,8 +6483,8 @@ def create_app(hub: Hub) -> FastAPI:
 
         rows = body.get("rows") if isinstance(body.get("rows"), list) else None
         await run_off_loop(usageorder.save, body.get("on") if "on" in body else None, rows, bool(body.get("automatic")))
-        view = await run_off_loop(usageorder.view, hub.cfg)
-        hub.post({"type": "usage_order", **view})
+        view = await run_off_loop(usage_order_view)
+        hub.post({"type": "usage_order", **{k: v for k, v in view.items() if k != "models"}})
         return view
 
     @app.get("/accounts", dependencies=[Depends(bearer)])

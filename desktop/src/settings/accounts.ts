@@ -9,7 +9,8 @@ import { subscriptions } from "../setup";
 import * as usage from "../usage";
 import type { Page, SettingsHost } from "./index";
 import { closeSettings, refresh } from "./index";
-import { section, setRow } from "./ui";
+import { NO_PLAN, WORDS, orderList } from "../whenout";
+import { section, setRow, toggle } from "./ui";
 
 /** Whose key a pasted one is, by its prefix, as the computer will file it (vision/accounts.py KEY_SHAPES). */
 const KEY_SHAPES: [string, string][] = [
@@ -150,6 +151,38 @@ function keySection(host: SettingsHost): HTMLElement {
   return box;
 }
 
+/** When usage runs out: one switch, and under it, once it is on, the plans to carry on with in the order to try them. */
+function whenOut(host: SettingsHost, view: Json): HTMLElement {
+  const box = section("When usage runs out");
+  box.classList.add("when-out");
+  const set = async (body: Json, redraw = false) => {
+    try { view = await host.http("POST", "usage_order", undefined, body); } catch (e) { host.toast(String(e)); }
+    if (redraw) draw();
+  };
+  const draw = () => {
+    box.replaceChildren(el("h3", "", "When usage runs out"));
+    const flip = toggle(!!view.on && !!view.can, (on) => { void set({ on }, true); });
+    const hint = view.can ? "A chat carries on with your next plan and doesn't wait for the reset. Its agents do the same." : `${NO_PLAN}. Add one above.`;
+    const row = setRow(WORDS.default, hint, flip);
+    row.classList.add("when-out-switch");
+    if (!view.can) { row.classList.add("off"); (flip as HTMLButtonElement).disabled = true; }
+    box.append(row);
+    if (!view.on || !view.can) return;
+    const order = el("div", "set-row order-box");
+    order.append(orderList(view, view.rows ?? [], (rows) => { void set({ rows }); }));
+    box.append(order);
+    const note = el("div", "set-note", "Tried from the top. A chat's own choice is in its model menu.");
+    if (!view.automatic) {
+      const auto = el("button", "link-btn", "Work the order out for me");
+      auto.onclick = () => { void set({ automatic: true }, true); };
+      note.append(" ", auto);
+    }
+    box.append(note);
+  };
+  draw();
+  return box;
+}
+
 export const page: Page = {
   id: "accounts",
   label: "Accounts",
@@ -167,6 +200,9 @@ export const page: Page = {
         body.append(el("div", "set-note", "New chats start on the ticked one. A chat's own is picked in its model menu."));
       }
       body.append(keySection(host));
+      // (A computer whose Vision is older has no order to give: the section isn't there.)
+      const order: Json | null = await host.http("GET", "usage_order").catch(() => null);
+      if (order) body.append(whenOut(host, order));
     }
 
     const showUsage = el("button", "chip-btn bordered", "Show…");

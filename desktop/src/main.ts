@@ -11,6 +11,7 @@ import * as agents from "./agents";
 import { drawWorking, initWorking } from "./working";
 import * as schedules from "./schedules";
 import * as usage from "./usage";
+import * as whenout from "./whenout";
 import * as history from "./history";
 import * as files from "./files";
 import * as settings from "./settings";
@@ -1500,6 +1501,8 @@ interface ModelLogins {
   manage(): void;
   /** Whose pick it is, as the picker's heading says it: "this chat", "the new chat". */
   whose: string;
+  /** What an open chat does when its plan runs out (whenout.ts); absent for a new chat, or an older computer. */
+  out?: { own: string; rows: Json[]; view: Json; provider: string; account: string; pick(mode: string, rows?: Json[]): void };
 }
 
 /**
@@ -1593,6 +1596,62 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
       row.onclick = (ev) => { ev.stopPropagation(); showLogins(tab, row); };
     }
     return row;
+  };
+  // What the chat does when its plan runs out, under its login: greyed out where there is no other plan to go to.
+  const outRow = (): HTMLElement => {
+    const o = logins!.out!;
+    const can = !!o.view.can;
+    const mode = whenout.modeOf(o.own, !!o.view.on);
+    const row = el("button", "menu-item out-row" + (can ? "" : " fixed off"));
+    const ic = el("span", "login-ic");
+    ic.append(icon("Gauge", 14));
+    const text = el("span", "menu-text");
+    const next = mode === "default" ? whenout.nextLabel(o.view.rows ?? [], o.provider, o.account) : "";
+    text.append(el("span", "", "When usage runs out"),
+      el("span", "menu-sub", !can ? whenout.NO_PLAN : mode === "custom" ? "Switch, in my own order" : whenout.WORDS[mode] + (next ? ` · ${next}` : "")));
+    row.append(ic, text);
+    if (can) {
+      row.append(icon("ChevronRight", 14));
+      row.onclick = (ev) => { ev.stopPropagation(); showOut(row); };
+    }
+    return row;
+  };
+  const showOut = (row: HTMLElement) => {
+    const o = logins!.out!;
+    const rest = [...box.children], scrolled = lists.scrollTop;
+    const picker = el("div", "login-picker out-picker");
+    const close = () => ease(() => { box.replaceChildren(...rest); row.replaceWith(outRow()); lists.scrollTop = scrolled; placeMarker(); });
+    const draw = () => {
+      const mode = whenout.modeOf(o.own, !!o.view.on);
+      picker.replaceChildren();
+      const back = el("button", "menu-item login-back");
+      back.append(icon("ChevronLeft", 15), el("span", "menu-text", "When this chat runs out of usage"));
+      back.onclick = (ev) => { ev.stopPropagation(); close(); };
+      picker.append(back);
+      for (const m of ["wait", "default", "custom"] as whenout.Mode[]) {
+        const b = el("button", "menu-item login-item" + (m === mode ? " on" : ""));
+        const text = el("span", "menu-text");
+        text.append(el("span", "", whenout.WORDS[m]));
+        const next = m === "default" ? whenout.nextLabel(o.view.rows ?? [], o.provider, o.account) : "";
+        if (next) text.append(el("span", "menu-sub", `next: ${next}`));
+        b.append(text, icon("Check", 16));
+        b.onclick = (ev) => {
+          ev.stopPropagation();
+          // Its own order starts from the one in Settings, to change from there.
+          if (m === "custom" && !o.rows.length) o.rows = (o.view.rows ?? []).map((r: Json) => ({ provider: r.provider, account: r.account, model: r.model, effort: r.effort }));
+          o.own = m;
+          o.pick(m, m === "custom" ? o.rows : undefined);
+          if (m === "custom") ease(draw); else close();
+        };
+        picker.append(b);
+      }
+      if (mode === "custom") {
+        picker.append(el("div", "menu-sep"), whenout.orderList(o.view, o.rows, (rows) => { o.rows = rows; o.pick("custom", rows); }));
+      }
+    };
+    draw();
+    box.classList.add("settled");
+    ease(() => box.replaceChildren(picker));
   };
   // The accounts of one provider, in place of the menu: picking one is for this chat (or the new one) alone.
   const showLogins = (tab: Json, row: HTMLElement) => {
@@ -1691,6 +1750,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   const fill = (tab: Json, list: HTMLElement) => {
     list.replaceChildren();
     if (tab.account) list.append(loginRow(tab));
+    if (logins?.out && tab.provider === logins.out.provider) list.append(outRow());
     for (const m of tab.models ?? []) {
       const b = el("button", "menu-item model-item" + (m.id === model ? " on" : ""));
       const text = el("span", "menu-text");
@@ -1750,6 +1810,8 @@ async function openModels() {
     data = forDraft ? await http("GET", "models", { model: draft!.model ?? "", effort: draft!.effort ?? "" })
       : await http("GET", "models", { chat: active! });
   } catch (e) { toast(String(e)); return; }
+  // What happens when its plan runs out (an older computer has no such thing: the row then isn't there).
+  const order: Json | null = forDraft ? null : await http("GET", "usage_order").catch(() => null);
   const chat = active;
   // A draft's own picks stand in for the defaults the computer answered with.
   if (forDraft) for (const tab of data.tabs ?? []) {
@@ -1784,6 +1846,11 @@ async function openModels() {
     },
     manage: () => settings.open("accounts"),
     whose: forDraft ? "the new chat" : "this chat",
+    out: forDraft || !order || !chats.get(chat!)?.when_out ? undefined : {
+      own: chats.get(chat!)!.when_out.mode ?? "", rows: chats.get(chat!)!.when_out.rows ?? [], view: order, provider: own ?? "",
+      account: chats.get(chat!)!.account?.id ?? "",
+      pick: (mode, rows) => send({ type: "when_out", chat, mode, ...(rows ? { rows } : {}) }),
+    },
   });
 }
 
