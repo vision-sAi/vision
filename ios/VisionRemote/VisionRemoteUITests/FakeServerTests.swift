@@ -3219,8 +3219,10 @@ final class FakeServerTests: XCTestCase {
             Thread.sleep(forTimeInterval: 1)
             shoot(app, "conductor-\(look.name)-chat")
             let merge = app.buttons["Merge"].firstMatch
-            for _ in 0..<4 where !merge.isHittable { app.swipeDown() }
-            XCTAssertTrue(merge.isHittable, "\(look.name): Merge can be reached")
+            // Under the title and the strip it counts as hittable, but a tap there isn't one on it.
+            func inTheClear() -> Bool { merge.isHittable && merge.frame.minY > strip.frame.maxY }
+            for _ in 0..<4 where !inTheClear() { app.swipeDown(velocity: .slow) }
+            XCTAssertTrue(inTheClear(), "\(look.name): Merge can be reached")
             merge.tap()
             XCTAssertTrue(app.staticTexts["The folder has changes of its own."].waitForExistence(timeout: 8), look.name)
             strip.tap()
