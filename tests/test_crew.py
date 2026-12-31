@@ -1110,6 +1110,7 @@ class ChatTests(_Serve):
             hub.crews.start(chat, {"task": "a", "title": "a", "edits": False})
             await self.until(lambda: chat.brain.asked)
             self.assertEqual(chat.summary()["user_note"], "Agent “a” finished: Added the endpoint.")
+            self.assertEqual(chat.summary()["user_text"], "")  # (a phone draws that as the user's bubble)
             chat.brain.block.set()
             await self.idle(chat)
             self.assertEqual(chat.summary()["user_note"], "")

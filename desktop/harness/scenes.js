@@ -2217,6 +2217,41 @@
       { run: () => document.querySelectorAll(".sched-kinds button")[0].click() },
     ] },
 
+    // A chat that does something by the clock: its row and its header say when, its run is a note, and Coming up can
+    // make a prompt with a chat of its own.
+    "chat-scheduled": { ...base, chats: [{ ...CHATS[0], scheduled: [{ id: "s1", title: "Morning brief", words: "every day at 7 AM", next: TONIGHT + 7 * 3600 + 60 },
+      { id: "s5", title: "Check the build", words: "every 2 hours from 9 AM to 11 PM", next: TONIGHT + 9 * 3600 }] }, ...CHATS.slice(1)], http: {
+      "GET scheduled": [{ id: "s3", title: "Check the build", prompt: "Check the nightly build", kind: "task", chat: "", repeat: "every", every_minutes: 120, from: "09:00", until: "23:00", enabled: true, next_run: now + 3600 }],
+      "POST scheduled": (q, b) => ({ title: b.prompt, chat: "", ...b, id: "n1", next_run: now + 2 * D }),
+    }, steps: [
+      { wait: 300, check: "its row says when it next runs", fn: () => { const mark = document.querySelector(".chat-item.active .chat-sched"); return !!mark && /7:00 AM$/.test(mark.textContent) && mark.title.startsWith("Runs “Morning brief” every day at 7 AM · next ") && mark.title.endsWith(", and 1 more"); } },
+      { check: "and so does its header", fn: () => { const b = document.querySelector("#chat-sched"); return !b.hidden && b.textContent === "Every day at 7 AM, and 1 more"; } },
+      { check: "a chat with nothing by the clock shows neither", fn: () => document.querySelectorAll(".chat-item .chat-sched").length === 1 },
+      { check: "the mark stays inside its row", fn: () => { const row = document.querySelector(".chat-item.active"), mark = row.querySelector(".chat-sched").getBoundingClientRect(), box = row.getBoundingClientRect(); return mark.right <= box.right && mark.left >= box.left; } },
+      { frame: { type: "start", chat: "c1", text: "[Scheduled] Morning brief\n<vision-scheduled>{}</vision-scheduled>\nwords for the model", note: "Scheduled: Morning brief" } },
+      { wait: 150, check: "its run is a note in the chat, not the user's words", fn: () => document.querySelector("#transcript").textContent.includes("Scheduled: Morning brief") && !document.querySelector("#transcript").textContent.includes("words for the model") },
+      { frame: { type: "done", chat: "c1", text: "Here is the news.", busy: false } },
+      { frame: { ...CHATS[0], chat: "c1", busy: false, scheduled: [{ id: "s1", title: "Morning brief", words: "every day at 7 AM", next: TONIGHT + 31 * 3600 + 60 }] } },
+      { wait: 150, check: "the header follows what is left", fn: () => document.querySelector("#chat-sched").textContent === "Every day at 7 AM" },
+      { click: "#chat-sched" },
+      { wait: 200, check: "a click on it opens Coming up", fn: () => !document.querySelector("#scheduled").hidden && document.querySelector("#chat-sched").hidden && document.querySelector("#chat-title").textContent === "Coming up" },
+      { check: "one with no chat is said to have its own, and its hours are named", fn: () => { const t = document.querySelector(".sched-item[data-id=s3]").textContent; return t.includes("in a chat of its own") && t.includes("Every 2 hours, 9:00 AM to 11:00 PM"); } },
+      { run: () => document.querySelectorAll(".sched-kinds button")[1].click() },
+      { wait: 50, run: () => { const c = document.querySelector(".sched-chat"); c.value = ""; c.dispatchEvent(new Event("change")); } },
+      { type: [".sched-words", "Tell me the news"] },
+      { check: "a prompt can have a chat of its own", fn: () => document.querySelector(".sched-hint").textContent.startsWith("Vision opens a chat for it") && !document.querySelector(".sched-add").disabled },
+      { run: () => document.querySelector(".sched-add").click() },
+      { wait: 150, check: "which is sent with no chat named", fn: () => window.__http.some((r) => r.method === "POST" && r.path === "scheduled" && r.body?.kind === "task" && !("chat" in r.body) && r.body?.prompt === "Tell me the news") },
+    ] },
+    // The picture of it: the row's mark, the header's, and a run that came in as a note with its reply.
+    "chat-scheduled-look": { ...base, chats: [{ ...CHATS[0], title: "Morning brief", scheduled: [{ id: "s1", title: "Morning brief", words: "every day at 7 AM", next: TONIGHT + 7 * 3600 + 60 }] }, ...CHATS.slice(1)],
+      history: { c1: [{ role: "note", text: "Scheduled: Morning brief" },
+        { role: "assistant", duration_ms: 41200, text: "Two things since yesterday:\n\n- The nightly build failed in the upload test, the same one as on Tuesday\n- The backup finished at 3:10 AM, 41 GB" },
+        { role: "note", text: "Scheduled: Morning brief (was due at 7:00 AM on Wed 30 Dec)" },
+        { role: "assistant", duration_ms: 38700, text: "Nothing new overnight: the build is green again and the backup ran." }] }, steps: [
+      { wait: 400, check: "each run is a quiet line with its reply under it", fn: () => { const t = document.querySelector("#transcript").textContent; return t.includes("Scheduled: Morning brief (was due at 7:00 AM") && t.includes("the build is green again"); } },
+      { check: "the header's line is read whole", fn: () => { const b = document.querySelector("#chat-sched span"); return b.textContent === "Every day at 7 AM" && b.scrollWidth <= b.clientWidth; } },
+    ] },
     noscheduled: { ...base, http: { "GET scheduled": [] }, steps: [
       { wait: 300, click: ".side-row[data-action=scheduled]" },
       { wait: 200, check: "with nothing set, it says how to set something", fn: () => document.querySelector("#scheduled .board-empty h3")?.textContent === "Nothing coming up" && document.querySelector("#chat-folder").textContent === "Nothing coming up" },

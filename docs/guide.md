@@ -898,11 +898,12 @@ with them in its keychain group; when the computer can't be reached they keep th
 The desktop app has the same two pages. **Usage** (View › Usage, Settings › Usage, or a click on the composer's
 context ring) is a sheet with a bar per subscription window and when it resets beneath, amber from 75% and red
 from 90%, plus any banked resets with a Use button that asks once more first; it reads `GET /usage` again each time
-it opens. **Coming up** (in the sidebar, or View › Coming Up) lists the reminders and scheduled prompts set from
-chats, each with how it repeats and when it next runs, a switch to pause it, Run now and Cancel, and follows
-`scheduled` frames as they change. Its short form adds one: a reminder (the words come back as a notification) or
-a prompt sent into a chat you pick, once on a day this week, every day, on weekdays or every week. A scout's
-own schedule stays with the scout (Edit scout).
+it opens. **Coming up** (in the sidebar, or View › Coming Up) lists the reminders and scheduled prompts, each with
+how it repeats and when it next runs, a switch to pause it, Run now and Cancel, and follows `scheduled` frames as
+they change. Its short form adds one: a reminder (the words come back as a notification) or a prompt sent into a
+chat you pick, or into one of its own, once on a day this week, every day, on weekdays or every week. A chat that
+has a prompt to run shows when that is next in its row and at the top of the chat. A scout's own schedule stays
+with the scout (Edit scout).
 
 A chat started from the phone or the desktop app begins on the saved default model (`/default`), in
 `[remote] new_chat_folder` (empty: `[brain] workdir`, else the folder `vision serve` started in) and in
@@ -966,6 +967,30 @@ place shows in both, and the terminal's own chat drops out of the phone's list w
 copy of the conversation; joining gives you the same one. The apps can do the joining for you: the
 terminal button on a chat (the phone's, or the desktop app's title bar and **Chat › Open in Terminal**,
 Ctrl+Shift+T) opens it in a terminal window on the computer with `vision --join` (`open_terminal`).
+
+### Reminders and scheduled prompts
+
+Ask in a chat ("remind me at six", "every morning at 7, tell me what broke overnight") and its model sets it from
+its shell (`vision/scheduled.py`), or add one on the apps' Coming up page:
+
+```
+vision remind "call the dentist" --at 18:00        # the words back as a notification: no model runs
+vision schedule "check the build and say what broke" --repeat daily --at 7am
+vision schedule "look at the queue" --every 2h --from 9am --until 11pm
+vision scheduled [--cancel <id>]
+```
+
+`--in 20m` is a delay and `--on tomorrow` (or a date) names the day; `--repeat daily|weekdays|weekly` repeats at
+`--at` (a weekly one on today's weekday, or `--on monday`); `--every 30m|2h|1d` runs that far apart, between
+`--from` and `--until` when they are given.
+
+A scheduled prompt is a turn of the chat it was set in: one line there ("Scheduled: Morning brief") with the reply
+under it, and the phone is notified with the reply. The model is told that it is the prompt you scheduled, that one
+which repeats is done afresh each time, and when it runs late. One that falls due while the computer sleeps or
+Vision is off runs once when it is back, however late (a reminder more than half an hour late is dropped instead).
+A run is skipped while the last run of the same prompt is still under way in its chat, or waits there. A prompt with
+no chat (set in a plain terminal, or "in a chat of its own" on the Coming up page) gets one at its first run and
+keeps it; close that chat and the next run opens another, which the app says as you close it.
 
 ### Projects
 

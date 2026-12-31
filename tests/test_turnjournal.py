@@ -91,6 +91,24 @@ class TurnJournalTests(unittest.TestCase):
             journal.append("close")
             self.assertEqual(saved_chats(directory), [])
 
+    def test_a_scheduled_prompt_is_the_users_word_too(self):
+        from vision import scheduled
+
+        run = scheduled.turn({"id": "ab12", "title": "Morning brief", "prompt": "Give me the news", "repeat": "daily", "time": "07:00"})
+        with TemporaryDirectory() as tmp:
+            journal = ChatJournal("chat2", Path(tmp))
+            journal.append("chat", model="opus", effort="high", session_id=None)
+            journal.append("base", history=[])
+            journal.append("start", text=run)
+            journal.append("done", text="Here it is.", error="", session_id="sid")
+            journal.append("queued", text=run, push_title="Morning brief")
+            state = recover(journal.read())
+            self.assertGreater(state["spoke"], 0)  # the agents that had left its card by then stay off it
+            # Left unsent when Vision stopped, it is said so, in the line it had while it waited.
+            self.assertEqual([(row["role"], row["text"]) for row in state["history"][:2]], [("note", "Scheduled: Morning brief"), ("assistant", "Here it is.")])
+            self.assertEqual((state["history"][2]["text"], "Queued" in state["history"][3]["error"]), ("[Scheduled: Morning brief] Give me the news", True))
+            self.assertEqual(recover(journal.read(), requeue=True)["pending_turns"], [(run, "Morning brief")])
+
     def test_torn_tail_does_not_consume_the_next_event(self):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)

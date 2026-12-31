@@ -544,81 +544,21 @@ class CheckinServerTest(unittest.TestCase):
             tc.post(f"/projects/{pid}/delete", headers=self.auth)
             self.assertIsNone(self.hub.schedule.for_project(pid))
 
-    def test_a_job_on_its_own_is_a_scout(self):
+    def test_a_job_on_its_own_is_no_scout(self):
         from fastapi.testclient import TestClient
 
-        # One from before scouts took them over turns into a scout as the server starts; one set from a
-        # chat stays a task.
+        # It is a prompt that gets a chat of its own at its first run: nothing makes a scout of it, at the start or later.
         old = self.hub.schedule.upsert({"prompt": "USA news brief", "repeat": "daily", "time": "07:00"})
-        kept = self.hub.schedule.upsert({"prompt": "check the deploy", "repeat": "once", "time": "15:00",
-                                         "date": "2099-01-01", "chat": "c1"})
         with TestClient(self.server.create_app(self.hub)) as tc:
-            self.assertEqual([t["id"] for t in self.hub.schedule.list() if t["kind"] == "task"], [kept["id"]])
-            self.assertNotIn(old["id"], [t["id"] for t in self.hub.schedule.list()])
-            news = next(p for p in self.hub.projects.list() if p["goal"] == "USA news brief")
-            task = self.hub.schedule.for_project(news["id"])
-            self.assertEqual((task["repeat"], task["time"]), ("daily", "07:00"))
-
-            # A new one from the apps is made a scout too, in the folder it names.
-            r = tc.post("/scheduled", json={"prompt": "Tidy the notes", "repeat": "weekdays", "time": "09:00",
-                                            "workdir": self.dir.name}, headers=self.auth)
-            self.assertEqual((r.status_code, r.json()["kind"]), (200, "checkin"))
-            notes = self.hub.projects.get(r.json()["project"])
-            self.assertEqual((notes["goal"], notes["workdirs"]), ("Tidy the notes", [os.path.abspath(self.dir.name)]))
-            self.assertEqual(tc.post("/scheduled", json={"prompt": "x", "repeat": "daily", "time": "7"},
-                                     headers=self.auth).status_code, 400)
-            self.assertEqual(len(self.hub.projects.list()), 2)  # the bad one left no scout behind
-
-    def test_conversion_keeps_an_overdue_one_off(self):
-        from datetime import datetime
-
-        due = datetime(2026, 10, 5, 9).timestamp()
-        with patch("time.time", return_value=due - 3600):
-            self.hub.schedule.upsert({"prompt": "Check build", "repeat": "once", "date": "2026-10-05", "time": "09:00"})
-        with patch("time.time", return_value=due + 60):
-            self.hub.fold_tasks_into_scouts()
-            self.hub.fold_tasks_into_scouts()
-            self.assertEqual([t["kind"] for t in self.hub.schedule.due()], ["checkin"])
-            self.assertEqual(self.hub.schedule.due(), [])
-
-    def test_conversion_respects_the_catch_up_cutoff_and_disabled_tasks(self):
-        from datetime import datetime
-
-        due = datetime(2026, 10, 5, 9).timestamp()
-        with patch("time.time", return_value=due - 3600):
-            for minute, enabled in (("08:59", True), ("09:00", True), ("09:01", False)):
-                self.hub.schedule.upsert({"prompt": "Run at " + minute, "repeat": "daily", "time": minute, "enabled": enabled})
-        with patch("time.time", return_value=due + 1800):
-            self.hub.fold_tasks_into_scouts()
-            self.assertEqual([t["time"] for t in self.hub.schedule.due()], ["09:00"])
-        tasks = {t["time"]: t for t in self.hub.schedule.list()}
-        self.assertGreater(tasks["08:59"]["next_run"], due + 1800)
-        self.assertFalse(tasks["09:01"]["enabled"])
-
-    def test_conversion_keeps_the_interval_anchor(self):
-        from vision.scheduled import Schedule
-
-        with patch("time.time", return_value=1000000):
-            old = self.hub.schedule.upsert({"prompt": "Check build", "repeat": "every", "every_minutes": 60})
-        with patch("time.time", return_value=1000900):
-            self.hub.fold_tasks_into_scouts()
-        schedule = Schedule(self.hub.schedule.path)
-        task, = schedule.list()
-        self.assertEqual(task["kind"], "checkin")
-        self.assertEqual(task["next_run"], old["next_run"])
-        self.assertEqual(len(schedule.due(old["next_run"])), 1)
-        self.assertEqual(schedule.get(task["id"])["next_run"], old["next_run"] + 3600)
-
-    def test_a_job_made_into_a_scout_keeps_its_hours(self):
-        from fastapi.testclient import TestClient
-
-        body = {"prompt": "Check overnight", "repeat": "every", "every_minutes": 120,
-                "from": "22:00", "until": "04:00"}
-        with TestClient(self.server.create_app(self.hub)) as tc:
-            r = tc.post("/scheduled", json=body, headers=self.auth)
+            self.assertEqual([(t["id"], t["kind"]) for t in self.hub.schedule.list()], [(old["id"], "task")])
+            r = tc.post("/scheduled", json={"prompt": "Check overnight", "repeat": "every", "every_minutes": 120, "from": "22:00",
+                                            "until": "04:00", "workdir": self.dir.name}, headers=self.auth)
             self.assertEqual(r.status_code, 200, r.text)
-            task = self.hub.schedule.for_project(r.json()["project"])
-            self.assertEqual((task["from"], task["until"]), ("22:00", "04:00"))
+            task = r.json()
+            self.assertEqual((task["kind"], task["chat"], task["from"], task["until"]), ("task", "", "22:00", "04:00"))
+            self.assertEqual(task["workdir"], os.path.abspath(self.dir.name))
+            self.assertEqual(tc.post("/scheduled", json={"prompt": "x", "repeat": "daily", "time": "7"}, headers=self.auth).status_code, 400)
+            self.assertEqual(self.hub.projects.list(), [])
 
     def test_on_call_becomes_its_schedule_off(self):
         from fastapi.testclient import TestClient
@@ -718,9 +658,10 @@ class QuickScoutTest(unittest.TestCase):
         from fastapi.testclient import TestClient
 
         with TestClient(self.server.create_app(self.hub)) as tc:
-            job = tc.post("/scheduled", json={"prompt": "Check the build that runs every Friday.", "repeat": "once", "date": "2099-01-02",
-                                              "time": "20:30"}, headers=self.auth).json()
-            pid = job["project"]
+            made = tc.post("/scouts", json={"text": "Check the build that runs every Friday. Once on 2099-01-02 at 8:30 PM."}, headers=self.auth)
+            self.assertEqual(made.status_code, 200, made.text)
+            pid = made.json()["id"]
+            job = self.hub.schedule.for_project(pid)
             brief = tc.get(f"/projects/{pid}", headers=self.auth).json()["brief"]
             changed = brief.replace("the build", "the release")
             draft = tc.post("/scouts/draft", json={"text": changed}, headers=self.auth).json()

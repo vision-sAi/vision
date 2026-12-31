@@ -433,7 +433,7 @@ function scheduledSection(): HTMLElement {
   head.append(el("h3", "", "Coming up"), el("span", "lane-count", String(scheduled.length)));
   section.append(head);
   if (!scheduled.length) {
-    section.append(el("p", "dim small lane-empty", "Nothing coming up. Ask Vision to remind you of something, or send a scout for a job that runs every morning."));
+    section.append(el("p", "dim small lane-empty", "Nothing coming up. Ask Vision to remind you of something, or to do something every morning."));
     return section;
   }
   const list = el("div", "sched-list");

@@ -273,7 +273,7 @@ function handle(ev: Json) {
       for (const c of ev.chats ?? []) {
         if (c.waiting && c.questions?.length) questions.set(c.chat, c.questions); else questions.delete(c.chat);
       }
-      for (const c of ev.chats ?? []) if (!ofScout(c)) unread.caughtUp(placeOf(c.chat), !!c.busy, !!c.busy && !!c.user_text); // (a compaction is busy with no words of yours)
+      for (const c of ev.chats ?? []) if (!ofScout(c)) unread.caughtUp(placeOf(c.chat), !!c.busy, !!c.busy && !!(c.user_text || c.user_note)); // (a compaction is busy with no words of yours, nor a line of Vision's)
       agents.setAsleep(ev.asleep ?? []);
       agents.loadAll();
       if (view === "scout" && !scouts.project(scouts.current)) view = "chat";
@@ -822,6 +822,13 @@ function carryMark(carry: Json) {
   return mark;
 }
 
+/** What a chat does by the clock (its `scheduled`, the soonest first), in a line: "Runs “Morning brief” every day at 7 AM · next
+ *  tomorrow at 7:00 AM, and 1 more". */
+function schedLine(list: Json[]): string {
+  const first = list[0];
+  return `Runs “${first.title}” ${first.words} · next ${agents.whenAt(first.next)}` + (list.length > 1 ? `, and ${list.length - 1} more` : "");
+}
+
 /** The ring on a busy chat's row. Rows are drawn afresh on every change, so it starts where the last one had got to. */
 function spinner() {
   const ring = el("span", "spinner chat-busy");
@@ -872,6 +879,12 @@ function drawSidebar() {
     const model = c.model ? c.model + (c.effort ? " " + effortTitle(c.effort) : "") : "";
     sub.append(el("span", "chat-machine", c.machine || computerName() || "This computer"));
     if (model) sub.append(el("span", "chat-model", "· " + model));
+    if (c.scheduled?.length) {  // it has something to do by the clock: when that is next
+      const next = el("span", "chat-sched");
+      next.append(icon("Clock", 11), agents.whenAt(c.scheduled[0].next));
+      next.title = schedLine(c.scheduled);
+      sub.append(next);
+    }
     text.append(sub);
     item.append(text);
     const close = el("button", "icon-btn close");
@@ -1071,6 +1084,15 @@ function drawBadge() {
 }
 
 function drawHeader() {
+  const c0 = view === "chat" && active && !draft ? chats.get(active) : undefined;
+  const jobs: Json[] = c0?.scheduled ?? [];
+  const sched = $("chat-sched");  // what this chat does by the clock; a click opens Coming up, where it is paused or cancelled
+  sched.hidden = !jobs.length;
+  if (jobs.length) {
+    const words = jobs[0].words[0].toUpperCase() + jobs[0].words.slice(1);
+    sched.replaceChildren(icon("Clock", 13), el("span", "", jobs.length > 1 ? `${words}, and ${jobs.length - 1} more` : words));
+    sched.title = `${schedLine(jobs)}. Click to pause or cancel it.`;
+  }
   $("usage-ring").hidden = view !== "chat" && view !== "scout";  // top right in a chat, a scout's too, as on the phone
   usage.followChat();  // another chat may run on another brain
   $("chat-title").title = "";

@@ -780,6 +780,15 @@ class WireSpeaker(StreamingSpeaker):
 
 
 # ---------------------------------------------------------------- chats
+def _as_sent(text: str) -> str:
+    """A turn that waits as the user is shown it: their own message out of one that was cut off and is taken up again,
+    a scheduled prompt in a line."""
+    from vision import scheduled
+    from vision.carry import asked
+
+    return scheduled.plain(asked(text))
+
+
 class Chat:
     """One independent conversation: its own brain (agent session), model, transcript and turn state.
 
@@ -1125,7 +1134,6 @@ class Chat:
 
     # -- snapshot for the phone
     def summary(self) -> dict:
-        from vision.carry import asked
         from vision.models import model_label
 
         busy = self.busy and not self._over
@@ -1154,20 +1162,23 @@ class Chat:
             "deciding": self._over,  # its plan ran out and how it goes on isn't settled yet: what is sent now queues
             "questions": self._questions if self._question is not None and not self._question.done() else [],
             "partial": self.partial if busy else "",
-            "user_text": self.user_text if busy else "",
+            # (A turn of Vision's own in an ordinary chat, an agent's report or a scheduled prompt, has no words of the user's: the
+            # phones would draw what it sends the model as their bubble.)
+            "user_text": self.user_text if busy and not (self._turn_note and not self.project) else "",
             "user_note": self._turn_note if busy else "",  # …the line it is shown as when it is Vision's own turn, not the user's words
             # how long the running reply has taken so far, for a phone that opens mid-reply (its timer goes on from here)
             "elapsed_ms": _elapsed_ms(self) if busy else 0,
             "background": self._held if busy else "",  # the reply is done, only agents or jobs are left
             "jobs": list(self._jobs) if busy else [],
             "steers": list(self._marks) if busy else [],  # messages this reply has taken in, and where
-            "queued": self._sent + [asked(item[0]) for item in (*self._waiting, *self._pending)],  # a phone opened cold gets its queued bubbles back
+            "queued": self._sent + [_as_sent(item[0]) for item in (*self._waiting, *self._pending)],  # a phone opened cold gets its queued bubbles back
             "sent": list(self._sent),  # of those, already in Claude's hands: it takes them at its next step and they can't be taken back
             "shell_running": self._shell is not None,  # a shell-mode command is running: the phone's stop button stops it
             "goal": self.goal.view() if self.goal else None,  # the /goal under way: the apps' composer turns teal
             "carry_on": self.carry.view() if self.carry else None,  # it goes on by itself then: a strip over the composer
             "agents": list(self.agents.values()) if busy else [],
             "crew": self.hub.crews.view(self) if getattr(self.hub, "crews", None) else [],  # its own agents, at work or back (crew.py)
+            "scheduled": self.hub.scheduled_view(self.id) if getattr(self.hub, "schedule", None) else [],  # the prompts that run here by the clock
             "tools": list(self.tools.values()) if busy else [],
             "project": self.project,
             "pinned": self.hub.is_pinned(self.id),
@@ -1235,6 +1246,19 @@ class Chat:
             return
         self.busy = True  # reserve the turn before yielding to a scheduled task
         self._turn_task = asyncio.create_task(self.run_turn(text, speak, voice, talk, push_title))
+
+    def runs_task(self, tid: str) -> bool:
+        """Whether a run of the scheduled prompt `tid` is under way here or waits its turn (queued, or held with the reply
+        that ran out of usage)."""
+        from vision import scheduled
+        from vision.carry import asked
+
+        texts = [item[0] for item in (*self._waiting, *self._pending)]
+        if self.busy:
+            texts.append(self.user_text)
+        if self.carry is not None:
+            texts.append(self.carry.text)
+        return bool(tid) and any(scheduled.task_of(asked(text)) == tid for text in texts)
 
     def resume_queued(self, turns: list[tuple[str, str]]) -> None:
         """Run messages that were queued when a graceful restart took the last process down (their
@@ -1417,11 +1441,11 @@ class Chat:
                 self.answer(None)
 
     def _hand_back(self, why: str) -> None:
-        from vision.carry import NOT_SENT, asked
+        from vision.carry import NOT_SENT
 
         if self._over:
             self._waiting.extend(self._typed())  # no reply is running: these were sent behind the one that ended
-        back, tasks = [asked(text) for text, _ in self._waiting], [title for _, title in self._waiting if title]
+        back, tasks = [_as_sent(text) for text, _ in self._waiting], [title for _, title in self._waiting if title]
         self._waiting.clear()
         had, self.carry = self.carry, None
         if had or back or self._over:
@@ -1605,11 +1629,9 @@ class Chat:
 
     def _out_of_queue(self, text: str) -> tuple[str, str] | None:
         """The first queued message shown as `text`, taken out: (what it sends, the scheduled task it is)."""
-        from vision.carry import asked
-
         for queue in (self._waiting, self._pending):
             for i, item in enumerate(queue):
-                if asked(item[0]) == text:
+                if _as_sent(item[0]) == text:
                     if self.journal:
                         self.journal.append("unqueued", text=item[0])
                     del queue[i]
@@ -2130,6 +2152,7 @@ class Chat:
                 text, speak, voice, talk, push_title = self._pending.popleft()
         finally:
             self.busy = self._over = False
+            self.user_text = ""  # (busy for another reason later, a switch of model, isn't that turn still running: runs_task)
             if self._turn_task is asyncio.current_task():
                 self._turn_task = None
             if not self.closed:  # a snapshot of a closed chat would put it back on every phone
@@ -2213,7 +2236,7 @@ class Chat:
             self._titling = False
 
     async def _run_one_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> str:
-        from vision import carry, goal as goals
+        from vision import carry, goal as goals, scheduled
         from vision.projects import checkin_note, report_note
 
         loop = asyncio.get_running_loop()
@@ -2232,16 +2255,20 @@ class Chat:
             note = turn[1]  # …and a goal's next turn
         if note is None:
             note = carry.unwrap(text)  # …and one that takes a cut-off reply up again
+        standing = note is None and scheduled.unwrap(text) is not None
+        if standing:
+            note = scheduled.unwrap(text)  # …and a prompt they scheduled: their word, said ahead of time
         self._turn_note = note or ""
         self.reply_no += 1
         wanted = "" if self.project else goals.condition(text)
         if wanted:
             self.set_goal(goals.Goal(wanted))
-        if note is None:
+        if note is None or standing:
             self.auto_steps, self.spoke_at = 0, self.updated
+        if note is None:
             self._title_turns += 1
         if not self.title:
-            self.title = _title_from(wanted or text)
+            self.title = _title_from(wanted or (note.split(": ", 1)[-1] if standing else text))
         await loop.run_in_executor(None, self.history)  # seed from the typed session before it advances
         if self.journal:
             if not self._journal_has_base:
@@ -3287,6 +3314,10 @@ class Hub:
         await asyncio.to_thread(chat.cancel)
         self.close_chat(chat, already_cancelled=True)
         self.post({"type": "chat_closed", "chat": chat.id})
+        if left := self.scheduled_view(chat.id):
+            # What it was to do by the clock isn't cancelled with it, which would be a silent loss: it says where that is done.
+            one = f"“{left[0]['title']}” still runs {left[0]['words']}" if len(left) == 1 else f"{len(left)} scheduled prompts of that chat still run"
+            self.post({"type": "toast", "text": f"{one}, in a new chat. Cancel under Coming up."})
 
     # -- pinned chats: kept at the top of every app's list, the same on each
     def is_pinned(self, chat_id: str) -> bool:
@@ -3358,9 +3389,9 @@ class Hub:
                 if owner is None or chat.busy or chat._pending or asking:
                     continue
                 if chat.carry is not None:  # the user has taken it on in the terminal: two at work in one session would clash
-                    from vision.carry import asked, when
+                    from vision.carry import when
 
-                    lost = "".join(f"\n- {asked(text)}" for text, _ in chat._waiting)
+                    lost = "".join(f"\n- {_as_sent(text)}" for text, _ in chat._waiting)
                     owner.remind(f"This chat was going to carry on by itself {when(chat.carry.at)}. It is open here now, so it won't: send a "
                                  "message to go on." + (f" Not sent, from its queue:{lost}" if lost else ""))
                     chat._waiting.clear()
@@ -3406,48 +3437,64 @@ class Hub:
         chat = self.chats.get(task.get("chat") or "")
         return None if chat is None or getattr(chat, "closed", False) else chat
 
-    def scout_from_task(self, task: dict) -> dict:
-        """A scout whose goal is a scheduled task's prompt, running on its schedule: what a timed job
-        that isn't tied to a chat became. Returns the project; ValueError when the task doesn't make one."""
-        workdir = ""
-        if task.get("workdir"):
-            try:
-                workdir = usable_folder(task["workdir"])
-            except ValueError:
-                pass  # gone since: the default folder, as the task would have run in
-        if not workdir:
-            workdir = os.path.abspath(os.path.expanduser(self.cfg.brain.workdir)) if self.cfg.brain.workdir else os.getcwd()
-        project = self.projects.upsert({"goal": str(task.get("prompt") or ""), "title": str(task.get("title") or ""),
-                                        "workdirs": [workdir]})
-        try:
-            self.schedule.add_checkin(task, project)
-        except (TypeError, ValueError):
-            self.projects.delete(project["id"])
-            raise
-        return project
+    def scheduled_view(self, chat_id: str) -> list[dict]:
+        """The prompts that run in a chat by the clock, as its row and header show them: [{id, title, words, next}], the
+        soonest first."""
+        from vision.scheduled import words
 
-    def run_task(self, task: dict, brain=None, cfg: Config | None = None, note: str = ""):
-        """Fire a task; answers with the chat it ran in (None: a reminder whose chat has gone)."""
+        return [{"id": t["id"], "title": t.get("title") or "", "words": words(t), "next": round(t["next_run"], 1)}
+                for t in self.schedule.for_chat(chat_id)[:4]]
+
+    def scheduled_changed(self, *tasks: dict) -> None:
+        """A task was set, changed, run or removed: the list goes out again, and the chat it runs in shows it."""
+        self.post({"type": "scheduled"})
+        for cid in {t.get("chat") or "" for t in tasks if t}:
+            chat = self.chats.get(cid)
+            if isinstance(chat, Chat) and not chat.closed:
+                self.post(chat.summary())
+
+    def run_task(self, task: dict, brain=None, cfg: Config | None = None, note: str = "", why: str = "scheduled"):
+        """Fire a task; answers with the chat it ran in (None: a reminder whose chat has gone). `why` "now": the user asked
+        for this run. A prompt whose last run is still under way in its chat, or waits there, isn't run a second time
+        beside it."""
+        from vision import scheduled
+
+        saved = self.schedule.get(str(task.get("id") or ""))
+        if saved is not None and saved.get("chat") != task.get("chat"):
+            task = {**task, "chat": saved.get("chat") or ""}  # it got its chat while this run's own was being made
         home = self.task_chat(task)
         title = task.get("title") or "task"
         if task.get("kind") == "reminder":
             return self.remind(task, home)
-        if home is not None:
-            chat = home
-            prompt = f"[Scheduled: {title}] {task['prompt']}"
+        if home is not None and brain is not None and (close := getattr(brain, "close", None)) is not None:
+            close()  # …so the one made for it isn't needed
+        if home is None:
+            # It has no chat, or the one it had was closed: one is opened for it, which it keeps from here on.
+            home = self.open_chat(brain, cfg, title=task.get("title") or "", note=note)
+            if home.journal:
+                home.journal.append("scheduled", task_id=task["id"])
+            home.updated = time.time()
+            self.schedule.move(task["id"], home.id)
+            task = {**task, "chat": home.id}
+            self.post(home.summary())
+        if isinstance(home, Chat):
+            if not task.get("watch") and home.runs_task(task["id"]):  # (each firing of a watch has seen something of its own)
+                self.log(f"scheduled task {task['id']}: skipped, its last run is still going in chat {home.id[:4]}")
+                self.scheduled_changed(task)
+                return home
+            crew = self.crews.of(home)
+            working = [t["title"] for t in crew.list() if t["state"] == "working"] if crew is not None else []
+            prompt = scheduled.turn(task, why=why, missed=task.get("missed"), working=working)
         else:
-            chat = self.open_chat(brain, cfg, title=task.get("title") or "", note=note)
-            if chat.journal:
-                chat.journal.append("scheduled", task_id=task["id"])
-            chat.updated = time.time()
-            self.post(chat.summary())
-            prompt = task["prompt"]
-        chat.queue(prompt, speak=False, voice=False, push_title=title)
-        self.schedule.ran(task["id"], chat.id)
+            prompt = f"[Scheduled: {title}] {task['prompt']}"  # a terminal's chat takes it as if typed there
+            if isinstance(home, LinkedChat) and any(text == prompt for text, _ in list(home._scheduled)):
+                return home  # the last one hasn't even begun there
+        home.queue(prompt, speak=False, voice=False, push_title=title)
+        self.schedule.ran(task["id"], home.id)
         self.post({"type": "toast", "text": f"Scheduled: {title} started"})
         self.post({"type": "scheduled"})
-        self.log(f"scheduled task {task['id']} → chat {chat.id[:4]}")
-        return chat
+        self.log(f"scheduled task {task['id']} → chat {home.id[:4]}")
+        return home
 
     def remind(self, task: dict, chat=None):
         """A reminder: the words back to the user, wherever they are. No chat is opened for one."""
@@ -3622,7 +3669,7 @@ class Hub:
         what = watch.get("cmd") or watch.get("url")
         prompt = (f"{watch['then']}\n\n(The watch “{title}” on `{what}` {told['text']}"
                   + (f"; what it saw:)\n```\n{detail[:3000]}\n```" if detail else ".)"))
-        await self.run_task_off_loop({"id": watch["id"], "kind": "task", "title": f"Watch: {title}", "prompt": prompt,
+        await self.run_task_off_loop({"id": watch["id"], "kind": "task", "watch": True, "title": f"Watch: {title}", "prompt": prompt,
                                       "chat": watch.get("chat") or ""})
 
     async def run_task_off_loop(self, task: dict, why: str = "scheduled"):
@@ -3634,7 +3681,7 @@ class Hub:
             self.post({"type": "scheduled"})
             return chat
         if task.get("kind") == "reminder" or self.task_chat(task) is not None:
-            return self.run_task(task)
+            return self.run_task(task, why=why)
         workdir, moved = "", ""
         if task.get("workdir"):
             try:
@@ -3642,7 +3689,7 @@ class Hub:
             except ValueError as e:
                 moved = f"{e}; this run works in the default folder instead."
         brain, cfg, note = await asyncio.get_running_loop().run_in_executor(None, self._prepare_chat, None, workdir)
-        return self.run_task(task, brain, cfg, f"{note} {moved}".strip())
+        return self.run_task(task, brain, cfg, f"{note} {moved}".strip(), why=why)
 
     SLEEP_POLL = 10.0
     MOOD_POLL = 60.0
@@ -3665,10 +3712,9 @@ class Hub:
                 self.log(f"woke after {(gap[1] - gap[0]) / 60:.0f} min asleep")
                 self.post({"type": "slept", "from": round(gap[0], 1), "to": round(gap[1], 1)})
 
-    def fold_tasks_into_scouts(self) -> None:
-        """Scheduled tasks from before scouts took them over (on their own, not set from a chat) become
-        scouts on the same schedule, and an on-call scout (a leash the apps no longer offer) becomes one
-        that waits for review with its schedule off, which is what on call did. Once, as the server starts serving."""
+    def retire_on_call(self) -> None:
+        """An on-call scout (a leash the apps no longer offer) becomes one that waits for review with its schedule off,
+        which is what on call did. Once, as the server starts serving."""
         from vision.projects import clean_settings
 
         for project in self.projects.list(include_archived=True):
@@ -3678,13 +3724,6 @@ class Hub:
                 if (task := self.schedule.for_project(project["id"])) is not None:
                     self.schedule.upsert({"id": task["id"], "enabled": False})
                 self.log(f"project {project['id']}: on call is now its schedule off")
-        for task in self.schedule.list():
-            if task.get("kind") == "task" and not task.get("chat"):
-                try:
-                    project = self.scout_from_task(task)
-                    self.log(f"scheduled task {task['id']} is now scout {project['id']}")
-                except (TypeError, ValueError, KeyError) as e:
-                    self.log(f"scheduled task {task['id']} stays a task: {e}")
 
     CARRY_POLL = 5.0
 
@@ -3731,7 +3770,7 @@ class Hub:
                 chat.set_carry(replace(chat.carry, at=time.time() - 60))  # past its margin too
 
     async def _watch_schedule(self) -> None:
-        self.fold_tasks_into_scouts()
+        self.retire_on_call()
         for project in self.projects.list():
             self.title_soon(project)  # one from before titles were written, or whose model wasn't there
         while True:
@@ -6364,58 +6403,48 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.get("/scheduled", dependencies=[Depends(bearer)])
     async def scheduled_list() -> list[dict]:
-        return hub.schedule.list()
+        return [{"time": "", **t} for t in hub.schedule.list()]  # (one that runs every so often has none, and the iPhone's list wants one)
 
     @app.post("/scheduled", dependencies=[Depends(bearer)])
     async def scheduled_save(body: dict) -> dict:
-        """Add a task, or edit one (`id` set): {title, prompt, repeat, time, date?, weekday?, enabled,
-        kind?, chat?, workdir?}. `pids` (the `vision remind` command's ancestors) names a terminal chat instead
-        of `chat`: the one whose process is among them."""
+        """Add a task, or edit one (`id` set): {title, prompt, repeat, time | every_minutes, date?, weekday?, from?,
+        until?, enabled, kind?, chat?, workdir?}. `pids` (the `vision remind` command's ancestors) names a terminal chat
+        instead of `chat`: the one whose process is among them. A prompt with no chat gets one of its own at its first
+        run (in `workdir`), and keeps it."""
         pids = body.pop("pids", None)
         if not body.get("chat") and isinstance(pids, list):
             body["chat"] = next((hub.links[p].id for p in pids if p in hub.links), "")
-        if not body.get("id") and (body.get("kind") or "task") == "task" and not body.get("chat"):
-            # A timed job on its own is a scout now: it keeps one chat and remembers its last run.
-            from vision.scheduled import clean as scheduled_clean
-
-            try:
-                if body.get("workdir"):
-                    body["workdir"] = usable_folder(str(body["workdir"]))
-                task = scheduled_clean(body)
-                if task["repeat"] == "once" and body.get("enabled", True) and not task["next_run"]:
-                    raise ValueError("that time has already passed")
-                project = hub.scout_from_task(task)
-            except (TypeError, ValueError) as e:
-                raise HTTPException(status_code=400, detail=str(e))
-            hub.log(f"scheduled job made scout {project['id']}: {project['title']!r}")
-            hub.project_saved(project)
-            hub.post({"type": "scheduled"})
-            return hub.schedule.for_project(project["id"]) or {}
         try:
             if body.get("workdir"):
                 body["workdir"] = usable_folder(str(body["workdir"]))
+            before = hub.schedule.get(str(body.get("id") or ""))
             task = hub.schedule.upsert(body)
+            if before is None and not task["chat"] and task["kind"] == "task" and task["repeat"] == "once" and not task["next_run"] \
+                    and body.get("enabled", True):
+                hub.schedule.delete(task["id"])  # a job of its own for a time that has gone: nothing would ever run
+                raise ValueError("that time has already passed")
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e))
         hub.log(f"scheduled {task['kind']} saved: {task['title']!r} ({task['repeat']} {task.get('time') or task.get('every_minutes')})")
-        hub.post({"type": "scheduled"})
+        hub.scheduled_changed(task, before)
         if not body.get("id") and task.get("next_run") and (home := hub.task_chat(task)) is not None:
             # Set from a chat: that chat says so, as it has no list of its own to show it in.
             from datetime import datetime
 
-            from vision.scheduled import clock_words
+            from vision.scheduled import clock_words, words
 
             due = datetime.fromtimestamp(task["next_run"])
             when = f"{due:%a} {clock_words(f'{due:%H:%M}')}"
             what = "Reminder" if task["kind"] == "reminder" else "Scheduled"
-            home.post({"type": "note", "text": f"{what} for {when}{'' if task['repeat'] == 'once' else ', ' + task['repeat']}: {task['title']}"})
+            home.post({"type": "note", "text": f"{what} for {when}{'' if task['repeat'] == 'once' else ', then ' + words(task)}: {task['title']}"})
         return task
 
     @app.delete("/scheduled/{tid}", dependencies=[Depends(bearer)])
     async def scheduled_delete(tid: str) -> dict:
+        task = hub.schedule.get(tid)
         if not hub.schedule.delete(tid):
             raise HTTPException(status_code=404, detail="no such task")
-        hub.post({"type": "scheduled"})
+        hub.scheduled_changed(task)
         return {"ok": True}
 
     @app.post("/scheduled/{tid}/run", dependencies=[Depends(bearer)])
