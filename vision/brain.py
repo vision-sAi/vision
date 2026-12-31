@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from vision.config import DATA_DIR, STATE_DIR, WORKSPACE_DIR, BrainConfig, weather_ready
-from vision import clis, models
+from vision import clis, leftovers, models
 from vision.checklist import TODO_TOOLS, checklist_of
 from vision.persona import system_prompt
 from vision.procs import WINDOWS, native_cli, wrapper_note
@@ -277,11 +277,12 @@ def turn_denied(brain) -> list[str] | None:
     return getattr(brain.cfg, "denied_tools", None)
 
 
-def brain_env(provider: str, chat: str = "", account: str = "", denied: list[str] | None = None) -> dict[str, str]:
+def brain_env(provider: str, chat: str = "", account: str = "", denied: list[str] | None = None, agent: str = "") -> dict[str, str]:
     """Environment for a brain subprocess (the model's shell inherits it).
 
     `chat` is the `vision serve` chat this brain answers (its `chat_id`, set by the chat): VISION_CHAT
-    tells `vision remind` and `vision schedule`, run from the model's shell, where to come back to.
+    tells `vision remind`, `vision schedule` and `vision agent`, run from the model's shell, where to come back to.
+    `agent`: this brain is one of those agents (its `agent_ref`), which can't start its own (VISION_AGENT).
 
     Drops a parent Claude Code session's nesting guard, puts shims for `claude`, `codex` and `grok`
     first on PATH so a shell command cannot start another run, and points every *other* provider's
@@ -316,6 +317,8 @@ def brain_env(provider: str, chat: str = "", account: str = "", denied: list[str
     env.pop("VISION_CHAT", None)
     if chat:
         env["VISION_CHAT"] = chat
+    if agent:
+        env["VISION_AGENT"] = agent
     return env
 
 
@@ -359,6 +362,7 @@ class Turn:
     agents: list[AgentRun] = field(default_factory=list)  # subagents the model spawned this turn, in start order
     tools: list[ToolCall] = field(default_factory=list)  # the main conversation's tool calls this turn, in order
     data: dict | None = None  # validated by the delegation boundary; never sent to speech directly
+    cut: bool = False  # the agent's process went, or was ended, with the turn not over yet: mid-reply, or waiting on background work
 
 
 # -- subagents ----------------------------------------------------------------
@@ -827,14 +831,15 @@ def limit_notice(ev: dict) -> str:
     return text if text and scout_limit(text) else ""
 
 
-# What Claude Code says when a session cannot be resumed under the sign-in it is run with: it began
-# under another one and this Claude Code is not told (or too old) to carry it over, or its file is not
-# where this account looks.
+# What Claude Code says when a session cannot be resumed: it began under another sign-in and this Claude
+# Code is not told (or too old) to carry it over, or its file is not where this account looks, or is gone
+# (Claude Code deletes a session 30 days after its last use).
 OTHER_SIGN_IN = re.compile(r"session was started with|allow-account-switch|no conversation found", re.IGNORECASE)
 
 
 class Brain:
     provider = "claude"
+    on_session = None  # called with its session once the provider has given it, long before the turn is over
 
     def __init__(self, cfg: BrainConfig, voice_mode: bool = False, session_id: str | None = None):
         self.cfg = cfg
@@ -1019,7 +1024,7 @@ class Brain:
     def _spawn(self, argv: list[str], env: dict[str, str]) -> _LiveClaude:
         """Start claude for the current settings (`argv` is the command line without --resume, what a
         kept process is compared on; the real one resumes the session)."""
-        return _LiveClaude(subprocess.Popen(
+        proc = subprocess.Popen(
             self._command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1029,7 +1034,9 @@ class Brain:
             text=True,
             bufsize=1,
             encoding="utf-8",
-        ), argv, self.workdir, self.session_id)
+        )
+        leftovers.note(proc)
+        return _LiveClaude(proc, argv, self.workdir, self.session_id)
 
     def _process_key(self) -> list[str]:
         """What a kept process is compared on: the command line without --resume, and the account it
@@ -1068,7 +1075,7 @@ class Brain:
         except BrainError:
             return
         argv = self._process_key()
-        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self))
+        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self), agent=getattr(self, "agent_ref", ""))
         with self._lock:
             if self._turning:
                 return  # its process stays until the turn ends; ask() then starts the replacement
@@ -1105,7 +1112,7 @@ class Brain:
                    system_prompt(self.voice_mode, self.cfg.address_user_as, self.workdir, self.cfg.allowed_tools, mode=self.cfg.mode,
                                  weather=weather_ready(self.cfg), project=getattr(self, "project_prompt", ""),
                                  folder=for_brain(self.workdir, self.cfg), ask_tools=getattr(self.cfg, "ask_tools", None),
-                                 opened=open_providers(self.cfg.denied_tools)))
+                                 opened=open_providers(self.cfg.denied_tools), crew=bool(getattr(self, "chat_id", ""))))
         cmd = [
             self.claude,
             "-p",
@@ -1155,16 +1162,35 @@ class Brain:
         return cmd
 
     def ask(self, prompt: str, *args, **kwargs) -> Turn:
-        """One user turn (_ask). After a switch of account the session is resumed under the new sign-in;
-        when Claude Code will not have that (an older one, or the session is out of the new account's
-        reach), the turn runs again on a fresh session that is handed the conversation so far."""
-        resumed = bool(self.session_id)  # a failed resume can already have dropped the session id (see _ask)
+        """One user turn (_ask). When Claude Code will not resume the session (it began under another sign-in
+        and cannot be carried over, or Claude Code has deleted it), the turn runs again on a fresh one that is
+        handed the conversation so far. With no conversation to hand over the error stands and the session id
+        stays: a model that knows nothing of this chat must not answer in it."""
+        resumed, pending = self.session_id, self.handoff
+        shell = getattr(self, "shell", None)  # delivered with the first try's prompt: the second needs it too
         turn = self._ask(prompt, *args, **kwargs)
-        if turn.is_error and self.switched and resumed and OTHER_SIGN_IN.search(turn.error or ""):
-            transcript = self._switch_transcript
+        if not (turn.is_error and resumed and not turn.text and not turn.tools and OTHER_SIGN_IN.search(turn.error or "")):
+            return turn
+        self.session_id = turn.session_id = resumed
+        if self.task_mode and not self.switched:
+            return turn  # a worker's conversation is not kept, and its supervisor decides what comes next
+        from vision.sessions import format_transcript, session_history
+
+        # At most half the new session's window (4 characters a token), the newest turns kept.
+        saved = format_transcript(session_history(self.provider, resumed, limit=0, include_context=True), 2 * self.context_window())
+        # The other two can have what the session never saw: spoken turns, or a chat it was to begin with.
+        transcript = max((t for t in (saved, self._switch_transcript, pending) if t),
+                         key=lambda t: f"\n\n{t}".count("\n\nUser: "), default=None)
+        self.close()  # the first try's process: gone before Stop is looked at, as it can take a moment
+        if self._cancelled:  # Stop, since the first try
+            turn.error = "cancelled"
+        elif transcript:
+            untaken = self.take_untaken_steers()  # sent during the first try: still the caller's to queue
             self.new_session()
-            self.handoff = transcript
+            self.handoff, self.shell = transcript, shell
             turn = self._ask(prompt, *args, **kwargs)
+            with self._stdin_lock:
+                self._pending_steers = {**{str(uuid.uuid4()): text for text in untaken}, **self._pending_steers}
         return turn
 
     def _ask(
@@ -1193,7 +1219,7 @@ class Brain:
         except BrainError as e:
             turn.is_error, turn.error = True, str(e)
             return turn
-        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self))
+        env = brain_env("claude", getattr(self, "chat_id", ""), self.cfg.account, denied=turn_denied(self), agent=getattr(self, "agent_ref", ""))
         keep = self.keep_alive_s > 0  # the process stays for the next turn (see keep_alive_s)
         finished = False  # the read loop ran to the turn's end (no exception out of a callback)
         prompt = inject_handoff(self, prompt)
@@ -1649,6 +1675,8 @@ class Brain:
                         woke()
                 if t == "system" and ev.get("subtype") == "init":
                     turn.session_id = ev.get("session_id") or turn.session_id
+                    if self.on_session and turn.session_id:
+                        self.on_session(turn.session_id)
                     turn.model = ev.get("model") or turn.model
                     if turn.model:
                         self.model, self._model_seen_for = turn.model, self.cfg.model
@@ -1898,7 +1926,12 @@ class Brain:
                     if self.task_mode:
                         turn.data = ev.get("structured_output")
                     if turn.is_error:
-                        turn.error = ev.get("result") or ev.get("error") or ev.get("subtype", "error")
+                        # A refused start says why in `errors` alone (2.1.358). Those of a turn that failed on the
+                        # way are diagnostics, and could pass for a usage limit or a lost session.
+                        errors = "\n".join(str(e) for e in ev.get("errors") or [])
+                        if not ev.get("startup_failure_reason") and not OTHER_SIGN_IN.search(errors):
+                            errors = ""
+                        turn.error = ev.get("result") or ev.get("error") or errors or ev.get("subtype", "error")
                     elif not saw_delta and ev.get("result"):
                         final_text_from_message = [ev["result"]]
                     was_steered, steered[0] = steered[0], False
@@ -1969,6 +2002,7 @@ class Brain:
             if turn.text and on_text:
                 on_text(turn.text)
 
+        turn.cut = not done.is_set()
         if (self._cancelled and not got_result) or stalled[0] or (proc.returncode or 0) < 0:
             # Cut short from another thread (or by a signal, or by the stall watchdog): no `result`
             # event, so the token counts are what the model calls so far reported. The session is
@@ -1983,12 +2017,14 @@ class Brain:
             if turn.session_id:
                 self.session_id = turn.session_id
                 self._remember_session()
-        elif proc.returncode not in (0, None) and not turn.text:
+        elif not got_result or (proc.returncode not in (0, None) and not turn.text):
+            # It went by itself (ended from outside, a crash) before it had said the reply was over, whatever was said by then.
             turn.is_error = True
-            turn.error = turn.error or (stderr.strip().splitlines() or ["claude exited with code %s" % proc.returncode])[-1]
-            if "resume" in turn.error.lower() or "session" in turn.error.lower():
-                # Stale session id: drop it so the next turn starts clean.
-                self.session_id = None
+            turn.error = turn.error or (stderr.strip().splitlines() or [f"Claude Code ended before its reply was over (exit code {proc.returncode})"])[-1]
+            turn.usage = turn.usage or _sum_usage(seen_usage)
+            if turn.session_id and (turn.text or turn.tools):
+                self.session_id = turn.session_id
+                self._remember_session()
         else:
             self.session_id = turn.session_id
             self.handoff = None  # delivered with this turn; the session carries it from now on
@@ -2253,6 +2289,7 @@ class Brain:
         with self._stdin_lock:
             running = self._stdin_open
         if not running:
+            self._cancelled = True  # for a turn between its two tries (ask); the next turn starts by clearing it
             self.close()  # nothing to cancel: a process kept between turns just goes
             return
         with self._lock:

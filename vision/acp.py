@@ -45,6 +45,8 @@ CONTEXT_GUESS = 200_000  # tokens; an ACP agent doesn't say its window
 class AcpBrain:
     """Same interface as the Claude brain so the CLI does not care which one is thinking."""
 
+    on_session = None  # called with its session once the provider has given it, long before the turn is over
+
     def __init__(self, cfg: BrainConfig, voice_mode: bool = False, session_id: str | None = None):
         from vision.models import provider_for
         from vision.providers import get
@@ -176,7 +178,7 @@ class AcpBrain:
         return system_prompt(self.voice_mode, self.cfg.address_user_as, self.workdir, self.cfg.allowed_tools, provider=self.provider,
                              denied_tools=self.cfg.denied_tools, mode=self.cfg.mode, weather=weather_ready(self.cfg),
                              project=getattr(self, "project_prompt", ""), folder=for_brain(self.workdir, self.cfg),
-                             ask_tools=getattr(self.cfg, "ask_tools", None), opened=open_providers(self.cfg.denied_tools))
+                             ask_tools=getattr(self.cfg, "ask_tools", None), opened=open_providers(self.cfg.denied_tools), crew=bool(getattr(self, "chat_id", "")))
 
     def _command(self) -> list[str]:
         from vision import clis
@@ -255,7 +257,7 @@ class AcpBrain:
                 return permission(self, params, refused)
             return None
 
-        env = brain_env(self.provider, getattr(self, "chat_id", ""), denied=turn_denied(self))
+        env = brain_env(self.provider, getattr(self, "chat_id", ""), denied=turn_denied(self), agent=getattr(self, "agent_ref", ""))
         env.update(dict(self.agent.env))
         command = self._command()
         keep = self.keep_alive_s > 0
@@ -297,6 +299,8 @@ class AcpBrain:
             if not rpc.session_id:
                 raise AgentError("the agent gave no session id")
             turn.session_id = rpc.session_id
+            if self.on_session:
+                self.on_session(rpc.session_id)
             text = prompt
             if fresh:
                 # No rules channel in plain ACP: the persona (and, on a lost session, the earlier turns) lead the first prompt.
@@ -306,6 +310,7 @@ class AcpBrain:
             _, slot = rpc.request("session/prompt", {"sessionId": rpc.session_id, "prompt": [{"type": "text", "text": text}]})
             if not rpc.pump(notification, request, lambda: slot[0].is_set()) and not slot[0].is_set():
                 error = state["last_error"] or rpc.last_words() or f"{self.agent.command[0]} ended the turn early"
+                turn.cut = True
             else:
                 if (result_of(slot[1] or {}, "session/prompt").get("stopReason") or "") == "cancelled":
                     state["cancelled"] = True

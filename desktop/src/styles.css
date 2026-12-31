@@ -382,9 +382,14 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .goal[hidden] { display: none; }
 .goal-mark { display: inline-flex; color: var(--goal); }
 .goal b { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
-#goal-text { flex: 1; min-width: 0; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#goal-text, #carry-why { flex: 1; min-width: 0; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .goal button { flex: none; border: 0; background: none; border-radius: 10px; padding: 3px 10px; font-size: 12.5px; font-weight: 600; color: var(--goal); }
 .goal button:hover { background: color-mix(in srgb, var(--goal) 16%, transparent); }
+/* A chat that was cut off and goes on by itself: the same strip, in the color of something to know about. */
+.goal.carry { background: color-mix(in srgb, var(--warn) 10%, var(--card)); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+.carry .goal-mark, .goal.carry button { color: var(--warn); }
+.goal.carry button:hover { background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.chat-when svg.icon { width: 11px; height: 11px; vertical-align: -1.5px; margin-right: 3px; }
 /* Starting or ending a call: the card's height glides between the text box and the call (call.ts). */
 .composer.morphing { overflow: hidden; transition: height 0.45s cubic-bezier(0.3, 1.15, 0.6, 1), border-color 0.3s, box-shadow 0.3s; }
 .composer textarea {
@@ -1069,6 +1074,17 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .work-stop:hover { background: var(--hover); }
 .stoppable:hover > .work-stop, .sure > .work-stop, .work-stop:focus-visible { opacity: 1; }
 .stoppable:hover > .work-open .work-time, .sure > .work-open .work-time, .stoppable:has(.work-stop:focus-visible) .work-time { visibility: hidden; }
+/* Done, with work to bring in: its Merge stands where the time was. */
+.work-merge {
+  position: absolute; top: 4px; right: 5px; height: 23px; padding: 0 10px; border: 0; border-radius: 7px; background: var(--ok); color: var(--bg);
+  font-size: 12px; font-weight: 600;
+}
+.work-merge:hover { filter: brightness(1.08); }
+.mergeable .work-time { visibility: hidden; min-width: 48px; }
+.refused .work-now { color: var(--danger); white-space: normal; }
+.work-more { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--line); }
+.work-more:first-child { border-top: 0; }
+.work-more .chip-btn { height: 24px; padding: 0 9px; font-size: 12px; }
 /* A section's heading, and a workflow with its agents under it. */
 .work-section {
   width: 100%; display: flex; align-items: center; gap: 7px; padding: 6px 10px; border: 0; border-radius: 9px; background: none;
@@ -1131,7 +1147,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .lane-head h3 { margin: 0; font-size: 13px; font-weight: 650; }
 .lane-count { font-size: 12px; color: var(--dim); }
 .lane-empty { margin: 0; }
-.thread-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.thread-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .thread-card {
   display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 12px 14px; border-radius: 12px;
   border: 1px solid var(--line); background: var(--card);
@@ -1139,8 +1155,8 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .thread-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .thread-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .thread-top { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-.thread-title { font-weight: 600; font-size: 14px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.thread-line { color: var(--dim); font-size: 12.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; flex: 1; }
+.thread-title { font-weight: 600; font-size: 14px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.thread-line { color: var(--dim); font-size: 12.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; flex: 1; }
 .thread-project { display: flex; align-items: center; gap: 5px; }
 .pill.ready { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
 .pill.idle { background: var(--hover); color: var(--dim); }
@@ -1179,6 +1195,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .thread-heading { padding: 14px 22px; border-bottom: 1px solid var(--line); }
 .thread-titles { flex: 1; min-width: 0; }
 .thread-titles h2 { margin: 0 0 2px; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-actions { display: flex; gap: 8px; align-items: center; }
 .thread-back svg { transform: rotate(180deg); }
 .thread-more { position: relative; }
 .thread-more summary { list-style: none; }

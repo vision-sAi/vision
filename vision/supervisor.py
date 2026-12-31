@@ -63,6 +63,7 @@ class Run:
     question: str | None = None  # the agent's question while waiting_for_user
     error: str = ""
     provider_error: str = ""
+    cut: bool = False  # its worker's process went by itself, mid-task (Turn.cut)
     rounds: int = 0  # answers relayed so far
     output_tokens: int = 0
     input_tokens: int = 0  # everything it read, the cache included
@@ -364,6 +365,7 @@ class Supervisor:
                 run.output_tokens += int(turn.usage.get("output_tokens") or 0)
                 run.input_tokens += context_read(turn.usage)
             run.provider_error = turn.error if turn.is_error else ""
+            run.cut = turn.is_error and turn.cut
             result = task_result(turn)
             run.result = result
             if turn.is_error and turn.error == "cancelled":
@@ -398,7 +400,7 @@ class Supervisor:
         run = self.runs.get(run_id) if run_id else (self.active or self.waiting())
         if run is None:
             return None
-        if run.worker is not None and run.state == "running":
+        if run.worker is not None and (run.state == "running" or run.id in self._running):  # (again, for one that wasn't up yet the first time)
             try:
                 run.worker.cancel()
             except Exception:  # noqa: BLE001

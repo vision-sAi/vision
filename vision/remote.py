@@ -187,6 +187,10 @@ class RemoteAgentRun(AgentRun):
         return self.status_text or AgentRun.status.fget(self)
 
 
+def _elsewhere(questions: list[dict] | None) -> str:
+    return " ".join(str(q.get("question") or "") for q in questions or []) + " Answer in a Vision app."
+
+
 class RemoteBrain:
     """The driver a chat screen uses while attached: the same face as Brain (provider, session_id,
     workdir, cfg, ask, cancel…) with the turns run by `vision serve`.
@@ -221,6 +225,7 @@ class RemoteBrain:
         self._lock = threading.Lock()
         self._active = False  # ask() is running
         self._incoming: str | None = None  # a turn another client started, not yet picked up by ask()
+        self._asked = ""  # the message ask() is waiting on
         self._question_open = False
         self._answered_elsewhere = False
         self._snapshot_questions: list[dict] | None = None
@@ -395,6 +400,12 @@ class RemoteBrain:
             self.on_summary(ev)
             if not ev.get("waiting"):
                 self._snapshot_question_cancelled = True
+                carry = ev.get("carry_on")
+                if self._active and carry and not ev.get("busy") and not ev.get("deciding") and self._asked in (ev.get("queued") or []):
+                    from vision.carry import when
+
+                    # Typed while the chat asked about its used-up plan: it goes out once the chat carries on, perhaps in hours.
+                    self._frames.put({"type": "done", "text": "", "error": f"Queued: this chat is out of usage and carries on {when(carry['at'])}."})
             if self._question_open and not ev.get("waiting"):
                 self._question_open = False
                 self._answered_elsewhere = True
@@ -414,9 +425,19 @@ class RemoteBrain:
             self._incoming = ev.get("text", "")
             self._frames.put(ev)
             self.on_foreign_turn(self._incoming)
+        elif kind == "question":
+            self.on_note(_elsewhere(ev.get("questions")), "info")
+        elif kind == "done" and ev.get("handed_back"):
+            self.on_note(ev.get("error", ""), "error")
         elif kind in ("note", "error"):
             self.on_note(ev.get("text", ""), "error" if kind == "error" else "info")
         # a stray delta/done with no turn to attach to: nothing to show it under
+
+    def asks(self) -> str:
+        """What the chat asks between turns (how to go on with its used-up plan), for the screen to say as it joins:
+        there is no turn here to show the form in. "" when it asks nothing."""
+        with self._lock:
+            return _elsewhere(self.state.get("questions")) if self.state.get("waiting") and not self.state.get("busy") else ""
 
     def _apply_summary(self, s: dict) -> None:
         self.state.update({k: v for k, v in s.items() if k not in ("type", "opened")})
@@ -430,7 +451,7 @@ class RemoteBrain:
     # -- the turn (screen's worker thread)
     def ask(self, text: str, *, on_text=None, on_status=None, on_question=None, on_agent=None, on_tool=None, **_) -> Turn:
         with self._lock:
-            self._active = True
+            self._active, self._asked = True, text
             following = self._incoming == text
             self._incoming = None
             closed = self._closed
@@ -545,7 +566,11 @@ class RemoteBrain:
 
     # -- controls
     def cancel(self) -> None:
-        if self._active or self._question_open:
+        if self._active and not self.busy and self._asked in (self.state.get("queued") or []):
+            # It only waits, behind the question about a used-up plan: Esc takes it back, and leaves that open.
+            self.send({"type": "unqueue", "text": self._asked})
+            self._frames.put({"type": "done", "text": "", "error": "cancelled"})
+        elif self._active or self._question_open:
             self.send({"type": "cancel"})
 
     def switch_model(self, model: str, effort: str | None) -> None:

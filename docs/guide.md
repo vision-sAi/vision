@@ -93,6 +93,20 @@ switches to the first of those that is ready without asking (a note in the chat 
 corner label also shows how much of the tightest one is left (`Opus 5.5 (high) · 38% left`); at or under
 `quota_warn_pct` (15 by default) the figure turns amber and a note says when the window resets. The
 figure comes from what turns and `/usage` already recorded, never from an extra call.
+
+**A chat that was cut off carries on by itself.** In the apps (`vision serve`), a reply stopped by a used-up plan
+isn't lost. The chat asks how to go on: wait here for the reset, move to another login of the same provider or to
+another provider now, or leave it. If nobody answers, it waits and goes on at the reset, on the same login: nothing is
+ever switched, or billed to a key, unless you pick it (or list providers under `failover`). Messages you had queued and a
+`/goal` wait with it, and a line over the desktop app's message box says when it goes on, with **Go now** and **Cancel**.
+A message you send meanwhile goes out as usual; once one gets through, you have taken the chat on and the wait is over.
+When nothing says when the limit resets, it tries again after 15 minutes, half an hour, then every hour, six times at most. A
+reset more than a day away is only waited for when you say so, and with `failover = "off"` none is; what was queued then comes
+back as not sent.
+The same happens to a reply that Vision itself was stopped under (a crash, a power cut, the computer restarting):
+a minute after Vision is back it looks at what was already done and finishes the job. It isn't picked up when that was over a day
+ago, when you had just stopped it, when it was said on a call, or when picking it up has taken Vision down twice more within ten
+minutes (six times more, however long it ran).
 The legacy `full` suffix (`/model sonnet full`) still works but is no longer needed; old `handoff`
 config settings are ignored. The incoming model's normal context limits still apply.
 `/default` (or `vision default`, optionally with `--model opus --effort high`) walks through both pickers
@@ -263,8 +277,11 @@ that takes an argument (`/model `, `/effort `, `/voice `, `/session `) the menu 
 and resumes the one you pick from the next message on. Same provider keeps that native thread;
 another provider continues the transcript here on the current brain. `/session 7eb17c64` resumes by
 id prefix (current provider first, then the others), `/session id` shows the current id.
-Conversations are read from Claude Code's, Codex's and Grok's own session stores, so nothing extra
-is written. `vision -c` / `vision talk -c` continues the last conversation.
+Conversations are read from Claude Code's, Codex's and Grok's own session stores. Claude Code deletes a
+session 30 days after its last use (`cleanupPeriodDays` in `~/.claude/settings.json`). Such a chat is then
+read from Vision's own record of it (`~/.local/share/vision/chat-journals`): it stays in History and in
+`vision sessions`, and its next message carries on in a new session that is handed the conversation.
+`vision -c` / `vision talk -c` continues the last conversation.
 `/export` saves the current conversation as markdown (a title line, then a `## You` / `## Vision`
 section per turn, tool calls left out) to `~/Documents/vision/<date>-<title>.md`; `/export <file>` or
 `/export <folder>` puts it elsewhere. From the shell, `vision sessions` lists every conversation,
@@ -579,25 +596,43 @@ exit 1), the other providers' CLIs are pointed at an empty config dir (`CODEX_HO
 `Bash(claude:*)`, `Bash(codex:*)` and `Bash(grok:*)`. The persona tells the model to point you at `/model` instead of
 trying. Unless you say otherwise, cross-provider work is always an explicit `/model` switch.
 
-### Agents on another subscription
+### A chat's agents
 
-Take a provider's rule off the never-allowed list (**Settings › Permissions**, or `denied_tools` in config.toml:
-`Bash(codex:*)` for the ChatGPT plan) and a chat may put agents on it when you ask for them ("give two of
-these to Codex"), beside its own. The chat's model starts each one from its shell:
+For a job that takes long, or that should go on beside the chat, the model starts an agent of its own from its shell
+(`vision/crew.py`; ask for it, or it does so by itself for big, separate pieces of work):
 
 ```
-vision agent "what to do" --model gpt-6-astra --effort medium --title "short name" [--dir folder]
+vision agent "what to do" --title "short name" [--read | --here | --dir folder] [--model m] [--effort e]
 vision agent --continue <id> "one more thing"
+vision agent --list | --merge <id> | --stop <id> | --close <id>
 ```
 
-It works the task on that model as a project's thread would (`vision/supervisor.py`), prints its report as the
-command's output, and shows in the chat as an agent of its own, with its steps and a Stop, like Claude's
-subagents (in a chat the terminal runs itself it is a background command instead). It answers the chat that
-started it and nobody else: no branch, no pull request. It gets the task it is given and nothing of the
-conversation, and it can't start agents itself. The shell of such a chat has that provider's own command and
-login back; the other providers stay blocked, and so does everything in a project, whose threads each have a
-model of their own. Without the rule taken off, `vision agent` refuses; plan mode never offers it. A chat takes
-the change from its next message.
+It works in `vision serve`, not in the reply, so the chat stays free: it goes on when the reply is over and when Vision
+restarts, and when the plan's usage runs out it waits for the reset, on the same login. Its report comes to the chat as
+a message of its own, which the model reads and answers. It gets the task it is given and nothing of the conversation, it
+can't start agents itself, and it never pushes or publishes anything. Four work side by side in a chat; the rest wait.
+
+In a git repository it works in a copy of the last commit, on a branch of its own (`vision/agents/<title>-<id>`), so two
+agents can't get in each other's way. The model merges that branch into your folder once it has looked at it, or leaves it
+to you when you want to see it first. Files it made for you that git ignores (a build, a PDF) are moved into your folder
+with it. One that couldn't finish can be merged too, when it had committed something. `--read` is for one that only looks,
+`--here` for one that must work in this very folder; without git, or with the disk nearly full, it works in the folder
+too. Closing an agent, or the chat, takes its copy away and leaves everything it hadn't merged on its branch, what it
+hadn't committed too.
+
+In the desktop app they're in the chat's **Agents** card with Claude's own subagents (which are quicker to start, and end
+with the reply): what each is doing, how long it has been at it, a **Stop**, and a **Merge** once there's work to bring in.
+**See the changes** opens its report and the files it changed. There's no message box there: say it to the chat, which
+passes it on. The sidebar shows a chat whose agents are at work, and **All activity** lists them all.
+
+**On another subscription.** Take a provider's rule off the never-allowed list (**Settings › Permissions**, or
+`denied_tools` in config.toml: `Bash(codex:*)` for the ChatGPT plan) and a chat may put agents on it when you ask for them
+("give two of these to Codex", `--model gpt-6-astra`). The shell of such a chat has that provider's own command and login
+back; the other providers stay blocked, and so does everything in a project, whose threads each have a model of their own.
+Without the rule taken off, `vision agent` refuses; plan mode never offers it. A chat takes the change from its next message.
+
+In a chat the terminal runs by itself (no `vision serve` behind it) `vision agent` works the task as a background command
+and prints its report as the output.
 
 Grok can only be opened together with Codex: a list that still blocks Codex gets Grok's rule added back, for
 lists saved before Vision had Grok.
@@ -775,7 +810,8 @@ the new-chat button. Use `--new` to open a fresh chat at startup, or `--continue
 last conversation for the selected model's provider.
 
 To pick up new code without cutting anyone off, restart it gracefully: `vision restart`, `r` in the
-`vision serve` window, or `/restart` on the phone. It waits until every chat has finished its reply,
+`vision serve` window, or `/restart` on the phone. It waits until every chat has finished its reply (one waiting for
+its plan to reset doesn't hold it up),
 then relaunches itself in the same window on the same port; the phone reconnects on its own and chats
 come back from their journals. A message that lands in the last instant runs in the new process. `c`
 clears the window.
@@ -962,7 +998,7 @@ model (Claude's Haiku, else Codex's or Grok's) reads the latest replies and what
 met, the chat gets a "Goal not met yet" note saying what's missing and carries on. It stops when the goal is
 met, when only you can unblock it, when a reply fails, or after 30 replies. Stop (Esc) ends it, `/goal clear` ends it after
 the reply under way, and a bare `/goal` says where it stands. A message you send meanwhile goes in as usual. In `vision serve` a goal
-carries on after a planned restart, not after a crash. Every check is a model call on your subscription, as are the
+carries on after a restart, planned or not, and after a used-up plan resets. Every check is a model call on your subscription, as are the
 replies it sets off. A scout has its own goal, so its chat takes no `/goal`. The message box turns teal as you type
 `/goal` and stays teal while one is under way, with a line over it saying which turn it's on (and a Clear button in the apps).
 
@@ -1123,7 +1159,8 @@ vision/codex.py    OpenAI Codex headless driver (JSONL, threads, usage)
 vision/grok.py     Grok CLI headless driver (streaming-json, sessions, usage)
 vision/conversation.py  tool-free Claude voice conversation and delegation loop
 vision/delegation.py    structured task/result contracts and the silent worker prompt
-vision/chatagents.py    `vision agent`: a chat's agents on another subscription, their row in the chat and their report
+vision/crew.py     a chat's agents: work that outlives the reply it was started from, on a branch of its own, and comes back as a report
+vision/chatagents.py    `vision agent` where there is no `vision serve` behind the chat: the run, its row in the chat and its report
 vision/weather.py  Apple WeatherKit client: signed tokens, geocoding, the spoken report the voice loop prefetches
 vision/models.py   shared model catalogue, provider routing, effort capabilities
 vision/link.py     terminal chats announce themselves so `vision serve` lists and drives them from the phone

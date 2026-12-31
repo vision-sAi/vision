@@ -17,7 +17,7 @@ import threading
 # limit", Codex's usage_limit_reached / rate_limit_reached, Grok's 429s). "limit" alone is too broad
 # (a context limit, "time limit"), so each phrase is spelt out.
 _LIMIT_WORDS = re.compile(
-    r"usage[ _]limit|hit your (?:(?:\d+-hour|weekly|session|opus|sonnet|fable) )?limit|limit reached|limit_reached|rate[ _-]?limit|out of (?:extra )?usage|"
+    r"usage[ _]limit|hit your (?:(?:\d+-hour|weekly|session|opus|sonnet|fable|(?:org's )?monthly(?: spend)?) )?limit|limit reached|limit_reached|rate[ _-]?limit|out of (?:extra )?usage|"
     r"quota|too many requests|\b429\b|usage cap|exceeded your",
     re.IGNORECASE,
 )
@@ -40,8 +40,27 @@ def limit_hit(error: str, usage: dict | None = None) -> bool:
         return False
     if _LIMIT_WORDS.search(error):
         return True
+    return _refused(usage)
+
+
+def _refused(usage: dict | None) -> bool:
+    """Claude's own word that the plan takes nothing now. One whose reset has been is left over from before it."""
     info = (usage or {}).get("info") if isinstance(usage, dict) else None
-    return isinstance(info, dict) and str(info.get("status") or "").lower() == "rejected"
+    if not isinstance(info, dict) or str(info.get("status") or "").lower() != "rejected":
+        return False
+    back = _pct(info.get("resetsAt"))
+    # With paid extra usage on, every request is reported "rejected" and goes through all the same.
+    return info.get("isUsingOverage") is not True and (not back or back > time.time())
+
+
+# A server having a moment, a full context or an empty prepaid balance: no reset to wait for.
+_NOT_A_WINDOW = re.compile(r"not your usage limit|context(?: \w+)? limit|(?:token|time|tool|output) limit|billing details", re.IGNORECASE)
+_BUSY = re.compile(r"temporary capacity|request rejected \(429\)", re.IGNORECASE)  # the server's, unless Claude says it is the plan
+
+
+def plan_spent(error: str, usage: dict | None = None) -> bool:
+    """Whether a failed turn is one to take up again at the plan's reset (server.Chat._spent)."""
+    return limit_hit(error, usage) and not _NOT_A_WINDOW.search(error) and (_refused(usage) or not _BUSY.search(error))
 
 
 def order(setting) -> str | list[str]:
@@ -154,12 +173,9 @@ def _pct(value) -> float | None:
     return pct
 
 
-def quota(provider: str, data: dict | None) -> dict | None:
-    """The tightest window of a provider as {"left": percent, "window": name, "resets_at": ts | None},
-    from the data each one records on its own: Claude's rate-limit event (brain.last_usage),
-    Codex's rate_limits dict, Grok's subscription dict. None when nothing is known yet."""
-    if not isinstance(data, dict):
-        return None
+def _windows(provider: str, data: dict) -> list[tuple[float, str, float | None]]:
+    """Each window of a provider as (percent used, its name, when it resets), from the data it records on its own:
+    Claude's rate-limit event (brain.last_usage), Codex's rate_limits dict, Grok's subscription dict."""
     windows: list[tuple[float, str, float | None]] = []
     if provider == "claude":
         for key, w in ((data.get("info") or {}).get("unifiedWindows") or {}).items():
@@ -179,6 +195,13 @@ def quota(provider: str, data: dict | None) -> dict | None:
         if used is not None:
             period = data.get("period") or "weekly"
             windows.append((used, f"{period} allowance", data.get("resets_at")))
+    return windows
+
+
+def quota(provider: str, data: dict | None) -> dict | None:
+    """The tightest window of a provider as {"left": percent, "window": name, "resets_at": ts | None}
+    (see _windows). None when nothing is known yet."""
+    windows = _windows(provider, data) if isinstance(data, dict) else []
     if not windows:
         return None
     used, name, resets = max(windows, key=lambda w: w[0])
@@ -434,3 +457,73 @@ def reset_time(brain):
         return float((quota(brain.provider, source(brain)) or {}).get("resets_at") or 0)
     except (AttributeError, TypeError, ValueError, OSError):
         return 0
+
+
+def back_at(brain, error: str = "", now: float | None = None) -> float:
+    """When a plan that has just run out has usage again: the last reset among its used-up windows (with the week
+    spent too, the 5-hour window's helps nobody), else what the error itself says. 0 when nothing does."""
+    from vision.carry import said_back
+
+    now = time.time() if now is None else now
+    resets = []
+    try:
+        data = source(brain)
+        if isinstance(data, dict):
+            resets = [w[2] for w in _windows(brain.provider, data) if w[0] >= 99.5]
+            info = data.get("info")
+            if isinstance(info, dict) and str(info.get("status") or "").lower() == "rejected":
+                resets.append(info.get("resetsAt"))
+    except (AttributeError, TypeError, ValueError, OSError):
+        pass
+    known = [t for t in (_pct(r) for r in resets) if t]
+    if ahead := [t for t in known if t > now]:
+        return max(ahead)
+    said = said_back(error or "", now)
+    if said and known:  # "resets 4pm", read just after four, is the reset that has been, not tomorrow's
+        t = time.localtime(said)
+        before = time.mktime((t.tm_year, t.tm_mon, t.tm_mday - 1, t.tm_hour, t.tm_min, 0, 0, 0, -1))
+        if any(abs(before - t) < 120 for t in known):
+            return 0
+    return said
+
+
+# ---------------------------------------------------------------- the form a chat in `vision serve` shows
+LEAVE = "Leave it"
+
+
+_NO = re.compile(r"\s*(?:no|nope|don'?t|stop|cancel|leave(?: it)?|never ?mind)\W*", re.IGNORECASE)
+
+
+def limit_answer(answers: dict | None, form: dict, picks: dict[str, tuple[str, str]]) -> tuple[str, str, str]:
+    """What the user made of limit_question's form: what they picked, as its picks say it ("" when they let it go by,
+    "said" when they only typed something), and the words they typed, with a pick or without."""
+    said = str((answers or {}).get(form["question"]) or "").strip()
+    for label, pick in picks.items():  # the apps join a pick and what is typed beside it with a comma
+        if said == label or said.startswith(label + ", "):
+            return *pick, said[len(label) + 2:].strip()
+    if not said or _NO.fullmatch(said):
+        return "leave" if said else "", "", ""
+    return "said", "", said
+
+
+def limit_question(who: str, back: float, others: list[dict], models: list[tuple[str, str]]) -> tuple[dict, dict[str, tuple[str, str]]]:
+    """What a chat asks when its plan runs out: to wait for the reset (`back`, 0 when nobody knows when), to go on now
+    on another account of the provider (`others`, accounts.describe rows) or on another provider (`models`, as
+    candidates gives them), or to be left alone. Returns the form and what each answer means: ("wait" | "account" |
+    "model" | "leave", the account's id or the model)."""
+    from vision.carry import when
+
+    def about(a: dict) -> str:
+        return "an API key: billed by the token, no plan limits" if a["kind"] == "key" else f"your {a['plan']} plan" if a["plan"] else "another login"
+
+    wait = f"Carry on here {when(back)}" if back else "Try again by itself"
+    options = [(wait, "by itself, once there is usage again" if back else "every so often, until there is usage again", ("wait", ""))]
+    options += [(a["label"], f"carry on now on {about(a)}", ("account", a["id"])) for a in others]
+    options += [(label, f"carry on now on {label.split(' · ')[0]}, from the conversation so far", ("model", model)) for model, label in models]
+    options.append((LEAVE, "nothing more happens until you send a message", ("leave", "")))
+    return ({
+        "question": f"{who} is out of usage" + (f". There is more {when(back)}" if back else "") + ". How should this chat carry on?",
+        "header": "Limit",
+        "multiSelect": False,
+        "options": [{"label": label, "description": text} for label, text, _ in options],
+    }, {label: pick for label, _, pick in options})

@@ -154,7 +154,7 @@ class LinkTests(unittest.TestCase):
                 self.assertEqual(seen[-1]["session_id"], "term-sess-1")
 
                 # /sessions marks that conversation as open in this chat
-                with patch("vision.sessions.list_all_sessions", lambda: []):
+                with patch("vision.sessions.list_all_sessions", lambda **_: []):
                     r = tc.get("/sessions", headers={"Authorization": "Bearer tok"})
                     self.assertEqual(r.status_code, 200)
 

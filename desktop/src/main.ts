@@ -165,7 +165,8 @@ const turnAgents = (chat: string): Agent[] =>
 /** A turn already running when the window joined: its question and the reply so far. */
 function liveFrom(c: Json): Msg[] {
   const out: Msg[] = [];
-  if (c.user_text) out.push({ role: "user", text: c.user_text, tools: [], agents: [] });
+  if (c.user_note) out.push(blank("note", c.user_note)); // Vision's own turn (an agent's report), not the user's words
+  else if (c.user_text) out.push({ role: "user", text: c.user_text, tools: [], agents: [] });
   out.push({
     role: "assistant", text: c.partial ?? "", streaming: true, status: "Working…",
     resting: !!c.background, durationMs: c.background ? c.elapsed_ms : undefined,
@@ -293,6 +294,18 @@ function handle(ev: Json) {
       if (ev.opened && resuming) { resuming = false; select(ev.chat); return; }
       drawSidebar();
       if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); drawScout(); }
+      if (!ev.busy && streamingMsg(ev.chat)) loadHistory(ev.chat); // it ended without a word here: the server's transcript has how
+      crewChanged(ev.chat);
+      return;
+    }
+    case "crew": { // one of a chat's own agents, started, a step further or stopped (vision/crew.py)
+      const c = chats.get(ev.chat), a = ev.agent;
+      if (!c || !a) return;
+      const list: Json[] = c.crew ?? [], at = list.findIndex((x) => x.id === a.id), was = list[at];
+      if (a.gone) { if (was) c.crew = list.filter((x) => x !== was); }
+      else if (was) list[at] = a;
+      else c.crew = [...list, a];
+      crewChanged(ev.chat, was?.state !== a.state || !!was?.to_merge !== !!a.to_merge || !!a.gone);
       return;
     }
     case "chat_closed":
@@ -308,6 +321,7 @@ function handle(ev: Json) {
       unread.drop(placeOf(ev.chat)); // moved too: it was opened in a terminal, and seen there
       closing.delete(ev.chat);
       drawAll();
+      drawBadge(); // its agents aren't counted any more
       return;
     case "project":
       keepProject(ev.project);
@@ -485,9 +499,10 @@ function handle(ev: Json) {
       }
       const c = chats.get(chat);
       if (c) { c.busy = !!ev.busy; c.background = ""; c.jobs = []; }
-      if (c && !ofScout(c) && !ev.busy && ev.compacted === undefined) unread.ended(placeOf(chat), inFront(chat));
+      // `handed_back`: no reply ended. A chat's wait was called off, and what was queued behind it is back, not sent.
+      if (c && !ofScout(c) && !ev.busy && ev.compacted === undefined && !ev.handed_back) unread.ended(placeOf(chat), inFront(chat));
       questions.delete(chat);
-      if (!document.hasFocus() && !ev.busy && !ev.compacted) {
+      if (!document.hasFocus() && !ev.busy && !ev.compacted && !ev.handed_back) {
         const said = String(ev.text ?? "").replace(/[#*`>_\[\]]/g, "").split("\n").find((l) => l.trim()) ?? "";
         notify(c?.title || "Vision", ev.error ? `Stopped: ${ev.error}` : said.slice(0, 160) || "Replied", "replies");
       }
@@ -799,6 +814,14 @@ function groupOf(updated: number, now = new Date()): string {
   return days <= 0 ? "Today" : days < 7 ? "This week" : "Older";
 }
 
+/** …and on one that goes on by itself: when. */
+function carryMark(carry: Json) {
+  const mark = el("span", "chat-when");
+  mark.append(icon("Clock", 11), agents.whenAt(carry.at));
+  mark.title = `Carries on at ${agents.whenAt(carry.at)}`;
+  return mark;
+}
+
 /** The ring on a busy chat's row. Rows are drawn afresh on every change, so it starts where the last one had got to. */
 function spinner() {
   const ring = el("span", "spinner chat-busy");
@@ -841,7 +864,7 @@ function drawSidebar() {
       dot.setAttribute("aria-label", "Unread");
       top.append(dot);
     }
-    if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy ? spinner() : el("span", "chat-when", rowStatus(c)));
+    if (!editing) top.append(c.waiting ? el("span", "dot ask chat-busy") : c.busy || (crewAtWork(c) && !c.carry_on) ? spinner() : c.carry_on ? carryMark(c.carry_on) : el("span", "chat-when", rowStatus(c)));
     text.append(top);
     const sub = el("span", "chat-sub");
     if (!(c.chat === active && view === "chat") && drafts.has(placeOf(c.chat))) sub.append(el("span", "chat-draft", "Draft"));
@@ -1023,6 +1046,18 @@ async function notify(title: string, body: string, kind: notifications.Kind) {
   } catch { granted = false; }
   if (granted) sendNotification({ title, body, ...notifications.sound() });
 }
+
+/** A chat's agents changed: its card, an agent's page and, when what stands on a row or the board may have (`all`), those. */
+function crewChanged(chat: string, all = true) {
+  agents.onCrew();
+  if (chat === active) drawWorking();
+  if (view === "agents") agents.redraw();
+  if (!all) return;
+  drawSidebar();
+  drawBadge();
+}
+
+const crewAtWork = (c: Json): number => (c.crew ?? []).filter((a: Json) => a.state === "working").length;
 
 function drawBadge() {
   invoke("set_tray_status", { text: agents.summary() }).catch(() => {});
@@ -1283,15 +1318,21 @@ function drawQueued() {
   follow.observe(wrap);
 }
 
+let formShown = "";  // the form on screen, and whose
+
 function drawQuestion() {
   const box = $("question");
   const qs = active ? questions.get(active) : undefined;
+  const plan = qs?.length === 1 && qs[0].header === "Plan" ? qs[0] : null;
+  // The same form again (another of the chat's frames came): what was picked and typed in it stays.
+  const now = qs?.length ? JSON.stringify([active, qs, plan && streamingMsg(active!)?.tools?.length]) : "";
+  if (now && now === formShown) return;
+  formShown = now;
   // The form takes room from the transcript: one that was following the reply keeps following it.
   const t = $("transcript");
   const pinned = stuck;
   box.hidden = !qs?.length;
   box.replaceChildren();
-  const plan = qs?.length === 1 && qs[0].header === "Plan" ? qs[0] : null;
   box.classList.toggle("plan-review", !!plan);
   if (plan) fillPlan(box, plan);
   else if (qs?.length) fillQuestion(box, qs);
@@ -2416,7 +2457,7 @@ function sendText(text: string, images: string[], spoken = false) {
   }
   if (!active) return;
   const c = chats.get(active);
-  if (!c?.busy) {
+  if (!c?.busy && !c?.waiting && !c?.deciding) { // (while how to go on with a used-up plan is being settled, it queues)
     transcripts.get(active)?.push({ ...blank("user", text), images });
     drawTranscript(true);
   }
@@ -2464,6 +2505,18 @@ function drawGoal() {
   $("goal-text").title = goal.condition;
 }
 
+/** A chat that was cut off (out of usage, Vision stopped) and goes on by itself: when, over the composer, with the way
+ *  to do it now or not at all. The form that asks about a used-up plan says the same, so not while that is open. */
+function drawCarry() {
+  const c = active && !draft ? chats.get(active) : undefined;
+  const carry = c?.carry_on;
+  $("carry").hidden = !carry || !!c?.waiting;
+  if (!carry) return;
+  $("carry-now").hidden = !!c?.busy; // answering something sent meanwhile: it goes on after that, or waits again
+  $("carry-when").textContent = carry.at * 1000 > Date.now() ? `Carries on at ${agents.whenAt(carry.at)}` : "Carries on in a moment";
+  $("carry-why").textContent = carry.why === "stopped" ? "Vision stopped during this reply" : "This plan is out of usage";
+}
+
 /** The composer turns into a command line while what's typed starts with `!`. */
 function drawShellMode() {
   const on = shellCommand($<HTMLTextAreaElement>("input").value) !== null;
@@ -2478,6 +2531,7 @@ function drawSendReady() {
   if (text !== unsent.text) { unsent.text = text; unsent.at = Date.now(); }
   drafts.save();
   drawGoal();
+  drawCarry();
   const empty = !text.trim() && !unsent.files.length;
   const composer = $("composer");
   composer.classList.toggle("blank", empty);
@@ -2509,9 +2563,9 @@ agents.onRedraw(() => { drawSidebar(); if (view === "scout") { drawScout(); draw
 
 agents.setHost({
   origin: () => [view, active],
-  http, toast, projectName, projects: () => projects,
+  http, toast, projectName, projects: () => projects, chats: () => [...chats.values()],
   openChat: (chat) => { if (chats.has(chat)) select(chat); else { active = chat; view = "chat"; } },
-  changed: drawBadge,
+  changed: () => { drawBadge(); drawWorking(); },
   notify,
 });
 
@@ -2607,6 +2661,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   });
   input.addEventListener("input", () => { grow(input); drawShellMode(); });
+  $("carry-now").addEventListener("click", () => { if (active) send({ type: "carry_on", chat: active, now: true }); });
+  $("carry-cancel").addEventListener("click", () => { if (active) send({ type: "carry_on", chat: active, now: false }); });
   $("goal-clear").addEventListener("click", () => { if (active) send({ type: "message", chat: active, text: "/goal clear" }); });
   input.addEventListener("paste", (e) => {
     const data = e.clipboardData;

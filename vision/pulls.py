@@ -25,7 +25,8 @@ class Refused(Exception):
 
 def _git(*args: str, cwd: str, stdin: str | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}  # never a sign-in window
-    return subprocess.run(["git", *args], cwd=cwd, input=stdin, capture_output=True, text=True, timeout=60, check=False, env=env)
+    return subprocess.run(["git", *args], cwd=cwd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                          check=False, env=env)
 
 
 def repo_of(workdir: str) -> str:
@@ -94,6 +95,13 @@ def _head(pull: dict, repo: str, branch: str, number: int) -> str:
     if pull["state"] == "closed" and pull.get("merged", bool(pull.get("merged_at"))) is not True:
         raise Refused(f"pull request #{number} was closed without merging")
     return head["sha"]
+
+
+def pushed(workdir: str, thread: dict) -> bool:
+    """Whether a thread's branch went to GitHub, or its results name a pull request there. Asks nobody but git."""
+    repo = repo_of(workdir)
+    known = _git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{thread['branch']}", cwd=workdir) if repo else None
+    return bool(repo) and (known.returncode == 0 or bool(_linked(thread, repo)))
 
 
 def merge(workdir: str, thread: dict, *, tip: str = "") -> int | None:

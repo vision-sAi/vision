@@ -27,21 +27,26 @@ KEEP = 60           # the newest of those files that stay
 QUIET_S = 4 * 3600  # as a thread's: no tool call for this long is taken for hung
 BEAT_S = 2.0        # how often the chat hears from an agent that is at work
 LOST_S = 20.0       # one the chat hasn't heard from for this long has gone (its command was killed)
+NESTED = "an agent can't start agents of its own"
 ID = re.compile(r"^plan-[0-9a-f]{8}$")
 COMMAND = re.compile(r"(?:^|[\s;&|(\"'/\\])vision(?:\.cmd|\.exe)?[\"']?\s+agent\s")  # a background command that is one
 
 
 def refusal(model: str, denied: list[str] | None) -> str:
     """Why an agent may not run on `model` here, or "" when it may."""
+    return NESTED if os.environ.get("VISION_AGENT") else blocked(model, denied)
+
+
+def blocked(model: str, denied: list[str] | None, own: str = "") -> str:
+    """Why nothing may be spent on `model`'s subscription, or "" when it may. `own`: the provider of the chat that asks,
+    which spends that one anyway."""
     from vision.brain import open_providers
     from vision.models import model_label, provider_for, provider_label
     from vision.providers import cap
 
-    if os.environ.get("VISION_AGENT"):
-        return "an agent can't start agents of its own"
     provider = provider_for(model)
     cli = cap(provider, "cli")
-    if not cli or provider in open_providers(denied):
+    if not cli or provider == own or provider in open_providers(denied):
         return ""  # a local server spends nothing
     return (f"{model_label(model) or model} would spend the user's {provider_label(provider)} subscription, and that is blocked. The user "
             f"allows it by taking Bash({cli}:*) off the never-allowed list (Settings › Permissions, or denied_tools in config.toml).")

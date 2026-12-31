@@ -25,6 +25,7 @@ import tomllib
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from vision import leftovers
 from vision.checklist import checklist_of
 from vision.reply import READING, THINKING, ReplyText, dedupe_status, retry_label
 
@@ -72,6 +73,7 @@ class AppServerTurn:
     def __init__(self, exe: str, cwd: str, env: dict, stall_s: float = 180):
         self.proc = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      cwd=cwd, env=env, text=True, bufsize=1, encoding="utf-8")
+        leftovers.note(self.proc)
         self.stderr: list[str] = []
         threading.Thread(target=lambda: self.stderr.append(self.proc.stderr.read() if self.proc.stderr else ""), daemon=True).start()
         self._write_lock = threading.Lock()
@@ -359,7 +361,7 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
                 state["error"] = (err.get("message") if isinstance(err, dict) else str(err or "")) or ""
 
     sandbox = sandbox_for(brain.cfg)
-    rpc = AppServerTurn(brain.codex, brain.workdir, brain_env("codex", getattr(brain, "chat_id", ""), brain.cfg.account, denied=turn_denied(brain)), brain.cfg.stall_s)
+    rpc = AppServerTurn(brain.codex, brain.workdir, brain_env("codex", getattr(brain, "chat_id", ""), brain.cfg.account, denied=turn_denied(brain), agent=getattr(brain, "agent_ref", "")), brain.cfg.stall_s)
     with brain._lock:
         brain._rpc = rpc
     try:
@@ -377,6 +379,8 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
             thread = rpc.call("thread/start", settings, notification).get("thread") or {}
         rpc.thread_id = thread.get("id")
         turn.session_id = rpc.thread_id or turn.session_id
+        if brain.on_session and rpc.thread_id:
+            brain.on_session(rpc.thread_id)
         started = rpc.call("turn/start", {"threadId": rpc.thread_id, "input": [{"type": "text", "text": prompt, "text_elements": []}]},
                            notification)
         rpc.turn_id = (started.get("turn") or {}).get("id") or rpc.turn_id
@@ -403,6 +407,7 @@ def run_turn(brain: "CodexBrain", prompt: str, *, on_text=None, on_status=None, 
             pass
     if state["usage"]:
         brain._record_usage(state["usage"], turn, fresh_thread=not requested)
+    turn.cut = not state["done"]
     cancelled = brain._cancelled_app or state["status"] == "interrupted"
     brain._cancelled_app = False
     if cancelled:

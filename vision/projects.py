@@ -1157,8 +1157,8 @@ def report_note(text: str) -> str | None:
 def unwrap_turn(text: str) -> tuple[str, str]:
     """A user turn as a history view shows it: ("note", its line) for a thread report
     or a check-in, else ("user", the text without the project
-    status block). A /goal turn: vision/goal.py."""
-    from vision import goal
+    status block). A /goal turn: vision/goal.py, and one that carries a cut-off reply on: vision/carry.py."""
+    from vision import carry, goal
 
     text = strip_status(text)
     if text.startswith(CHECKIN_PREFIX):
@@ -1168,6 +1168,8 @@ def unwrap_turn(text: str) -> tuple[str, str]:
     note = report_note(text)
     if note is None and (turn := goal.unwrap(text)):
         return turn
+    if note is None:
+        note = carry.unwrap(text)
     return ("note", note) if note is not None else ("user", text)
 
 
@@ -1473,6 +1475,8 @@ class ProjectStore:
             project = self._projects.get(pid)
             if project is None:
                 return None
+            if project.get("chat") and project["chat"] != chat_id:  # closed since: delete_project takes its journal too
+                project["old_chats"] = [*(project.get("old_chats") or []), project["chat"]]
             project["chat"] = chat_id
             project["updated"] = time.time()
             self._save(project)

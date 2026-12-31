@@ -893,6 +893,20 @@ class ModeTests(unittest.TestCase):
                 with patch("vision.config.CONFIG_PATH", path), patch("vision.config.ensure_dirs"):
                     self.assertEqual(load_config().brain.mode, read)
 
+    def test_an_agent_that_ends_before_its_reply_does_has_not_replied(self):
+        started = {"type": "system", "subtype": "init", "session_id": "s9", "model": "claude-x"}
+        said = {"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "I moved two of the"}]}}
+        result = {"type": "result", "subtype": "success", "session_id": "s9", "result": "Moved."}
+        waits = {"type": "system", "subtype": "task_started", "task_type": "local_agent", "tool_use_id": "t1", "task_id": "a1", "description": "port module A"}
+        for events, failed, cut in (([started, said], True, True), ([started, said, result], False, False), ([started, waits, said, result], False, True)):
+            brain = self._brain("auto")
+            with patch("subprocess.Popen", return_value=_Process(events)), patch("vision.brain.Brain._remember_session"):
+                turn = brain.ask("go")
+            self.assertEqual((turn.is_error, turn.cut, brain.session_id), (failed, cut, "s9"), events)
+        brain = self._brain("auto")
+        with patch("subprocess.Popen", return_value=_Process([started, said])), patch("vision.brain.Brain._remember_session"):
+            self.assertEqual(brain.ask("go").error, "Claude Code ended before its reply was over (exit code 0)")
+
     def _plan_turn(self, answer):
         events = [
             {"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-x"},

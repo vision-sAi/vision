@@ -73,6 +73,11 @@
             <span class="goal-mark" data-icon="Target"></span><b id="goal-turn"></b><span id="goal-text"></span>
             <button type="button" id="goal-clear" title="Stop working toward this goal once this reply ends">Clear</button>
           </div>
+          <div id="carry" class="goal carry" hidden>
+            <span class="goal-mark" data-icon="Clock"></span><b id="carry-when"></b><span id="carry-why"></span>
+            <button type="button" id="carry-now" title="Go on without waiting">Go now</button>
+            <button type="button" id="carry-cancel" title="Leave it: nothing more happens until you send a message">Cancel</button>
+          </div>
           <form id="composer" class="composer">
             <div id="attachments" class="attachments" hidden></div>
             <textarea id="input" rows="1" placeholder="Message Vision"></textarea>

@@ -134,7 +134,7 @@ class GoalChatTests(unittest.TestCase):
             self.assertIn(line, chat._transcript[-1]["text"])
 
     def test_a_failed_or_stopped_reply_ends_it_unchecked(self):
-        for error, line in (("cancelled", "Goal stopped."), ("limit reached", "Goal stopped: the last reply failed.")):
+        for error, line in (("cancelled", "Goal stopped."), ("it broke", "Goal stopped: the last reply failed.")):  # out of usage: test_carry
             chat, brain, _, asked, _ = self._run([], errors=[error])
             asked.assert_not_called()
             self.assertIsNone(chat.goal)
