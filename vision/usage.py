@@ -283,27 +283,34 @@ def _claude_headers(token: str) -> dict:
     }
 
 
-def _claude_grants(timeout: float = 10, account: str = "") -> dict | None:
+def _claude_grants(timeout: float = 10, account: str = "", max_age: float | None = None) -> dict | None:
     """The raw `cedar_ember` block (grants with ids, usable_now, next_grant_id…). Undocumented
-    endpoint. It rate-limits hard, so after a 429 it is left alone for CLAUDE_BANKED_COOLDOWN, and a
+    endpoint. It answers about one read in two minutes and locks out a caller that asks faster, so an
+    answer under `max_age` old (CLAUDE_BANKED_FRESH unless given; 0 = ask now) is used as it is, a 429
+    leaves the account's endpoint alone for as long as it says (CLAUDE_BANKED_COOLDOWN at least), and a
     failed or skipped read falls back to the last good answer if it is under CLAUDE_BANKED_MAX_AGE old."""
     import json
     import urllib.error
     import urllib.request
 
+    from vision import accounts
+
     login = _claude_login(account)
     if not login:
         return _claude_banked_cached(account)
-    req = urllib.request.Request(CLAUDE_USAGE_URL, headers=_claude_headers(login[0]))
-    global _claude_throttled_until
-    if time.time() < _claude_throttled_until:
+    fresh = min(CLAUDE_BANKED_FRESH if max_age is None else max_age, CLAUDE_BANKED_MAX_AGE)
+    if fresh > 0 and _claude_banked_at(account) > time.time() - fresh:
         return _claude_banked_cached(account)
+    who = accounts.resolve("claude", account)
+    if time.time() < _claude_throttled_until.get(who, 0.0):
+        return _claude_banked_cached(account)
+    req = urllib.request.Request(CLAUDE_USAGE_URL, headers=_claude_headers(login[0]))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             body = json.load(r)
     except urllib.error.HTTPError as e:
         if e.code == 429:
-            _claude_throttled_until = time.time() + CLAUDE_BANKED_COOLDOWN
+            _claude_throttled_until[who] = time.time() + max(CLAUDE_BANKED_COOLDOWN, _retry_after(e))
         return _claude_banked_cached(account)
     except Exception:
         return _claude_banked_cached(account)
@@ -311,9 +318,18 @@ def _claude_grants(timeout: float = 10, account: str = "") -> dict | None:
     return (body or {}).get("cedar_ember")
 
 
+def _retry_after(e) -> float:
+    """The seconds a refusal asks for (its Retry-After header), an hour at most; 0 when it names none."""
+    try:
+        return min(3600.0, max(0.0, float((e.headers or {}).get("Retry-After") or 0)))
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
+CLAUDE_BANKED_FRESH = 120  # seconds a saved answer is the answer, with no request made
 CLAUDE_BANKED_MAX_AGE = 600  # seconds a saved answer may stand in for a failed read
-CLAUDE_BANKED_COOLDOWN = 60  # seconds to leave the endpoint alone after a 429
-_claude_throttled_until = 0.0
+CLAUDE_BANKED_COOLDOWN = 60  # the least an account's endpoint is left alone after a 429
+_claude_throttled_until: dict[str, float] = {}  # account → when its endpoint may be asked again
 
 
 def _claude_banked_file(account: str = ""):
@@ -336,13 +352,24 @@ def _claude_banked_save(body: dict, account: str = "") -> None:
         pass
 
 
-def _claude_banked_cached(account: str = "") -> dict | None:
+def _claude_banked_saved(account: str = "") -> dict:
     import json
     try:
         saved = json.loads(_claude_banked_file(account).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    if not isinstance(saved, dict) or time.time() - (saved.get("at") or 0) > CLAUDE_BANKED_MAX_AGE:
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
+def _claude_banked_at(account: str = "") -> float:
+    """When the saved answer was read; 0 with none saved."""
+    at = _claude_banked_saved(account).get("at")
+    return float(at) if isinstance(at, (int, float)) else 0.0
+
+
+def _claude_banked_cached(account: str = "") -> dict | None:
+    saved = _claude_banked_saved(account)
+    if not saved or time.time() - (saved.get("at") or 0) > CLAUDE_BANKED_MAX_AGE:
         return None
     return saved.get("cedar_ember")
 
@@ -450,7 +477,7 @@ def use_claude_reset(grant_id: str | None = None, timeout: float = 35, account: 
     token, org = login
     if not org:
         return {"ok": False, "outcome": "auth_error", "message": "Couldn't find your Claude organisation; run /login in Claude Code."}
-    block = _claude_grants(account=account)
+    block = _claude_grants(account=account, max_age=0)  # usable_now turns true the moment a limit is hit
     if not isinstance(block, dict) or block.get("eligible") is not True:
         return {"ok": False, "outcome": "unavailable", "message": "Couldn't read your Claude resets right now; try again in a minute."}
     grant, why = _pick_claude_grant(block, grant_id)
@@ -566,8 +593,43 @@ def _row_key(provider: str, account: str = "") -> str:
     return f"{provider}@{accounts.resolve(provider, account)}"
 
 
+def _model_week(name: str) -> str:
+    """A model's own week, named as the /usage text's rows are: 'Fable', else 'Current week (Opus)'."""
+    return name if name == "Fable" else f"Current week ({name})"
+
+
+def claude_limit_windows(limits) -> list[dict] | None:
+    """The windows in Claude Code's get_usage answer (Brain.usage_limits), in the order and by the names
+    of its /usage text: the session, the week, then each model's own week. None when the answer brought
+    no limits (there was no answer, Claude refused the read, or the account has no plan)."""
+    rl = limits.get("rate_limits") if isinstance(limits, dict) else None
+    if not isinstance(rl, dict):
+        return None
+    windows: list[dict] = []
+
+    def add(label: str, w) -> None:
+        if isinstance(w, dict) and isinstance(w.get("utilization"), (int, float)):
+            windows.append(_window(label, w["utilization"], _iso_ts(w.get("resets_at"))))
+
+    add("Current session", rl.get("five_hour"))
+    add("Current week", rl.get("seven_day"))
+    scoped = [m for m in rl.get("model_scoped") or [] if isinstance(m, dict) and isinstance(m.get("display_name"), str)]
+    for m in scoped:
+        add(_model_week(m["display_name"]), m)
+    for name in ("Opus", "Sonnet"):  # the older per-model keys, where model_scoped doesn't already cover them
+        if not any(m["display_name"].lower() == name.lower() for m in scoped):
+            add(_model_week(name), rl.get(f"seven_day_{name.lower()}"))
+    return windows
+
+
 def _claude_windows(brain) -> dict:
-    text = brain.usage_report()
+    read = getattr(brain, "usage_limits", None)
+    limits = read() if callable(read) else None
+    windows = claude_limit_windows(limits)
+    if windows is not None:
+        return {"windows": windows, "source": "live"}
+    # Claude Code answered, with no limits to give: its /usage text is the same read, ten times slower.
+    text = None if isinstance(limits, dict) else brain.usage_report()
     if text:
         windows = []
         for line in text.splitlines():

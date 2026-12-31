@@ -2247,6 +2247,33 @@ class Brain:
         except (OSError, json.JSONDecodeError):
             return None
 
+    def usage_limits(self, timeout: float = 20) -> dict | None:
+        """The plan's limits as Claude Code itself reads them, from its `get_usage` control request (what
+        its /usage screen is drawn from): {"subscription_type", "rate_limits_available", "rate_limits":
+        {"five_hour", "seven_day", "model_scoped", …} or None when Claude couldn't say}. No prompt is sent,
+        so no model runs, and the look through past sessions that makes the /usage text slow is skipped:
+        about a second where that takes ten or more. None when this Claude Code doesn't know the request
+        or didn't answer; usage_report still works then."""
+        cmd = [self.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
+        req = {"type": "control_request", "request_id": "vision-usage",
+               "request": {"subtype": "get_usage", "skip_behaviors": True}}
+        try:
+            r = subprocess.run(cmd, input=json.dumps(req) + "\n", capture_output=True, text=True, cwd=self.workdir,
+                               env=self._account_env(), timeout=timeout, encoding="utf-8", errors="replace")
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        for line in r.stdout.splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            resp = ev.get("response") if isinstance(ev, dict) and ev.get("type") == "control_response" else None
+            if isinstance(resp, dict) and resp.get("request_id") == "vision-usage":
+                data = resp.get("response")
+                return data if resp.get("subtype") == "success" and isinstance(data, dict) else None
+        return None
+
     def usage_report(self) -> str | None:
         """Claude Code's own /usage text (session, week, per-model windows). No model call is made."""
         env = self._account_env()
