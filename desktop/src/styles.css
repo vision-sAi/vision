@@ -1529,8 +1529,6 @@ button.set-row.acct-add:disabled { font-weight: 400; }
 .cond-card.open { padding: 13px 15px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
 .cond-head { display: flex; align-items: flex-start; gap: 9px; line-height: 21px; }
 .cond-head > .cond-dot { margin-top: 6.5px; }
-.cond-head > svg.icon { margin-top: 4px; }
-.cond-head > svg.icon { color: var(--tone); }
 .cond-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .cond-head .cond-name { flex: 1; font-size: 14px; }
 .cond-files { flex: none; display: inline-flex; gap: 6px; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -1587,7 +1585,6 @@ button.cond-line:hover { background: var(--hover); color: var(--text); }
 .cond-line svg.icon { flex: none; width: 13px; height: 13px; }
 .cond-line .cond-name { flex: 0 1 auto; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cond-line .cond-how { flex: 0 2 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.85; }
-.cond-line .cond-how::before { content: "· "; margin-left: -3px; }
 .cond-card:not(.open) .cond-no { width: 100%; margin-top: 2px; }
 .cond-card.settling { animation: fade-in 0.25s ease-out; }
 

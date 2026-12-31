@@ -296,7 +296,7 @@ function bigRow(i: Json, which: string): HTMLElement {
     b.title = conductor.nameOf(i);
     b.onclick = () => openFrom(i);
     box.append(b);
-    if (merge) box.append(conductor.button(i, "merge", "Merge", () => void conductor.merge(i), { cls: "go small", going: "Merging…", title: "Bring its work into the folder" }));
+    if (merge) box.append(conductor.button(i, "merge", "Merge", () => void conductor.merge(i), { cls: off ? "small" : "go small", going: "Merging…", title: "Bring its work into the folder" }));
     if (no && merge) box.append(conductor.refusalLine(i.id));  // (the rest have their button, and so their refusal, on their page)
   });
 }
