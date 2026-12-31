@@ -206,7 +206,7 @@ function draw() {
     set(foot, []);
     if (fresh && from) body.scrollTop = from.at;
   }
-  foot.hidden = !page;
+  foot.hidden = !page || ![...page.foot.querySelectorAll("button, textarea")].some((n) => [null, foot].includes(n.closest("[hidden]")));
   conductor.restoreFocus(held);
 }
 
@@ -277,7 +277,7 @@ function since(ts: number): string {
 
 function name(i: Json): HTMLElement {
   const box = el("span", "act-name");
-  const own = i.title && i.title !== i.text ? i.title : i.kind === "question" ? "A question" : i.title || "Untitled";
+  const own = conductor.titleOf(i) || (i.kind === "question" ? "A question" : "Untitled");
   if (i.place) box.append(el("b", "", i.place), " ", el("span", "", own));
   else box.append(el("b", "", own));
   return box;
@@ -287,7 +287,7 @@ function name(i: Json): HTMLElement {
 function bigRow(i: Json, which: string): HTMLElement {
   const off = conductor.putOff(i), no = conductor.refusal(i.id), going = conductor.busy(i.id);
   const when = i.state === "usage" && i.next ? whenAt(i.next) : i.state === "queued" ? "" : which === "working" ? since(i.began || i.at) : since(i.at);
-  const line = [!i.mine && i.kind !== "chat" && i.chat_title && `In “${i.chat_title}”`, off && "Not yet", i.line || conductor.stateWord(i)].filter(Boolean).join(" · ");
+  const line = [!i.mine && i.kind !== "chat" && i.chat_title && `In “${i.chat_title}”`, off && "Not yet", conductor.lineOf(i)].filter(Boolean).join(" · ");
   const merge = i.state === "merge" && !!i.agent;
   return row(`${which}/${i.id}`, i, `act-row tone-${conductor.toneOf(i)}` + (off ? " off" : ""), [i.place, i.title, line, when, merge, no, going, i.kind], (box) => {
     const b = el("button", "act-open");
@@ -525,19 +525,21 @@ function jobPage(id: string, stub: Json): Page {
         el("span", "", [took >= 1 && (took < 60 ? "under a minute" : span(took)), a.model || i.model].filter(Boolean).join(" · ")));
     }
 
-    const question = conductor.list("needs").find((q) => q.kind === "question" && q.agent === agent && q.chat === chat);
+    const question = state === "question" ? i : conductor.list("needs").find((q) => q.kind === "question" && q.agent === agent && q.chat === chat);
     asks.box.dataset.id = question?.id ?? "";
     asks.draw([question, question && [conductor.busy(question.id), conductor.refusal(question.id), conductor.writingTo(question.id)], conductor.isOffline()], () => (question ? questionBody(question) : []));
 
     const why = conductor.refusal(id);
-    report.draw([busy, a.summary, a.error, a.changes, a.checks, a.findings, state, lost, i.files, why, conductor.busy(id), conductor.isOffline()], () => {
+    const held = !why && conductor.notMerged(i) ? sentence(i.line) : "";
+    report.draw([busy, held, a.summary, a.error, a.changes, a.checks, a.findings, state, lost, i.files, why, conductor.busy(id), conductor.isOffline()], () => {
       if (lost) return [el("p", "act-dim", `The details of this one aren't kept any more. ${i.line ? sentence(i.line) : ""}`)];
       if (busy) return why ? [conductor.refusalLine(id)] : [];
       const list = (title: string, of?: string[]) => of?.length ? wrap(el("b", "", title), markdown(of.map((x) => `- ${x}`).join("\n"))) : null;
       const bad = a.error && a.error !== a.summary && state !== "merged";
       const files = state === "merge" ? conductor.files(i.files) : null;
       return [bad && el("p", state === "failed" ? "act-bad" : "act-dim", sentence(a.error)), a.summary && markdown(a.summary), files,
-        list("Changed", a.changes), list("Checked", a.checks), list("Found", a.findings), !a.summary && !bad && i.line && el("p", "", sentence(i.line)), why && conductor.refusalLine(id)];
+        list("Changed", a.changes), list("Checked", a.checks), list("Found", a.findings), !a.summary && !bad && !held && i.line && state !== "question" && el("p", "", sentence(i.line)),
+        held && el("p", "act-bad", held), why && state !== "question" && conductor.refusalLine(id)];
     });
 
     const task = a.task ?? "";
@@ -579,7 +581,7 @@ function jobPage(id: string, stub: Json): Page {
       }
       return line.childElementCount ? [line] : [];
     });
-    tell.sync(busy ? "Tell this worker something" : "Give this worker more to do", !!lost || (!a.id && !full));
+    tell.sync(busy ? "Tell this worker something" : "Give this worker more to do", state === "question" || !!lost || (!a.id && !full));  // (a question has a box of its own, above)
     return true;
   }
   return { id, box, foot, refresh: redraw };
@@ -676,7 +678,7 @@ function questionPage(id: string, stub: Json): Page {
   return { id, box, foot: el("div"), refresh: () => {
     const q = conductor.list("needs").find((i) => i.id === id);
     if (!q) return false;  // answered, here or somewhere else
-    top.sync({ ...q, title: q.title === q.text ? "A question for you" : q.title });
+    top.sync({ ...q, title: conductor.titleOf(q) || "A question for you" });
     top.status.className = "act-status tone-ask";
     top.status.replaceChildren(conductor.dot(q), el("b", "", "Waits for your answer"), el("span", "", since(q.at) === "now" ? "" : `asked ${since(q.at)} ago`));
     ask.draw([q, conductor.busy(id), conductor.refusal(id), conductor.writingTo(id), conductor.isOffline()], () => questionBody(q));

@@ -111,11 +111,22 @@ export function setOffline(value: boolean) {
 
 const sentence = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : "");
 
-/** "Website: Login bug". A question that is its own title goes by its place alone. */
-export function nameOf(i: Json): string {
-  const own = i.title && i.title !== i.text ? i.title : "";
-  return [i.place, own].filter(Boolean).join(": ") || (i.kind === "question" ? "A question for you" : i.title || "Untitled");
+/** Its title, "" for a question that goes by its own first words: they're under it already. */
+export const titleOf = (i: Json): string =>
+  i.kind === "question" && String(i.text ?? "").startsWith(String(i.title ?? "").replace(/(…|\.\.\.)$/, "").trimEnd()) ? "" : i.title ?? "";
+
+/** "Website: Login bug". A question about no job goes by its place alone. */
+export const nameOf = (i: Json): string => [i.place, titleOf(i)].filter(Boolean).join(": ") || (i.kind === "question" ? "A question for you" : "Untitled");
+
+/** The line under its name. A question is its own line, and what is said beside the line isn't said in it too. */
+export function lineOf(i: Json): string {
+  if (i.kind === "question") return i.text || i.line;
+  if (i.state === "usage" && i.next || i.state === "merge" && refusal(i.id, "merge") && notMerged(i)) return stateWord(i);
+  return i.line || stateWord(i);
 }
+
+/** Its last merge didn't go through, from wherever that was asked. */
+export const notMerged = (i: Json): boolean => i.state === "merge" && /^couldn't be merged/i.test(i.line ?? "");
 
 /** Its state for the dot by it: green to merge, amber when it asks or couldn't finish, violet at work, else grey. */
 export const toneOf = (i: Json): string =>
@@ -183,8 +194,10 @@ export const later = (i: Json) => { reopened.delete(i.id); return act(i, "later"
 export const again = (i: Json) => act(i, "again", () => host.http("POST", `${at(i)}/tell`, undefined, { text: "Try again: pick up where you left off and finish what you were asked to do." }), "Trying again");
 const questionId = (i: Json) => encodeURIComponent(String(i.id).replace(/^question:/, ""));
 export const dismiss = (i: Json) => act(i, "dismiss", () => host.http("POST", `conductor/questions/${questionId(i)}/dismiss`), "Closed");
+/** A worker that stopped with a question of its own is told the answer; any other goes to Conductor. */
 export async function answer(i: Json, text: string, key: string) {
-  const ok = await act(i, key, () => host.http("POST", `conductor/questions/${questionId(i)}/answer`, undefined, { text }), `Answered: ${text}`);
+  const to = i.kind === "job" ? `${at(i)}/tell` : `conductor/questions/${questionId(i)}/answer`;
+  const ok = await act(i, key, () => host.http("POST", to, undefined, { text }), `Answered: ${text}`);
   if (ok) { typed.delete(i.id); writing.delete(i.id); }
   return ok;
 }
@@ -233,7 +246,8 @@ export function choices(i: Json, o: { page?: boolean } = {}): HTMLElement[] {
       tail.append(b);
     }
     if (!putOff(i)) tail.append(button(i, "later", "Not yet", () => later(i), { cls: "quiet", going: "Not yet", title: "Leave it for now. It stays in Activity" }));
-    if (o.page) tail.append(button(i, "dismiss", "Never mind", () => dismiss(i), { cls: "quiet", going: "Closing…", title: "Close the question without an answer" }));
+    if (i.kind === "job") tail.append(button(i, "close", "Put it away", () => close(i), { cls: "quiet", going: "Putting it away…", title: "Done with it. Its work so far stays on its branch" }));
+    else if (o.page) tail.append(button(i, "dismiss", "Never mind", () => dismiss(i), { cls: "quiet", going: "Closing…", title: "Close the question without an answer" }));
     // With nothing to pick from, the box comes first and the rest under it.
     if (own) options.length ? out.push(ownWords(i)) : out.unshift(ownWords(i));
   } else if (i.state === "asking") {
@@ -333,9 +347,9 @@ function standing(copy: Json, older: boolean): Stand {
   const here = saidOf(item);
   const line = (text: string, glyph: Stand["glyph"] = "Check"): Stand => ({ open: false, item, text, glyph });
   if (here && here !== "later") return line(here, here === "Trying again" ? "ring" : "Check");
-  if (older && !copy.settled) return line("More on this below", "ChevronDown");
-  const waits = ["merge", "question", "failed", "asking"].includes(item.state);
-  if (copy.settled && !(now && waits)) return line(copy.settled, /^(closed|stopped)/i.test(copy.settled) ? "X" : "Check");
+  const waits = ["merge", "question", "failed", "asking"].includes(item.state), how: string = now?.settled || copy.settled;
+  if (older && !how) return line("More on this below", "ChevronDown");
+  if (how && (older || !(now && waits))) return line(how, /^(closed|stopped|put aside|no longer)/i.test(how) ? "X" : /^(merging|went back)/i.test(how) && item.state === "working" ? "ring" : "Check");
   if (waits) return putOff(item) && !reopened.has(copy.id) ? line("Not yet", "Clock") : { open: true, item, text: "", glyph: "Check" };
   if (["working", "queued", "usage"].includes(item.state)) return line(item.state === "working" ? item.line || "Working" : item.line || stateWord(item), item.state === "working" ? "ring" : "Clock");
   return line(stateWord(item) || "Done", item.state === "stopped" ? "X" : "Check");
@@ -357,9 +371,9 @@ function drawCard(box: HTMLElement, older: boolean) {
     head.append(dot(i), el("span", "cond-name", nameOf(i)));
     if (count) head.append(count);
     box.replaceChildren(head);
-    const text = i.text || i.line;
+    const held = !refusal(i.id) && notMerged(i) ? i.line : "", text = i.text || (held ? "" : lineOf(i));
     if (text) box.append(el("div", "cond-text", text));
-    if (refusal(i.id)) box.append(refusalLine(i.id));
+    if (refusal(i.id) || held) box.append(refusalLine(i.id, held || undefined));
     box.append(...choices(i));
     return;
   }
@@ -378,10 +392,10 @@ function drawCard(box: HTMLElement, older: boolean) {
   if (refusal(i.id)) box.append(refusalLine(i.id));
 }
 
-export function refusalLine(id: string): HTMLElement {
+export function refusalLine(id: string, text = refusal(id)): HTMLElement {
   const no = el("div", "cond-no");
   no.setAttribute("role", "alert");
-  no.append(icon("CircleAlert", 14), el("span", "", refusal(id)));
+  no.append(icon("CircleAlert", 14), el("span", "", text));
   return no;
 }
 

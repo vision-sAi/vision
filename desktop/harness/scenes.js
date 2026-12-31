@@ -1261,6 +1261,24 @@
       { type: [".act-tell textarea", "Make the thumbnails smaller too"] }, { key: [".act-tell textarea", "Enter"] },
       { wait: 200, check: "its work goes to a new worker, and the page goes with it", fn: () => panel(".act-status b").textContent === "Working" && panel("h2").textContent === "Smaller receipts" && panel(".act-said").textContent.startsWith("Make the thumbnails smaller too") && buttonsIn(panel(".act-acts")).endsWith("Stop") },
     ] },
+    // A worker's own question, a merge refused somewhere else, and a question about no job, as the server words them.
+    conductorasks: { size: "1440,900", ...withConductor({ chats: [CO({ crew: [FIXED(), WORKER("w3", { state: "stopped", question: "Which column holds the amount: Debit or Total?", summary: "The importer reads the file. Two columns could be the amount.", activity: "", began_at: 0, worked_s: 540 })] }), ...CHATS],
+        conductor: STAND({ needs: [IMPORT({ state: "question", line: "Asks: Which column holds the amount: Debit or Total?", text: "Which column holds the amount: Debit or Total?" }),
+          LOGIN({ text: "", line: "Couldn't be merged: auth/session.py has changes in the folder that aren't committed" }),
+          DARK({ id: "question:q2", agent: "", place: "Photos", title: "Which of the two albums should the front page…", text: "Which of the two albums should the front page start with, and should it change by itself?", line: "Has a question for you", options: [] })] }),
+        history: { ...HISTORY, co: [...TALK.slice(0, 4), { role: "assistant", text: "Three things for you.", duration_ms: 4000, cards: [
+          IMPORT({ state: "question", line: "Asks: Which column holds the amount: Debit or Total?", text: "Which column holds the amount: Debit or Total?" }), LOGIN({ text: "" }), JOB("w8", "Notes", "Export to PDF", "working", "", { settled: "Went back to work" })] }] } }),
+      http: CO_HTTP({ "GET chats/co/agents/w3": WORKER("w3", { state: "stopped", question: "Which column holds the amount: Debit or Total?", summary: "The importer reads the file. Two columns could be the amount.", activity: "", began_at: 0, worked_s: 540 }), "POST chats/co/agents/w3/tell": soon({ ok: true }, 60) }), steps: [
+      { wait: 500, check: "a question is its own line, and its first words aren't its name as well", fn: () => panelRow("A question").querySelector(".act-name").textContent === "Photos A question" && panelRow("A question").querySelector(".act-line").textContent.endsWith("change by itself?") },
+      { check: "a merge refused elsewhere says why", fn: () => cardOf("job:co/w1").querySelector(".cond-no").textContent.startsWith("Couldn't be merged: auth/session.py") },
+      { check: "work that went on says so", fn: () => cardOf("job:co/w8").textContent === "Notes: Export to PDFWent back to work" },
+      { run: () => openPanelRow("Import bank statements") },
+      { wait: 200, check: "a worker's own question is asked on its page, once", fn: () => panel(".act-question").textContent.startsWith("Which column") && buttonsIn(panel(".act-asks")).endsWith("Not yet,Put it away") && !visible("#activity .act-tell") && !panel(".act-acts button") },
+      { type: ["#activity .cond-own textarea", "Total"] }, { key: ["#activity .cond-own textarea", "Enter"] },
+      { wait: 250, check: "its answer goes to the worker", fn: () => postsTo("chats/co/agents/w3/tell")[0]?.body.text === "Total" && cardOf("job:co/w3").textContent.endsWith("Answered: Total") },
+      { run: () => { panel(".act-back")?.click(); openPanelRow("A question"); } },
+      { wait: 200, check: "with nothing at its foot there is no foot", fn: () => !visible("#activity .act-foot") },
+    ] },
     conductorchanges: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({ ok: true }, 60) }), steps: [
       { wait: 500, run: () => { const b = [...cardOf("job:co/w1").querySelectorAll("button")][1]; b.focus(); b.click(); } },
       { wait: 300, check: "the changes open where there is room to read them", fn: () => document.querySelector(".changes-page h2").textContent === "Website: Login bug" && document.querySelectorAll(".changes-page .change-file[open]").length === 2 && document.querySelectorAll(".changes-page .diff-row").length > 8 },

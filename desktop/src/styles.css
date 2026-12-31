@@ -1552,7 +1552,8 @@ button.set-row.acct-add:disabled { font-weight: 400; }
 .cond-btn.quiet { background: none; color: var(--dim); font-weight: 500; }
 .cond-btn.quiet:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .cond-btn.danger:hover:not(:disabled) { color: var(--danger); }
-.cond-card .cond-acts > .cond-btn.quiet:only-child { margin-left: -13px; }  /* on its own, its words line up with the card's */
+/* With no button that has a ground, the words line up with those above. */
+:is(.cond-card, .act-asks) .cond-acts:not(:has(> .cond-btn:not(.quiet))) { margin-left: -13px; }
 .cond-btn.flat { justify-self: start; min-height: 0; margin: 2px 0 0 -6px; padding: 2px 6px; font-size: 12px; }
 .cond-btn.small { min-height: 24px; padding: 2px 10px; border-radius: 7px; font-size: 12px; }
 .cond-btn:disabled { opacity: 0.45; }
