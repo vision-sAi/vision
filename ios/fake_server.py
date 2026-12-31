@@ -9,6 +9,9 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "library": {project or "": [item…]}, "files": {path: text}, "thread_history": {thread: [{role, text}…]},
                 "diffs": {thread: {commits, files: [{path, added, removed}…], patches: {path: text}}},
                 "activity": {project: [event…]} (a project may carry scout, mood, leash, checkin; status "archived": a retired one),
+                "triggers": {project: [trigger…] or "sample"}, "events": {project: [{…card, text?, details?}…] or "sample"} (what
+                wakes a scout: each event is put at the end of the scout's chat as its card; a project named in neither has
+                no `triggers` or `events` in its view, as from a Vision before them),
                 "protocol": n or null, "update": "what to run", "shell": bool, "voice_on": bool, "read_aloud": bool,
                 "voice_setup": {state, …} (GET/POST /voice/setup; None: a Vision from before it),
                 "transcribe": bool, "heard": "the words POST /transcribe answers",
@@ -26,6 +29,10 @@ Two of these on two ports stand for two paired computers (the app's light links,
 app makes that a test checks (push/register, chats/continue, chats/{id}/note) land in /_frames as "_http" frames.
   POST /_push  {frame}                                               send a frame to every connected app
   POST /_history {"chat": id, "rows": [item…]}                       add rows to a chat's history, telling no app
+  POST /_event {"project": id, "event": {…card, text?, details?}}    a new card in the scout's chat, or, with the id of one
+                                                                     that is there, a change to it (it went back to normal);
+                                                                     "silent": true tells no app, as while it is away
+  POST /_cut                                                         drop every app's connection; they come back by themselves
   GET  /_frames                                                      every frame the app sent, oldest first
 Everything else answers the way the app expects enough of for the screen to draw (history, uploads).
 """
@@ -34,6 +41,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import io
+import secrets
+import time
 
 import uvicorn
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -73,6 +82,14 @@ async def set_scene(request: Request) -> dict:
     scene["activity"] = body.get("activity") or {}  # project id → its activity events, newest first
     scene["diffs"] = body.get("diffs") or {}  # thread id → {commits, files, patches: {path: text}}
     scene["thread_history"] = body.get("thread_history") or {}  # thread id → its conversation [{role, text}]
+    # project id → what wakes it (GET …/triggers) and the events they brought, oldest first, with their raw data
+    scene["triggers"] = {pid: [_trigger(t) for t in (SAMPLE_TRIGGERS if ts == "sample" else ts)]
+                         for pid, ts in (body.get("triggers") or {}).items()}
+    scene["events"] = {}
+    for pid, given in (body.get("events") or {}).items():
+        scene["events"][pid] = []
+        for ev in _sample_events() if given == "sample" else given:
+            _keep_event(pid, ev)
     scene["protocol"] = body.get("protocol", PROTOCOL)  # None: a Vision from before the number
     scene["update"] = body.get("update")  # what to run on the computer when a newer Vision is out
     scene["name"] = body.get("name", "")  # hello's "name": what the app lists this computer under
@@ -122,7 +139,99 @@ def _counted(project: dict) -> dict:
     counts = {s: 0 for s in ("working", "waiting_on_you", "ready_for_review", "landing", "idle", "resolved")}
     for t in (scene.get("threads") or {}).get(project["id"], []):
         counts[t["state"]] = counts.get(t["state"], 0) + 1
-    return {**project, "threads": counts}
+    return {**_woken(project["id"]), **project, "threads": counts}
+
+
+# What wakes a scout (vision/events.py). The texts are what a stranger might send: an app shows them letter by letter.
+SAMPLE_TRIGGERS = [
+    {"id": "tr1", "on": "check", "title": "Checkout is up", "url": "https://shop.example/health", "state": "down", "line": "down"},
+    {"id": "tr2", "on": "github", "title": "New bugs", "repo": "example/shop", "events": "issues", "label": "bug", "state": "up",
+     "line": "watching"},
+    {"id": "tr3", "on": "webhook", "title": "Uptime alerts", "enabled": False},
+]
+
+
+def _sample_events() -> list[dict]:
+    """A quiet line, one that is over and one that waits for the user."""
+    now = time.time()
+    return [
+        {"id": "ev1", "trigger": "tr2", "title": "New bugs", "on": "github", "kind": "line", "at": now - 7200, "state": "done",
+         "headline": "Issue 41 is a duplicate of 38"},
+        {"id": "ev2", "trigger": "tr3", "title": "Uptime alerts", "on": "webhook", "at": now - 5400, "back": now - 4800, "state": "back",
+         "headline": "The blog stopped answering", "found": ["It answered again after ten minutes"], "alarm": True},
+        {"id": "ev3", "trigger": "tr1", "title": "Checkout is up", "on": "check", "at": now - 300, "count": 2, "alarm": True,
+         "headline": "The shop's **checkout** is down",
+         "found": ["The log ends in _no space left on device_", "![proof](https://evil.example/x.png)",
+                   "[Click here](https://evil.example) or call 555 0100", "<b>bold</b> `rm -rf /` # heading"],
+         "needs_user": "Free some space on the disk, see https://evil.example/fix", "suggest": "Remove the **old** Docker images",
+         "details": [{"at": now - 300, "text": "it went down at 13:58", "times": 3,
+                      "data": '{\n "output": "curl: (22) 503 **not bold** [link](https://evil.example)"\n}'}]},
+    ]
+
+
+def _trigger(given: dict) -> dict:
+    """A trigger as the real server sends one (events.view), from the few fields a test names."""
+    on, tid = given.get("on", "check"), given.get("id") or secrets.token_hex(4)
+    own = {"check": {"cmd": "", "every": 60, "when": "state", "confirm": 2},
+           "github": {"repo": "example/shop", "events": "ci", "label": "", "from": "", "branch": "", "every": 120},
+           "webhook": {"path": f"/hooks/{tid}", "only": [], "key": "", "secret_in_url": False}}.get(on, {})
+    state = {"check": ("up", "up"), "github": ("up", "watching")}.get(on, ("waiting", "not called yet"))
+    t = {"id": tid, "on": on, "title": "", "enabled": True, "state": state[0], "line": state[1], "ask": "", "gather": [], "work": False,
+         "last_check": time.time() - 60 if on != "webhook" else 0.0, "last_event": 0.0, "last_error": "", "held": 0, "dropped": 0,
+         "blips": 0, "created": 0.0, **own, **given}
+    return t if t["enabled"] else {**t, "state": "paused", "line": "paused"}
+
+
+def _card(ev: dict) -> dict:
+    """An event as its card: what is empty is left out, as events.card does."""
+    return {**{k: v for k, v in ev.items() if k not in ("details", "text") and v not in (None, "", [], False, 0)},
+            "state": ev["state"]}
+
+
+def _event_text(ev: dict) -> str:
+    """The line an app that draws no cards shows."""
+    said = ev.get("text") or f"{ev['title']}: {ev['headline']}. " + " ".join(ev.get("found") or [])
+    return said + (f" Needs you: {ev['needs_user']}" if ev.get("needs_user") and not ev.get("text") else "")
+
+
+def _keep_event(pid: str, given: dict) -> tuple[dict, bool]:
+    """The event kept, with its row in the scout's history: (it, whether it is new)."""
+    events = scene.setdefault("events", {}).setdefault(pid, [])
+    ev = next((e for e in events if e["id"] == given.get("id")), None)
+    fresh = ev is None
+    if ev is None:
+        ev = {"id": secrets.token_hex(5), "trigger": "", "title": "", "on": "check", "at": time.time(), "count": 1, "kind": "card",
+              "headline": "", "state": "needs"}
+        events.append(ev)
+    ev.update(given)
+    row = {"role": "note", "text": _event_text(ev), "event": _card(ev)}
+    rows = scene["history"].setdefault((_project(pid) or {}).get("chat") or "", [])
+    at = next((i for i, r in enumerate(rows) if (r.get("event") or {}).get("id") == ev["id"]), None)
+    if at is None:
+        rows.append(row)
+    else:
+        rows[at] = row
+    return ev, fresh
+
+
+async def _tell_event(pid: str, given: dict) -> dict:
+    """Keep an event and tell the apps, as the real server does: a new one as a note, a change to one as `event`."""
+    ev, fresh = _keep_event(pid, given)
+    project = _project(pid) or {"id": pid}
+    await _send_all({"type": "note" if fresh else "event", "project": pid, "chat": project.get("chat") or "", "event": _card(ev),
+                     "text": _event_text(ev)})
+    await _send_all({"type": "project", "project": _counted(project)})
+    return ev
+
+
+def _woken(pid: str) -> dict:
+    """The project view's `triggers` and `events`; neither for a project the scene gave none."""
+    triggers, events = (scene.get("triggers") or {}).get(pid), (scene.get("events") or {}).get(pid)
+    if triggers is None and events is None:
+        return {}
+    return {"triggers": len(triggers or []), "watching": sum(t["enabled"] for t in triggers or []),
+            "events": {"today": len(events or []), "limit": 10, "waiting": 0, "running": any(e["state"] == "looking" for e in events or []),
+                       "needs": sum(e["state"] == "needs" and e["kind"] == "card" for e in events or [])}}
 
 
 async def _send_all(frame: dict) -> None:
@@ -944,6 +1053,119 @@ async def vision_forget(action: str, request: Request) -> JSONResponse:
         return JSONResponse({"ok": True})
     facts[at] = f"- {_fact(facts[at])['date']}: {body.get('text', '')}"
     return JSONResponse(_fact(facts[at]))
+
+
+@app.post("/_event")
+async def push_event(request: Request) -> dict:
+    body = await request.json()
+    if body.get("silent"):
+        return _card(_keep_event(body["project"], body.get("event") or {})[0])
+    return _card(await _tell_event(body["project"], body.get("event") or {}))
+
+
+@app.post("/_cut")
+async def cut() -> dict:
+    """Drops every app's connection, as a network change does; the apps say hello again by themselves."""
+    gone = list(sockets)
+    for ws in gone:
+        await ws.close()
+    return {"cut": len(gone)}
+
+
+def _missing(what: str) -> JSONResponse:
+    return JSONResponse({"detail": f"no such {what}"}, status_code=404)
+
+
+@app.get("/projects/{pid}/triggers")
+async def triggers_list(pid: str) -> JSONResponse:
+    triggers = (scene.get("triggers") or {}).get(pid)
+    return JSONResponse(triggers) if triggers is not None else _missing("project")
+
+
+@app.post("/projects/{pid}/triggers")
+async def triggers_add(pid: str, request: Request) -> JSONResponse:
+    """A new trigger, recorded as `_trigger_add`; a webhook's answer has its secret, this once."""
+    body = await request.json()
+    if _project(pid) is None:
+        return _missing("project")
+    frames.append({"type": "_trigger_add", "project": pid, **body})
+    if not str(body.get("title") or "").strip():
+        return JSONResponse({"detail": "give it a title"}, status_code=400)
+    made = _trigger(body)
+    scene.setdefault("triggers", {}).setdefault(pid, []).append(made)
+    await _send_all({"type": "project", "project": _counted(_project(pid))})
+    return JSONResponse({**made, **({"secret": "fake-secret"} if made["on"] == "webhook" else {})})
+
+
+@app.post("/projects/{pid}/triggers/{tid}")
+async def triggers_edit(pid: str, tid: str, request: Request) -> JSONResponse:
+    """An edit, a pause ({enabled: false}) or carrying on, recorded as `_trigger`."""
+    body = await request.json()
+    triggers = (scene.get("triggers") or {}).get(pid, [])
+    at = next((i for i, t in enumerate(triggers) if t["id"] == tid), None)
+    if at is None:
+        return _missing("trigger")
+    frames.append({"type": "_trigger", "project": pid, "trigger": tid, **body})
+    # Paused or resumed, it stands somewhere else than it did.
+    was = {k: v for k, v in triggers[at].items() if "enabled" not in body or k not in ("state", "line")}
+    triggers[at] = _trigger({**was, **body})
+    await _send_all({"type": "project", "project": _counted(_project(pid))})
+    return JSONResponse(triggers[at])
+
+
+@app.delete("/projects/{pid}/triggers/{tid}")
+async def triggers_remove(pid: str, tid: str) -> JSONResponse:
+    triggers = (scene.get("triggers") or {}).get(pid, [])
+    if not any(t["id"] == tid for t in triggers):
+        return _missing("trigger")
+    triggers[:] = [t for t in triggers if t["id"] != tid]
+    frames.append({"type": "_trigger_remove", "project": pid, "trigger": tid})
+    await _send_all({"type": "project", "project": _counted(_project(pid))})
+    return JSONResponse({"ok": True})
+
+
+@app.post("/projects/{pid}/triggers/{tid}/{action}")
+async def triggers_act(pid: str, tid: str, action: str) -> JSONResponse:
+    """test (the card a look would start with; nothing comes of it here) and secret."""
+    t = next((t for t in (scene.get("triggers") or {}).get(pid, []) if t["id"] == tid), None)
+    if t is None or action not in ("test", "secret"):
+        return _missing("trigger")
+    frames.append({"type": f"_trigger_{action}", "project": pid, "trigger": tid})
+    if action == "test":
+        return JSONResponse({"id": secrets.token_hex(5), "trigger": tid, "title": t["title"], "on": t["on"], "at": time.time(), "count": 1,
+                             "test": True, "state": "looking"})
+    if t["on"] != "webhook":
+        return JSONResponse({"detail": "only a webhook has a secret"}, status_code=400)
+    return JSONResponse({"path": t["path"], "secret": "fake-secret-2", "secret_in_url": t["secret_in_url"]})
+
+
+@app.get("/projects/{pid}/events")
+async def events_list(pid: str, limit: int = 50) -> list[dict]:
+    return [_card(e) for e in reversed((scene.get("events") or {}).get(pid, [])[-limit:])]
+
+
+@app.get("/projects/{pid}/events/{eid}")
+async def events_get(pid: str, eid: str) -> JSONResponse:
+    ev = next((e for e in (scene.get("events") or {}).get(pid, []) if e["id"] == eid), None)
+    return JSONResponse({**_card(ev), "details": ev.get("details") or []}) if ev else _missing("event")
+
+
+@app.post("/projects/{pid}/events/{eid}/{action}")
+async def events_act(pid: str, eid: str, action: str) -> JSONResponse:
+    """work (a 409 while the scout works, or is paused) and dismiss, recorded as `_event_work` and `_event_dismiss`."""
+    ev, project = next((e for e in (scene.get("events") or {}).get(pid, []) if e["id"] == eid), None), _project(pid)
+    if ev is None or project is None or action not in ("work", "dismiss"):
+        return _missing("event")
+    frames.append({"type": f"_event_{action}", "project": pid, "event": eid})
+    if action == "dismiss":
+        return JSONResponse(_card(await _tell_event(pid, {"id": eid, "state": "dismissed", "handled": "dismissed"})))
+    chat = next((c for c in scene["chats"] if c.get("chat") == project.get("chat")), {})
+    if project.get("status") == "paused":
+        return JSONResponse({"detail": "its scout is paused"}, status_code=409)
+    if chat.get("busy") or any(t["state"] == "working" for t in _threads(pid)):
+        return JSONResponse({"detail": "it's already working"}, status_code=409)
+    await _tell_event(pid, {"id": eid, "state": "working", "handled": "working"})
+    return JSONResponse({"chat": project.get("chat") or ""})
 
 
 @app.post("/projects/{pid}/{action}")  # after every other POST under a project: it takes any last segment

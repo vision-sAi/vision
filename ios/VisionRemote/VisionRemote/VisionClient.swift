@@ -1198,6 +1198,47 @@ final class VisionClient: ObservableObject {
         _ = try await perform(request("projects/\(id)/checkin", method: "POST", json: [:]))
     }
 
+    // MARK: what wakes a scout
+
+    /// The project a chat is the chat of ("" for an ordinary one).
+    private func projectID(of chat: String) -> String { chats.first { $0.id == chat }?.project ?? "" }
+
+    /// Put a card's new state in the row that shows it; false when no row does.
+    @discardableResult
+    private func replaceEvent(_ event: ScoutEvent, text: String?, in chat: String) -> Bool {
+        guard let i = transcripts[chat]?.firstIndex(where: { $0.event?.id == event.id }) else { return false }
+        transcripts[chat]?[i].event = event
+        if let text { transcripts[chat]?[i].text = text }
+        return true
+    }
+
+    func fetchTriggers(project: String) async throws -> [ScoutTrigger] {
+        try await JSONDecoder().decode([ScoutTrigger].self, from: perform(request("projects/\(project)/triggers")))
+    }
+
+    /// Pause a trigger or let it carry on.
+    @discardableResult
+    func setTrigger(project: String, id: String, enabled: Bool) async throws -> ScoutTrigger {
+        try await JSONDecoder().decode(ScoutTrigger.self, from: perform(request("projects/\(project)/triggers/\(id)", method: "POST",
+                                                                                json: ["enabled": enabled])))
+    }
+
+    /// Have the scout work on what a card says: a turn in its chat. A 409 says why it can't now. The card's new state
+    /// comes as an `event` frame.
+    func work(on event: ScoutEvent) async throws {
+        _ = try await perform(request("projects/\(event.project)/events/\(event.id)/work", method: "POST", json: [:]))
+    }
+
+    func dismiss(_ event: ScoutEvent) async throws {
+        _ = try await perform(request("projects/\(event.project)/events/\(event.id)/dismiss", method: "POST", json: [:]))
+    }
+
+    /// The raw events behind a card.
+    func eventDetails(_ event: ScoutEvent) async throws -> [ScoutEventDetail] {
+        struct Body: Decodable { let details: [ScoutEventDetail]? }
+        return try await JSONDecoder().decode(Body.self, from: perform(request("projects/\(event.project)/events/\(event.id)"))).details ?? []
+    }
+
     /// Pause a project (its threads stop where they are, nothing new starts) or resume it.
     @discardableResult
     func setProjectPaused(_ id: String, _ paused: Bool) async throws -> ProjectInfo {
@@ -1305,7 +1346,7 @@ final class VisionClient: ObservableObject {
         draft = nil
         activeChatID = id
         pendingQuestions = questionsByChat[id]
-        if transcripts[id] == nil, !phoneRecords.contains(where: { $0.id == id }) { Task { await fetchHistory(chat: id) } }
+        if transcripts[id] == nil || missedEvents.contains(id), !phoneRecords.contains(where: { $0.id == id }) { Task { await fetchHistory(chat: id) } }
     }
 
     func close(chat id: String) {
@@ -1722,9 +1763,19 @@ final class VisionClient: ObservableObject {
         case "note":
             if let text = ev["text"] as? String {
                 var note = Message(role: .note, text: text)
+                if let event = ScoutEvent(ev["event"], project: ev["project"] as? String ?? projectID(of: chat)) {
+                    // Something woke a scout: its card, once (a history fetch may have brought it already).
+                    if replaceEvent(event, text: text, in: chat) { break }
+                    note.event = event
+                }
                 // A scout's thread showing its work so far: the picture is drawn under the line.
-                if let picture = ev["picture"] as? String, !picture.isEmpty { note.picture = picture }
+                if note.event == nil, let picture = ev["picture"] as? String, !picture.isEmpty { note.picture = picture }
                 transcripts[chat, default: []].append(note)
+            }
+        case "event":
+            // A card already in the chat changed: it recovered, or somebody acted on it.
+            if let event = ScoutEvent(ev["event"], project: ev["project"] as? String ?? projectID(of: chat)) {
+                replaceEvent(event, text: ev["text"] as? String, in: chat)
             }
         case "shell":
             // A shell-mode command: one frame when it starts, one with what it printed when it ends
@@ -1853,6 +1904,10 @@ final class VisionClient: ObservableObject {
             }
         }
         pendingQuestions = active.flatMap { questionsByChat[$0.id] }
+        // An event's card that came or changed while the socket was down moved no history_id: the open scout's chat is
+        // read again now, another's when it is opened. What is on screen stays until that lands.
+        missedEvents = Set(projects.filter(\.hasEvents).map(\.chat)).intersection(transcripts.keys)
+        if let id = activeChatID, missedEvents.contains(id) { Task { await fetchHistory(chat: id) } }
     }
 
     /// A chat's snapshot from the machine: new, changed, or the reply to our own new/resume.
@@ -2285,6 +2340,7 @@ final class VisionClient: ObservableObject {
     }
 
     private var loadedHistory: [String: String] = [:]   // chat id → history_id the transcript was loaded from
+    private var missedEvents: Set<String> = []   // scouts' chats that may lack cards from while the socket was down
     /// The chat's transcript is the machine's, not just the one kept from last time (a chat on this phone always is).
     func historyLanded(_ id: String?) -> Bool {
         guard let id else { return true }
@@ -2480,6 +2536,7 @@ final class VisionClient: ObservableObject {
         guard let req = try? request("history", query: ["limit": "60", "chat": id]), let data = try? await perform(req),
               let items = try? JSONDecoder().decode([HistoryItem].self, from: data) else { return }
         guard let now = chats.first(where: { $0.id == id }), now.historyID == wanted else { return }
+        missedEvents.remove(id)
         let current = transcripts[id] ?? []
         // The part of the transcript history must not touch: the turn in flight (its user bubble onward)
         // while busy, otherwise just the trailing notes.
@@ -2492,6 +2549,9 @@ final class VisionClient: ObservableObject {
             tailStart = current.endIndex - current.reversed().prefix(while: { $0.role == .note }).count
         }
         let tail = Array(current[tailStart...])
+        // A card keeps its id, so one on screen isn't drawn anew.
+        let cards = Dictionary(current.compactMap { row in row.event.map { ($0.id, row.id) } }, uniquingKeysWith: { first, _ in first })
+        let project = projectID(of: id)
         var fresh = items.map { item -> Message in
             // "note": a project's threads reporting back, a line rather than anyone's bubble.
             if item.role == "shell" {
@@ -2500,6 +2560,12 @@ final class VisionClient: ObservableObject {
                 row.shellCode = item.code
                 row.shellRunning = item.running ?? false
                 return row
+            }
+            if item.role == "note", var event = item.event, event.usable {
+                event.project = project
+                var card = Message(id: cards[event.id] ?? UUID(), role: .note, text: item.text)
+                card.event = event
+                return card
             }
             var m = Message.fromServer(role: item.role == "user" ? .user : item.role == "note" ? .note : .assistant, text: item.text)
             if item.role == "note", let picture = item.picture, !picture.isEmpty { m.picture = picture }
@@ -2548,27 +2614,33 @@ final class VisionClient: ObservableObject {
                     updated[i].durationMs = message.durationMs
                 }
             }
-            // A thread's preview shown while this phone was away: the machine has it and the screen doesn't, and
-            // no reply came with it to bring it in. It goes in after the row it follows there, behind any notes
-            // already under that row, so previews stay in the order they were shown.
-            var have = Set(updated.compactMap(\.picture))
+            // A card that changed while this phone was away.
+            for row in fresh {
+                guard let event = row.event, let i = updated.firstIndex(where: { $0.event?.id == event.id }) else { continue }
+                updated[i].event = event
+                updated[i].text = row.text
+            }
+            // A thread's preview or an event's card shown while this phone was away: the machine has it and the screen
+            // doesn't, and no reply came with it to bring it in. It goes in after the row it follows there, behind any
+            // notes already under that row, so they stay in the order they were shown.
+            var have = Set(updated.compactMap(\.kept))
             var after: UUID?
             for row in fresh {
                 guard row.role == .note else { after = row.id; continue }
-                guard let picture = row.picture, !have.contains(picture),
+                guard let kept = row.kept, !have.contains(kept),
                       let anchor = after, var at = updated.firstIndex(where: { $0.id == anchor }) else { continue }
                 at += 1
                 while at < updated.endIndex, updated[at].role == .note { at += 1 }
                 updated.insert(row, at: at)
-                have.insert(picture)
+                have.insert(kept)
             }
             if updated != current { transcripts[id] = updated }
             loadedHistory[id] = wanted
             return
         }
-        // A preview that arrived on the socket is in the machine's history too: it is kept once.
-        let fetched = Set(fresh.compactMap(\.picture))
-        transcripts[id] = fresh + tail.filter { $0.picture.map { !fetched.contains($0) } ?? true }
+        // A preview or a card that arrived on the socket is in the machine's history too: it is kept once.
+        let fetched = Set(fresh.compactMap(\.kept))
+        transcripts[id] = fresh + tail.filter { $0.kept.map { !fetched.contains($0) } ?? true }
         loadedHistory[id] = wanted
         loadImages(chat: id)
     }
@@ -3565,7 +3637,8 @@ extension VisionClient {
             return "Couldn't read this chat from \(currentConnection?.name ?? "this computer")"
         }
         let rows: [[String: String]] = history.compactMap { row in
-            guard let role = row["role"] as? String, ["user", "assistant", "note"].contains(role),
+            // An event's card stays with its scout: elsewhere its text would no longer be known as a stranger's.
+            guard let role = row["role"] as? String, ["user", "assistant", "note"].contains(role), row["event"] == nil,
                   let text = row["text"] as? String, !text.isEmpty else { return nil }
             return ["role": role, "text": text]
         }

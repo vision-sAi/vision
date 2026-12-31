@@ -11,6 +11,7 @@ import * as agents from "./agents";
 import { drawWorking, initWorking } from "./working";
 import * as scouts from "./scouts";
 import * as schedules from "./schedules";
+import * as triggers from "./triggers";
 import * as usage from "./usage";
 import * as history from "./history";
 import * as files from "./files";
@@ -18,6 +19,7 @@ import * as settings from "./settings";
 import { selfUpdates } from "./settings/about";
 import * as notifications from "./settings/notifications";
 import * as voicePage from "./settings/voice";
+import * as events from "./events";
 import * as drafts from "./drafts";
 import type { Attachment } from "./drafts";
 import * as unread from "./unread";
@@ -94,6 +96,7 @@ function row(r: Json): Msg {
   const sent = role === "user" ? splitAttachments(r.text ?? "") : { text: r.text ?? "", images: [] };
   return {
     role, text: sent.text, images: sent.images, picture: role === "note" && typeof r.picture === "string" && r.picture ? r.picture : undefined,
+    event: role === "note" ? r.event || undefined : undefined,
     durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
     tools: Array.isArray(r.tools) ? r.tools.map(toolOf) : [],
     agents: Array.isArray(r.agents) ? r.agents.map(agentOf) : [],
@@ -513,9 +516,21 @@ function handle(ev: Json) {
       if (chat === active) { drawQuestion(); drawDock(); drawScout(); }
       break;
     }
-    case "note":
+    case "note": {
+      if (ev.event) {
+        if (events.needsYou(ev.event) && !document.hasFocus()) {
+          const p = projects.find((x) => x.chat === chat);
+          if (p?.settings?.notify !== "none") notify(...events.notice(ev.event), "reports");
+        }
+        if (list && !showEvent(list, ev)) list.push({ ...blank("note", ev.text ?? ""), event: ev.event });
+        break;
+      }
       // A scout thread's preview is a note with a picture under it.
       list?.push({ ...blank("note", ev.text ?? ""), picture: typeof ev.picture === "string" && ev.picture ? ev.picture : undefined });
+      break;
+    }
+    case "event": // a card already in the chat changed: it's over, or somebody acted on it
+      if (list) showEvent(list, ev);
       break;
     case "shell": {
       // A `!` command: a frame when it starts, then one with what it printed when it ends.
@@ -537,6 +552,14 @@ function handle(ev: Json) {
   if (chat === active) scheduleDraw();
 }
 
+/** Put an event's card as it is now in place of the one the chat shows. False: the chat has none for it yet. */
+function showEvent(list: Msg[], ev: Json): boolean {
+  const at = list.findIndex((m) => m.event && m.event.id === ev.event?.id);
+  if (at < 0) return false;
+  list[at] = { ...blank("note", ev.text ?? ""), event: ev.event };
+  return true;
+}
+
 /** The server adds attachment paths to the text it echoes back: the same turn if the typed part matches. */
 function sameTurn(sent: string, echoed: string | undefined) {
   return echoed !== undefined && (sent === echoed || echoed.startsWith(sent));
@@ -544,7 +567,13 @@ function sameTurn(sent: string, echoed: string | undefined) {
 
 /** A project as the server has it now (a retired one too): in the list, and drawn wherever it shows. */
 function keepProject(p: Json) {
+  const was = projects.find((x) => x.id === p.id);
   projects = [...projects.filter((x) => x.id !== p.id), p];
+  if (was && scouts.nameOf(was) !== scouts.nameOf(p)) { // its event cards call it by name
+    for (const m of transcripts.get(p.chat) ?? []) if (m.event) rendered.delete(m);
+    if (p.chat === active) scheduleDraw();
+  }
+  triggers.changed(p.id);
   drawSidebar();
   if (p.id === scouts.current || view === "agents") agents.redraw();
   drawBadge();
@@ -1146,6 +1175,10 @@ function msgActions() {
     // Runs the provider's login on the computer Vision is on (its browser opens there); a toast says how it went.
     signIn: (provider: string) => active && send({ type: "provider_login", chat: active, provider }),
     stopShell: () => active && send({ type: "shell_stop", chat: active }),
+    event: (card: Json) => {
+      const p = projects.find((x) => x.chat === active) ?? scouts.project(scouts.current);
+      return p ? events.eventCard(card, { http, scout: p.id, name: scouts.nameOf(p) }) : null;
+    },
     // Not in a scout's chat: its check-ins and reports don't make a plain chat.
     editable: (m: Msg) => { const r = rowAt.get(m); return !!r && !chats.get(r.chat)?.project && !projects.some((p) => p.chat === r.chat); },
     resend: resendEdited,
@@ -2557,6 +2590,7 @@ scouts.setHost({
   },
   pickFolder: (anchor, pick) => folderMenu(anchor, "", pick),
   showBoard: () => act("agents"),
+  address: () => (paired?.url ?? "").replace(/\/+$/, ""),
   changed: () => { drawSidebar(); drawScout(); },
 });
 agents.onRedraw(() => { drawSidebar(); if (view === "scout") { drawScout(); drawThreads(); drawDock(); } });

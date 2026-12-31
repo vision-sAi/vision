@@ -1119,6 +1119,59 @@ check-in is skipped while the project is paused or on call (ask) or its chat or 
 and one missed while the computer slept runs once when it wakes. Check-ins are kept in
 `checkins.jsonl` beside the project; their schedules are tasks of kind `checkin` in the scheduled list.
 
+**Triggers** wake a scout because something happened: a check that turns, something on GitHub, or another program
+calling in. It looks into it, puts what it found and what needs you in its chat as a card, and stops there. Work starts
+when you press **Have it work on it** (or say so in the chat), as an ordinary run under its leash and rules.
+In the desktop app they are under **Wakes up when** in Edit scout; the phones list them and can pause them.
+
+```bash
+vision trigger add <scout> "Checkout is up" --url https://shop.example/health --every 1m
+vision trigger add <scout> "Disk space" --cmd "df -h /" --match "9[0-9]%" --gather "du -xsh /var/*"
+vision trigger add <scout> "CI on main" --github ci             # --branch, --repo owner/name
+vision trigger add <scout> "New bugs" --github issues --label bug --from members --ask "Is it a duplicate?"
+vision trigger add <scout> "Alerts" --webhook --only status.code=0 --key monitor.name
+vision trigger list                       # where each stands, and today's looks
+vision trigger pause|resume|remove <id>
+vision trigger test <id>                  # a real look at a made-up event; it uses one of today's looks
+vision trigger secret <id>                # a new webhook secret; the old one stops at once
+```
+
+- A **check** wakes it when a page or command goes down (two checks in a row, `--confirm`), when `--match` shows up, or on
+  any `--change`. `--gather` names commands of yours whose output the look is given, such as the end of a log.
+- **GitHub** is asked every two minutes with this computer's own sign-in, so nothing has to reach it from outside. A
+  workflow counts when its newest finished run on the branch goes red, and again only once it has been green. github.com only.
+- A **webhook** takes any JSON, form or text at `POST /hooks/<id>`, with its own secret in `Authorization: Bearer`. The secret
+  is shown once and opens that trigger and nothing else. `--only field.path=value` wakes the scout only for such calls;
+  `--key field.path` names what a call is about, so repeats are known, and with both a call about the same thing that no longer
+  matches says it's over. For a program that can't send a header, `--secret-in-url` puts the secret in the address; addresses
+  end up in logs, so use it only when you must. The caller has to reach Vision's port over your network or VPN. On plain
+  http the secret travels unencrypted, and putting the whole port on the internet for a hook is a bad trade. Whatever is sent
+  while Vision isn't running is lost, so pair an important one with a check.
+
+```bash
+curl -X POST -H "Authorization: Bearer <secret>" -H "Content-Type: application/json" \
+     -d '{"status": {"code": 0}, "monitor": {"name": "shop"}}' http://<this computer>:8765/hooks/<id>
+```
+
+Any program that can send a webhook works: an uptime monitor, a home automation, a CI system or a script. Look at the JSON
+it sends for the fields to give `--only` and `--key`.
+
+A **look** is a short model run of its own, on the scout's thread model. Event text can be written by strangers, so a look has
+no shell, no network and no MCP servers, and can't change anything: Claude may read files in the scout's folder, every other
+model only gets what Vision gathered (Grok and ACP agents can't be limited so, and give you the plain facts). Its report is shown as plain text, and the
+scout reads it as data, only in turns you start.
+
+Events are kept from using up your plan. Those within a minute go into one look, repeats only count, and coming back up
+updates the card without a look. After a look a trigger rests for 30 minutes, then an hour, two, up to 16, until it has had a quiet day.
+`events_per_day` (10 a scout) and `events_per_day_all` (25) under `[brain]` cap the looks in any 24 hours; at the cap you hear once
+and events wait. With under 10% of the plan left you get the plain facts instead of a look, as you do with a cap of 0.
+You get a push when something needs you, and always when a check goes down or CI goes red, whatever the model made of it (`notify` as below).
+
+A paused, retired or on-call scout isn't woken: what comes meanwhile is dropped, and it says how many. `--start-work` lets a
+trigger start the work without asking (for issues only with `--from members`). Such work is never merged without you, whatever
+the leash. A scout can't change its own settings, watches or triggers on its own either: `vision project set`, `vision watch`
+and `vision trigger add` ask you first. Like the other rules this goes by how a command starts, and holds for Claude and local models.
+
 Pushes follow `notify`: a thread asking always pushes, a failure pushes once (not on every retry), a
 finished thread only with `notify all`. A tap opens that thread. **Pausing** a project stops its
 threads where they are; resuming carries each on in its own session.
@@ -1159,6 +1212,8 @@ vision/codex.py    OpenAI Codex headless driver (JSONL, threads, usage)
 vision/grok.py     Grok CLI headless driver (streaming-json, sessions, usage)
 vision/conversation.py  tool-free Claude voice conversation and delegation loop
 vision/delegation.py    structured task/result contracts and the silent worker prompt
+vision/events.py   what wakes a scout besides its schedule: triggers, repeats and limits, the look's prompt and report; triggers.py runs
+                   them in `vision serve`, ghevents.py asks GitHub, look.py is the limited model run (lookguard.py keeps its reads in the folder)
 vision/crew.py     a chat's agents: work that outlives the reply it was started from, on a branch of its own, and comes back as a report
 vision/chatagents.py    `vision agent` where there is no `vision serve` behind the chat: the run, its row in the chat and its report
 vision/weather.py  Apple WeatherKit client: signed tokens, geocoding, the spoken report the voice loop prefetches

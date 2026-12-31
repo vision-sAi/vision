@@ -318,11 +318,13 @@ struct ChatsView: View, Equatable {
         .padding(.horizontal, 12)
     }
 
-    /// The scouts, each with its buddy, task and what it's up to: the ones with work to review first.
+    /// The scouts, each with its buddy, task and what it's up to: the ones with work to review first, then
+    /// those with something to look at.
     private var drawerScouts: [ProjectInfo] {
         client.projects.filter { $0.status != "archived" }.sorted { a, b in
             let (x, y) = (ScoutWords.reviews(client.threadCounts(a)), ScoutWords.reviews(client.threadCounts(b)))
-            return x != y ? x > y : a.task.localizedCaseInsensitiveCompare(b.task) == .orderedAscending
+            let (p, q) = (a.events?.needs ?? 0 > 0, b.events?.needs ?? 0 > 0)
+            return x != y ? x > y : p != q ? p : a.task.localizedCaseInsensitiveCompare(b.task) == .orderedAscending
         }
     }
 
@@ -333,10 +335,12 @@ struct ChatsView: View, Equatable {
         if chat?.waiting == true { return ("Needs your answer", .asking) }
         let line = ScoutWords.line(scout, counts: client.threadCounts(scout))
         if reviews > 0 { return (line, .reviews(reviews)) }
+        if scout.events?.needs ?? 0 > 0 { return (line, .asking) }
         if scout.isPaused { return (line, .none) }
         if chat?.busy == true || scout.checkin?.running != nil || ["focused", "curious", "waking"].contains(scout.mood) {
-            return (line == "Resting" ? "Working" : line, .working)
+            return (line == ScoutWords.idle(scout) ? "Working" : line, .working)
         }
+        if scout.events?.running == true { return (line, .working) }
         return (line, scout.mood == "worried" ? .failed : .none)
     }
 
@@ -700,7 +704,7 @@ struct ChatsView: View, Equatable {
     }
 }
 
-/// The mark at the end of a scout's row: how much there is to review, or a dot for a question waiting on you
+/// The mark at the end of a scout's row: how much there is to review, or a dot for a question or an event waiting on you
 /// (purple, as a chat's), work under way (orange, as a chat's) or something that failed (red).
 private enum ScoutMark {
     case none, working, asking, failed

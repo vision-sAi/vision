@@ -94,9 +94,9 @@ data class ChatsState(
             chats.none { it.id == project.chat && it.busy }
     }
 
-    /** The scouts as they are listed: the ones with work to review first, then by task. */
+    /** The scouts as they are listed: the ones with work to review first, then those with something to look at, then by task. */
     val scouts: List<Project>
-        get() = projects.sortedWith(compareByDescending<Project> { reviews(counts(it)) }.thenBy(String.CASE_INSENSITIVE_ORDER, Project::task))
+        get() = projects.sortedWith(compareByDescending<Project> { reviews(counts(it)) }.thenByDescending { it.toLookAt > 0 }.thenBy(String.CASE_INSENSITIVE_ORDER, Project::task))
 
     /** The scouts' finished work to look at, all of it. */
     val toReview: Int get() = projects.sumOf { reviews(counts(it)) }
@@ -641,7 +641,12 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
                 }
             }
             "done" -> done(chat, ev)
-            "note" -> ev.string("text")?.let { text -> edit(chat) { it + Message(Role.Note, text) } }
+            "note" -> {
+                val card = ScoutEvent.from(ev.obj("event"))
+                if (card == null) ev.string("text")?.let { text -> edit(chat) { it + Message(Role.Note, text) } }
+                else if (!redraw(chat, card, ev.string("text"))) edit(chat) { it + eventRow(card, ev.string("text")) }  // else history had it first
+            }
+            "event" -> ScoutEvent.from(ev.obj("event"))?.let { redraw(chat, it, ev.string("text")) }
             "shell" -> shell(chat, ev)
             "shell_output" -> edit(chat) { list ->
                 list.replaceLast({ it.role == Role.Shell && it.shellRunning && it.text == ev.string("text") }) {
@@ -649,6 +654,16 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
                 }
             }
         }
+    }
+
+    private fun eventRow(card: ScoutEvent, text: String?) = Message(Role.Note, text ?: card.headline, event = card)
+
+    /** An event's card as it is now, in place of the row that shows it; false when none does. */
+    private fun redraw(chat: String, card: ScoutEvent, text: String?): Boolean {
+        val shows = { m: Message -> m.event?.id == card.id }
+        if (s.transcripts[chat]?.any(shows) != true) return false
+        edit(chat) { list -> list.replaceLast(shows) { eventRow(card, text).copy(id = it.id) } }
+        return true
     }
 
     private fun start(chat: String, ev: JsonObject) {
@@ -738,6 +753,9 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             rewriting = s.rewriting?.takeIf { it.chat in ids },
         )
         closed.removeAll(ids)
+        // A scout's cards may have come or changed while the connection was down, which moves no history_id: read it again.
+        val woken = s.projects.filter { it.triggers > 0 || it.toLookAt > 0 }.map { it.id }.toSet()
+        for (chat in chats) if (chat.project in woken || s.transcripts[chat.id].orEmpty().any { it.event != null }) loadedHistory.remove(chat.id)
         snapshots.forEach(::takeSnapshot)
         canSayVoiceMode = ev.bool("voice_mode") ?: false
         voiceModeSent = false  // a new connection: a call still open says so again
@@ -895,11 +913,32 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
             )
             matched[twin.id] = merged[at]
         }
+        // An event's card is one row wherever it is: the computer's, as it is now, under the id it has here.
+        val cards = fresh.mapNotNull { it.event?.id }.toSet()
+        val here = current.mapNotNull { m -> m.event?.let { it.id to m.id } }.toMap()
+        for ((at, m) in merged.withIndex()) here[m.event?.id]?.let { merged[at] = m.copy(id = it) }
         loadedHistory[id] = wanted
         if (s.landing == id) s = s.copy(landing = null)
         // The computer agrees with the screen: swapping in its trimmed copy would only shift what is above.
-        if (!chat.busy && matched.size >= 2) edit(id) { list -> list.map { matched[it.id] ?: it } }
-        else edit(id) { merged + current.drop(tailStart) }
+        if (!chat.busy && matched.size >= 2) edit(id) { list -> withCards(list.map { matched[it.id] ?: it }, merged) }
+        else edit(id) { merged + current.drop(tailStart).filter { it.event?.id !in cards } }
+    }
+
+    /** The screen's own rows with the computer's event cards: those here as they are now, those missed after the row they follow. */
+    private fun withCards(list: List<Message>, theirs: List<Message>): List<Message> {
+        val out = list.toMutableList()
+        for ((i, row) in theirs.withIndex()) {
+            if (row.event == null) continue
+            val at = out.indexOfFirst { it.id == row.id }
+            if (at >= 0) {
+                out[at] = row
+                continue
+            }
+            // With nothing here to follow, it is from before what is on screen.
+            val after = theirs.take(i).asReversed().firstNotNullOfOrNull { before -> out.indexOfFirst { it.id == before.id }.takeIf { it >= 0 } } ?: continue
+            out.add(after + 1, row)
+        }
+        return out
     }
 
     /** GET /history's rows as messages, for a look at a chat that isn't kept. */
@@ -909,7 +948,7 @@ class Conversation(private val machine: Machine, private val now: () -> Long = S
         val text = row.string("text").orEmpty()
         val role = when (row.string("role")) {
             "user" -> Role.User
-            "note" -> Role.Note
+            "note" -> ScoutEvent.from(row.obj("event"))?.let { return eventRow(it, row.string("text")) } ?: Role.Note
             "shell" -> return Message(
                 Role.Shell, text, shellOutput = row.string("output").orEmpty(), shellCode = row.int("code"),
                 shellRunning = row.bool("running") ?: false,

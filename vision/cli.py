@@ -5404,17 +5404,19 @@ def watch(title: list[str] = typer.Argument(..., help="What it is watching for, 
           every: str = typer.Option("5m", "--every", help="How often to check: 30s at least, e.g. 2m, 1h."),
           match: str = typer.Option("", "--match", help="Fire when this regular expression shows up (case-insensitive)."),
           ok: bool = typer.Option(False, "--ok", help="Fire when the command succeeds (exits 0)."),
+          state: bool = typer.Option(False, "--state", help="Fire when it goes down or comes back: the command fails, or the page can't be reached."),
           then: str = typer.Option("", "--then", help="A prompt to run as a turn when it fires, with what it saw."),
           keep: bool = typer.Option(False, "--keep", help="Carry on watching after it fires (else it switches off).")):
     """A watch: Vision checks a command's output or a page on a timer, with no model, and tells you (the phone
     and this chat) when it changes, or when --match is found or --ok succeeds. --then runs a prompt then."""
-    if match and ok:
-        raise SystemExit("give one of --match or --ok (neither: it fires on any change)")
+    if sum((bool(match), ok, state)) > 1:
+        raise SystemExit("give one of --match, --ok or --state (none: it fires on any change)")
     body = {"title": " ".join(title), "cmd": cmd, "url": url, "every": every, "then": then, "keep": keep,
-            "when": "match" if match else "ok" if ok else "change", "pattern": match,
+            "when": "match" if match else "ok" if ok else "state" if state else "change", "pattern": match,
             "chat": os.environ.get("VISION_CHAT", ""), "pids": _ancestors()}
     w = _serve_call("/watches", body, why="watches run in it")
-    what = {"change": "when it changes", "match": f"when /{w['pattern']}/ shows up", "ok": "when it succeeds"}[w["when"]]
+    what = {"change": "when it changes", "match": f"when /{w['pattern']}/ shows up", "ok": "when it succeeds",
+            "state": "when it goes down or comes back"}[w["when"]]
     then_word = ", then runs the prompt" if w.get("then") else ""
     print(f"{w['id']}: watching {w['title']!r} every {_span(w['every'])}, tells you {what}{then_word}"
           + (" (and keeps watching)" if w.get("keep") else ""))
@@ -5675,10 +5677,14 @@ def _scout_doing(p: dict) -> tuple[str, str]:
         from vision.projects import review_words
 
         return review_words(n), "ok"
+    if (p.get("events") or {}).get("needs"):
+        return "needs a look", "ok"
     if word := _MOOD_WORDS.get(p.get("mood") or ""):
         return word
     if p.get("status") == "paused":
         return "paused", "faint"
+    if n := p.get("watching"):
+        return f"watching {n} thing{'s' * (n != 1)}", "faint"
     return "asleep", "faint"
 
 
@@ -5814,6 +5820,137 @@ def project_memory(ref: str = typer.Argument("", help="The project's id, or the 
 
 
 # ---------------------------------------------------------------- project threads (runs.py)
+trigger_app = typer.Typer(help="What wakes a scout besides its schedule: a check that turns, something on GitHub, another program calling in. "
+                               "It looks into it and reports; it starts work when you say so.", no_args_is_help=True)
+app.add_typer(trigger_app, name="trigger")
+
+
+def _find_trigger(tid: str) -> tuple[str, dict]:
+    """(its scout's id, the trigger) by its id or the start of it."""
+    found = [(p["id"], t) for p in _project_call("", query="all=1") if p.get("triggers") for t in _project_call(f"{p['id']}/triggers")
+             if t["id"].startswith(tid)]
+    if len(found) != 1:
+        raise SystemExit(f"no trigger {tid!r}" if not found else f"{tid!r} could be " + ", ".join(t["id"] for _, t in found))
+    return found[0]
+
+
+def _show_secret(made: dict) -> None:
+    """A webhook's address and secret, the one time the secret can be read."""
+    from vision.config import load_config
+    from vision.server import pairing_info
+
+    url = pairing_info(load_config(), None, None, None)["url"].rstrip("/") + made["path"]
+    if made.get("secret_in_url"):
+        print(f"address (with its secret, shown this once): {url}/{made['secret']}")
+        print(f"try it: curl -X POST -d hello '{url}/{made['secret']}'")
+        return
+    print(f"address: {url}\nsecret (shown this once): {made['secret']}")
+    print(f"try it: curl -X POST -H 'Authorization: Bearer {made['secret']}' -d hello {url}")
+
+
+def _trigger_words(t: dict) -> str:
+    if t["on"] == "github":
+        extra = " ".join(x for x in (f"labelled {t['label']}" if t.get("label") else "", "from members" if t.get("from") else "",
+                                     f"on {t['branch']}" if t.get("branch") else "") if x)
+        return f"{'new issues' if t['events'] == 'issues' else 'failed CI'} in {t['repo']}" + (f" ({extra})" if extra else "")
+    if t["on"] == "webhook":
+        return "called by another program" + (f", only {' and '.join(t['only'])}" if t.get("only") else "")
+    what = {"state": "goes down or comes back", "change": "changes", "match": f"shows /{t.get('pattern')}/", "ok": "succeeds"}[t["when"]]
+    return f"{t.get('cmd') or t.get('url')} {what}, every {_span(t['every'])}"
+
+
+@trigger_app.command("add")
+def trigger_add(scout: str = typer.Argument(..., help="The scout's id, or the start of it."),
+                title: list[str] = typer.Argument(..., help="What it is about, in a few words."),
+                url: str = typer.Option("", "--url", help="Watch a page: down when it can't be reached or answers with an error."),
+                cmd: str = typer.Option("", "--cmd", help="Watch a command, run in your shell: down when it fails."),
+                github: str = typer.Option("", "--github", help="issues (a new one) or ci (a run failing)."),
+                webhook: bool = typer.Option(False, "--webhook", help="Another program calls an address with a secret."),
+                every: str = typer.Option("", "--every", help="How often to check: 1m unless you say; GitHub every 2m."),
+                match: str = typer.Option("", "--match", help="A check: wake when this regular expression shows up instead."),
+                change: bool = typer.Option(False, "--change", help="A check: wake when its output changes instead."),
+                confirm: int = typer.Option(0, "--confirm", help="Checks in a row that must agree it's down (2)."),
+                ask: str = typer.Option("", "--ask", help="What you want looked into (its goal, unless you say)."),
+                gather: list[str] = typer.Option([], "--gather", help="A command of yours whose output the look gets, e.g. a log. Can be given again."),
+                repo: str = typer.Option("", "--repo", help="GitHub: owner/name (the scout's folder's, unless you say)."),
+                label: str = typer.Option("", "--label", help="Issues: only with this label."),
+                sender: str = typer.Option("", "--from", help="Issues: members (owners, members, collaborators) or anyone."),
+                branch: str = typer.Option("", "--branch", help="CI: this branch (the default one, unless you say)."),
+                only: list[str] = typer.Option([], "--only", help="Webhook: wake only when a field has a value, e.g. status.code=0."),
+                key: str = typer.Option("", "--key", help="Webhook: the field that says what it's about, to know repeats by."),
+                secret_in_url: bool = typer.Option(False, "--secret-in-url", help="Webhook: for a program that can send no header. Addresses end up in logs."),
+                work: bool = typer.Option(False, "--start-work", help="Start working on it without asking. Merging stays yours.")):
+    """Wake a scout when something happens. It looks into it, says what it found and what needs you, and stops there."""
+    kinds = [bool(url or cmd), bool(github), webhook]
+    if sum(kinds) != 1:
+        raise SystemExit("give one of --url, --cmd, --github or --webhook")
+    body = {"on": ("check", "github", "webhook")[kinds.index(True)], "title": " ".join(title), "url": url, "cmd": cmd, "events": github, "every": every,
+            "pattern": match, "when": "match" if match else "change" if change else "", "confirm": confirm, "ask": ask, "gather": gather, "repo": repo,
+            "label": label, "from": sender, "branch": branch, "only": only, "key": key, "secret_in_url": secret_in_url, "work": work}
+    made = _project_call(f"{scout}/triggers", {k: v for k, v in body.items() if v not in ("", [], 0, False)})
+    print(f"{made['id']}: wakes it when {_trigger_words(made)}")
+    if made.get("secret"):
+        _show_secret(made)
+
+
+@trigger_app.command("list")
+def trigger_list(scout: str = typer.Argument("", help="One scout's id, or the start of it (default: every scout's).")):
+    """Every trigger: where it stands, its last event, and the looks its scout had today."""
+    shown = False
+    for p in [_project_call(scout)] if scout else _project_call(""):
+        if not p.get("triggers"):
+            continue
+        shown, today = True, p.get("events") or {}
+        console.print(f"[bold]{escape((p.get('scout') or {}).get('name') or p['title'])}[/bold] [dim]{p['id']} · "
+                      f"{today.get('today', 0)} of {today.get('limit', 0)} looks today[/dim]")
+        for t in _project_call(f"{p['id']}/triggers"):
+            last = f", last event {_ago(t['last_event'])}" if t.get("last_event") else ""
+            held = f", {t['held']} waiting" if t.get("held") else ""
+            console.print(f"  {t['id']}  {escape(t['title'])}: [dim]{escape(t['line'] + last + held)}[/dim]\n            [dim]{escape(_trigger_words(t))}"
+                          + (" · starts work itself" if t.get("work") else "") + "[/dim]", highlight=False)
+    if not shown:
+        print("no triggers")
+
+
+@trigger_app.command("pause")
+def trigger_pause(tid: str = typer.Argument(..., help="The trigger's id.")):
+    """Stop a trigger for now. What happens meanwhile is dropped."""
+    pid, t = _find_trigger(tid)
+    _project_call(f"{pid}/triggers/{t['id']}", {"enabled": False})
+    print(f"paused {t['title']}")
+
+
+@trigger_app.command("resume")
+def trigger_resume(tid: str = typer.Argument(..., help="The trigger's id.")):
+    """Let a paused trigger carry on, from how things are now."""
+    pid, t = _find_trigger(tid)
+    _project_call(f"{pid}/triggers/{t['id']}", {"enabled": True})
+    print(f"{t['title']} is on again" + (f" ({t['dropped']} came while paused)" if t.get("dropped") else ""))
+
+
+@trigger_app.command("remove")
+def trigger_remove(tid: str = typer.Argument(..., help="The trigger's id.")):
+    """Remove a trigger for good. Its past reports stay in the scout's chat."""
+    pid, t = _find_trigger(tid)
+    _project_call(f"{pid}/triggers/{t['id']}", method="DELETE")
+    print(f"removed {t['title']}")
+
+
+@trigger_app.command("test")
+def trigger_test(tid: str = typer.Argument(..., help="The trigger's id.")):
+    """Try it: a real look at a made-up event. It uses one of the day's looks; the report comes to the scout's chat."""
+    pid, t = _find_trigger(tid)
+    _project_call(f"{pid}/triggers/{t['id']}/test", {})
+    print("looking: the report comes to its chat in a minute or two")
+
+
+@trigger_app.command("secret")
+def trigger_secret(tid: str = typer.Argument(..., help="The webhook trigger's id.")):
+    """A new secret for a webhook. The old one stops working at once."""
+    pid, t = _find_trigger(tid)
+    _show_secret(_project_call(f"{pid}/triggers/{t['id']}/secret", {}))
+
+
 thread_app = typer.Typer(help="A project's threads: work that runs in the background, outside any chat turn.",
                          no_args_is_help=True)
 app.add_typer(thread_app, name="thread")
@@ -5971,7 +6108,8 @@ def thread_tell(ref: str = typer.Argument(..., help="The thread's id, or the sta
 @thread_app.command("land")
 def thread_land(ref: str = typer.Argument(..., help="The thread's id, or the start of it."), project: str = _PROJECT):
     """Merge a finished thread's pull request, or its branch into the project folder's current branch, and close it."""
-    t = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/land", {})
+    by = {"by": "coordinator"} if os.environ.get("VISION_CHAT") else {}  # work an event started is the user's to merge
+    t = _project_call(f"{_thread_project(project)['id']}/threads/{ref}/land", by)
     console.print(f"landed [bold]{escape(t['title'])}[/bold]" + (f" [dim]({escape(t['note'])})[/dim]" if t.get("note") else ""))
 
 

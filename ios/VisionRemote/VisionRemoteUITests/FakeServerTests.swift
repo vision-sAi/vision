@@ -1875,6 +1875,191 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual((changed?["settings"] as? [String: Any])?["max_threads"] as? Int, 4)
     }
 
+    /// Something that woke a scout is a card in its chat: what it needs, buttons that send it to work, dismiss it or
+    /// pause its trigger, and the raw data. Its words are a stranger's, so markdown and addresses show letter by letter.
+    func testAnEventsCardIsPlainTextAndIsSentToWork() throws {
+        let hostile = "**Bold** _slant_ [Click here](https://evil.example) ![x](https://evil.example/x.png) `code` <b>tag</b>"
+        let now = Date().timeIntervalSince1970
+        try call("_scene", ["chats": [["chat": "sc1", "title": "Shop", "busy": false, "history_id": "h1", "project": "p1", "folder": "~/shop"],
+                                      ["chat": "c9", "title": "Groceries", "busy": false, "history_id": "h9"]],
+                            "history": ["sc1": [["role": "user", "text": "Keep an eye on the shop"], ["role": "assistant", "text": "I will."]], "c9": []],
+                            "projects": [["id": "p1", "title": "Shop", "goal": "Keep the shop running", "folder": "~/shop", "chat": "sc1",
+                                          "status": "active", "scout": ["name": "Wren", "hue": 268, "trait": "ears"], "mood": "asleep"]],
+                            "threads": ["p1": [["id": "t1", "title": "Tidy", "objective": "Tidy", "state": "working"]]],
+                            "triggers": ["p1": "sample"],
+                            "events": ["p1": [["id": "q1", "trigger": "tr2", "title": "New bugs", "kind": "line", "state": "done", "headline": "x",
+                                               "text": "New bugs: \(hostile)"],
+                                              ["id": "e1", "trigger": "tr1", "title": "Checkout is up", "state": "needs", "at": now - 300,
+                                               "headline": "Down: \(hostile)", "found": ["Log: \(hostile)"], "needs_user": "Free space: \(hostile)",
+                                               "suggest": "Try: \(hostile)",
+                                               "details": [["at": now - 300, "text": "it went down", "times": 3, "data": "Raw: \(hostile)"]]]]]])
+        let app = launch(["--no-push", "-activeChatID", "sc1"])
+        for words in ["New bugs: ", "Down: ", "Log: "] {
+            XCTAssertTrue(app.staticTexts[words + hostile].waitForExistence(timeout: 10), "\(words)is shown as it was written")
+        }
+        XCTAssertTrue(text(app, containing: "Free space: " + hostile).exists)
+        XCTAssertTrue(text(app, containing: "Try: " + hostile).exists)
+        XCTAssertEqual(app.links.count, 0, "nothing in it is a link")
+        shoot(app, "event-needs")
+
+        app.buttons["Details"].tap()
+        let raw = app.staticTexts["event-data"]
+        XCTAssertTrue(raw.waitForExistence(timeout: 5))
+        XCTAssertEqual(raw.label, "Raw: " + hostile)
+        XCTAssertEqual(app.links.count, 0)
+        shoot(app, "event-details")
+        app.buttons["Close"].firstMatch.tap()
+
+        // It can't now: the machine says why, on the card.
+        let work = app.buttons["Have Wren work on it"]
+        XCTAssertTrue(work.waitForExistence(timeout: 5))
+        work.tap()
+        XCTAssertTrue(app.staticTexts["it's already working"].waitForExistence(timeout: 5), "a refusal is said in its own words")
+        XCTAssertTrue(work.exists, "and it can be tried again")
+        try call("projects/p1/threads/t1/stop", [String: Any]())
+
+        app.buttons["Pause this trigger"].tap()
+        let paused = try frame { $0["type"] as? String == "_trigger" }
+        XCTAssertEqual(paused?["trigger"] as? String, "tr1")
+        XCTAssertEqual(paused?["enabled"] as? Bool, false)
+        XCTAssertTrue(app.buttons["Pause this trigger"].waitForNonExistence(timeout: 5))
+
+        work.tap()
+        XCTAssertTrue(app.staticTexts["Wren is on it"].waitForExistence(timeout: 5))
+        XCTAssertEqual(try sent("_event_work").last?["event"] as? String, "e1")
+        XCTAssertFalse(work.exists)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "Down: " + hostile)).count, 1, "the same card, changed")
+
+        // Another arrives, recovers while it is on screen, and one more is dismissed.
+        try call("_event", ["project": "p1", "event": ["id": "e2", "trigger": "tr1", "title": "Checkout is up", "headline": "Down once more"]])
+        XCTAssertTrue(app.staticTexts["Down once more"].waitForExistence(timeout: 5))
+        XCTAssertTrue(work.waitForExistence(timeout: 5))
+        try call("_event", ["project": "p1", "event": ["id": "e2", "state": "back", "back": now]])
+        XCTAssertTrue(text(app, containing: "Back to normal at ").waitForExistence(timeout: 5))
+        XCTAssertFalse(work.exists, "nothing is left to do about it")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "Down once more")).count, 1)
+        shoot(app, "event-back")
+        try call("_event", ["project": "p1", "event": ["id": "e3", "trigger": "tr1", "title": "Checkout is up", "headline": "A third time"]])
+        let dismiss = app.buttons["Dismiss"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+        dismiss.tap()
+        XCTAssertTrue(app.staticTexts["Dismissed"].waitForExistence(timeout: 5))
+        XCTAssertEqual(try sent("_event_dismiss").last?["event"] as? String, "e3")
+
+        // One that changed and one that came while the phone was away are there when it is back, once each.
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 1)
+        try call("_history", ["chat": "sc1", "rows": [["role": "note", "text": "Away: down", "event": ["id": "e4", "title": "Checkout is up", "kind": "card",
+                                                                                                          "headline": "While you were away", "state": "needs"]]]])
+        app.activate()
+        XCTAssertTrue(app.staticTexts["While you were away"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "A third time")).count, 1)
+    }
+
+    /// A dropped connection: cards that came or changed meanwhile are there when it is back, in the scout's chat on
+    /// screen and in another opened after, with what was already said still in place.
+    func testCardsMissedWhileDisconnectedAreFetched() throws {
+        func scout(_ id: String, _ title: String, _ name: String) -> [String: Any] {
+            ["id": id, "title": title, "goal": title, "folder": "~", "chat": "s" + id, "status": "active",
+             "scout": ["name": name, "hue": 205, "trait": "antenna"], "mood": "asleep"]
+        }
+        func rows(_ name: String) -> [[String: Any]] {
+            (1...2).flatMap { [["role": "user", "text": "\(name) question \($0)"], ["role": "assistant", "text": "\(name) answer \($0)."]] }
+        }
+        func event(_ project: String, _ id: String, _ headline: String) -> [String: Any] {
+            ["project": project, "silent": true, "event": ["id": id, "trigger": "a", "title": "Site is up", "headline": headline]]
+        }
+        try call("_scene", ["chats": ["p1", "p2"].map { ["chat": "s" + $0, "title": $0, "busy": false, "history_id": "h" + $0, "project": $0] },
+                            "history": ["sp1": rows("Shop"), "sp2": rows("Site")],
+                            "projects": [scout("p1", "Shop", "Wren"), scout("p2", "Site", "Moss")],
+                            "triggers": ["p1": [["id": "a", "title": "Shop is up"]], "p2": [["id": "b", "title": "Site is up"]]],
+                            "events": ["p1": [["id": "m1", "title": "Shop is up", "headline": "Shop went down"]]]])
+        let app = launch(["--no-push", "-activeChatID", "sp2"])
+        XCTAssertTrue(text(app, containing: "Site answer 2").waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        app.buttons["Shop, Wren, Needs a look"].tap()
+        XCTAssertTrue(app.staticTexts["Shop went down"].waitForExistence(timeout: 5))
+
+        try call("_event", ["project": "p1", "silent": true, "event": ["id": "m1", "state": "back", "back": Date().timeIntervalSince1970]])
+        try call("_event", event("p1", "m2", "Shop went down once more"))
+        try call("_event", event("p2", "m3", "Site went down"))
+        XCTAssertEqual((try call("_cut", [String: Any]()) as? [String: Any])?["cut"] as? Int, 1)
+        XCTAssertTrue(app.staticTexts["Shop went down once more"].waitForExistence(timeout: 20), "one that came meanwhile")
+        XCTAssertTrue(text(app, containing: "Back to normal at ").exists, "and one that changed")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "Shop went down")).count, 1)
+        XCTAssertTrue(text(app, containing: "Shop answer 2").exists, "what was said is still there")
+
+        app.buttons["Chats"].tap()
+        let other = app.buttons["Site, Moss, Needs a look"]
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        other.tap()
+        XCTAssertTrue(app.staticTexts["Site went down"].waitForExistence(timeout: 5), "another scout's chat, opened after")
+        XCTAssertTrue(text(app, containing: "Site answer 2").exists)
+    }
+
+    /// The Scouts widget counts events' cards with the work to review, and doesn't call them that.
+    func testTheScoutsWidgetTellsALookFromAReview() throws {
+        func scout(_ name: String, _ needs: Int, _ line: String) -> [String: Any] {
+            ["id": name, "name": name, "title": name, "hue": 205, "trait": "ears", "mood": "asleep", "needs": needs, "line": line]
+        }
+        func widgets(_ scouts: [[String: Any]]) -> [String: Any] {
+            ["threads": ["working": 0, "needsYou": 0, "ready": 0, "projects": 1, "rows": []], "usage": [], "scouts": scouts]
+        }
+        try widgetScene(widgets([scout("Wren", 1, "needs a look"), scout("Moss", 2, "2 to review")]))
+        var app = launch(["--open", "widgets"])
+        for _ in 0..<4 where !text(app, containing: "for you").exists { Thread.sleep(forTimeInterval: 1); app.swipeUp() }
+        XCTAssertTrue(app.staticTexts["3 for you"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["needs a look"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["3 to review"].exists)
+        shoot(app, "event-widget")
+        try widgetScene(widgets([scout("Moss", 2, "2 to review"), scout("Wren", 0, "resting")]))
+        app = launch(["--open", "widgets"])
+        for _ in 0..<4 where !text(app, containing: "to review").exists { Thread.sleep(forTimeInterval: 1); app.swipeUp() }
+        XCTAssertGreaterThanOrEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "2 to review")).count, 2, "work to review is still called that")
+    }
+
+    /// The scout's sheet lists what wakes it, each with a switch that pauses it, and the list of scouts says how it stands.
+    func testWhatWakesAScoutIsListedAndPaused() throws {
+        func scout(_ id: String, _ title: String, _ name: String) -> [String: Any] {
+            ["id": id, "title": title, "goal": title, "folder": "~", "chat": "s" + id, "status": "active",
+             "scout": ["name": name, "hue": 205, "trait": "antenna"], "mood": "asleep"]
+        }
+        func chat(_ id: String) -> [String: Any] { ["chat": "s" + id, "title": id, "busy": false, "history_id": "h" + id, "project": id] }
+        try call("_scene", ["chats": [chat("p1"), chat("p2"), chat("p3"), chat("p4")], "history": ["sp1": [], "sp2": [], "sp3": [], "sp4": []],
+                            "projects": [scout("p1", "Shop", "Wren"), scout("p2", "Site", "Moss"), scout("p3", "Blog", "Fern"), scout("p4", "Photos", "Pip")],
+                            "triggers": ["p1": "sample", "p2": [["id": "a", "title": "Site is up"], ["id": "b", "title": "CI", "on": "github"],
+                                                                                 ["id": "d", "title": "Paused one", "enabled": false]],
+                                         "p4": [["id": "f", "title": "Paused too", "enabled": false]],
+                                         "p3": [["id": "c", "title": "Blog is up"]]],
+                            "events": ["p1": "sample", "p3": [["id": "e9", "title": "Blog is up", "headline": "Down", "state": "looking"]]]])
+        let app = launch(["--no-push", "-activeChatID", "sp1"])
+        XCTAssertTrue(app.staticTexts["The shop's **checkout** is down"].waitForExistence(timeout: 10))
+        shoot(app, "event-sample")
+        app.buttons["Chats"].tap()
+        XCTAssertTrue(app.buttons["Shop, Wren, Needs a look"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Site, Moss, Watching 2 things"].exists)
+        XCTAssertTrue(app.buttons["Blog, Fern, Looking into something"].exists)
+        XCTAssertTrue(app.buttons["Photos, Pip, Resting"].exists, "its one trigger is paused")
+        shoot(app, "event-drawer")
+        app.buttons["Shop, Wren, Needs a look"].tap()
+        let strip = app.buttons["Threads"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 5))
+        strip.tap()
+        XCTAssertTrue(app.staticTexts["Wakes up when"].waitForExistence(timeout: 5))
+        XCTAssertTrue(text(app, containing: "Add or edit these").exists)
+        let toggle = app.switches["trigger-tr1"].firstMatch
+        XCTAssertTrue(toggle.label.hasPrefix("Checkout is up, Down · checked"), toggle.label)
+        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertEqual(app.switches["trigger-tr3"].firstMatch.value as? String, "0")
+        shoot(app, "event-sheet")
+        toggle.switches.firstMatch.tap()
+        let paused = try frame { $0["type"] as? String == "_trigger" }
+        XCTAssertEqual(paused?["trigger"] as? String, "tr1")
+        XCTAssertEqual(paused?["enabled"] as? Bool, false)
+        let said = expectation(for: NSPredicate(format: "label == %@", "Checkout is up, Paused"), evaluatedWith: toggle)
+        wait(for: [said], timeout: 5)
+    }
+
     /// A retired one can be brought back or deleted for good.
     func testARetiredScoutComesBackOrIsDeletedForGood() throws {
         func retired(_ id: String, _ title: String, _ name: String) -> [String: Any] {

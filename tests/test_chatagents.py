@@ -182,6 +182,7 @@ class CommandTest(unittest.TestCase):
                     patch.dict(os.environ, env):
                 if not env:
                     os.environ.pop("VISION_AGENT", None)
+                os.environ.pop("VISION_CHAT", None)  # run from a chat's shell, `agent` would start a real one there
                 r = CliRunner().invoke(cli.app, ["agent", *args])
             self.assertNotEqual(r.exit_code, 0)
             return f"{r.output} {r.exception}"

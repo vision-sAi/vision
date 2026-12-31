@@ -1643,3 +1643,64 @@ button.set-row.acct-add:disabled { font-weight: 400; }
 .acct-key-row .primary:disabled { opacity: 0.5; }
 .menu-item.login-row > svg.icon:last-child:not(:first-child) { visibility: visible; color: var(--dim); }
 .acct-wait .set-buttons { align-items: center; }
+
+/* ---------------------------------------------------------------- What wakes a scout (triggers.ts) and its cards (events.ts) */
+.scout-line.tone-look { color: var(--warn); }
+.trigger-list { display: flex; flex-direction: column; border-radius: 12px; background: var(--group); }
+.trigger-list:empty { display: none; }
+.trigger-row { display: flex; align-items: center; gap: 6px; padding: 9px 12px 9px 14px; min-height: 52px; }
+.trigger-row + .trigger-row { border-top: 1px solid var(--line); }
+.trigger-row .chip-btn { height: 26px; font-size: 12px; }
+.trigger-row .toggle { margin-left: 4px; }
+.trigger-text { flex: 1; min-width: 0; }
+.trigger-title { font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.trigger-row.paused .trigger-title { color: var(--dim); }
+.trigger-line { font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+.trigger-line.is-down { color: var(--danger); }
+.trigger-line.is-error { color: var(--warn); }
+.trigger-adds { display: flex; flex-wrap: wrap; gap: 6px; }
+.trigger-looks, .trigger-hint, .trigger-intro { margin: 0; line-height: 1.45; }
+.set-head.to-back { justify-content: flex-start; gap: 6px; padding-left: 14px; }
+.set-head.to-back h2:first-child { padding-left: 8px; }
+.trigger-form .code { font-family: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono", Menlo, monospace; font-size: 12.5px; }
+.trigger-area { min-height: 38px; font-size: 13.5px; }
+.trigger-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.trigger-pair .model-choice { height: 36px; font: inherit; font-size: 13.5px; }
+.trigger-form .ask-row { cursor: default; }
+.trigger-form .toggle:disabled { opacity: 0.45; }
+.trigger-secret-row { display: flex; align-items: center; gap: 8px; }
+.trigger-value { display: flex; align-items: flex-start; gap: 8px; padding: 8px 6px 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--code); }
+.trigger-value code { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; }
+.trigger-value .copy { flex: none; }
+
+/* Every word in a card may be a stranger's: `isolate` keeps right-to-left tricks in one line from reordering the next. */
+.event-card { padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.event-card.is-needs { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.event-card.is-needs.alarm { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+.event-card.is-dismissed > :not(.event-actions, .event-details, .event-error) { opacity: 0.55; }
+.event-top { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--dim); }
+.event-top svg.icon { width: 13px; height: 13px; }
+.is-needs .event-top svg.icon { color: var(--warn); }
+.is-needs.alarm .event-top svg.icon { color: var(--danger); }
+.event-title { min-width: 0; unicode-bidi: isolate; }
+.event-tag { padding: 0 7px; border-radius: 999px; background: var(--hover); font-size: 11px; font-weight: 600; }
+.event-times, .event-when, .event-tag { flex: none; }
+.event-when { margin-left: auto; font-variant-numeric: tabular-nums; }
+.event-headline { margin-top: 3px; font-size: 14.5px; font-weight: 650; unicode-bidi: isolate; }
+.event-found { margin: 5px 0 0; padding-left: 18px; }
+.event-found li { unicode-bidi: isolate; }
+.event-card p { margin: 7px 0 0; unicode-bidi: isolate; }
+.event-suggest { color: var(--dim); }
+.event-suggest b { font-weight: 600; }
+.event-card .event-why { font-size: 12px; color: var(--dim); }
+.event-state { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12.5px; color: var(--dim); }
+.event-state svg.icon { width: 13px; height: 13px; }
+.is-back .event-state { color: var(--ok); }
+.is-working .event-state { color: var(--accent); }
+.event-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.event-actions .primary, .event-actions .chip-btn { height: 28px; padding: 0 12px; font-size: 12.5px; }
+.event-actions .primary:disabled { opacity: 0.5; }
+.event-card:not(.is-needs) .event-actions { margin-top: 2px; }
+.event-card:not(.is-needs) .event-more { margin-left: -12px; }
+.event-details { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.event-raw pre { margin: 4px 0 0; padding: 9px 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; border: 1px solid var(--line); border-radius: 9px; background: var(--code); font-size: 12px; unicode-bidi: isolate; user-select: text; }

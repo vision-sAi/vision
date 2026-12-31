@@ -189,7 +189,7 @@ fun Chip(words: String, picked: Boolean, enabled: Boolean = true, onClick: () ->
     Row(
         Modifier.alpha(if (enabled) 1f else 0.5f).press(enabled, onClick = onClick).height(34.dp).clip(CircleShape).background(if (picked) colours.primary else LocalPanes.current.fill).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-    ) { Text(words, color = if (picked) colours.onPrimary else colours.onSurface, style = MaterialTheme.typography.labelMedium) }
+    ) { Text(words, color = if (picked) colours.onPrimary else colours.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) }
 }
 
 /** A page of groups that scrolls. */

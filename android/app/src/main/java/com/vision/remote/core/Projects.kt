@@ -50,6 +50,9 @@ data class Project(
     val onCall: Boolean,       // works only when asked to
     val schedule: Schedule?, val running: Boolean,
     val brief: String?,        // the goal with when it runs, as one sentence to edit; null from a Vision that keeps them apart
+    val triggers: Int,         // how many things wake it besides its schedule
+    val watching: Int,         // the ones of them that aren't paused
+    val toLookAt: Int, val looking: Boolean,  // its events' cards that wait for you, and whether it is looking into one now
 ) {
     /** What it is listed by. */
     val task: String get() = title.ifEmpty { goal.lineSequence().first() }.ifEmpty { "Untitled scout" }
@@ -63,12 +66,14 @@ data class Project(
             val leash = o.string("leash") ?: settings.string("leash") ?: "checkins"
             val checkin = o.obj("checkin")
             val threads = o.obj("threads")
+            val events = o.obj("events")
             Project(
                 id, o.string("title").orEmpty(), o.string("goal").orEmpty(), o.string("instructions").orEmpty(), o.string("folder").orEmpty(),
                 o.string("chat").orEmpty(), o.string("status") == "paused", threads?.keys?.associateWith { threads.int(it) ?: 0 }.orEmpty(),
                 o.int("tokens_out") ?: 0, ProjectSettings(settings), Look.from(o.obj("scout")), o.string("mood") ?: "asleep",
                 leash != "autonomous", leash == "on_call",
                 Schedule.from(checkin?.obj("schedule")), checkin?.double("running") != null, o.string("brief"),
+                o.int("triggers") ?: 0, o.int("watching") ?: o.int("triggers") ?: 0, events?.int("needs") ?: 0, events?.bool("running") ?: false,
             )
         }
     }
@@ -287,18 +292,21 @@ fun reviews(counts: Map<String, Int>): Int = counts["ready_for_review"] ?: 0
 /** Found by these words: in its task, its name or its goal. */
 fun Project.holds(words: CharSequence): Boolean = listOf(task, name, goal).any { it.contains(words, ignoreCase = true) }
 
-/** Beside a scout's name: its work to review, else what it is doing, else when it is next. */
+/** Beside a scout's name: its work to review, else what waits for you, what it is doing, when it is next or what it watches. */
 fun Project.line(counts: Map<String, Int>, now: ZonedDateTime, locale: Locale = Locale.getDefault()): String {
     val n = reviews(counts)
     return when {
         n > 0 -> toReview(n)
+        toLookAt > 0 -> "Needs a look"
         paused -> "Paused"
         running -> "Working"
         mood == "worried" -> "Something failed"
         mood == "focused" -> "Working"
+        looking -> "Looking into something"
         mood == "curious" -> "Reading up"
         mood == "proud" -> "Landed something"
         !onCall && schedule?.enabled == true && schedule.nextRun != null -> soon(schedule.nextRun, now, locale)
+        watching > 0 && !onCall -> "Watching ${count(watching, "thing")}"  // on call, they don't wake it
         else -> "Resting"
     }
 }

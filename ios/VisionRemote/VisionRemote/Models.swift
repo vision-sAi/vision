@@ -31,6 +31,10 @@ struct Message: Identifiable, Equatable {
     var shellCode: Int?                  // …its exit code; nil while it runs, or when it was stopped
     var shellRunning = false
     var picture: String?                 // a note with a picture: a scout's thread showing its work so far (a file on the machine)
+    var event: ScoutEvent?               // a note about something that woke a scout: drawn as its card. Its words come from outside
+
+    /// What a note the machine keeps in its history is known by; nil for the screen's own.
+    var kept: String? { event.map { "event:" + $0.id } ?? picture }
 
     init(id: UUID = UUID(), role: Role, text: String, status: String = "", streaming: Bool = false, isError: Bool = false,
          images: [UIImage] = [], imagePaths: [String] = [], files: [String] = []) {
@@ -730,8 +734,15 @@ struct ProjectInfo: Identifiable, Equatable {
     var checkin: ScoutCheckins?
     /// The goal with when it runs, as one sentence to edit; nil from a Vision that keeps them apart.
     var brief: String?
+    /// How many triggers it has, how many of them aren't paused, and where their events stand; nil from a Vision older
+    /// than them.
+    var triggers: Int?
+    var watching: Int?
+    var events: ScoutEvents?
 
     var isPaused: Bool { status == "paused" }
+    /// Whether its chat may hold cards of events (ScoutEvent), which change without a reply.
+    var hasEvents: Bool { triggers ?? 0 > 0 || events?.needs ?? 0 > 0 }
     /// What it's for, in a few words: what the lists call it.
     var task: String {
         let said = title.isEmpty ? goal.components(separatedBy: "\n").first ?? "" : title
@@ -758,6 +769,9 @@ struct ProjectInfo: Identifiable, Equatable {
         leash = ev["leash"] as? String ?? settings.leash
         checkin = (ev["checkin"] as? [String: Any]).map(ScoutCheckins.init)
         brief = ev["brief"] as? String
+        triggers = ev["triggers"] as? Int
+        watching = ev["watching"] as? Int
+        events = (ev["events"] as? [String: Any]).map(ScoutEvents.init)
     }
 }
 
@@ -878,6 +892,126 @@ struct ScoutCheckins: Equatable {
             let h = Int(s.time.prefix(2)) ?? 8
             return "every \(h < 12 ? "morning" : h < 17 ? "afternoon" : "evening") at \(at)"
         }
+    }
+}
+
+/// Where a scout's events stand: whether it is looking into one, and how many cards wait for the user.
+struct ScoutEvents: Equatable {
+    var running: Bool
+    var needs: Int
+
+    init(_ d: [String: Any]) {
+        running = d["running"] as? Bool ?? false
+        needs = d["needs"] as? Int ?? 0
+    }
+}
+
+/// Something that woke a scout, as its card in the scout's chat (vision/events.py). Every string in it may have been
+/// written by a stranger (an issue, a log, a webhook's caller): it is drawn as plain text and nothing else, so never
+/// through ReplyMarkdown, a LocalizedStringKey or anything that makes links. What is missing is empty.
+struct ScoutEvent: Decodable, Equatable {
+    let id: String
+    /// The trigger's id.
+    var trigger: String
+    var title: String
+    var at: Double
+    var count: Int
+    /// "card", or "line" for one quiet line.
+    var kind: String
+    var headline: String
+    var found: [String]
+    var needsUser: String
+    var suggest: String
+    /// Why nothing looked into it, when nothing did.
+    var why: String
+    /// When it recovered, and when it went down again after that (0: it didn't).
+    var back: Double
+    var again: Double
+    var test: Bool
+    /// looking | needs | working | dismissed | back | done
+    var state: String
+    /// The scout it is about: not in the card, filled in from the chat it came in.
+    var project = ""
+
+    enum CodingKeys: String, CodingKey {
+        case id, trigger, title, at, count, kind, headline, found, suggest, why, back, again, test, state
+        case needsUser = "needs_user"
+    }
+
+    /// Lenient, as a thread is. Without an id it is no card: `usable` is false.
+    init(from decoder: Decoder) throws {
+        let c = try? decoder.container(keyedBy: CodingKeys.self)
+        id = c?.lenient(.id) ?? ""
+        trigger = c?.lenient(.trigger) ?? ""
+        title = c?.lenient(.title) ?? ""
+        at = c?.lenient(.at) ?? 0
+        count = c?.lenient(.count) ?? 1
+        kind = c?.lenient(.kind) ?? ""
+        headline = c?.lenient(.headline) ?? ""
+        found = c?.lenient(.found) ?? []
+        needsUser = c?.lenient(.needsUser) ?? ""
+        suggest = c?.lenient(.suggest) ?? ""
+        why = c?.lenient(.why) ?? ""
+        back = c?.lenient(.back) ?? 0
+        again = c?.lenient(.again) ?? 0
+        test = c?.lenient(.test) ?? false
+        state = c?.lenient(.state) ?? ""
+    }
+
+    /// From a frame's `event`; nil when there is none.
+    init?(_ json: Any?, project: String) {
+        guard let json = json as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: json),
+              var event = try? JSONDecoder().decode(ScoutEvent.self, from: data), event.usable else { return nil }
+        event.project = project
+        self = event
+    }
+
+    var usable: Bool { !id.isEmpty }
+    var isCard: Bool { kind == "card" }
+}
+
+/// The raw events behind a card (GET …/events/{id}): `text` is Vision's words, `data` what came from outside.
+struct ScoutEventDetail: Decodable, Equatable {
+    var at: Double
+    var text: String
+    var times: Int
+    var data: String
+
+    enum CodingKeys: String, CodingKey { case at, text, times, data }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        at = c.lenient(.at, 0)
+        text = c.lenient(.text, "")
+        times = c.lenient(.times, 1)
+        data = c.lenient(.data, "")
+    }
+}
+
+/// What wakes a scout besides its schedule: a check, GitHub or another program calling. `line` says where it stands,
+/// in words that may be a failed check's own output: plain text, as a card's.
+struct ScoutTrigger: Decodable, Equatable, Identifiable {
+    let id: String
+    var title: String
+    var enabled: Bool
+    /// paused | asleep | error | up | down | waiting
+    var state: String
+    var line: String
+    var lastCheck: Double
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, enabled, state, line
+        case lastCheck = "last_check"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = c.lenient(.title, "")
+        enabled = c.lenient(.enabled, true)
+        state = c.lenient(.state, "")
+        line = c.lenient(.line, "")
+        lastCheck = c.lenient(.lastCheck, 0)
     }
 }
 
@@ -1283,6 +1417,7 @@ struct HistoryItem: Decodable {
     let code: Int?             // …and its exit code (null: stopped)
     let running: Bool?
     let picture: String?       // a note: the picture a scout's thread showed with it
+    let event: ScoutEvent?     // a note: the card of something that woke a scout
 }
 
 /// A tool call as the machine keeps it with a past reply (the same fields as a live `tool` frame).

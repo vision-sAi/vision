@@ -145,6 +145,12 @@ export function ago(ts: number): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
+/** The same in a corner: "15m", "2h", "3d". */
+export function shortAgo(ts: number): string {
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  return s < 3600 ? `${Math.max(1, Math.round(s / 60))}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+}
+
 export function clock(ts: number): string {
   return new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }

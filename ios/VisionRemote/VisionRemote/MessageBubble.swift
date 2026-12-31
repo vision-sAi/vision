@@ -19,9 +19,11 @@ struct MessageBubble: View {
         switch message.role {
         case .shell:
             ShellRow(message: message)
+        case .note where message.event?.isCard == true:
+            if let event = message.event { ScoutEventCard(event: event, client: client) }
         case .note:
             VStack(alignment: .leading, spacing: 8) {
-                Text(message.text)
+                Text(verbatim: message.text)   // an event's line is text from outside
                     .themeFont(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
@@ -1817,6 +1819,6 @@ struct BubbleSlot: View {
     private static func key(_ m: Message, _ typeSize: DynamicTypeSize) -> String {
         [m.role.rawValue, m.text, m.picture ?? "", m.imagePaths.joined(separator: ","), m.files.joined(separator: ","), m.shellOutput,
          "\(m.durationMs ?? -1)", "\(m.tools.count)", "\(m.agents.count)", "\(m.answered.count)", "\(m.isError)", "\(m.held)",
-         "\(typeSize)"].joined(separator: "\u{1F}")
+         m.event.map { "\($0)" } ?? "", "\(typeSize)"].joined(separator: "\u{1F}")
     }
 }

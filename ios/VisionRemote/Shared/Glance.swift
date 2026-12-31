@@ -391,7 +391,8 @@ struct ScoutsGlance: View {
                 Label("Scouts", systemImage: "sparkles").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 if needs > 0 {
-                    Text("\(needs) to review").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                    // An event's card needs a look too, which isn't work to review.
+                    Text(scouts.allSatisfy { $0.needs == 0 || $0.line == "\($0.needs) to review" } ? "\(needs) to review" : "\(needs) for you").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
                 }
             }
             if size == .small, let first = scouts.first {

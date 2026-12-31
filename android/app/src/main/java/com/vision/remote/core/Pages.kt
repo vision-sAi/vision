@@ -328,7 +328,7 @@ data class Permissions(
     }
 }
 
-private fun shortDay(day: LocalDate, locale: Locale) = "${day.month.getDisplayName(TextStyle.SHORT, locale)} ${day.dayOfMonth}"
+internal fun shortDay(day: LocalDate, locale: Locale) = "${day.month.getDisplayName(TextStyle.SHORT, locale)} ${day.dayOfMonth}"
 
 /** How long ago or how far off a moment is: "just now", "5 min ago", "in 3 hours", "yesterday", "Oct 31". */
 fun relative(seconds: Double, now: ZonedDateTime, locale: Locale = Locale.getDefault()): String {

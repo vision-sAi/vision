@@ -187,6 +187,47 @@
   for (const pid of ["p2", "p3", "p4"]) { SCOUT_HTTP[`GET projects/${pid}/memory`] = { facts: [] }; }
   const openAtlas = { wait: 300, run: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Atlas")).click() };
   const sentOf = (type) => window.__sent.filter((f) => f.type === type);
+  // A scout that wakes on events (vision/events.py): its triggers in every state, and the cards they leave in its chat.
+  const WATCHED = { chats: [...CHATS, chat("sc3", "Shop and server", 200, { project: "p3" })],
+    projects: [PROJECTS[0], { ...PROJECTS[2], title: "Shop and server", goal: "Keep the shop running.", brief: "Keep the shop running.", chat: "sc3", checkin: { schedule: null, last: null, running: null },
+      triggers: 5, watching: 4, events: { today: 3, limit: 10, waiting: 2, running: false, needs: 0 } }] };
+  const trigger = (id, on, title, state, line, more = {}) => ({ id, project: "p3", on, title, state, line, enabled: true, ask: "", gather: [], work: false,
+    last_check: now - 60, last_event: 0, last_error: "", held: 0, dropped: 0, blips: 0, created: now - 9 * D, ...more });
+  const TRIGGERS = () => [
+    trigger("9f3a12bc", "check", "Checkout is up", "down", "down", { cmd: "curl -fsS https://shop.example/health", every: 60, when: "state", pattern: "", confirm: 2, last_event: now - 500, held: 2,
+      ask: "Work out why and what I should do", gather: ["docker logs --tail 200 shop", "df -h /"] }),
+    trigger("1c22d9e0", "github", "CI on main", "up", "watching", { repo: "vision-sAi/vision", events: "ci", label: "", from: "", branch: "", every: 120, last_event: now - 2 * D }),
+    trigger("77aa01fe", "webhook", "Uptime alerts", "waiting", "called", { path: "/hooks/77aa01fe", only: ["heartbeat.status=0"], key: "monitor.name", secret_in_url: false, last_check: 0, last_event: now - 7200 }),
+    trigger("5be0c3d1", "check", "Disk space", "paused", "paused", { url: "", cmd: "df -h /", every: 420, when: "match", pattern: "9[0-9]%", enabled: false, dropped: 4 }),
+    trigger("e02b7a66", "check", "Status page", "error", "<img src=x onerror=alert(1)> **could not** resolve https://evil.example", { url: "https://status.example", every: 300, when: "change", pattern: "" }),
+  ];
+  const watchedHttp = (more = {}) => { let list = TRIGGERS(); return { ...SCOUT_HTTP,
+    "GET projects/p3/triggers": () => list,
+    "POST projects/p3/triggers": (q, b) => { if (b.title === "Bad") throw "which repository? Give it as owner/name (this scout's folder has no GitHub remote)";
+      const made = trigger("ab12cd34", b.on, b.title, "waiting", b.on === "webhook" ? "not called yet" : "not checked yet", { ...b, last_check: 0, ...(b.on === "webhook" ? { path: "/hooks/ab12cd34" } : {}) });
+      list = [...list, made]; return { ...made, ...(b.on === "webhook" ? { secret: SECRET } : {}) }; },
+    "POST projects/p3/triggers/9f3a12bc": (q, b) => { list = list.map((t) => (t.id === "9f3a12bc" ? { ...t, ...b, ...(b.enabled === false ? { state: "paused", line: "paused" } : {}) } : t)); return list[0]; },
+    "DELETE projects/p3/triggers/5be0c3d1": () => { list = list.filter((t) => t.id !== "5be0c3d1"); return { ok: true }; },
+    "POST projects/p3/triggers/1c22d9e0/test": () => { throw "today's looks are used up"; },
+    "POST projects/p3/triggers/9f3a12bc/test": { id: "ev-test", state: "looking", test: true },
+    "POST projects/p3/triggers/77aa01fe/secret": { path: "/hooks/77aa01fe", secret: SECRET, secret_in_url: false }, ...more }; };
+  const SECRET = "Zk3vX0b9QmT2sYh7Lr1cPd8wNf5uGa4jEo6iBtKqRx";
+  const openWatched = { wait: 300, run: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Wren")).click() };
+  const openWakes = [openWatched, { wait: 200, run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
+    { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
+    { wait: 150, run: () => document.querySelector(".triggers")?.scrollIntoView({ block: "center" }) }];
+  const pressed = (label, within = "#settings-card") => ({ wait: 120, run: () => [...document.querySelectorAll(within + " button")].find((b) => b.textContent === label).click() });
+  const fill = (name, value) => ({ run: () => { const i = document.querySelector(`#settings-card [name=${name}]`); i.value = value; i.dispatchEvent(new Event("input", { bubbles: true })); i.dispatchEvent(new Event("change", { bubbles: true })); } });
+  const labels = () => [...document.querySelectorAll("#settings-card .scout-field")].filter((f) => f.offsetParent).map((f) => f.querySelector("label").textContent).join("|");
+  const posted = (path) => window.__http.filter((r) => r.method === "POST" && r.path === path).at(-1)?.body;
+  const triggerRow = (title) => [...document.querySelectorAll(".trigger-row")].find((r) => r.querySelector(".trigger-title").textContent === title);
+  const card = (id, state, more = {}) => ({ id, trigger: "9f3a12bc", title: "Checkout is up", on: "check", at: now - 600, ended: now - 560, count: 1, kind: "card", headline: "Checkout is down",
+    found: ["It stopped answering at 13:58", "The log you gave me to read ends in \"no space left on device\""], needs_user: "free some space on the disk, or tell me to",
+    suggest: "clear the old build images, which hold 41 GB", alarm: true, looked: true, state, ...more });
+  const noted = (c, text = `${c.title}: ${c.headline ?? ""}`) => ({ role: "note", text, event: c });
+  const cardOf = (id) => document.querySelector(`.event-card[data-event="${id}"]`);
+  const buttonsOf = (id) => [...cardOf(id).querySelectorAll(".event-actions button")].map((b) => b.textContent).join("|");
+  const NASTY = '**bold** [click](https://evil.example/a) ![x](https://evil.example/p.png) <img src="https://evil.example/q.png" onerror="window.__pwned=1"> <a href="https://evil.example">here</a> https://evil.example/plain `code` <script>window.__pwned=1</script>';
   // A computer whose /models names each tab's login (vision/accounts.py): Claude with three to pick from.
   const LOGIN_MODELS = { "GET models": (query) => ({
       tabs: [
@@ -332,8 +373,8 @@
       { wait: 300, check: "commands and agents share the card", fn: () => pillText() === "3 working" && workRows().length === 3 },
       { key: ["#input", "Escape"] },
       { wait: 100, check: "Esc leaves background work alone", fn: () => !sentText().some((s) => s.includes("cancel")) },
-      { run: () => document.querySelectorAll(".work-stop")[1].click() },
-      { wait: 100, check: "a row's stop stops that one only", fn: () => sentText().some((s) => s.includes("stop_job") && s.includes("b2")) && !sentText().some((s) => s.includes("cancel")) && document.querySelectorAll(".work-stop")[1].disabled },
+      { run: () => workRows().find((r) => r.textContent.includes("Watch the build log")).querySelector(".work-stop").click() },
+      { wait: 100, check: "a row's stop stops that one only", fn: () => sentText().some((s) => s.includes("stop_job") && s.includes("b2")) && !sentText().some((s) => s.includes("cancel")) && workRows().find((r) => r.textContent.includes("Watch the build log")).querySelector(".work-stop").disabled },
       { frame: { type: "background", chat: "c1", label: "", elapsed_ms: 4200 } },
       { wait: 200, check: "the model at work again brings Stop back", fn: () => !document.querySelector("#stop").hidden && [...document.querySelectorAll(".msg.assistant")].pop().classList.contains("streaming") },
       { frame: { type: "jobs", chat: "c1", jobs: [] } },
@@ -1821,6 +1862,7 @@
       openAtlas,
       { wait: 200, run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
       { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
+      { wait: 80, check: "a Vision without triggers has no Wakes up when", fn: () => !document.querySelector(".triggers") },
       { wait: 80, check: "Threads at once starts at the usual 3", fn: () => document.querySelector(".threads-row .stepper span").textContent === "3" },
       { wait: 80, run: () => { const t = document.querySelector(".scout-form .scout-name-input"); t.value = "Desktop app fixes"; document.querySelector(".scout-foot .primary").click(); } },
       { wait: 150, check: "a limit left alone isn't sent", fn: () => !("max_threads" in window.__http.find((r) => r.path === "projects" && r.method === "POST").body.settings) },
@@ -1833,6 +1875,163 @@
       { wait: 150, check: "one picked here is", fn: () => window.__http.some((r) => r.path === "projects" && r.body?.settings?.max_threads === 12) },
       { run: () => document.querySelector('.scout-head .icon-btn[title="More"]').click() },
       { wait: 80, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent === "Edit scout").click() },
+    ] },
+
+    // What wakes a scout: every trigger a row, with its state, what it holds and its buttons.
+    triggers: { ...base, ...WATCHED, http: watchedHttp(), steps: [
+      { wait: 300, check: "an idle scout that watches things says so", fn: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Wren")).querySelector(".scout-line").textContent === "Watching 4 things" },
+      { run: () => window.__frame({ type: "project", project: { ...WATCHED.projects[1], watching: 0 } }) },
+      { wait: 80, check: "one whose triggers are all paused doesn't", fn: () => [...document.querySelectorAll(".chat-item.scout")].find((x) => x.textContent.includes("Wren")).querySelector(".scout-line").textContent === "Idle" },
+      { run: () => window.__frame({ type: "project", project: WATCHED.projects[1] }) },
+      ...openWakes,
+      { check: "the section has a row a trigger", fn: () => labels().includes("Wakes up when") && document.querySelectorAll(".trigger-row").length === 5 },
+      { check: "a row says how it stands, when it was checked and what waits", fn: () => triggerRow("Checkout is up").querySelector(".trigger-line").textContent === "Down · checked 1m ago · last event 8m ago" && triggerRow("Checkout is up").querySelector(".trigger-held").textContent === "2 events waiting for a look" },
+      { check: "a webhook says when it was called, a paused one what came meanwhile", fn: () => triggerRow("Uptime alerts").querySelector(".trigger-line").textContent === "Called 2h ago" && triggerRow("Disk space").querySelector(".trigger-line").textContent === "Paused" && triggerRow("Disk space").querySelector(".trigger-held").textContent === "4 came while paused" },
+      { check: "an error is text, whatever is in it", fn: () => triggerRow("Status page").textContent.includes("<img src=x onerror=alert(1)> **could not** resolve") && !document.querySelector(".trigger-list :is(img, a, strong)") },
+      { check: "it says how many looks went today", fn: () => document.querySelector(".trigger-looks").textContent === "3 of 10 looks today" },
+      { run: () => triggerRow("CI on main").querySelector(".chip-btn").click() },
+      { wait: 80, check: "a test that can't run says why", fn: () => document.querySelector("#toast").textContent === "today's looks are used up" },
+      { run: () => triggerRow("Checkout is up").querySelector(".toggle").click() },
+      { wait: 100, check: "the switch pauses it", fn: () => posted("projects/p3/triggers/9f3a12bc")?.enabled === false && triggerRow("Checkout is up").querySelector(".trigger-line").textContent.startsWith("Paused") },
+      { run: () => triggerRow("Disk space").querySelector('[title="Delete"]').click() },
+      { wait: 80, check: "Delete asks first", fn: () => triggerRow("Disk space").textContent.includes("Delete it?") && !window.__http.some((r) => r.method === "DELETE") },
+      { run: () => triggerRow("Disk space").querySelector(".danger").click() },
+      { wait: 150, check: "and then it's gone", fn: () => document.querySelectorAll(".trigger-row").length === 4 && !triggerRow("Disk space") },
+      { run: () => { window.__frame({ type: "project", project: { ...WATCHED.projects[1], events: { today: 10, limit: 10, waiting: 2, running: true, needs: 0 } } }); } },
+      { wait: 500, check: "a day's looks used up is said, as it happens", fn: () => document.querySelector(".trigger-looks").textContent.startsWith("10 of 10 looks today.") && [...document.querySelectorAll(".chat-item.scout .scout-line")].some((x) => x.textContent === "Looking into something") },
+      { check: "nothing can be tested while a look runs", fn: () => triggerRow("CI on main").querySelector(".chip-btn").disabled },
+    ] },
+
+    triggerrows: { ...base, ...WATCHED, http: watchedHttp(), steps: openWakes },
+
+    triggercheck: { ...base, ...WATCHED, http: watchedHttp(), steps: [
+      ...openWakes,
+      { run: () => { document.querySelector(".scout-form .scout-goal-input").value = "Half typed"; } },
+      pressed("A check changes"),
+      { wait: 80, check: "the check form asks what, how often and when", fn: () => labels() === "Name|Check|How often|Wake it when|What to look into|Commands whose output it may read" },
+      pressed("Add trigger"),
+      { wait: 50, check: "it wants a name", fn: () => document.querySelector(".scout-foot .error").textContent === "Give it a name first." },
+      fill("title", "Disk is filling"), pressed("A command"), fill("target", "df -h /"), fill("when", "match"),
+      { wait: 50, check: "a text to look for shows its field", fn: () => labels().includes("The text") && document.querySelector("[name=target]").placeholder.startsWith("curl") },
+      fill("pattern", "9[0-9]%"), fill("ask", "Find what grew"), fill("gather", "du -xsh /var/*\n\n journalctl -n 50 "),
+      pressed("Add trigger"),
+      { wait: 150, check: "what's sent is what was filled in", fn: () => JSON.stringify(posted("projects/p3/triggers")) === JSON.stringify({ on: "check", title: "Disk is filling", ask: "Find what grew", gather: ["du -xsh /var/*", "journalctl -n 50"], work: false, cmd: "df -h /", every: 60, when: "match", pattern: "9[0-9]%" }) },
+      { wait: 150, check: "Edit scout is back as it was left, with the new row", fn: () => document.querySelector(".set-head h2").textContent === "Edit scout" && document.querySelector(".scout-form .scout-goal-input").value === "Half typed" && !!triggerRow("Disk is filling") },
+      { run: () => triggerRow("Checkout is up").querySelector('[title="Edit"]').click() },
+      { wait: 80, check: "editing starts from what it is", fn: () => document.querySelector("[name=target]").value.startsWith("curl -fsS") && document.querySelector("[name=gather]").value.split("\n").length === 2 && document.querySelector("[name=when]").value === "state" },
+    ] },
+
+    triggergithub: { ...base, ...WATCHED, http: watchedHttp(), steps: [
+      ...openWakes,
+      pressed("Something on GitHub"),
+      { wait: 80, check: "for CI it asks which branch", fn: () => labels() === "Name|Wake it when|Repository|Branch|What to look into|Commands whose output it may read" && !document.querySelector(".ask-row .toggle").disabled },
+      { run: () => document.querySelector(".ask-row .toggle").click() },
+      pressed("An issue is opened"),
+      { wait: 50, check: "issues from anyone can't start work", fn: () => labels().includes("Label|Opened by") && document.querySelector(".ask-row .toggle").disabled && !document.querySelector(".ask-row .toggle").classList.contains("on") && document.querySelector(".ask-hint").textContent.startsWith("Only for issues from members") },
+      fill("title", "Bad"), pressed("Add trigger"),
+      { wait: 100, check: "the server's words are shown", fn: () => document.querySelector(".scout-foot .error").textContent.startsWith("which repository?") },
+      fill("title", "New bugs"), fill("label", "bug"), pressed("Members only"),
+      { run: () => document.querySelector(".ask-row .toggle").click() },
+      pressed("Add trigger"),
+      { wait: 150, check: "members' may", fn: () => { const b = posted("projects/p3/triggers"); return b.work === true && b.from === "members" && b.events === "issues" && b.label === "bug" && b.repo === ""; } },
+      pressed("Something on GitHub"), pressed("An issue is opened"),
+    ] },
+
+    triggerwebhook: { ...base, ...WATCHED, http: watchedHttp(), steps: [
+      ...openWakes,
+      pressed("Another app says so"),
+      { wait: 80, check: "the webhook form asks when and what it's about", fn: () => labels() === "Name|Only when|What it's about|What to look into|Commands whose output it may read" },
+      fill("title", "Doorbell"), fill("only", "type=ring"), fill("key", "camera.name"),
+      { run: () => document.querySelector(".ask-row .toggle").click() },
+      pressed("Add trigger"),
+      { wait: 150, check: "with the secret in the address there's no header", fn: () => posted("projects/p3/triggers").secret_in_url === true && document.querySelector('[data-name=curl] code').textContent === `curl -X POST -d hello http://127.0.0.1:8765/hooks/ab12cd34/${SECRET}` && !document.querySelector("[data-name=secret]") },
+      pressed("Done"),
+      { wait: 100, run: () => triggerRow("Uptime alerts").querySelector('[title="Edit"]').click() },
+      { wait: 100, check: "its address stays, its secret doesn't", fn: () => document.querySelector("[data-name=address] code").textContent === "http://127.0.0.1:8765/hooks/77aa01fe" && !document.querySelector("#settings-card").textContent.includes(SECRET) },
+      pressed("New secret"),
+      { wait: 50, check: "a new secret asks first", fn: () => document.querySelector(".trigger-secret-row").textContent.startsWith("The old secret stops working at once.") },
+      { run: () => { const b = document.querySelector("#settings-card .set-body"); b.scrollTop = b.scrollHeight; } },
+    ] },
+
+    triggersecret: { ...base, ...WATCHED, http: watchedHttp(), steps: [
+      ...openWakes,
+      { run: () => triggerRow("Uptime alerts").querySelector('[title="Edit"]').click() },
+      pressed("New secret"), pressed("Make a new one"),
+      { wait: 150, check: "the secret is there once, with a line to try", fn: () => document.querySelector("[data-name=secret] code").textContent === SECRET && document.querySelector("[data-name=curl] code").textContent === `curl -X POST -H 'Authorization: Bearer ${SECRET}' -d hello http://127.0.0.1:8765/hooks/77aa01fe` },
+      { check: "each has a Copy button", fn: () => document.querySelectorAll(".trigger-value .copy").length === 3 },
+      pressed("Done"),
+      { wait: 100, check: "after Done it's nowhere", fn: () => document.querySelector(".set-head h2").textContent === "Edit trigger" && !document.body.innerHTML.includes(SECRET) },
+      pressed("New secret"), pressed("Make a new one"), { wait: 150 },
+    ] },
+
+    // The card an event leaves: one that waits for the user, its buttons, and its changes as they come.
+    eventcard: { ...base, ...WATCHED, http: watchedHttp({
+      "POST projects/p3/events/e1/work": () => { if (!window.__free) throw "it's already working"; return { chat: "sc3" }; }, "POST projects/p3/events/e2/dismiss": {},
+      "GET projects/p3/events/e1": { ...card("e1", "needs"), details: [{ at: now - 600, text: "it went down at 13:58 and was still down at 14:00", times: 3, data: "curl: (22) The requested URL returned error: 503\n" + "write /var/lib/docker/overlay2: no space left on device\n".repeat(20) }] },
+    }), history: { ...HISTORY, sc3: [{ role: "user", text: "keep an eye on the shop" }, { role: "assistant", text: "Will do.", duration_ms: 2100 }, noted(card("e0", "", { kind: "line", state: "done", headline: "CI is red for a known flake" }), "CI on main: CI is red for a known flake.")] }, steps: [
+      openWatched,
+      { wait: 300, check: "an event with nothing to do is one quiet line", fn: () => [...document.querySelectorAll(".note-text")].some((n) => n.textContent === "CI on main: CI is red for a known flake.") && !document.querySelector(".event-card") },
+      { run: () => look(false) },
+      { frame: { type: "note", chat: "sc3", text: "Checkout is down", event: card("e1", "needs") } },
+      { wait: 150, check: "a card says what happened, what was found and what needs you", fn: () => cardOf("e1").querySelector(".event-headline").textContent === "Checkout is down" && cardOf("e1").querySelectorAll(".event-found li").length === 2 && cardOf("e1").querySelector(".event-needs").textContent === "Needs you: free some space on the disk, or tell me to" },
+      { check: "with its buttons", fn: () => buttonsOf("e1") === "Have Wren work on it|Dismiss|Pause this trigger|Details" },
+      { check: "an unfocused window notifies", fn: () => window.__notified.length === 1 && window.__notified[0].title === "Checkout is down · needs you" && window.__notified[0].body.startsWith("free some space") },
+      { frame: { type: "note", chat: "sc3", text: "CI is green", event: card("e5", "done", { kind: "line" }) } },
+      { run: () => { localStorage.setItem("notifications", JSON.stringify({ off: ["reports"] })); } },
+      { frame: { type: "note", chat: "sc3", text: "Disk", event: card("e2", "needs", { title: "Disk space", headline: "The disk is 97% full", alarm: false, needs_user: "", why: "no look: your subscription is nearly used up" }) } },
+      { wait: 100, check: "a line doesn't notify, nor a card with Scout reports off", fn: () => window.__notified.length === 1 && !!cardOf("e2") },
+      { frame: { type: "project", project: { ...WATCHED.projects[1], events: { today: 3, limit: 10, waiting: 0, running: false, needs: 2 } } } },
+      { wait: 80, check: "its line in the sidebar and on its page says so", fn: () => [...document.querySelectorAll(".chat-item.scout .scout-line")].some((x) => x.textContent === "Needs a look") && document.querySelector(".scout-goal").textContent.includes("Needs a look") },
+      { run: () => cardOf("e1").querySelector(".primary").click() },
+      { wait: 80, check: "a scout that can't take it says why", fn: () => cardOf("e1").querySelector(".event-error").textContent === "it's already working" && !cardOf("e1").querySelector(".primary").disabled },
+      { run: () => cardOf("e1").querySelector(".event-more").click() },
+      { wait: 120, check: "Details shows what came in, scrolling in its own block", fn: () => { const p = cardOf("e1").querySelector(".event-raw pre"); return p.textContent.startsWith("curl: (22)") && p.scrollHeight > p.clientHeight && cardOf("e1").querySelector(".event-raw").textContent.includes("3 times"); } },
+      { run: () => [...cardOf("e2").querySelectorAll("button")].find((b) => b.textContent === "Pause this trigger").click() },
+      { wait: 80, check: "Pause this trigger does", fn: () => posted("projects/p3/triggers/9f3a12bc")?.enabled === false && buttonsOf("e2").includes("Trigger paused") },
+      { run: () => [...cardOf("e2").querySelectorAll("button")].find((b) => b.textContent === "Dismiss").click() },
+      { frame: { type: "event", project: "p3", chat: "sc3", text: "Disk", event: card("e2", "dismissed", { title: "Disk space", headline: "The disk is 97% full", alarm: false, needs_user: "", handled: "dismissed" }) } },
+      { wait: 100, check: "a change takes the card's place", fn: () => window.__http.some((r) => r.path === "projects/p3/events/e2/dismiss") && document.querySelectorAll('.event-card[data-event="e2"]').length === 1 && buttonsOf("e2") === "Details" && cardOf("e2").querySelector(".event-state").textContent === "Dismissed" },
+      { frame: { type: "event", project: "p3", chat: "sc3", text: "Checkout is down", event: card("e1", "needs", { again: now - 60 }) } },
+      { wait: 100, check: "open details stay open through one", fn: () => !cardOf("e1").querySelector(".event-details").hidden && cardOf("e1").querySelector(".event-state").textContent.startsWith("It happened again at") },
+      { run: () => { cardOf("e1").querySelector(".event-more").click(); window.__frame({ type: "project", project: { ...WATCHED.projects[1], scout: { ...PROJECTS[2].scout, name: "Robin" } } }); } },
+      { wait: 100, check: "a renamed scout is called by its new name", fn: () => cardOf("e1").querySelector(".primary").textContent === "Have Robin work on it" },
+      { run: () => window.__frame({ type: "project", project: WATCHED.projects[1] }) },
+    ] },
+
+    // The other states, from history as after a reload.
+    eventstates: { ...base, size: "1280,1240", ...WATCHED, http: watchedHttp(), history: { ...HISTORY, sc3: [
+      noted(card("s1", "looking", { kind: undefined, headline: undefined, found: undefined, needs_user: undefined, suggest: undefined })),
+      noted(card("s2", "needs", { count: 3 })),
+      noted(card("s3", "working")),
+      noted(card("s4", "dismissed")),
+      noted(card("s5", "back", { back: now - 120 })),
+      noted(card("s6", "done", { test: true, title: "CI on main", headline: "A test of this trigger", found: ["Nothing has happened"], needs_user: "", suggest: "", alarm: false, count: 0 })),
+    ] }, steps: [
+      openWatched,
+      { wait: 400, check: "one being looked into has only that to say", fn: () => cardOf("s1").querySelector(".event-state").textContent === "Looking into it…" && !cardOf("s1").querySelector("button") },
+      { check: "one that waits has the buttons and how many events it is about", fn: () => cardOf("s2").querySelectorAll("button").length === 4 && cardOf("s2").querySelector(".event-times").textContent === "3 events" },
+      { check: "one handed over says who is on it", fn: () => cardOf("s3").querySelector(".event-state").textContent === "Wren is on it" && buttonsOf("s3") === "Details" },
+      { check: "a dismissed one is muted", fn: () => getComputedStyle(cardOf("s4").querySelector(".event-headline")).opacity < 1 && buttonsOf("s4") === "Details" },
+      { check: "one that's over says since when", fn: () => /^Back to normal at \S/.test(cardOf("s5").querySelector(".event-state").textContent) && buttonsOf("s5") === "Details" },
+      { check: "a test is marked as one, and asks for nothing", fn: () => cardOf("s6").querySelector(".event-tag").textContent === "Test" && buttonsOf("s6") === "Details" },
+    ] },
+
+    // Everything in a card can be written by strangers: it's shown letter for letter, and nothing in it loads or links.
+    eventhostile: { ...base, size: "1280,1240", ...WATCHED, http: watchedHttp({ "GET projects/p3/events/x1": { details: [{ at: now, text: NASTY, times: 1, data: NASTY + "\n" + NASTY }] },
+      "POST projects/p3/events/x1/work": () => { throw NASTY; } }), history: { ...HISTORY, sc3: [
+      noted(card("x0", "done", { kind: "line" }), NASTY),
+      noted(card("x1", "needs", { title: NASTY, headline: NASTY, found: [NASTY, NASTY], needs_user: NASTY, suggest: NASTY, why: NASTY })),
+    ] }, steps: [
+      openWatched,
+      { wait: 400, run: () => { cardOf("x1").querySelector(".event-more").click(); cardOf("x1").querySelector(".primary").click(); } },
+      { wait: 200, check: "every string shows as it was written", fn: () => [".event-title", ".event-headline", ".event-found li", ".event-error"].every((s) => cardOf("x1").querySelector(s).textContent === NASTY) && cardOf("x1").querySelector(".event-needs").textContent === "Needs you: " + NASTY && cardOf("x1").querySelector(".event-why").textContent === `(${NASTY})` && cardOf("x1").querySelector(".event-raw pre").textContent === NASTY + "\n" + NASTY },
+      { check: "a quiet line too", fn: () => document.querySelector(".note-text").textContent === NASTY },
+      { check: "no picture, link, script or markup comes of it", fn: () => !document.querySelector("#transcript :is(img, a, script, strong, em, code, iframe, video)") && !window.__pwned },
+      { run: () => look(false) },
+      { frame: { type: "note", chat: "sc3", text: NASTY, event: card("x2", "needs", { headline: NASTY, needs_user: NASTY }) } },
+      { wait: 100, check: "a notification carries no tags", fn: () => window.__notified.length === 1 && !/[<>]/.test(window.__notified[0].title + window.__notified[0].body) },
+      { check: "nor does one that arrives", fn: () => !!cardOf("x2") && !document.querySelector("#transcript :is(img, a, script, strong, em, code, iframe, video)") && !window.__pwned },
+      { run: () => { document.querySelector("#transcript").scrollTop = 0; } }, { wait: 500 },
     ] },
 
     needsinbox: { ...base, http: SCOUT_HTTP, steps: [

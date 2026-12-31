@@ -70,6 +70,19 @@ class ProjectsTest {
         assertEquals("Sat 09:00", next(48 * 3600))
     }
 
+    @Test fun `its line says what its triggers are up to`() {
+        assertEquals("Watching 2 things", line("""{"id":"p","triggers":2}"""))
+        assertEquals("Watching 1 thing", line("""{"id":"p","triggers":1,"events":{"today":0,"limit":10,"waiting":0,"running":false,"needs":0}}"""))
+        assertEquals("one is paused", "Watching 1 thing", line("""{"id":"p","triggers":2,"watching":1}"""))
+        assertEquals("all are", "Resting", line("""{"id":"p","triggers":2,"watching":0}"""))
+        assertEquals("Looking into something", line("""{"id":"p","triggers":1,"events":{"running":true}}"""))
+        assertEquals("Needs a look", line("""{"id":"p","triggers":1,"events":{"running":true,"needs":1}}"""))
+        assertEquals("1 to review", line("""{"id":"p","triggers":1,"events":{"needs":1}}""", mapOf("ready_for_review" to 1)))
+        assertEquals("Paused", line("""{"id":"p","status":"paused","triggers":2}"""))
+        assertEquals("on call, nothing wakes it", "Resting", line("""{"id":"p","leash":"on_call","triggers":2}"""))
+        assertEquals("a newer computer's odd values", "Resting", line("""{"id":"p","triggers":[1],"events":"many"}"""))
+    }
+
     @Test fun `a thread says where it is`() {
         assertEquals("Running tests", thread("""{"id":"t","state":"working","activity":"running tests"}""").line)
         assertEquals("Waiting for a free place", thread("""{"id":"t","state":"working","queued":true}""").line)

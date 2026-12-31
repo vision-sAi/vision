@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.vision.remote.core.AnsweredForm
 import com.vision.remote.core.Message
+import com.vision.remote.core.Project
 import com.vision.remote.core.ReplyPart
 import com.vision.remote.core.Role
 import com.vision.remote.core.replyParts
@@ -64,12 +65,13 @@ class Again(val edit: ((Message) -> Unit)?, val canRetry: (Message) -> Boolean, 
 
 val LocalAgain = staticCompositionLocalOf<Again?> { null }
 
+/** `scout`: whose chat it is in, if a scout's. */
 @Composable
-fun MessageRow(message: Message, client: VisionClient) {
+fun MessageRow(message: Message, client: VisionClient, scout: Project? = null) {
     when (message.role) {
         Role.User -> UserTurn(message, client)
         Role.Assistant -> Reply(message, client)
-        Role.Note -> Text(
+        Role.Note -> if (message.event?.quiet == false) EventCard(message.event, client, scout) else Text(
             message.text, Modifier.fillMaxWidth().padding(horizontal = 24.dp), textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

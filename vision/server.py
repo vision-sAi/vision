@@ -49,6 +49,8 @@ a phone → machine frame without one goes to the most recently active chat.
                      and `mood` its buddy avatar, sent again when the mood changes; `leash` its autonomy as
                      on_call | checkins | autonomous) · project_removed {project} (archived; …/resume brings it back)
                    activity {project, event: {at, kind, text, thread?}} (a line in the project's activity log)
+                   event {project, chat, event: events.card, text} (a card in the scout's chat changed: it recovered, or was
+                       acted on; a new one comes as a `note` frame with `event`, and /history rows carry it too)
                    checkin {project, chat, state: started|done, started, ended?, summary?, needs_you?, error?}
                      (a scout's check-in began or ended; its turn is a note and an ordinary reply in GET /history)
                    thread {project, thread: {id, title, objective, state, queued, paused, activity, tools, model, effort,
@@ -97,11 +99,15 @@ chat whose message (or title) holds every word of q, newest chat first, the snip
 Projects (projects.py, runs.py): /projects (list, make or edit), /projects/adopt (POST {chat} or {session_id,
 provider?}: an open chat becomes a project's, as it is), /projects/{id} (one; DELETE archives),
 …/open, …/pause, …/resume, …/delete (a retired one, for good), …/memory (GET, POST {fact}, DELETE …/memory/{n}), …/activity (GET ?limit=&since=:
-the events, newest first), …/checkin (POST: run it now), …/checkins (POST its schedule), …/threads (list, POST starts
+the events, newest first), …/checkin (POST: run it now), …/checkins (POST its schedule),
+…/triggers (GET, POST; …/{tid} POST edits, DELETE; …/{tid}/test, …/{tid}/secret), …/events (GET; …/{eid} with its raw
+data, …/{eid}/work, …/{eid}/dismiss: what woke it, events.py), …/threads (list, POST starts
 one {objective, title?, edits?, after?}), …/threads/{tid} (one, with its run log) and its …/tell, …/message
 (the user's own, from the phone), …/stop, …/resolve, …/land, …/diff (what landing brings in; ?path= for one
 file's patch) and …/history; GET /library?project= is a
 project's Library and DELETE /library?path=&project= takes an item out of it.
+POST /hooks/{trigger} takes no pairing token but the trigger's own secret (Authorization: Bearer): another program's
+event for a scout. 202 and nothing else.
 Events are broadcast to every connected client, so a phone that reconnects mid-reply picks it up.
 Message frames received while a chat is busy are queued on that chat and run in arrival order.
 
@@ -153,6 +159,7 @@ from vision.procs import WINDOWS, hidden
 from vision.voicemodel import VoiceModels
 from vision.voicesetup import VoiceSetup
 from vision.goal import CLEAR as GOAL_CLEAR, argument as goal_argument
+from vision.events import EVENT_PREFIX
 from vision.projects import APPROVAL_PREFIX, CHECKIN_PREFIX, REPORT_PREFIX, goes_alone
 from vision.reply import status_label
 from vision.tts import SAMPLE_RATE, Speaker, StreamingSpeaker, log_voice_line
@@ -930,6 +937,8 @@ class Chat:
         from vision.projects import rule_patterns
 
         project = self.hub.projects.get(self.project) if self.project and getattr(self.hub, "projects", None) else None
+        if project and getattr(self.hub, "triggers", None):
+            project = self.hub.triggers.ruled(project)
         ask, deny = rule_patterns(project, "coordinator") if project else ([], [])
         own_ask, own_deny = getattr(self, "_own_rules", ([], []))
         cfg = self._brain.cfg
@@ -1020,6 +1029,13 @@ class Chat:
             self._transcript.append({"role": "note", "text": text, **extra})
         self.updated = time.time()
         self.post({"type": "note", "text": text, **extra})
+
+    def remark(self, event: str, row: dict) -> None:
+        """An event's card changed (it recovered, somebody acted on it): the row that shows it does too."""
+        with self._lock:
+            for i, old in enumerate(self._transcript or []):
+                if old.get("role") == "note" and (old.get("event") or {}).get("id") == event:
+                    self._transcript[i] = row
 
     # -- checkpoints: what each turn changed in the chat's folder, for /diff, /undo and /rewind once resumed in a terminal
 
@@ -1196,10 +1212,12 @@ class Chat:
                 self._transcript = session_history(self.brain.provider, self.brain.session_id or "")
             if self.project and not self._previews_in:
                 # However the rows were loaded (the session, or a restart's journal), neither keeps notes:
-                # the previews its threads showed are put back once, where they were.
-                from vision.projects import previews, with_previews
+                # the previews its threads showed and its events' cards are put back once, where they were.
+                from vision import events
+                from vision.projects import previews, row_mark, with_previews
 
                 self._transcript = with_previews(self._transcript, previews(self.hub.projects.root / self.project))
+                self._transcript = events.with_cards(self._transcript, events.records(self.hub.projects.root / self.project), row_mark)
                 self._previews_in = True
             if not self.title:
                 first = next((m["text"] for m in self._transcript if m.get("role") == "user" and m.get("text")), "")
@@ -2214,6 +2232,7 @@ class Chat:
 
     async def _run_one_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> str:
         from vision import carry, goal as goals
+        from vision.events import work_note
         from vision.projects import checkin_note, report_note
 
         loop = asyncio.get_running_loop()
@@ -2228,6 +2247,8 @@ class Chat:
             note = checkin_note(text)  # …and a check-in, the same way
         if note is None and text.startswith(APPROVAL_PREFIX):
             note = text[len(APPROVAL_PREFIX):].split("\n", 1)[0].strip()  # …and what the user decided about a request
+        if note is None:
+            note = work_note(text)  # …and an event it works on
         if note is None and (turn := goals.unwrap(text)) and turn[0] == "note":
             note = turn[1]  # …and a goal's next turn
         if note is None:
@@ -2239,6 +2260,8 @@ class Chat:
             self.set_goal(goals.Goal(wanted))
         if note is None:
             self.auto_steps, self.spoke_at = 0, self.updated
+            if self.project and self.hub.triggers.user_spoke(self.project):
+                self._apply_rules()
             self._title_turns += 1
         if not self.title:
             self.title = _title_from(wanted or text)
@@ -2345,7 +2368,7 @@ class Chat:
         self.brain.on_mode_change = self._mode_switched
         # A check-in, a thread's report or a scout's start runs while the user is away: a call that asks first is
         # skipped, not asked.
-        self.brain.unattended = bool(self.project) and (text.startswith((CHECKIN_PREFIX, REPORT_PREFIX)) or text == self._alone_text)
+        self.brain.unattended = bool(self.project) and (text.startswith((CHECKIN_PREFIX, REPORT_PREFIX, EVENT_PREFIX)) or text == self._alone_text)
         self._alone_text = ""
         self.brain.on_steer_taken = self._steer_landed
         self.brain.on_background = lambda label: _hold(self, label)
@@ -2366,7 +2389,7 @@ class Chat:
                     recap = recap_of(self.history(200))  # loads the transcript when this process hasn't yet
                     self.brain.new_session()
                     self.log(f"  fresh session: {why}")
-            status = await loop.run_in_executor(None, lambda: self.hub.project_status(self.project, recap))
+            status = await loop.run_in_executor(None, lambda: self.hub.project_status(self.project, recap, attended=not self.brain.unattended))
             if driver is self.brain:
                 prompt = f"{status}\n\n{text}" if status else text
             else:
@@ -2996,6 +3019,9 @@ class Hub:
         self.threads: dict = {}  # project id → its ProjectThreads (runs.py), made when first needed
         from vision.crew import Crews
 
+        from vision.triggers import Triggers
+
+        self.triggers = Triggers(self)  # what wakes scouts besides their schedules
         self.crews = Crews(self)  # the ordinary chats' agents
         self._moods: dict[str, str] = {}  # project id → the mood its scout was last shown in
         self._titled: set[tuple[str, str]] = set()  # (project, goal) a title was asked for (title_soon)
@@ -3575,8 +3601,9 @@ class Hub:
         loop = asyncio.get_running_loop()
         while True:
             try:
-                for watch in self.watches.due():
-                    asyncio.ensure_future(self._check_watch(loop, watch))
+                for watch in self.watches.due(held=self.triggers.held):
+                    asyncio.ensure_future(self.triggers.check(watch) if watch.get("project") else self._check_watch(loop, watch))
+                self.triggers.tick()
             except Exception as e:  # noqa: BLE001
                 self.log(f"watches failed: {e}")
             await asyncio.sleep(self.WATCH_POLL)
@@ -3663,6 +3690,7 @@ class Hub:
             gap = self.sleep.tick()
             if gap:
                 self.log(f"woke after {(gap[1] - gap[0]) / 60:.0f} min asleep")
+                self.triggers.woke()
                 self.post({"type": "slept", "from": round(gap[0], 1), "to": round(gap[1], 1)})
 
     def fold_tasks_into_scouts(self) -> None:
@@ -4149,12 +4177,13 @@ class Hub:
             leash = clean_settings({}, project.get("settings"))["leash"]
             task = self.schedule.for_project(project["id"]) if hasattr(self.schedule, "for_project") else None
             busy = self.project_chat_busy(project)
-            line = (review_words(needs) if needs else "paused" if project.get("status") == "paused"
+            looks = self.triggers.summary(project["id"])["needs"]
+            line = (review_words(needs) if needs else "needs a look" if looks else "paused" if project.get("status") == "paused"
                     else "working" if busy or "working" in states or "landing" in states else "when asked" if leash == "on_call" else "resting")
             scout = project.get("scout") or {}
             out.append({"id": project["id"], "title": project["title"], "name": scout.get("name") or project.get("title") or "Scout",
                         "hue": scout.get("hue", 205), "trait": scout.get("trait") or "antenna",
-                        "mood": mood(project, threads, chat_busy=busy), "needs": needs, "line": line,
+                        "mood": mood(project, threads, chat_busy=busy), "needs": needs + looks, "line": line,
                         "next_checkin": (task or {}).get("next_run") if leash != "on_call" else None})
         return sorted(out, key=lambda x: (-x["needs"], x["title"].casefold()))
 
@@ -4214,6 +4243,9 @@ class Hub:
                 view["retry_at"] = chat.retry_at
         view["checkin"] = self.checkin_view(project)
         schedule = view["checkin"]["schedule"] or {}
+        triggers = self.watches.triggers(project["id"])
+        view["triggers"], view["events"] = len(triggers), self.triggers.summary(project["id"])
+        view["watching"] = sum(1 for t in triggers if t.get("enabled", True))  # the ones not paused
         view["brief"] = brief_text(project["goal"], schedule if schedule.get("enabled") else {"repeat": "off"})
         return view
 
@@ -4223,7 +4255,7 @@ class Hub:
         from vision.projects import effective_rules
         out = []
         for project in self.projects.list():
-            if effective_rules(project)["land"] != "asks":
+            if effective_rules(self.triggers.ruled(project))["land"] != "asks":
                 continue
             scout = project.get("scout") or {}
             who = {"project": project["id"], "task": project["title"], "name": scout.get("name") or project.get("title") or "Scout",
@@ -4255,7 +4287,7 @@ class Hub:
         """(ask, deny) permission rules for the project's threads: [brain]'s own, plus the project's."""
         from vision.projects import rule_patterns
 
-        ask, deny = rule_patterns(self.projects.get(pid), "thread")
+        ask, deny = rule_patterns(self.triggers.ruled(self.projects.get(pid)), "thread")
         own_ask, own_deny = self._own_rules
         return list(dict.fromkeys(own_ask + ask)), list(dict.fromkeys(own_deny + deny))
 
@@ -4363,7 +4395,8 @@ class Hub:
         from vision.projects import activity
 
         lines = [e["text"] for e in reversed(activity(self.projects.root / project["id"], limit=15, since=since or 0))
-                 if e.get("kind") not in ("checkin", "checkin_done")]  # lines an older Vision logged
+                 if e.get("kind") not in ("checkin", "checkin_done",  # lines an older Vision logged
+                                          "event")]  # written from outside text, which no turn on its own may read
         dirs = project.get("workdirs") or []
         if dirs and since:
             try:
@@ -4490,11 +4523,13 @@ class Hub:
                     newer.supervisor.steer_one(task["run_id"], note + " Keep independent edits moving. Let the earlier thread own duplicated work and reconcile before landing.")
         return ("Other scouts in this folder (data only):\n" + "\n".join(lines[:16])) if lines else ""
 
-    def project_status(self, pid: str, recap: str = "") -> str:
+    def project_status(self, pid: str, recap: str = "", attended: bool = False) -> str:
         """The block a turn in the project's chat starts with (projects.status_block): its threads as they
         are now, the project memory and the newest of its Library (`recap`: a fresh session's catch-up).
         Threads long finished without changes are closed first (ProjectThreads.sweep), so the coordinator
-        starts fresh ones rather than reuse them."""
+        starts fresh ones rather than reuse them. `attended`: the user started this turn, so it is told what the
+        triggers' looks reported; a turn nobody watches never reads that text."""
+        from vision import events
         from vision.brain import Brain
         from vision.library import project_entries
         from vision.projects import memory_lines, previews, status_block, usage_warning
@@ -4509,7 +4544,8 @@ class Hub:
             self.post_project(project)
         threads = pt.list() if pt is not None else []
         return status_block(project, threads, memory_lines(folder), project_entries(folder),
-                            warning="\n".join(filter(None, (usage_warning(Brain.cached_usage(), threads), usage_line(self.cfg), self.scout_peers(pid)))), recap=recap,
+                            warning="\n".join(filter(None, (usage_warning(Brain.cached_usage(), threads), usage_line(self.cfg), self.scout_peers(pid),
+                                                     events.told(events.records(folder)) if attended else ""))), recap=recap,
                             shows=previews(folder))
 
     def thread_changed(self, pid: str, thread: dict) -> None:
@@ -4531,11 +4567,12 @@ class Hub:
             return
         self.post_project(project)
         kind = push_kind(thread)
-        if kind == "review" and effective_rules(project)["land"] == "does":
+        lands = effective_rules(self.triggers.ruled(project))["land"]
+        if kind == "review" and lands == "does":
             kind = "done"  # the scout merges it itself: nothing for the user to review
         pt = self.threads.get(pid)
         if should_push((project.get("settings") or {}).get("notify", "needs_you"), kind, thread.get("last_stop") or ""):
-            ready = thread["state"] == "ready_for_review" and bool(thread.get("branch")) and effective_rules(project)["land"] == "asks"
+            ready = thread["state"] == "ready_for_review" and bool(thread.get("branch")) and lands == "asks"
             shown = last_preview(self.projects.root / pid, thread["id"])  # what it last showed of its work, on the notification
             self.push(project["title"], stop_line(thread)[0], project.get("chat") or "", project=pid, thread=thread["id"],
                       kind="scout", **({"category": "land"} if ready else {}),  # finished with a branch: Land on the notification
@@ -4634,6 +4671,7 @@ class Hub:
                     pt.restore()
                 if pt.unreported():
                     self.report_soon(project["id"], delay=5.0)
+        self.triggers.restore()
 
     # -- projects (projects.py): a goal, a folder and instructions around one chat
     def project_chat(self, project: dict):
@@ -4669,6 +4707,7 @@ class Hub:
                 pt.resume()
             elif was == "archived" and now == "active":
                 self.log(f"project {project['id']}: brought back")
+        self.triggers.project_saved(project, before)
         chat = self.project_chat(project)
         if chat is not None:
             if now != "active":
@@ -4748,6 +4787,7 @@ class Hub:
         if (task := self.schedule.for_project(pid)) is not None:
             self.schedule.delete(task["id"])
             self.post({"type": "scheduled"})
+        self.triggers.forget(pid)
         # A chat may have opened since the delete request, while we were removing worktrees.
         with self._project_chat_lock:
             deleted = self.projects.delete(pid)
@@ -6448,7 +6488,7 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.delete("/watches/{wid}", dependencies=[Depends(bearer)])
     async def watches_delete(wid: str) -> dict:
-        if not hub.watches.delete(wid):
+        if (hub.watches.get(wid) or {}).get("project") or not hub.watches.delete(wid):
             raise HTTPException(status_code=404, detail="no such watch")
         hub.post({"type": "watches"})
         return {"ok": True}
@@ -6678,6 +6718,138 @@ def create_app(hub: Hub) -> FastAPI:
         hub.post_project(project)
         return hub.view_project(project)
 
+    # -- what wakes a scout besides its schedule (events.py, triggers.py)
+    def trigger_or_404(project: dict, tid: str) -> dict:
+        t = hub.triggers.get(project["id"], tid)
+        if t is None:
+            raise HTTPException(status_code=404, detail="no such trigger")
+        return t
+
+    @app.get("/projects/{ref}/triggers", dependencies=[Depends(bearer)])
+    async def triggers_list(ref: str) -> list[dict]:
+        return hub.triggers.list(project_or_404(ref)["id"])
+
+    @app.post("/projects/{ref}/triggers", dependencies=[Depends(bearer)])
+    async def triggers_add(ref: str, body: dict) -> dict:
+        """A new trigger (events.clean): {on: check|github|webhook, title, ask?, gather?, work?} and for a check {cmd | url, every?,
+        when?, pattern?, confirm?}, for GitHub {events: issues|ci, repo?, label?, from?, branch?}, for a webhook {only?, key?,
+        secret_in_url?}. A webhook's answer has its `path` and, this once, its `secret`."""
+        project = project_or_404(ref)
+        try:
+            made = await asyncio.to_thread(hub.triggers.add, project, body)
+        except (TypeError, ValueError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        hub.post_project(project)
+        return made
+
+    @app.post("/projects/{ref}/triggers/{tid}", dependencies=[Depends(bearer)])
+    async def triggers_edit(ref: str, tid: str, body: dict) -> dict:
+        """Change a trigger: any of the fields it was made with, or {enabled} to pause it or let it carry on."""
+        project = project_or_404(ref)
+        t = trigger_or_404(project, tid)
+        try:
+            made = await asyncio.to_thread(hub.triggers.edit, project, t["id"], body)
+        except (TypeError, ValueError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        hub.post_project(project)
+        return made
+
+    @app.delete("/projects/{ref}/triggers/{tid}", dependencies=[Depends(bearer)])
+    async def triggers_remove(ref: str, tid: str) -> dict:
+        project = project_or_404(ref)
+        hub.triggers.remove(trigger_or_404(project, tid)["id"])
+        hub.post_project(project)
+        return {"ok": True}
+
+    @app.post("/projects/{ref}/triggers/{tid}/test", dependencies=[Depends(bearer)])
+    async def triggers_test(ref: str, tid: str) -> dict:
+        """A real look at a made-up event; it counts towards the day's limit. 409 when none can be had now."""
+        project = project_or_404(ref)
+        t = trigger_or_404(project, tid)
+        try:
+            return hub.triggers.test(project, t)
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+
+    @app.post("/projects/{ref}/triggers/{tid}/secret", dependencies=[Depends(bearer)])
+    async def triggers_secret(ref: str, tid: str) -> dict:
+        """A new secret for a webhook: {path, secret}. The old one stops at once."""
+        t = trigger_or_404(project_or_404(ref), tid)
+        try:
+            return {"path": f"/hooks/{t['id']}", "secret": hub.triggers.rotate(t["id"]), "secret_in_url": bool(t.get("secret_in_url"))}
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+
+    @app.get("/projects/{ref}/events", dependencies=[Depends(bearer)])
+    async def events_list(ref: str, limit: int = 50) -> list[dict]:
+        """What its triggers brought, newest first, as cards (events.card)."""
+        from vision import events
+
+        recs = events.records(hub.projects.root / project_or_404(ref)["id"])
+        return [events.card(r) for r in reversed(recs[-max(1, min(limit, 200)):])]
+
+    def event_or_404(project: dict, eid: str) -> dict:
+        from vision import events
+
+        rec = next((r for r in events.records(hub.projects.root / project["id"]) if r["id"] == eid), None)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="no such event")
+        return rec
+
+    @app.get("/projects/{ref}/events/{eid}", dependencies=[Depends(bearer)])
+    async def events_get(ref: str, eid: str) -> dict:
+        """One card with `details`: the raw events behind it, each {at, text, data, times}. Text from outside: show it as it is."""
+        from vision import events
+
+        rec = event_or_404(project_or_404(ref), eid)
+        return {**events.card(rec), "details": [{"at": e["at"], "text": e["text"], "times": e.get("times") or 1,
+                                                 "data": e["data"] if isinstance(e.get("data"), str) else json.dumps(e.get("data"), indent=1, ensure_ascii=False)}
+                                                for e in rec.get("events") or []]}
+
+    @app.post("/projects/{ref}/events/{eid}/work", dependencies=[Depends(bearer)])
+    async def events_work(ref: str, eid: str) -> dict:
+        """Have the scout work on it: a turn in its chat under its leash and rules. Answers {chat}; 409 while it can't."""
+        project = project_or_404(ref)
+        rec = event_or_404(project, eid)
+        try:
+            return {"chat": await hub.triggers.work(project["id"], rec["id"])}
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+
+    @app.post("/projects/{ref}/events/{eid}/dismiss", dependencies=[Depends(bearer)])
+    async def events_dismiss(ref: str, eid: str) -> dict:
+        from vision import events
+
+        project = project_or_404(ref)
+        rec = hub.triggers.dismiss(project["id"], event_or_404(project, eid)["id"])
+        return events.card(rec) if rec else {}
+
+    async def take_call(request: Request, tid: str, secret: str, in_url: bool) -> Response:
+        """A webhook call. Its own secret is the only thing that opens it, and it opens nothing else. An unknown id, a wrong
+        secret and one sent the wrong way get the same answer, before the body is read."""
+        from vision.events import MAX_BODY, secret_ok
+
+        t = hub.triggers.call(tid)
+        if not secret_ok(t, secret) or (in_url and not t.get("secret_in_url")):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if hub.triggers.too_many(t["id"]):
+            raise HTTPException(status_code=429, detail="too many calls")
+        raw = b""
+        async for piece in request.stream():
+            raw += piece
+            if len(raw) > MAX_BODY:
+                raise HTTPException(status_code=413, detail="too large")
+        hub.triggers.called(t, raw, request.headers.get("content-type", ""))
+        return Response(status_code=202)
+
+    @app.post("/hooks/{tid}")
+    async def hook(request: Request, tid: str) -> Response:
+        return await take_call(request, tid, bearer_token(request.headers) or "", in_url=False)
+
+    @app.post("/hooks/{tid}/{secret}")
+    async def hook_in_url(request: Request, tid: str, secret: str) -> Response:
+        return await take_call(request, tid, secret, in_url=True)
+
     @app.post("/projects/{ref}/open", dependencies=[Depends(bearer)])
     async def projects_open(ref: str) -> dict:
         """The project's chat, opened if it isn't (`vision project open` joins it next)."""
@@ -6857,12 +7029,14 @@ def create_app(hub: Hub) -> FastAPI:
         return await threads_tell(ref, tid, {**body, "direct": True})
 
     @app.post("/projects/{ref}/threads/{tid}/land", dependencies=[Depends(bearer)])
-    async def threads_land(ref: str, tid: str) -> dict:
+    async def threads_land(ref: str, tid: str, body: dict | None = None) -> dict:
         """Merge a finished thread's pull request, or with none its branch into the project folder's current branch,
         and close it. 409 with why when it can't (uncommitted changes, a conflict, failed checks: everything is left as it was)."""
         project = project_or_404(ref)
         pt = hub.project_threads(project)
         thread = thread_or_404(pt, tid)
+        if (body or {}).get("by") == "coordinator" and not hub.triggers.may_land(project["id"]):
+            raise HTTPException(status_code=409, detail="an event started this work, so merging it is the user's: leave it for review")
         try:
             thread = await run_off_loop(pt.land, thread["id"])
         except ValueError as e:

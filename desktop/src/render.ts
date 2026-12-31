@@ -36,6 +36,7 @@ export interface Msg {
   from?: number;            // the part of a running reply after a message sent into it: how many characters came before
   images?: string[];
   picture?: string;         // a note with a picture: a scout thread showing its work so far (a file on the Vision computer)
+  event?: Json;             // a note that is an event's card (events.ts): it and `text` hold strangers' words, plain text only
   shellRunning?: boolean;   // a `!` command: still running,
   shellOutput?: string;     // what it printed (the end of it),
   shellCode?: number | null; // and how it exited (null: stopped)
@@ -47,6 +48,7 @@ export interface MsgActions {
   signIn?: (provider: string) => void;
   readAloud?: (m: Msg) => void;
   stopShell?: () => void;
+  event?: (card: Json) => HTMLElement | null; // a scout's event drawn as its card; null: its text is all there is
   editable?: (m: Msg) => boolean;          // a sent message that can be edited and sent again…
   resend?: (m: Msg, text: string) => void; // …as a new chat branched from it
 }
@@ -579,6 +581,8 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
     return box;
   }
   if (m.role === "note") {
+    const card = m.event && actions.event?.(m.event);
+    if (card) { box.append(card); return box; }
     box.append(el("div", "note-text", m.text));
     if (m.picture) box.append(picture(m.picture, m.text, "picture preview"));
     return box;

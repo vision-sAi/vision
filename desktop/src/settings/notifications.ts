@@ -14,7 +14,7 @@ const KINDS: [Kind, string, string][] = [
   ["replies", "Replies", "A reply finishes, a scheduled prompt's too, while you're in another window."],
   ["asks", "Questions", "A chat asks you something."],
   ["review", "Finished work", "An agent's thread is ready for you to review."],
-  ["reports", "Scout reports", "A scout reports back from a scheduled run."],
+  ["reports", "Scout reports", "A scout reports back from a scheduled run, or something it watches needs you."],
 ];
 
 interface Prefs { off: Kind[]; sound: boolean; quiet: { on: boolean; from: string; to: string } }

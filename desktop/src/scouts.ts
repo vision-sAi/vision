@@ -7,6 +7,8 @@ import * as agents from "./agents";
 import { Mood, Scout, TRAITS, buddy } from "./buddy";
 import { icon } from "./icons";
 import { Json, el, placeFixed } from "./render";
+import { sheetPage } from "./settings/ui";
+import * as triggers from "./triggers";
 
 export interface ScoutsHost {
   http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
@@ -20,6 +22,8 @@ export interface ScoutsHost {
   pickFolder: (anchor: HTMLElement, pick: (path: string, label: string) => void) => void;
   /** The All activity board. */
   showBoard: () => void;
+  /** The address of the computer this window talks to. */
+  address: () => string;
   /** Something the page shows changed (draw the header and the sidebar again). */
   changed: () => void;
 }
@@ -45,6 +49,7 @@ function keptBuddy(where: string, p: Json, mood: Mood, size: number, opts: { sti
 
 export function setHost(h: ScoutsHost) {
   host = h;
+  triggers.setHost({ http: h.http, toast: h.toast, address: h.address, project });
 }
 
 export function setCurrent(pid: string | null) {
@@ -146,7 +151,8 @@ function reviewCount(p: Json, threads = agents.threadsOf(p.id)): number {
 }
 
 /** What a scout is up to, in a word or two, and its colour: `busy` (violet) while it works, `done` (green)
- * when it has work to review or found or landed something, `failed`, or `quiet`. */
+ * when it has work to review or found or landed something, `look` (amber) when something it watches needs a look, `failed`,
+ * or `quiet`. */
 export function stateOf(p: Json): [string, string] {
   if (isRetired(p)) return ["retired", "quiet"];
   if (agents.disconnected()) return ["Reconnecting…", "quiet"];
@@ -160,6 +166,8 @@ export function stateOf(p: Json): [string, string] {
   if (threads.some(t => t.state === "ready_for_review" && /conflict/i.test(t.note || "")))
     return ["Blocked · merge conflict", "failed"];
   if (reviews) return [reviews + " to review", "done"];
+  if (p.events?.needs) return ["Needs a look", "look"];
+  if (p.events?.running) return ["Looking into something", "busy"];
   if (threads.some(t => t.retry_at && t.state === "working")) return ["Paused · usage limit", "quiet"];
   if (threads.some(t => t.state === "ready_for_review")) return ["With scout", "busy"];
   const latest = threads[0];
@@ -172,6 +180,9 @@ export function stateOf(p: Json): [string, string] {
     return ["Blocked", "failed"];
   }
   if (p.checkin?.schedule?.next_run) return [nextWords(p.checkin.schedule.next_run), "quiet"];
+  const watching: number = p.watching ?? p.triggers ?? 0;  // its triggers that are switched on, the paused ones left out
+  if (watching && p.leash !== "on_call")  // on call, nothing wakes it
+    return [watching === 1 ? "Watching 1 thing" : `Watching ${watching} things`, "quiet"];
   if (threads.length && threads.every(t => t.state === "resolved") && threads.some(t => t.landed))
     return ["Done", "done"];
   return ["Idle", "quiet"];
@@ -472,17 +483,9 @@ function openSheet(title: string, ...classes: string[]) {
   card.classList.remove("set-paged");
   card.classList.add("scout-sheet", ...classes);
   const close = () => { sheet.hidden = true; card.classList.remove("scout-sheet", ...classes); };
-  const head = el("div", "set-head");
-  const x = el("button", "icon-btn");
-  x.append(icon("X", 16));
-  x.onclick = close;
-  head.append(el("h2", "", title), x);
-  const body = el("div", "set-body scout-form"), foot = el("div", "scout-foot");
-  const error = el("p", "error small");
-  error.hidden = true;
-  foot.append(error);
+  const { head, body, foot, fail } = sheetPage(title, close);
+  body.classList.add("scout-form");
   card.replaceChildren(head, body, foot);
-  const fail = (text: string) => { error.hidden = false; error.textContent = text; };
   return { body, foot, close, fail, show: () => { sheet.hidden = false; } };
 }
 
@@ -546,7 +549,7 @@ function backupEditor(p: Json) {
   } };
 }
 
-/** Edit scout: its task, goal (with when it runs), where it stops, name and look, and what it remembers.
+/** Edit scout: its task, goal (with when it runs), what else wakes it, where it stops, name and look, and what it remembers.
  * A scout stays in its folder. */
 function openEdit(p: Json) {
   const { body, foot, close, fail, show } = openSheet("Edit scout");
@@ -573,6 +576,8 @@ function openEdit(p: Json) {
     goal.after(line);
     refresh();
   }
+  const wakes = triggers.section(p);
+  if (wakes) body.append(wakes);
   const backups = backupEditor(p);
   body.append(waitSwitch(waits(leash), (on) => (leash = leashOf(on))), threadsRow(limit, (n) => (threads = n)),
     backups.box, lookEditor(() => look, "proud", (part) => Object.assign(look, part)).box, field("Remembers", memoryEditor(p)));
@@ -729,12 +734,6 @@ async function fillInbox() {
   for (const n of items) box.append(inboxRow(n));
 }
 
-/** "15m", "2h", "3d". */
-function ago(ts: number): string {
-  const s = Math.max(0, Date.now() / 1000 - ts);
-  return s < 3600 ? `${Math.max(1, Math.round(s / 60))}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
-}
-
 function inboxRow(n: Json): HTMLElement {
   const row = el("div", "inbox-row");
   const open = () => {
@@ -746,7 +745,7 @@ function inboxRow(n: Json): HTMLElement {
   row.append(buddy({ hue: n.hue, trait: n.trait }, "proud", 24, { still: true }));
   const text = el("div", "inbox-text");
   const top = el("div", "inbox-lead");
-  top.append(el("b", "", `${n.name} finished “${n.title}”`), el("span", "inbox-when", ago(n.at)));
+  top.append(el("b", "", `${n.name} finished “${n.title}”`), el("span", "inbox-when", agents.shortAgo(n.at)));
   text.append(top, el("div", "inbox-detail", n.text));
   const actions = el("div", "inbox-actions");
   if (n.can_apply && agents.waitsForReview(project(n.project))) {

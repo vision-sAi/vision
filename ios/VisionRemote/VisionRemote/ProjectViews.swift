@@ -193,8 +193,11 @@ enum ScoutWords {
     static func line(_ project: ProjectInfo, counts: [String: Int]) -> String {
         let n = reviews(counts)
         if n > 0 { return "\(n) to review" }
+        if project.events?.needs ?? 0 > 0 { return "Needs a look" }
         if project.isPaused { return "Paused" }
         if project.checkin?.running != nil { return "Working" }
+        // A look runs beside its work, which says more.
+        if project.events?.running == true, !["focused", "curious"].contains(project.mood) { return "Looking into something" }
         switch project.mood {
         case "worried": return "Something failed"
         case "focused": return "Working"
@@ -202,9 +205,29 @@ enum ScoutWords {
         case "proud": return "Merged something"
         default: break
         }
-        if project.leash == "on_call" { return "Resting" }
-        if let next = project.checkin?.schedule?.nextRun { return when(next) }
-        return "Resting"
+        if project.leash != "on_call", project.watching ?? project.triggers ?? 0 == 0, let next = project.checkin?.schedule?.nextRun { return when(next) }
+        return idle(project)
+    }
+
+    /// A scout with nothing to do: what it watches meanwhile. One that is on call isn't woken by its triggers.
+    static func idle(_ project: ProjectInfo) -> String {
+        guard let n = project.watching ?? project.triggers, n > 0, project.leash != "on_call" else { return "Resting" }
+        return "Watching \(n) thing\(n == 1 ? "" : "s")"
+    }
+
+    /// "14:32" as this phone writes times, with the day when it wasn't today.
+    static func clock(_ ts: Double) -> String {
+        let at = Date(timeIntervalSince1970: ts)
+        let time = at.formatted(date: .omitted, time: .shortened)
+        if Calendar.current.isDateInToday(at) { return time }
+        let recent = Date().timeIntervalSince(at) < 6 * 86400
+        return (recent ? at.formatted(.dateTime.weekday(.abbreviated)) : at.formatted(.dateTime.day().month(.abbreviated))) + " " + time
+    }
+
+    /// Why something about an event or a trigger couldn't be done: the machine's own words when it gave any.
+    static func explain(_ error: Error) -> String {
+        if case ClientError.http(let code, let detail) = error, code != 401, !detail.isEmpty { return detail }
+        return SettingsView.explain(error)
     }
 
     /// "In 40 min", "At 14:00", "8:00 tomorrow", "Mon 9:00".
@@ -310,6 +333,340 @@ struct ScoutWaitToggle: View {
             }
         }
         .accessibilityIdentifier("scout-wait")
+    }
+}
+
+// MARK: - what wakes a scout
+
+/// Something that woke a scout, in its chat: what it is, what was found, what it needs from you, and what to do about
+/// it. Every word but the labels may be a stranger's, so all of it goes through Text(verbatim:): no markdown, no links.
+struct ScoutEventCard: View {
+    let event: ScoutEvent
+    /// Held, not observed, as MessageBubble holds it.
+    let client: VisionClient
+    @Environment(\.theme) private var theme
+    /// The button whose call is under way.
+    @State private var asked: Ask?
+    @State private var error: String?
+    @State private var pausedTrigger = false
+    @State private var showingDetails = false
+
+    private enum Ask { case work, dismiss, pause }
+
+    private var name: String {
+        client.projects.first { $0.id == event.project }.map(\.scout.name).flatMap { $0.isEmpty ? nil : $0 } ?? "the scout"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: event.test ? "Test · " + event.title : event.title)
+                        .themeFont(.footnote, weight: .medium)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if event.at > 0 {
+                        Text(verbatim: ScoutWords.clock(event.at) + (event.count > 1 ? " · \(event.count) times" : ""))
+                            .themeFont(.footnote)
+                            .monospacedDigit()
+                    }
+                }
+                .foregroundStyle(.secondary)
+                Text(verbatim: event.headline)
+                    .themeFont(.body, weight: .semibold)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(Array(event.found.prefix(5).enumerated()), id: \.offset) { _, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: "•").foregroundStyle(.secondary).accessibilityHidden(true)
+                        Text(verbatim: line)
+                    }
+                    .themeFont(.subheadline)
+                }
+                if !event.needsUser.isEmpty { said("Needs you", event.needsUser, strong: true) }
+                if !event.suggest.isEmpty { said("Suggested", event.suggest) }
+                if !event.why.isEmpty {
+                    Text(verbatim: event.why).themeFont(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(standing, id: \.self) { line in
+                    Text(verbatim: line).themeFont(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .opacity(event.state == "dismissed" ? 0.55 : 1)
+            if event.state == "needs" {
+                Button { act(.work) { try await client.work(on: event) } } label: {
+                    label("Have \(name) work on it", busy: asked == .work)
+                        .foregroundStyle(.white)
+                        .background(theme.accent ?? Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            // One row when it fits, else one under another (large type).
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { quiet }
+                VStack(alignment: .leading, spacing: 8) { quiet }
+            }
+            if let error {
+                Text(verbatim: error)
+                    .themeFont(.footnote)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("event-error")
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("event-card")
+        .disabled(asked != nil)
+        .sheet(isPresented: $showingDetails) {
+            ScoutEventDetails(event: event, client: client)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    /// Where it stands, in Vision's words: over, back again, or with the scout.
+    private var standing: [String] {
+        var lines: [String] = []
+        if event.again > 0 { lines.append("Down again at " + ScoutWords.clock(event.again)) }
+        if event.back > 0 { lines.append("Back to normal at " + ScoutWords.clock(event.back)) }
+        switch event.state {
+        case "working": lines.append((name == "the scout" ? "The scout" : name) + " is on it")
+        case "looking": lines.append("Looking into it")
+        case "dismissed": lines.append("Dismissed")
+        case "back" where event.back == 0: lines.append("Back to normal")
+        default: break
+        }
+        return lines
+    }
+
+    private func said(_ label: String, _ words: String, strong: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: label)
+                .themeFont(.footnote, weight: .semibold)
+                .foregroundStyle(strong ? theme.accent ?? Color.accentColor : Color.secondary)
+            Text(verbatim: words).themeFont(.subheadline)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var quiet: some View {
+        if event.state == "needs" {
+            quietButton("Dismiss", .dismiss) { try await client.dismiss(event) }
+            if !event.trigger.isEmpty, !pausedTrigger {
+                quietButton("Pause this trigger", .pause) {
+                    try await client.setTrigger(project: event.project, id: event.trigger, enabled: false)
+                    pausedTrigger = true
+                    client.toast = "Trigger paused"
+                }
+            }
+        }
+        Button { showingDetails = true } label: { quietLabel("Details", busy: false) }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows the raw data behind it")
+    }
+
+    private func quietButton(_ words: String, _ ask: Ask, _ call: @escaping () async throws -> Void) -> some View {
+        Button { act(ask, call) } label: { quietLabel(words, busy: asked == ask) }
+            .buttonStyle(.plain)
+    }
+
+    private func quietLabel(_ words: String, busy: Bool) -> some View {
+        Text(verbatim: words)
+            .themeFont(.footnote, weight: .medium)
+            .foregroundStyle(.secondary)
+            .opacity(busy ? 0 : 1)
+            .overlay { if busy { ProgressView().controlSize(.mini) } }
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 32)
+            .background(Capsule().fill(Color.primary.opacity(0.08)))
+            .contentShape(Capsule())
+    }
+
+    private func label(_ words: String, busy: Bool) -> some View {
+        Text(verbatim: words)
+            .themeFont(.subheadline, weight: .semibold)
+            .multilineTextAlignment(.center)
+            .opacity(busy ? 0 : 1)
+            .overlay { if busy { ProgressView().controlSize(.small).tint(.white) } }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .contentShape(Capsule())
+    }
+
+    /// One thing at a time; what couldn't be done is said on the card.
+    private func act(_ ask: Ask, _ call: @escaping () async throws -> Void) {
+        guard asked == nil else { return }
+        asked = ask
+        error = nil
+        Task {
+            do { try await call() } catch { self.error = ScoutWords.explain(error) }
+            asked = nil
+        }
+    }
+}
+
+/// What a card was made from, letter by letter: text from outside, in a plain view that opens and loads nothing.
+private struct ScoutEventDetails: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    let event: ScoutEvent
+    let client: VisionClient
+    @State private var details: [ScoutEventDetail]?
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if let details {
+                        Text(details.isEmpty ? "Nothing more was kept." : "This came from outside Vision. It is shown as it arrived.")
+                            .themeFont(.footnote)
+                            .foregroundStyle(.secondary)
+                        ForEach(Array(details.enumerated()), id: \.offset) { _, detail in row(detail) }
+                    } else if let error {
+                        Text(verbatim: error).themeFont(.footnote).foregroundStyle(.red)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                    }
+                }
+                .padding(16)
+            }
+            .background(theme.backgroundColor.ignoresSafeArea())
+            .navigationTitle("Details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Close")
+                }
+            }
+        }
+        .task {
+            do { details = try await client.eventDetails(event) } catch { self.error = ScoutWords.explain(error) }
+        }
+    }
+
+    private func row(_ detail: ScoutEventDetail) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: ([detail.at > 0 ? ScoutWords.clock(detail.at) : "", detail.text, detail.times > 1 ? "\(detail.times) times" : ""])
+                .filter { !$0.isEmpty }.joined(separator: " · "))
+                .themeFont(.subheadline, weight: .medium)
+            if !detail.data.isEmpty {
+                Text(verbatim: detail.data)
+                    .font(.system(.footnote, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .accessibilityIdentifier("event-data")
+            }
+        }
+    }
+}
+
+/// "Wakes up when" in a scout's sheet: each trigger, where it stands and a switch that pauses it. They are made and
+/// edited on the computer. Nothing is drawn until there are some.
+struct ScoutTriggerList: View {
+    @EnvironmentObject private var client: VisionClient
+    @Environment(\.theme) private var theme
+    let project: ProjectInfo
+    @State private var triggers: [ScoutTrigger] = []
+    @State private var showingAll = false
+    @State private var error: String?
+
+    private static let folded = 3
+
+    /// Asked again whenever the scout's view says something about them changed.
+    private var key: String {
+        "\(project.triggers ?? 0)|\(project.watching ?? 0)|\(project.events?.needs ?? 0)|\(project.events?.running ?? false)|\(project.status)|\(project.leash)|\(client.connection == .online)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !triggers.isEmpty {
+                Text("Wakes up when")
+                    .themeFont(.subheadline, weight: .semibold)
+                    .padding(.leading, 4)
+                    .accessibilityAddTraits(.isHeader)
+                VStack(spacing: 0) {
+                    ForEach(Array((showingAll ? triggers : Array(triggers.prefix(Self.folded))).enumerated()), id: \.element.id) { i, trigger in
+                        if i > 0 { Divider().padding(.leading, 14) }
+                        row(trigger)
+                    }
+                    if triggers.count > Self.folded, !showingAll {
+                        Divider().padding(.leading, 14)
+                        Button { showingAll = true } label: {
+                            Text("Show all \(triggers.count)")
+                                .themeFont(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .background(theme.surfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                Text("Add or edit these in the desktop app or with the vision trigger command.")
+                    .themeFont(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 4)
+            }
+            if let error {
+                Text(verbatim: error).themeFont(.footnote).foregroundStyle(.red).padding(.leading, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: key) { await load() }
+    }
+
+    private func row(_ trigger: ScoutTrigger) -> some View {
+        Toggle(isOn: Binding(get: { trigger.enabled }, set: { set(trigger, $0) })) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: trigger.title).themeFont(.body).lineLimit(2)
+                Text(verbatim: line(trigger))
+                    .themeFont(.footnote)
+                    .foregroundStyle(["down", "error"].contains(trigger.state) ? Color.orange : Color.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .disabled(client.connection != .online)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .accessibilityHint(trigger.enabled ? "Pauses it" : "Lets it carry on")
+        .accessibilityIdentifier("trigger-\(trigger.id)")
+    }
+
+    /// "Up · checked 2 min. ago", "Paused".
+    private func line(_ trigger: ScoutTrigger) -> String {
+        let said = trigger.line.prefix(1).uppercased() + trigger.line.dropFirst()
+        guard trigger.lastCheck > 0, !["paused", "asleep"].contains(trigger.state) else { return said }
+        return said + " · checked " + ThreadWords.ago(trigger.lastCheck)
+    }
+
+    private func load() async {
+        guard project.triggers ?? 0 > 0 else { triggers = []; return }
+        // Left as they were when it can't be reached: the sheet says so elsewhere.
+        if let list = try? await client.fetchTriggers(project: project.id) { triggers = list }
+    }
+
+    private func set(_ trigger: ScoutTrigger, _ on: Bool) {
+        guard let i = triggers.firstIndex(where: { $0.id == trigger.id }) else { return }
+        triggers[i].enabled = on
+        error = nil
+        Task {
+            do {
+                put(try await client.setTrigger(project: project.id, id: trigger.id, enabled: on))
+            } catch {
+                put(trigger)
+                self.error = ScoutWords.explain(error)
+            }
+        }
+    }
+
+    private func put(_ trigger: ScoutTrigger) {
+        if let i = triggers.firstIndex(where: { $0.id == trigger.id }) { triggers[i] = trigger }
     }
 }
 

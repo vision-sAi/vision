@@ -10,6 +10,7 @@ import com.vision.remote.core.Rewrite
 import com.vision.remote.core.ScoutPick
 import com.vision.remote.core.Account
 import com.vision.remote.core.Conversation
+import com.vision.remote.core.EventDetail
 import com.vision.remote.core.FolderListing
 import com.vision.remote.core.LibraryItem
 import com.vision.remote.core.MemoryFact
@@ -32,6 +33,7 @@ import com.vision.remote.core.SpeechStatus
 import com.vision.remote.core.Staleness
 import com.vision.remote.core.ThreadDiff
 import com.vision.remote.core.ThreadSummary
+import com.vision.remote.core.Trigger
 import com.vision.remote.core.UsageCard
 import com.vision.remote.core.with
 import com.vision.remote.core.VoiceSetup
@@ -828,6 +830,15 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     suspend fun projectMemory(id: String): List<String> = answer(get("projects/$id/memory")).strings("facts")
     suspend fun rememberIn(id: String, fact: String): List<String> = answer(post("projects/$id/memory", json("fact" to fact))).strings("facts")
     suspend fun forgetIn(id: String, at: Int): List<String> = answer(authorized("projects/$id/memory/${at + 1}").delete().build()).strings("facts")
+
+    /** What wakes it besides its schedule. */
+    suspend fun triggers(project: String): List<Trigger> = rows(get("projects/$project/triggers")).mapNotNull(Trigger::from)
+    suspend fun setTrigger(project: String, id: String, on: Boolean) { answer(post("projects/$project/triggers/$id", json("enabled" to on))) }
+
+    /** The raw events behind a card. The card itself changes by its `event` frame. */
+    suspend fun eventDetails(project: String, id: String): List<EventDetail> = EventDetail.list(answer(get("projects/$project/events/$id")))
+    suspend fun workOnEvent(project: String, id: String) { answer(post("projects/$project/events/$id/work", json())) }
+    suspend fun dismissEvent(project: String, id: String) { answer(post("projects/$project/events/$id/dismiss", json())) }
 
     suspend fun threads(project: String) = talk.keepAll(project, rows(get("projects/$project/threads")).mapNotNull { ProjectThread.from(it, project) })
     suspend fun thread(project: String, id: String) = keptThread(get("projects/$project/threads/$id"), project)

@@ -104,6 +104,7 @@ private fun Overview(client: VisionClient, state: ChatsState, project: Project, 
             Chip("Settings", false) { onGo(Within.Settings) }
         }
     }
+    if (project.triggers > 0) WakesUpWhen(client, project)
     val threads = state.threads[project.id].orEmpty()
     if (project.id !in state.listed && threads.isEmpty()) return@PageBody Loaded(load, Modifier.padding(top = 20.dp)) {}
     if (threads.isEmpty()) return@PageBody Nothing("No threads yet", "Talk to ${project.name} in the chat and it starts them, or start one yourself.")

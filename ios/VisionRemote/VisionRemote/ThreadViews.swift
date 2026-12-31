@@ -324,17 +324,24 @@ struct ProjectSheet: View {
         }
     }
 
+    private var noThreads: some View {
+        ProjectEmptyState(icon: "bubble.left.and.bubble.right", text: "No threads yet") {
+            Button("New thread") { starting = true }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .disabled(client.connection != .online)
+        }
+    }
+
     @ViewBuilder private var threadList: some View {
-        if all.isEmpty {
-            ProjectEmptyState(icon: "bubble.left.and.bubble.right", text: "No threads yet") {
-                Button("New thread") { starting = true }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .disabled(client.connection != .online)
-            }
+        let woken = project.flatMap { $0.triggers ?? 0 > 0 ? $0 : nil }   // it has triggers: they come first
+        if all.isEmpty, woken == nil {
+            noThreads
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
+                    if let woken { ScoutTriggerList(project: woken) }
+                    if all.isEmpty { noThreads.padding(.top, 40) }
                     ForEach(groups, id: \.0) { name, threads in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {

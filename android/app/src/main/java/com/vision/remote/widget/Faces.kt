@@ -47,6 +47,7 @@ import com.vision.remote.core.ThreadSummary
 import com.vision.remote.core.UsageCard
 import com.vision.remote.core.WidgetData
 import com.vision.remote.core.dayAndTime
+import com.vision.remote.core.needYou
 import com.vision.remote.core.shortTime
 import com.vision.remote.core.toReview
 import com.vision.remote.core.upFor
@@ -150,7 +151,7 @@ fun ScoutsFace(glimpse: Glimpse) {
         if (data == null) return@Card Trouble("Scouts", Icons.Sparkles, glimpse)
         if (data.scouts.isEmpty()) return@Card Threads(data.threads, glimpse)
         val needs = data.scouts.sumOf { it.needs }
-        Head("Scouts", Icons.Sparkles, glimpse) { if (needs > 0 && glimpse.problem == null) Words(toReview(needs), 11.sp, green, bold = true) }
+        Head("Scouts", Icons.Sparkles, glimpse) { if (needs > 0 && glimpse.problem == null) Words(if (data.scouts.any { it.line == "needs a look" }) needYou(needs) else toReview(needs), 11.sp, green, bold = true) }
         Gap()
         if (wide()) Row(GlanceModifier.fillMaxWidth()) {
             for (scout in data.scouts.take(4)) Column(GlanceModifier.defaultWeight().opens(Destination.Project(scout.id)), horizontalAlignment = Alignment.CenterHorizontally) {

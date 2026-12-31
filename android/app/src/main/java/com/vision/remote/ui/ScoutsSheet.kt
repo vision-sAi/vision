@@ -136,7 +136,8 @@ fun ScoutState(scout: Project, state: ChatsState, style: TextStyle) = Row(horizo
         Text("·", color = LocalPanes.current.faint, style = style)
     }
     Text(
-        scout.line(counts, ZonedDateTime.now()), Modifier.weight(1f, fill = false), if (reviews(counts) > 0) LocalPanes.current.green else quiet,
+        scout.line(counts, ZonedDateTime.now()), Modifier.weight(1f, fill = false),
+        if (reviews(counts) > 0) LocalPanes.current.green else if (scout.toLookAt > 0) LocalPanes.current.waiting else quiet,
         maxLines = 1, overflow = TextOverflow.Ellipsis, style = style,
     )
 }

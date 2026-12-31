@@ -148,6 +148,10 @@ allow_tools = []
 # What scouts may do on their own when a scout hasn't set its own rule, per action (land, publish, send,
 # destructive): "does", "asks" or "never", e.g. { publish = "asks" }. Left out, it follows the scout's leash.
 scout_rules = {}
+# How many events a scout's triggers may have looked into in any 24 hours, one scout and all of them together. Each look is a
+# short model run on your subscription; 0 turns them off, and a trigger then tells you the plain facts.
+events_per_day = 10
+events_per_day_all = 25
 # Directory Vision works in. Empty = the directory you launch `vision` from.
 workdir = ""
 # A file of instructions for the folder Vision works in: this name is looked for in the working directory
@@ -603,6 +607,8 @@ class BrainConfig:
     allow_tools: list[str] = field(default_factory=list)
     # Scouts' rule per action (projects.ACTIONS: does | asks | never) over the leash's default; a scout's own wins.
     scout_rules: dict = field(default_factory=dict)
+    events_per_day: int = 10  # looks at events, a scout (triggers.py); 0 = none
+    events_per_day_all: int = 25  # …and all scouts together
     workdir: str = ""
     # The per-folder instructions file looked for from the working directory upwards; "" = none.
     folder_instructions: str = ".vision.md"

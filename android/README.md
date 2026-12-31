@@ -8,6 +8,8 @@ coming up, the voice, and what new chats start on.
 Scouts are in the drawer, listed by their task: what they are up to, finished work to review, and every thread. A new
 one starts as soon as it is sent, and only repeats if you say when. So are the Library and usage, and earlier
 conversations are the clock beside its Chats title.
+What woke a scout (a check, GitHub, a webhook) shows as a card in its chat, and its page lists what wakes it, with a switch
+to pause each. Adding those is for the desktop app or `vision trigger`.
 It needs Android 9 or newer.
 
 It can also do without the computer: a model on the phone itself answers there (below).

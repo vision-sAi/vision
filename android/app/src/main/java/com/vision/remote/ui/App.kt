@@ -533,7 +533,7 @@ private fun Transcript(state: ChatsState, client: VisionClient, room: PaddingVal
             verticalArrangement = Arrangement.spacedBy(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             items(messages, key = { it.id }, contentType = { it.role }) {
-                Box(Modifier.widthIn(max = 720.dp).fillMaxWidth()) { MessageRow(it, client) }
+                Box(Modifier.widthIn(max = 720.dp).fillMaxWidth()) { MessageRow(it, client, state.project) }
             }
         }
         FootFade(room.calculateBottomPadding())

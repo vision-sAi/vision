@@ -220,6 +220,10 @@ ACTIONS: dict[str, dict] = {
         "defaults": {"checkins": "asks", "autonomous": "asks"},
     },
 }
+# What would let a scout loosen its own rules, or have Vision run for it what they forbid. No setting changes these: the user
+# is asked when they're in the chat, and on its own the scout skips them.
+SELF_RULES = ["Bash(vision project set:*)", "Bash(vision project edit:*)", "Bash(vision watch:*)", "Bash(vision config set:*)",
+              *(f"Bash(vision trigger {verb}:*)" for verb in ("add", "edit", "pause", "resume", "remove", "test", "secret"))]
 # The scout's own `rm -r` rules, asked only when a path is outside its folder. Spelt `prefix *` (the same rule to
 # Claude Code as `prefix:*`) so they never pass for one of the user's own [brain] rules, which always ask.
 RM_RULES = ("Bash(rm -rf *)", "Bash(rm -fr *)", "Bash(rm -r *)")
@@ -359,7 +363,7 @@ def opens_pr(command: str) -> bool:
 
 def rule_patterns(project: dict | None, who: str = "thread") -> tuple[list[str], list[str]]:
     """(ask, deny) permission rules for the project's coordinator (`who` "coordinator") or its threads."""
-    ask: list[str] = []
+    ask: list[str] = list(SELF_RULES)
     deny: list[str] = []
     for action, choice in effective_rules(project).items():
         patterns = [r for r in ACTIONS[action]["patterns"] if r != LAND_RULE or who == "coordinator"]
@@ -933,7 +937,8 @@ def rules_text(project: dict | None) -> str:
                      "they're away: skip it, don't work around it, do the rest and list it in your report")
     if said["never"]:
         parts.append("never: " + "; ".join(said["never"]) + " (refused outright)")
-    return ("Rules (Vision enforces them): " + "; ".join(parts) + ". Editing files on a thread's own branch, running tests and "
+    return ("Rules (Vision enforces them): " + "; ".join(parts) + ". Your own settings, watches and triggers (`vision project set`, "
+            "`vision watch`, `vision trigger`) are the user's too. Editing files on a thread's own branch, running tests and "
             "committing there are always fine.")
 _UPDATES = {
     "all": "Updates are `all`: after a report, tell the user briefly what came back and what you did about it.",
@@ -1159,12 +1164,15 @@ def unwrap_turn(text: str) -> tuple[str, str]:
     or a check-in, else ("user", the text without the project
     status block). A /goal turn: vision/goal.py, and one that carries a cut-off reply on: vision/carry.py."""
     from vision import carry, goal
+    from vision.events import work_note
 
     text = strip_status(text)
     if text.startswith(CHECKIN_PREFIX):
         return "note", checkin_note(text)
     if text.startswith(APPROVAL_PREFIX):
         return "note", text[len(APPROVAL_PREFIX):].split("\n", 1)[0].strip()
+    if (note := work_note(text)) is not None:
+        return "note", note
     note = report_note(text)
     if note is None and (turn := goal.unwrap(text)):
         return turn
