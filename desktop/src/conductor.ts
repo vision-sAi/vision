@@ -332,8 +332,8 @@ function standing(copy: Json, older: boolean): Stand {
   const now = live(copy.id), item = now ? { ...copy, ...now } : copy;
   const here = saidOf(item);
   const line = (text: string, glyph: Stand["glyph"] = "Check"): Stand => ({ open: false, item, text, glyph });
-  if (older && !copy.settled) return line("More on this below", "ChevronDown");
   if (here && here !== "later") return line(here, here === "Trying again" ? "ring" : "Check");
+  if (older && !copy.settled) return line("More on this below", "ChevronDown");
   const waits = ["merge", "question", "failed", "asking"].includes(item.state);
   if (copy.settled && !(now && waits)) return line(copy.settled, /^(closed|stopped)/i.test(copy.settled) ? "X" : "Check");
   if (waits) return putOff(item) && !reopened.has(copy.id) ? line("Not yet", "Clock") : { open: true, item, text: "", glyph: "Check" };

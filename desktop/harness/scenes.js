@@ -1248,6 +1248,19 @@
       { run: () => window.__frame(STAND({ needs: [LOGIN()] })) },
       { wait: 200, check: "answered from the phone meanwhile, the panel is back at the list", fn: () => panelSections().startsWith("Needs you 1,") },
     ] },
+    conductorrepeat: { size: "1440,900", ...withConductor(), history: { ...HISTORY, co: [...TALK, { role: "user", text: "Anything still open?" },
+        { role: "assistant", text: "The login bug still waits for you.", duration_ms: 2600, cards: [LOGIN()] }] }, http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({ ok: true }, 60) }), steps: [
+      { wait: 500, check: "a job that came up twice is dealt with where it came up last", fn: () => { const [a, b] = document.querySelectorAll('.cond-card[data-id="job:co/w1"]'); return a.textContent === "Website: Login bugMore on this below" && buttonsIn(b) === "Merge,See the changes,Not yet"; } },
+      { run: () => pressIn([...document.querySelectorAll('.cond-card[data-id="job:co/w1"]')][1], "Merge") },
+      { wait: 200, check: "merged, both say so", fn: () => { const [a, b] = document.querySelectorAll('.cond-card[data-id="job:co/w1"]'); return a.textContent.endsWith("Merged") && b.textContent.endsWith("Merged"); } },
+    ] },
+    conductorhandover: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "GET chats/co/agents/d1": WORKER("d1", { title: "Smaller receipts", state: "finished", merged: true, gone: true, began_at: 0, worked_s: 840, summary: "Receipts are a third of their size." }),
+        "POST chats/co/agents/d1/tell": () => WORKER("w9", { title: "Smaller receipts", steps: [], activity: "" }), "GET chats/co/agents/w9": WORKER("w9", { title: "Smaller receipts", steps: [], activity: "" }) }), steps: [
+      { wait: 500, run: () => openPanelRow("Smaller receipts") },
+      { wait: 200, check: "one that is done keeps its report, and takes more to do", fn: () => panel(".act-status b").textContent === "Merged" && panel(".act-report").textContent.startsWith("Receipts are a third") && !panel(".act-acts button") },
+      { type: [".act-tell textarea", "Make the thumbnails smaller too"] }, { key: [".act-tell textarea", "Enter"] },
+      { wait: 200, check: "its work goes to a new worker, and the page goes with it", fn: () => panel(".act-status b").textContent === "Working" && panel("h2").textContent === "Smaller receipts" && panel(".act-said").textContent.startsWith("Make the thumbnails smaller too") && buttonsIn(panel(".act-acts")).endsWith("Stop") },
+    ] },
     conductorchanges: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({ ok: true }, 60) }), steps: [
       { wait: 500, run: () => { const b = [...cardOf("job:co/w1").querySelectorAll("button")][1]; b.focus(); b.click(); } },
       { wait: 300, check: "the changes open where there is room to read them", fn: () => document.querySelector(".changes-page h2").textContent === "Website: Login bug" && document.querySelectorAll(".changes-page .change-file[open]").length === 2 && document.querySelectorAll(".changes-page .diff-row").length > 8 },
