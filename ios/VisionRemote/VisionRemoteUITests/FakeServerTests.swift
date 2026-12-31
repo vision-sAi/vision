@@ -1102,6 +1102,31 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
     }
 
+    /// Pull down inside the drawer, starting on its list rather than the chat card beside it.
+    private func revealChatSearch(_ app: XCUIApplication) -> XCUIElement {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.24))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.65))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        return app.textFields["searchChats"]
+    }
+
+    func testPullingDownRevealsAndFocusesChatSearch() throws {
+        try call("_scene", ["chats": [["chat": "c1", "title": "Chat", "busy": false, "history_id": "h1"]],
+                            "history": ["c1": []]])
+        let app = launch()
+        app.buttons["Chats"].tap()
+        XCTAssertFalse(app.textFields["searchChats"].exists)
+        let field = revealChatSearch(app)
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "Pulling down focuses search")
+        field.typeText("orchard")
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_search" && $0["q"] as? String == "orchard" })
+        app.buttons["cancelChatSearch"].tap()
+        XCTAssertFalse(app.textFields["searchChats"].exists)
+        XCTAssertTrue(revealChatSearch(app).waitForExistence(timeout: 10))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    }
+
     /// The drawer's search finds what was said in a chat, not only titles, and a hit opens that chat.
     func testSearchFindsWhatWasSaidInAChat() throws {
         try call("_scene", ["chats": [["chat": "c1", "title": "Groceries", "busy": false, "history_id": "h1", "updated": 2],
@@ -1111,7 +1136,7 @@ final class FakeServerTests: XCTestCase {
                                                ["role": "assistant", "text": "A weekly copy to the offsite box with restic."]]]])
         let app = launch()
         app.buttons["Chats"].tap()
-        let field = app.textFields["searchChats"]
+        let field = revealChatSearch(app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         XCTAssertTrue(field.isHittable, "Search is visible and usable in the drawer")
         field.tap()
@@ -1132,7 +1157,7 @@ final class FakeServerTests: XCTestCase {
                             "history": ["c1": rows], "history_limit": true])
         let app = launch()
         app.buttons["Chats"].tap()
-        let field = app.textFields["searchChats"]
+        let field = revealChatSearch(app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("orchard")
@@ -1155,7 +1180,7 @@ final class FakeServerTests: XCTestCase {
                             "history": ["c1": [["role": "user", "text": "The orchrad lantern is blue"]]]])
         let app = launch()
         app.buttons["Chats"].tap()
-        let field = app.textFields["searchChats"]
+        let field = revealChatSearch(app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("orchard lantern")
@@ -1174,7 +1199,7 @@ final class FakeServerTests: XCTestCase {
                             "history": ["m1": [["role": "user", "text": "orchard pears"]]], "name": "Mac mini", "machine": "bbbb2222"], on: mac)
         let app = launch(["--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
         app.buttons["Chats"].tap()
-        let field = app.textFields["searchChats"]
+        let field = revealChatSearch(app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("orchard")
@@ -1193,7 +1218,7 @@ final class FakeServerTests: XCTestCase {
                         "c2": [["role": "user", "text": "orchard pears"]]]])
         let app = launch()
         app.buttons["Chats"].tap()
-        let field = app.textFields["searchChats"]
+        let field = revealChatSearch(app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("orchard")
@@ -1210,7 +1235,7 @@ final class FakeServerTests: XCTestCase {
                             "history": ["c1": [["role": "user", "text": "orchard lantern"]]], "search_context_failure": true])
         let app = launch()
         app.buttons["Chats"].tap()
-        let field = app.textFields["searchChats"]
+        let field = revealChatSearch(app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("orchard")
@@ -1226,7 +1251,7 @@ final class FakeServerTests: XCTestCase {
                                 "rows": [["role": "user", "text": "Old orchard lantern"]]]]])
         let app = launch()
         app.buttons["Chats"].tap()
-        let field = app.textFields["searchChats"]
+        let field = revealChatSearch(app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("orchard")
@@ -1243,7 +1268,7 @@ final class FakeServerTests: XCTestCase {
                             "history": ["c1": [["role": "user", "text": "The orchard lantern is blue"]]]])
         let app = launch()
         app.buttons["Chats"].tap()
-        let field = app.textFields["searchChats"]
+        let field = revealChatSearch(app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("orchard")
@@ -1260,7 +1285,7 @@ final class FakeServerTests: XCTestCase {
                             "search_delays": ["orchard": 2]])
         let app = launch()
         app.buttons["Chats"].tap()
-        let field = app.textFields["searchChats"]
+        let field = revealChatSearch(app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("orchard")

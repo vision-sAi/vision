@@ -20,6 +20,8 @@ struct ChatsView: View, Equatable {
     @State private var closed: Set<String> = []
     /// The search field's words: titles filter as they're typed, and a moment later the machine is asked what was
     /// said (GET /search), listed under In messages.
+    @Binding var isDrawerOpen: Bool
+    @State private var searchVisible = false
     @State private var query = ""
     @State private var hits: [SearchHit] = []
     @State private var searchPending = false
@@ -154,8 +156,11 @@ struct ChatsView: View, Equatable {
                 header
                     .padding(.top, 8)
                     .padding(.bottom, 10)
-                searchField
-                    .padding(.bottom, 8)
+                if searchVisible {
+                    searchField
+                        .padding(.bottom, 8)
+                        .onAppear { DispatchQueue.main.async { if searchVisible && isDrawerOpen { searchFocused = true } } }
+                }
                 if searching { searchFilters.padding(.bottom, 8) }
                 if !searching {
                     navRow("Library", icon: "books.vertical", sheet: .library)
@@ -232,6 +237,17 @@ struct ChatsView: View, Equatable {
             searchFailed = found == nil
             searchPending = false
         }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top < -60
+        } action: { _, pulled in
+            if pulled && isDrawerOpen && !searchVisible { searchVisible = true }
+        }
+        .onChange(of: isDrawerOpen) { _, open in
+            if !open { dismissSearch() }
+        }
+        .accessibilityAction(named: "Search chats") { searchVisible = true }
+        .accessibilityIdentifier("chatsList")
+        .scrollBounceBehavior(.always)
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
@@ -482,25 +498,37 @@ struct ChatsView: View, Equatable {
             .accessibilityAddTraits(.isHeader)
     }
 
+    private func dismissSearch() {
+        searchFocused = false
+        query = ""
+        searchVisible = false
+    }
+
     private var searchField: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search chats", text: $query)
-                .themeFont(.body)
-                .focused($searchFocused)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .accessibilityIdentifier("searchChats")
-            if !query.isEmpty {
-                Button { query = ""; searchFocused = false } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search chats", text: $query)
+                    .themeFont(.body)
+                    .focused($searchFocused)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .accessibilityIdentifier("searchChats")
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                }
             }
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            Button("Cancel") { dismissSearch() }
+                .themeFont(.body)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("cancelChatSearch")
         }
-        .padding(.horizontal, 12)
-        .frame(height: 38)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal, 4)
     }
 
