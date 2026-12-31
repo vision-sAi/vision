@@ -3390,6 +3390,8 @@ final class FakeServerTests: XCTestCase {
         expectation(for: NSPredicate(format: "value CONTAINS 'Tell me when my site is back up'"), evaluatedWith: input)
         waitForExpectations(timeout: 5)
         XCTAssertTrue(try sent("message").isEmpty, "nothing is sent until you do")
+        app.buttons["Send"].firstMatch.tap()   // (left there, it would be this chat's draft in the next test)
+        XCTAssertNotNil(try frame { $0["type"] as? String == "message" && ($0["text"] as? String ?? "").hasPrefix("Tell me when my site is back up") })
     }
 
     /// A notification's link opens Conductor's chat, and Settings has a switch for its kind.
