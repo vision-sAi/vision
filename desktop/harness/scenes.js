@@ -1159,8 +1159,9 @@
       { wait: 500, check: "so does a click beside it", fn: () => !panelShown() },
     ] },
     conductorover: { size: "940,700", ...withConductor(), steps: [
-      { wait: 500, click: "#activity-btn" },
-      { wait: 600, check: "over the chat it is whole", fn: () => { const r = panel().getBoundingClientRect(); return r.right <= innerWidth && r.width > 320 && panelSections().startsWith("Needs you 2, Working 2"); } },
+      { wait: 500, run: () => { panel().style.transition = "none"; } },  // no frames here to slide it in with
+      { click: "#activity-btn" },
+      { wait: 100, check: "over the chat it is whole", fn: () => { const r = panel().getBoundingClientRect(); return r.right <= innerWidth && r.width > 320 && panelSections().startsWith("Needs you 2, Working 2"); } },
     ] },
     conductorhidden: { size: "1440,900", ...withConductor(), steps: [
       { wait: 500, click: "#activity .act-hide" },
@@ -1277,6 +1278,10 @@
       { wait: 300, check: "with the first message the panel comes in", fn: () => !document.querySelector(".cond-hello") && panelShown() },
     ] },
     conductorhello: { size: "1100,760", ...withConductor({ conductor: QUIET(), chats: [CO({ crew: [] }), ...CHATS], history: { ...HISTORY, co: [] } }), steps: [{ wait: 600 }] },
+    conductorsmall: { size: "640,420", ...withConductor({ conductor: QUIET(), chats: [CO({ crew: [] }), ...CHATS], history: { ...HISTORY, co: [] } }), steps: [
+      { wait: 600, check: "in the smallest window the welcome starts at its top", fn: () => document.querySelector("#transcript").scrollTop === 0 && document.querySelector(".cond-hello h2").getBoundingClientRect().top > 50 },
+      { check: "its name is whole, and what doesn't fit beside it is left out", fn: () => { const h = document.querySelector("#chat-title"); return h.scrollWidth <= h.clientWidth && document.querySelector("#chat-folder").getBoundingClientRect().top >= document.querySelector(".title-wrap").getBoundingClientRect().bottom - 1; } },
+    ] },
     conductorless: { size: "1440,900", ...base, http: SCHED_HTTP(), steps: [
       { wait: 500, check: "a Vision without Conductor shows none of it", fn: () => !visible("#conductor-row") && !panelShown() && !visible("#activity-btn") && !visible("#conductor-mark") && window.__conductorMenu === false },
       { check: "All activity and Coming up are where they were", fn: () => [...document.querySelectorAll(".side-row")].filter((r) => !r.hidden).map((r) => r.dataset.action).join() === "new_chat,agents,scheduled,history" },
@@ -1304,12 +1309,12 @@
       { run: () => { panel(".sleep-banner .icon-btn").click(); window.__emit("connection", { state: "online", detail: "" }); } },
       { wait: 100, check: "back again, all is as before", fn: () => !panel(".act-note") && !panel(".sleep-banner") && !cardOf("job:co/w1").querySelector(".go").disabled },
     ] },
-    conductorusage: { size: "1440,900", ...withConductor(), asleep: [{ from: now - 9 * 3600, to: now - 2 * 3600 }], conductor: STAND({ working: [
+    conductorusage: { size: "1440,900", ...withConductor(), http: CO_HTTP(USAGE_HTTP), asleep: [{ from: now - 9 * 3600, to: now - 2 * 3600 }], conductor: STAND({ working: [
         IMPORT({ state: "usage", line: "Out of usage", next: TONIGHT }), CHORES({ state: "usage", line: "Out of usage", next: TONIGHT }), JOB("w6", "Photos", "Faster thumbnails", "queued", "Waits its turn")] }), steps: [
       { wait: 500, check: "a plan that is used up says when work goes on", fn: () => panel(".act-note.usage").textContent.startsWith(`Out of usage until ${clockOf(TONIGHT)}. 2 jobs wait and go on by themselves.`) },
       { check: "and so does each job that waits for it", fn: () => panelRow("Import").querySelector(".act-when").textContent === clockOf(TONIGHT) && !panelRow("thumbnails").querySelector(".act-when").textContent },
       { run: () => pressIn(panel(".act-note.usage"), "See usage") },
-      { wait: 300, check: "the plan is a click away", fn: () => document.querySelector("#settings-card, #usage")?.textContent.includes("Current session") },
+      { wait: 300, check: "the plan is a click away", fn: () => document.querySelector("#settings-card h2").textContent === "Usage" && !document.querySelector("#settings").hidden },
       { run: () => { document.querySelector("#settings").hidden = true; } }, { wait: 50 },
     ] },
     conductorelse: { size: "1440,900", ...withConductor(), computers: [{ url: "https://tank.example.ts.net", name: "Tank" }], conductors: { "https://tank.example.ts.net": { ...STAND({ needs: [], working: [CHORES({ chat: "co" })], background: [], done: [] }) } }, steps: [

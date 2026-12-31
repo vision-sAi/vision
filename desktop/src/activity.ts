@@ -296,7 +296,7 @@ function bigRow(i: Json, which: string): HTMLElement {
     b.title = conductor.nameOf(i);
     b.onclick = () => openFrom(i);
     box.append(b);
-    if (merge) box.append(conductor.button(i, "merge", conductor.refusal(i.id, "merge") ? "Try again" : "Merge", () => void conductor.merge(i), { cls: "go small", going: "Merging…", title: "Bring its work into the folder" }));
+    if (merge) box.append(conductor.button(i, "merge", "Merge", () => void conductor.merge(i), { cls: "go small", going: "Merging…", title: "Bring its work into the folder" }));
     if (no && merge) box.append(conductor.refusalLine(i.id));  // (the rest have their button, and so their refusal, on their page)
   });
 }
@@ -470,9 +470,9 @@ function jobPage(id: string, stub: Json): Page {
   const { chat, agent } = stub, base = `chats/${chat}/agents/${agent}`;
   let full: Json | null = null, lost = "", asOf = "";
   const box = el("div", "act-page"), foot = el("div", "act-page-foot");
-  const top = titles(stub), asks = part("act-asks"), report = part("act-report"), brief = part("act-brief"), steps = part("act-steps"), said = part("act-told"), acts = part("act-acts");
+  const top = titles(stub), asks = part("act-asks"), report = part("act-report"), brief = part("act-brief"), steps = part("act-steps"), said = part("act-told"), drop = part("act-drop"), acts = part("act-acts");
   const tell = tellBox(id, stub, (text) => send(text));
-  box.append(top.box, asks.box, report.box, brief.box, steps.box, said.box);
+  box.append(top.box, asks.box, report.box, brief.box, steps.box, said.box, drop.box);
   foot.append(acts.box, tell.box);
 
   /** The agent as it is known: its chat's own word on it, or what was fetched when that is the newer. */
@@ -536,13 +536,12 @@ function jobPage(id: string, stub: Json): Page {
       const list = (title: string, of?: string[]) => of?.length ? wrap(el("b", "", title), markdown(of.map((x) => `- ${x}`).join("\n"))) : null;
       const bad = a.error && a.error !== a.summary && state !== "merged";
       const files = state === "merge" ? conductor.files(i.files) : null;
-      const drop = state === "merge" ? conductor.button(i, "close", "Close without merging", () => void conductor.close(i), { cls: "quiet flat", going: "Closing…", title: "Put it away. Its work stays on its branch" }) : null;
       return [bad && el("p", state === "failed" ? "act-bad" : "act-dim", sentence(a.error)), a.summary && markdown(a.summary), files,
-        list("Changed", a.changes), list("Checked", a.checks), list("Found", a.findings), !a.summary && !bad && i.line && el("p", "", sentence(i.line)), why && conductor.refusalLine(id), drop];
+        list("Changed", a.changes), list("Checked", a.checks), list("Found", a.findings), !a.summary && !bad && i.line && el("p", "", sentence(i.line)), why && conductor.refusalLine(id)];
     });
 
     const task = a.task ?? "";
-    brief.draw([task, !!a.id], () => (task ? [heading("What Conductor asked for"), folded(task)] : []));
+    brief.draw([task, i.mine], () => (task ? [heading(i.mine ? "What Conductor asked for" : "What it was asked for"), folded(task)] : []));
 
     const did = runs(a.steps ?? []);
     steps.draw([did, busy, state], () => {
@@ -561,6 +560,9 @@ function jobPage(id: string, stub: Json): Page {
       m.append(el("small", "", w.state === "sending" ? "Sending…" : busy ? "Told. It takes this in at its next step" : "Told"));
       return m;
     })] : []));
+
+    drop.draw([state === "merge" && i, conductor.busy(id), conductor.isOffline()], () => (state === "merge"
+      ? [conductor.button(i, "close", "Close without merging", () => void conductor.close(i), { cls: "quiet flat", going: "Closing…", title: "Put it away. Its work stays on its branch" })] : []));
 
     acts.draw([i, a.branch, a.to_merge, conductor.busy(id), !!why, conductor.isOffline(), conductor.putOff(i)], () => {
       const see = () => conductor.button(i, "changes", "See the changes", () => openChanges(i));

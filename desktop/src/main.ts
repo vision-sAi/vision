@@ -1175,7 +1175,8 @@ function helloFor(chat: string): HTMLElement {
 function drawTranscript(jump: boolean) {
   agents.checkThreadOrigin(view, active);
   const box = $("transcript");
-  const pinned = jump || stuck;
+  const greeted = !!hello?.box.isConnected;
+  const pinned = jump || stuck || greeted;
   const typing = box.contains(document.activeElement) ? document.activeElement as HTMLElement : null; // a message being edited
   box.replaceChildren();
   const list = active ? transcripts.get(active) ?? [] : [];
@@ -1197,12 +1198,14 @@ function drawTranscript(jump: boolean) {
     }
     box.append(node);
   });
-  if (active && conductor.is(active) && transcripts.has(active) && !list.length) box.append(helloFor(active));
+  const greets = !!active && conductor.is(active) && transcripts.has(active) && !list.length;
+  if (greets) box.append(helloFor(active!));
   if (conductor.on()) { conductor.refreshCards(); activity.place(); }
   drawQueued();
   drawWorking();
-  stuck = pinned;
-  if (pinned) box.scrollTop = box.scrollHeight;
+  stuck = pinned && !greets;  // a welcome taller than the window is read from its top
+  if (stuck) box.scrollTop = box.scrollHeight;
+  else if (greets && !greeted) box.scrollTop = 0;
   follow.disconnect();
   follow.observe(box);
   for (const n of box.children) follow.observe(n);
