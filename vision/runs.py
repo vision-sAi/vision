@@ -1215,6 +1215,8 @@ class ProjectThreads:
         # The memory and Library first: whoever sees the new state can already read what the go left.
         self._keep({**prev, "id": tid}, r)
         context = getattr(getattr(run, "worker", None), "context", None)
+        if state != "resolved" and (self.store.get(tid) or {}).get("state") == "resolved":
+            state, error, question = "resolved", "", ""  # closed while all of this was read: it stays closed
         t = self.store.log_run(tid, {
             "at": time.time(), "kind": kind, "status": status, "summary": _cut(r.get("summary") or run.error, SUMMARY_CHARS),
             "findings": [_cut(f, FINDING_CHARS) for f in (r.get("findings") or [])[:5]], "changes": list(r.get("changes") or [])[:20],

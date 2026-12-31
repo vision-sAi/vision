@@ -150,7 +150,8 @@ class Crew(ProjectThreads):
 
     def _halted(self, thread: dict) -> None:
         """Stopped while it waited its turn: what it had done by then is still to merge."""
-        if (holds := self._holds(thread)) != bool(thread.get("holds")):
+        now = (self.store.get(thread["id"]) or thread)["state"]
+        if now == "idle" and (holds := self._holds(thread)) != bool(thread.get("holds")):
             thread = self._changed(self.store.update(thread["id"], holds=holds))
         super()._halted(thread)
 
@@ -474,9 +475,10 @@ class Crew(ProjectThreads):
             return str(e)
 
     def _wait_for(self, tid: str, seconds: float) -> None:
-        """Until the worker of one that was stopped is gone: a folder it still stands in can't be removed on Windows."""
+        """Until the worker of one that was stopped is gone and how it ended is down: a folder it still stands in can't be
+        removed on Windows, and what is written after it was put away would bring it back."""
         until = time.time() + seconds
-        while tid in self._live and time.time() < until:
+        while (tid in self._live or (self.store.get(tid) or {}).get("state") == "working") and time.time() < until:
             time.sleep(0.05)
 
     # -- what the apps and the chat's model are shown

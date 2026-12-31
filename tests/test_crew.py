@@ -85,7 +85,7 @@ class _Agents(unittest.TestCase):
 
         self.dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.dir.cleanup)
-        self.tmp = Path(self.dir.name)
+        self.tmp = Path(os.path.realpath(self.dir.name))  # (Windows can give it by its short name)
         self.work = make_repo(self.tmp / "work")
         self.workers, self.built, self.changes, self.stops, self.halts = [], [], [], [], []
         for p in (patch.object(crews, "make_worker", self._make), patch.object(crews, "CREW_DIR", self.tmp / "crews"),
@@ -389,8 +389,25 @@ class WorkTests(_Agents):
         t = c.start("Look", edits=False)
         wait_for(lambda: c.find(t["id"])["tools"], 20)
         threading.Timer(0.3, hold.set).start()
-        c.resolve(t["id"], "coordinator")
+        keep = c._keep
+        with patch.object(c, "_keep", lambda *a: (time.sleep(0.5), keep(*a))):  # a slow computer
+            c.resolve(t["id"], "coordinator")
+            self._join()
         self.assertEqual([h["error"] for h in self.halts], ["stopped by the chat"])
+        self.assertEqual((c.find(t["id"])["state"], c.view(0)), ("resolved", []))  # it doesn't come back
+
+    def test_put_away_when_its_worker_takes_too_long_to_go(self):
+        hold = threading.Event()
+        self.workers = [FakeWorker(hold, DONE)]
+        c = self.crew()
+        t = c.start("Look", edits=False)
+        wait_for(lambda: c.find(t["id"])["tools"], 20)
+        keep, reading = c._keep, threading.Event()
+        with patch.object(c, "_keep", lambda *a: (reading.set(), time.sleep(0.5), keep(*a))), patch.object(c, "_wait_for", lambda *_a: reading.wait(5)):
+            hold.set()
+            c.resolve(t["id"])
+            self._join()
+        self.assertEqual((c.find(t["id"])["state"], c.view(0)), ("resolved", []))
 
     def test_where_a_merge_would_belong_to_no_branch(self):
         c = self.crew()
