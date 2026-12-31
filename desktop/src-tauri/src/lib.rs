@@ -32,13 +32,39 @@ struct Pairing {
     name: String,
 }
 
-#[derive(Default)]
 struct Link {
     pairing: Mutex<Option<Pairing>>,
     outbox: Mutex<Option<mpsc::UnboundedSender<String>>>,
     /// Bumped on every (re)connect or unpair: a socket task from an older one stops.
     generation: AtomicU64,
     http: reqwest::Client,
+}
+
+impl Default for Link {
+    /// The client notices a computer that has gone (asleep, off the network) while a long answer is waited for.
+    fn default() -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(ANSWER_WAIT)
+            .tcp_keepalive(Duration::from_secs(30))
+            .build()
+            .unwrap_or_default();
+        Self { pairing: Default::default(), outbox: Default::default(), generation: Default::default(), http }
+    }
+}
+
+const ANSWER_WAIT: Duration = Duration::from_secs(60);
+/// What Vision gives git for a merge (GIT_LONG_S in vision/runs.py), and a little for its answer.
+const MERGE_WAIT: Duration = Duration::from_secs(31 * 60);
+
+/// How long an answer may take. A merge has a big repository or its hooks to wait for, and mustn't look failed meanwhile.
+fn answer_wait(method: &reqwest::Method, path: &str) -> Duration {
+    if method == reqwest::Method::POST && path.ends_with("/merge") { MERGE_WAIT } else { ANSWER_WAIT }
+}
+
+/// Vision's no, as the page gets it: the status code, and its own words (`errorOf` in http.ts).
+fn refused(code: u16, data: &Value) -> Value {
+    let detail = data.get("detail").and_then(Value::as_str).filter(|d| !d.is_empty());
+    json!({ "status": code, "detail": detail.map_or_else(|| format!("HTTP {code}"), str::to_string) })
 }
 
 fn normalize(address: &str) -> Option<String> {
@@ -347,7 +373,7 @@ fn send(link: State<'_, Link>, frame: Value) -> Result<(), String> {
     tx.send(frame.to_string()).map_err(|_| "Not connected.".to_string())
 }
 
-/// One HTTP call to the paired Vision; the JSON it answers, or its `detail` as the error.
+/// One HTTP call to the paired Vision: the JSON it answers. The error is its no (`refused`), or a string when none came.
 #[tauri::command]
 async fn http(
     link: State<'_, Link>,
@@ -355,14 +381,15 @@ async fn http(
     path: String,
     query: Option<HashMap<String, String>>,
     body: Option<Value>,
-) -> Result<Value, String> {
+) -> Result<Value, Value> {
     let pairing = link.pairing.lock().unwrap().clone().ok_or("Not paired.")?;
     let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes()).map_err(|e| e.to_string())?;
+    let wait = answer_wait(&method, &path);
     let mut req = link
         .http
         .request(method, format!("{}/{}", pairing.url, path.trim_start_matches('/')))
         .bearer_auth(&pairing.token)
-        .timeout(Duration::from_secs(60));
+        .timeout(wait);
     if let Some(query) = query {
         req = req.query(&query);
     }
@@ -373,8 +400,7 @@ async fn http(
     let code = resp.status();
     let data: Value = resp.json().await.unwrap_or(Value::Null);
     if !code.is_success() {
-        let detail = data.get("detail").and_then(Value::as_str).unwrap_or("");
-        return Err(if detail.is_empty() { format!("HTTP {}", code.as_u16()) } else { detail.to_string() });
+        return Err(refused(code.as_u16(), &data));
     }
     Ok(data)
 }
@@ -1039,6 +1065,16 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+/// What an item of the tray's menu has the page do. "activity" only ever shows it: whoever picks it here can't see whether
+/// it is on screen already, so it isn't the menu bar's and the shortcut's "agents", which puts it away again.
+fn tray_action(id: &str) -> Option<&'static str> {
+    match id {
+        "tray_new_chat" => Some("new_chat"),
+        "tray_agents" => Some("activity"),
+        _ => None,
+    }
+}
+
 /// The icon in the panel: a click brings the window back; its menu opens it, starts a chat, shows the
 /// agents, says what they're up to and quits.
 fn tray(app: &AppHandle) -> tauri::Result<()> {
@@ -1056,10 +1092,13 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     builder
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray_show" => show_window(app),
-            "tray_new_chat" => { show_window(app); let _ = app.emit("menu", "new_chat"); }
-            "tray_agents" => { show_window(app); let _ = app.emit("menu", "agents"); }
             "tray_quit" => app.exit(0),
-            _ => {}
+            id => {
+                if let Some(action) = tray_action(id) {
+                    show_window(app);
+                    let _ = app.emit("menu", action);
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
@@ -1330,6 +1369,32 @@ mod tests {
         assert_eq!(percent_decode("my%20photo%C3%A9.png"), "my photoé.png");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("a%2"), "a%2");
+    }
+
+    #[test]
+    fn a_no_keeps_its_code_and_its_words() {
+        assert_eq!(refused(404, &json!({ "detail": "no agent a1" })), json!({ "status": 404, "detail": "no agent a1" }));
+        // A proxy's page, or a field that didn't fit: nothing there to read out.
+        for data in [Value::Null, json!({ "detail": "" }), json!({ "detail": [{ "msg": "Field required" }] })] {
+            assert_eq!(refused(502, &data), json!({ "status": 502, "detail": "HTTP 502" }));
+        }
+    }
+
+    #[test]
+    fn a_merge_is_waited_for_as_long_as_it_may_take() {
+        let post = reqwest::Method::POST;
+        assert!(answer_wait(&post, "chats/co/agents/a1/merge") > Duration::from_secs(1800));
+        for path in ["chats/co/agents/a1/close", "chats/co/agents/a1/tell", "merge/chats"] {
+            assert_eq!(answer_wait(&post, path), Duration::from_secs(60), "{path}");
+        }
+        assert_eq!(answer_wait(&reqwest::Method::GET, "chats/co/agents/a1/merge"), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn the_tray_only_ever_shows_activity() {
+        assert_eq!(tray_action("tray_agents"), Some("activity"));
+        assert_eq!(tray_action("tray_new_chat"), Some("new_chat"));
+        assert_eq!(tray_action("tray_status"), None);
     }
 
     #[test]

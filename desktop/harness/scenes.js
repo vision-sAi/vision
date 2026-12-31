@@ -247,6 +247,10 @@
     summary: "The session cookie was given its lifetime in minutes, but the code read it as seconds. It now lasts 30 days, as the settings page says.",
     changes: ["`auth/session.py`: the lifetime is in seconds everywhere", "A test that a session outlives its first hour"], checks: ["`pytest`: 64 passed"],
     findings: ["The password reset link has the same mistake. I left it alone."], ...more });
+  /** One that was stopped with work on its branch. */
+  const HALF = (more = {}) => WORKER("w7", { title: "Export to PDF", state: "stopped", activity: "", began_at: 0, worked_s: 300, updated: now - 900, to_merge: true, branch: "vision/agents/pdf-w7",
+    error: "stopped by hand", summary: "", ...more });
+  const HALFDONE = (more = {}) => JOB("w7", "Notes", "Export to PDF", "stopped", "Stopped. What it had done is kept on its branch.", { at: now - 900, settled: "Closed", ...more });
   const CO = (more = {}) => chat("co", "Conductor", 30, { conductor: true, pinned: true, folder: "~/.local/share/vision/conductor", crew: [FIXED(), WORKER("w3")], ...more });
   const TALK = [
     { role: "user", text: "Fix the login bug on the website, and add a dark mode to the recipes app. The budget should import bank statements from a CSV too." },
@@ -258,14 +262,39 @@
     { role: "user", text: "Where are we on the budget?" },
     { role: "assistant", text: "Nearly there. The import works, and it's running the tests one last time.", duration_ms: 3100 },
   ];
+  /** A long talk with two questions in one of its replies, and how each has been settled. */
+  const PHOTO = (more = {}) => DARK({ id: "question:q9", place: "Website", title: "Front page", agent: "", text: "Which photo goes on the front page?", options: [], ...more });
+  const ANSWERED = (one, two = "") => [...TALK.slice(0, 5), { role: "assistant", text: "Two things for you.", duration_ms: 21000, cards: [DARK({ settled: one }), PHOTO({ settled: two })] },
+    ...Array.from({ length: 24 }, (_, n) => ({ role: n % 2 ? "assistant" : "user", text: `Reading note ${n + 1}. ${"It takes a line or two of the window. ".repeat(6)}` }))];
   const LOGIN_FILES = [
     { path: "auth/session.py", added: 6, removed: 4, patch: "@@ -18,9 +18,11 @@ class Session:\n     def __init__(self, user):\n         self.user = user\n-        self.ends = time.time() + LIFETIME\n+        self.ends = time.time() + LIFETIME_DAYS * 86400\n \n     def cookie(self):\n-        return Cookie(max_age=LIFETIME)\n+        # The browser counts in seconds, as the store does.\n+        return Cookie(max_age=LIFETIME_DAYS * 86400)" },
     { path: "tests/test_session.py", added: 12, removed: 0, patch: "@@ -40,3 +40,8 @@\n+def test_a_session_outlives_its_first_hour(clock):\n+    session = Session(\"sam\")\n+    clock.forward(hours=2)\n+    assert session.alive()" },
   ];
   const LOGIN_DIFF = (q) => (q?.path ? LOGIN_FILES.find((f) => f.path === q.path) : { base: "main", commits: 1, files: LOGIN_FILES.map(({ patch, ...f }) => f) });
+  /** What the server says instead of doing it, as the native side passes it on; and an answer that never came. */
+  const refused = (status, detail) => ({ status, detail });
+  const noAnswer = (path) => `error sending request for url (http://127.0.0.1:8765/${path})`;
+  const DIRTY = "the folder has uncommitted changes: commit or stash them first";
+  /** Merging a job, as the server goes about it: frames that say it is at it, its answer after `ms`, and a moment later the
+   *  frame with how everything stands then. `why`: it is refused. `job`: w1, in Needs you, or what `item` and `agent` make of one in `list`. */
+  const MERGES = (why = "", ms = 300, { list = "needs", item = LOGIN, agent = FIXED } = {}) => () => new Promise((yes, no) => {
+    const say = (a, stand) => { window.__frame({ type: "crew", chat: "co", agent: a }); if (stand) window.__frame(stand); };
+    const others = list === "needs" ? { needs: [DARK()] } : {};
+    setTimeout(() => say(agent({ state: "working", activity: "merging", merging: true, to_merge: false }),
+      STAND({ ...others, working: [item({ state: "working", line: "Merging", files: null }), IMPORT(), CHORES()] })), 60);
+    setTimeout(() => {
+      const after = agent(why ? { note: `not merged: ${why}` } : { state: "finished", merged: true, to_merge: false, note: "merged its branch" });
+      say(after);
+      if (why) no(refused(409, `not merged: ${why}`)); else yes(after);
+      const back = item(list === "needs" ? { line: `Couldn't be merged: ${why}` } : {}), merged = item({ state: "merged", line: "Merged", at: now, files: null });
+      setTimeout(() => window.__frame(!why ? STAND({ ...others, done: [merged, ...ENDED()] })
+        : list === "needs" ? STAND({ needs: [back, DARK()] }) : STAND({ done: [back, ...ENDED()] })), 200);
+    }, ms);
+  });
   const CO_HTTP = (more = {}) => ({
     "GET conductor/places": [{ id: "p1", name: "Website", path: "/home/me/code/website", folder: "~/code/website", about: "The shop's website", also: [] }],
     "GET chats/co/agents/w1": () => FIXED(), "GET chats/co/agents/w1/diff": LOGIN_DIFF, "GET chats/co/agents/w3": () => WORKER("w3"),
+    "GET chats/co/agents/w4": () => WORKER("w4", { title: "Weekly reminders", task: "Remind people of what comes round every week.", steps: ["reading the calendar code"], began_at: now - 130 }),
     "GET watches": [{ id: "v1", title: "Tell me when PR 12 merges", cmd: "gh pr view 12 --json state -q .state", url: "", every: 120, when: "match", pattern: "MERGED", then: "", keep: false, chat: "co", enabled: true, last_check: now - 40 }],
     "GET scheduled": [{ id: "s1", title: "Morning summary", prompt: "Say what needs me today, and what got done yesterday.", kind: "task", chat: "co", repeat: "weekdays", time: "08:00", enabled: true, next_run: TODAY + D + 8 * 3600 },
       { id: "s2", title: "Renew the domain", prompt: "Renew the domain", kind: "reminder", chat: "", repeat: "once", date: "2027-01-08", time: "09:00", enabled: true, next_run: TODAY + 3 * D + 9 * 3600 }],
@@ -273,6 +302,12 @@
   const withConductor = (more = {}) => ({ chats: [CO(), ...CHATS], history: { ...HISTORY, co: TALK }, conductor: STAND(), http: CO_HTTP(), ...more });
   /** An answer that takes a moment, as a computer's does, or is refused. */
   const soon = (value, ms = 400, refuse = "") => () => new Promise((yes, no) => setTimeout(() => (refuse ? no(refuse) : yes(value)), ms));
+
+  /** The first go gets no answer, the next ones do. */
+  const ONCE_DOWN = (path, then) => { let went = false; return (q) => { if (!went) { went = true; throw noAnswer(path); } return then(q); }; };
+  /** The connection drops and is back. */
+  const blip = () => { for (const state of ["connecting", "online"]) window.__emit("connection", { state, detail: "" }); };
+  const sceneNow = () => window.SCENES[new URLSearchParams(location.search).get("scene")];
 
   window.SCENES = {
     // The reply is done and only a dev server keeps its turn open: the composer is free, the job is in the card.
@@ -994,6 +1029,17 @@
       { run: () => workRows()[0].querySelector(".work-merge").click() },
       { wait: 200, check: "a merge that's refused says why under its row, and can be tried again", fn: () => workRows()[0].querySelector(".work-now").textContent === "Not merged: the folder has changes of its own in vision/server.py" && !!workRows()[0].querySelector(".work-merge") },
     ] },
+    // A merge that takes longer than its answer is waited for (a pull request, a repository's hooks).
+    "chat-agents-long": { ...base, http: {
+      "POST chats/c1/agents/a1/merge": () => { window.__frame({ type: "crew", chat: "c1", agent: DONE({ state: "working", merging: true, to_merge: false }) }); return soon({}, 100, noAnswer("chats/c1/agents/a1/merge"))(); },
+      "GET chats/c1/agents/a1": () => DONE(window.__no ? { note: "not merged: it conflicts with main in vision/server.py" } : { state: "working", merging: true, to_merge: false }) }, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: false, crew: [DONE()] } },
+      { wait: 200, click: "#working-pill" },
+      { wait: 100, run: () => workRows()[0].querySelector(".work-merge").click() },
+      { wait: 400, check: "it is still merging, not refused", fn: () => workRows()[0].querySelector(".work-now").textContent === "Merging…" && !/Merged|error/.test(document.querySelector("#toast").textContent) },
+      { run: () => { window.__no = true; window.__frame({ type: "crew", chat: "c1", agent: DONE({ note: "not merged: it conflicts with main in vision/server.py" }) }); } },
+      { wait: 2200, check: "refused in the end, it says why, and can be merged again", fn: () => workRows()[0].querySelector(".work-now").textContent === "Not merged: it conflicts with main in vision/server.py" && !!workRows()[0].querySelector(".work-merge") },
+    ] },
     // One that couldn't finish but has work on its branch, a reset days off, a report coming in, a refusal that has passed.
     "chat-agents-odd": { ...base, chats: [{ ...CHATS[0], busy: true, user_text: "[Vision: agents]\ndata for the model", user_note: "Agent “Look” finished: Read it all." }, ...CHATS.slice(1)], http: { "POST chats/c1/agents/a1/merge": () => { throw "not landed: the folder isn't on a branch"; } }, steps: [
       { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: true, crew: [
@@ -1069,7 +1115,7 @@
       { check: "and has no edited copies", fn: () => !document.querySelector("#transcript .act.edit") },
     ] },
     // What the cards do while their buttons work, and after.
-    conductorworking: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({ ok: true }, 60000), "POST conductor/questions/q1/answer": soon({ ok: true }, 60000) }), steps: [
+    conductorworking: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({}, 60000), "POST conductor/questions/q1/answer": soon({}, 60000) }), steps: [
       { wait: 500, run: () => { pressIn(cardOf("job:co/w1"), "Merge"); pressIn(cardOf("question:q1"), "Its own switch"); } },
       { wait: 150, check: "the button says it is working", fn: () => cardOf("job:co/w1").querySelector(".cond-btn.going")?.textContent === "Merging…" && !!cardOf("job:co/w1").querySelector(".going .cond-ring") },
       { check: "and the others wait", fn: () => [...cardOf("job:co/w1").querySelectorAll("button"), ...cardOf("question:q1").querySelectorAll("button")].every((b) => b.disabled) },
@@ -1078,14 +1124,160 @@
       { check: "one press is one request", fn: () => { cardOf("job:co/w1").querySelector(".going").click(); return postsTo("chats/co/agents/w1/merge").length === 1; } },
     ] },
     conductorrefused: { size: "1440,900", ...withConductor(), http: CO_HTTP({
-      "POST chats/co/agents/w1/merge": soon({}, 80, "not merged: auth/session.py has changes in the folder that aren't committed. Commit or put them away, then merge."),
-      "POST conductor/questions/q1/answer": soon({}, 80, "error sending request for url (http://127.0.0.1:8765/conductor/questions/q1/answer)") }), steps: [
+      "POST chats/co/agents/w1/merge": MERGES(DIRTY),
+      "POST conductor/questions/q1/answer": soon({}, 80, noAnswer("conductor/questions/q1/answer")) }), steps: [
       { wait: 500, run: () => { pressIn(cardOf("job:co/w1"), "Merge"); pressIn(cardOf("question:q1"), "Follow the phone"); } },
-      { wait: 300, check: "a merge that didn't go through says why, by its button", fn: () => cardOf("job:co/w1").querySelector(".cond-no").textContent.startsWith("Not merged: auth/session.py has changes") },
+      { wait: 150, check: "while the server is at it, the card says so", fn: () => cardOf("job:co/w1").querySelector(".cond-how")?.textContent === "Merging" },
+      { check: "…and nothing has gone wrong yet", fn: () => !cardOf("job:co/w1").querySelector(".cond-no") },
+      { wait: 600, check: "a merge that didn't go through says why, by its button", fn: () => cardOf("job:co/w1").querySelector(".cond-no")?.textContent === "Not merged: the folder has uncommitted changes: commit or stash them first." },
       { check: "…and can be tried again", fn: () => buttonsIn(cardOf("job:co/w1")).startsWith("Try again,") },
       { check: "an answer that didn't arrive says so in plain words", fn: () => cardOf("question:q1").querySelector(".cond-no").textContent === "Couldn't reach Vision. Try again." },
       { check: "nothing is taken for done", fn: () => document.querySelector(".cond-row-needs").textContent === "2 need you" },
-      { check: "the panel's row says it as well", fn: () => !!panelRow("Login bug").querySelector(".cond-no") },
+      { check: "the panel's row says it as well, once", fn: () => panelRow("Login bug").querySelector(".cond-no").textContent.startsWith("Not merged: the folder has") && panelRow("Login bug").querySelector(".act-line").textContent === "Ready to merge" },
+      { frame: STAND({ needs: [LOGIN({ line: `Couldn't be merged: ${DIRTY}` }), DARK()], working: [IMPORT({ line: "Writing it up" }), CHORES()] }) },
+      { wait: 150, check: "other work moving on leaves the reason where it is", fn: () => cardOf("job:co/w1").querySelector(".cond-no")?.textContent.startsWith("Not merged:") && !!panelRow("Login bug").querySelector(".cond-no") },
+    ] },
+    // The same from the pages Merge is on: the job's, and its changes. What went wrong stays there to be read.
+    conductorrefusedjob: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": MERGES(DIRTY),
+        "GET chats/co/agents/w7": () => HALF(), "POST chats/co/agents/w7/merge": MERGES(DIRTY, 300, { list: "done", item: HALFDONE, agent: HALF }) }),
+      conductor: STAND({ done: [HALFDONE(), ...ENDED()] }), steps: [
+      { wait: 500, run: () => openPanelRow("Login bug") },
+      { wait: 200, run: () => { const b = panel(".act-acts .go"); b.focus(); b.click(); } },
+      { wait: 150, check: "its page says it is being merged, with nothing on it to stop", fn: () => panel(".act-status b").textContent === "Merging" && buttonsIn(panel(".act-acts")).startsWith("Merging…,") && !buttonsIn(panel(".act-acts")).includes("Stop") },
+      { check: "…and keeps the report", fn: () => panel(".act-report").textContent.startsWith("The session cookie") },
+      { wait: 600, check: "refused, it says why and goes on saying it", fn: () => panel(".act-report .cond-no")?.textContent.startsWith("Not merged: the folder has uncommitted changes") && buttonsIn(panel(".act-acts")).startsWith("Try again,") && panel(".act-status b").textContent === "Ready to merge" },
+      { check: "whoever pressed it by keyboard is still on the page", fn: () => !!document.activeElement.closest("#activity") },
+      { run: () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) },
+      { wait: 100, check: "where Escape goes back, and stops nothing", fn: () => !panel(".act-page") && !sentOf("cancel").length },
+      { frame: STAND({ done: [HALFDONE(), ...ENDED()] }) },
+      { wait: 100, run: () => openPanelRow("Export to PDF") },
+      { wait: 200, run: () => pressIn(panel(".act-acts"), "Merge") },
+      { wait: 700, check: "one that was stopped half way says why as well", fn: () => panel(".act-status b").textContent === "Stopped" && panel(".act-report .cond-no")?.textContent.startsWith("Not merged: the folder has uncommitted changes") },
+    ] },
+    conductorrefusedchanges: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": MERGES(DIRTY) }), steps: [
+      { wait: 500, run: () => pressIn(cardOf("job:co/w1"), "See the changes") },
+      { wait: 200, run: () => { const b = document.querySelector(".changes-page .go"); b.focus(); b.click(); } },
+      { wait: 150, check: "over its changes the button says it is merging", fn: () => buttonsIn(document.querySelector(".changes-page .thread-actions")) === "Merging…" },
+      { wait: 600, check: "refused, the reason stands there and stays", fn: () => document.querySelector(".changes-no").textContent.startsWith("Not merged: the folder has uncommitted changes") && buttonsIn(document.querySelector(".changes-page .thread-actions")) === "Try again" },
+      { check: "whoever pressed it by keyboard is still on the page", fn: () => !!document.activeElement.closest(".changes-page") },
+      { run: () => pressIn(document.querySelector(".changes-page"), "Try again") },
+      { wait: 30, check: "tried again, it goes", fn: () => !document.querySelector(".changes-no").textContent },
+      { wait: 700, key: [".changes-page", "Escape"] },
+      { wait: 100, check: "Escape leaves them, and stops nothing", fn: () => !document.querySelector(".changes-page") && !sentOf("cancel").length },
+    ] },
+    conductorrefusedelsewhere: { size: "1440,900", ...withConductor(), steps: [
+      { wait: 500, run: () => pressIn(cardOf("job:co/w1"), "See the changes") },
+      { wait: 200, frame: STAND({ needs: [DARK()], working: [LOGIN({ state: "working", line: "Merging", files: null }), IMPORT(), CHORES()] }) },
+      { wait: 150, check: "merged from the phone, its changes say so here", fn: () => buttonsIn(document.querySelector(".changes-page .thread-actions")) === "Merging…" && document.querySelector(".changes-page .go").disabled },
+      { frame: STAND({ needs: [LOGIN({ line: `Couldn't be merged: ${DIRTY}` }), DARK()] }) },
+      { wait: 150, check: "refused there, the reason is here too", fn: () => document.querySelector(".changes-no").textContent.startsWith("Couldn't be merged: the folder has uncommitted changes") },
+    ] },
+    // An answer given on the phone while this window's reader is further up, half way through another answer.
+    conductoranswered: { size: "1440,700", ...withConductor({ conductor: STAND({ needs: [DARK(), PHOTO()] }), history: { ...HISTORY, co: ANSWERED("") } }), steps: [
+      { wait: 500, run: () => { const c = cardOf("question:q9"), t = document.querySelector("#transcript"); t.scrollTop += cardOf("question:q1").getBoundingClientRect().top - t.getBoundingClientRect().top - 60;
+        t.dispatchEvent(new Event("scroll")); c.querySelector("textarea").focus(); document.execCommand("insertText", false, "The one with the boat"); document.activeElement.setSelectionRange(8, 12);
+        window.__top = (words) => [...t.children].find((x) => x.textContent.includes(words)).offsetTop - t.scrollTop; window.__at = window.__top("Two things for you."); } },
+      { run: () => { sceneNow().history.co = ANSWERED("Answered: Follow the phone"); window.__frame(STAND({ needs: [PHOTO()] })); } },
+      { wait: 200, check: "the card says what was answered there", fn: () => cardOf("question:q1").textContent.endsWith("Answered: Follow the phone") },
+      { check: "the transcript is where it was", fn: () => document.querySelector("#transcript").scrollTop > 200 && Math.abs(window.__top("Two things for you.") - window.__at) <= 1 },
+      { check: "and so is the cursor, in the words being typed", fn: () => { const t = document.activeElement; return t === cardOf("question:q9").querySelector("textarea") && t.value === "The one with the boat" && t.selectionStart === 8 && t.selectionEnd === 12; } },
+      { frame: { type: "start", chat: "co", text: "> Should it follow the phone's setting, or have its own switch?\nFollow the phone" } },
+      { wait: 100, frame: { type: "delta", chat: "co", text: "Told it." } },
+      { wait: 100, run: () => { sceneNow().history.co = [...ANSWERED("Answered: Follow the phone"), { role: "user", text: "> Should it follow the phone's setting, or have its own switch?\nFollow the phone" }, { role: "assistant", text: "Told it.", duration_ms: 900 }];
+        window.__frame({ type: "done", chat: "co", text: "Told it.", error: "", busy: false, duration_ms: 900 }); } },
+      { wait: 200, check: "nor does Conductor's reply to it move anything", fn: () => document.querySelector("#transcript").textContent.includes("Told it.") && Math.abs(window.__top("Two things for you.") - window.__at) <= 1 && document.activeElement === cardOf("question:q9").querySelector("textarea") && document.activeElement.selectionStart === 8 },
+      { run: () => { document.activeElement.blur(); const t = document.querySelector("#transcript"); t.style.overflowAnchor = "none";  // (as in WebKit, which keeps no place by itself)
+        t.scrollTop += window.__top("Reading note 12") - t.offsetTop - 40; t.dispatchEvent(new Event("scroll")); window.__at = window.__top("Reading note 12");
+        sceneNow().history.co = [...ANSWERED("Answered: Follow the phone", "Answered: The boat"), ...sceneNow().history.co.slice(-2)]; window.__frame(STAND({ needs: [] })); } },
+      { wait: 200, check: "one that folds above what is being read doesn't move that either", fn: () => cardOf("question:q9").textContent.endsWith("Answered: The boat") && Math.abs(window.__top("Reading note 12") - window.__at) <= 1 },
+      { run: () => { const t = document.querySelector("#transcript"); t.scrollTop = t.scrollHeight; t.dispatchEvent(new Event("scroll")); } },
+      { frame: { type: "start", chat: "co", text: "And the budget?" } }, { frame: { type: "delta", chat: "co", text: "Nearly there. ".repeat(60) } },
+      { wait: 200, check: "read from the bottom, it goes on following", fn: () => { const t = document.querySelector("#transcript"); return t.scrollHeight - t.scrollTop - t.clientHeight < 2; } },
+    ] },
+    // ------------------------------------------------ with less motion asked for, the focus goes where it goes with it
+    conductorreduced: { size: "940,700", reduced: true, ...withConductor(), steps: [
+      { wait: 400, check: "less motion is asked for", fn: () => matchMedia("(prefers-reduced-motion: reduce)").matches },
+      { click: "#activity-btn" },
+      { check: "the panel opens with the focus on its title", fn: () => document.activeElement === panel("h2") },
+      { run: () => openPanelRow("Import bank statements") },
+      { check: "a job on its name", fn: () => document.activeElement === panel("h2") && panel("h2").textContent === "Import bank statements" },
+      { run: () => panel(".act-back").click() },
+      { check: "back on the row it came from", fn: () => document.activeElement === panelRow("Import bank statements").querySelector(".act-open") },
+      { run: () => openPanelRow("Dark mode") }, { check: "a question on its name", fn: () => document.activeElement === panel("h2") && panel("h2").textContent === "Dark mode" },
+      { run: () => panel(".act-back").click() }, { check: "and back", fn: () => document.activeElement === panelRow("Dark mode").querySelector(".act-open") },
+      { run: () => openPanelRow("PR 12") }, { check: "a watch", fn: () => document.activeElement === panel("h2") && panel("h2").textContent.includes("PR 12") },
+      { run: () => panel(".act-back").click() }, { check: "and back", fn: () => document.activeElement === panelRow("PR 12").querySelector(".act-open") },
+      { run: () => openPanelRow("Morning summary") }, { check: "a scheduled prompt", fn: () => document.activeElement === panel("h2") && panel("h2").textContent === "Morning summary" },
+      { run: () => { panel(".act-back").click(); openPanelRow("Login bug"); } },
+      { wait: 200, run: () => { const b = [...panel(".act-acts").querySelectorAll("button")].find((x) => x.textContent === "See the changes"); b.focus(); b.click(); } },
+      { check: "the changes have it over the chat", fn: () => document.activeElement === document.querySelector(".changes-page") && !panelShown() },
+      { wait: 500, click: ".changes-page .thread-back" },  // (long enough for the panel to be hidden behind them)
+      { check: "and give it back to the button that opened them", fn: () => panelShown() && document.activeElement.textContent === "See the changes" && !!document.activeElement.closest("#activity") },
+      { run: () => { panel(".act-back").click(); document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); } },
+      { check: "Escape puts the panel away and goes on in the message box", fn: () => !panelShown() && document.activeElement.id === "input" },
+    ] },
+    conductorreducedwide: { size: "1440,900", reduced: true, ...withConductor(), steps: [
+      { wait: 400, click: "#activity .act-hide" },
+      { wait: 500, check: "put away", fn: () => !panelShown() },
+      { click: "#activity-btn" },
+      { check: "beside the chat it opens on its title too", fn: () => document.activeElement === panel("h2") && document.documentElement.classList.contains("activity-beside") },
+      { run: () => { const b = cardOf("job:co/w1").querySelector("[data-key=changes]"); b.focus(); b.click(); } },
+      { wait: 200, click: ".changes-page .thread-back" },
+      { check: "from the chat's own cards the changes give it back there", fn: () => document.activeElement === cardOf("job:co/w1").querySelector("[data-key=changes]") },
+    ] },
+    // ------------------------------------------------ a connection that drops as a page opens
+    conductorblip: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "GET chats/co/agents/w4": ONCE_DOWN("chats/co/agents/w4", () => WORKER("w4", { title: "Weekly reminders", task: "Remind people of what comes round every week.", steps: ["reading the calendar code"] })),
+        "GET watches": ONCE_DOWN("watches", () => CO_HTTP()["GET watches"]), "GET scheduled": ONCE_DOWN("scheduled", () => CO_HTTP()["GET scheduled"]), "GET chats/co/agents/w1/diff": ONCE_DOWN("chats/co/agents/w1/diff", LOGIN_DIFF) }), steps: [
+      { wait: 500, run: () => openPanelRow("Weekly reminders") },
+      { wait: 200, check: "a job that couldn't be fetched says that, not that it is gone", fn: () => panel(".act-report").textContent === "Couldn't reach Vision. The rest shows here once it answers." && panel("h2").textContent === "Weekly reminders" },
+      { check: "and can be told something all the same", fn: () => visible("#activity .act-tell") },
+      { run: () => blip() },
+      { wait: 200, check: "back online, the rest is there", fn: () => panel(".act-brief").textContent.includes("Remind people of what comes round") && !panel(".act-report").textContent && panel(".act-step.now").textContent === "Reading the calendar code" },
+      { run: () => { panel(".act-back").click(); openPanelRow("PR 12"); } },
+      { wait: 200, check: "a watch too", fn: () => panel(".act-facts").textContent.startsWith("Couldn't reach Vision.") },
+      { run: () => blip() },
+      { wait: 200, check: "…which comes in", fn: () => panel(".act-box").textContent.startsWith("gh pr view 12") && buttonsIn(panel(".act-acts")) === "Stop watching" },
+      { run: () => { panel(".act-back").click(); openPanelRow("Morning summary"); } },
+      { wait: 200, run: () => blip() },
+      { wait: 200, check: "and a scheduled prompt", fn: () => panel(".act-box").textContent.startsWith("Say what needs me today") },
+      { run: () => { panel(".act-back").click(); pressIn(cardOf("job:co/w1"), "See the changes"); } },
+      { wait: 200, check: "changes that couldn't be fetched say so in plain words", fn: () => document.querySelector(".changes-page .thread-body").textContent === "Couldn't reach Vision. The rest shows here once it answers." },
+      { run: () => blip() },
+      { wait: 200, check: "…and come in as well", fn: () => document.querySelectorAll(".changes-page .change-file").length === 2 && !document.querySelector(".changes-page").textContent.includes("Couldn't reach") },
+      { check: "nothing was asked for twice over", fn: () => window.__http.filter((r) => r.path === "chats/co/agents/w4").length === 2 && window.__http.filter((r) => r.path === "watches").length === 2 },
+    ] },
+    // …when only that one request was lost, and the connection never knew.
+    conductorblipalone: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "GET chats/co/agents/w4": ONCE_DOWN("chats/co/agents/w4", () => WORKER("w4", { title: "Weekly reminders", task: "Remind people of what comes round every week." })) }), steps: [
+      { wait: 300, run: () => openPanelRow("Weekly reminders") },
+      { wait: 3400, check: "it is asked for again a little later", fn: () => panel(".act-brief").textContent.includes("Remind people of what comes round") },
+    ] },
+    // What is gone on the computer, in the words it uses for that.
+    conductorgone: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({}, 60, refused(404, "no agent w1")), "POST conductor/questions/q1/answer": soon({}, 60, refused(404, "nothing here is called q1")) }), steps: [
+      { wait: 500, run: () => { pressIn(cardOf("job:co/w1"), "Merge"); pressIn(cardOf("question:q1"), "Follow the phone"); } },
+      { wait: 300, check: "a job that is gone is said to be, in plain words", fn: () => cardOf("job:co/w1").querySelector(".cond-no").textContent === "It isn't there any more." },
+      { check: "a question as well", fn: () => cardOf("question:q1").querySelector(".cond-no").textContent === "It isn't there any more." },
+    ] },
+    // ------------------------------------------------ a merge that outlasts the wait for its answer
+    conductorlong: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": () => { window.__frame(STAND({ needs: [DARK()], working: [LOGIN({ state: "working", line: "Merging", files: null }), IMPORT(), CHORES()] })); return soon({}, 200, noAnswer("chats/co/agents/w1/merge"))(); },
+        "GET chats/co/agents/w1": () => (window.__landed ? FIXED({ state: "finished", merged: true, to_merge: false }) : window.__pressed ? FIXED({ state: "working", merging: true, to_merge: false }) : FIXED()) }), steps: [
+      { wait: 500, run: () => openPanelRow("Login bug") },
+      { wait: 200, run: () => { window.__pressed = true; pressIn(panel(".act-acts"), "Merge"); } },
+      { wait: 600, check: "while it goes on, nothing says it failed", fn: () => !document.querySelector(".cond-no:not(:empty)") && cardOf("job:co/w1").querySelector(".cond-how").textContent === "Merging" },
+      { check: "its page still says it is merging, and offers no second go", fn: () => panel(".act-status b").textContent === "Merging" && buttonsIn(panel(".act-acts")).startsWith("Merging…,") && [...panel(".act-acts").querySelectorAll("button")].every((b) => b.disabled) },
+      { run: () => { window.__landed = true; window.__frame(STAND({ needs: [DARK()], done: [LOGIN({ state: "merged", line: "Merged", at: now, files: null }), ...ENDED()] })); } },
+      { wait: 200, check: "done, it is merged everywhere", fn: () => panel(".act-status b").textContent === "Merged" && cardOf("job:co/w1").textContent.endsWith("Merged") && !document.querySelector(".cond-no:not(:empty)") },
+    ] },
+    conductorunreached: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({}, 60, noAnswer("chats/co/agents/w1/merge")), "GET chats/co/agents/w1": soon({}, 60, noAnswer("chats/co/agents/w1")) }), steps: [
+      { wait: 500, run: () => pressIn(cardOf("job:co/w1"), "Merge") },
+      { wait: 400, check: "a merge that never got there says so, and can be tried again", fn: () => cardOf("job:co/w1").querySelector(".cond-no").textContent === "Couldn't reach Vision. Try again." && buttonsIn(cardOf("job:co/w1")).startsWith("Try again,") },
+    ] },
+    // The connection goes in the middle of one: it isn't known to have failed, and what comes next says how it went.
+    conductorcutoff: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": () => { window.__frame(STAND({ needs: [DARK()], working: [LOGIN({ state: "working", line: "Merging", files: null }), IMPORT(), CHORES()] })); return soon({}, 100, noAnswer("chats/co/agents/w1/merge"))(); },
+        "GET chats/co/agents/w1": soon({}, 60, noAnswer("chats/co/agents/w1")) }), steps: [
+      { wait: 500, run: () => openPanelRow("Login bug") }, { wait: 200, run: () => pressIn(panel(".act-acts"), "Merge") },
+      { wait: 400, check: "it is still said to be merging", fn: () => cardOf("job:co/w1").querySelector(".cond-how")?.textContent === "Merging" && panel(".act-status b").textContent === "Merging" && !document.querySelector(".cond-no:not(:empty)") },
+      { frame: STAND({ needs: [LOGIN({ line: `Couldn't be merged: ${DIRTY}` }), DARK()] }) },
+      { wait: 150, check: "and why it didn't go through, once that is known", fn: () => cardOf("job:co/w1").querySelector(".cond-no")?.textContent === `Couldn't be merged: ${DIRTY}` && buttonsIn(cardOf("job:co/w1")).startsWith("Merge,") && panel(".act-report .cond-no, .act-report .act-bad")?.textContent.startsWith("Couldn't be merged: the folder") },
     ] },
     conductorsettled: { size: "1440,900", ...withConductor({
       conductor: STAND({ needs: [DARK({ id: "question:q9", text: "Which photo goes on the front page?", place: "Website", title: "Front page", options: [] })], done: [JOB("w1", "Website", "Login bug", "merged", "Merged", { at: earlier(0.1) }), ...ENDED()] }),
@@ -1100,7 +1292,7 @@
       { wait: 200, check: "a settled job still opens", fn: () => panel("h2").textContent === "Login bug" },
     ] },
     // A merge and an answer, from the click to the server's word on them.
-    conductormerged: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({ ok: true }, 100), "POST conductor/questions/q1/answer": soon({ ok: true }, 100) }), steps: [
+    conductormerged: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon(FIXED({ state: "finished", merged: true, to_merge: false }), 100), "POST conductor/questions/q1/answer": soon({ id: "q1", state: "answered" }, 100) }), steps: [
       { wait: 500, run: () => { cardOf("job:co/w1").querySelector(".go").focus(); cardOf("job:co/w1").querySelector(".go").click(); } },
       { wait: 400, check: "merged: the card is a line at once", fn: () => !cardOf("job:co/w1").classList.contains("open") && cardOf("job:co/w1").textContent.endsWith("Merged") },
       { check: "the row counts one less, before the server has said so", fn: () => document.querySelector(".cond-row-needs").textContent === "1 needs you" && !panelRow("Login bug") },
@@ -1114,13 +1306,25 @@
       { wait: 300, check: "answered: a line with the answer on it", fn: () => cardOf("question:q1").textContent.endsWith("Answered: Follow the phone, but let me turn it off") },
       { check: "nothing needs you", fn: () => !document.querySelector(".cond-row-needs") && panelSections().startsWith("Working 2") },
     ] },
-    conductorlater: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST conductor/later": soon({ ok: true }, 60) }), steps: [
+    conductorlater: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST conductor/later": (q, body) => soon({ id: body.id, later: body.on }, 60)() }), steps: [
       { wait: 500, run: () => { pressIn(cardOf("job:co/w1"), "Not yet"); pressIn(cardOf("question:q1"), "Not yet"); } },
       { wait: 300, check: "put off, a card folds to a line", fn: () => cardOf("job:co/w1").querySelector(".cond-how").textContent === "Not yet" && postsTo("conductor/later").map((r) => `${r.body.id} ${r.body.on}`).join() === "job:co/w1 true,question:q1 true" },
       { check: "…that can still be merged or answered", fn: () => buttonsIn(cardOf("job:co/w1")).endsWith("Merge") && buttonsIn(cardOf("question:q1")).endsWith("Answer") },
       { check: "nothing counts as needing you, and both stay in the panel", fn: () => !document.querySelector(".cond-row-needs") && panelSections().startsWith("Needs you 2") && document.querySelectorAll(".act-row.off").length === 2 },
+      { frame: STAND({ needs: [LOGIN({ later: true }), DARK({ later: true })] }) },
+      { wait: 100, check: "the server says the same", fn: () => !document.querySelector(".cond-row-needs") && document.querySelectorAll(".act-row.off").length === 2 },
+      { frame: STAND({ needs: [LOGIN(), DARK({ later: true })] }) },
+      { wait: 150, check: "taken up again on the phone, it is open here too, and counted", fn: () => cardOf("job:co/w1").classList.contains("open") && document.querySelector(".cond-row-needs")?.textContent === "1 needs you" && document.querySelectorAll(".act-row.off").length === 1 },
       { run: () => pressIn(cardOf("question:q1"), "Answer") },
-      { wait: 100, check: "taken up again, the question is open once more", fn: () => cardOf("question:q1").classList.contains("open") && !buttonsIn(cardOf("question:q1")).includes("Not yet") },
+      { wait: 100, check: "taken up again here, the question is open once more", fn: () => cardOf("question:q1").classList.contains("open") && !buttonsIn(cardOf("question:q1")).includes("Not yet") },
+    ] },
+    // "Not yet" is said of one go of a job: when it has worked on and comes back, it needs the user again.
+    conductorlaterback: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST conductor/later": (q, body) => soon({ id: body.id, later: body.on }, 60)() }), steps: [
+      { wait: 500, run: () => pressIn(cardOf("job:co/w1"), "Not yet") },
+      { wait: 200, frame: STAND({ needs: [DARK()], working: [LOGIN({ state: "working", line: "Making the changes", files: null }), IMPORT(), CHORES()] }) },
+      { wait: 200, check: "told to go on, it is at work", fn: () => cardOf("job:co/w1").querySelector(".cond-how").textContent === "Making the changes" },
+      { frame: STAND({ needs: [LOGIN(), DARK()] }) },
+      { wait: 200, check: "back with the same time on it, it needs you again", fn: () => cardOf("job:co/w1").classList.contains("open") && document.querySelector(".cond-row-needs").textContent === "2 need you" && !document.querySelector(".act-row.off") },
     ] },
     conductorfailed: { size: "1440,900", ...withConductor({
       conductor: STAND({ needs: [JOB("w5", "Photos", "Sort by the date taken", "failed", "Couldn't finish: the test photos are missing", { at: now - 300, text: "It couldn't finish: the test photos it needs aren't in the project. If you tell it where they are it can go on." }),
@@ -1171,6 +1375,10 @@
       { wait: 500, check: "the shortcut brings it back", fn: () => panelShown() },
       { run: () => window.__emit("menu", "agents") },
       { wait: 500, check: "and puts it away", fn: () => !panelShown() },
+      { run: () => window.__emit("menu", "activity") },
+      { wait: 500, check: "the tray's Activity brings it too", fn: () => panelShown() && localStorage.getItem("activity-panel") === "open" },
+      { run: () => window.__emit("menu", "activity") },
+      { wait: 300, check: "…and never puts it away", fn: () => panelShown() && localStorage.getItem("activity-panel") === "open" },
       { run: () => openRow(FIRST) },
       { wait: 200, check: "another chat has no panel and no button for it", fn: () => !panelShown() && !visible("#activity-btn") },
       { run: () => window.__emit("menu", "agents") },
@@ -1207,14 +1415,14 @@
       { key: [".act-tell textarea", "Enter"] },
       { wait: 150, check: "told: it says so, and when it is taken in", fn: () => postsTo("chats/co/agents/w3/tell")[0].body.text === "Skip the rows with no amount" && panel(".act-said").textContent === "Skip the rows with no amountTold. It takes this in at its next step" && panel(".act-tell textarea").value === "" },
     ] },
-    conductorjobends: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w3/stop": soon({}, 80, "HTTP 409") }), steps: [
+    conductorjobends: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w3/stop": soon(WORKER("w3"), 80) }), steps: [
       { wait: 500, run: () => openPanelRow("Import bank statements") },
       { wait: 200, type: [".act-tell textarea", "And then"] },
       { run: () => pressIn(panel(".act-acts"), "Stop") },
       { wait: 30, check: "stopping says so", fn: () => buttonsIn(panel(".act-acts")).endsWith("Stopping…") },
       { wait: 200, run: () => {
         const done = WORKER("w3", { state: "review", activity: "", began_at: 0, worked_s: 540, updated: now + 5, to_merge: true, summary: "Statements import from a CSV, with the totals checked against the file.", changes: ["An import page under Settings"], checks: ["`npm test`: 48 passed"] });
-        window.SCENES[new URLSearchParams(location.search).get("scene")].http["GET chats/co/agents/w3"] = () => done;
+        sceneNow().http["GET chats/co/agents/w3"] = () => done;
         window.__frame({ type: "crew", chat: "co", agent: done });
         window.__frame(STAND({ needs: [JOB("w3", "Budget", "Import bank statements", "merge", "Ready to merge", { at: now, files: { n: 5, added: 142, removed: 8 }, text: "Statements import from a CSV." }), DARK()], working: [CHORES()] }));
       } },
@@ -1223,33 +1431,33 @@
       { check: "and what was being typed still there", fn: () => panel(".act-tell textarea").value === "And then" },
       { check: "a screen reader hears of it", fn: () => document.querySelector("#activity-says").textContent === "Budget: Import bank statements: Ready to merge." },
     ] },
-    conductorreport: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({ ok: true }, 60) }), steps: [
+    conductorreport: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon(FIXED({ state: "finished", merged: true, to_merge: false }), 60) }), steps: [
       { wait: 500, run: () => openPanelRow("Login bug") },
       { wait: 300, check: "a finished one leads with its report", fn: () => panel(".act-report").textContent.startsWith("The session cookie was given its lifetime in minutes") && ["Changed", "Checked", "Found"].every((t) => panel(".act-report").textContent.includes(t)) },
       { check: "what it was asked comes after", fn: () => panel(".act-report").getBoundingClientRect().bottom <= panel(".act-brief").getBoundingClientRect().top },
       { check: "the steps are folded away", fn: () => panel(".act-steps details").open === false },
       { check: "with what can be done at its foot", fn: () => buttonsIn(panel(".act-acts")) === "Merge,See the changes,Not yet" && panel(".act-tell textarea").placeholder === "Give this worker more to do" },
     ] },
-    conductorreportmerged: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({ ok: true }, 60) }), steps: [
+    conductorreportmerged: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": MERGES() }), steps: [
       { wait: 500, run: () => openPanelRow("Login bug") },
       { wait: 300, run: () => pressIn(panel(".act-acts"), "Merge") },
-      { wait: 300, check: "merged from its page, the page says so and stays", fn: () => panel(".act-status b").textContent === "Merged" && !panel(".act-acts button") && panel("h2").textContent === "Login bug" },
+      { wait: 700, check: "merged from its page, the page says so and stays", fn: () => panel(".act-status b").textContent === "Merged" && !panel(".act-acts button") && panel("h2").textContent === "Login bug" },
       { check: "its card in the chat is settled too", fn: () => cardOf("job:co/w1").textContent.endsWith("Merged") },
       { run: () => panel(".act-back").click() },
       { wait: 100, check: "back is the list", fn: () => panelSections().startsWith("Needs you 1, Working 2") },
     ] },
     conductorback: { size: "1440,900", ...withConductor(), steps: [
-      { wait: 500, run: () => openPanelRow("Weekly reminders") },
-      { wait: 300, check: "a worker nothing more is known of still opens", fn: () => panel("h2").textContent === "Weekly reminders" && panel(".act-report").textContent.includes("aren't kept any more") },
+      { wait: 500, run: () => openPanelRow("Search finds titles too") },
+      { wait: 300, check: "a worker nothing more is known of still opens", fn: () => panel("h2").textContent === "Search finds titles too" && panel(".act-report").textContent.includes("aren't kept any more") && !visible("#activity .act-tell") },
       { run: () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) },
-      { wait: 100, check: "Escape goes back to the row it was opened from", fn: () => document.activeElement === panelRow("Weekly reminders").querySelector(".act-open") },
+      { wait: 100, check: "Escape goes back to the row it was opened from", fn: () => document.activeElement === panelRow("Search finds titles too").querySelector(".act-open") },
       { run: () => openPanelRow("Dark mode") },
       { wait: 200, check: "a question opens with its answers", fn: () => panel(".act-question").textContent.startsWith("Should it follow") && buttonsIn(panel(".act-asks")) === "Follow the phone,Its own switch,Something else,Not yet,Never mind" },
       { run: () => window.__frame(STAND({ needs: [LOGIN()] })) },
       { wait: 200, check: "answered from the phone meanwhile, the panel is back at the list", fn: () => panelSections().startsWith("Needs you 1,") },
     ] },
     conductorrepeat: { size: "1440,900", ...withConductor(), history: { ...HISTORY, co: [...TALK, { role: "user", text: "Anything still open?" },
-        { role: "assistant", text: "The login bug still waits for you.", duration_ms: 2600, cards: [LOGIN()] }] }, http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({ ok: true }, 60) }), steps: [
+        { role: "assistant", text: "The login bug still waits for you.", duration_ms: 2600, cards: [LOGIN()] }] }, http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon(FIXED({ state: "finished", merged: true, to_merge: false }), 60) }), steps: [
       { wait: 500, check: "a job that came up twice is dealt with where it came up last", fn: () => { const [a, b] = document.querySelectorAll('.cond-card[data-id="job:co/w1"]'); return a.textContent === "Website: Login bugMore on this below" && buttonsIn(b) === "Merge,See the changes,Not yet"; } },
       { run: () => pressIn([...document.querySelectorAll('.cond-card[data-id="job:co/w1"]')][1], "Merge") },
       { wait: 200, check: "merged, both say so", fn: () => { const [a, b] = document.querySelectorAll('.cond-card[data-id="job:co/w1"]'); return a.textContent.endsWith("Merged") && b.textContent.endsWith("Merged"); } },
@@ -1268,7 +1476,7 @@
           DARK({ id: "question:q2", agent: "", place: "Photos", title: "Which of the two albums should the front page…", text: "Which of the two albums should the front page start with, and should it change by itself?", line: "Has a question for you", options: [] })] }),
         history: { ...HISTORY, co: [...TALK.slice(0, 4), { role: "assistant", text: "Three things for you.", duration_ms: 4000, cards: [
           IMPORT({ state: "question", line: "Asks: Which column holds the amount: Debit or Total?", text: "Which column holds the amount: Debit or Total?" }), LOGIN({ text: "" }), JOB("w8", "Notes", "Export to PDF", "working", "", { settled: "Went back to work" })] }] } }),
-      http: CO_HTTP({ "GET chats/co/agents/w3": WORKER("w3", { state: "stopped", question: "Which column holds the amount: Debit or Total?", summary: "The importer reads the file. Two columns could be the amount.", activity: "", began_at: 0, worked_s: 540 }), "POST chats/co/agents/w3/tell": soon({ ok: true }, 60) }), steps: [
+      http: CO_HTTP({ "GET chats/co/agents/w3": WORKER("w3", { state: "stopped", question: "Which column holds the amount: Debit or Total?", summary: "The importer reads the file. Two columns could be the amount.", activity: "", began_at: 0, worked_s: 540 }), "POST chats/co/agents/w3/tell": soon(WORKER("w3"), 60), "POST chats/co/agents/w3/close": soon(WORKER("w3", { state: "stopped", gone: true }), 60) }), steps: [
       { wait: 500, check: "a question is its own line, and its first words aren't its name as well", fn: () => panelRow("A question").querySelector(".act-name").textContent === "Photos A question" && panelRow("A question").querySelector(".act-line").textContent.endsWith("change by itself?") },
       { check: "a merge refused elsewhere says why", fn: () => cardOf("job:co/w1").querySelector(".cond-no").textContent.startsWith("Couldn't be merged: auth/session.py") },
       { check: "work that went on says so", fn: () => cardOf("job:co/w8").textContent === "Notes: Export to PDFWent back to work" },
@@ -1276,10 +1484,15 @@
       { wait: 200, check: "a worker's own question is asked on its page, once", fn: () => panel(".act-question").textContent.startsWith("Which column") && buttonsIn(panel(".act-asks")).endsWith("Not yet,Put it away") && !visible("#activity .act-tell") && !panel(".act-acts button") },
       { type: ["#activity .cond-own textarea", "Total"] }, { key: ["#activity .cond-own textarea", "Enter"] },
       { wait: 250, check: "its answer goes to the worker", fn: () => postsTo("chats/co/agents/w3/tell")[0]?.body.text === "Total" && cardOf("job:co/w3").textContent.endsWith("Answered: Total") },
-      { run: () => { panel(".act-back")?.click(); openPanelRow("A question"); } },
+      { frame: STAND({ needs: [LOGIN()], working: [IMPORT({ line: "Your answer is on its way to it" }), CHORES()] }) },
+      { wait: 150, check: "until it has it, its page says so, with nothing at work to stop", fn: () => panel(".act-status b").textContent === "Your answer is on its way to it" && !panel(".act-step.now") && !buttonsIn(panel(".act-acts")).includes("Stop") },
+      { frame: STAND({ needs: [IMPORT({ state: "question", line: "Asks: And the dates?", text: "And the dates?", at: now }), DARK({ id: "question:q2", agent: "", place: "Photos", title: "Which of the two albums should the front page…", text: "Which of the two albums should the front page start with, and should it change by itself?", options: [] })] }) },
+      { wait: 150, run: () => pressIn(panel(".act-asks"), "Put it away") },
+      { wait: 200, check: "one that isn't answered is put away with its worker", fn: () => postsTo("chats/co/agents/w3/close").length === 1 && !panel(".act-page") && !window.__http.some((r) => r.path.startsWith("conductor/questions")) },
+      { run: () => openPanelRow("A question") },
       { wait: 200, check: "with nothing at its foot there is no foot", fn: () => !visible("#activity .act-foot") },
     ] },
-    conductorchanges: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon({ ok: true }, 60) }), steps: [
+    conductorchanges: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon(FIXED({ state: "finished", merged: true, to_merge: false }), 60) }), steps: [
       { wait: 500, run: () => { const b = [...cardOf("job:co/w1").querySelectorAll("button")][1]; b.focus(); b.click(); } },
       { wait: 300, check: "the changes open where there is room to read them", fn: () => document.querySelector(".changes-page h2").textContent === "Website: Login bug" && document.querySelectorAll(".changes-page .change-file[open]").length === 2 && document.querySelectorAll(".changes-page .diff-row").length > 8 },
       { check: "the panel stays beside them", fn: () => panelShown() },
@@ -1321,6 +1534,8 @@
       { wait: 100, check: "its key does nothing here", fn: () => document.querySelector("#chat-title").textContent === FIRST },
       { run: () => window.__emit("menu", "agents") },
       { wait: 200, check: "All activity is the board", fn: () => document.querySelector("#chat-title").textContent === "All activity" && !document.querySelector("#agents").hidden },
+      { run: () => openRow(FIRST) }, { run: () => window.__emit("menu", "activity") },
+      { wait: 200, check: "from the tray as well", fn: () => document.querySelector("#chat-title").textContent === "All activity" },
       { run: () => window.__emit("menu", "scheduled") },
       { wait: 200, check: "and Coming up has no way back to a Conductor there isn't", fn: () => !visible("#head-back") },
     ] },

@@ -3,6 +3,7 @@
 // and what's done. This module keeps it, and draws its row over the sidebar and the cards under its replies; activity.ts
 // draws the panel beside the chat. A server without it sends none, and nothing here shows.
 
+import { Refused, isGone, mergeAgent } from "./http";
 import { icon } from "./icons";
 import { Json, el } from "./render";
 
@@ -29,7 +30,7 @@ let offline = false;
 
 const doing = new Map<string, string>();    // item → which of its buttons is at work ("merge", "option:Follow the phone")
 const refused = new Map<string, { key: string; why: string; was: string }>(); // item → which didn't go through, and why
-/** What was done here and the server hasn't said yet: how it ended, or "later". It holds until the item moves on. */
+/** How something ended here, while the server hasn't said. It holds until the item moves on. */
 const said = new Map<string, { how: string; was: string }>();
 const typed = new Map<string, string>();    // item → an answer being written in words
 const writing = new Set<string>();          // items whose box for that is open
@@ -51,19 +52,24 @@ export const elsewhere = (): string => host.elsewhere();
 export function list(which: "needs" | "working" | "background" | "done"): Json[] {
   const all: Json[] = now?.[which] ?? [];
   if (which !== "needs") return all;
-  const left = all.filter((i) => { const s = saidOf(i); return !s || s === "later"; });
+  const left = all.filter((i) => !settledAs(i));
   return [...left.filter((i) => !putOff(i)), ...left.filter(putOff)];
 }
 
-export const live = (id: string): Json | undefined =>
-  ["needs", "working", "background", "done"].flatMap((k) => (now?.[k] ?? []) as Json[]).find((i) => i.id === id);
+const itemIn = (all: Json | null, id: string): Json | undefined =>
+  ["needs", "working", "background", "done"].flatMap((k) => (all?.[k] ?? []) as Json[]).find((i) => i.id === id);
+export const live = (id: string): Json | undefined => itemIn(now, id);
 
-export const putOff = (i: Json): boolean => !!i.later || saidOf(i) === "later";
+/** "Not yet" was said of it. Whether that still holds is the server's to say. */
+export const putOff = (i: Json): boolean => !!i.later;
+
+/** Its work is being brought in, from here or anywhere else. */
+export const merging = (i?: Json | null): boolean => i?.state === "working" && /^merging\b/i.test(i.line ?? "");
 
 export function counts(): { needs: number; working: number } {
   if (!now) return { needs: 0, working: 0 };
   // The server's count, less what was dealt with here since it sent it.
-  const since = ((now.needs ?? []) as Json[]).filter((i) => !i.later && saidOf(i)).length;
+  const since = ((now.needs ?? []) as Json[]).filter((i) => !i.later && settledAs(i)).length;
   return { needs: Math.max(0, (now.counts?.needs ?? 0) - since), working: now.counts?.working ?? 0 };
 }
 
@@ -74,14 +80,14 @@ export function summary(): string {
 }
 
 const stamp = (i?: Json) => (i ? JSON.stringify([i.state, i.at, i.text]) : "");
-function saidOf(i: Json): string {
-  const s = said.get(i.id), l = live(i.id);
-  if (s && l && s.was !== stamp(l)) { said.delete(i.id); return ""; }  // it has moved on since
+/** It isn't as it was then. While it is being merged that is still open: refused, it is back where it stood. */
+const movedOn = (was: string, id: string): boolean => { const l = live(id); return !merging(l) && was !== stamp(l); };
+/** How an item was settled here, while the server hasn't said: "Merged", "Put away". */
+export function settledAs(i: Json): string {
+  const s = said.get(i.id);
+  if (s && live(i.id) && movedOn(s.was, i.id)) { said.delete(i.id); return ""; }
   return s?.how ?? "";
 }
-
-/** How an item was settled here, while the server hasn't said: "Merged", "Put away". */
-export const settledAs = (i: Json): string => { const s = saidOf(i); return s === "later" ? "" : s; };
 export const writingTo = (id: string): boolean => writing.has(id);
 
 /** The server's word on everything; null: this Vision has no Conductor. */
@@ -92,8 +98,9 @@ export function take(next: Json | null) {
   if (!now) return;
   const open = new Set<string>(((now.needs ?? []) as Json[]).map((i) => i.id));
   const settled = before?.chat === now.chat ? ((before!.needs ?? []) as Json[]).filter((i) => !open.has(i.id)) : [];
-  for (const i of settled) { refused.delete(i.id); typed.delete(i.id); writing.delete(i.id); reopened.delete(i.id); }
-  for (const [id, r] of refused) if (r.was !== stamp(live(id))) refused.delete(id);  // it has moved on: that no longer holds
+  for (const m of [typed, writing, reopened]) for (const id of [...m.keys()]) if (!open.has(id) && !merging(live(id))) m.delete(id);
+  // Why something didn't go through holds until it has moved on, or is tried again from somewhere else.
+  for (const [id, r] of refused) if (movedOn(r.was, id) || merging(live(id)) && !merging(itemIn(before, id))) refused.delete(id);
   // Settled from another window or the phone: only the transcript's own copy of a card says how.
   if (settled.some((i) => !live(i.id) && !said.has(i.id) && document.querySelector(`.cond-card[data-id="${CSS.escape(i.id)}"]`))) host.reload();
 }
@@ -137,13 +144,20 @@ export const stateWord = (i: Json): string => ({
   queued: "Waits its turn", usage: "Out of usage", watching: "Watching", scheduled: "Coming up", done: "Done", merged: "Merged", stopped: "Stopped",
 } as Record<string, string>)[i.state] ?? "";
 
+/** It got no answer, rather than a no. */
+const unreached = (e: unknown): boolean => !(e instanceof Refused) && /error sending request|timed out|connection (closed|refused|reset)|Not paired/i.test(String(e));
+const outOfReach = () => `Couldn't reach ${host.elsewhere() || "Vision"}.`;
+
 /** Why a request didn't go through, as a sentence. */
 export function why(e: unknown): string {
   const text = String(e).replace(/^Error: /, "").replace(/^not (landed|merged): /i, "Not merged: ").trim();
-  if (/error sending request|timed out|connection (closed|refused|reset)|Not paired/i.test(text)) return `Couldn't reach ${host.elsewhere() || "Vision"}. Try again.`;
-  if (/^HTTP 404/.test(text)) return "It isn't there any more.";
+  if (unreached(e)) return `${outOfReach()} Try again.`;
+  if (isGone(e) && !/^Conductor /.test(text)) return "It isn't there any more.";  // (that Conductor itself is off or not up yet, it says)
   return sentence(/[.!?]$/.test(text) ? text : `${text}.`);
 }
+
+/** Why a page has nothing to show yet. It is fetched again by itself. */
+export const notHere = (e: unknown): string => (unreached(e) ? `${outOfReach()} The rest shows here once it answers.` : why(e));
 
 export function files(f: Json | null | undefined): HTMLElement | null {
   if (!f?.n) return null;
@@ -164,13 +178,15 @@ export function dot(i: Json): Element {
 
 // ---------------------------------------------------------------- acting on an item
 
-export const busy = (id: string): string => doing.get(id) ?? "";
+/** Which of its buttons is at work. Merged from the phone, it is Merge here as well. */
+export const busy = (id: string): string => doing.get(id) ?? (merging(live(id)) && !refused.has(id) ? "merge" : "");
 /** Why the last thing asked of it didn't go through; `key`: only if that was this button. */
 export const refusal = (id: string, key = ""): string => { const r = refused.get(id); return r && (!key || r.key === key) ? r.why : ""; };
 
 /** Do something with an item: its button turns while it goes, and a refusal stays by it in words. */
 export async function act(i: Json, key: string, call: () => Promise<any>, how = ""): Promise<any> {
   if (doing.has(i.id)) return undefined;
+  const before = stamp(live(i.id));
   doing.set(i.id, key);
   refused.delete(i.id);
   host.changed();
@@ -179,7 +195,9 @@ export async function act(i: Json, key: string, call: () => Promise<any>, how = 
     out = (await call()) ?? true;
     if (how) said.set(i.id, { how, was: stamp(live(i.id)) });
   } catch (e) {
-    refused.set(i.id, { key, why: why(e), was: stamp(live(i.id)) });
+    // The connection went while the work was being brought in: that goes on over there, and the next word on it says how it went.
+    const l = live(i.id), goesOn = key === "merge" && merging(l) && unreached(e);
+    if (!goesOn) refused.set(i.id, { key, why: why(e), was: merging(l) ? before : stamp(l) });
   }
   doing.delete(i.id);
   host.changed();
@@ -187,10 +205,19 @@ export async function act(i: Json, key: string, call: () => Promise<any>, how = 
 }
 
 const at = (i: Json) => `chats/${i.chat}/agents/${i.agent}`;
-export const merge = (i: Json) => act(i, "merge", () => host.http("POST", `${at(i)}/merge`, undefined, {}), "Merged");
+export const merge = (i: Json) => act(i, "merge", () => mergeAgent(host.http, at(i)), "Merged");
 export const stop = (i: Json) => act(i, "stop", () => host.http("POST", `${at(i)}/stop`, undefined, {}));
 export const close = (i: Json) => act(i, "close", () => host.http("POST", `${at(i)}/close`, undefined, {}), "Put away");
-export const later = (i: Json) => { reopened.delete(i.id); return act(i, "later", () => host.http("POST", "conductor/later", undefined, { id: i.id, on: true }), "later"); };
+export const later = (i: Json) => {
+  reopened.delete(i.id);
+  return act(i, "later", async () => {
+    await host.http("POST", "conductor/later", undefined, { id: i.id, on: true });
+    // It has taken that in, and its next word on everything says so too. Until that comes, this is how things stand.
+    const l = live(i.id);
+    if (l && !l.later) { l.later = true; if (now?.counts) now.counts.needs = Math.max(0, (now.counts.needs ?? 0) - 1); }
+    return true;
+  });
+};
 export const again = (i: Json) => act(i, "again", () => host.http("POST", `${at(i)}/tell`, undefined, { text: "Try again: pick up where you left off and finish what you were asked to do." }), "Trying again");
 const questionId = (i: Json) => encodeURIComponent(String(i.id).replace(/^question:/, ""));
 export const dismiss = (i: Json) => act(i, "dismiss", () => host.http("POST", `conductor/questions/${questionId(i)}/dismiss`), "Closed");
@@ -301,9 +328,12 @@ export function holdFocus(): Held | null {
 
 export function restoreFocus(h: Held | null) {
   if (!h || (document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected)) return;
-  const cards = [...document.querySelectorAll<HTMLElement>(`${h.inside} [data-id="${CSS.escape(h.id)}"]`)], card = cards[cards.length - 1];
+  const seen = (n?: Element | null) => !!n?.getClientRects().length;
+  const cards = [...document.querySelectorAll<HTMLElement>(`${h.inside} [data-id="${CSS.escape(h.id)}"]`)].filter(seen).reverse();
+  const what = h.key === "textarea" ? "textarea" : h.key && `[data-key="${CSS.escape(h.key)}"]`;
+  const holds = what ? cards.find((c) => seen(c.querySelector(what))) : undefined, card = holds ?? cards[0];
   if (!card) return;
-  const same = h.key === "textarea" ? card.querySelector<HTMLElement>("textarea") : h.key ? card.querySelector<HTMLElement>(`[data-key="${CSS.escape(h.key)}"]`) : null;
+  const same = holds?.querySelector<HTMLElement>(what);
   const to = same && !(same as HTMLButtonElement).disabled ? same : card.querySelector<HTMLElement>(".cond-line") ?? card;
   if (to === card) card.tabIndex = -1;
   to.focus({ preventScroll: true });
@@ -344,9 +374,9 @@ interface Stand { open: boolean; item: Json; text: string; glyph: "Check" | "X" 
 /** How a card stands: from the server's live word when it has one, else from the reply's own copy. */
 function standing(copy: Json, older: boolean): Stand {
   const now = live(copy.id), item = now ? { ...copy, ...now } : copy;
-  const here = saidOf(item);
+  const here = settledAs(item);
   const line = (text: string, glyph: Stand["glyph"] = "Check"): Stand => ({ open: false, item, text, glyph });
-  if (here && here !== "later") return line(here, here === "Trying again" ? "ring" : "Check");
+  if (here) return line(here, here === "Trying again" ? "ring" : "Check");
   const waits = ["merge", "question", "failed", "asking"].includes(item.state), how: string = now?.settled || copy.settled;
   if (older && !how) return line("More on this below", "ChevronDown");
   if (how && (older || !(now && waits))) return line(how, /^(closed|stopped|put aside|no longer)/i.test(how) ? "X" : /^(merging|went back)/i.test(how) && item.state === "working" ? "ring" : "Check");

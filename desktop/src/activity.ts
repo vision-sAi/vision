@@ -3,8 +3,9 @@
 // a reminder's or a watch's times. It folds away where the chat would get too narrow, and opens over it then. How things
 // stand comes from conductor.ts; an agent's steps and report from its chat's `crew` (vision/crew.py), as everywhere.
 
-import { clock, drawChanges, sleepBanner, span, whenAt } from "./agents";
+import { clock, fillChanges, noChanges, sleepBanner, span, whenAt } from "./agents";
 import * as conductor from "./conductor";
+import { isFinal, isGone } from "./http";
 import { icon } from "./icons";
 import { Json, el, markdown } from "./render";
 import { nextText, repeatText } from "./schedules";
@@ -193,7 +194,7 @@ export function refresh() {
 }
 
 function draw() {
-  const held = conductor.holdFocus();
+  const held = conductor.holdFocus(), inside = $("activity").contains(document.activeElement);
   if (page && !page.refresh()) { back(false); return; }
   drawHead();
   if (page) {
@@ -208,6 +209,8 @@ function draw() {
   }
   foot.hidden = !page || ![...page.foot.querySelectorAll("button, textarea")].some((n) => [null, foot].includes(n.closest("[hidden]")));
   conductor.restoreFocus(held);
+  // What was pressed has gone, and nothing stands in its place: on the page still, where Escape is the panel's.
+  if (inside && (!document.activeElement || document.activeElement === document.body)) focusTitle();
 }
 
 /** Put `nodes` in `box`, touching nothing already in its place: a moved row loses its hover and its focus. */
@@ -460,6 +463,33 @@ function part(cls: string) {
 
 const heading = (text: string) => el("h3", "act-sub", text);
 
+const ASK_AGAIN_MS = 3000;
+
+/** What a page shows, fetched. When no answer comes it is asked for again by itself: once the connection is back, else a
+ *  little later. `on`: the page is still there to show it. */
+function fetching<T>(get: () => Promise<T>, take: (got: T) => void, on: () => boolean) {
+  let error: unknown = null, turn = 0, timer = 0, wait = ASK_AGAIN_MS, cut = false;
+  const load = async () => {
+    const mine = ++turn;
+    let got: T | undefined, no: unknown = null;
+    clearTimeout(timer);
+    try { got = await get(); } catch (e) { no = e; }
+    if (mine !== turn || !on()) return;
+    error = no;
+    if (!no) { wait = ASK_AGAIN_MS; take(got as T); }
+    else if (!isFinal(no)) {
+      timer = window.setTimeout(() => { if (conductor.isOffline()) cut = true; else if (on()) void load(); }, wait);
+      wait = Math.min(wait * 2, 30000);
+    }
+    refresh();
+  };
+  return { load, error: () => error, sync: () => {
+    if (conductor.isOffline()) { cut = true; return; }
+    if (cut && error && !isFinal(error)) void load();
+    cut = false;
+  } };
+}
+
 // ---------------------------------------------------------------- a job
 
 /** An agent's state as an item has it, for one that isn't in the lists (any more). */
@@ -468,10 +498,11 @@ const stateOf = (a: Json): string => a.merged ? "merged" : a.queued ? "queued" :
 
 function jobPage(id: string, stub: Json): Page {
   const { chat, agent } = stub, base = `chats/${chat}/agents/${agent}`;
-  let full: Json | null = null, lost = "", asOf = "";
+  let full: Json | null = null, asOf = "", lastDone = "";
   const box = el("div", "act-page"), foot = el("div", "act-page-foot");
   const top = titles(stub), asks = part("act-asks"), report = part("act-report"), brief = part("act-brief"), steps = part("act-steps"), said = part("act-told"), drop = part("act-drop"), acts = part("act-acts");
   const tell = tellBox(id, stub, (text) => send(text));
+  acts.box.dataset.id = drop.box.dataset.id = id;
   box.append(top.box, asks.box, report.box, brief.box, steps.box, said.box, drop.box);
   foot.append(acts.box, tell.box);
 
@@ -480,7 +511,7 @@ function jobPage(id: string, stub: Json): Page {
     const live = host.crew(chat, agent);
     return !live ? full ?? {} : !full ? live : (live.updated ?? 0) >= (full.updated ?? 0) ? { ...full, ...live, task: full.task } : full;
   };
-  const load = () => host.http("GET", base).then((a) => { full = a; lost = ""; }).catch((e) => { if (!full) lost = conductor.why(e); }).then(() => { if (page?.id === id) refresh(); });
+  const its = fetching<Json>(() => host.http("GET", base), (a) => { full = a; }, () => page === self);
 
   async function send(text: string) {
     const list = told.get(id) ?? [], mine = { text, state: "sending" as const } as { text: string; state: "sending" | "told" };
@@ -507,17 +538,23 @@ function jobPage(id: string, stub: Json): Page {
 
   function redraw(): boolean {
     const live = conductor.live(id), a = agentNow(), here = conductor.settledAs(live ?? stub);
-    const state = here === "Merged" ? "merged" : live?.state || stateOf(a) || stub.state;
+    // While it is being merged it is what it was, with that going on: the report stays, and there's nothing to stop.
+    const state = here === "Merged" ? "merged" : conductor.merging(live) ? "merge" : live?.state || stateOf(a) || stub.state, going = state !== "merged" && conductor.busy(id) === "merge";
     const i: Json = { ...stub, ...live, state, place: live?.place || stub.place, title: live?.title || a.title || stub.title };
     if (here === "Put away") return false;
     const key = [state, live?.at ?? 0].join();
-    if (key !== asOf && !conductor.isOffline()) { const first = !asOf; asOf = key; if (first || !host.crew(chat, agent)) void load(); }
+    if (key !== asOf && !conductor.isOffline()) { const first = !asOf; asOf = key; if (first || !host.crew(chat, agent)) void its.load(); }
+    its.sync();
+    const lost = !a.id && isGone(its.error()), trouble = !a.id && !lost && its.error() ? conductor.notHere(its.error()) : "";
 
     top.sync(i);
     const busy = ["working", "queued", "usage"].includes(state);
     const took = (a.worked_s ?? 0) + (a.began_at && state === "working" ? Math.max(0, Date.now() / 1000 - a.began_at) : 0);
-    const word = state === "usage" && (i.next || a.retry_at) ? `Out of usage, goes on at ${whenAt(i.next || a.retry_at)}` : conductor.stateWord(i);
-    top.status.className = `act-status tone-${conductor.toneOf(i)}`;
+    // At work, but not the worker: it has stopped, and Conductor goes over it or has your answer to pass on. The line says which.
+    if (a.state === "working") lastDone = i.line;
+    const rests = state === "working" && !!a.id && a.state !== "working" && i.line !== lastDone;
+    const word = going ? "Merging" : rests ? sentence(i.line) : state === "usage" && (i.next || a.retry_at) ? `Out of usage, goes on at ${whenAt(i.next || a.retry_at)}` : conductor.stateWord(i);
+    top.status.className = `act-status tone-${conductor.toneOf(going ? { state: "working" } : i)}`;
     const line = JSON.stringify([word, took < 60 ? 0 : Math.round(took / 60), a.model || i.model]);
     if (top.status.dataset.sig !== line) {
       top.status.dataset.sig = line;
@@ -530,15 +567,16 @@ function jobPage(id: string, stub: Json): Page {
     asks.draw([question, question && [conductor.busy(question.id), conductor.refusal(question.id), conductor.writingTo(question.id)], conductor.isOffline()], () => (question ? questionBody(question) : []));
 
     const why = conductor.refusal(id);
-    const held = !why && conductor.notMerged(i) ? sentence(i.line) : "";
-    report.draw([busy, held, a.summary, a.error, a.changes, a.checks, a.findings, state, lost, i.files, why, conductor.busy(id), conductor.isOffline()], () => {
+    const held = !why && !going && conductor.notMerged(i) ? sentence(i.line) : "";
+    report.draw([busy, held, a.summary, a.error, a.changes, a.checks, a.findings, state, lost, trouble, i.files, why, conductor.busy(id), conductor.isOffline()], () => {
       if (lost) return [el("p", "act-dim", `The details of this one aren't kept any more. ${i.line ? sentence(i.line) : ""}`)];
+      if (trouble) return [!busy && i.line && el("p", "", sentence(i.line)), el("p", "act-dim", trouble), why && conductor.refusalLine(id)];
       if (busy) return why ? [conductor.refusalLine(id)] : [];
       const list = (title: string, of?: string[]) => of?.length ? wrap(el("b", "", title), markdown(of.map((x) => `- ${x}`).join("\n"))) : null;
       const bad = a.error && a.error !== a.summary && state !== "merged";
       const files = state === "merge" ? conductor.files(i.files) : null;
       return [bad && el("p", state === "failed" ? "act-bad" : "act-dim", sentence(a.error)), a.summary && markdown(a.summary), files,
-        list("Changed", a.changes), list("Checked", a.checks), list("Found", a.findings), !a.summary && !bad && !held && i.line && state !== "question" && el("p", "", sentence(i.line)),
+        list("Changed", a.changes), list("Checked", a.checks), list("Found", a.findings), !a.summary && !bad && !held && !going && i.line && state !== "question" && el("p", "", sentence(i.line)),
         held && el("p", "act-bad", held), why && state !== "question" && conductor.refusalLine(id)];
     });
 
@@ -546,9 +584,10 @@ function jobPage(id: string, stub: Json): Page {
     brief.draw([task, i.mine], () => (task ? [heading(i.mine ? "What Conductor asked for" : "What it was asked for"), folded(task)] : []));
 
     const did = runs(a.steps ?? []);
-    steps.draw([did, busy, state], () => {
-      if (!did.length) return busy && state === "working" ? [heading("Steps"), stepRow("Getting started", 1, true)] : [];
-      const list = did.map((s, n) => stepRow(s.text, s.times, state === "working" && n === did.length - 1));
+    const atIt = state === "working" && !rests;
+    steps.draw([did, busy, atIt, !!trouble], () => {
+      if (!did.length) return atIt && !trouble ? [heading("Steps"), stepRow("Getting started", 1, true)] : [];
+      const list = did.map((s, n) => stepRow(s.text, s.times, atIt && n === did.length - 1));
       if (busy) return [heading("Steps"), ...list];
       const fold = el("details"), sum = el("summary", "act-sub");
       sum.append(icon("ChevronRight", 13), "Its last steps");
@@ -566,7 +605,7 @@ function jobPage(id: string, stub: Json): Page {
     drop.draw([state === "merge" && i, conductor.busy(id), conductor.isOffline()], () => (state === "merge"
       ? [conductor.button(i, "close", "Close without merging", () => void conductor.close(i), { cls: "quiet flat", going: "Closing…", title: "Put it away. Its work stays on its branch" })] : []));
 
-    acts.draw([i, a.branch, a.to_merge, conductor.busy(id), !!why, conductor.isOffline(), conductor.putOff(i)], () => {
+    acts.draw([i, a.branch, a.to_merge, rests, conductor.busy(id), !!why, conductor.isOffline(), conductor.putOff(i)], () => {
       const see = () => conductor.button(i, "changes", "See the changes", () => openChanges(i));
       const line = el("div", "cond-acts");
       if (["merge", "failed"].includes(state) && agent) {
@@ -574,17 +613,18 @@ function jobPage(id: string, stub: Json): Page {
         if (state === "failed" && a.to_merge) out[0].insertBefore(see(), out[0].lastElementChild);
         return out;
       }
-      if (busy) line.append(...(a.branch ? [see()] : []), conductor.button(i, "stop", "Stop", () => void conductor.stop(i), { going: "Stopping…", title: "Stop it. What it did so far is kept" }));
+      if (busy) line.append(...(a.branch ? [see()] : []), ...(rests ? [] : [conductor.button(i, "stop", "Stop", () => void conductor.stop(i), { going: "Stopping…", title: "Stop it. What it did so far is kept" })]));
       else if (state === "stopped" && a.id) {
         line.append(conductor.button(i, "again", "Carry on", () => void conductor.again(i), { cls: "lead", going: "Carrying on…", title: "It picks up where it left off" }));
         if (a.to_merge) line.append(see(), conductor.button(i, "merge", "Merge", () => void conductor.merge(i), { going: "Merging…", title: "Bring what it did so far into the folder" }));
       }
       return line.childElementCount ? [line] : [];
     });
-    tell.sync(busy ? "Tell this worker something" : "Give this worker more to do", state === "question" || !!lost || (!a.id && !full));  // (a question has a box of its own, above)
+    tell.sync(busy ? "Tell this worker something" : "Give this worker more to do", state === "question" || lost || (!a.id && !trouble));  // (a question has a box of its own, above)
     return true;
   }
-  return { id, box, foot, refresh: redraw };
+  const self: Page = { id, box, foot, refresh: redraw };
+  return self;
 }
 
 const sentence = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : "");
@@ -696,25 +736,26 @@ function questionPage(id: string, stub: Json): Page {
 function factsPage(id: string, stub: Json, list: string, fill: (t: Json, reload: () => void) => { words: string; code?: boolean; facts: string[]; buttons: HTMLElement[] }): Page {
   const box = el("div", "act-page"), top = titles(stub), facts = part("act-facts"), foot = el("div", "act-page-foot"), acts = part("act-acts");
   const own = id.slice(id.indexOf(":") + 1);
-  let task: Json | null = null, lost = "", asOf = "", gone = false;
+  let task: Json | null = null, asOf = "", gone = false;
   box.append(top.box, facts.box);
   foot.append(acts.box);
-  const load = () => host.http("GET", list).then((all: Json[]) => { task = all.find((t) => String(t.id) === own) ?? null; gone = !task; lost = ""; })
-    .catch((e) => { lost = conductor.why(e); }).then(() => { if (page?.id === id) refresh(); });
-  return { id, box, foot, refresh: () => {
+  const its = fetching<Json[]>(() => host.http("GET", list), (all) => { task = all.find((t) => String(t.id) === own) ?? null; gone = !task; }, () => page === self);
+  const self: Page = { id, box, foot, refresh: () => {
     const i = conductor.live(id) ?? stub;
     if (gone) return false;
     const key = [i.at, i.next, i.state].join();
-    if (key !== asOf) { asOf = key; void load(); }
+    if (key !== asOf) { asOf = key; void its.load(); }
+    its.sync();
     top.sync(i);
     top.status.className = "act-status tone-idle";
     top.status.replaceChildren(slimGlyph(i), el("span", "", { watch: "Watching", reminder: "Reminder", prompt: "Scheduled prompt" }[i.kind as string] ?? ""));
-    const v = task ? fill(task, load) : null, no = conductor.refusal(id);
+    const v = task ? fill(task, () => void its.load()) : null, no = conductor.refusal(id), lost = its.error() ? conductor.notHere(its.error()) : "";
     facts.draw([task, lost, no, conductor.isOffline()], () => !v ? [el("p", "act-dim", lost || i.line || "Loading…")] : [
       v.words && el("div", "act-box" + (v.code ? " code" : ""), v.words), ...v.facts.filter(Boolean).map((f) => el("p", "act-fact", f)), no && conductor.refusalLine(id)]);
     acts.draw([task, conductor.busy(id), conductor.isOffline()], () => { if (!v) return []; const line = el("div", "cond-acts"); line.append(...v.buttons); return [line]; });
     return true;
   } };
+  return self;
 }
 
 function schedulePage(id: string, stub: Json): Page {
@@ -770,25 +811,40 @@ export function openChanges(i: Json) {
     if (over && here) { visit = true; page = at; place(); }
     if (opener?.isConnected) opener.focus({ preventScroll: true }); else if (here) $("input").focus();
   };
-  let sig = "";
+  const base = `chats/${i.chat}/agents/${i.agent}`;
+  let diff: Json | null = null, sig = "", drawn: unknown;
+  const its = fetching<Json>(() => host.http("GET", `${base}/diff`), (d) => { diff = d; }, () => changesPage === self);
+  const drawList = () => {
+    const d = diff ?? (its.error() ? noChanges(its.error(), conductor.notHere) : "Loading…");
+    if (d === drawn) return;
+    drawn = d;
+    list.replaceChildren();
+    if (!diff) { list.append(el("div", "dim small pad", d as string)); return; }
+    const all: Json[] = diff.files ?? [], n = all.length + (diff.more ?? 0);
+    fillChanges(list, base, diff, 4, conductor.why);
+    if (!n) list.append(el("p", "act-dim", "Nothing has changed yet."));
+    else if (!i.files) sub.replaceChildren(conductor.files({ n, added: all.reduce((t, f) => t + Math.max(0, f.added), 0), removed: all.reduce((t, f) => t + Math.max(0, f.removed), 0) })!);
+  };
   const refresh = () => {
-    const now = conductor.live(i.id) ?? i, open = now.state === "merge" && !conductor.settledAs(now), s = JSON.stringify([open, conductor.busy(i.id), conductor.refusal(i.id), conductor.isOffline()]);
+    its.sync();
+    drawList();
+    const now = conductor.live(i.id) ?? i, going = conductor.busy(i.id), open = (now.state === "merge" || conductor.merging(now)) && !conductor.settledAs(now);
+    const why = conductor.refusal(i.id) || (!going && conductor.notMerged(now) ? sentence(now.line) : ""), s = JSON.stringify([open, going, why, conductor.isOffline()]);
     if (s === sig) return;
     sig = s;
+    const inside = acts.contains(document.activeElement);
     acts.replaceChildren(...(open ? [conductor.button(now, "merge", conductor.refusal(i.id, "merge") ? "Try again" : "Merge", async () => {
-      if (await conductor.merge(now) && changesPage) close();
+      if (await conductor.merge(now) && changesPage === self) close();
     }, { cls: "go", going: "Merging…", title: "Bring its work into the folder" })] : []));
-    no.replaceChildren(...(conductor.refusal(i.id) ? [conductor.refusalLine(i.id)] : []));
+    no.replaceChildren(...(why ? [conductor.refusalLine(i.id, why)] : []));
+    // The button is another one now. Whoever was on it stays on the page, where Escape leaves it and stops no reply.
+    if (inside) (acts.querySelector<HTMLElement>("button:enabled") ?? box).focus({ preventScroll: true });
   };
   b.onclick = close;
   box.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
-  changesPage = { close, refresh };
-  refresh();
+  const self = (changesPage = { close, refresh });
   box.tabIndex = -1;
+  void its.load();
+  refresh();
   box.focus();
-  void drawChanges(list, `chats/${i.chat}/agents/${i.agent}`, 4).then((d) => {
-    if (d.files && !d.files.length) list.append(el("p", "act-dim", "Nothing has changed yet."));
-    const all: Json[] = d.files ?? [], n = all.length + (d.more ?? 0);
-    if (n && !i.files) sub.replaceChildren(conductor.files({ n, added: all.reduce((t, f) => t + Math.max(0, f.added), 0), removed: all.reduce((t, f) => t + Math.max(0, f.removed), 0) })!);
-  });
 }
