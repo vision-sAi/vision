@@ -131,15 +131,15 @@ def verdict(answer: str | None) -> tuple[str, str] | None:
     return data["verdict"], reason or "no reason given."
 
 
-def check(goal: Goal, rows: list[dict], providers=None, prefer: str | None = None) -> tuple[bool, str, str]:
-    """After a reply: (whether the goal goes on, the line for the chat, the next turn's text). Runs a model, so
-    call it off the loop. Counts the turn."""
+def check(goal: Goal, rows: list[dict], providers=None, prefer: str | None = None) -> tuple[bool | None, str, str]:
+    """After a reply: (whether the goal goes on, None when it couldn't be checked; the line for the chat; the next
+    turn's text). Runs a model, so call it off the loop. Counts the turn."""
     from vision.oneshot import one_shot
 
     goal.turns += 1
     said = verdict(one_shot(evidence(goal, rows), prompt=CHECK_PROMPT, providers=providers, prefer=prefer, timeout=90))
     if said is None:
-        return False, "Goal stopped: couldn't check it (that takes Claude, Codex or Grok). /goal sets it again.", ""
+        return None, "Goal stopped: couldn't check it (that takes Claude, Codex or Grok). /goal sets it again.", ""
     what, reason = said
     if what == "met":
         return False, f"Goal met: {reason}", ""

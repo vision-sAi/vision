@@ -93,6 +93,20 @@ switches to the first of those that is ready without asking (a note in the chat 
 corner label also shows how much of the tightest one is left (`Opus 5.5 (high) · 38% left`); at or under
 `quota_warn_pct` (15 by default) the figure turns amber and a note says when the window resets. The
 figure comes from what turns and `/usage` already recorded, never from an extra call.
+
+**A chat that was cut off carries on by itself.** In the apps (`vision serve`), a reply stopped by a used-up plan
+isn't lost. The chat asks how to go on: wait here for the reset, move to another login of the same provider or to
+another provider now, or leave it. If nobody answers, it waits and goes on at the reset, on the same login: nothing is
+ever switched, or billed to a key, unless you pick it (or list providers under `failover`). Messages you had queued and a
+`/goal` wait with it, and a line over the desktop app's message box says when it goes on, with **Go now** and **Cancel**.
+A message you send meanwhile goes out as usual; once one gets through, you have taken the chat on and the wait is over.
+When nothing says when the limit resets, it tries again after 15 minutes, half an hour, then every hour, six times at most. A
+reset more than a day away is only waited for when you say so, and with `failover = "off"` none is; what was queued then comes
+back as not sent.
+The same happens to a reply that Vision itself was stopped under (a crash, a power cut, the computer restarting):
+a minute after Vision is back it looks at what was already done and finishes the job. It isn't picked up when that was over a day
+ago, when you had just stopped it, when it was said on a call, or when picking it up has taken Vision down twice more within ten
+minutes (six times more, however long it ran).
 The legacy `full` suffix (`/model sonnet full`) still works but is no longer needed; old `handoff`
 config settings are ignored. The incoming model's normal context limits still apply.
 `/default` (or `vision default`, optionally with `--model opus --effort high`) walks through both pickers
@@ -774,7 +788,8 @@ the new-chat button. Use `--new` to open a fresh chat at startup, or `--continue
 last conversation for the selected model's provider.
 
 To pick up new code without cutting anyone off, restart it gracefully: `vision restart`, `r` in the
-`vision serve` window, or `/restart` on the phone. It waits until every chat has finished its reply,
+`vision serve` window, or `/restart` on the phone. It waits until every chat has finished its reply (one waiting for
+its plan to reset doesn't hold it up),
 then relaunches itself in the same window on the same port; the phone reconnects on its own and chats
 come back from their journals. A message that lands in the last instant runs in the new process. `c`
 clears the window.
@@ -961,7 +976,7 @@ model (Claude's Haiku, else Codex's or Grok's) reads the latest replies and what
 met, the chat gets a "Goal not met yet" note saying what's missing and carries on. It stops when the goal is
 met, when only you can unblock it, when a reply fails, or after 30 replies. Stop (Esc) ends it, `/goal clear` ends it after
 the reply under way, and a bare `/goal` says where it stands. A message you send meanwhile goes in as usual. In `vision serve` a goal
-carries on after a planned restart, not after a crash. Every check is a model call on your subscription, as are the
+carries on after a restart, planned or not, and after a used-up plan resets. Every check is a model call on your subscription, as are the
 replies it sets off. A scout has its own goal, so its chat takes no `/goal`. The message box turns teal as you type
 `/goal` and stays teal while one is under way, with a line over it saying which turn it's on (and a Clear button in the apps).
 

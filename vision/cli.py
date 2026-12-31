@@ -2177,6 +2177,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         paint_turns(turns)
         screen.set_history([t["text"] for t in turns if t.get("role") == "user" and t.get("text")])
         note(f"joined “{remote.title or 'new conversation'}” from the phone · typed here and there alike · /new leaves it")
+        if asked := remote.asks():
+            note(asked)
         if (running := remote.pending_turn()) is not None:
             foreign_turn(running)  # joined mid-reply: follow it from here
         screen.app.invalidate()
@@ -4865,7 +4867,10 @@ def recover_turns():
         return
     for chat_id, state in chats:
         console.print(f"\n[bold]{chat_id}[/bold]  {state['model'] or 'unknown model'}")
-        for row in state["recovery_rows"]:
+        if state["carry"]:
+            waits = len(state["pending"])
+            console.print("Carries on by itself while Vision runs" + (f", with {waits} queued message{'s' * (waits != 1)} after it." if waits else "."))
+        for row in state["recovery_rows"] if state["cut_off"] or not state["carry"] else ():
             if row.get("role") == "user":
                 console.print(Text(f"You: {row.get('text') or ''}"))
             else:

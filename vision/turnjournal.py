@@ -126,6 +126,11 @@ def in_use(path: Path) -> bool:
         os.close(fd)
 
 
+def closed(records: list[dict]) -> bool:
+    """The user closed this chat. What it was in the middle of can still have written a line after that."""
+    return any(r.get("event") == "close" for r in records)
+
+
 def saved_chats(directory: Path | None = None) -> list[tuple[str, list[dict]]]:
     root = directory or JOURNAL_DIR
     if not root.exists():
@@ -140,10 +145,10 @@ def saved_chats(directory: Path | None = None) -> list[tuple[str, list[dict]]]:
         except (OSError, ValueError):
             continue
         if (records and records[0].get("event") == "chat" and records[0].get("source", "server") == "server"
-                and records[-1].get("event") != "close"):
+                and not closed(records)):
             if old and any(r.get("event") == "scheduled" for r in records):
                 state = recover(records)
-                if not state["interrupted"] and not state["pending"]:
+                if not state["interrupted"] and not state["pending"] and not state["carry"]:
                     continue
             chats.append((path.stem, records))
     return chats
@@ -311,7 +316,8 @@ def _joined(earlier: list[dict], rows: list[dict]) -> list[dict]:
 
 
 def interrupted_journals(directory: Path | None = None) -> list[tuple[str, dict]]:
-    """All chats with a turn that started but never reached a durable done event."""
+    """All chats with a turn that started but never reached a durable done event, or that wait to carry on
+    (state["carry"]: what is queued in those is sent, not lost)."""
     root = directory or JOURNAL_DIR
     if not root.exists():
         return []
@@ -323,9 +329,11 @@ def interrupted_journals(directory: Path | None = None) -> list[tuple[str, dict]
             records = ChatJournal(path.stem, root).read()
         except (OSError, ValueError):
             continue
-        if records and records[0].get("event") == "chat" and records[-1].get("event") != "close":
+        if records and records[0].get("event") == "chat" and not closed(records):
             state = recover(records)
-            if state["interrupted"] or state["pending"]:
+            if state["carry"]:
+                state = recover(records, requeue=True)
+            if state["cut_off"] or state["pending"] or state["carry"]:
                 out.append((path.stem, state))
     return sorted(out, key=lambda item: item[1]["updated"], reverse=True)
 
@@ -350,23 +358,35 @@ def latest_terminal_recovery(directory: Path | None = None) -> tuple[str, dict] 
     return None
 
 
+# The records a running reply leaves: the last of them is when it was still alive.
+_TURN_EVENTS = {"delta", "tool", "agent", "question", "answered", "steer_attempt", "steered", "steer_failed"}
+
+
+UNSENT = "Queued when Vision stopped. Send this again to run it."
+
+
 def recover(records: list[dict], requeue: bool = False) -> dict:
     """Rebuild the visible transcript and state of one journalled chat. `requeue`: the last process
     restarted on purpose, so messages still queued are left in `pending` to run, not shown as lost."""
     from vision.agentlog import turn_entries
+    from vision.failover import plan_spent
 
     meta = records[0]
     history: list[dict] = []
     pending_turns: list[tuple[str, str]] = []  # text, scheduled notification title
 
-    def take_pending(text: str) -> None:
-        for i, (prompt, _) in enumerate(pending_turns):
+    def take_pending(text: str) -> str:
+        for i, (prompt, push_title) in enumerate(pending_turns):
             if prompt == text:
                 del pending_turns[i]
-                return
+                return push_title
+        return ""
 
     steer_attempts: list[str] = []
+    spoken: list[str] = []  # of what is queued, what was said on a call
+    sent_since: list[str] = []  # …and what was sent after the chat began to wait: it doesn't wait with it
     active: dict | None = None
+    limited = None  # the last turn, when it ended on its plan's limit and nothing yet says how the chat goes on
     has_base = False
     session_id = meta.get("session_id")
     model = meta.get("model")
@@ -378,16 +398,25 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     title_by, title_auto = ("given" if title else ""), 0  # who named it (server.Chat._title_by), and titles.py's count
     goal = None  # the /goal under way (goal.Goal.saved)
     handoff = ""  # compacted since the last turn: the summary the next fresh session starts from
+    carry = carried = None  # what the chat is waiting to send again (carry.Carry.saved), and what it last sent that way
+    carried_at = 0.0
+    replied = False  # nothing has happened since a reply that went through: a goal's check comes next
+    cut_at: int | None = None  # where in `history` the reply it takes up again begins: nothing has run since
     updated = meta.get("at") or time.time()
     for record in records[1:]:
         kind = record.get("event")
         if kind != "title":  # a rename doesn't move the chat up the list
             updated = record.get("at") or updated
+        if active and kind in _TURN_EVENTS:
+            active["at"] = updated
         if kind == "base":
             history = list(record.get("history") or [])
             has_base = True
         elif kind == "queued":
             turn = (record.get("text") or "", record.get("push_title") or "")
+            if record.get("voice"):
+                spoken.append(turn[0])
+            sent_since.append(turn[0])
             if record.get("front"):
                 pending_turns.insert(0, turn)
             else:
@@ -406,8 +435,18 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             if active:
                 history.extend(_interrupted(active))
             text = record.get("text") or ""
-            take_pending(text)
-            active = {"text": text, "partial": "", "agents": {}, "tools": {}, "steers": []}
+            limited = None
+            if record.get("carried"):  # it takes up what the chat was waiting to send: this ends the wait
+                carry, carried, carried_at = None, carry, updated  # it was never in the queue, though its like may be
+                push_title = (carried or {}).get("push_title") or ""
+            else:
+                carried, push_title = None, take_pending(text)
+            # `voice` is None in journals from before a reply that was cut off was taken up again: those are left alone.
+            active = {"text": text, "partial": "", "agents": {}, "tools": {}, "steers": [], "push_title": push_title,
+                      "voice": record.get("voice"), "at": updated, "stopped": False}
+            cut_at, replied = None, False
+        elif active and kind == "stop":
+            active["stopped"] = True  # by the user: if Vision goes before the reply has ended, it stays stopped
         elif active and kind == "delta":
             active["partial"] += record.get("text") or ""
         elif active and kind in ("agent", "tool"):
@@ -421,6 +460,12 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
         elif kind == "done":
             session_id = record.get("session_id") or session_id
             handoff = "" if session_id else handoff  # a turn ran on the fresh session: it has the summary now
+            if not record.get("error"):
+                carried = None  # it got somewhere: the tries are counted afresh
+            replied = not record.get("error")
+            if active and active["voice"] is False and not active["stopped"] and plan_spent(record.get("error") or ""):
+                limited = {"text": active["text"], "push_title": active["push_title"], "error": record["error"], "at": updated,
+                           "begun": bool(active["partial"] or active["tools"] or active["agents"])}
             if active:
                 history.extend(turn_entries(active["text"], record.get("text") or active["partial"],
                                             record.get("error") or "", active["partial"],
@@ -442,6 +487,22 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             mode = record.get("mode") or mode
         elif kind == "goal":
             goal = record.get("goal")
+        elif kind == "carry":
+            if record.get("cut"):  # written as Vision started again
+                steer_attempts.clear()  # each is in the queue below, or went in
+                if active:  # the reply Vision stopped under: taken up again since, or given up on
+                    cut_at = len(history)
+                    history.extend(_interrupted(active))
+                    active = None
+            carry, limited = record.get("carry"), None
+            if carry is None:
+                carried = None
+            if "queue" in record:  # all that is queued as this is written, in its order
+                pending_turns[:] = [(text, push_title) for text, push_title, *_ in record["queue"]]
+                spoken[:] = [text for text, _, *said in record["queue"] if said]
+                sent_since.clear()
+            for text in record.get("returned") or []:  # called off: what waited with it is handed back, not sent
+                history.extend(turn_entries(text, "", record.get("error") or "", "", [], [], []))
         elif kind == "title":
             title = record.get("title") or title  # renamed by the user, or written by titles.py (`auto`)
             title_auto = int(record.get("auto") or 0)
@@ -451,7 +512,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             switched = False  # a fresh session, begun on the account the chat is on
             if record.get("row"):
                 history.append(record["row"])
-    recovery_start = len(history)
+    recovery_start = len(history) if cut_at is None else cut_at
     if active:
         history.extend(_interrupted(active))
     pending = [text for text, _ in pending_turns]
@@ -459,20 +520,24 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
         if text and text not in pending:
             pending_turns.append((text, ""))
             pending.append(text)
+    from vision.carry import asked
     from vision.projects import unwrap_turn
 
-    for text in [] if requeue else pending:
-        if unwrap_turn(text)[0] == "note":
-            continue  # a project's threads reporting in (or a goal's next turn), not something the user asked: nothing to send again
-        history.extend(({"role": "user", "text": text},
-                        {"role": "assistant", "text": "", "error": "Queued when Vision stopped. Send this again to run it."}))
+    # A project's threads reporting in (or a goal's next turn) is not something the user asked: nothing to send again.
+    unsent = [text for text in map(asked, pending) if unwrap_turn(text)[0] != "note"]
+    for text in [] if requeue else unsent:
+        history.extend(({"role": "user", "text": text}, {"role": "assistant", "text": "", "error": UNSENT}))
     return {"history": history, "session_id": session_id, "model": model, "effort": effort, "mode": mode,
             "title": title, "title_by": title_by, "title_auto": title_auto,
             "workdir": meta.get("workdir") or "",  # "" in journals from before it was saved
             "created": meta.get("at") or updated,
             "updated": updated, "interrupted": bool(active), "pending": pending, "has_base": has_base,
             "pending_turns": pending_turns, "recovery_rows": history[recovery_start:], "handoff": handoff,
-            "goal": goal, "account": account, "switched": switched}
+            "goal": goal, "account": account, "switched": switched,
+            # for a chat that goes on by itself (vision/carry.py)
+            "carry": carry, "carried": carried, "carried_at": carried_at, "cut_off": bool(active) or cut_at is not None,
+            "active": active, "replied": replied, "limited": limited, "unsent": unsent,
+            "spoken": [text for text in spoken if text in pending], "sent_since": [text for text in sent_since if text in pending]}
 
 
 def _interrupted(active: dict) -> list[dict]:

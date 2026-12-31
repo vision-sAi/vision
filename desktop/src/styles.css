@@ -380,9 +380,14 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .goal[hidden] { display: none; }
 .goal-mark { display: inline-flex; color: var(--goal); }
 .goal b { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
-#goal-text { flex: 1; min-width: 0; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#goal-text, #carry-why { flex: 1; min-width: 0; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .goal button { flex: none; border: 0; background: none; border-radius: 10px; padding: 3px 10px; font-size: 12.5px; font-weight: 600; color: var(--goal); }
 .goal button:hover { background: color-mix(in srgb, var(--goal) 16%, transparent); }
+/* A chat that was cut off and goes on by itself: the same strip, in the color of something to know about. */
+.goal.carry { background: color-mix(in srgb, var(--warn) 10%, var(--card)); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+.carry .goal-mark, .goal.carry button { color: var(--warn); }
+.goal.carry button:hover { background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.chat-when svg.icon { width: 11px; height: 11px; vertical-align: -1.5px; margin-right: 3px; }
 /* Starting or ending a call: the card's height glides between the text box and the call (call.ts). */
 .composer.morphing { overflow: hidden; transition: height 0.45s cubic-bezier(0.3, 1.15, 0.6, 1), border-color 0.3s, box-shadow 0.3s; }
 .composer textarea {

@@ -712,9 +712,10 @@ class ServerTests(_Store):
                 await asyncio.sleep(0.01)
                 if chat._question is not None:
                     q = chat._questions[0]
-                    self.assertEqual(q["question"], "me@example.com is out of usage. Carry on with another account?")
-                    self.assertEqual([o["label"] for o in q["options"]], ["work@example.com", "API key ····4f2a", "Wait"])
-                    self.assertIn("billed by the token", q["options"][1]["description"])
+                    self.assertRegex(q["question"], r"^me@example.com is out of usage\. There is more at 4 PM( tomorrow)?\. How should this chat carry on\?$")
+                    self.assertEqual([o["label"] for o in q["options"]], [q["options"][0]["label"], "work@example.com", "API key ····4f2a", "Leave it"])
+                    self.assertTrue(q["options"][0]["label"].startswith("Carry on here at 4 PM"))
+                    self.assertIn("billed by the token", q["options"][2]["description"])
                     chat.answer({q["question"]: pick})
                     return
             self.fail("nothing was asked")
@@ -722,7 +723,7 @@ class ServerTests(_Store):
         async def go():
             hub = self.hub()
             stay = hub.open_chat(*hub._prepare_chat()[:2])
-            reply, _ = await asyncio.gather(self.said(stay, "hi"), answer(stay, "Wait"))
+            reply, _ = await asyncio.gather(self.said(stay, "hi"), answer(stay, "Leave it"))
             self.assertIn("hit your limit", reply)
             self.assertEqual(stay.cfg.brain.account, "main")
             move = hub.open_chat(*hub._prepare_chat()[:2])

@@ -5,6 +5,8 @@
 (() => {
   const now = Date.now() / 1000;
   const D = 86400;
+  const TONIGHT = new Date().setHours(23, 59, 0, 0) / 1000;
+  const clockOf = (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const chat = (id, title, ago, more = {}) => ({
     type: "chat", chat: id, source: "server", title, provider: "claude", model: "Opus 5.5", model_id: "opus", effort: "high",
     folder: "~/code/vision", busy: false, waiting: false, questions: [], queued: [], updated: now - ago, mode: "auto", ...more,
@@ -993,6 +995,50 @@
       { wait: 300, frame: { ...CHATS[0], chat: "c1", goal: { condition: "the tests pass", turn: 3, max: 30 } } },
       { wait: 150, frame: { ...CHATS[0], chat: "c1", goal: null } },
       { wait: 150, check: "once it's over the strip and the teal go", fn: () => document.querySelector("#goal").hidden && !document.querySelector("#composer").classList.contains("goal-mode") },
+    ] },
+
+    // A chat that was cut off and goes on by itself: the strip, the time in its row, and the way to call it off.
+    "carry-on": { ...base, steps: [
+      { wait: 300, check: "no strip on a chat with nothing waiting", fn: () => document.querySelector("#carry").hidden },
+      began("c1", { text: "Do it" }), reply("c1", { text: "", error: "You've hit your 5-hour limit" }),
+      { frame: { ...CHATS[0], chat: "c1", busy: false, waiting: true, questions: [{ question: "Out of usage. How should this chat carry on?", header: "Limit", options: [{ label: "Carry on here at 4:10 PM", description: "by itself" }, { label: "Leave it", description: "nothing more happens" }] }],
+        carry_on: { at: TONIGHT, why: "limit" } } },
+      { wait: 150, check: "the form says it while it is open", fn: () => document.querySelector("#carry").hidden && !document.querySelector("#question").hidden },
+      { check: "and nothing looks as if it were still replying", fn: () => !/Working…|Thinking…/.test(document.querySelector("#transcript").textContent) },
+      { type: ["#input", "and then run the tests"] }, { key: ["#input", "Enter"] },
+      { wait: 100, check: "what is sent meanwhile isn't drawn as said: it queues", fn: () => sentOf("message").length === 1 && !document.querySelector("#transcript").textContent.includes("and then run the tests") },
+      { run: () => document.querySelector("#question .q-option").click() },
+      { type: ["#question .q-other", "and tell me"] },
+      { frame: { ...CHATS[0], chat: "c1", busy: false, waiting: true, deciding: true, queued: ["and then run the tests"], questions: [{ question: "Out of usage. How should this chat carry on?", header: "Limit", options: [{ label: "Carry on here at 4:10 PM", description: "by itself" }, { label: "Leave it", description: "nothing more happens" }] }],
+        carry_on: { at: TONIGHT, why: "limit" } } },
+      { wait: 100, check: "queueing a message leaves what was picked and typed in the form", fn: () => !!document.querySelector("#question .q-option.on") && document.querySelector("#question .q-other").value === "and tell me" },
+      { frame: { type: "answered", chat: "c1", answers: null } },
+      { frame: { ...CHATS[0], chat: "c1", busy: false, waiting: false, deciding: true, queued: ["and then run the tests"], questions: [], carry_on: { at: TONIGHT, why: "limit" } } },
+      { type: ["#input", "one more thing"] }, { key: ["#input", "Enter"] },
+      { wait: 100, check: "nor is what is sent while the answer is acted on", fn: () => sentOf("message").length === 2 && !document.querySelector("#transcript").textContent.includes("one more thing") },
+      { frame: { ...CHATS[0], chat: "c1", busy: false, waiting: false, questions: [], queued: ["and then run the tests"], goal: { condition: "the tests pass", turn: 3, max: 30 }, carry_on: { at: TONIGHT, why: "limit" } } },
+      { frame: { ...CHATS[1], busy: false, waiting: false, carry_on: { at: TONIGHT + 86400, why: "stopped" } } },
+      { wait: 200, check: "then the strip over the message box says when and why", fn: () => !document.querySelector("#carry").hidden
+        && document.querySelector("#carry-when").textContent === `Carries on at ${clockOf(TONIGHT)}` && document.querySelector("#carry-why").textContent.includes("out of usage") },
+      { check: "and each such chat's row says when, in place of its age", fn: () => [...document.querySelectorAll(".chat-item .chat-when")].filter((e) => e.querySelector("svg")).map((e) => e.textContent.includes(clockOf(TONIGHT))).join() === "true,true" },
+      { check: "what waits behind it is still there to take back", fn: () => document.querySelector(".queued-wrap").textContent.includes("and then run the tests") },
+      { click: "#carry-now" },
+      { check: "Go now asks for it at once", fn: () => sentOf("carry_on")[0]?.now === true && sentOf("carry_on")[0].chat === "c1" },
+      { click: "#carry-cancel" },
+      { check: "Cancel calls it off", fn: () => sentOf("carry_on")[1]?.now === false },
+    ] },
+    "carry-on-over": { ...base, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: false, carry_on: { at: Date.now() / 1000 - 5, why: "stopped" } } },
+      { wait: 150, check: "one that is due says so", fn: () => document.querySelector("#carry-when").textContent === "Carries on in a moment" && document.querySelector("#carry-why").textContent === "Vision stopped during this reply" },
+      { frame: { ...CHATS[0], chat: "c1", busy: false, carry_on: { at: TONIGHT + 9 * 86400, why: "limit" } } },
+      { wait: 150, check: "one a week off says the date, not a weekday that reads as this week's", fn: () => document.querySelector("#carry-when").textContent
+        === `Carries on at ${new Date((TONIGHT + 9 * 86400) * 1000).toLocaleDateString([], { month: "short", day: "numeric" })} ${clockOf(TONIGHT)}` },
+      { frame: { ...CHATS[0], chat: "c1", busy: true, carry_on: { at: TONIGHT, why: "limit" } } },
+      { wait: 150, check: "with something sent meanwhile being answered, only Cancel is there to press", fn: () => document.querySelector("#carry-now").hidden && !document.querySelector("#carry-cancel").hidden },
+      { frame: { ...CHATS[0], chat: "c1", busy: false, carry_on: null } },
+      { wait: 150, check: "and the strip goes once nothing waits", fn: () => document.querySelector("#carry").hidden },
+      reply("c6", { text: "", error: "Not sent: this chat was waiting to carry on, and that was called off. Send it again to run it.", handed_back: 2 }),
+      { wait: 100, check: "messages handed back are no reply: no dot, no notification", fn: () => unreadRows() === "" && !window.__notified.length },
     ] },
 
     settings: { ...base, voiceOn: true, steps: [

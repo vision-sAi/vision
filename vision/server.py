@@ -20,6 +20,7 @@ a phone → machine frame without one goes to the most recently active chat.
                    mode {chat, mode} ("auto" or "plan", as /mode in the terminal; refused while the chat is replying)
                    stop_agent {chat, id} (stop one running agent, a row whose frame said `can_stop`; the reply and the rest go on)
                    stop_job {chat, id} (the same for one background command, a `jobs` row that said `can_stop`)
+                   carry_on {chat, now} (a chat whose frame has `carry_on`: go on now, or with `now` false not at all)
                    compact {chat} (summarise the conversation and carry on from the summary in a fresh session of the same
                      brain, so its context empties; refused, as a toast, while the chat is replying. It runs like a turn:
                      start {note}, status, done {compacted: true}; GET /history keeps a {role: "note", compacted: true} row)
@@ -37,6 +38,8 @@ a phone → machine frame without one goes to the most recently active chat.
                      line to show ("3 agents still working…"), "" otherwise: `busy` stays true and elapsed_ms holds still)
                      `steers`: [{text, at, agents, tools, ms}] the messages the running reply has taken in, so an app that
                      was away for a `steered` frame can still show them, each where it went in
+                     `carry_on`: {at, why: limit|stopped} the reply was cut off (out of usage, or Vision stopped) and is
+                     taken up again by itself then, the queue and the goal with it (vision/carry.py); null otherwise
                    jobs {jobs: [{id, label, command, started, can_stop}]} (the turn's background commands still running, whenever
                      one starts or ends; the chat frame has them as `jobs` too)
                    background {label, elapsed_ms} (that line changed, or "": the model is at work again)
@@ -796,8 +799,18 @@ class Chat:
         self.retry_at = 0.0
         self._push_title = ""  # the scheduled task the running turn is, told to the phones when it ends
         self.goal = None  # the /goal under way (vision/goal.py)
+        self.carry = None  # the reply that was cut off and is taken up again by itself, and when (vision/carry.py)
+        self._waiting: list[tuple[str, str]] = []  # …and what waits with it (text, scheduled task); _pending is what runs next
+        self._carried = None  # …the one the turn about to run takes up
+        self._taking = False  # …that turn's `start` record is what ends the wait in the journal
+        self._asking_limit = False  # the form about a used-up plan is open: nothing runs, and the carry stands meanwhile
+        self._limit_pick: tuple | None = None  # …a model or login picked from the menu instead of in the form
+        self._own_turn = False  # the last turn ran on the chat's own brain, not on another model (a call, /weather)
+        self._over = False  # the reply is over on every app, though the chat is busy yet: with that form (_spent)
+        self._user_stopped = False  # Stop was pressed since the turn began
         self._turn_error = ""  # how the last turn failed ("cancelled" for Stop), "" when it didn't
-        self._out_of_usage = False  # …on its plan's usage limit: the provider's other accounts are offered (run_turn)
+        self._out_of_usage = False  # …on its plan's usage limit: it is taken up again later, or elsewhere (_spent)
+        self._tried: set[str] = set()  # the providers `[brain] failover` has already moved this turn off
         self._switch_after: tuple | None = None  # (model, effort) to switch to once the reply under way is done
         self._own_rules = (list(brain.cfg.ask_tools or []), list(brain.cfg.denied_tools or []))  # before a project's are added
         self._own_allow = list(getattr(brain.cfg, "allow_tools", None) or [])  # [brain].allow_tools, off while a project's
@@ -925,6 +938,7 @@ class Chat:
 
         self.project = project["id"] if project else ""
         if project:
+            self.leave()
             self.set_goal(None)  # a scout has its own
         self._project_prompt = prompt_section(project)
         self._brain.project_prompt = self._project_prompt
@@ -1100,8 +1114,10 @@ class Chat:
 
     # -- snapshot for the phone
     def summary(self) -> dict:
+        from vision.carry import asked
         from vision.models import model_label
 
+        busy = self.busy and not self._over
         return {
             "type": "chat",
             "chat": self.id,
@@ -1122,22 +1138,24 @@ class Chat:
             "session_id": self.brain.session_id,
             "context": context_figure(self.brain),
             "history_id": self.history_id,
-            "busy": self.busy,
+            "busy": busy,
             "waiting": self._question is not None and not self._question.done(),
+            "deciding": self._over,  # its plan ran out and how it goes on isn't settled yet: what is sent now queues
             "questions": self._questions if self._question is not None and not self._question.done() else [],
-            "partial": self.partial if self.busy else "",
-            "user_text": self.user_text if self.busy else "",
+            "partial": self.partial if busy else "",
+            "user_text": self.user_text if busy else "",
             # how long the running reply has taken so far, for a phone that opens mid-reply (its timer goes on from here)
-            "elapsed_ms": _elapsed_ms(self),
-            "background": self._held if self.busy else "",  # the reply is done, only agents or jobs are left
-            "jobs": list(self._jobs) if self.busy else [],
-            "steers": list(self._marks) if self.busy else [],  # messages this reply has taken in, and where
-            "queued": self._sent + [item[0] for item in self._pending],  # a phone opened cold gets its queued bubbles back
+            "elapsed_ms": _elapsed_ms(self) if busy else 0,
+            "background": self._held if busy else "",  # the reply is done, only agents or jobs are left
+            "jobs": list(self._jobs) if busy else [],
+            "steers": list(self._marks) if busy else [],  # messages this reply has taken in, and where
+            "queued": self._sent + [asked(item[0]) for item in (*self._waiting, *self._pending)],  # a phone opened cold gets its queued bubbles back
             "sent": list(self._sent),  # of those, already in Claude's hands: it takes them at its next step and they can't be taken back
             "shell_running": self._shell is not None,  # a shell-mode command is running: the phone's stop button stops it
             "goal": self.goal.view() if self.goal else None,  # the /goal under way: the apps' composer turns teal
-            "agents": list(self.agents.values()) if self.busy else [],
-            "tools": list(self.tools.values()) if self.busy else [],
+            "carry_on": self.carry.view() if self.carry else None,  # it goes on by itself then: a strip over the composer
+            "agents": list(self.agents.values()) if busy else [],
+            "tools": list(self.tools.values()) if busy else [],
             "project": self.project,
             "pinned": self.hub.is_pinned(self.id),
             "created": self.created,
@@ -1194,10 +1212,12 @@ class Chat:
                 and not self.hub.restarting and self.steer(text)):
             return  # Claude at work: into its own queue, taken at its next step (as Claude Code does)
         if self.journal:
-            self.journal.append("queued", text=text, **({"push_title": push_title} if push_title else {}))
+            self.journal.append("queued", text=text, **({"push_title": push_title} if push_title else {}), **({"voice": True} if voice or talk else {}))
         if self.busy or self.hub.restarting:
             # A restart already under way: the journal carries it over and the new process runs it.
             self._pending.append((text, speak, voice, talk, push_title))
+            if (voice or talk) and self._asking_limit:
+                self.answer(None)  # someone talking isn't left waiting for the form about the typed reply
             self.hub.post(self.summary())  # every phone shows the queue as it stands, not just the sender
             return
         self.busy = True  # reserve the turn before yielding to a scheduled task
@@ -1235,7 +1255,15 @@ class Chat:
         if self.goal is None:
             return "No goal set."
         self.set_goal(None)
+        self._nothing_left()
         return "Goal cleared."
+
+    def _nothing_left(self) -> None:
+        """The goal is over: where its next turn was all that waited, nothing does any longer, nor asks how to go on."""
+        if self.carry and not self._waiting and not self.carry.turn() and not (self._over and self._pending):
+            self.set_carry(None)
+            if self._asking_limit:
+                self.answer(None)
 
     async def _next_goal_turn(self) -> str:
         """After a reply: the turn that carries the goal on, "" when there is none (met, stopped, or something
@@ -1246,8 +1274,7 @@ class Chat:
         if goal is None or self.closed or self._pending:
             return ""
         if self._turn_error:
-            self.set_goal(None)
-            self.mark("Goal stopped." if self._turn_error == "cancelled" else "Goal stopped: the last reply failed.")
+            self._goal_failed()
             return ""
         if self.hub.restart_wanted:
             return ""  # let the restart through; the next process takes it up again (Hub.restore_chats)
@@ -1264,6 +1291,8 @@ class Chat:
             self._goal_over("Goal stopped.")
             return ""
         goes_on, line, text = checking.result()
+        if goes_on is None and await self._vision_stops():
+            return ""  # what checked it went with Vision: the next start goes on with the goal
         self.log(f"  {line[:160]}")
         if not goes_on:
             self.set_goal(None)
@@ -1274,11 +1303,277 @@ class Chat:
         self.set_goal(goal)  # its count, kept
         return "" if self._pending or self.hub.restart_wanted else text
 
+    def _goal_failed(self) -> None:
+        self.set_goal(None)
+        self.mark("Goal stopped." if self._turn_error == "cancelled" else "Goal stopped: the last reply failed.")
+
     def _goal_over(self, line: str) -> None:
         """The last reply's `done` said more was coming: this one ends the run on every app (its notification
         and unread mark), with no reply of its own."""
         self.post({"type": "done", "text": line, "error": "", "busy": bool(self._pending), "goal": True,
                    "session_id": self.brain.session_id, "history_id": self.history_id})
+
+    # -- a reply that was cut off (out of usage, Vision stopped) taken up again by itself (vision/carry.py)
+    def set_carry(self, carry, cut: bool = False) -> None:
+        """Wait with `carry`, or (None) no longer: what waited with it is an ordinary queue again. `cut`: put back as
+        Vision starts, over the reply it stopped under."""
+        if carry is None and self.carry is None:
+            return
+        self.carry = carry
+        if carry is None:
+            self._free_queue()
+        self._note_carry(**({"cut": True} if cut else {}))
+
+    def _note_carry(self, **extra) -> None:
+        """What the chat waits to send, and all that is queued, as it stands: in the journal, and on every app."""
+        if self.closed:
+            return
+        if self.journal:
+            queue = [*self._waiting, *((item[0], item[-1], *([True] if item[2] or item[3] else [])) for item in self._pending)]
+            self.journal.append("carry", carry=self.carry.saved() if self.carry else None, queue=queue, **extra)
+        self.hub.post(self.summary())
+
+    def _typed(self) -> list[tuple[str, str]]:
+        """What was typed out of the queue. What was said on a call stays in it: that is answered now, by another model."""
+        typed = [(item[0], item[-1]) for item in self._pending if not (item[2] or item[3])]
+        spoken = [item for item in self._pending if item[2] or item[3]]
+        self._pending.clear()
+        self._pending.extend(spoken)
+        return typed
+
+    def _hold_queue(self) -> None:
+        """The plan is spent: what is queued waits with the reply it cut off, rather than being thrown at it."""
+        if self.carry is not None:
+            self._waiting.extend(self._typed())
+
+    def _free_queue(self) -> None:
+        """What waited runs next: after anything said on a call, before what was typed since."""
+        typed = [*self._waiting, *self._typed()]
+        self._waiting.clear()
+        self._pending.extend((text, False, False, False, title) for text, title in typed)
+
+    def _take(self, was, moved: bool = False) -> str:
+        """End the wait: what to send now, "" when only the queue was waiting. The journal hears of it with that
+        turn's `start`, so if Vision stops before then the chat is found waiting still. Where it was between two turns
+        of a /goal, what the user sent goes first and the goal is checked after it, as ever."""
+        text = "" if self._waiting and not was.text else was.turn(self.goal, moved)
+        if not text:
+            self.set_carry(None)
+            return ""
+        self.carry, self._taking = None, True
+        self._free_queue()
+        self.hub.post(self.summary())
+        return text
+
+    def carry_on(self, moved: bool = False) -> None:
+        """Send what was cut off again, and after it whatever was queued behind it. `moved`: on another account or model."""
+        if self.carry is None or self.busy or self.closed or self.hub.restarting:
+            return
+        was = self.carry
+        if text := self._take(was, moved):
+            self._carried = was
+            self._pending.appendleft((text, False, False, False, was.push_title))
+        self._run_queue()
+
+    def _run_queue(self) -> None:
+        if self._pending:
+            self.busy = True
+            self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
+
+    def go_on(self, moved: bool = False) -> None:
+        """Between turns: start on what was sent meanwhile. `moved`: the chat is on another account or model now, so
+        what waited for usage needn't any longer."""
+        if self.closed or self.hub.restarting:
+            return
+        if self.carry is not None and moved:
+            self.carry_on(moved)
+        else:
+            self._run_queue()
+
+    def leave(self) -> None:
+        """Called off (Cancel, Leave it, Stop): it isn't taken up again, a /goal ends with it, and the messages queued
+        behind it are handed back, not sent. One sent since, and being answered now, isn't touched."""
+        from vision.carry import NOT_SENT
+
+        if self.carry is not None:
+            self._hand_back(NOT_SENT)
+            if self._asking_limit:
+                self.answer(None)
+
+    def _hand_back(self, why: str) -> None:
+        from vision.carry import NOT_SENT, asked
+
+        if self._over:
+            self._waiting.extend(self._typed())  # no reply is running: these were sent behind the one that ended
+        back, tasks = [asked(text) for text, _ in self._waiting], [title for _, title in self._waiting if title]
+        self._waiting.clear()
+        had, self.carry = self.carry, None
+        if had or back or self._over:
+            self._note_carry(**({"returned": back, "error": why} if back else {}))
+        if self.goal is not None:
+            self.set_goal(None)
+            self.mark("Goal stopped.")
+        if not back:
+            return
+        self.history()
+        with self._lock:
+            for text in back:
+                self._transcript.extend(_turn_entries(text, "", why, "", [], []))
+            del self._transcript[:-200]
+        for title in tasks if why != NOT_SENT else []:  # a scheduled task nobody called off: the phones hear it didn't run
+            self.hub.push(title, why, self.id, kind="scheduled")
+        if self._over or not self.busy:  # one word for all of them: nothing was running that ends here
+            self.post({"type": "done", "text": "", "error": why, "busy": False, "handed_back": len(back),
+                       "session_id": self.brain.session_id, "history_id": self.history_id})
+
+    def unsent(self, texts: list[str]) -> None:
+        """Messages Vision stopped before it got to, and that nothing will run: listed as such, here and after the next start."""
+        from vision.turnjournal import UNSENT
+
+        if not texts:
+            return
+        if self.journal:
+            self.journal.append("carry", carry=self.carry.saved() if self.carry else None, returned=texts, error=UNSENT)
+        self.history()
+        with self._lock:
+            for text in texts:
+                self._transcript.extend(_turn_entries(text, "", UNSENT, "", [], []))
+
+    def pick_for_limit(self, how: str, which: str, effort: str | None = None) -> bool:
+        """A model or an account picked from the menu while the form about the used-up plan is open answers it."""
+        from vision import accounts
+
+        def named(account: str) -> str:
+            return accounts.resolve(self.brain.provider, account) if accounts.supported(self.brain.provider) else ""
+
+        same = which in ("", self.brain.cfg.model) if how == "model" else named(which) == named(self.cfg.brain.account)
+        if not self._asking_limit or same:
+            return False
+        self._limit_pick = (how, which, effort)
+        self.answer(None)
+        return True
+
+    def _out_of_the_way(self) -> bool:
+        """Nothing here would be lost to a restart: what is left to do is in the journal, with its time."""
+        return self.carry is not None and (self._asking_limit or not self.busy)
+
+    def _had_begun(self, text: str) -> bool:
+        """The turn that just ended had said or done something, or took up one that had."""
+        from vision import carry, failover
+
+        said = self.partial.strip()
+        if len(said) < 300 and (said in self._turn_error or failover.scout_limit(said)):
+            said = ""  # the limit's own words
+        return bool(said or self.tools or self.agents) or carry.unwrap(text) is not None
+
+    async def _spent(self, text: str, push_title: str, before) -> str:
+        """The turn that just ended ran out of its plan's usage: it is taken up again at the reset, unless the user
+        picks another account or provider for it now, or to leave it. Returns what to send at once on the one they
+        picked, "" when nothing goes out now. `before`: the Carry that turn was itself taken up from.
+
+        Nothing is switched unasked (a key bills by the token, and whose plan a chat spends is the user's call),
+        except to the providers `[brain] failover` lists; `failover = "off"` waits for nothing unasked either."""
+        from dataclasses import replace
+
+        from vision import accounts, carry, failover
+        from vision.models import provider_label
+
+        begun = self._had_begun(text)
+        if self.carry is not None:  # a message sent while it waits: the plan is still spent, so this waits with it
+            carry.wait_behind(self.carry, self._waiting, text, push_title, begun)
+            self._hold_queue()
+            self._note_carry()
+            return ""
+        provider, setting = self.brain.provider, failover.order(getattr(self.cfg.brain, "failover", "ask"))
+        now, again = time.time(), before is not None and before.why == carry.LIMIT
+        settled = now - self._started + sum(self._parts) / 1000 >= carry.SETTLED_S  # it got a good way: not a try that got nowhere
+        said, sent = carry.asked(text), [t for _, t, _ in self._steers]
+        if sent and carry.of_goal(said):  # the goal is gone on with by a turn of its own, which wouldn't say them
+            self._pending.extendleft((t, False, False, False, "") for t in reversed(sent))
+            sent = []
+        kept = carry.Carry(at=0.0, why=carry.LIMIT, text=carry.with_sent(said, sent), push_title=push_title,
+                           begun=begun or bool(before and before.begun),
+                           tries=before.tries + 1 if again and not settled else 0, since=before.since if before else now)
+        if not kept.turn(self.goal):  # a goal's turn, and the goal was cleared meanwhile
+            if not self._pending:
+                return ""
+            kept.text, kept.begun = "", False  # what is queued behind it waits all the same
+        back = await asyncio.to_thread(failover.back_at, self.brain, self._turn_error)
+        kept.at = carry.next_try(back, kept.tries, now)
+        if kept.spent():
+            self._hand_back(carry.NO_USAGE)
+            self.mark("Still out of usage, so this chat stopped trying. Send a message to go on.")
+            return ""
+        near = kept.at - now <= carry.UNASKED_S
+        kept.chosen = again and before.chosen and (near or kept.at <= before.at + 60)  # it was picked for that reset, not a later one
+        unasked = kept.chosen or setting != "off" and near
+        if unasked:
+            self.set_carry(kept)  # on disk before anyone is asked: a restart finds it
+        else:
+            self._note_carry()  # …or that nothing goes on by itself
+
+        def off() -> bool:
+            """Closed, or called off, while something here was waited for: nothing is sent, wherever the chat is by now."""
+            if self.closed or self.hub.stopping or (unasked and self.carry is None):
+                return True
+            if self._user_stopped:
+                self._hand_back(carry.NOT_SENT)
+            return self._user_stopped
+
+        others = [] if setting == "off" else await asyncio.to_thread(failover.candidates, self.cfg, provider, self._tried)
+        who = accounts.describe(provider, self.cfg.brain.account)["label"] if accounts.supported(provider) else provider_label(provider)
+        if off():
+            return ""
+        if isinstance(setting, list) and others:
+            self._tried.add(provider)
+            moved = await self.switch_model(others[0][0], None, during_turn=True)
+            if off():
+                return ""
+            if moved:
+                self.mark(f"{who} is out of usage. Carrying on with {others[0][1]}.")
+                return self._take(kept, moved=True)
+        until = f"This chat {'carries on' if back else 'tries again'} by itself {carry.when(kept.at)}."
+        logins = []
+        if not (again and unasked) and hasattr(self.brain, "switch_account"):
+            logins = await asyncio.to_thread(failover.other_accounts, provider, self.cfg.brain.account)
+        if off():
+            return ""
+        if again and unasked:
+            self.mark(f"{'Out' if settled else 'Still out'} of usage. {until}")
+            return ""
+        form, picks = failover.limit_question(who, back, logins, others)
+        answers = self._limit_pick = None
+        if not any(item[2] or item[3] for item in self._pending):  # something said on a call is waiting: no form in its way
+            self._asking_limit = True
+            self.hub.maybe_restart()  # one that was only waiting for this reply needn't wait for the form
+            try:
+                answers = await self.ask_user([form])
+            finally:
+                self._asking_limit = False
+        how, which, words = failover.limit_answer(answers, form, picks)
+        effort = None
+        if self._limit_pick:
+            how, which, effort = self._limit_pick
+        if words and not self.closed:  # typed there: a message like any other, so it follows once the chat goes on
+            if self.journal:
+                self.journal.append("queued", text=words)
+            self._pending.append((words, False, False, False, ""))
+        if off():
+            return ""
+        moved = (how == "account" and await self.switch_account(which, during_turn=True)
+                 or how == "model" and await self.switch_model(which, effort, during_turn=True))
+        if off():
+            return ""
+        if moved:
+            return self._take(kept, moved=True)
+        if how == "leave" or not (how or unasked):
+            self._hand_back(carry.NOT_SENT if how else carry.NO_USAGE)
+            return ""
+        kept = replace(self.carry or kept, chosen=bool(how))  # its time may have moved while the form was open (Hub.usage_back)
+        self.set_carry(kept)
+        if not kept.due():
+            self.mark(f"Out of usage. {until}")
+        return ""
 
     def answer(self, answers) -> None:
         fut = self._question
@@ -1287,14 +1582,30 @@ class Chat:
 
     def unqueue(self, text: str) -> bool:
         """Take a queued message back out (the first one reading `text`); False if it already ran."""
-        for i, item in enumerate(self._pending):
-            if item[0] == text:
-                if self.journal:
-                    self.journal.append("unqueued", text=text)
-                del self._pending[i]
-                self.hub.post(self.summary())
-                return True
-        return False
+        if self._out_of_queue(text) is None:
+            return False
+        self.hub.post(self.summary())
+        return True
+
+    def _out_of_queue(self, text: str) -> tuple[str, str] | None:
+        """The first queued message shown as `text`, taken out: (what it sends, the scheduled task it is)."""
+        from vision.carry import asked
+
+        for queue in (self._waiting, self._pending):
+            for i, item in enumerate(queue):
+                if asked(item[0]) == text:
+                    if self.journal:
+                        self.journal.append("unqueued", text=item[0])
+                    del queue[i]
+                    return item[0], item[-1]
+        return None
+
+    def run_queued(self, text: str) -> bool:
+        """Send now, on a message that waits with a chat that carries on later: it runs at once, as one sent now would."""
+        if self.busy or self.closed or self.hub.restarting or (item := self._out_of_queue(text)) is None:
+            return False
+        self.queue(item[0], False, False, push_title=item[1])
+        return True
 
     def steer(self, text: str) -> bool:
         """Send `text` into the running turn now instead of after it (Claude takes it at its next step).
@@ -1320,14 +1631,9 @@ class Chat:
             if self.journal:
                 self.journal.append("steer_failed", text=text)
             return False
-        for i, item in enumerate(self._pending):
-            if item[0] == text:
-                # The steer_attempt now covers this message. If the turn ends before it
-                # lands, it gets a fresh queued record when it goes back to the front.
-                del self._pending[i]
-                if self.journal:
-                    self.journal.append("unqueued", text=text)
-                break
+        # The steer_attempt now covers this message. If the turn ends before it
+        # lands, it gets a fresh queued record when it goes back to the front.
+        self._out_of_queue(text)
         if replay:
             # Claude holds it until its next step: the reply splits when it takes it in, not now.
             self.hub.post(self.summary())
@@ -1438,12 +1744,22 @@ class Chat:
         """Closed: drop the queue before the running reply is stopped, so the stop can't start the next one."""
         self.closed = True
         self._pending.clear()
+        self._waiting.clear()
 
     def cancel(self) -> None:
-        self._compact_stopped = True
-        if self.goal is not None and self.busy and self._driver is None and not self.closed:
+        self._user_stopped = True
+        if self.journal and not self.closed and self._driver is not None:
+            self.journal.append("stop")  # a brain can take seconds to end: Vision going down meanwhile doesn't undo it
+        if not self.closed and self._out_of_the_way():
+            self.leave()
+        if self.goal is not None and self.carry is None and self.busy and self._driver is None and not self.closed:
             self.set_goal(None)  # between replies, while it was checked: no turn ends to say so
             self.mark("Goal stopped.")
+        self.halt()
+
+    def halt(self) -> None:
+        """Stop what runs, and nothing else: what the chat was going to do next stays (Hub.cancel, as Vision stops)."""
+        self._compact_stopped = True
         fut = self._question
         if fut is not None and not fut.done():
             fut.set_result(None)
@@ -1487,15 +1803,15 @@ class Chat:
         from vision.providers import unavailable_reason
 
         loop = asyncio.get_running_loop()
-        why = await loop.run_in_executor(None, unavailable_reason, provider_for(model), self.cfg)  # it may probe a server
-        if why:
-            self.post({"type": "error", "text": why})
-            return False
-        model_changed = model != self.cfg.brain.model
-        self.busy = True
+        model_changed, switched = model != self.cfg.brain.model, False
+        self.busy = True  # before the first wait: nothing may start in this chat meanwhile (a carry falling due)
         with self._lock:
             history = list(self._transcript or [])
         try:
+            why = await loop.run_in_executor(None, unavailable_reason, provider_for(model), self.cfg)  # it may probe a server
+            if why:
+                self.post({"type": "error", "text": why})
+                return False
             self.brain, _detail = await loop.run_in_executor(
                 None, lambda: _switch_model(self.cfg, self.brain, model, voice_mode=False, effort=effort or None,
                                             history=history)
@@ -1514,6 +1830,7 @@ class Chat:
             else:
                 text = f"Effort set to {effort_word}"
             self.post({"type": "switched", "text": text})
+            switched = True
             return True
         except Exception as e:  # noqa: BLE001
             self.post({"type": "error", "text": f"model switch failed: {e}"})
@@ -1523,17 +1840,16 @@ class Chat:
                 self.busy = False
                 self.hub.post(self.summary())
                 # A message may have arrived during the handoff. It belongs after the switch, on the new brain.
-                if self._pending and not self.hub.restarting:
-                    self.busy = True
-                    self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
-                elif self.project and not self.closed:
+                self.go_on(moved=switched and model_changed)
+                if not self.busy and self.project and not self.closed:
                     self.hub.report_soon(self.project, delay=0.5)
                 self.hub.maybe_restart()
 
-    async def switch_account(self, account: str, *, during_turn: bool = False) -> bool:
+    async def switch_account(self, account: str, *, during_turn: bool = False, picked: bool = True) -> bool:
         """Run this chat on another account of its provider (accounts.py) from the next turn on. The
         conversation carries on: the session under the new sign-in where the CLI can, else a fresh one
-        handed the transcript (Brain.switch_account)."""
+        handed the transcript (Brain.switch_account). `picked`: by the user, for this chat, so what waited
+        for the old one's usage goes on at once."""
         from vision import accounts
         from vision.cli import _handoff_text
 
@@ -1549,7 +1865,7 @@ class Chat:
         loop = asyncio.get_running_loop()
         with self._lock:
             history = list(self._transcript or [])
-        was_busy, self.busy = self.busy, True
+        was_busy, self.busy, switched = self.busy, True, False
         try:
             transcript = await loop.run_in_executor(None, _handoff_text, self.brain, history)
             await loop.run_in_executor(None, self.brain.switch_account, account, transcript)
@@ -1564,6 +1880,7 @@ class Chat:
             self.mark(f"Now on {who['label']}" + (f" ({who['plan']})" if who["plan"] else "") + (f". {moved}." if moved else ""))
             if not during_turn:
                 warm_soon(self.brain)
+            switched = True
             return True
         except Exception as e:  # noqa: BLE001
             self.post({"type": "error", "text": f"account switch failed: {e}"})
@@ -1573,9 +1890,8 @@ class Chat:
                 self.busy = was_busy
                 self.hub.post(self.summary())
                 # A message sent meanwhile (from another app) waited for the switch: it runs now, on the new account.
-                if not was_busy and self._pending and not self.hub.restarting and not self.closed:
-                    self.busy = True
-                    self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
+                if not was_busy:
+                    self.go_on(moved=switched and picked)
 
     async def ask_user(self, questions: list[dict]) -> dict | None:
         """Put a form to the user between turns (the one a turn's AskUserQuestion shows) and wait for
@@ -1600,19 +1916,6 @@ class Chat:
             if not self.closed:
                 self.hub.post(self.summary())
         return answers
-
-    async def _other_account(self) -> bool:
-        """The turn that just ended ran out of its plan's usage: offer the provider's other accounts.
-        True when the chat moved to one, so the message goes again."""
-        from vision import failover
-
-        provider = self.brain.provider
-        others = await asyncio.to_thread(failover.other_accounts, provider, self.cfg.brain.account)
-        if not others:
-            return False
-        q = failover.account_question(provider, self.cfg.brain.account, others, failover.reset_time(self.brain))
-        picked = failover.chosen_account(await self.ask_user([q]), q, others)
-        return bool(picked) and await self.switch_account(picked, during_turn=True)
 
     def _note_switch(self) -> None:
         """Above a turn: one line if the model or effort changed since the last turn, however many
@@ -1643,7 +1946,7 @@ class Chat:
         if self.hub.restarting:
             return "Vision is restarting; compact this chat once it is back."
         if self.busy:
-            return "Vision is still replying; compact once it has finished."
+            return still_busy(self, "compact")
         if not self.brain.session_id:
             return "Nothing to compact yet."
         self.busy = True  # reserved before yielding: a message sent meanwhile queues behind the compaction
@@ -1722,10 +2025,7 @@ class Chat:
         if self.closed:
             return
         self.hub.post(self.summary())
-        # Messages sent while it ran go to the fresh session, as after a model switch.
-        if self._pending and not self.hub.restarting:
-            self.busy = True
-            self._turn_task = asyncio.create_task(self.run_turn(*self._pending.popleft()))
+        self.go_on()  # messages sent while it ran go to the fresh session, as after a model switch
         self.hub.maybe_restart()
 
     def _resume_prompt(self, text):
@@ -1751,6 +2051,8 @@ class Chat:
 
     async def run_turn(self, text: str, speak: bool, voice: bool, talk: bool = False, push_title: str = "") -> None:
         """Run this turn and every follow-up queued while it is active, in arrival order."""
+        from vision.carry import of_goal
+
         try:
             if self.project:
                 if self.retry_at:
@@ -1758,15 +2060,29 @@ class Chat:
                     if project := self.hub.projects.get(self.project):
                         self.hub.post_project(project)
                 self.hub.refresh_mood(self.project)
+            self._tried = set()
             while True:
                 self._limit_error = ""
                 self._push_title = push_title
+                before, self._carried = self._carried, None
                 result = await self._run_one_turn(text, speak, voice, talk)
-                if self._out_of_usage and not (self.project or voice or talk or self.closed or self.hub.restarting or self._switch_after):
-                    # The plan's window is used up and this provider has another account: ask, and send the
-                    # message again on the one picked. Never unasked (a key bills by the token).
-                    if await self._other_account():
-                        continue
+                if self.hub.stopping and not self._out_of_usage:
+                    return  # what is left to do is in the journal: the next start picks it up
+                if not self._turn_error:
+                    self._tried = set()  # a long goal or queue may come back to one it left hours ago
+                if not (self.project or voice or talk or self.closed or self.hub.restarting):
+                    if self._out_of_usage:
+                        if again := await self._spent(text, push_title, before):
+                            text = again
+                            continue
+                        if self.closed or self.hub.stopping:
+                            return
+                        self._hold_queue()
+                    elif self._ends_wait():
+                        self.set_carry(None)  # there is usage, and the user has taken the chat on themselves
+                    elif self.carry is not None and self._turn_error and self.goal is not None and of_goal(text):
+                        self._goal_failed()  # it was set while the chat waited, so no check follows to say so
+                        self._nothing_left()
                 if self._limit_error and self.project and not (voice or talk or self.closed or self.hub.restarting or self._switch_after):
                     from vision.failover import reset_time
 
@@ -1783,17 +2099,18 @@ class Chat:
                                 self.mark(f"{current} reached its limit. Continuing with {model}.")
                                 text = self._resume_prompt(text)
                                 continue
-                if push_title:
+                if push_title and not (self.carry is not None and self._out_of_usage):
                     self.hub.push(push_title, result or "Done.", self.id, kind="scheduled")
-                if text := await self._next_goal_turn():
+                # What the chat waits with stays (_waiting, and the goal); what was sent since runs.
+                if self.carry is None and (text := await self._next_goal_turn()):
                     speak = voice = talk = False
                     push_title = ""
                     continue
-                if not self._pending or self.hub.restarting or self.closed:
+                if not self._pending or self.hub.restarting or self.hub.stopping or self.closed:
                     return
                 text, speak, voice, talk, push_title = self._pending.popleft()
         finally:
-            self.busy = False
+            self.busy = self._over = False
             if self._turn_task is asyncio.current_task():
                 self._turn_task = None
             if not self.closed:  # a snapshot of a closed chat would put it back on every phone
@@ -1808,6 +2125,21 @@ class Chat:
                 self.hub.report_soon(self.project, delay=0.5)  # threads that stopped while it was replying
             if self._title_due():
                 asyncio.ensure_future(self._write_title())
+
+    def _ends_wait(self) -> bool:
+        """The turn that just ended got through on the plan the chat waits for, and was the user's own: the wait is over.
+        Not one another model answered (a call, /weather), nor a scheduled task's."""
+        return self.carry is not None and self._own_turn and not self._turn_error and not self._push_title and not self.closed and not self.hub.restarting
+
+    STOPS_S = 1.5  # from an agent's process going with Vision to Vision being told to stop
+
+    async def _vision_stops(self) -> bool:
+        """An agent's process has just gone by itself. Ctrl-C and a service manager end the agents together with Vision,
+        which hears of it a moment later: whether that is what happened."""
+        until = time.time() + self.STOPS_S
+        while not self.hub.stopping and time.time() < until:
+            await asyncio.sleep(0.05)
+        return self.hub.stopping
 
     def _title_due(self) -> bool:
         """A model should be asked for this chat's title now (vision/titles.py): it has none of its own
@@ -1860,10 +2192,12 @@ class Chat:
             self._titling = False
 
     async def _run_one_turn(self, text: str, speak: bool, voice: bool, talk: bool = False) -> str:
-        from vision import goal as goals
+        from vision import carry, goal as goals
         from vision.projects import checkin_note, report_note
 
         loop = asyncio.get_running_loop()
+        takes, self._taking = self._taking, False
+        self._over = self._user_stopped = False
         self.busy, self.partial, self.user_text = True, "", text
         self.agents, self.tools, self._steers, self._marks = {}, {}, [], []
         idle = time.time() - self.updated
@@ -1875,6 +2209,8 @@ class Chat:
             note = text[len(APPROVAL_PREFIX):].split("\n", 1)[0].strip()  # …and what the user decided about a request
         if note is None and (turn := goals.unwrap(text)) and turn[0] == "note":
             note = turn[1]  # …and a goal's next turn
+        if note is None:
+            note = carry.unwrap(text)  # …and one that takes a cut-off reply up again
         wanted = "" if self.project else goals.condition(text)
         if wanted:
             self.set_goal(goals.Goal(wanted))
@@ -1888,7 +2224,7 @@ class Chat:
             if not self._journal_has_base:
                 self.journal.append("base", history=self._transcript or [])
                 self._journal_has_base = True
-            self.journal.append("start", text=text)
+            self.journal.append("start", text=text, voice=bool(voice or talk), **({"carried": True} if takes else {}))
         self.log(f"› {(note or text)[:80]}{'…' if len(note or text) > 80 else ''}")
         started = self._started = time.time()
         self._parts = []
@@ -2022,7 +2358,10 @@ class Chat:
             reply, session_id, model = turn.text, turn.session_id, turn.model
         except Exception as e:  # noqa: BLE001
             error, reply, session_id, model = str(e), self.partial, self.brain.session_id, None
-        self._turn_error = error or ""
+            turn = None
+        self._turn_error, self._own_turn = error or "", driver is self.brain and not (voice or talk)
+        # Cut off by Vision stopping, not by the user (its agents can go first): left open, so the next start picks it up.
+        cut = not self._user_stopped and (error == "cancelled" or getattr(turn, "cut", False)) and await self._vision_stops()
         login = ""  # the provider to sign in to, when that is why the turn failed (the apps offer a Sign in button)
         if error and error != "cancelled":
             out = await loop.run_in_executor(None, _signed_out, self.brain.provider, getattr(self.brain.cfg, "account", ""))
@@ -2046,7 +2385,7 @@ class Chat:
                 self.journal.append("queued", text=t, front=True)
                 self.journal.append("steer_failed", text=t)
             self._pending.appendleft((t, False, False, False, ""))
-        if self.journal:
+        if self.journal and not cut:
             self.journal.append("done", text=reply, error=error,
                                 session_id=session_id or self.brain.session_id)
         entries = _turn_entries(text, reply, error, self.partial, list(self.agents.values()), self._steers, list(self.tools.values()))
@@ -2080,22 +2419,30 @@ class Chat:
             self.log(f"  usage not read: {e}")
             seen = None
         self.updated = time.time()
+        from vision.failover import plan_spent
+
+        self._out_of_usage = plan_spent(self._turn_error, getattr(self.brain, "last_usage", None))
+        waits = self._out_of_usage and not (self.project or voice or talk)  # what is queued doesn't follow: _spent decides
+        if waits and session_id and not self.brain.session_id and self._had_begun(text):
+            self.brain.session_id = session_id  # a first turn that failed: what it did is in there, and it is gone on with
+        self._over = waits
+        left = self._ends_wait() and bool(self._waiting)  # what waited with the chat runs now
         self.post({
             "type": "done",
             "text": reply,
             "error": error,
             **({"login": login} if login else {}),
-            "busy": bool(self._pending) or bool(self.goal and not error),  # a goal's check comes next: not the end yet
+            # a goal's check comes next: not the end yet
+            "busy": not waits and (bool(self._pending) or left or bool(self.goal and not error and (self.carry is None or self._ends_wait()))),
             "session_id": session_id or self.brain.session_id,
             "history_id": self.history_id,
             "model": model,
             "duration_ms": took,
             **({"usage": seen} if seen else {}),
         })
+        if waits:
+            self.hub.post(self.summary())  # how the chat goes on is being settled: what is sent now waits (`deciding`)
         self.log(f"  {'✗ ' + error if error else '✓'} {time.time() - started:.1f} s")
-        from vision.failover import limit_hit
-
-        self._out_of_usage = limit_hit(self._turn_error, getattr(self.brain, "last_usage", None))
         if self.project and error:
             from vision.failover import scout_limit
             if scout_limit(error):
@@ -2587,6 +2934,7 @@ class Hub:
         self._voice_before_setup = False  # the voice was on when a setup took it off; put back if that fails
         self.restart_wanted = ""  # who asked for a graceful restart (see request_restart); "" = none
         self.restarting = False  # every chat went quiet and the new process is on its way
+        self.stopping = False  # Vision itself is stopping (cancel): the replies it cuts off are picked up at the next start
         self.exec_restart = None  # what replaces this process (serve sets it); None = just log
         self._resume: list[tuple[Chat, list[tuple[str, str]]]] = []  # messages a graceful restart carried over, run at startup
         # The other way round: terminal windows following one of this process's chats (remote.py), by
@@ -2733,12 +3081,18 @@ class Hub:
 
     def restore_chats(self) -> None:
         from vision.brain import create_brain
-        from vision.turnjournal import recover, saved_chats
+        from vision.failover import order
+        from vision.turnjournal import UNSENT, recover, saved_chats
 
         graceful = take_restart_marker()  # the last process restarted on purpose: its queued messages run
+        failover = order(getattr(self.cfg.brain, "failover", "ask"))
         for chat_id, records in saved_chats():
             try:
-                state = recover(records, requeue=graceful)
+                state = recover(records, requeue=True)
+                project = self.projects.by_chat(chat_id)
+                kept, over = (None, "") if project else taken_up(state, graceful, failover != "off")
+                if not (graceful or kept):
+                    state = recover(records)  # nothing will run what was queued: it shows as lost
                 cfg = copy.deepcopy(self.cfg)
                 cfg.brain.model = state["model"] or cfg.brain.model
                 cfg.brain.effort = state["effort"] or cfg.brain.effort
@@ -2748,7 +3102,7 @@ class Hub:
                 sid = state["session_id"]
                 from vision.providers import cap
 
-                if state["interrupted"] and not cap(provider_for(cfg.brain.model), "keeps_partial_turns", True):
+                if state["cut_off"] and not cap(provider_for(cfg.brain.model), "keeps_partial_turns", True):
                     sid = None  # its saved model context ends at the last completed turn
                 folder, moved = restored_folder(state)
                 if folder:
@@ -2765,11 +3119,30 @@ class Hub:
                 if moved:
                     chat.log(moved)
                     chat.remind(moved)  # a line in the chat for when it is next opened: no phone is listening yet
-                if project := self.projects.by_chat(chat_id):
+                if over:
+                    chat.log(over)
+                    chat.journal.append("carry", carry=None, cut=True)  # said once
+                    chat.remind(over)
+                if project:
                     chat.set_project(project)  # a project only remembers its chat's id: the tag comes back here
                 from vision.goal import Goal, next_prompt
 
                 goal = Goal.restored(state["goal"])
+                if kept:
+                    # It was cut off, or was waiting for usage: it goes on by itself (Hub.carry_one), and its goal and
+                    # the messages queued behind it with it.
+                    chat.goal = goal
+                    # What was said on a call isn't: that was for another model, and the call is over. And on a restart
+                    # what was sent after the wait began runs now, as it would have.
+                    spoken, since = state["spoken"], state["sent_since"] if graceful else []
+                    chat._waiting = [(text, title) for text, title in state["pending_turns"] if text and text not in spoken and text not in since]
+                    chat.set_carry(kept, cut=True)
+                    chat.unsent([text for text in spoken if not text.startswith(REPORT_PREFIX)])
+                    if now := [(text, title) for text, title in state["pending_turns"] if text in since and text not in spoken]:
+                        for text, title in now:
+                            chat.journal.append("queued", text=text, **({"push_title": title} if title else {}))
+                        self._resume.append((chat, now))
+                    continue
                 if goal and graceful and not state["interrupted"] and not chat.project:
                     chat.goal = goal
                     if not state["pending"]:
@@ -2780,18 +3153,16 @@ class Hub:
                 if graceful and state["pending"]:
                     self._resume.append((chat, state["pending_turns"]))
                 elif state["pending"] and chat.journal:
-                    # Recovery showed these as lost. Retire them durably so a later
+                    # Recovery showed these as lost, and goes on doing so. Retire them durably so a later
                     # graceful restart cannot silently run them after the user retries.
-                    for text in state["pending"]:
-                        chat.journal.append("unqueued", text=text)
-                        chat.journal.append("steer_failed", text=text)
+                    chat.journal.append("carry", carry=None, cut=True, queue=[], returned=state["unsent"], error=UNSENT)
             except Exception as e:  # noqa: BLE001
                 self.log(f"could not restore chat {chat_id}: {e}")
 
     # -- graceful restart
     def busy_chats(self) -> list:
         """The server's own chats still replying, or with messages waiting to run."""
-        return [c for c in self.chats.values() if isinstance(c, Chat) and (c.busy or c._pending)]
+        return [c for c in self.chats.values() if isinstance(c, Chat) and (c.busy or c._pending) and not c._out_of_the_way()]
 
     def request_restart(self, by: str) -> int:
         """Restart once every chat is quiet: nothing is cut off mid-reply. Returns how many chats it
@@ -2953,6 +3324,12 @@ class Hub:
                 asking = chat._question is not None and not chat._question.done()
                 if owner is None or chat.busy or chat._pending or asking:
                     continue
+                if chat.carry is not None:  # the user has taken it on in the terminal: two at work in one session would clash
+                    from vision.carry import asked, when
+
+                    lost = "".join(f"\n- {asked(text)}" for text, _ in chat._waiting)
+                    owner.remind(f"This chat was going to carry on by itself {when(chat.carry.at)}. It is open here now, so it won't: send a "
+                                 "message to go on." + (f" Not sent, from its queue:{lost}" if lost else ""))
                 self.close_chat(chat)
                 self.post({"type": "chat_closed", "chat": chat.id, "moved_to": owner.id})
                 self.log(f"[{chat.id[:4]}] closed: its conversation is open in a terminal (pid {owner.pid})")
@@ -3270,6 +3647,45 @@ class Hub:
                     self.log(f"scheduled task {task['id']} is now scout {project['id']}")
                 except (TypeError, ValueError, KeyError) as e:
                     self.log(f"scheduled task {task['id']} stays a task: {e}")
+
+    CARRY_POLL = 5.0
+
+    async def _watch_carries(self) -> None:
+        while True:
+            await asyncio.sleep(self.CARRY_POLL)
+            try:
+                self.carry_one()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"a chat didn't carry on: {e}")
+
+    def carry_one(self) -> None:
+        """Have the chat that has been due longest carry on (vision/carry.py). One at a time: several cut off together
+        would otherwise all start at the same instant. By the clock, so one that fell due while the computer slept
+        goes on as it wakes."""
+        if self.restart_wanted or self.restarting:
+            return  # the next process takes it up
+        due = [c for c in self.chats.values() if isinstance(c, Chat) and c.carry is not None and c.carry.due()]
+        for chat in sorted(due, key=lambda c: c.carry.at):
+            if chat._asking_limit:
+                chat.answer(None)  # there is usage again and the form is still open: nobody needs to choose now
+            elif not chat.busy:
+                chat.log("carrying on")
+                chat.carry_on()
+                return
+
+    def usage_back(self, provider: str, account: str = "") -> None:
+        """A provider's limit was reset early (a banked reset): the chats waiting for it go on now."""
+        from dataclasses import replace
+
+        from vision import accounts
+
+        def whose(name: str) -> str:
+            return accounts.resolve(provider, name) if accounts.supported(provider) else ""
+
+        for chat in list(self.chats.values()):
+            if (isinstance(chat, Chat) and chat.carry is not None and chat.carry.why == "limit" and chat.brain.provider == provider
+                    and whose(chat.cfg.brain.account) == whose(account)):
+                chat.set_carry(replace(chat.carry, at=time.time() - 60))  # past its margin too
 
     async def _watch_schedule(self) -> None:
         self.fold_tasks_into_scouts()
@@ -4617,8 +5033,12 @@ class Hub:
         elif kind == "steer":
             # A queued message the phone wants sent into the running turn now.
             text = with_attachments((msg.get("text") or "").strip(), msg.get("images"))  # as it was queued
+            if text and isinstance(chat, Chat) and chat.run_queued(text):
+                return  # nothing is running: it was waiting for the chat to carry on
             if text and not await asyncio.to_thread(chat.steer, text):
-                await ws.send_json({"type": "toast", "text": "This model can't take a message mid-reply, so it stays queued."})
+                await ws.send_json({"type": "toast", "text": "Pick how this chat carries on first: its plan is out of usage."
+                                    if isinstance(chat, Chat) and chat._asking_limit else
+                                    "This model can't take a message mid-reply, so it stays queued."})
         elif kind == "answer":
             chat.answer(msg.get("answers"))
         elif kind == "shell":
@@ -4662,7 +5082,13 @@ class Hub:
         elif kind == "shell_stop":
             if isinstance(chat, Chat):
                 await asyncio.to_thread(chat.stop_shell)
+        elif kind == "carry_on":
+            # A chat that goes on by itself later (summary's `carry_on`): now, or not at all.
+            if isinstance(chat, Chat):
+                chat.carry_on() if msg.get("now") else chat.leave()
         elif kind == "cancel":
+            if isinstance(chat, Chat) and not chat.closed and chat._out_of_the_way():
+                chat.leave()  # here, not in the thread: it moves the queue
             await asyncio.to_thread(chat.cancel)
         elif kind == "stop_agent":
             ref = str(msg.get("id") or "")
@@ -4702,16 +5128,20 @@ class Hub:
             self.post(branch.summary())                                  # everyone else just lists it
             branch.queue(text, False, False)
         elif kind == "model":
+            if isinstance(chat, Chat) and chat.pick_for_limit("model", msg.get("model") or "", msg.get("effort")):
+                return
             if chat.busy:
-                await ws.send_json({"type": "error", "text": "Vision is still replying; switch models once it has finished."})
+                await ws.send_json({"type": "error", "text": still_busy(chat, "switch models")})
                 return
             await chat.switch_model(msg.get("model") or "", msg.get("effort"))
         elif kind == "account":
             # Another login or key of the chat's provider, for this chat only (accounts.py).
             if not isinstance(chat, Chat):
                 await ws.send_json({"type": "toast", "text": "This chat is open in a terminal: use /login there."})
+            elif chat.pick_for_limit("account", str(msg.get("account") or "")):
+                return
             elif chat.busy:
-                await ws.send_json({"type": "error", "text": "Vision is still replying; switch accounts once it has finished."})
+                await ws.send_json({"type": "error", "text": still_busy(chat, "switch accounts")})
             else:
                 await chat.switch_account(str(msg.get("account") or ""))
         elif kind == "mode":
@@ -4721,7 +5151,7 @@ class Hub:
             if mode not in MODES:
                 await ws.send_json({"type": "error", "text": "The mode is auto or plan."})
             elif chat.busy:
-                await ws.send_json({"type": "error", "text": "Vision is still replying; switch modes once it has finished."})
+                await ws.send_json({"type": "error", "text": still_busy(chat, "switch modes")})
             else:
                 chat.set_mode(mode)
         elif kind == "compact":
@@ -4916,12 +5346,13 @@ class Hub:
         return project
 
     def cancel(self) -> None:
+        self.stopping = True
         self.voice_setup.stop()
         for chat in list(self.chats.values()):
             if chat.source == "terminal":
                 chat.detach()
             else:
-                chat.cancel()
+                chat.halt()
         for pt in list(self.threads.values()):  # threads stay `working`: the next start resumes them
             pt.suspend()
 
@@ -4994,6 +5425,7 @@ def create_app(hub: Hub) -> FastAPI:
         asyncio.create_task(hub._watch_voice_idle())
         asyncio.create_task(hub._watch_asks())
         asyncio.create_task(hub._watch_watches())
+        asyncio.create_task(hub._watch_carries())
         for chat, turns in hub._resume:
             chat.resume_queued(turns)
         hub._resume.clear()
@@ -5560,6 +5992,8 @@ def create_app(hub: Hub) -> FastAPI:
             getattr(brain.cfg, "account", "") if brain is not None and brain.provider == provider else "")
         result = await loop.run_in_executor(None, use_banked, provider, body.get("id") or None, account)
         hub.log(f"banked {provider} reset from the phone → {result['outcome']}")
+        if result["ok"]:
+            hub.usage_back(provider, account)
         result["provider"] = await loop.run_in_executor(None, usage_fresh, cfg, brain, provider, account)
         return result
 
@@ -5682,8 +6116,11 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=409, detail="A chat is replying on that account; remove it once it has finished.")
         if accounts.default_id(name) == account:
             await asyncio.to_thread(accounts.set_default, name, accounts.MAIN)
+        default = accounts.default_id(name)
         for c in using:
-            await c.switch_account(accounts.default_id(name))
+            await c.switch_account(default, picked=False)
+            if c.carry is not None and accounts.describe(name, default).get("kind") == "key":
+                c.leave()  # nobody picked paying by the token for it
         await asyncio.to_thread(accounts.remove, name, account)
         hub.log(f"account removed ({name})")
         hub.post({"type": "accounts", "ok": True, "text": ""})
@@ -6846,6 +7283,74 @@ def save_pinned(pinned: set[str]) -> None:
     except OSError:
         pass  # a pin that doesn't survive a restart is no reason to fail the tap
 
+def taken_up(state: dict, graceful: bool, unasked: bool = True) -> tuple:
+    """What a chat brought back from its journal (turnjournal.recover) takes up again by itself: (its Carry, ""), or
+    (None, a line for the chat saying why not when it had been going to), or (None, "") when there is nothing.
+    `graceful`: the last process restarted on purpose, which cuts nothing off. `unasked`: whether a used-up plan is waited
+    for without the user saying so ([brain] failover)."""
+    from vision import carry, goal as goals
+
+    now, goal = time.time(), goals.Goal.restored(state["goal"])
+    kept, cut = carry.Carry.restored(state["carry"]), state["active"]
+    if not kept and not cut and state["limited"] and unasked:
+        kept = left_over(limited(state["limited"], state["carried"]), state, goal)
+    if kept and now - kept.at > carry.LATE_S:
+        return None, f"This chat was going to go on by itself {carry.when(kept.at)}, but Vision was off. Send a message to go on."
+    soon = now + carry.PICK_UP_S
+    if not cut and not kept and not graceful and state["goal"] and state["replied"] and now - state["updated"] <= carry.LATE_S:
+        return carry.Carry(at=soon, why=carry.STOPPED), ""  # it went while the goal was being checked: on to its next turn
+    # Nothing was running, or it was said on a call, or the user had just stopped it, or it was long enough ago to have moved on.
+    if not cut or graceful or cut["voice"] is not False or cut["stopped"] or now - cut["at"] > carry.LATE_S:
+        return kept, ""
+    text, sent = carry.asked(cut["text"]), [t for _, t, _ in cut["steers"]]
+    if sent and carry.of_goal(text):  # the goal is gone on with by a turn of its own, which wouldn't say them
+        state["pending_turns"][:0] = [(t, "") for t in sent]
+    else:
+        text = carry.with_sent(text, sent)
+    begun = bool(cut["partial"] or cut["tools"] or cut["agents"]) or carry.unwrap(cut["text"]) is not None
+    if kept:  # sent while the chat was waiting, and cut off itself: it waits too
+        carry.wait_behind(kept, state["pending_turns"], text, cut["push_title"], begun, carry.STOPPED, front=True)
+        return kept, ""
+    before = carry.Carry.restored(state["carried"])
+    again = before is not None and before.why == carry.STOPPED
+    kept = carry.Carry(at=soon, why=carry.STOPPED, text=text, push_title=cut["push_title"], begun=begun,
+                       tries=before.tries + 1 if again and cut["at"] - state["carried_at"] < carry.SETTLED_S else 0,
+                       picked=before.picked + 1 if again else 0, since=before.since if again else cut["at"])
+    if kept.spent():
+        return None, "Vision stopped during this reply each time it was picked up, so it isn't tried again. Send a message to go on."
+    return left_over(kept, state, goal), ""
+
+
+def left_over(kept, state: dict, goal):
+    """`kept`, unless it is a goal's turn and the goal was cleared since: then only what is queued behind it is left to
+    wait, or nothing is."""
+    if kept is None or kept.turn(goal):
+        return kept
+    kept.text, kept.begun = "", False
+    return kept if state["pending_turns"] else None
+
+
+def limited(done: dict, carried: dict | None):
+    """The Carry for a reply that ended on its plan's limit in the moment before Vision went, so nobody was asked and
+    nothing says how it goes on: as when nobody answers, None where that is not to wait."""
+    from vision import carry
+
+    before = carry.Carry.restored(carried)
+    again = before is not None and before.why == carry.LIMIT
+    back = carry.said_back(done["error"], done["at"]) or (before.at if again else 0)
+    kept = carry.Carry(at=0.0, why=carry.LIMIT, text=carry.asked(done["text"]), push_title=done["push_title"], begun=done["begun"],
+                       tries=before.tries + 1 if again else 0, chosen=again and before.chosen, since=before.since if before else done["at"])
+    kept.at = carry.next_try(back, kept.tries, done["at"])
+    return None if kept.spent() or not kept.chosen and kept.at - done["at"] > carry.UNASKED_S else kept
+
+
+def still_busy(chat, what: str) -> str:
+    """Why a chat can't `what` just now."""
+    if getattr(chat, "_asking_limit", False):
+        return "Pick how this chat carries on first: its plan is out of usage."
+    return f"Vision is still replying; {what} once it has finished."
+
+
 RESTART_MARKER = STATE_DIR / "restart.json"  # a graceful restart is under way (see Hub.maybe_restart)
 
 
@@ -6934,8 +7439,10 @@ def serve(cfg: Config, brain, info: dict, log=print, follow_defaults: bool = Tru
           open_initial: bool = False, on_clear=None, on_pair=None) -> None:
     import uvicorn
 
+    from vision import leftovers
     from vision.remote import remove_serve_descriptor, write_serve_descriptor
 
+    leftovers.end(log)  # before the chats they were working for are picked up again
     hub = Hub(cfg, brain, info["token"], log=log, follow_defaults=follow_defaults,
               open_initial=open_initial, journal_enabled=True)
     hub.watch_updates()

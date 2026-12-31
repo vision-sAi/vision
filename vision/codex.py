@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 
 from rich.text import Text
 
-from vision import usage as usage_ui
+from vision import leftovers, usage as usage_ui
 from vision.config import STATE_DIR, BrainConfig, weather_ready
 from vision.procs import native_cli, wrapper_note
 from vision.persona import system_prompt
@@ -476,6 +476,7 @@ class CodexBrain:
                 encoding="utf-8",
             )
         proc = self._proc
+        leftovers.note(proc)
         diagnostics: list[str] = []
         completed = False
         try:
@@ -577,7 +578,8 @@ class CodexBrain:
             except ValueError:
                 pass  # the delegation boundary reports an unconfirmed result
         diagnostic_text = "\n".join(diagnostics)
-        if not completed and proc.returncode not in (0, None):
+        turn.cut = not completed and not turn.is_error
+        if not completed and (turn.cut or proc.returncode not in (0, None)):
             turn.is_error = True
             if proc.returncode < 0:
                 turn.error = "cancelled"

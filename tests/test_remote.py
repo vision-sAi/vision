@@ -872,6 +872,59 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class SpentPlanTests(unittest.TestCase):
+    """The chat asks how to go on with a used-up plan, between turns, in the apps: a joined terminal says so."""
+
+    def test_the_form_is_told_of_and_a_message_typed_meanwhile_doesnt_hang(self):
+        from vision.config import BrainConfig
+
+        notes = []
+        rb = remote.RemoteBrain({"url": "http://127.0.0.1:1", "token": "t"}, {"chat": "c1"}, BrainConfig(), on_note=lambda text, kind: notes.append(text))
+        rb._dispatch({"type": "question", "chat": "c1", "questions": [{"question": "Out of usage. How should this chat carry on?"}]})
+        self.assertEqual(notes, ["Out of usage. How should this chat carry on? Answer in a Vision app."])
+        rb.send = lambda frame: None
+        out = []
+        asking = threading.Thread(target=lambda: out.append(rb.ask("what now?")), daemon=True)
+        asking.start()
+        while not rb._active:
+            time.sleep(0.005)
+        frame = {"type": "chat", "chat": "c1", "busy": False, "queued": ["what now?"], "carry_on": {"at": time.time() + 3600, "why": "limit"}}
+        rb._dispatch({**frame, "waiting": True})  # the form is open yet: it may be answered
+        asking.join(0.2)
+        self.assertEqual(out, [])
+        rb._dispatch({**frame, "waiting": False, "deciding": True})  # answered, and what was picked is being done: it may go out yet
+        asking.join(0.2)
+        self.assertEqual(out, [])
+        rb._dispatch({**frame, "waiting": False})
+        asking.join(5)
+        self.assertIn("carries on at", out[0].error)
+        rb._dispatch({"type": "done", "chat": "c1", "text": "", "error": "Not sent: called off.", "handed_back": 1})
+        self.assertEqual(notes[1:], ["Not sent: called off."])
+
+    def test_joining_a_chat_that_asks_and_taking_a_message_back(self):
+        from vision.config import BrainConfig
+
+        rb = remote.RemoteBrain({"url": "http://127.0.0.1:1", "token": "t"}, {"chat": "c1"}, BrainConfig())
+        sent = []
+        rb.send = sent.append
+        chat = {"type": "chat", "chat": "c1", "busy": False, "waiting": True, "deciding": True, "queued": ["then this"], "carry_on": {"at": time.time() + 3600, "why": "limit"},
+                "questions": [{"question": "Out of usage. How should this chat carry on?"}]}
+        rb._dispatch({"type": "hello", "chats": [chat]})
+        self.assertIsNone(rb.pending_turn())
+        self.assertEqual(rb.asks(), "Out of usage. How should this chat carry on? Answer in a Vision app.")
+        out = []
+        asking = threading.Thread(target=lambda: out.append(rb.ask("what about the docs?")), daemon=True)
+        asking.start()
+        while not sent:
+            time.sleep(0.005)
+        rb._dispatch({**chat, "queued": ["then this", "what about the docs?"]})
+        rb.cancel()  # Esc: that message alone, not what the chat waits with
+        asking.join(5)
+        self.assertEqual((out[0].error, sent[1:]), ("cancelled", [{"type": "unqueue", "text": "what about the docs?"}]))
+        rb._dispatch({**chat, "waiting": False, "questions": [], "deciding": False})
+        self.assertEqual(rb.asks(), "")
+
+
 class QueueEditTests(unittest.TestCase):
     def test_a_queued_message_taken_back_never_runs(self):
         from vision.config import BrainConfig

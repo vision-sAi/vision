@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 
 from rich.text import Text
 
-from vision import usage as usage_ui
+from vision import leftovers, usage as usage_ui
 from vision.brain import context_read
 from vision.config import STATE_DIR, BrainConfig, weather_ready
 from vision.persona import system_prompt
@@ -512,6 +512,7 @@ class GrokBrain:
                 encoding="utf-8",
             )
         proc = self._proc
+        leftovers.note(proc)
         diagnostics: list[str] = []
         completed = False
         try:
@@ -607,7 +608,8 @@ class GrokBrain:
         turn.text = reply.finish()
         diagnostic_text = "\n".join(diagnostics)
         err_blob = f"{turn.error} {diagnostic_text}".lower()
-        if not completed and proc.returncode not in (0, None):
+        turn.cut = not completed and not turn.is_error
+        if not completed and (turn.cut or proc.returncode not in (0, None)):
             turn.is_error = True
             if proc.returncode in (-15, -9, 130, 143) or proc.returncode < 0:
                 turn.error = "cancelled"

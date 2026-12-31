@@ -33,6 +33,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from vision import leftovers
 from vision.checklist import checklist_of
 from vision.reply import READING, THINKING, ReplyText, dedupe_status, retry_label
 
@@ -63,6 +64,7 @@ class AgentSession:
     def __init__(self, cmd: list[str], cwd: str, env: dict):
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      cwd=cwd, env=env, text=True, bufsize=1, encoding="utf-8")
+        leftovers.note(self.proc)
         self.stderr: list[str] = []
         threading.Thread(target=self._read_stderr, daemon=True).start()
         self.lines: queue.Queue = queue.Queue()
@@ -455,6 +457,7 @@ def run_turn(brain: "GrokBrain", prompt: str, *, on_text=None, on_status=None, o
 
         if not rpc.pump(notification, request, finished) and not slot[0].is_set():
             error = state["last_error"] or rpc.last_words() or "grok agent ended the turn early"
+            turn.cut = True
         elif slot[0].is_set():
             result = result_of(slot[1] or {}, "session/prompt")
             if (result.get("stopReason") or "") == "cancelled":

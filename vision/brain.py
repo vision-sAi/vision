@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from vision.config import DATA_DIR, STATE_DIR, WORKSPACE_DIR, BrainConfig, weather_ready
-from vision import clis, models
+from vision import clis, leftovers, models
 from vision.checklist import TODO_TOOLS, checklist_of
 from vision.persona import system_prompt
 from vision.procs import WINDOWS, native_cli, wrapper_note
@@ -359,6 +359,7 @@ class Turn:
     agents: list[AgentRun] = field(default_factory=list)  # subagents the model spawned this turn, in start order
     tools: list[ToolCall] = field(default_factory=list)  # the main conversation's tool calls this turn, in order
     data: dict | None = None  # validated by the delegation boundary; never sent to speech directly
+    cut: bool = False  # the agent's process went, or was ended, with the turn not over yet: mid-reply, or waiting on background work
 
 
 # -- subagents ----------------------------------------------------------------
@@ -1019,7 +1020,7 @@ class Brain:
     def _spawn(self, argv: list[str], env: dict[str, str]) -> _LiveClaude:
         """Start claude for the current settings (`argv` is the command line without --resume, what a
         kept process is compared on; the real one resumes the session)."""
-        return _LiveClaude(subprocess.Popen(
+        proc = subprocess.Popen(
             self._command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1029,7 +1030,9 @@ class Brain:
             text=True,
             bufsize=1,
             encoding="utf-8",
-        ), argv, self.workdir, self.session_id)
+        )
+        leftovers.note(proc)
+        return _LiveClaude(proc, argv, self.workdir, self.session_id)
 
     def _process_key(self) -> list[str]:
         """What a kept process is compared on: the command line without --resume, and the account it
@@ -1993,6 +1996,7 @@ class Brain:
             if turn.text and on_text:
                 on_text(turn.text)
 
+        turn.cut = not done.is_set()
         if (self._cancelled and not got_result) or stalled[0] or (proc.returncode or 0) < 0:
             # Cut short from another thread (or by a signal, or by the stall watchdog): no `result`
             # event, so the token counts are what the model calls so far reported. The session is
@@ -2007,9 +2011,14 @@ class Brain:
             if turn.session_id:
                 self.session_id = turn.session_id
                 self._remember_session()
-        elif proc.returncode not in (0, None) and not turn.text:
+        elif not got_result or (proc.returncode not in (0, None) and not turn.text):
+            # It went by itself (ended from outside, a crash) before it had said the reply was over, whatever was said by then.
             turn.is_error = True
-            turn.error = turn.error or (stderr.strip().splitlines() or ["claude exited with code %s" % proc.returncode])[-1]
+            turn.error = turn.error or (stderr.strip().splitlines() or [f"Claude Code ended before its reply was over (exit code {proc.returncode})"])[-1]
+            turn.usage = turn.usage or _sum_usage(seen_usage)
+            if turn.session_id and (turn.text or turn.tools):
+                self.session_id = turn.session_id
+                self._remember_session()
         else:
             self.session_id = turn.session_id
             self.handoff = None  # delivered with this turn; the session carries it from now on

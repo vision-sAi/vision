@@ -306,6 +306,7 @@ class AcpBrain:
             _, slot = rpc.request("session/prompt", {"sessionId": rpc.session_id, "prompt": [{"type": "text", "text": text}]})
             if not rpc.pump(notification, request, lambda: slot[0].is_set()) and not slot[0].is_set():
                 error = state["last_error"] or rpc.last_words() or f"{self.agent.command[0]} ended the turn early"
+                turn.cut = True
             else:
                 if (result_of(slot[1] or {}, "session/prompt").get("stopReason") or "") == "cancelled":
                     state["cancelled"] = True
