@@ -553,8 +553,9 @@ struct ChatView: View {
         // (A project's chat keeps the title slot: its name and threads sit there.)
         .toolbar(removing: client.activeProject == nil ? .title : nil)
         .toolbarBackground(.hidden, for: .navigationBar)
-        // The main screen fades only the strip under the clock and battery, not down past its buttons.
-        .softScrollEdges(top: false)
+        // The main screen fades only the strip under the clock and battery, not down past its buttons. Conductor's has a
+        // title and its strip there, which words scrolling up behind them would make unreadable: it fades past those.
+        .softScrollEdges(top: client.onConductor)
         .overlay(alignment: .top) { StatusBarFade() }
         // The model sheet, as in the Claude app: every provider's models as rows, the effort slider under them.
         .sheet(isPresented: $modelSheetShown) { ModelSheet(state: picker, isPresented: $modelsExpanded) }
