@@ -256,6 +256,7 @@ class _Conducts(_Serve):
         self.site, self.app = make_repo(self.tmp / "code" / "website"), make_repo(self.tmp / "code" / "recipes")
         self.logs: list[str] = []
         self.configs: list[BrainConfig] = []  # what each agent was started on
+        self.theirs, self.making = {}, threading.Lock()  # agent id → its worker, where several start at once
         s = self.stack
         _Mind.made = []
         for target, new in (("vision.conductor.FOLDER", self.tmp / "conductor"), ("vision.brain.create_brain", lambda cfg, **kw: _Mind(cfg, kw.get("session_id"))),
@@ -280,9 +281,12 @@ class _Conducts(_Serve):
             hub.loop = None
         return hub
 
-    def _make(self, cfg, *a, **k):
-        self.configs.append(cfg)
-        return super()._make(cfg, *a, **k)
+    def _make(self, cfg, workdir, *a, **k):
+        with self.making:
+            self.configs.append(cfg)
+            if own := self.theirs.get(Path(workdir).name):
+                self.workers.insert(0, own)
+            return super()._make(cfg, workdir, *a, **k)
 
     def told(self, kind="conductor"):
         """What the phones got from Conductor."""
@@ -562,7 +566,7 @@ class JobTests(_Conducts):
             self.assertEqual(self.told(), [])
 
             # The server goes, with both at work, and comes back. Each goes on in its own session.
-            self.workers = [FakeWorker(holds[str(self.site)], DONE), FakeWorker(holds[str(self.app)], DONE)]
+            self.theirs = {jobs[name]["id"]: FakeWorker(holds[str(folder)], DONE) for name, folder in (("site", self.site), ("app", self.app))}
             hub = await self.up_again(hub)
             c, chat = hub.conductor, hub.conductor.chat
             self.assertEqual([r["title"] for r in c.overview()["working"]], ["Menu", "Import"])
