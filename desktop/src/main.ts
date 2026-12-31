@@ -26,6 +26,7 @@ import * as mic from "./mic";
 import * as call from "./call";
 import * as devices from "./devices";
 import { visionFace } from "./buddy";
+import { errorOf } from "./http";
 import { IconName, icon, placeIcons } from "./icons";
 import { closeSetup, firstRun, setupInit, step } from "./setup";
 import { initFind, openFind, refreshFind } from "./find";
@@ -84,7 +85,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 
 const send = (frame: Json) => invoke("send", { frame }).catch((e) => toast(String(e)));
 const http = (method: string, path: string, query?: Json, body?: Json) =>
-  invoke<any>("http", { method, path, query: query ?? null, body: body ?? null });
+  invoke<any>("http", { method, path, query: query ?? null, body: body ?? null }).catch((e) => { throw errorOf(e); });
 
 function row(r: Json): Msg {
   if (r.role === "shell") {
@@ -121,8 +122,8 @@ async function prefetchRecent() {
 
 /** `rejoined`: the socket just came back, so the server's picture of the running reply is the fuller one.
  * Otherwise the reply streamed so far stays as it is: the chat summary held here is from the turn's start,
- * with none of the text or steps since. */
-async function loadHistory(chat: string, rejoined = false) {
+ * with none of the text or steps since. `still`: whoever is reading further up stays there. */
+async function loadHistory(chat: string, { rejoined = false, still = false } = {}) {
   try {
     const rows: Json[] = await http("GET", "history", { chat, limit: "200" });
     // A row the last fetch already turned into a message keeps that message, so its drawn bubble is reused
@@ -148,7 +149,12 @@ async function loadHistory(chat: string, rejoined = false) {
     } else liveStart.delete(chat);
     const same = !!was && was.length === list.length && list.every((m, i) => m === was[i]);
     if (!same) transcripts.set(chat, list);
-    if (chat === active) { if (!same || findInChat) drawTranscript(true); findInChat = ""; }
+    if (chat === active) {
+      const back = still && !findInChat ? holdPlace() : null;
+      if (!same || findInChat) drawTranscript(!still);
+      back?.();
+      findInChat = "";
+    }
     else if (!same) warm(chat); // a search hit stays wanted until the fresh history is drawn
   } catch (e) {
     if (chat === active) findInChat = "";
@@ -275,7 +281,7 @@ function handle(ev: Json) {
       takeConductor(ev.conductor ?? null);
       if (active && !chats.has(active)) { const was = placeOf(active); active = null; startDraft(was); } // gone while away: never another chat in its place
       if (!active && !draft) { active = conductor.on() && chats.has(conductor.chat()) ? conductor.chat() : newestChat(); if (!active) startDraft(); }
-      if (active) loadHistory(active, true);
+      if (active) loadHistory(active, { rejoined: true });
       drawAll();
       prefetchRecent();
       usage.refreshRing();
@@ -489,7 +495,8 @@ function handle(ev: Json) {
         const said = String(ev.text ?? "").replace(/[#*`>_\[\]]/g, "").split("\n").find((l) => l.trim()) ?? "";
         notify(c?.title || "Vision", ev.error ? `Stopped: ${ev.error}` : said.slice(0, 160) || "Replied", conductor.is(chat) ? "conductor" : "replies", chat);
       }
-      if (!ev.busy) loadHistory(chat);  // the server's transcript is the one to keep (it times each part)
+      // The server's transcript is the one to keep (it times each part). Conductor also replies to what the phone or a worker said.
+      if (!ev.busy) loadHistory(chat, { still: conductor.is(chat) });
       // What the reply said of its limits moves the ring at once; one that said nothing has them read again.
       if (!usage.seen(ev.usage) && !ev.busy && chat === active) usage.refreshRing();
       drawSidebar();
@@ -870,7 +877,9 @@ function takeConductor(next: Json | null) {
 /** …and everything that shows it. */
 function conductorChanged() {
   drawConductorRow();
+  const back = holdPlace();
   conductor.refreshCards();
+  back();
   activity.changed();
   drawBadge();
 }
@@ -1135,6 +1144,22 @@ const nearBottom = (b: HTMLElement) => b.scrollHeight - b.scrollTop - b.clientHe
 const follow = new ResizeObserver(() => { const b = $("transcript"); if (stuck) b.scrollTop = b.scrollHeight; });
 $("transcript").addEventListener("scroll", (e) => { stuck = nearBottom(e.currentTarget as HTMLElement); }, { passive: true });
 
+/** Keep what is being read where it is in the window while something is drawn again: what folds or grows above it would
+ *  move it. Returns what puts it back. Someone at the bottom is following, and goes on doing so. */
+function holdPlace(): () => void {
+  const box = $("transcript"), top = box.getBoundingClientRect().top, was = [...box.children];
+  const at = stuck ? -1 : was.findIndex((n) => n.getBoundingClientRect().bottom > top);
+  if (at < 0) return () => {};
+  // (offsetTop, as a message that has just come in is still on its way up, and sets out again when it is put back)
+  const y = (was[at] as HTMLElement).offsetTop, from = box.scrollTop;
+  return () => {
+    // A message drawn afresh is found by the ones that weren't: the oldest may have gone from the front meanwhile.
+    const now = [...box.children], kept = was.findIndex((n) => n.isConnected);
+    const same = now[at + (kept < 0 ? 0 : now.indexOf(was[kept]) - kept)] as HTMLElement | undefined, to = from + (same?.offsetTop ?? y) - y;
+    if (box.scrollTop !== to) box.scrollTop = to;
+  };
+}
+
 function msgActions() {
   return {
     retry: retryFrom, readAloud: readAloudOn ? readAloud : undefined,
@@ -1178,6 +1203,7 @@ function drawTranscript(jump: boolean) {
   const greeted = !!hello?.box.isConnected;
   const pinned = jump || stuck || greeted;
   const typing = box.contains(document.activeElement) ? document.activeElement as HTMLElement : null; // a message being edited
+  const held = conductor.holdFocus();  // …or an answer on a card, whose reply may be drawn afresh
   box.replaceChildren();
   const list = active ? transcripts.get(active) ?? [] : [];
   const actions = msgActions();
@@ -1210,6 +1236,7 @@ function drawTranscript(jump: boolean) {
   follow.observe(box);
   for (const n of box.children) follow.observe(n);
   if (typing?.isConnected) typing.focus({ preventScroll: true });  // its drawn bubble was put back: so is the caret
+  conductor.restoreFocus(held);
   bringFoundIntoView();
   refreshFind();
 }
@@ -2274,8 +2301,9 @@ function act(action: string) {
     }
     case "settings": settings.open(); break;
     case "conductor": if (conductor.on()) openConductor(); break;
-    case "agents":  // with a Conductor that is the panel beside its chat: shown, or put away when it is there
-      if (conductor.on()) { if (activity.isShown()) activity.hide(); else openConductor(true); break; }
+    case "agents":    // with a Conductor that is the panel beside its chat: shown, or put away when it is there
+    case "activity":  // the tray's: from there nobody sees whether it is open already, so it only ever shows it
+      if (conductor.on()) { if (action === "agents" && activity.isShown()) activity.hide(); else openConductor(true); break; }
       view = "agents"; drawAll(); agents.loadAll(); break;
     case "scheduled": view = "scheduled"; drawAll(); schedules.load(); break;
     case "usage": usage.open(); break;
@@ -2489,7 +2517,7 @@ conductor.setHost({
     input.focus();
   },
   changed: conductorChanged,
-  reload: () => { if (conductor.is(active)) loadHistory(conductor.chat()); },
+  reload: () => { if (conductor.is(active)) loadHistory(conductor.chat(), { still: true }); },
 });
 
 usage.setHost({

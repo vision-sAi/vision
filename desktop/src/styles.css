@@ -1274,8 +1274,10 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .steps.open > .steps-list, .card.open > .card-body { animation: fade-in 0.14s ease-out; }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes rise-in { from { opacity: 0; transform: translateY(6px); } }
+/* No transition at all, rather than a very short one: that would still keep what appears hidden for the moment it is
+   given the focus, which then goes nowhere. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition: none !important; }
 }
 
 /* ---------------------------------------------------------------- Coming up (schedules.ts) */

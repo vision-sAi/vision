@@ -2,6 +2,7 @@
 // when this computer slept; and an agent's own page, opened from its chat. main.ts owns the connection and
 // hands frames in (onCrew, onScheduled, onSlept); this module keeps what it is told and draws it.
 
+import { mergeAgent } from "./http";
 import { icon } from "./icons";
 import { Json, el, markdown } from "./render";
 
@@ -270,7 +271,8 @@ export async function finishAgent(chat: string, a: Json, what: "merge" | "close"
   host.changed();
   let ok = true;
   try {
-    await host.http("POST", `chats/${chat}/agents/${a.id}/${what}`, undefined, {});
+    const base = `chats/${chat}/agents/${a.id}`;
+    await (what === "merge" ? mergeAgent(host.http, base) : host.http("POST", `${base}/close`, undefined, {}));
     host.toast(`${what === "merge" ? "Merged" : "Closed"} “${a.title || "Agent"}”`);
   } catch (e) {
     ok = false;
@@ -371,15 +373,23 @@ export function onCrew() {
   page?.refresh();
 }
 
-/** The files a branch changes, each opening to its lines. `open`: with no more files than this, they start open. */
-export async function drawChanges(pane: HTMLElement, base: string, open = 0): Promise<Json> {
+/** The files a branch changes, each opening to its lines. */
+async function drawChanges(pane: HTMLElement, base: string) {
   const loading = el("div", "dim small pad", "Loading…");
   pane.append(loading);
-  const d = await host.http("GET", base + "/diff").catch(e => ({ error: String(e) }));
+  const d = await host.http("GET", base + "/diff").catch((e) => ({ error: noChanges(e) }));
   loading.remove();
   const sum = pane.querySelector("summary");
   if (d.files && sum) sum.textContent = d.files.length + (d.files.length === 1 ? " file changed" : " files changed");
-  if (d.error) { pane.append(el("div", "dim small pad", /409|branch/.test(d.error) ? "It works in the folder itself, so there's no branch to compare." : d.error)); return d; }
+  if (d.error) pane.append(el("div", "dim small pad", d.error)); else fillChanges(pane, base, d);
+}
+
+/** Why there are none to show. */
+export const noChanges = (e: unknown, say = String as (e: unknown) => string): string =>
+  (/^HTTP 409|no branch (to compare|of its own)/.test(String(e)) ? "It works in the folder itself, so there's no branch to compare." : say(e));
+
+/** `open`: with no more files than this, they start open. */
+export function fillChanges(pane: HTMLElement, base: string, d: Json, open = 0, say = String as (e: unknown) => string) {
   pane.append(el("div", "dim small pad", `${d.commits} commit${d.commits === 1 ? "" : "s"} on top of ${d.base || "the folder's branch"}`));
   for (const f of d.files ?? []) {
     const file = el("details", "change-file") as HTMLDetailsElement;
@@ -402,11 +412,10 @@ export async function drawChanges(pane: HTMLElement, base: string, open = 0): Pr
           pre.append(row);
         }
         file.append(pre);
-      } catch (e) { host.toast(String(e)); }
+      } catch (e) { host.toast(say(e)); }
     });
     pane.append(file);
     file.open = d.files.length <= open;
   }
   if (d.more) pane.append(el("div", "dim small pad", `and ${d.more} more file${d.more === 1 ? "" : "s"}`));
-  return d;
 }

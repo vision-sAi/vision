@@ -87,6 +87,9 @@
   window.__emit = emit;  // a scene's steps can play native events (a drop from the file manager)
 
   window.__http = [];
+  /** What the server said instead of doing it, as the native side passes it on (`refused` in lib.rs). An error of its own
+   *  ("error sending request…") is a string. */
+  const refused = (status, detail) => ({ status, detail });
   const NEW_CHAT = { model: "opus", effort: "high", workdir: "/home/me", mode: "auto", ...scene.newChat };  // what POST /defaults saved
   function http({ method, path, query, body }) {
     window.__http.push({ method, path, query, body });
@@ -110,6 +113,10 @@
     if (path === "voice/rate") return { rate: 1.1 };
     if (path === "voice/power") return { on: !!body?.on };
     if (path === "voice/warm") return { on: !!body?.on };
+    // What isn't there, in the server's words.
+    const [, agent = "", question = ""] = path.match(/^(?:chats\/[^/]+\/agents\/([^/]+)|conductor\/questions\/([^/]+))/) ?? [];
+    if (agent) throw refused(404, `no agent ${agent}`);
+    if (question) throw refused(404, `nothing here is called ${question}`);
     throw new Error(`fake server has no ${key}`);
   }
 
@@ -225,7 +232,8 @@
   let computers = [{ url: "http://127.0.0.1:8765", name: "" }, ...(scene.computers ?? [])];
   let currentUrl = computers[0].url;
 
-  const emitFrame = (frame) => emit("frame", frame);
+  // A copy each time, as what comes over the socket is: what the page does to it stays the page's.
+  const emitFrame = (frame) => emit("frame", JSON.parse(JSON.stringify(frame)));
   window.__frame = emitFrame; // for a step that sends many at once
 
   /** The socket comes up and the server says hello. */
