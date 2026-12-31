@@ -2923,7 +2923,8 @@ final class FakeServerTests: XCTestCase {
                            "background": [], "done": [["id": "job:k0/a2", "kind": "job", "place": "Notes", "title": "Faster search", "state": "done", "mine": true,
                                                        "chat": "k0", "agent": "a2", "at": Date().timeIntervalSince1970]]])
         XCTAssertTrue(app.staticTexts["Needs you"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(button(app, containing: "Notes: Faster search").exists)
+        XCTAssertTrue(button(app, containing: "Notes: Faster search").waitForExistence(timeout: 5), "as a thing that is done")
+        XCTAssertFalse(anything(app, containing: "Running the tests").exists, "not still at it, under Done")
 
         let other = button(app, containing: "New footer")
         XCTAssertTrue(other.label.contains("Footer ideas"), "it says whose it is: \(other.label)")

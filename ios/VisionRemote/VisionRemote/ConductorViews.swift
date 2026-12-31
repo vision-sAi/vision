@@ -779,6 +779,12 @@ struct ConductorSheetHost: View {
     }
 }
 
+private extension ConductorItem {
+    /// Its row in one section of Activity. By its own id alone the lazy stack takes a thing that moves to another section for
+    /// the row it was, and goes on drawing that: a finished job stood under Done as still running its tests.
+    subscript(row section: String) -> String { "\(section) \(id)" }
+}
+
 /// Everything going on, by what it asks of the user: what needs them, what is at work, what waits in the background, and
 /// what is done.
 struct ActivityView: View {
@@ -823,7 +829,7 @@ struct ActivityView: View {
                 let waiting = conductor.waiting + conductor.forLater
                 if !waiting.isEmpty {
                     title("Needs you")
-                    ForEach(waiting) { item in
+                    ForEach(waiting, id: \.[row: "needs"]) { item in
                         ConductorCard(item: item, doing: conductor.doing[item.id], refused: conductor.refused[item.id],
                                       client: client) { path += $0 }
                             .padding(.bottom, 10)
@@ -831,7 +837,7 @@ struct ActivityView: View {
                 }
                 if let working = conductor.state?.working, !working.isEmpty {
                     title("Working")
-                    ForEach(working) { item in
+                    ForEach(working, id: \.[row: "working"]) { item in
                         Button { open(item) } label: { WorkingRow(item: item) }
                             .buttonStyle(PressScaleStyle())
                             .accessibilityHint(item.job == nil ? "Opens its chat" : "Opens the job")
@@ -840,12 +846,12 @@ struct ActivityView: View {
                 }
                 if let background = conductor.state?.background, !background.isEmpty {
                     title("In the background")
-                    ForEach(allBackground ? background : Array(background.prefix(6))) { item in backgroundRow(item) }
+                    ForEach(allBackground ? background : Array(background.prefix(6)), id: \.[row: "background"]) { item in backgroundRow(item) }
                     if background.count > 6 { more($allBackground, count: background.count) }
                 }
                 ForEach(days, id: \.title) { day in
                     title(day.title)
-                    ForEach(day.items) { item in
+                    ForEach(day.items, id: \.[row: day.title]) { item in
                         Button { open(item) } label: { DoneRow(item: item) }.buttonStyle(.plain)
                     }
                 }
@@ -864,7 +870,7 @@ struct ActivityView: View {
         }
     }
 
-    /// What is where: a job that moves from one section to the next moves there, its words changing meanwhile don't count.
+    /// What is where: the list moves when a job goes from one section to the next, not when its words change meanwhile.
     private var order: [String] {
         guard let state = conductor.state else { return [] }
         return (conductor.waiting + conductor.forLater + state.working + state.background + state.done).map(\.id)
