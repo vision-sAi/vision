@@ -802,6 +802,21 @@ class _Serve(_Chats):
 class ChatTests(_Serve):
     """In `vision serve`: started, back in the chat, over a restart."""
 
+    def test_one_under_review_that_went_on_after_it_was_closed_is_merged_as_before(self):
+        async def go():
+            hub = self.hub()
+            chat = self.chat(hub)  # made from an old scout: what its agents brought back was the user's to look at
+            t = hub.crews.start(chat, {"task": "Fix the login", "title": "Fix login"})
+            await self.back_in(chat)
+            crew = hub.crews.of(chat)
+            crew.store.update(t["id"], review=True)
+            hub.crews.close(chat, t["id"])
+            again = crew.tell(t["id"], "And the logout")
+            await self.back_in(chat, 2)
+            self.assertNotEqual(again["id"], t["id"])
+            self.assertTrue(hub.crews.merge(chat, again["id"], by_chat=True)["landed"])
+        self.run_async(go())
+
     def test_its_report_is_a_turn_once_the_chat_is_free(self):
         async def go():
             hub = self.hub()

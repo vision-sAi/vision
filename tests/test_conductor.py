@@ -1692,6 +1692,32 @@ class HttpTests(_Conducts):
             rows = tc.get(f"/history?chat={c.chat_id}").json()
             self.assertEqual([r["role"] for r in rows if r["role"] == "user"], ["user"])
 
+    def test_a_model_settles_only_what_the_user_answered_to_it(self):
+        from fastapi.testclient import TestClient
+
+        for p in (patch("vision.link.LIVE_DIR", self.tmp / "live"), patch.object(server.Hub, "warm_up", lambda self: None)):
+            self.stack.enter_context(p)
+        hub = self.hub()
+        c, said = hub.conductor, []
+        with TestClient(server.create_app(hub), headers={"Authorization": "Bearer tok"}) as tc:
+            one, two = (tc.post("/conductor/questions", json={"text": text, "by": c.chat_id}).json()["id"] for text in ("Blue?", "Green?"))
+
+            def tries(by):
+                return [tc.post(path, json=body).status_code for path, body in (
+                    (f"/conductor/questions/{two}/answered", {"text": "Yes", "by": by}), (f"/conductor/questions/{two}/answer", {"text": "Yes", "by": by}),
+                    (f"/conductor/questions/{two}/dismiss", {"by": by}))]
+            self.assertEqual(tries("another"), [409] * 3)  # another chat's model
+            self.assertEqual(tries(c.chat_id), [409] * 3)  # its own, with nothing said by the user
+            self.assertEqual(tc.post("/conductor/later", json={"id": f"question:{two}", "by": "another"}).status_code, 409)
+            row, = (r for r in tc.get("/conductor").json()["needs"] if r["id"] == f"question:{two}")
+            self.assertEqual((row["state"], row["later"], c.chat.brain.asked), ("question", False, []))
+            c.chat.brain.does = [lambda text: said.append(tc.post(f"/conductor/questions/{two}/answered", json={"text": "green too", "by": c.chat_id}).status_code) or "ok"]
+            tc.post(f"/conductor/questions/{one}/answer", json={"text": "Yes, and green too"})  # the user's: what they say in it counts
+            end = time.monotonic() + 10
+            while (c.chat.busy or not said) and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertEqual((said, tc.get("/conductor").json()["needs"]), ([200], []))
+
     def test_turned_off_there_is_none(self):
         from fastapi.testclient import TestClient
 
