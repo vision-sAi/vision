@@ -92,8 +92,8 @@ over (Hub.continue_chat); it answers with the chat's summary. POST /chats/{id}/n
 POST /chats/{id}/close are the `pin` and `close` frames, for a phone that is using another computer.
 /chats/{id}/agents (GET, POST starts one {task, title?, model?, effort?, folder?, edits?, own?}) are a chat's own agents
 (crew.py), …/agents/{aid} one of them, with …/tell, …/stop, …/merge, …/close, …/diff and …/history.
-GET /search?q=&limit= finds what was said in the open chats: [{chat, title, project, role, snippet}], one per
-chat whose message (or title) holds every word of q, newest chat first, the snippet around the first hit.
+GET /search?q=&limit= finds what was said in open and saved chats: [{chat, title, project, role, snippet}], one per
+chat whose message (or title) matches q, ranked by relevance then recency.
 Projects (projects.py, runs.py): /projects (list, make or edit), /projects/adopt (POST {chat} or {session_id,
 provider?}: an open chat becomes a project's, as it is), /projects/{id} (one; DELETE archives),
 …/open, …/pause, …/resume, …/delete (a retired one, for good), …/memory (GET, POST {fact}, DELETE …/memory/{n}), …/activity (GET ?limit=&since=:
@@ -3272,37 +3272,99 @@ class Hub:
             self.pin(chat.id, False, announce=False)  # a closed chat is gone from every list: its pin goes with it
         # No replacement: the phone shows an empty screen and opens a chat with its next message.
 
-    # -- search: what was said in the open chats, for an app's search box
+    def search_history(self, chat) -> list[dict]:
+        """Join the provider or journal's earlier turns with the chat's live tail."""
+        from vision.sessions import session_history
+        from vision.turnjournal import _joined, recover
+
+        def merge(older, newer):
+            if not older or not newer:
+                return newer or older
+            joined = _joined(older, newer)
+            # _joined returns only the newer rows when there is no common user turn.
+            if joined == newer and older != newer:
+                old_text = [(r.get("role"), r.get("text")) for r in older]
+                new_text = [(r.get("role"), r.get("text")) for r in newer]
+                if new_text[:len(old_text)] != old_text:
+                    return older + newer
+            return joined
+
+        try:
+            live = chat.history(200)
+        except Exception:
+            live = []
+        earlier = []
+        journal = getattr(chat, "journal", None)
+        if journal:
+            try:
+                earlier = recover(journal.read(), requeue=True)["history"]
+            except Exception:
+                pass
+        provider, sid = getattr(chat, "provider", ""), getattr(chat, "session_id", "")
+        if provider and sid:
+            try:
+                from_provider = session_history(provider, sid, limit=0)
+                earlier = merge(from_provider, earlier)
+            except Exception:
+                pass
+        return merge(earlier, live)
+
+    # -- search open chats and provider-backed saved sessions
     SEARCH_LIMIT = 30
 
-    def search(self, query: str, limit: int = SEARCH_LIMIT) -> list[dict]:
-        """The open chats where every word of `query` turns up in one message (or in the title), newest
-        chat first, each with the message that matched as a snippet around its first hit. Scout and
-        project chats are searched too. Case is ignored; a chat with nothing matching is left out."""
-        words = [w for w in query.lower().split() if w][:8]
-        if not words or len(query.strip()) < 2:
+    def search(self, query: str, limit: int = SEARCH_LIMIT, model: str = "") -> list[dict]:
+        from vision.chatsearch import match, row_ref, saved_rows
+        from vision.models import model_label
+        from vision.sessions import list_all_sessions
+        from vision.turnjournal import session_brains, session_titles
+
+        if len(query.strip()) < 2:
             return []
-        hits = []
-        for chat in sorted(list(self.chats.values()), key=lambda c: c.updated, reverse=True):
-            title = chat.title or ""
-            found = None
-            try:
-                rows = chat.history(200)
-            except Exception:  # noqa: BLE001  - a transcript that can't be read is not a search error
-                rows = []
-            for row in reversed(rows):  # the most recent mention first
+
+        def best_match(rows, title):
+            best = None
+            for row in reversed(rows):
+                if row.get("role") not in ("user", "assistant", "note"):
+                    continue
                 text = str(row.get("text") or "")
-                low = text.lower()
-                if all(w in low for w in words):
-                    found = {"role": row.get("role") or "", "snippet": snippet(text, words[0])}
-                    break
-            if found is None and all(w in title.lower() for w in words):
-                found = {"role": "title", "snippet": ""}
+                result = match(text, query)
+                if result and (best is None or result[0] > best[0]):
+                    best = (result[0], {"role": row.get("role") or "", "snippet": snippet(text, result[1]), "ref": row_ref(row)})
+            title_match = match(title, query)
+            if title_match and (best is None or title_match[0] > best[0]):
+                best = (title_match[0], {"role": "title", "snippet": ""})
+            return best
+
+        chats = list(self.chats.values())
+        open_sessions = {(getattr(c, "provider", ""), getattr(c, "session_id", "")) for c in chats}
+        candidates = []
+        for chat in chats:
+            candidates.append((chat.updated, chat.id, chat.title or "", getattr(chat, "project", "") or "", "", "", chat))
+        titles = session_titles()
+        brains = session_brains()
+        for info in list_all_sessions(limit=1_000_000, kept=True):
+            if (info.provider, info.id) in open_sessions:
+                continue
+            candidates.append((info.last_active, "", titles.get(info.id) or info.title, "", info.provider, info.id, info))
+        hits = []
+        for updated, chat, title, project, provider, sid, source in candidates:
+            model_id = brains.get(sid, ("", ""))[0] if sid else getattr(source, "model_id", "")
+            model_name = model_label(model_id) if isinstance(model_id, str) and model_id else ""
+            if not sid and callable(getattr(source, "summary", None)):
+                model_name = source.summary().get("model") or model_name
+            if model and model_name != model:
+                continue
+            try:
+                rows = saved_rows(provider, sid, source.last_active) if sid else Hub.search_history(self, source)
+            except Exception:
+                rows = []
+            found = best_match(rows, title)
             if found:
-                hits.append({"chat": chat.id, "title": title, "project": getattr(chat, "project", "") or "", **found})
-                if len(hits) >= limit:
-                    break
-        return hits
+                score, result = found
+                hits.append((score, updated, {"chat": chat, "title": title, "project": project, "provider": provider,
+                                               "session_id": sid, "model": model_name, **result}))
+        hits.sort(key=lambda hit: (hit[0], hit[1]), reverse=True)
+        return [hit[2] for hit in hits[:limit]]
 
     async def close_from_app(self, chat) -> None:
         """An app's Close (a `close` frame, or POST /chats/{id}/close from a phone using another computer)."""
@@ -5620,9 +5682,32 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(e))
 
     @app.get("/search", dependencies=[Depends(bearer)])
-    async def search(q: str = "", limit: int = Hub.SEARCH_LIMIT) -> list[dict]:
+    async def search(q: str = "", limit: int = Hub.SEARCH_LIMIT, model: str = "") -> list[dict]:
         # Reading a transcript can mean reading its session file: in the executor, not on the loop.
-        return await asyncio.get_running_loop().run_in_executor(None, hub.search, q, max(1, min(limit, 100)))
+        args = (q, max(1, min(limit, 100)), model) if model else (q, max(1, min(limit, 100)))
+        return await asyncio.get_running_loop().run_in_executor(None, hub.search, *args)
+
+    @app.post("/search/context", dependencies=[Depends(bearer)])
+    async def search_context(body: dict) -> dict:
+        from vision.chatsearch import row_ref
+        chat = chat_or_404(body.get("chat"))
+        ref = body.get("ref")
+        if not isinstance(ref, str) or len(ref) != 64:
+            raise HTTPException(status_code=400, detail="invalid search result")
+        sid, provider = body.get("session_id"), body.get("provider")
+        if isinstance(sid, str) and isinstance(provider, str) and sid and provider:
+            from vision.sessions import session_history
+            info = await hub.find_session(sid, provider)
+            if not info or info.id != sid or info.provider != provider:
+                raise HTTPException(status_code=404, detail="that conversation is no longer available")
+            rows = await asyncio.to_thread(session_history, provider, sid, 0)
+        else:
+            rows = await asyncio.to_thread(Hub.search_history, hub, chat)
+        index = next((i for i in range(len(rows) - 1, -1, -1) if row_ref(rows[i]) == ref), None)
+        if index is None:
+            raise HTTPException(status_code=404, detail="that message is no longer available")
+        start = max(0, index - 20)
+        return {"rows": rows[start:min(len(rows), index + 21)], "target": index - start, "start": start}
 
     @app.get("/history", dependencies=[Depends(bearer)])
     async def history(limit: int = 60, chat: str | None = None) -> list[dict]:

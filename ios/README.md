@@ -238,3 +238,10 @@ In a `message` frame, `voice: true` identifies transcribed speech and selects th
 `~/.local/state/vision/machine_id`); every notification names it too, so a phone paired with several knows
 whose it is. `hello` and `done` include `history_id`, an opaque id for the combined transcript; `session_id` remains
 the typed agent's native session id and can be absent in a voice-only conversation.
+
+Conversation search in the drawer searches readable messages and titles in this computer's open chats and
+saved provider sessions. The computer picker switches to another paired computer; the model picker filters by the
+model last recorded for each conversation. Conversations without a recorded model appear under All models only. It ranks exact phrases above other matches and allows a single typo in longer words;
+all terms must match the same message or title. The first search can take longer while transcripts are read; saved transcripts are cached briefly (up to 30 seconds).
+A result opens its conversation and loads the surrounding messages. Transcripts that the provider and Vision's
+journal no longer retain are unavailable to search.

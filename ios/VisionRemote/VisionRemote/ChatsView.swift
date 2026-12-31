@@ -22,6 +22,10 @@ struct ChatsView: View, Equatable {
     /// said (GET /search), listed under In messages.
     @State private var query = ""
     @State private var hits: [SearchHit] = []
+    @State private var searchPending = false
+    @State private var searchFailed = false
+    @State private var searchModel = ""
+    @State private var sessionModels: [String: String] = [:]
     @FocusState private var searchFocused: Bool
     /// A chat being carried on on another computer: that computer's folder picker is up.
     @State private var renaming: ChatInfo?   // the chat whose new title is being typed
@@ -79,15 +83,18 @@ struct ChatsView: View, Equatable {
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
     private var titled: [ChatInfo] {
         let q = query.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty ? listed : listed.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.folder.localizedCaseInsensitiveContains(q) }
+        let matchesModel = listed.filter { (!searching || !$0.isElsewhere) && (searchModel.isEmpty || $0.model == searchModel) }
+        return q.isEmpty ? matchesModel : matchesModel.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.folder.localizedCaseInsensitiveContains(q) }
     }
     /// Pinned chats, above the rest (the machine keeps the pins, so the desktop app shows the same).
     private var pinnedRows: [ChatInfo] { titled.filter(\.pinned) }
     private var rows: [ChatInfo] { titled.filter { !$0.pinned } }
-    /// The machine's hits that a title match above doesn't already show (a scout's chat counts too).
+    /// Message matches remain tappable even when the same chat's title also matches.
     private var messageHits: [SearchHit] {
-        let shown = Set(titled.map(\.id))
-        return searching ? hits.filter { hit in hit.role != "title" && !shown.contains(hit.chat) && client.chats.contains { $0.id == hit.chat } } : []
+        return searching ? hits.filter { hit in
+            let model = hit.model ?? client.chats.first { $0.id == hit.chat }?.model ?? hit.session_id.flatMap { sessionModels[$0] } ?? ""
+            return (searchModel.isEmpty || model == searchModel) && (hit.role != "title" || !titled.contains { $0.id == hit.chat }) && (hit.chat.isEmpty || client.chats.contains { $0.id == hit.chat })
+        } : []
     }
 
     @ViewBuilder private func chatRow(_ chat: ChatInfo) -> some View {
@@ -147,6 +154,9 @@ struct ChatsView: View, Equatable {
                 header
                     .padding(.top, 8)
                     .padding(.bottom, 10)
+                searchField
+                    .padding(.bottom, 8)
+                if searching { searchFilters.padding(.bottom, 8) }
                 if !searching {
                     navRow("Library", icon: "books.vertical", sheet: .library)
                     navRow("Chat history", icon: "bubble.left.and.bubble.right", sheet: .sessions)
@@ -170,7 +180,7 @@ struct ChatsView: View, Equatable {
             Group {
                 if !searching || !rows.isEmpty { sectionTitle("Recents") }
                 if searching && titled.isEmpty && messageHits.isEmpty {
-                    Text("Nothing matches")
+                    Text(searchPending ? "Searching this computer…" : searchFailed ? "Search unavailable" : "Nothing matches on this computer")
                         .themeFont(.body)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
@@ -197,13 +207,30 @@ struct ChatsView: View, Equatable {
                 ForEach(messageHits) { hit in hitRow(hit) }
             }
         }
-        .task(id: query) {
+        .task(id: client.currentConnection?.id) {
+            searchModel = ""
+            sessionModels = [:]
+            let machine = client.currentConnection?.id
+            if let sessions = try? await client.fetchSessions(), machine == client.currentConnection?.id {
+                sessionModels = Dictionary(sessions.compactMap { row in
+                    guard let model = row.model, !model.isEmpty else { return nil }
+                    return (row.id, model)
+                }, uniquingKeysWith: { _, newest in newest })
+            }
+        }
+        .task(id: "\(client.currentConnection?.id.uuidString ?? "")|\(searchModel)|\(query)") {
             let q = query.trimmingCharacters(in: .whitespaces)
-            guard q.count >= 2 else { hits = []; return }
+            hits = []
+            searchFailed = false
+            guard q.count >= 2 else { searchPending = false; if q.isEmpty { searchModel = "" }; return }
+            searchPending = true
             try? await Task.sleep(for: .milliseconds(250))   // a pause in typing, not every letter
             guard !Task.isCancelled else { return }
-            let found = await client.searchChats(q)
-            if !Task.isCancelled { hits = found }
+            let found = await client.searchChats(q, model: searchModel)
+            guard !Task.isCancelled else { return }
+            hits = found ?? []
+            searchFailed = found == nil
+            searchPending = false
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -477,23 +504,68 @@ struct ChatsView: View, Equatable {
         .padding(.horizontal, 4)
     }
 
+    private var searchFilters: some View {
+        let models = Set(client.chats.map(\.model) + Array(sessionModels.values) + hits.compactMap(\.model))
+            .filter { !$0.isEmpty }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return HStack(spacing: 8) {
+            Menu {
+                ForEach(client.savedConnections) { computer in
+                    Button {
+                        client.switchTo(computer)
+                    } label: {
+                        if computer.id == client.currentConnection?.id { Label(computer.name, systemImage: "checkmark") }
+                        else { Text(computer.name) }
+                    }
+                }
+            } label: {
+                Label(client.currentConnection?.name ?? "Computer", systemImage: "desktopcomputer")
+                    .lineLimit(1)
+            }
+            .accessibilityIdentifier("searchComputer")
+            Menu {
+                Button("All models") { searchModel = "" }
+                ForEach(models, id: \.self) { model in
+                    Button {
+                        searchModel = model
+                    } label: {
+                        if model == searchModel { Label(model, systemImage: "checkmark") }
+                        else { Text(model) }
+                    }
+                }
+            } label: {
+                Label(searchModel.isEmpty ? "All models" : searchModel, systemImage: "slider.horizontal.3")
+                    .lineLimit(1)
+            }
+            .accessibilityIdentifier("searchModel")
+        }
+        .themeFont(.footnote)
+        .buttonStyle(.bordered)
+        .padding(.horizontal, 4)
+    }
+
     /// One chat found by what was said in it: its name, and the line that matched with the words picked out.
     private func hitRow(_ hit: SearchHit) -> some View {
         let scout = client.projects.first { $0.chat == hit.chat }
         let name = scout?.name ?? (client.chats.first { $0.id == hit.chat }?.title).flatMap { $0.isEmpty ? nil : $0 } ?? (hit.title.isEmpty ? "Chat" : hit.title)
         return Button {
-            flash("hit:" + hit.chat) { openHit(hit) }
+            flash("hit:" + hit.id) { openHit(hit) }
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(name).themeFont(size: 17).foregroundStyle(.primary).lineLimit(1)
-                Text(marked(hit.snippet)).themeFont(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                if hit.role == "title" {
+                    Text("Conversation title").themeFont(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Text(marked(hit.snippet)).themeFont(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    Text(hit.role == "user" ? "You" : hit.role == "assistant" ? "Vision" : "Note")
+                        .themeFont(.footnote).foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
-        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "hit:" + hit.chat))
+        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "hit:" + hit.id))
         .accessibilityLabel("\(name), \(hit.snippet)")
         .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
         .listRowBackground(Color.clear)
@@ -518,8 +590,14 @@ struct ChatsView: View, Equatable {
     }
 
     private func openHit(_ hit: SearchHit) {
-        client.findInChat = query.trimmingCharacters(in: .whitespaces)
-        if let chat = client.chats.first(where: { $0.id == hit.chat }) { open(chat) }
+        let words = query.trimmingCharacters(in: .whitespaces)
+        if let chat = client.chats.first(where: { $0.id == hit.chat }) {
+            open(chat)
+            Task { await client.openSearchResult(chat: chat.id, ref: hit.ref, words: words) }
+        } else if let session = hit.session_id, let provider = hit.provider {
+            client.resumeSearch(sessionID: session, provider: provider, words: words, ref: hit.ref)
+            close()
+        }
     }
 
     private func open(_ chat: ChatInfo) {
