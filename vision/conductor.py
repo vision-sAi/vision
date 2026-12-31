@@ -997,7 +997,7 @@ class Conductor:
     # -- a turn of its chat (called by Chat._run_one_turn)
     def begins(self, text: str) -> str:
         """A turn starts with `text`: whose it is, and the block to put ahead of it for the model."""
-        self.users_turn, self._asked = users_own(text), []
+        self.users_turn, self._asked, self._giving = users_own(text), [], None
         self._answer_taken(text)
         try:
             return self.block(text)
