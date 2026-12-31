@@ -2813,7 +2813,7 @@ final class FakeServerTests: XCTestCase {
         let now = Date().timeIntervalSince1970
         let merge: [String: Any] = ["id": "job:k0/a1", "place": "Website", "title": "Login bug", "state": "merge", "at": now - 60,
                                     "line": "The form was sent twice.", "files": ["n": 2, "added": 18, "removed": 4]]
-        let question: [String: Any] = ["id": "question:q1", "place": "Recipes app", "title": "Dark mode", "state": "question", "at": now - 50,
+        let question: [String: Any] = ["id": "question:q1", "place": "Recipes app", "agent": "a4", "state": "question", "at": now - 50,
                                        "text": "Follow the phone's setting, or a switch of its own?",
                                        "options": [["label": "Follow the phone"], ["label": "Its own switch"]]]
         let full: [String: Any] = [
@@ -2840,6 +2840,8 @@ final class FakeServerTests: XCTestCase {
                                      "changes": ["form.py: sent once"], "checks": ["All 42 tests pass"], "findings": []]],
                 "k0/a2": ["title": "Faster search", "state": "working", "began_at": now - 370, "task": "Make search answer as you type.",
                           "branch": "vision/agents/faster-search", "steps": ["reading search.py", "editing search.py"]],
+                "k0/a4": ["title": "Dark mode", "state": "stopped", "task": "Give the recipes app a dark mode.", "worked_s": 240,
+                          "question": "Should it follow the system or have its own setting?"],
             ],
             "diffs": ["k0/a1": ["commits": 1, "files": [["path": "web/form.py", "added": 16, "removed": 4], ["path": "web/tests.py", "added": 2, "removed": 0]],
                                 "patches": ["web/form.py": "diff --git a/web/form.py b/web/form.py\n@@ -10,2 +10,2 @@ def send\n context\n-send twice\n+send once\n"]]],
@@ -2878,7 +2880,8 @@ final class FakeServerTests: XCTestCase {
         let row = app.buttons["conductor-row"]
         XCTAssertTrue(waitUntilHittable(row))
         shoot(app, "conductor-drawer")
-        XCTAssertEqual(row.label, "Conductor, 2 need you, 2 working")
+        // (With another computer paired, by an earlier test say, it also names the one it is on: "PC · 2 working".)
+        XCTAssertTrue(row.label.hasPrefix("Conductor, 2 need you, ") && row.label.hasSuffix("2 working"), row.label)
         XCTAssertLessThan(row.frame.maxY, app.buttons["Library"].firstMatch.frame.minY + 1, "above everything")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'")).count, 1, "not under Pinned or Recents too")
         XCTAssertFalse(app.staticTexts["Pinned"].exists)
@@ -2886,7 +2889,7 @@ final class FakeServerTests: XCTestCase {
 
         // It moves with the computer's list, without a word from the chat.
         try call("_push", ["type": "conductor", "chat": "k0", "counts": ["needs": 0, "working": 0], "needs": [], "working": [], "background": [], "done": []])
-        let calm = NSPredicate(format: "label == 'Conductor, Ask it for anything'")
+        let calm = NSPredicate(format: "label BEGINSWITH 'Conductor, ' AND label ENDSWITH 'Ask it for anything' AND NOT label CONTAINS 'need'")
         expectation(for: calm, evaluatedWith: row)
         waitForExpectations(timeout: 5)
 
@@ -2938,7 +2941,10 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         XCTAssertTrue(button(app, containing: "2 files, 18 lines added, 4 removed").exists, "what merging brings in")
         card.buttons["Merge"].tap()
-        XCTAssertTrue(app.staticTexts["The folder has changes of its own."].waitForExistence(timeout: 8), "the computer's own reason, on the card")
+        XCTAssertTrue(app.staticTexts["Not merged: the folder has changes of its own."].waitForExistence(timeout: 8), "the computer's own reason, on the card")
+        Thread.sleep(forTimeInterval: 2.5)
+        XCTAssertTrue(app.staticTexts["Not merged: the folder has changes of its own."].exists, "and still there once its list has caught up")
+        XCTAssertFalse(anything(app, containing: "Couldn't be merged").exists, "said once")
         shoot(app, "conductor-card-refused")
 
         card.buttons["Not yet"].tap()
@@ -2962,10 +2968,10 @@ final class FakeServerTests: XCTestCase {
 
     /// A question is answered with a tap on an option or in words through the composer, and can be closed.
     func testAConductorQuestionIsAnsweredFromItsCard() throws {
-        let long: [String: Any] = ["id": "question:q2", "place": "Notes", "title": "Old notes", "state": "question", "text": "What should happen to notes nobody has opened in a year?",
+        let long: [String: Any] = ["id": "question:q2", "place": "Notes", "state": "question", "text": "What should happen to notes nobody has opened in a year?",
                                    "options": [["label": "Archive them", "detail": "Out of the list, still found by search"], ["label": "Leave them", "detail": "Nothing changes"]]]
-        let third: [String: Any] = ["id": "question:q3", "place": "Website", "title": "Photos", "state": "question", "text": "Which photos go on the front page?"]
-        let first: [String: Any] = ["id": "question:q1", "place": "Recipes app", "title": "Dark mode", "state": "question", "text": "Follow the phone's setting, or a switch of its own?",
+        let third: [String: Any] = ["id": "question:q3", "place": "Website", "state": "question", "text": "Which photos go on the front page?"]
+        let first: [String: Any] = ["id": "question:q1", "place": "Recipes app", "agent": "a4", "state": "question", "text": "Follow the phone's setting, or a switch of its own?",
                                     "options": [["label": "Follow the phone"], ["label": "Its own switch"]]]
         try call("_scene", conductorScene(["refuse": ["answer": "it was just answered on the computer"]], board: ["needs": [first, long, third]], cards: [first, long, third]))
         let app = launch(["--no-push", "-activeChatID", "k0"])
@@ -2983,7 +2989,7 @@ final class FakeServerTests: XCTestCase {
         XCTAssertNotNil(try frame { $0["type"] as? String == "_conductor_answer" && $0["id"] as? String == "q2" && $0["text"] as? String == "Archive them" })
 
         // No options, so in words: the composer takes it, and what is sent is the answer and no message.
-        let photos = conductorCard(app, "Website: Photos")
+        let photos = conductorCard(app, "Which photos go on the front page?")
         XCTAssertTrue(waitUntilHittable(photos.buttons["Answer"]))
         photos.buttons["Answer"].tap()
         let bar = app.descendants(matching: .any)["answering-bar"].firstMatch
@@ -3075,6 +3081,257 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
     }
 
+    /// Text on a Conductor screen that says why something didn't work, where it can be seen: the chat under Activity can
+    /// have a card that says the same.
+    private func refusal(_ app: XCUIApplication, timeout: TimeInterval = 8) -> XCUIElement {
+        onScreen(app.staticTexts.matching(identifier: "conductor-refused"), timeout: timeout)
+    }
+
+    /// A button by its whole name, the one that can be tapped.
+    private func named(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        onScreen(app.buttons.matching(NSPredicate(format: "label == %@", name)))
+    }
+
+    /// Merge on a job's page: while it is at it the page says so and has no Stop, and why it couldn't be done stays until
+    /// it is tried again.
+    func testAConductorJobsPageSaysWhyItWasntMerged() throws {
+        try call("_scene", conductorScene(["refuse": ["merge": "the folder has changes of its own"]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = button(app, containing: "Website: Login bug")
+        XCTAssertTrue(waitUntilHittable(card))
+        card.tap()
+        let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(state.label.contains("Ready to merge"), state.label)
+        named(app, "Merge").tap()
+        expectation(for: NSPredicate(format: "label CONTAINS 'Merging'"), evaluatedWith: state)
+        waitForExpectations(timeout: 3)
+        XCTAssertFalse(app.buttons["Stop"].exists, "nothing is at work that could be stopped")
+        shoot(app, "conductor-job-merging")
+
+        XCTAssertEqual(refusal(app).label, "Not merged: the folder has changes of its own.")
+        Thread.sleep(forTimeInterval: 2.5)   // the computer's list goes from merging to back again meanwhile
+        XCTAssertEqual(refusal(app, timeout: 1).label, "Not merged: the folder has changes of its own.", "it stays")
+        XCTAssertTrue(state.label.contains("Ready to merge"), state.label)
+        shoot(app, "conductor-job-refused")
+
+        named(app, "Merge").tap()
+        expectation(for: NSPredicate(format: "label CONTAINS 'Merged'"), evaluatedWith: state)
+        waitForExpectations(timeout: 8)
+        XCTAssertFalse(refusal(app, timeout: 1).exists)
+        XCTAssertFalse(app.buttons["Merge"].exists)
+    }
+
+    /// The same on the page with its changes: Merge stays at the foot, with why over it, and done it goes back a page.
+    func testConductorsChangesPageSaysWhyItWasntMerged() throws {
+        try call("_scene", conductorScene(["refuse": ["merge": "the folder has changes of its own"]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let changes = app.buttons["See the changes"].firstMatch
+        XCTAssertTrue(waitUntilHittable(changes))
+        changes.tap()
+        XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 5))
+        named(app, "Merge").tap()
+        XCTAssertTrue(inSight(app, containing: "Merging").exists, "it says it is at it")
+        XCTAssertEqual(refusal(app).label, "Not merged: the folder has changes of its own.")
+        Thread.sleep(forTimeInterval: 2.5)
+        XCTAssertEqual(refusal(app, timeout: 1).label, "Not merged: the folder has changes of its own.", "it stays")
+        shoot(app, "conductor-changes-refused")
+        named(app, "Merge").tap()
+        XCTAssertTrue(app.navigationBars["Changes"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["conductor-job-state"].firstMatch.label.contains("Merged"))
+    }
+
+    /// A chat read while a merge begun elsewhere is under way: its card goes on to how that ends, and until then neither
+    /// the card nor the job's page takes it for a worker at work.
+    func testAConductorCardReadWhileMergingGoesOnToItsEnd() throws {
+        let merging: [String: Any] = ["id": "job:k0/a1", "place": "Website", "title": "Login bug", "state": "working", "line": "Merging", "settled": "Merging",
+                                      "files": ["n": 2, "added": 18, "removed": 4]]
+        let agents: [String: Any] = ["k0/a1": ["title": "Login bug", "state": "working", "merging": true, "to_merge": true, "worked_s": 420,
+                                               "branch": "vision/agents/login-bug", "task": "Find out why the login form fails and fix it."]]
+        try call("_scene", conductorScene(["agents": agents], board: ["needs": [], "working": [merging]], cards: [merging]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let line = button(app, containing: "Website: Login bug · Merging")
+        XCTAssertTrue(waitUntilHittable(line))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "conductor-line-done").count, 0, "no tick yet")
+        line.tap()
+        let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(state.label.contains("Merging"), state.label)
+        XCTAssertFalse(app.buttons["Stop"].exists)
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(state.waitForNonExistence(timeout: 5))
+
+        try call("_merged", ["agent": "k0/a1", "why": "the folder has changes of its own"])
+        let card = conductorCard(app, "Website: Login bug")
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "refused, it waits for the user again")
+        XCTAssertTrue(anything(app, containing: "Couldn't be merged: the folder has changes of its own").exists, "and says why")
+        shoot(app, "conductor-card-back")
+        card.buttons["Merge"].tap()
+        XCTAssertTrue(button(app, containing: "Website: Login bug · Merged").waitForExistence(timeout: 8))
+    }
+
+    /// A worker that stopped with a question Conductor hasn't made its own: the job itself is what waits for an answer.
+    private func workerAsks() -> [String: Any] {
+        let asks: [String: Any] = ["id": "job:k0/a5", "place": "Website", "title": "Photos", "state": "question"]
+        let agents: [String: Any] = ["k0/a5": ["title": "Photos", "state": "stopped", "task": "Put new photos on the front page.", "worked_s": 300,
+                                               "question": "Which photos go on the front page?"]]
+        return conductorScene(["agents": agents], board: ["needs": [asks], "working": []], cards: [asks])
+    }
+
+    /// Its answer goes to that worker, from its card and from Activity through the composer.
+    func testAConductorWorkersOwnQuestionIsAnsweredFromItsCard() throws {
+        for fromActivity in [false, true] {
+            try call("_scene", workerAsks())
+            let app = launch(["--no-push", "-activeChatID", "k0"])
+            let card = conductorCard(app, "Website: Photos")
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            XCTAssertTrue(anything(app, containing: "Which photos go on the front page?").exists)
+            if fromActivity {
+                app.buttons["conductor-strip"].tap()
+                XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
+            }
+            shoot(app, fromActivity ? "conductor-asks-activity" : "conductor-asks-card")
+            named(app, "Answer").tap()
+            let bar = app.descendants(matching: .any)["answering-bar"].firstMatch
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            let input = app.textViews["messageInput"]
+            expectation(for: NSPredicate(format: "hasKeyboardFocus == true"), evaluatedWith: input)
+            waitForExpectations(timeout: 5)   // from Activity it comes once the sheet has gone
+            input.typeText("The three from the summer")
+            named(app, "Send").tap()
+            let told = try frame { $0["type"] as? String == "_agent_tell" }
+            XCTAssertEqual(told?["agent"] as? String, "a5")
+            XCTAssertEqual(told?["text"] as? String, "The three from the summer")
+            XCTAssertTrue(anything(app, containing: "Website: Photos · Getting started").waitForExistence(timeout: 8), "it is at work again")
+            XCTAssertTrue(try sent("_conductor_answer").isEmpty, "Conductor never asked it")
+            XCTAssertTrue(try sent("message").isEmpty)
+            app.terminate()
+        }
+    }
+
+    /// The page of a worker that asks shows the question, and the field at its foot takes the answer.
+    func testAConductorWorkersOwnQuestionIsAnsweredOnItsPage() throws {
+        try call("_scene", workerAsks())
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = conductorCard(app, "Website: Photos")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.buttons["More"].tap()
+        XCTAssertTrue(app.buttons["Open the job"].waitForExistence(timeout: 5))
+        app.buttons["Open the job"].tap()
+        let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(state.label.contains("Has a question for you"), state.label)
+        XCTAssertTrue(onScreen(app.staticTexts.matching(NSPredicate(format: "label == 'Which photos go on the front page?'"))).isHittable, "what it asks")
+        XCTAssertFalse(app.buttons["Stop"].exists)
+        shoot(app, "conductor-asks-page")
+        let field = app.descendants(matching: .any)["conductor-tell"].firstMatch
+        XCTAssertEqual(field.label, "Your answer")
+        named(app, "Answer").tap()
+        expectation(for: NSPredicate(format: "hasKeyboardFocus == true"), evaluatedWith: field)
+        waitForExpectations(timeout: 5)
+        field.typeText("The three from the summer")
+        named(app, "Send").tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_agent_tell" }?["text"] as? String, "The three from the summer")
+        expectation(for: NSPredicate(format: "label CONTAINS 'Working'"), evaluatedWith: state)
+        waitForExpectations(timeout: 8)
+        XCTAssertNotEqual(field.label, "Your answer", "nothing is asked any more")
+        XCTAssertTrue(try sent("_conductor_answer").isEmpty)
+    }
+
+    /// Closed instead of answered, from its card and from its page: the job is over, and says so with a cross.
+    func testAConductorWorkersOwnQuestionIsClosedWithItsJob() throws {
+        for onItsPage in [false, true] {
+            try call("_scene", workerAsks())
+            let app = launch(["--no-push", "-activeChatID", "k0"])
+            let card = conductorCard(app, "Website: Photos")
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            card.buttons["More"].tap()
+            let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+            if onItsPage {
+                XCTAssertTrue(app.buttons["Open the job"].waitForExistence(timeout: 5))
+                app.buttons["Open the job"].tap()
+                XCTAssertTrue(state.waitForExistence(timeout: 5))
+                named(app, "More").tap()
+            }
+            XCTAssertTrue(app.buttons["Close the job"].waitForExistence(timeout: 5))
+            app.buttons["Close the job"].tap()
+            XCTAssertEqual(try frame { $0["type"] as? String == "_agent_close" }?["agent"] as? String, "a5")
+            if onItsPage {
+                expectation(for: NSPredicate(format: "label CONTAINS 'Closed'"), evaluatedWith: state)
+                waitForExpectations(timeout: 8)
+                app.buttons["Close"].firstMatch.tap()
+            }
+            XCTAssertTrue(line(app, "closed", containing: "Website: Photos · Closed").waitForExistence(timeout: 8))
+            XCTAssertTrue(try sent("_conductor_dismiss").isEmpty)
+            app.terminate()
+        }
+    }
+
+    /// Conductor's question about a job is on that job's page too, with its answers to tap.
+    func testAConductorQuestionIsAnsweredOnItsJobsPage() throws {
+        try call("_scene", conductorScene())
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = conductorCard(app, "Recipes app: Dark mode")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.buttons["More"].tap()
+        XCTAssertTrue(app.buttons["Open the job"].waitForExistence(timeout: 5))
+        app.buttons["Open the job"].tap()
+        let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(state.label.contains("Has a question for you"), state.label)
+        shoot(app, "conductor-question-page")
+        named(app, "Its own switch").tap()
+        let answer = try frame { $0["type"] as? String == "_conductor_answer" }
+        XCTAssertEqual(answer?["id"] as? String, "q1")
+        XCTAssertEqual(answer?["text"] as? String, "Its own switch")
+        expectation(for: NSPredicate(format: "label CONTAINS 'Passing your answer on'"), evaluatedWith: state)
+        waitForExpectations(timeout: 8)
+        XCTAssertFalse(named(app, "Its own switch").isHittable)
+        XCTAssertTrue(try sent("_agent_tell").isEmpty, "Conductor passes it on")
+    }
+
+    /// A question about no job has its own first words for a title: its card says them once, under the place it is about.
+    func testAConductorQuestionSaysItsWordsOnce() throws {
+        let notes: [String: Any] = ["id": "question:q2", "place": "Notes", "state": "question",
+                                    "text": "What should happen to notes nobody has opened in a year, and to the photos in them?"]
+        let bare: [String: Any] = ["id": "question:q3", "state": "question", "text": "Is Friday still the day?"]
+        try call("_scene", conductorScene(board: ["needs": [notes, bare]], cards: [notes, bare]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        for (words, name) in [("What should happen to notes nobody", "Notes"), ("Is Friday still the day?", "A question for you")] {
+            let card = conductorCard(app, words)
+            XCTAssertTrue(card.waitForExistence(timeout: 10), words)
+            XCTAssertEqual(card.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", words)).count, 1, words)
+            XCTAssertTrue(card.staticTexts[name].exists, name)
+        }
+        shoot(app, "conductor-questions-once")
+    }
+
+    /// The quiet line of something settled, by its mark: "closed" has a cross, "done" a tick.
+    private func line(_ app: XCUIApplication, _ mark: String, containing words: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "conductor-line-\(mark)")
+            .matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+    }
+
+    /// Put aside or no longer needed, a question came to nothing: a cross, where an answered one has a tick.
+    func testAConductorQuestionThatCameToNothingHasACross() throws {
+        let first: [String: Any] = ["id": "question:q1", "place": "Recipes app", "agent": "a4", "state": "question", "text": "Follow the phone's setting?",
+                                    "options": [["label": "Yes"], ["label": "No"]]]
+        let second: [String: Any] = ["id": "question:q3", "place": "Website", "state": "question", "text": "Which photos go on the front page?"]
+        let gone: [String: Any] = ["id": "question:q4", "place": "Notes", "state": "question", "text": "As a file or a link?", "settled": "No longer needed"]
+        try call("_scene", conductorScene(board: ["needs": [first, second]], cards: [first, second, gone]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(line(app, "closed", containing: "No longer needed").waitForExistence(timeout: 10))
+        let photos = conductorCard(app, "Which photos go on the front page?")
+        photos.buttons["More"].tap()
+        XCTAssertTrue(app.buttons["Close the question"].waitForExistence(timeout: 5))
+        app.buttons["Close the question"].tap()
+        XCTAssertTrue(line(app, "closed", containing: "Put aside").waitForExistence(timeout: 8))
+        XCTAssertEqual(try frame { $0["type"] as? String == "_conductor_dismiss" }?["id"] as? String, "q3")
+        named(app, "Yes").tap()
+        XCTAssertTrue(line(app, "done", containing: "Answered: Yes").waitForExistence(timeout: 8))
+        shoot(app, "conductor-crosses")
+    }
+
     /// What waits in the background can be stopped or run from Activity.
     func testWhatWaitsInConductorsBackgroundIsStoppedAndRun() throws {
         try call("_scene", conductorScene(board: ["needs": [], "working": []]))
@@ -3103,7 +3360,7 @@ final class FakeServerTests: XCTestCase {
                                           board: ["needs": [], "working": [], "background": [], "done": []]))
         let app = launch(["--no-push", "-activeChatID", "k0"])
         XCTAssertTrue(text(app, containing: "What should be done?").waitForExistence(timeout: 10))
-        let item: [String: Any] = ["id": "question:q9", "kind": "question", "place": "Notes", "title": "Export", "state": "question", "mine": true, "chat": "k0",
+        let item: [String: Any] = ["id": "question:q9", "kind": "question", "place": "Notes", "state": "question", "mine": true, "chat": "k0",
                                    "text": "As a file or a link?", "options": [["label": "A file"], ["label": "A link"]]]
         try call("_push", ["type": "conductor", "chat": "k0", "counts": ["needs": 1, "working": 0], "needs": [item], "working": [], "background": [], "done": []])
         try call("_push", ["type": "start", "chat": "k0", "text": "Export my notes"])
@@ -3112,9 +3369,9 @@ final class FakeServerTests: XCTestCase {
         try call("_history", ["chat": "k0", "rows": [["role": "user", "text": "Export my notes"],
                                                      ["role": "assistant", "text": "One question about the export.", "cards": [item]]]])
         try call("_push", ["type": "done", "chat": "k0", "text": "One question about the export.", "error": "", "busy": false, "duration_ms": 900, "cards": [item]])
-        XCTAssertTrue(conductorCard(app, "Notes: Export").waitForExistence(timeout: 5))
+        XCTAssertTrue(conductorCard(app, "As a file or a link?").waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 2)
-        XCTAssertTrue(conductorCard(app, "Notes: Export").exists, "and it stays once the chat was read again")
+        XCTAssertTrue(conductorCard(app, "As a file or a link?").exists, "and it stays once the chat was read again")
         XCTAssertEqual(app.buttons["conductor-strip"].value as? String, "1 needs you")
     }
 
@@ -3191,6 +3448,7 @@ final class FakeServerTests: XCTestCase {
 
     /// Its screens in light, in dark and in the largest type, for looking at (/tmp/conductor-<look>-….png): twenty jobs,
     /// a title that runs on, and in every look a Merge that can be reached and tapped.
+    /// (The switch to dark does nothing on some Macs: for dark pictures, `xcrun simctl ui <id> appearance dark` from outside.)
     func testConductorsScreensInEveryLook() throws {
         let now = Date().timeIntervalSince1970
         let title = "Rework how the shopping list is put together when two recipes ask for the same thing"
@@ -3224,7 +3482,7 @@ final class FakeServerTests: XCTestCase {
             for _ in 0..<4 where !inTheClear() { app.swipeDown(velocity: .slow) }
             XCTAssertTrue(inTheClear(), "\(look.name): Merge can be reached")
             merge.tap()
-            XCTAssertTrue(app.staticTexts["The folder has changes of its own."].waitForExistence(timeout: 8), look.name)
+            XCTAssertTrue(app.staticTexts["Not merged: the folder has changes of its own."].waitForExistence(timeout: 8), look.name)
             strip.tap()
             XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
             Thread.sleep(forTimeInterval: 1)

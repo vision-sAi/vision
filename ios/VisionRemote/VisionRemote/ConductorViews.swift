@@ -367,6 +367,9 @@ struct ConductorCard: View {
     /// Why the last tap didn't work.
     let refused: String?
     let client: VisionClient
+    /// On the page of the job it is about, which has a field of its own: takes an answer in words there. The page says whose
+    /// question it is, so the card is only what it asks, and it isn't put off from there.
+    var inWords: (() -> Void)? = nil
     /// Go to these pages: in the sheet that is up already, or by opening it on them from the chat.
     let show: ([ConductorPage]) -> Void
     @Environment(\.theme) private var theme
@@ -374,9 +377,9 @@ struct ConductorCard: View {
 
     var body: some View {
         Group {
-            if !item.needsYou || !item.settled.isEmpty {
+            if !item.needsYou || item.isSettled {
                 ConductorLine(item: item, open: opener)
-            } else if item.later {
+            } else if item.later, inWords == nil {
                 laterLine
             } else {
                 card
@@ -391,6 +394,7 @@ struct ConductorCard: View {
 
     /// What a tap on it opens: a worker's page, or the chat it is about.
     private var opener: (() -> Void)? {
+        guard inWords == nil else { return nil }
         if let job = item.job { return { show([.job(job)]) } }
         if !item.mine, !item.chat.isEmpty { return { client.openChat(of: item) } }
         return nil
@@ -400,15 +404,15 @@ struct ConductorCard: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    PanesDot(color: ConductorTone.of(item.state)).dotOnText()
-                    Text(item.headline)
-                        .themeFont(.callout, weight: .semibold)
+                    if inWords == nil { PanesDot(color: ConductorTone.of(item.state)).dotOnText() }
+                    Text(inWords == nil ? item.cardTitle : words)
+                        .themeFont(.callout, weight: inWords == nil ? .semibold : .medium)
                         .foregroundStyle(.primary)
-                        .lineLimit(3)
+                        .lineLimit(inWords == nil ? 3 : nil)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if item.state == .question { questionMenu }
                 }
-                if !words.isEmpty {
+                if inWords == nil, !words.isEmpty {
                     Text(words)
                         .themeFont(.callout)
                         .foregroundStyle(Color.primary.opacity(0.85))
@@ -446,8 +450,12 @@ struct ConductorCard: View {
         .accessibilityIdentifier("conductor-card")
     }
 
-    /// A question's own words, or the computer's line on anything else.
-    private var words: String { item.text.isEmpty ? item.line : item.text }
+    /// A question's own words, or the computer's line on anything else. Why it couldn't be merged is said once: under the
+    /// buttons when they have just been told, else here.
+    private var words: String {
+        if !item.whyNotMerged.isEmpty, refused?.hasPrefix("Not merged") == true { return "" }
+        return item.text.isEmpty ? item.line : item.text
+    }
 
     @ViewBuilder private var buttons: some View {
         switch item.state {
@@ -495,7 +503,7 @@ struct ConductorCard: View {
                     Button(option.label) { Task { await client.answer(item, option.label) } }
                         .buttonStyle(ConductorPill(look: i == 0 ? .accent : .quiet))
                 }
-                Button(item.options.isEmpty ? "Answer" : "Something else") { client.startAnswering(item) }
+                Button(item.options.isEmpty ? "Answer" : "Something else", action: answerInWords)
                     .buttonStyle(ConductorPill(look: item.options.isEmpty ? .accent : .quiet))
             }
         } else {
@@ -521,19 +529,25 @@ struct ConductorCard: View {
                     }
                     .buttonStyle(PressScaleStyle())
                 }
-                Button("Something else") { client.startAnswering(item) }.buttonStyle(ConductorPill())
+                Button("Something else", action: answerInWords).buttonStyle(ConductorPill())
             }
         }
     }
 
-    /// What is rarely wanted of a question, out of the answers' way.
+    private func answerInWords() {
+        if let inWords { inWords() } else { client.startAnswering(item) }
+    }
+
+    /// What is rarely wanted of a question, out of the answers' way. One that is a worker's own is closed with its job.
     private var questionMenu: some View {
         Menu {
-            if let worker = item.worker {
-                Button("Open the job", systemImage: "list.bullet") { show([.job(worker)]) }
+            if inWords == nil {
+                if let worker = item.worker {
+                    Button("Open the job", systemImage: "list.bullet") { show([.job(worker)]) }
+                }
+                Button("Answer later", systemImage: "clock") { client.putOff(item, true) }
             }
-            Button("Answer later", systemImage: "clock") { client.putOff(item, true) }
-            Button("Close the question", systemImage: "xmark") { Task { await client.dismiss(item) } }
+            Button(item.kind == .job ? "Close the job" : "Close the question", systemImage: "xmark") { Task { await client.dismiss(item) } }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 15, weight: .semibold))
@@ -597,11 +611,14 @@ struct ConductorLine: View {
     let open: (() -> Void)?
 
     var body: some View {
-        if let open {
-            Button(action: open) { line(chevron: true) }.buttonStyle(PressScaleStyle())
-        } else {
-            line(chevron: false)
+        Group {
+            if let open {
+                Button(action: open) { line(chevron: true) }.buttonStyle(PressScaleStyle())
+            } else {
+                line(chevron: false)
+            }
         }
+        .accessibilityIdentifier(item.ending == nil ? "conductor-line" : closed ? "conductor-line-closed" : "conductor-line-done")
     }
 
     private func line(chevron: Bool) -> some View {
@@ -637,7 +654,10 @@ struct ConductorLine: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var closed: Bool { item.state == .stopped || ["Closed", "Stopped"].contains { item.settled.hasPrefix($0) } }
+    /// Over without coming to anything: a cross, where the rest get a tick.
+    private var closed: Bool {
+        item.state == .stopped || ["Closed", "Stopped", "Put aside", "No longer needed"].contains { item.settled.hasPrefix($0) }
+    }
     private var standing: String { item.ending ?? item.line }
 }
 
@@ -1115,8 +1135,8 @@ private struct DoneRow: View {
 
 // MARK: - a job
 
-/// One worker: what it was asked, what it is doing step by step, what it came back with, and a field to tell it
-/// something. The page follows it live and stays put when it ends: what it did takes the place of what it is doing.
+/// One worker: what it was asked, what it is doing step by step, what it came back with or waits to be told, and a field
+/// to tell it something. The page follows it live and stays put when it ends: what it did takes the place of what it is doing.
 struct JobPage: View {
     @EnvironmentObject private var client: VisionClient
     @Environment(\.theme) private var theme
@@ -1144,19 +1164,34 @@ struct JobPage: View {
 
     /// The same worker as its chat's frames keep it, ahead of what was fetched.
     private var live: ChatCrewAgent? { client.crewAgents[job.chat]?.first { $0.id == job.agent } }
-    /// "" until it is known.
-    private var state: String { live?.state ?? full?.state ?? "" }
+    /// Its row in the computer's list, which words how it stands.
+    private var item: ConductorItem? { conductor.state?.item(job.item) }
+    /// "" until it is known. The computer has one whose work it is merging as "working", which the worker isn't.
+    private var state: String { merging ? "merging" : live?.state ?? full?.state ?? "" }
     private var working: Bool { state == "working" }
-    private var toMerge: Bool { state == "review" && full?.merged != true && conductor.settled[job.item] == nil }
+    private var merging: Bool { live?.merging ?? full?.merging ?? false }
+    private var merged: Bool { live?.merged == true || full?.merged == true }
+    private var toMerge: Bool { state == "review" && !merged && conductor.settled[job.item] == nil }
     private var title: String { full.map { $0.title.isEmpty ? job.title : $0.title } ?? job.title }
 
+    /// What it waits for the user's answer to: a question of its own, or one of Conductor's about it.
+    private var question: ConductorItem? {
+        conductor.state?.needs.first {
+            $0.state == .question && $0.chat == job.chat && $0.agent == job.agent && conductor.settled[$0.id] == nil
+        }
+    }
+
     /// Read again when it moves on, or the computer is back.
-    private var loadKey: String { "\(live?.state ?? "")|\(live?.queued ?? false)|\(client.connection == .online)" }
+    private var loadKey: String { "\(live?.state ?? item?.state.rawValue ?? "")|\(live?.queued ?? false)|\(client.connection == .online)" }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 header
+                if let question {
+                    ConductorCard(item: question, doing: conductor.doing[question.id], refused: conductor.refused[question.id],
+                                  client: client, inWords: { typing = true }) { _ in }
+                }
                 if let missing, full == nil {
                     Text(missing).themeFont(.subheadline).foregroundStyle(.secondary)
                 } else if full == nil {
@@ -1174,6 +1209,7 @@ struct JobPage: View {
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(still ? nil : .snappy(duration: 0.28), value: state)
+            .animation(still ? nil : .snappy(duration: 0.28), value: question?.id)
             .animation(still ? nil : .snappy(duration: 0.28), value: log.steps.count)
         }
         .scrollDismissesKeyboard(.interactively)
@@ -1223,7 +1259,7 @@ struct JobPage: View {
                     Group {
                         if working, !isQueued, !isPaused {
                             Elapsed(since: live?.beganAt ?? full?.beganAt ?? 0)
-                        } else if !working, let worked = full?.workedS, worked >= 60 {
+                        } else if !working, !merging, question == nil, let worked = full?.workedS, worked >= 60 {
                             Text("took \(ConductorWords.clock(worked))")
                         }
                     }
@@ -1241,15 +1277,21 @@ struct JobPage: View {
     private var isPaused: Bool { working && (live?.retryAt ?? full?.retryAt ?? 0) > Date.now.timeIntervalSince1970 }
 
     private var standing: (words: String, tone: Color) {
-        if conductor.doing[job.item] != nil, toMerge { return ("Merging", ConductorTone.green) }
+        if merging || (toMerge && conductor.doing[job.item] != nil) { return ("Merging", ConductorTone.green) }
+        if question != nil, !working { return ("Has a question for you", ConductorTone.amber) }
+        if state == "stopped", full?.gone != true, !(live?.question ?? full?.question ?? "").isEmpty {
+            // Conductor has it: it is looking at the question, or passing the answer on. Its list says which.
+            if let item, item.state == .working, !item.line.isEmpty { return (item.line, ConductorTone.violet) }
+            return ("Has a question", ConductorTone.idle)
+        }
         switch state {
         case "working":
             if isPaused { return ("Out of usage, goes on \(ConductorWords.goesOn(live?.retryAt ?? full?.retryAt ?? 0))", ConductorTone.idle) }
             return isQueued ? ("Waiting its turn", ConductorTone.idle) : ("Working", ConductorTone.violet)
         case "review": return toMerge ? ("Ready to merge", ConductorTone.green) : ("Merged", ConductorTone.green)
         case "failed": return ("Got stuck", ConductorTone.red)
-        case "stopped": return ("Stopped", ConductorTone.idle)
-        default: return (full?.merged == true ? "Merged" : "Done", ConductorTone.green)
+        case "stopped": return (full?.gone == true ? "Closed" : "Stopped", ConductorTone.idle)
+        default: return (merged ? "Merged" : "Done", ConductorTone.green)
         }
     }
 
@@ -1332,13 +1374,27 @@ struct JobPage: View {
         }
     }
 
+    /// What a button of its own is doing. (A question that is the worker's own says it on its card.)
+    private var doing: String? {
+        if merging { return "Merging…" }
+        return question?.id == job.item ? nil : conductor.doing[job.item]
+    }
+
+    /// Why the last thing asked of it didn't work, or its last merge.
+    private var why: String? {
+        if question?.id != job.item, let said = conductor.refused[job.item] { return said }
+        if let refused { return refused }
+        guard toMerge, doing == nil, let line = item?.whyNotMerged, !line.isEmpty else { return nil }
+        return line
+    }
+
     /// Merge, See the changes and Stop, as they apply.
     @ViewBuilder private var actions: some View {
         let branch = full?.branch ?? ""
-        let changes = !branch.isEmpty && full?.merged != true
-        if toMerge || working || changes || refused != nil {
+        let changes = !branch.isEmpty && !merged
+        if toMerge || merging || working || changes || why != nil {
             VStack(alignment: .leading, spacing: 10) {
-                if let doing = conductor.doing[job.item] {
+                if let doing {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text(doing).themeFont(.subheadline, weight: .medium).foregroundStyle(.secondary)
@@ -1358,7 +1414,7 @@ struct JobPage: View {
                         }
                     }
                 }
-                if let why = conductor.refused[job.item] ?? refused {
+                if let why {
                     Text(why)
                         .themeFont(.footnote)
                         .foregroundStyle(ConductorTone.red)
@@ -1458,8 +1514,9 @@ struct JobPage: View {
     // MARK: talking to it
 
     private var prompt: String {
+        if question != nil { return "Your answer" }
         if working { return "Tell this worker something" }
-        return toMerge ? "Ask for changes" : "Ask it to carry on"
+        return toMerge || merging ? "Ask for changes" : "Ask it to carry on"
     }
 
     private var field: some View {
@@ -1517,19 +1574,20 @@ struct JobPage: View {
         sending = true
         refused = nil
         Task {
+            if let question {   // why it couldn't be sent is on the question's card
+                if await client.answer(question, text) { taken() }
+                sending = false
+                return
+            }
             do {
                 let now = try await client.tell(job, text)
-                draft = ""
-                typing = false
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 if now.id == job.agent {
                     full = now
-                    told = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(3))
-                        told = false
-                    }
+                    taken()
                 } else {
+                    draft = ""
+                    typing = false
                     carriedOn(ConductorJobRef(chat: job.chat, agent: now.id, place: job.place, title: now.title))
                 }
             } catch {
@@ -1537,6 +1595,17 @@ struct JobPage: View {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
             sending = false
+        }
+    }
+
+    /// It has the words: the field is empty again and says so for a moment.
+    private func taken() {
+        draft = ""
+        typing = false
+        told = true
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            told = false
         }
     }
 
@@ -1605,8 +1674,25 @@ struct ChangesPage: View {
     @State private var diff: WorkDiff?
     @State private var failed: String?
 
+    private var item: ConductorItem? { conductor.state?.item(job.item) }
+
+    /// Merge stays at the foot while it is being merged: refused, this is where it says why.
     private var toMerge: Bool {
-        conductor.state?.item(job.item)?.state == .merge && conductor.settled[job.item] == nil
+        guard let item, conductor.settled[job.item] == nil else { return false }
+        return item.state == .merge || item.isMerging
+    }
+
+    /// What Merge is doing, tapped here or anywhere else.
+    private var doing: String? {
+        if let doing = conductor.doing[job.item] { return doing }
+        return item?.isMerging == true && conductor.refused[job.item] == nil ? "Merging…" : nil
+    }
+
+    private var why: String? {
+        guard doing == nil else { return nil }
+        if let said = conductor.refused[job.item] { return said }
+        guard let line = item?.whyNotMerged, !line.isEmpty else { return nil }
+        return line
     }
 
     var body: some View {
@@ -1703,12 +1789,16 @@ struct ChangesPage: View {
     /// Merged, it goes back to the page it came from, which says so.
     private var mergeBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let why = conductor.refused[job.item] {
-                Text(why).themeFont(.footnote).foregroundStyle(ConductorTone.red).padding(.horizontal, 6)
+            if let why {
+                Text(why)
+                    .themeFont(.footnote)
+                    .foregroundStyle(ConductorTone.red)
+                    .padding(.horizontal, 6)
+                    .accessibilityIdentifier("conductor-refused")
             }
             Button { Task { if await client.merge(job) { dismiss() } } } label: {
                 HStack(spacing: 8) {
-                    if let doing = conductor.doing[job.item] {
+                    if let doing {
                         ProgressView().tint(.white)
                         Text(doing)
                     } else {
@@ -1718,7 +1808,7 @@ struct ChangesPage: View {
                 .frame(maxWidth: .infinity, minHeight: 30)
             }
             .buttonStyle(ConductorPill(look: .merge))
-            .disabled(conductor.doing[job.item] != nil)
+            .disabled(doing != nil)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)

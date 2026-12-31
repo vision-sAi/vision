@@ -176,7 +176,7 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   got stuck is a card with its buttons, under the reply it belongs to; settled, it is one quiet line. The strip at
   the top opens **Activity**: what needs you, what is at work, what waits in the background and what is done. A job
   opens to what was asked, its steps as they come, what it came back with and its changes, with a field to tell it
-  something and Stop. Settings › Notifications has a switch for what it sends.
+  something (or to answer what it asks) and Stop. Settings › Notifications has a switch for what it sends.
 - The app wears Panes, the desktop app's look: violet on a soft glow, the chat floating beside the drawer as a
   card. It follows the phone's light and dark; there is no other theme to pick.
 - Scouts are a section of the drawer, with no screen of their own: each is a row by its task with its name and what

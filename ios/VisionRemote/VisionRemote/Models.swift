@@ -270,6 +270,9 @@ struct ChatCrewAgent: Identifiable, Equatable {
     let steps: [String]     // what it did, the last twenty, oldest first
     let beganAt: Double
     let retryAt: Double     // out of usage: when it goes on
+    let merging: Bool       // its work is on its way in ("working" meanwhile)
+    let merged: Bool
+    let question: String    // it stopped with this to ask
 
     init?(_ raw: [String: Any]) {
         guard let id = raw["id"] as? String, !id.isEmpty, raw["gone"] as? Bool != true else { return nil }
@@ -284,6 +287,9 @@ struct ChatCrewAgent: Identifiable, Equatable {
         steps = raw["steps"] as? [String] ?? []
         beganAt = raw["began_at"] as? Double ?? 0
         retryAt = raw["retry_at"] as? Double ?? 0
+        merging = raw["merging"] as? Bool ?? false
+        merged = raw["merged"] as? Bool ?? false
+        question = raw["question"] as? String ?? ""
     }
 
     var needsAttention: Bool { state == "working" || state == "review" || state == "failed" || queued }

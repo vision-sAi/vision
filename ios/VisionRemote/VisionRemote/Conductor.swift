@@ -69,7 +69,7 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
     var options: [Option]
     /// The user said Not yet: still open, no longer counted.
     var later: Bool
-    /// On a card: how it ended ("Merged", "Answered: Follow the phone"); "" while it is open.
+    /// On a card: how it ended ("Merged", "Answered: Follow the phone"); "" while it is open. "Merging" is no ending yet.
     var settled: String
 
     enum CodingKeys: String, CodingKey {
@@ -106,11 +106,29 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
         return title.isEmpty || title == place ? place : "\(place): \(title)"
     }
 
+    /// The same on its open card. A question about no job has its own first words for a title, and they are right under it
+    /// there: it goes by its place alone.
+    var cardTitle: String {
+        guard kind == .question, agent.isEmpty, !title.isEmpty else { return headline }
+        let words = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard words.hasPrefix(title.hasSuffix("…") ? String(title.dropLast()) : title) else { return headline }
+        return place.isEmpty ? "A question for you" : place
+    }
+
     var needsYou: Bool { [.merge, .question, .failed, .asking].contains(state) }
+
+    /// Its work is on its way in. The computer has it among what is at work meanwhile; refused, it needs the user again.
+    var isMerging: Bool { settled.isEmpty ? state == .working && line == "Merging" : settled == "Merging" }
+
+    /// On a card: over, and staying as it is.
+    var isSettled: Bool { !settled.isEmpty && settled != "Merging" }
+
+    /// The computer's line on a merge it couldn't do says why; "" on anything else.
+    var whyNotMerged: String { state == .merge && line.hasPrefix("Couldn't be merged") ? ConductorWords.sentence(line) : "" }
 
     /// How it ended, once it has; nil while it is open or under way.
     var ending: String? {
-        if !settled.isEmpty { return settled }
+        if isSettled { return settled }
         switch state {
         case .merged: return "Merged"
         case .stopped: return "Stopped"
@@ -242,13 +260,19 @@ struct ConductorJob: Equatable, Decodable {
     var branch: String
     var folder: String
     var merged: Bool
+    /// Its work is on its way in ("working" meanwhile).
+    var merging: Bool
     var toMerge: Bool
+    /// Closed without merging.
+    var gone: Bool
     var error: String
     var note: String
+    /// It stopped with this to ask ("" when it asks nothing).
+    var question: String
     var report: Report?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, state, queued, model, effort, task, activity, steps, branch, folder, merged, error, note
+        case id, title, state, queued, model, effort, task, activity, steps, branch, folder, merged, merging, gone, error, note, question
         case beganAt = "began_at", workedS = "worked_s", retryAt = "retry_at", toMerge = "to_merge", report = "result"
     }
 
@@ -269,9 +293,12 @@ struct ConductorJob: Equatable, Decodable {
         branch = c.lenient(.branch, "")
         folder = c.lenient(.folder, "")
         merged = c.lenient(.merged, false)
+        merging = c.lenient(.merging, false)
         toMerge = c.lenient(.toMerge, false)
+        gone = c.lenient(.gone, false)
         error = c.lenient(.error, "")
         note = c.lenient(.note, "")
+        question = c.lenient(.question, "")
         report = c.lenient(.report)
     }
 
@@ -399,7 +426,11 @@ struct StepLog: Equatable {
             return now.needsYou && now.at <= mark.at
         }
         if marks != settled { settled = marks }
-        let still = refused.filter { id, _ in new.item(id).map { $0.state == old?.item(id)?.state } ?? false }
+        let still = refused.filter { id, _ in
+            guard let now = new.item(id), let was = old?.item(id) else { return false }
+            // A merge that was refused comes back from being merged to where it stood: that is why, not a thing gone by.
+            return now.state == was.state || (was.isMerging && now.state == .merge)
+        }
         if still != refused { refused = still }
         return Set((old?.needs ?? []).map(\.id)).filter { new.item($0) == nil }
     }
@@ -422,8 +453,10 @@ struct StepLog: Equatable {
 
     func finish(_ id: String, settled words: String?) {
         doing[id] = nil
-        guard let words else { return }
-        settled[id] = Mark(words: words, at: state?.item(id)?.at ?? 0)
+        let item = state?.item(id)
+        // The computer's list can be there first, and then it has the last word.
+        guard let words, item.map({ $0.needsYou || $0.isMerging }) ?? true else { return }
+        settled[id] = Mark(words: words, at: item?.at ?? 0)
     }
 
     func refuse(_ id: String, _ why: String) {
@@ -443,15 +476,21 @@ struct StepLog: Equatable {
     }
 
     /// What to draw for a card under a reply: the thing as it stands now, or as the reply had it once it has left the
-    /// lists.
+    /// lists. A card read while its work was being merged is still open: it goes on to how that ends.
     func current(_ card: ConductorItem) -> ConductorItem {
-        guard card.settled.isEmpty else { return card }
+        guard !card.isSettled else { return card }
         let live = state?.item(card.id)
         var item = live ?? card
         if let mark = settled[card.id] {
             item.settled = mark.words
         } else if live == nil, state != nil, card.needsYou {
             item.settled = "Settled"   // elsewhere: its words come with the chat's history in a moment
+        } else if item.isMerging, doing[card.id] != nil || refused[card.id] != nil {
+            // Merge was tapped here: the card stays where it is, with its button at work, and then with why it couldn't be
+            // merged, which the computer's list says up to a second later.
+            item.state = .merge
+            item.line = card.isMerging ? "" : card.line
+            item.settled = ""
         }
         return item
     }
@@ -550,7 +589,7 @@ extension Message {
     static func oneCardEach(_ list: inout [Message]) {
         var seen: Set<String> = []
         for i in list.indices.reversed() where !list[i].cards.isEmpty {
-            let kept = list[i].cards.filter { !seen.contains($0.id) || !$0.settled.isEmpty }
+            let kept = list[i].cards.filter { !seen.contains($0.id) || $0.isSettled }
             seen.formUnion(list[i].cards.map(\.id))
             if kept.count != list[i].cards.count { list[i].cards = kept }
         }
