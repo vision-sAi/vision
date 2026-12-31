@@ -285,7 +285,7 @@ struct ChatView: View {
 
     var body: some View {
         SideDrawer(isOpen: $showChats, away: $drawerAway, swipeEnabled: !pickerExpanded && attach == nil) {
-            ChatsView(onClose: { withAnimation(SideDrawerMotion.animation) { showChats = false } })
+            ChatsView(isDrawerOpen: $showChats, onClose: { withAnimation(SideDrawerMotion.animation) { showChats = false } })
                 .equatable()
         } content: {
             chatScreen
