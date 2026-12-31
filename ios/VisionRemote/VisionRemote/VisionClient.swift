@@ -3753,9 +3753,9 @@ extension VisionClient {
             return
         }
         let ended = conductor.apply(new)
-        if let asked = answering, new.item(asked.id)?.needsYou != true { answering = nil }   // answered elsewhere
+        if let asked = answering, new.item(asked.id)?.state != .question { answering = nil }   // answered elsewhere
         // Settled or closed, here or on another device: its card's last words come with the history.
-        if !ended.isEmpty, transcripts[new.chat]?.contains(where: { $0.cards.contains { ended.contains($0.id) && $0.settled.isEmpty } }) ?? false {
+        if !ended.isEmpty, transcripts[new.chat]?.contains(where: { $0.cards.contains { ended.contains($0.id) && !$0.isSettled } }) ?? false {
             Task { await fetchHistory(chat: new.chat) }
         }
     }
@@ -3801,6 +3801,10 @@ extension VisionClient {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             return true
         } catch {
+            if error is URLError, conductor.state?.item(id)?.isMerging == true {
+                conductor.finish(id, settled: nil)   // it is at it, whatever became of its answer: the list says how it ends
+                return false
+            }
             conductor.refuse(id, ConductorWords.explain(error))
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return false
@@ -3819,15 +3823,20 @@ extension VisionClient {
         await act(job.item, "Starting again…", settled: "Trying again", "chats/\(job.chat)/agents/\(job.agent)/tell", json: ["text": "Try that again."])
     }
 
+    /// Conductor passes on what it asked itself. A question that is a worker's own (its item is the job) goes to that worker.
     @discardableResult
     func answer(_ question: ConductorItem, _ text: String) async -> Bool {
-        await act(question.id, "Sending your answer…", settled: "Answered: \(text)", "conductor/questions/\(question.ownID)/answer", json: ["text": text])
+        let path = question.kind == .job ? "chats/\(question.chat)/agents/\(question.agent)/tell" : "conductor/questions/\(question.ownID)/answer"
+        return await act(question.id, "Sending your answer…", settled: "Answered: \(text)", path, json: ["text": text])
     }
 
-    /// The question no longer matters.
+    /// The question no longer matters, or for a worker's own the job doesn't: what it had done stays on its branch.
     @discardableResult
     func dismiss(_ question: ConductorItem) async -> Bool {
-        await act(question.id, "Closing…", settled: "Closed", "conductor/questions/\(question.ownID)/dismiss")
+        if question.kind == .job {
+            return await act(question.id, "Closing…", settled: "Closed", "chats/\(question.chat)/agents/\(question.agent)/close")
+        }
+        return await act(question.id, "Closing…", settled: "Put aside", "conductor/questions/\(question.ownID)/dismiss")
     }
 
     /// Not yet (or back again): it moves at once, and goes back with the reason when the computer won't have it.
@@ -3882,7 +3891,7 @@ extension VisionClient {
         Task {
             guard await !answer(question, text) else { return }
             toast = conductor.refused[question.id] ?? "Couldn't send your answer."
-            guard onConductor, conductor.state?.item(question.id) != nil else { return }
+            guard onConductor, conductor.state?.item(question.id)?.state == .question else { return }
             answering = question
             editDraft = EditDraft(text: text, attachments: [])
         }

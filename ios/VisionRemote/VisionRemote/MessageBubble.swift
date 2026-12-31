@@ -1820,7 +1820,7 @@ struct BubbleSlot: View {
 
     var body: some View {
         // (One with a card still open draws at once: the card is as tall as its thing stands now, not as it was measured.)
-        if !near, message.cards.allSatisfy({ !$0.settled.isEmpty }), let known = BubbleHeights.known(message, typeSize: typeSize) {
+        if !near, message.cards.allSatisfy({ $0.isSettled }), let known = BubbleHeights.known(message, typeSize: typeSize) {
             Color.clear
                 .frame(maxWidth: .infinity)
                 .frame(height: known.height)
