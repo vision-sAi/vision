@@ -5502,6 +5502,147 @@ def phones(remove: str = typer.Option("", "--remove", help="Forget one: its numb
         print(f"{n}  {d.get('name') or 'phone':<16} {d['token'][:8]}  {ways[push.route(cfg, d.get('relay'))]:<18} last here {seen}{build}")
 
 
+# ---------------------------------------------------------------- Conductor
+conductor_app = typer.Typer(help="Conductor, the chat that runs the rest: open it here, or see and change what it keeps.", invoke_without_command=True)
+app.add_typer(conductor_app, name="conductor")
+
+
+def _conductor_call(path: str = "", body: dict | None = None, timeout: float = 30) -> object:
+    """One request to Conductor's part of `vision serve`. From a chat's shell it says which chat that is: only Conductor's
+    own may change anything, and an agent's may not even ask."""
+    if os.environ.get("VISION_AGENT"):
+        raise SystemExit("you are an agent: Conductor isn't yours to use. Put what it should know in your result")
+    if body is not None and (chat := os.environ.get("VISION_CHAT")):
+        body = {**body, "by": chat}
+    return _serve_call(f"/conductor{path}", body, why="Conductor lives in it", timeout=timeout)
+
+
+@conductor_app.callback()
+def conductor_open(ctx: typer.Context):
+    """Open Conductor here (it runs in `vision serve`, so your phone has it too)."""
+    if ctx.invoked_subcommand:
+        return
+    if os.environ.get("VISION_CHAT") or os.environ.get("VISION_AGENT") or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(_conductor_call("/status")["text"])  # in a chat's shell, or a script: there is nobody to open it for
+        return
+    chat = _conductor_call()["chat"]
+    sys.stdout.flush()
+    replace_process([sys.executable, "-m", "vision", "--join", chat])
+
+
+@conductor_app.command("status")
+def conductor_status(everything: bool = typer.Option(False, "--all", "-a", help="Also what ended longer ago, and every decision.")):
+    """What needs you, what is being worked on, what is set to happen, what is done, and what was decided."""
+    print(_conductor_call("/status" + ("?everything=1" if everything else ""))["text"])
+
+
+def _place_line(p: dict) -> str:
+    also = f"; also called {', '.join(p['also'])}" if p.get("also") else ""
+    return f"{p['name']}  {p['path']}" + (f"  {p['about']}" if p.get("about") else "") + also + ("  (that folder is gone)" if p.get("gone") else "")
+
+
+@conductor_app.command("places")
+def conductor_places(words: list[str] = typer.Argument(None, help="A name, another name, or what it is.")):
+    """The projects it knows, or those that fit the words. When none does, folders beside the known ones that might."""
+    from urllib.parse import quote
+
+    asked = " ".join(words or [])
+    if found := _conductor_call(f"/places?q={quote(asked)}"):
+        print("\n".join(map(_place_line, found)))
+        return
+    if not asked:
+        print("no projects yet: they are taken from the folders your chats work in, or add one with `vision conductor place add <folder>`")
+        return
+    if near := _conductor_call(f"/places/beside?q={quote(asked)}")["folders"]:
+        print(f"no project it knows is called {asked}. Folders beside the known ones that may be it (add one with `vision conductor place add <folder>`):")
+        print("\n".join(f"  {folder}" for folder in near))
+        return
+    raise SystemExit(f"no project is called {asked}, and no folder beside the known ones is either")
+
+
+place_app = typer.Typer(help="Add a project to what Conductor knows, correct one, or forget one.")
+conductor_app.add_typer(place_app, name="place")
+
+
+@place_app.command("add")
+def conductor_place_add(
+    folder: str = typer.Argument(..., help="Its folder."),
+    name: str = typer.Option("", "--name", "-n", help="What it is called (default: from the folder)."),
+    about: str = typer.Option("", "--about", help="One line on what it is (default: from its README)."),
+    also: list[str] = typer.Option(None, "--also", help="Another name for it. Can be given several times."),
+):
+    """Add a project, or say more about one it knows."""
+    path = Path(folder).expanduser().resolve()
+    print(_place_line(_conductor_call("/places", {"folder": str(path), "name": name, "about": about, "also": list(also or [])})))
+
+
+@place_app.command("forget")
+def conductor_place_forget(name: list[str] = typer.Argument(..., help="Its name or its folder.")):
+    """Take a project off the list. It isn't found by itself again; adding it brings it back."""
+    print(f"forgot {_conductor_call('/places', {'forget': ' '.join(name)})['name']}")
+
+
+@conductor_app.command("decide")
+def conductor_decide(text: list[str] = typer.Argument(..., help="The decision, in a sentence."),
+                     place: str = typer.Option("", "--place", "-p", help="The project it is about.")):
+    """Keep a decision: it is there in every later turn and goes into the briefs."""
+    d = _conductor_call("/decisions", {"text": " ".join(text), "place": place})
+    print(f"kept {d['id']}" + (f" for {d['place']}" if d.get("place") else ""))
+
+
+@conductor_app.command("forget")
+def conductor_forget(ref: str = typer.Argument(..., help="A decision's or a question's id.")):
+    """Drop a decision that no longer holds, or take back a question."""
+    print(f"forgot {_conductor_call('/forget', {'id': ref})['id']}")
+
+
+@conductor_app.command("ask")
+def conductor_ask(
+    question: list[str] = typer.Argument(..., help="The question, answerable without opening anything."),
+    option: list[str] = typer.Option(None, "--option", "-o", help='A choice: "label", or "label | what it means". Can be given several times.'),
+    job: str = typer.Option("", "--job", "-j", help="The agent that waits for the answer."),
+    place: str = typer.Option("", "--place", "-p", help="The project it is about."),
+):
+    """Ask the user something without waiting for it: the app shows it with buttons, and the answer comes as their message."""
+    options = [{"label": label.strip(), "detail": detail.strip()} for label, _, detail in (o.partition(" | ") for o in option or [])]
+    q = _conductor_call("/questions", {"text": " ".join(question), "options": options, "job": job, "place": place})
+    print(f"asked {q['id']}. The answer comes to this chat as the user's message: don't wait for it, and don't repeat the question.")
+
+
+@conductor_app.command("answered")
+def conductor_answered(ref: str = typer.Argument(..., help="The question's id."), answer: list[str] = typer.Argument(None, help="What they said.")):
+    """Settle a question the user answered in the conversation."""
+    q = _conductor_call(f"/questions/{ref}/answered", {"text": " ".join(answer or [])})
+    print(f"settled {q['id']}" + (f". Job {q['job']} waits for it: vision agent --continue {q['job']} \"<the answer>\"" if q.get("job") else ""))
+
+
+@conductor_app.command("chats")
+def conductor_chats():
+    """Your other open chats and how they stand."""
+    rows = _conductor_call("/chats")
+    print("\n".join(f"{c['id'][:8]}  {c['title']}" + (f"  ({c['place']})" if c["place"] else "") + f": {c['line']}" for c in rows) or "no other chat is open")
+
+
+@conductor_app.command("read")
+def conductor_read(chat: list[str] = typer.Argument(..., help="Its id, the start of it, or its title.")):
+    """The last exchange of another chat."""
+    from urllib.parse import quote
+
+    c = _conductor_call(f"/chats/{quote(' '.join(chat), safe='')}")
+    print(f"“{c['title']}” in {c['folder']}" + (", replying now" if c["busy"] else ""))
+    for r in c["rows"]:
+        print(f"\n{'User' if r['role'] == 'user' else 'Reply'}:\n{r['text']}")
+
+
+@conductor_app.command("message")
+def conductor_message(chat: str = typer.Argument(..., help="Its id, the start of it, or its title."), text: list[str] = typer.Argument(..., help="What to pass on.")):
+    """Send something to another chat, when the user asks for it. The reply comes back to Conductor."""
+    from urllib.parse import quote
+
+    m = _conductor_call(f"/chats/{quote(chat, safe='')}/message", {"text": " ".join(text)})
+    print(f"sent to “{m['title']}”. Its reply comes to Conductor by itself: don't wait for it.")
+
+
 # ---------------------------------------------------------------- projects (projects.py)
 sessions_app = typer.Typer(help="Earlier conversations: list them, search their text, or save one as markdown.",
                            invoke_without_command=True)

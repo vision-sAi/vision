@@ -929,6 +929,8 @@ class Chat:
     def brain(self, brain) -> None:
         brain.chat_id = self.id  # its shell gets VISION_CHAT (brain_env): `vision remind` comes back here
         brain.project_prompt = self._project_prompt  # a model switch keeps the project in the new brain's prompt
+        if conductor := conductor_of(self):
+            conductor.dress(brain)
         old = getattr(self, "_brain", None)
         self._brain = brain
         self._apply_rules()
@@ -1112,6 +1114,12 @@ class Chat:
         """The user's own title: kept with the chat's journal, so a restart brings it back, and never
         replaced by one worked out from the first message (those only fill an empty title) or written
         by a model (titles.py)."""
+        if conductor_of(self):
+            from vision.conductor import CANT_RENAME
+
+            self.post({"type": "toast", "text": CANT_RENAME})
+            self.hub.post(self.summary())
+            return
         self.title, self._title_by = title, "user"
         if self.journal:
             self.journal.append("title", title=title)
@@ -1187,6 +1195,7 @@ class Chat:
             "tools": list(self.tools.values()) if busy else [],
             "project": self.project,
             "pinned": self.hub.is_pinned(self.id),
+            **({"conductor": True} if conductor_of(self) else {}),
             "created": self.created,
             "updated": self.updated,
         }
@@ -1226,7 +1235,7 @@ class Chat:
 
             # A transcript kept from when a check-in was drawn as a card.
             rows = [{"role": "note", "text": CHECKIN_NOTE} if r.get("role") == "checkin" else r for r in rows]
-        return rows
+        return conductor.cards(rows) if (conductor := conductor_of(self)) else rows
 
     # -- turn control
     def queue(self, text: str, speak: bool, voice: bool, talk: bool = False, push_title: str = "") -> None:
@@ -1687,6 +1696,8 @@ class Chat:
     def _steer_landed(self, text: str) -> None:
         """A steered message reached the model: it sits in the reply where it went in."""
         self.spoke_at = time.time()
+        if conductor := conductor_of(self):
+            conductor.heard(text)
         if self.journal:
             self.journal.append("steered", text=text)
         if text in self._sent:
@@ -2336,6 +2347,8 @@ class Chat:
 
         def on_question(questions: list[dict]) -> dict[str, str] | None:
             nonlocal started
+            if conductor and not conductor.users_turn:
+                return None  # nobody asked for this turn: a form in it would only keep the user from the chat
             fut: Future = Future()
             self._asked = time.time()
             if self.journal:
@@ -2383,6 +2396,11 @@ class Chat:
         self.brain.on_background = lambda label: _hold(self, label)
         self.brain.on_jobs = self._jobs_changed
         prompt = goals.first_prompt(wanted) if wanted else text
+        if conductor := conductor_of(self):
+            block = await loop.run_in_executor(None, conductor.begins, text)
+            self.brain.unattended = not conductor.users_turn
+            if block and driver is self.brain and not prompt.startswith("/"):  # (a command is one only at the very start)
+                prompt = f"{block}\n\n{prompt}"
         if self.project:
             # The coordinator sees the project as it is now: its threads, memory and Library. The brain gets
             # it ahead of the message (history views take it off again); the conversation model on a call
@@ -2440,10 +2458,12 @@ class Chat:
                 self.journal.append("queued", text=t, front=True)
                 self.journal.append("steer_failed", text=t)
             self._pending.appendleft((t, False, False, False, ""))
+        cards = conductor.turn_cards(text) if conductor and not cut else []  # what it reported on or asked, under its reply
         if self.journal and not cut:
             self.journal.append("done", text=reply, error=error,
-                                session_id=session_id or self.brain.session_id)
+                                session_id=session_id or self.brain.session_id, **({"cards": cards} if cards else {}))
         entries = _turn_entries(text, reply, error, self.partial, list(self.agents.values()), self._steers, list(self.tools.values()))
+        _carded(entries, cards)
         if login:
             for row in reversed(entries):
                 if row.get("role") == "assistant" and row.get("error"):
@@ -2494,7 +2514,10 @@ class Chat:
             "model": model,
             "duration_ms": took,
             **({"usage": seen} if seen else {}),
+            **({"cards": cards} if cards else {}),
         })
+        if conductor:
+            conductor.turn_over(text, reply, error, again=cut or waits, stopped=self._user_stopped)
         if waits:
             self.hub.post(self.summary())  # how the chat goes on is being settled: what is sent now waits (`deciding`)
         self.log(f"  {'✗ ' + error if error else '✓'} {time.time() - started:.1f} s")
@@ -2505,6 +2528,18 @@ class Chat:
         if self.project and text.startswith(CHECKIN_PREFIX):
             self.hub.checkin_done(self, text, reply, error)
         return error or reply
+
+
+def conductor_of(chat):
+    """Conductor (vision/conductor.py) when `chat` is its chat, else None."""
+    find = getattr(getattr(chat, "hub", None), "conductor_of", None)
+    return find(chat) if find else None
+
+
+def _carded(entries: list[dict], cards: list[dict]) -> None:
+    """Put what a reply of Conductor's reported on or asked on its last row, as its `done` frame has it."""
+    if cards and (row := next((r for r in reversed(entries) if r.get("role") == "assistant"), None)):
+        row["cards"] = cards
 
 
 def _timed(entries: list[dict], duration_ms: int, parts: list[int] = ()) -> None:
@@ -2958,9 +2993,10 @@ class Hub:
     update_how: str | None = None
     # The threads' Lock Screen card (liveactivity.Feed), made in __init__; None on a hub made without it.
     live = None
+    conductor = None  # the one chat that runs the rest (vision/conductor.py); None when it is turned off
 
     def __init__(self, cfg: Config, brain, token: str, log=print, follow_defaults: bool = False,
-                 open_initial: bool = True, journal_enabled: bool = False):
+                 open_initial: bool = True, journal_enabled: bool = False, conductor: bool = False):
         self.cfg = cfg
         # New chats re-read the saved default model/effort, so /default elsewhere applies without a
         # restart. Off when `vision serve --model/--effort` pinned them for this run.
@@ -3043,8 +3079,17 @@ class Hub:
         from vision.sleepwatch import SleepWatch
 
         self.sleep = SleepWatch()  # when this computer was suspended: agents and replies pause with it
+        if conductor:
+            from vision.conductor import Conductor
+
+            try:
+                self.conductor = Conductor(self)
+            except OSError as e:  # its folder can't be read or made
+                self.log(f"conductor: {e}")
         if journal_enabled:
             self.restore_chats()
+        if self.conductor is not None:
+            self.conductor.open()
         # Only an explicit --new or --continue opens a chat at startup.
         if open_initial:
             self.open_chat(brain, copy.deepcopy(cfg))
@@ -3137,14 +3182,23 @@ class Hub:
             warm_soon(brain)
         return chat
 
-    def restore_chats(self) -> None:
+    def conductor_of(self, chat):
+        """Conductor when `chat` is its chat, else None."""
+        return self.conductor if self.conductor is not None and self.conductor.chat_id == chat.id else None
+
+    def restore_chats(self, only: str = "") -> None:
+        """The chats the last process had open. `only`: just that one."""
         from vision.brain import create_brain
+        from vision.conductor import Notebook
         from vision.failover import order
         from vision.turnjournal import UNSENT, recover, saved_chats
 
         graceful = take_restart_marker()  # the last process restarted on purpose: its queued messages run
         failover = order(getattr(self.cfg.brain, "failover", "ask"))
+        off = Notebook.kept_id() if self.conductor is None else ""  # turned off: its chat stays as it is, unopened
         for chat_id, records in saved_chats():
+            if (only and chat_id != only) or chat_id == off or (self.conductor and self.conductor.not_ours(chat_id, records)):
+                continue
             try:
                 state = recover(records, requeue=True)
                 project = self.projects.by_chat(chat_id)
@@ -3258,6 +3312,8 @@ class Hub:
             self.exec_restart()
 
     def close_chat(self, chat: Chat, already_cancelled: bool = False) -> None:
+        if self.conductor_of(chat):
+            return  # whoever asks: there is always one (close_from_app says so)
         if isinstance(chat, Chat):
             chat.shut()
         if isinstance(chat, Chat) and chat.journal:
@@ -3376,6 +3432,12 @@ class Hub:
         if chat.source == "terminal":
             chat.quit()  # the terminal exits as if /quit were typed; its link going away removes it from the list
             return
+        if self.conductor_of(chat):
+            from vision.conductor import CANT_CLOSE
+
+            self.post({"type": "toast", "text": CANT_CLOSE})
+            self.post(chat.summary())  # an app that took the row away at once gets it back
+            return
         if isinstance(chat, Chat):
             chat.shut()  # first: stopping the reply must not start what was queued behind it
         await asyncio.to_thread(chat.cancel)
@@ -3388,9 +3450,16 @@ class Hub:
 
     # -- pinned chats: kept at the top of every app's list, the same on each
     def is_pinned(self, chat_id: str) -> bool:
-        return chat_id in self.pinned
+        return chat_id in self.pinned or (self.conductor is not None and self.conductor.chat_id == chat_id)
 
     def pin(self, chat_id: str, on: bool, announce: bool = True) -> None:
+        if self.conductor is not None and self.conductor.chat_id == chat_id:
+            if announce and not on and chat_id in self.chats:
+                from vision.conductor import CANT_UNPIN
+
+                self.post({"type": "toast", "text": CANT_UNPIN})
+                self.post(self.chats[chat_id].summary())
+            return
         with self._lock:
             if on == (chat_id in self.pinned):
                 return
@@ -3454,6 +3523,9 @@ class Hub:
                 owner = owners.get((chat.provider, chat.session_id))
                 asking = chat._question is not None and not chat._question.done()
                 if owner is None or chat.busy or chat._pending or asking:
+                    continue
+                if conductor := self.conductor_of(chat):
+                    conductor.leave_session(owner)  # it is never closed: the terminal has that conversation, and it goes on in another
                     continue
                 if chat.carry is not None:  # the user has taken it on in the terminal: two at work in one session would clash
                     from vision.carry import when
@@ -3805,6 +3877,8 @@ class Hub:
                 self.crews.tick()
             except Exception as e:  # noqa: BLE001
                 self.log(f"an agent's report didn't go in: {e}")
+            if self.conductor is not None:
+                self.conductor.tick()
 
     def carry_one(self) -> None:
         """Have the chat that has been due longest carry on (vision/carry.py). One at a time: several cut off together
@@ -3857,8 +3931,8 @@ class Hub:
     def chat(self, cid: str | None) -> Chat | None:
         if cid:
             return self.chats.get(cid)
-        # No id (an older app build): the most recently active chat.
-        return max(self.chats.values(), key=lambda c: c.updated, default=None)
+        # No id (an older app build): the most recently active chat, never Conductor, which nobody opened.
+        return max((c for c in list(self.chats.values()) if not self.conductor_of(c)), key=lambda c: c.updated, default=None)
 
     # -- auth
     def authorized(self, token: str | None) -> bool:
@@ -4157,6 +4231,8 @@ class Hub:
             "asleep": self.sleep.recent() if getattr(self, "sleep", None) else [],  # suspends in the last day
             "chats": [c.summary() for c in chats],
             "projects": [self.view_project(p) for p in self.projects.list()],
+            # what is going on everywhere (Conductor.overview), and a `conductor` frame when it changes; not there when it's off
+            **({"conductor": self.conductor.shown()} if self.conductor is not None else {}),
         }
 
     # -- project threads (runs.py): work that runs outside any turn
@@ -4973,6 +5049,8 @@ class Hub:
         chat = self.chats.get(ev.get("chat") or "")
         if getattr(chat, "_push_title", "") or getattr(chat, "project", ""):
             return False
+        if (conductor := conductor_of(chat)) and not conductor.users_turn:
+            return False  # it tells the phones of those itself (Conductor.turn_over)
         # The last of a chat's agents is back: what the user asked for is done, however short this reply was.
         took = int(ev.get("duration_ms") or 0) >= self.REPLY_PUSH_MS or (getattr(chat, "auto_steps", 0) > 0 and not self.crews.busy(chat))
         return bool(ev.get("chat")) and took and not ev.get("error") and not ev.get("busy")
@@ -5036,6 +5114,8 @@ class Hub:
             self.push(getattr(chat, "title", "") or "Vision", ev.get("text") or "Done.", ev["chat"], kind="reply")
         if self.loop and self.events:
             self.loop.call_soon_threadsafe(self.events.put_nowait, ev)
+        if self.conductor is not None:
+            self.conductor.touch(ev)
 
     async def broadcast(self, ev: dict) -> None:
         dead = []
@@ -5410,6 +5490,10 @@ class Hub:
         Raises ValueError when the message can't be found."""
         from vision.sessions import format_transcript
 
+        if self.conductor_of(chat):
+            from vision.conductor import CANT_BRANCH
+
+            raise ValueError(CANT_BRANCH)
         loop = asyncio.get_running_loop()
         rows = await loop.run_in_executor(None, chat.history, 200)  # it may read the session from disk
         i = _branch_row(rows, at, was)
@@ -5477,6 +5561,10 @@ class Hub:
         or there is nothing to make a goal of. Reads the chat's history: call it off the loop."""
         from vision.projects import GOAL_CHARS
 
+        if self.conductor_of(chat):
+            from vision.conductor import CANT_ADOPT
+
+            raise ValueError(CANT_ADOPT)
         if (owner := self.projects.by_chat(chat.id)) is not None:
             raise ValueError(f"this chat is already the project “{owner.get('title') or owner['id']}”")
         goal = str(body.get("goal") or "").strip()
@@ -5936,16 +6024,136 @@ def create_app(hub: Hub) -> FastAPI:
 
         return {"messages": await crew_call(chat_id, lambda chat, ref: thread_history(hub.crews.find(chat, ref)), aid)}
 
+    # -- Conductor (conductor.py): its overview and notebook, for the apps and `vision conductor`
+    def conductor_or_404():
+        if hub.conductor is None or hub.conductor.chat is None:
+            raise HTTPException(status_code=404, detail="Conductor is turned off here" if hub.conductor is None else "Conductor isn't there yet: try again in a minute")
+        return hub.conductor
+
+    async def conductor_call(fn, *args):
+        """`fn(…)` off the loop; 404 for something it doesn't know, 409 with why it can't."""
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=f"nothing here is called {e.args[0] if e.args else 'that'}") from None
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+
+    def by_conductor(body: dict) -> bool:
+        """Whether its own model asks (`by`: the chat whose shell the command runs in). Another chat's isn't let near it."""
+        if (by := str(body.get("by") or "")) and by != hub.conductor.chat_id:
+            raise HTTPException(status_code=409, detail="only Conductor does that, from its own chat")
+        return bool(by)
+
+    @app.get("/conductor", dependencies=[Depends(bearer)])
+    async def conductor() -> dict:
+        """What is going on everywhere, as in hello and the `conductor` frame (Conductor.overview)."""
+        return await conductor_call(conductor_or_404().overview)
+
+    @app.get("/conductor/status", dependencies=[Depends(bearer)])
+    async def conductor_status(everything: bool = False) -> dict:
+        """The same as lines of text, for a terminal."""
+        return {"text": await conductor_call(conductor_or_404().status, everything)}
+
+    @app.post("/conductor/later", dependencies=[Depends(bearer)])
+    async def conductor_later(body: dict) -> dict:
+        """Not yet: {id: one of `needs`, on}."""
+        return await conductor_call(conductor_or_404().later, str(body.get("id") or ""), body.get("on") is not False)
+
+    @app.post("/conductor/questions", dependencies=[Depends(bearer)])
+    async def conductor_ask(body: dict) -> dict:
+        """A question for the user: {text, options: [{label, detail}], job?, place?}."""
+        c = conductor_or_404()
+        by_conductor(body)
+        options = body.get("options") if isinstance(body.get("options"), list) else []
+        return await conductor_call(c.ask, str(body.get("text") or ""), options, str(body.get("job") or ""), str(body.get("place") or ""))
+
+    @app.post("/conductor/questions/{qid}/{what}", dependencies=[Depends(bearer)])
+    async def conductor_question(qid: str, what: str, body: dict | None = None) -> dict:
+        """answer {text}: the user's answer, which goes to Conductor as their message. dismiss: they put it aside. answered
+        {text?}: Conductor heard the answer in the conversation."""
+        c, text = conductor_or_404(), str((body or {}).get("text") or "")
+        if what == "answer":
+            return await conductor_call(c.answer, qid, text)
+        if what not in ("dismiss", "answered"):
+            raise HTTPException(status_code=404, detail="not something a question takes")
+        return await conductor_call(c.settle, qid, "dismissed" if what == "dismiss" else "answered", text)
+
+    @app.get("/conductor/places", dependencies=[Depends(bearer)])
+    async def conductor_places(q: str = "") -> list[dict]:
+        """The projects it knows, the last used first; with `q`, those that may be meant by it."""
+        from vision.conductor import view_places
+
+        return await conductor_call(view_places, conductor_or_404().book, q)
+
+    @app.get("/conductor/places/beside", dependencies=[Depends(bearer)])
+    async def conductor_beside(q: str) -> dict:
+        """Folders next to the known ones that fit `q`."""
+        from vision.conductor import beside
+
+        return {"folders": await conductor_call(beside, conductor_or_404().book["places"], q)}
+
+    @app.post("/conductor/places", dependencies=[Depends(bearer)])
+    async def conductor_place(body: dict) -> dict:
+        """Add a project or say more of one: {folder, name?, about?, also?: []}. {forget: name or folder} puts one aside."""
+        c = conductor_or_404()
+        by_conductor(body)
+        if body.get("forget"):
+            return await conductor_call(c.book.forget_place, str(body["forget"]))
+        also = [str(a) for a in body.get("also") or []] if isinstance(body.get("also"), list) else []
+        return await conductor_call(c.book.add_place, str(body.get("folder") or ""), str(body.get("name") or ""), str(body.get("about") or ""), also)
+
+    @app.post("/conductor/decisions", dependencies=[Depends(bearer)])
+    async def conductor_decide(body: dict) -> dict:
+        c = conductor_or_404()
+        by_conductor(body)
+        return await conductor_call(c.book.decide, str(body.get("text") or ""), str(body.get("place") or ""))
+
+    @app.post("/conductor/forget", dependencies=[Depends(bearer)])
+    async def conductor_forget(body: dict) -> dict:
+        """A decision that no longer holds, or a question that needs no answer: {id}."""
+        c = conductor_or_404()
+        by_conductor(body)
+        done = await conductor_call(c.book.forget, str(body.get("id") or ""))
+        c.touch()
+        return done
+
+    @app.get("/conductor/chats", dependencies=[Depends(bearer)])
+    async def conductor_chats() -> list[dict]:
+        """The user's other open chats and how they stand."""
+        return await conductor_call(conductor_or_404().chats)
+
+    @app.get("/conductor/chats/{ref}", dependencies=[Depends(bearer)])
+    async def conductor_read(ref: str) -> dict:
+        """The last exchange of one of them (its id, the start of it, or its title)."""
+        return await conductor_call(conductor_or_404().read_chat, ref)
+
+    @app.post("/conductor/chats/{ref}/message", dependencies=[Depends(bearer)])
+    async def conductor_message(ref: str, body: dict) -> dict:
+        c = conductor_or_404()
+        return await conductor_call(c.message, ref, str(body.get("text") or ""), by_conductor(body))
+
     # Pin and Close over HTTP: a phone using another computer acts on this one's chats from its drawer.
     @app.post("/chats/{chat_id}/pin", dependencies=[Depends(bearer)])
     async def chat_pin(chat_id: str, body: dict) -> dict:
         c = chat_or_404(chat_id)
+        if conductor_of(c) and not body.get("pinned", True):
+            from vision.conductor import CANT_UNPIN
+
+            hub.post(c.summary())
+            raise HTTPException(status_code=409, detail=CANT_UNPIN)
         hub.pin(c.id, bool(body.get("pinned", True)))
         return {"ok": True}
 
     @app.post("/chats/{chat_id}/close", dependencies=[Depends(bearer)])
     async def chat_close(chat_id: str) -> dict:
-        await hub.close_from_app(chat_or_404(chat_id))
+        c = chat_or_404(chat_id)
+        if conductor_of(c):
+            from vision.conductor import CANT_CLOSE
+
+            hub.post(c.summary())
+            raise HTTPException(status_code=409, detail=CANT_CLOSE)
+        await hub.close_from_app(c)
         return {"ok": True}
 
     @app.get("/models", dependencies=[Depends(bearer)])
@@ -6308,8 +6516,9 @@ def create_app(hub: Hub) -> FastAPI:
         if not path:
             sessions = await loop.run_in_executor(None, list_all_sessions)
             sessions.sort(key=lambda s: s.last_active, reverse=True)
-            chats = sorted(hub.chats.values(), key=lambda c: c.updated, reverse=True)
-            listing["recent"] = recent_folders(default, chats, sessions)
+            own = str(hub.conductor.work) if hub.conductor is not None else ""  # Conductor's folder isn't one to work in
+            chats = sorted((c for c in hub.chats.values() if c.workdir != own), key=lambda c: c.updated, reverse=True)
+            listing["recent"] = recent_folders(default, chats, [s for s in sessions if s.cwd != own])
         listing["home"] = os.path.expanduser("~")
         return listing
 
@@ -7829,7 +8038,7 @@ def serve(cfg: Config, brain, info: dict, log=print, follow_defaults: bool = Tru
 
     leftovers.end(log)  # before the chats they were working for are picked up again
     hub = Hub(cfg, brain, info["token"], log=log, follow_defaults=follow_defaults,
-              open_initial=open_initial, journal_enabled=True)
+              open_initial=open_initial, journal_enabled=True, conductor=cfg.conductor.enabled)
     hub.watch_updates()
     restore_keys = watch_keys(hub, on_clear or (lambda: None), on_pair or (lambda: None))
 

@@ -18,6 +18,8 @@ vision listen         # transcribe one utterance from the mic
 vision listen -f clip.wav
 vision voices --preview   # list and audition the voices
 vision voice design jarvis   # invent a voice from a description (built-in: jarvis, narrator, friday)
+vision conductor      # the one chat that is always there and hands work on to agents in your projects
+vision conductor status   # what needs you, what is at work, what is done
 vision usage          # subscription rate-limit windows used
 vision --version      # Vision plus the Claude Code, Codex and Grok CLI versions
 vision update         # update those CLIs with their own updaters (or: vision update grok)
@@ -637,6 +639,56 @@ and prints its report as the output.
 Grok can only be opened together with Codex: a list that still blocks Codex gets Grok's rule added back, for
 lists saved before Vision had Grok.
 
+### Conductor
+
+One chat is always there, at the top of the list: Conductor (`vision/conductor.py`). Ask it for anything in any of your
+projects. It answers small things itself and hands the rest to agents (above), each in the project it is about, so it is
+free for the next thing you say while they work. When one is done it checks the result against what you asked, sends it
+back if something is missing, and only then tells you. In between it says nothing.
+
+`vision serve` makes the chat at its first start, without running a model. It is an ordinary chat otherwise: it runs on
+your default model until you pick another with `/model`, with the same permissions, and its agents run on its model. It
+can't be closed, renamed or unpinned, and there is only ever one.
+
+```
+vision conductor                       # open it in this terminal
+vision conductor status [--all]        # what needs you, what is at work, what is done
+vision conductor places [words]        # the projects it knows
+vision conductor place add <folder> [--name "Website"] [--about "one line"] [--also "the shop"]
+vision conductor place forget <name>
+vision conductor decide "Dates are written day first" [--place Website]
+vision conductor forget <id>
+vision conductor chats | read <chat> | message <chat> "…"
+```
+
+None of these runs a model (a message to another chat is answered there, of course). They are mostly for Conductor
+itself, which uses them from its shell, but they are yours too.
+
+**What it keeps.** Its notebook is in `~/.local/share/vision/conductor`: the projects, the work it handed on and how that
+ended, what you decided, and the questions still open. Vision writes it, not the model, and a short piece of it goes with
+each message, so "where are we?" is answered right after a restart, or once the conversation has been compacted. It
+finds the projects in the folders you have had chats in, takes the line about each from its README, and looks beside
+those folders for a name it doesn't know. When the conversation grows long it is compacted by itself, while nothing is
+going on.
+
+**Merging is yours.** What an agent of Conductor's made in a git repository waits on its branch until you press **Merge**
+or tell Conductor to merge it. In a turn you didn't start (a report coming in, a scheduled prompt) Vision refuses it the
+merge. An agent that finished but left changes uncommitted is sent back once to commit them before anyone looks.
+
+**Questions.** What only you can decide comes as a question with buttons, which waits as long as you like and survives a
+restart; answer with a button or in words. The chat stays free meanwhile.
+
+**Notifications.** One when something is done, one when it is stuck and one when it asks you something, a switch of its
+own among the kinds a phone can turn off. Work that ends together is told together. If the checking itself fails (the
+plan's usage ran out, say), the plain line goes out instead: which agent, and how it ended.
+
+**What is going on.** `vision conductor status`, and Activity in the apps, show it at any time: what needs you, what is at
+work and what is done, along with other chats that are replying or wait for you, their agents, and your watches,
+reminders and scheduled prompts.
+
+To do without it, set `enabled = false` under `[conductor]` in config.toml and restart Vision. The chat goes from the
+list; its conversation and notebook stay on disk, and are there again when you turn it back on.
+
 ### Several accounts: more logins, and API keys
 
 A provider's CLI knows one login. Vision can keep more beside it (`vision/accounts.py`), and each chat runs on
@@ -871,7 +923,7 @@ every key the app answers to; the menu's are fixed, the dictation keys can be ch
 
 The iPhone app's Settings › Notifications does the same for the phone. It says whether iOS lets Vision notify
 and sends a test. It has a switch for each kind a computer sends (reminders, scheduled tasks, chats waiting on
-you, watchers and goals, scouts, and long replies: one that took 20 seconds or more, off unless turned on), how long a
+you, watchers and goals, scouts, Conductor, and long replies: one that took 20 seconds or more, off unless turned on), how long a
 waiting chat waits before the phone is told (else `[push] ask_after`), whether those break through a Focus (Time
 Sensitive), whether the words show on the Lock Screen (hidden, the buttons go too), quiet hours (delivered silently,
 or held and sent when they end, reminders and watches too, waiting chats let through or not; held ones are kept in `push_held.json`
@@ -1204,6 +1256,7 @@ vision/grok.py     Grok CLI headless driver (streaming-json, sessions, usage)
 vision/conversation.py  tool-free Claude voice conversation and delegation loop
 vision/delegation.py    structured task/result contracts and the silent worker prompt
 vision/crew.py     a chat's agents: work that outlives the reply it was started from, on a branch of its own, and comes back as a report
+vision/conductor.py    Conductor, the one chat that runs the rest: its notebook, the overview of everything going on, what its model is told
 vision/chatagents.py    `vision agent` where there is no `vision serve` behind the chat: the run, its row in the chat and its report
 vision/weather.py  Apple WeatherKit client: signed tokens, geocoding, the spoken report the voice loop prefetches
 vision/models.py   shared model catalogue, provider routing, effort capabilities
