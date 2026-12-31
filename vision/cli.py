@@ -5557,7 +5557,7 @@ def conductor_places(words: list[str] = typer.Argument(None, help="A name, anoth
         print(f"no project it knows is called {asked}. Folders beside the known ones that may be it (add one with `vision conductor place add <folder>`):")
         print("\n".join(f"  {folder}" for folder in near))
         return
-    raise SystemExit(f"no project is called {asked}, and no folder beside the known ones is either")
+    print(f"no project is called {asked}, and no folder beside the known ones is either")  # an answer, not a failure
 
 
 place_app = typer.Typer(help="Add a project to what Conductor knows, correct one, or forget one.")

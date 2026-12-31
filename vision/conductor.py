@@ -1290,9 +1290,8 @@ class Conductor:
                    "question": t.get("question"), "result": r,
                    "reported_before": bool(j.get("told"))}
             data.append({k: v for k, v in row.items() if v not in (None, "", {}, [], False)})
-        lines = [stop_line(t) for t in due]
-        head = "Agent " + lines[0][0] if len(lines) == 1 else (
-            f"{len(lines)} agents are back: " + " · ".join(line if failed else line.split(": ", 1)[0] for line, failed in lines))
+        # Only who is back: what came of it is what the reply right under this line is about.
+        head = ("Agent " if len(due) == 1 else f"{len(due)} agents are back: ") + " · ".join(stop_line(t, brief=True)[0] for t in due)
         tail = [FROM_VISION]
         if any(not t.get("question") for t in due):
             tail.append(CHECK)

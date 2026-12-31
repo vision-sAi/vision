@@ -609,7 +609,7 @@ class JobTests(_Conducts):
             t = self.job(hub, self.site, "Menu", "Fix the menu on phones")
             await self.turns(hub, 1)
             text = strip_status(hub.conductor.chat.brain.asked[0])
-            self.assertEqual(unwrap_turn(text), ("note", "Agent “Menu” finished: Added the endpoint."))
+            self.assertEqual(unwrap_turn(text), ("note", "Agent “Menu” finished"), "what came of it is in the reply under this line")
             row, = conductor.data_in(text)
             self.assertEqual((row["agent"], row["project"], row["asked"], row["folder"], row["branch"]),
                              (t["id"], "Website", "Fix the menu on phones", str(self.site), t["branch"]))
@@ -1934,7 +1934,8 @@ class CommandTests(unittest.TestCase):
         near = {"/conductor/places?q=budget": [], "/conductor/places/beside?q=budget": {"folders": ["/code/budget"]}}
         self.assertIn("/code/budget", self.run_it("places", "budget", answers=near)[0].output)
         out = self.run_it("places", "budget", answers={**near, "/conductor/places/beside?q=budget": {"folders": []}})[0]
-        self.assertNotEqual(out.exit_code, 0)
+        self.assertIn("no project is called budget", out.output)
+        self.assertEqual(out.exit_code, 0)  # an answer, not a failure: the chat would show it as a command that failed
 
     def test_bare_it_opens_the_chat_only_where_somebody_is(self):
         out, asked, joined = self.run_it(answers={"/conductor/status": {"text": "Needs you"}})

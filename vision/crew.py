@@ -676,10 +676,12 @@ def report_text(a: dict) -> str:
     return "\n".join(lines)
 
 
-def stop_line(t: dict) -> tuple[str, bool]:
-    """One line on an agent that stopped, and whether it failed."""
+def stop_line(t: dict, brief: bool = False) -> tuple[str, bool]:
+    """One line on an agent that stopped, and whether it failed. `brief`: only which one and how it ended."""
     r = t.get("last_result") or {}
     name, how = f"“{t.get('title') or t['id']}”", ended(t)
+    if brief:
+        return f"{name} " + ("has a question" if t.get("question") else {"failed": "couldn't finish", "stopped": f"was {t.get('error')}"}.get(how, "finished")), how == "failed"
     if t.get("question"):
         return f"{name} has a question: {_cut(t['question'], 240)}", False
     if how == "failed":
