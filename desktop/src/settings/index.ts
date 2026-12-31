@@ -52,6 +52,8 @@ export interface SettingsHost {
   /** Say a line in Vision's voice through this computer's speakers; resolves when it has been said. */
   speak(text: string): Promise<void>;
   hasTray(): boolean;
+  /** Whether this Vision has a Conductor. */
+  conductor(): boolean;
   applyAppearance(): void;
   /** The model picker the composer uses, anchored to `anchor`. */
   modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => Promise<Json>, pick: (model: string, effort: string, label: string) => void): void;

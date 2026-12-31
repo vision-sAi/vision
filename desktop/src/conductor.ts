@@ -1,0 +1,443 @@
+// Conductor: the one chat that runs the rest. The server says how everything stands in one object (`hello.conductor`,
+// then `conductor` frames), as items in four lists: what needs the user, what's at work, what waits in the background
+// and what's done. This module keeps it, and draws its row over the sidebar and the cards under its replies; activity.ts
+// draws the panel beside the chat. A server without it sends none, and nothing here shows.
+
+import { icon } from "./icons";
+import { Json, el } from "./render";
+
+export interface ConductorHost {
+  http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
+  /** What this window calls the computer Vision runs on, "" when that is this one. */
+  elsewhere: () => string;
+  openChat: (chat: string) => void;
+  /** Put an example into the message box, to be read over and sent. */
+  write: (text: string) => void;
+  /** What it stands at changed: the row, the panel and the tray follow. */
+  changed: () => void;
+  /** Its transcript again: a card was settled elsewhere, and the server knows how. */
+  reload: () => void;
+}
+
+/** What to do with an item's page: opened by a card, drawn by the panel (activity.ts). */
+interface Opener { item: (id: string, stub?: Json) => void; changes: (item: Json) => void }
+
+let host: ConductorHost;
+let opener: Opener;
+let now: Json | null = null;
+let offline = false;
+
+const doing = new Map<string, string>();    // item → which of its buttons is at work ("merge", "option:Follow the phone")
+const refused = new Map<string, { key: string; why: string; was: string }>(); // item → which didn't go through, and why
+/** What was done here and the server hasn't said yet: how it ended, or "later". It holds until the item moves on. */
+const said = new Map<string, { how: string; was: string }>();
+const typed = new Map<string, string>();    // item → an answer being written in words
+const writing = new Set<string>();          // items whose box for that is open
+const reopened = new Set<string>();         // put off, and taken up again here
+
+export const setHost = (h: ConductorHost) => { host = h; };
+export const setOpener = (o: Opener) => { opener = o; };
+
+// ---------------------------------------------------------------- how it stands
+
+export const on = (): boolean => !!now;
+export const chat = (): string => now?.chat ?? "";
+export const is = (id: string | null | undefined): boolean => !!id && id === now?.chat;
+export const isOffline = (): boolean => offline;
+/** The computer it runs on by name, "" when that is this one. */
+export const elsewhere = (): string => host.elsewhere();
+
+/** An item as its kind is dealt with, those settled a moment ago left out. */
+export function list(which: "needs" | "working" | "background" | "done"): Json[] {
+  const all: Json[] = now?.[which] ?? [];
+  if (which !== "needs") return all;
+  const left = all.filter((i) => { const s = saidOf(i); return !s || s === "later"; });
+  return [...left.filter((i) => !putOff(i)), ...left.filter(putOff)];
+}
+
+export const live = (id: string): Json | undefined =>
+  ["needs", "working", "background", "done"].flatMap((k) => (now?.[k] ?? []) as Json[]).find((i) => i.id === id);
+
+export const putOff = (i: Json): boolean => !!i.later || saidOf(i) === "later";
+
+export function counts(): { needs: number; working: number } {
+  if (!now) return { needs: 0, working: 0 };
+  // The server's count, less what was dealt with here since it sent it.
+  const since = ((now.needs ?? []) as Json[]).filter((i) => !i.later && saidOf(i)).length;
+  return { needs: Math.max(0, (now.counts?.needs ?? 0) - since), working: now.counts?.working ?? 0 };
+}
+
+export const needsText = (n: number): string => (n ? `${n} need${n === 1 ? "s" : ""} you` : "");
+export function summary(): string {
+  const c = counts();
+  return [needsText(c.needs), c.working && `${c.working} working`].filter(Boolean).join(" · ");
+}
+
+const stamp = (i?: Json) => (i ? JSON.stringify([i.state, i.at, i.text]) : "");
+function saidOf(i: Json): string {
+  const s = said.get(i.id), l = live(i.id);
+  if (s && l && s.was !== stamp(l)) { said.delete(i.id); return ""; }  // it has moved on since
+  return s?.how ?? "";
+}
+
+/** How an item was settled here, while the server hasn't said: "Merged", "Put away". */
+export const settledAs = (i: Json): string => { const s = saidOf(i); return s === "later" ? "" : s; };
+export const writingTo = (id: string): boolean => writing.has(id);
+
+/** The server's word on everything; null: this Vision has no Conductor. */
+export function take(next: Json | null) {
+  const before = now;
+  now = next?.chat ? next : null;
+  if (!now || before?.chat !== now.chat) { for (const m of [doing, refused, said, typed] as Map<string, unknown>[]) m.clear(); writing.clear(); reopened.clear(); }
+  if (!now) return;
+  const open = new Set<string>(((now.needs ?? []) as Json[]).map((i) => i.id));
+  const settled = before?.chat === now.chat ? ((before!.needs ?? []) as Json[]).filter((i) => !open.has(i.id)) : [];
+  for (const i of settled) { refused.delete(i.id); typed.delete(i.id); writing.delete(i.id); reopened.delete(i.id); }
+  for (const [id, r] of refused) if (r.was !== stamp(live(id))) refused.delete(id);  // it has moved on: that no longer holds
+  // Settled from another window or the phone: only the transcript's own copy of a card says how.
+  if (settled.some((i) => !live(i.id) && !said.has(i.id) && document.querySelector(`.cond-card[data-id="${CSS.escape(i.id)}"]`))) host.reload();
+}
+
+/** Another computer is coming on: nothing of this one's is kept. */
+export function forget() { take(null); }
+
+export function setOffline(value: boolean) {
+  if (offline === value) return;
+  offline = value;
+  refreshCards();
+}
+
+// ---------------------------------------------------------------- words
+
+const sentence = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : "");
+
+/** "Website: Login bug". A question that is its own title goes by its place alone. */
+export function nameOf(i: Json): string {
+  const own = i.title && i.title !== i.text ? i.title : "";
+  return [i.place, own].filter(Boolean).join(": ") || (i.kind === "question" ? "A question for you" : i.title || "Untitled");
+}
+
+/** Its state for the dot by it: green to merge, amber when it asks or couldn't finish, violet at work, else grey. */
+export const toneOf = (i: Json): string =>
+  i.state === "merge" ? "ready" : ["question", "asking", "failed"].includes(i.state) ? "ask" : i.state === "working" ? "busy" : "idle";
+
+export const stateWord = (i: Json): string => ({
+  merge: "Ready to merge", question: "Has a question for you", failed: "Couldn't finish", asking: "Waits for your answer", working: "Working",
+  queued: "Waits its turn", usage: "Out of usage", watching: "Watching", scheduled: "Coming up", done: "Done", merged: "Merged", stopped: "Stopped",
+} as Record<string, string>)[i.state] ?? "";
+
+/** Why a request didn't go through, as a sentence. */
+export function why(e: unknown): string {
+  const text = String(e).replace(/^Error: /, "").replace(/^not (landed|merged): /i, "Not merged: ").trim();
+  if (/error sending request|timed out|connection (closed|refused|reset)|Not paired/i.test(text)) return `Couldn't reach ${host.elsewhere() || "Vision"}. Try again.`;
+  if (/^HTTP 404/.test(text)) return "It isn't there any more.";
+  return sentence(/[.!?]$/.test(text) ? text : `${text}.`);
+}
+
+export function files(f: Json | null | undefined): HTMLElement | null {
+  if (!f?.n) return null;
+  const box = el("span", "cond-files");
+  box.append(`${f.n} file${f.n === 1 ? "" : "s"}`);
+  if (f.added) box.append(el("span", "add", `+${f.added}`));
+  if (f.removed) box.append(el("span", "del", `−${f.removed}`));
+  return box;
+}
+
+/** The mark before its name: another chat's is a bubble, the rest a dot in its state's colour. */
+export function dot(i: Json): Element {
+  if (i.kind === "chat") return icon("MessageSquare", 13);
+  const d = el("span", "cond-dot");
+  d.setAttribute("aria-hidden", "true");
+  return d;
+}
+
+// ---------------------------------------------------------------- acting on an item
+
+export const busy = (id: string): string => doing.get(id) ?? "";
+/** Why the last thing asked of it didn't go through; `key`: only if that was this button. */
+export const refusal = (id: string, key = ""): string => { const r = refused.get(id); return r && (!key || r.key === key) ? r.why : ""; };
+
+/** Do something with an item: its button turns while it goes, and a refusal stays by it in words. */
+export async function act(i: Json, key: string, call: () => Promise<any>, how = ""): Promise<any> {
+  if (doing.has(i.id)) return undefined;
+  doing.set(i.id, key);
+  refused.delete(i.id);
+  host.changed();
+  let out: any;
+  try {
+    out = (await call()) ?? true;
+    if (how) said.set(i.id, { how, was: stamp(live(i.id)) });
+  } catch (e) {
+    refused.set(i.id, { key, why: why(e), was: stamp(live(i.id)) });
+  }
+  doing.delete(i.id);
+  host.changed();
+  return out;
+}
+
+const at = (i: Json) => `chats/${i.chat}/agents/${i.agent}`;
+export const merge = (i: Json) => act(i, "merge", () => host.http("POST", `${at(i)}/merge`, undefined, {}), "Merged");
+export const stop = (i: Json) => act(i, "stop", () => host.http("POST", `${at(i)}/stop`, undefined, {}));
+export const close = (i: Json) => act(i, "close", () => host.http("POST", `${at(i)}/close`, undefined, {}), "Put away");
+export const later = (i: Json) => { reopened.delete(i.id); return act(i, "later", () => host.http("POST", "conductor/later", undefined, { id: i.id, on: true }), "later"); };
+export const again = (i: Json) => act(i, "again", () => host.http("POST", `${at(i)}/tell`, undefined, { text: "Try again: pick up where you left off and finish what you were asked to do." }), "Trying again");
+const questionId = (i: Json) => encodeURIComponent(String(i.id).replace(/^question:/, ""));
+export const dismiss = (i: Json) => act(i, "dismiss", () => host.http("POST", `conductor/questions/${questionId(i)}/dismiss`), "Closed");
+export async function answer(i: Json, text: string, key: string) {
+  const ok = await act(i, key, () => host.http("POST", `conductor/questions/${questionId(i)}/answer`, undefined, { text }), `Answered: ${text}`);
+  if (ok) { typed.delete(i.id); writing.delete(i.id); }
+  return ok;
+}
+
+/** A button that says what it is doing while it does it. */
+export function button(i: Json, key: string, label: string, run: () => void, o: { cls?: string; going?: string; title?: string } = {}): HTMLButtonElement {
+  const at = busy(i.id), mine = at === key;
+  const b = el("button", "cond-btn" + (o.cls ? ` ${o.cls}` : "") + (mine ? " going" : ""), mine ? o.going ?? label : label) as HTMLButtonElement;
+  b.type = "button";
+  b.dataset.key = key;
+  if (mine) { b.prepend(el("span", "cond-ring")); b.setAttribute("aria-busy", "true"); }
+  b.disabled = !!at || offline;
+  b.title = offline ? "Not connected" : o.title ?? "";
+  b.onclick = (e) => { e.stopPropagation(); run(); };
+  return b;
+}
+
+/** What an item that waits for the user can be answered with: the same buttons on its card and on its page. */
+export function choices(i: Json, o: { page?: boolean } = {}): HTMLElement[] {
+  const row = el("div", "cond-acts"), out: HTMLElement[] = [row];
+  const wait = () => { if (!putOff(i)) row.append(button(i, "later", "Not yet", () => later(i), { cls: "quiet", going: "Not yet", title: "Leave it for now. It stays in Activity" })); };
+  if (i.state === "merge") {
+    row.append(button(i, "merge", refusal(i.id, "merge") ? "Try again" : "Merge", () => merge(i), { cls: "go", going: "Merging…", title: "Bring its work into the folder" }),
+      button(i, "changes", "See the changes", () => opener.changes(i)));
+    wait();
+  } else if (i.state === "failed") {
+    if (i.agent) row.append(button(i, "again", "Try again", () => again(i), { cls: "lead", going: "Trying again…", title: "The worker picks up where it left off" }));
+    if (!o.page && i.agent) row.append(button(i, "open", "See what happened", () => opener.item(i.id, i)));
+    if (i.agent) row.append(button(i, "close", "Put it away", () => close(i), { cls: "quiet", going: "Putting it away…", title: "Done with it. Its work so far stays on its branch" }));
+  } else if (i.state === "question") {
+    const options: Json[] = i.options ?? [];
+    const own = writing.has(i.id) || !options.length;
+    // One that explains itself needs a line of its own; bare words sit side by side.
+    const rows = options.some((x) => x.detail);
+    row.classList.toggle("stacked", rows);
+    options.forEach((x, n) => {
+      const b = button(i, `option:${x.label}`, x.label, () => void answer(i, x.label, `option:${x.label}`), { cls: rows ? "option" : n ? "" : "lead" });
+      if (rows && x.detail) b.append(el("span", "cond-detail", x.detail));
+      row.append(b);
+    });
+    const tail = rows ? el("div", "cond-acts") : row;
+    if (rows) out.push(tail);
+    if (options.length) {
+      const b = button(i, "own", "Something else", () => { own ? writing.delete(i.id) : writing.add(i.id); host.changed(); focusIn(i.id, own ? '[data-key="own"]' : ".cond-own textarea"); });
+      b.setAttribute("aria-expanded", String(own));
+      tail.append(b);
+    }
+    if (!putOff(i)) tail.append(button(i, "later", "Not yet", () => later(i), { cls: "quiet", going: "Not yet", title: "Leave it for now. It stays in Activity" }));
+    if (o.page) tail.append(button(i, "dismiss", "Never mind", () => dismiss(i), { cls: "quiet", going: "Closing…", title: "Close the question without an answer" }));
+    // With nothing to pick from, the box comes first and the rest under it.
+    if (own) options.length ? out.push(ownWords(i)) : out.unshift(ownWords(i));
+  } else if (i.state === "asking") {
+    row.append(button(i, "chat", "Open the chat", () => host.openChat(i.chat), { cls: "lead" }));
+    wait();
+  }
+  return out;
+}
+
+/** An answer in the user's own words. */
+function ownWords(i: Json): HTMLElement {
+  const form = el("form", "cond-own") as HTMLFormElement;
+  const box = el("textarea") as HTMLTextAreaElement;
+  box.rows = 1;
+  box.placeholder = "Your answer";
+  box.setAttribute("aria-label", `Your answer: ${i.text || nameOf(i)}`);
+  box.value = typed.get(i.id) ?? "";
+  const send = button(i, "words", "", () => form.requestSubmit(), { cls: "lead send" });
+  if (busy(i.id) !== "words") send.append(icon("ArrowUp", 15));
+  send.setAttribute("aria-label", "Send your answer");
+  const sync = () => {
+    typed.set(i.id, box.value);
+    send.disabled = !box.value.trim() || !!busy(i.id) || offline;
+    box.style.height = "auto";
+    box.style.height = `${Math.min(box.scrollHeight, 140)}px`;
+  };
+  box.disabled = !!busy(i.id);
+  box.addEventListener("input", sync);
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+    else if (e.key === "Escape" && i.options?.length) { e.preventDefault(); e.stopPropagation(); writing.delete(i.id); host.changed(); focusIn(i.id, '[data-key="own"]'); }
+  });
+  form.onsubmit = (e) => { e.preventDefault(); const text = box.value.trim(); if (text && !offline) void answer(i, text, "words"); };
+  form.append(box, send);
+  requestAnimationFrame(sync);
+  return form;
+}
+
+// ---------------------------------------------------------------- keeping the focus
+// Cards and rows are drawn afresh as they change. Whoever was on one of their buttons stays there; when it has gone (the
+// work was merged), they stay on what stands in its place, not at the top of the window.
+
+export interface Held { id: string; key: string; from: number; to: number; inside: string }
+
+export function holdFocus(): Held | null {
+  const a = document.activeElement as HTMLElement | null, card = a?.closest<HTMLElement>("[data-id]");
+  if (!a || !card || !(card.classList.contains("cond-card") || card.closest(".activity"))) return null;
+  const t = a instanceof HTMLTextAreaElement ? a : null;
+  return { id: card.dataset.id!, key: t ? "textarea" : a.dataset.key ?? "", from: t?.selectionStart ?? 0, to: t?.selectionEnd ?? 0, inside: card.closest(".activity") ? ".activity" : ".transcript" };
+}
+
+export function restoreFocus(h: Held | null) {
+  if (!h || (document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected)) return;
+  const cards = [...document.querySelectorAll<HTMLElement>(`${h.inside} [data-id="${CSS.escape(h.id)}"]`)], card = cards[cards.length - 1];
+  if (!card) return;
+  const same = h.key === "textarea" ? card.querySelector<HTMLElement>("textarea") : h.key ? card.querySelector<HTMLElement>(`[data-key="${CSS.escape(h.key)}"]`) : null;
+  const to = same && !(same as HTMLButtonElement).disabled ? same : card.querySelector<HTMLElement>(".cond-line") ?? card;
+  if (to === card) card.tabIndex = -1;
+  to.focus({ preventScroll: true });
+  if (to instanceof HTMLTextAreaElement) to.setSelectionRange(h.from, h.to);
+}
+
+function focusIn(id: string, what: string) {
+  const inPanel = !!document.activeElement?.closest(".activity");
+  const all = [...document.querySelectorAll<HTMLElement>(`${inPanel ? ".activity" : ".transcript"} [data-id="${CSS.escape(id)}"] ${what}`)];
+  (all[all.length - 1] ?? document.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"] ${what}`))?.focus();
+}
+
+// ---------------------------------------------------------------- the cards under its replies
+
+const drawn = new WeakMap<HTMLElement, { copy: Json; sig: string }>();
+
+/** A card as its reply carries it. It is drawn by refreshCards, and again whenever how it stands changes. */
+export function card(copy: Json): HTMLElement {
+  const box = el("div", "cond-card");
+  box.dataset.id = copy.id;
+  drawn.set(box, { copy, sig: "" });
+  drawCard(box, false);
+  return box;
+}
+
+/** Every card on screen, as things stand now. The same job reported on twice is dealt with where it came up last. */
+export function refreshCards() {
+  const all = [...document.querySelectorAll<HTMLElement>("#transcript .cond-card")];
+  if (!all.length) return;
+  const last = new Map(all.map((c) => [c.dataset.id, c]));
+  const held = holdFocus();
+  for (const c of all) drawCard(c, last.get(c.dataset.id) !== c);
+  restoreFocus(held);
+}
+
+interface Stand { open: boolean; item: Json; text: string; glyph: "Check" | "X" | "Clock" | "ChevronDown" | "ring" }
+
+/** How a card stands: from the server's live word when it has one, else from the reply's own copy. */
+function standing(copy: Json, older: boolean): Stand {
+  const now = live(copy.id), item = now ? { ...copy, ...now } : copy;
+  const here = saidOf(item);
+  const line = (text: string, glyph: Stand["glyph"] = "Check"): Stand => ({ open: false, item, text, glyph });
+  if (older && !copy.settled) return line("More on this below", "ChevronDown");
+  if (here && here !== "later") return line(here, here === "Trying again" ? "ring" : "Check");
+  const waits = ["merge", "question", "failed", "asking"].includes(item.state);
+  if (copy.settled && !(now && waits)) return line(copy.settled, /^(closed|stopped)/i.test(copy.settled) ? "X" : "Check");
+  if (waits) return putOff(item) && !reopened.has(copy.id) ? line("Not yet", "Clock") : { open: true, item, text: "", glyph: "Check" };
+  if (["working", "queued", "usage"].includes(item.state)) return line(item.state === "working" ? item.line || "Working" : item.line || stateWord(item), item.state === "working" ? "ring" : "Clock");
+  return line(stateWord(item) || "Done", item.state === "stopped" ? "X" : "Check");
+}
+
+function drawCard(box: HTMLElement, older: boolean) {
+  const d = drawn.get(box);
+  if (!d) return;
+  const s = standing(d.copy, older), i = s.item;
+  const sig = JSON.stringify([s, busy(i.id), refusal(i.id), offline, writing.has(i.id)]);
+  if (d.sig === sig) return;
+  const was = d.sig ? box.classList.contains("open") : s.open;
+  d.sig = sig;
+  box.className = `cond-card tone-${toneOf(i)}` + (s.open ? " open" : "") + (was && !s.open ? " settling" : "");
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", `${nameOf(i)}: ${s.open ? stateWord(i) : s.text}`);
+  if (s.open) {
+    const head = el("div", "cond-head"), count = files(i.files);
+    head.append(dot(i), el("span", "cond-name", nameOf(i)));
+    if (count) head.append(count);
+    box.replaceChildren(head);
+    const text = i.text || i.line;
+    if (text) box.append(el("div", "cond-text", text));
+    if (refusal(i.id)) box.append(refusalLine(i.id));
+    box.append(...choices(i));
+    return;
+  }
+  // Settled: one quiet line, which still opens the job it was about.
+  const line = el(i.agent ? "button" : "div", "cond-line");
+  if (i.agent) (line as HTMLButtonElement).onclick = () => opener.item(i.id.startsWith("job:") ? i.id : `job:${i.chat}/${i.agent}`, i.id.startsWith("job:") ? i : undefined);
+  else line.tabIndex = -1;
+  const how = el("span", "cond-how", s.text);
+  line.append(s.glyph === "ring" ? el("span", "cond-ring") : icon(s.glyph, 13), el("span", "cond-name", nameOf(i)), how);
+  line.title = `${nameOf(i)}: ${s.text}`;
+  box.replaceChildren(line);
+  if (s.text !== "Not yet") return;
+  // Put off, not gone: what it came with is a click away.
+  if (i.state === "merge") box.append(button(i, "merge", "Merge", () => merge(i), { cls: "small", going: "Merging…" }));
+  else box.append(button(i, "reopen", i.state === "question" ? "Answer" : "Open", () => { reopened.add(i.id); refreshCards(); }, { cls: "small" }));
+  if (refusal(i.id)) box.append(refusalLine(i.id));
+}
+
+export function refusalLine(id: string): HTMLElement {
+  const no = el("div", "cond-no");
+  no.setAttribute("role", "alert");
+  no.append(icon("CircleAlert", 14), el("span", "", refusal(id)));
+  return no;
+}
+
+// ---------------------------------------------------------------- its row, over everything in the sidebar
+
+export function drawRow(row: HTMLElement, o: { active: boolean; summary?: Json; unread: boolean; draft: boolean }) {
+  row.hidden = !now;
+  if (!now) return;
+  const c = counts(), replying = !!o.summary?.busy && !o.summary?.background, asks = !!o.summary?.waiting;
+  const sub = [replying && "Replying", c.working && `${c.working} working`].filter(Boolean).join(" · ") || "All quiet";
+  const needs = asks ? "Asks you something" : needsText(c.needs);
+  const sig = JSON.stringify([o.active, sub, needs, o.unread, o.draft]);
+  row.classList.toggle("active", o.active);
+  if (row.dataset.sig === sig) return;
+  row.dataset.sig = sig;
+  const tile = el("span", "cond-tile"), text = el("span", "cond-row-text"), top = el("span", "cond-row-name", "Conductor"), under = el("span", "cond-row-sub");
+  tile.append(icon("Waypoints", 17));
+  if (o.unread) top.append(el("span", "dot unread-dot"));
+  if (o.draft && !o.active) under.append(el("span", "chat-draft", "Draft"));
+  under.append(sub);
+  text.append(top, under);
+  row.replaceChildren(tile, text);
+  row.classList.toggle("unread", o.unread);
+  if (needs) row.append(el("span", "cond-row-needs", needs));
+  row.setAttribute("aria-label", ["Conductor", needs, sub, o.unread && "unread reply", o.draft && "draft"].filter(Boolean).join(", "));
+  if (o.active) row.setAttribute("aria-current", "page"); else row.removeAttribute("aria-current");
+}
+
+// ---------------------------------------------------------------- the first open
+
+let places: { of: string; list: Json[] } = { of: "", list: [] };
+
+/** What it is for, and a few things to ask. With places it knows, they're about one of the user's own. */
+export function welcome(): HTMLElement {
+  const box = el("div", "cond-hello"), tile = el("span", "cond-tile big"), tries = el("div", "cond-tries");
+  tile.append(icon("Waypoints", 30));
+  box.append(tile, el("h2", "", "Ask for anything"),
+    el("p", "", "Conductor hands the work out, in any of your projects, checks what comes back, and tells you when something needs you."), tries);
+  const fill = () => {
+    const name = places.of === chat() ? places.list.find((p) => p.name)?.name : "";
+    tries.replaceChildren(...[
+      name ? `Where did we leave off in ${name}?` : "What have I been working on this week?",
+      name ? `Run the tests in ${name} and fix what fails` : "Find a project of mine whose tests fail, and fix them",
+      "Every weekday at 8, tell me what needs me",
+    ].map((text) => {
+      const b = el("button", "cond-try");
+      b.append(el("span", "", text), icon("ArrowUp", 14));
+      b.title = "Puts it in the message box";
+      b.onclick = () => host.write(text);
+      return b;
+    }));
+  };
+  fill();
+  if (places.of !== chat()) {
+    const of = chat();
+    host.http("GET", "conductor/places").then((l) => { places = { of, list: Array.isArray(l) ? l : [] }; if (box.isConnected && of === chat()) fill(); }).catch(() => {});
+  }
+  return box;
+}

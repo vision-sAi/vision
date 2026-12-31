@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tauri::menu::{Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -685,6 +686,8 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let search = item("search", "Search Chats", "CmdOrCtrl+K")?;
     let find = item("find", "Find in Chat", "CmdOrCtrl+F")?;
     let sidebar = item("toggle_sidebar", "Toggle Sidebar", "CmdOrCtrl+B")?;
+    // Off until the page says this Vision has one (`set_conductor`).
+    let conductor = MenuItemBuilder::with_id("conductor", "Conductor").accelerator("CmdOrCtrl+J").enabled(false).build(app)?;
     let board = item("agents", "All Activity", "CmdOrCtrl+Shift+A")?;
     let coming = item("scheduled", "Coming Up", "CmdOrCtrl+Shift+L")?;
     let usage = item("usage", "Usage", "CmdOrCtrl+Shift+U")?;
@@ -694,7 +697,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
     let mut file = SubmenuBuilder::new(app, "File").item(&new_chat).separator().item(&connect);
     let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().separator().item(&find).build()?;
-    let view = SubmenuBuilder::new(app, "View").item(&board).item(&coming).item(&usage).separator().item(&sidebar).item(&search).separator().fullscreen().build()?;
+    let view = SubmenuBuilder::new(app, "View").item(&conductor).item(&board).item(&coming).item(&usage).separator().item(&sidebar).item(&search).separator().fullscreen().build()?;
     let chat = SubmenuBuilder::new(app, "Chat").item(&model).item(&stop).separator().item(&terminal).build()?;
     let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?;
 
@@ -1020,11 +1023,12 @@ fn install_kind() -> &'static str {
 }
 
 /// Whether closing the window leaves Vision in the tray (Settings; on unless switched off), and the tray's
-/// status line, when there is a tray to keep it in.
+/// status line and activity item, when there is a tray to keep them in.
 struct Tray {
     keep: AtomicBool,
     present: AtomicBool,
     status: Mutex<Option<MenuItem<tauri::Wry>>>,
+    board: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
 
 fn show_window(app: &AppHandle) {
@@ -1065,6 +1069,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
         .build(app)?;
     let state = app.state::<Tray>();
     *state.status.lock().unwrap() = Some(status);
+    *state.board.lock().unwrap() = Some(board);
     state.present.store(true, Ordering::SeqCst);
     Ok(())
 }
@@ -1079,6 +1084,27 @@ fn set_tray_status(app: AppHandle, tray: State<'_, Tray>, text: String) {
     if let Some(icon) = app.tray_by_id("vision") {
         let _ = icon.set_tooltip(Some(if text.is_empty() { "Vision".to_string() } else { format!("Vision · {text}") }));
     }
+}
+
+/// Whether the Vision this window talks to has a Conductor: then its menu item works, and what was All Activity is the
+/// panel beside its chat.
+#[tauri::command]
+fn set_conductor(app: AppHandle, tray: State<'_, Tray>, on: bool) {
+    let label = if on { "Activity" } else { "All Activity" };
+    if let Some(item) = menu_item(&app, "conductor") {
+        let _ = item.set_enabled(on);
+    }
+    if let Some(item) = menu_item(&app, "agents") {
+        let _ = item.set_text(label);
+    }
+    if let Some(item) = tray.board.lock().unwrap().as_ref() {
+        let _ = item.set_text(label);
+    }
+}
+
+/// An item of the menu bar, by its id.
+fn menu_item(app: &AppHandle, id: &str) -> Option<MenuItem<tauri::Wry>> {
+    app.menu()?.items().ok()?.iter().find_map(|m| m.as_submenu()?.get(id)?.as_menuitem().cloned())
 }
 
 /// Settings' "Keep running in the tray": whether closing the window only hides it.
@@ -1099,7 +1125,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(Link::default())
         .manage(dictation::Session::default())
-        .manage(Tray { keep: AtomicBool::new(true), present: AtomicBool::new(false), status: Mutex::new(None) })
+        .manage(Tray { keep: AtomicBool::new(true), present: AtomicBool::new(false), status: Mutex::new(None), board: Mutex::new(None) })
         .on_window_event(|window, event| {
             // Closed with a tray to go to, the window only hides: replies, agents and their notifications go on.
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -1128,9 +1154,12 @@ pub fn run() {
             if let Err(e) = tray(app.handle()) {
                 eprintln!("no tray icon: {e}");
             }
+            // A click on a notification brings the window up; the page opens the chat it was about (main.ts).
+            let handle = app.handle().clone();
+            let _ = app.notification().on_action(move |_| show_window(&handle));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, open_file, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe, dictation::voice_open, dictation::voice_key])
+        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, open_file, set_tray_status, set_conductor, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe, dictation::voice_open, dictation::voice_key])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

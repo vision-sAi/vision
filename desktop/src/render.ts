@@ -32,6 +32,7 @@ export interface Msg {
   durationMs?: number;
   tools: Tool[];
   agents: Agent[];
+  cards?: Json[];           // Conductor's: the jobs and questions this reply was about (conductor.ts)
   agentsAside?: boolean;    // its turn still runs, so its agents show in the working card (working.ts) and not here
   from?: number;            // the part of a running reply after a message sent into it: how many characters came before
   images?: string[];
@@ -48,6 +49,7 @@ export interface MsgActions {
   stopShell?: () => void;
   editable?: (m: Msg) => boolean;          // a sent message that can be edited and sent again…
   resend?: (m: Msg, text: string) => void; // …as a new chat branched from it
+  card?: (item: Json) => HTMLElement;      // one of Conductor's cards, under the reply it belongs to
 }
 
 export const el = (tag: string, cls = "", text = "") => {
@@ -602,6 +604,11 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
       e.append(b);
     }
     box.append(e);
+  }
+  if (!live && m.cards?.length && actions.card) {
+    const cards = el("div", "cond-cards");
+    cards.append(...m.cards.map(actions.card));
+    box.append(cards);
   }
   if (!live && (m.text || m.error)) {
     const bar = el("div", "actions");
