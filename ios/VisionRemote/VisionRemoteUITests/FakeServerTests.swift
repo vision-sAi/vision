@@ -3189,9 +3189,16 @@ final class FakeServerTests: XCTestCase {
     func testConductorsScreensInEveryLook() throws {
         let now = Date().timeIntervalSince1970
         let title = "Rework how the shopping list is put together when two recipes ask for the same thing"
-        let many: [[String: Any]] = (0..<18).map { i in
-            ["id": "job:k0/w\(i)", "place": i % 3 == 0 ? "Recipes app" : "Notes", "title": i == 0 ? title : "Job number \(i)", "state": i > 14 ? "queued" : "working",
-             "began": now - Double(i * 400), "line": i > 14 ? "Waiting its turn" : "Reading list.py"]
+        var many: [[String: Any]] = []
+        for i in 0..<18 {
+            let queued = i > 14
+            var job: [String: Any] = ["id": "job:k0/w\(i)", "kind": "job", "mine": true, "chat": "k0", "agent": "w"]
+            job["place"] = i % 3 == 0 ? "Recipes app" : "Notes"
+            job["title"] = i == 0 ? title : "Job number \(i)"
+            job["state"] = queued ? "queued" : "working"
+            job["line"] = queued ? "Waiting its turn" : "Reading list.py"
+            job["began"] = now - Double(i * 400)
+            many.append(job)
         }
         let looks: [(name: String, style: XCUIDevice.Appearance, extra: [String])] = [
             ("light", .light, []), ("dark", .dark, []),
@@ -3221,7 +3228,7 @@ final class FakeServerTests: XCTestCase {
             shoot(app, "conductor-\(look.name)-job")
             app.buttons["Close"].firstMatch.tap()
             try call("_push", ["type": "conductor", "chat": "k0", "counts": ["needs": 0, "working": 18], "needs": [],
-                               "working": many.map { $0.merging(["kind": "job", "mine": true, "chat": "k0", "agent": "w"]) { $1 } }, "background": [], "done": []])
+                               "working": many, "background": [], "done": []])
             XCTAssertTrue(waitUntilHittable(strip))
             strip.tap()
             XCTAssertTrue(button(app, containing: "Rework how the shopping list").waitForExistence(timeout: 5))
