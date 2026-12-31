@@ -1343,7 +1343,10 @@
     // ------------------------------------------------ the panel
     conductorquiet: { size: "1440,900", ...withConductor({ conductor: QUIET(), chats: [CO({ crew: [] }), ...CHATS], history: { ...HISTORY, co: TALK.slice(2, 4) } }), steps: [
       { wait: 500, check: "nothing going on: the row is calm", fn: () => document.querySelector(".cond-row-sub").textContent === "All quiet" && !document.querySelector(".cond-row-needs") },
-      { check: "and the panel says what will show there", fn: () => panel(".act-empty b").textContent === "Nothing going on" && panel(".act-sum").textContent === "" },
+      { frame: STAND({ needs: [DARK()], working: [], background: [], done: [] }) },
+      { wait: 100, check: "something that waits for the user isn't quiet", fn: () => document.querySelector(".cond-row-sub").textContent === "Nothing running" && document.querySelector(".cond-row-needs").textContent === "1 needs you" },
+      { frame: QUIET() },
+      { wait: 100, check: "and the panel says what will show there", fn: () => panel(".act-empty b").textContent === "Nothing going on" && panel(".act-sum").textContent === "" },
       { run: () => pressIn(panel(".act-empty"), "Add a reminder") },
       { wait: 200, check: "reminders by hand are a click away, and so is the way back", fn: () => document.querySelector("#chat-title").textContent === "Coming up" && visible("#head-back") && !panelShown() },
       { click: "#head-back" },
