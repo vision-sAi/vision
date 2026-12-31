@@ -103,12 +103,13 @@ class Crew(ProjectThreads):
     READ: dict = {}  # a report still owed goes to the chat whether the user has merged its work by then or not (Crews.settled)
 
     def __init__(self, cfg, chat: str, *, workdir: str, base: Callable, on_change: Callable, on_stop: Callable,
-                 limits: SameLogin | None = None, title: Callable[[], str] = str):
+                 limits: SameLogin | None = None, title: Callable[[], str] = str, order: Callable[[dict], dict | None] | None = None):
         project = {"id": f"chat-{chat}", "title": "agents", "goal": "", "workdirs": [workdir], "status": "active",
                    "settings": {"isolation": "worktree", "max_threads": AT_ONCE}}
         super().__init__(cfg, project, folder=CREW_DIR / chat, base=base, on_change=on_change, on_stop=on_stop)
         self.chat, self.title = chat, title
         self.limits = limits or SameLogin()
+        self.order = order  # the plan an agent that ran out goes on with, None to wait (usageorder.py, by its chat's say)
         self.lock_for: Callable = lambda folder: self.land_lock  # one merge at a time into a folder, whichever chat's
 
     def _account(self, model: str) -> str:
@@ -207,6 +208,8 @@ class Crew(ProjectThreads):
             self.limits.clear(self.limits.whose(t), t["model"])  # it was asked for: its plan is tried again, whatever was known
             if (t.get("note") or "").startswith(f"not {self.MERGED}"):
                 self.store.update(t["id"], note="")  # why it couldn't be merged is what it is told to see to
+            if t.get("tried"):
+                self.store.update(t["id"], tried=[])  # …and every plan may be tried again
         told = super().tell(ref, message)
         # Kept for a fresh session (_wait): what it was sent last goes with the old one.
         return self.store.update(told["id"], asked=said) if t is not None and told["id"] == t["id"] else told
@@ -292,7 +295,27 @@ class Crew(ProjectThreads):
         if re.search(r"billing details", error, re.IGNORECASE) or not (scout_limit(error) or plan_spent(error)):
             return False  # (a key without credit has no window that comes back)
         retry = self.limits.spent(thread, error, back_at(getattr(run, "worker", None), error))
+        if self._move(thread, run, kind):
+            return True
         return self._wait(thread, retry, run, kind, self.limits.about(error))
+
+    def _move(self, thread: dict, run=None, kind: str = "") -> bool:
+        """Its chat has it carry on with another plan when one runs out: on that plan's account, in a fresh session handed
+        what it did. False when it waits (the chat's say, or nothing is left to try)."""
+        from vision import usageorder
+        from vision.models import provider_for
+
+        row = self.order(thread) if self.order is not None else None
+        if row is None:
+            return False
+        was = [self.limits.whose(thread), *map(tuple, thread.get("tried") or [])]
+        model = usageorder.model_of(row, provider_for(thread["model"]), thread["model"])
+        self.store.update(thread["id"], account=row.get("account") or "", tried=[list(x) for x in was])
+        moved = ProjectThreads._handoff(self, {**thread, "account": row.get("account") or ""}, model, 0,
+                                        f"its plan ran out of usage, so it goes on with {row['label']}", run, row.get("effort") or "", False, kind)
+        if not moved:
+            self.store.update(thread["id"], account=thread.get("account"), tried=thread.get("tried") or [])
+        return moved
 
     def _handoff(self, thread, model, retry, reason, run=None, effort="", auto=False, kind=""):
         if retry and model == thread["model"]:
@@ -741,11 +764,21 @@ class Crews:
             crew = self.all.get(chat.id)
             if crew is None and make:
                 crew = Crew(self.hub.cfg, chat.id, workdir=chat.workdir, base=lambda: chat.brain.cfg, limits=self.limits, title=lambda: chat.title or "",
-                            on_change=lambda t: self.changed(chat, t), on_stop=lambda t: self.stopped(chat, t))
+                            order=lambda t: self.next_plan(chat, t), on_change=lambda t: self.changed(chat, t), on_stop=lambda t: self.stopped(chat, t))
                 crew.on_halt = lambda t: self.halted(chat, t)
                 crew.lock_for = self._land_lock
                 self.all[chat.id] = crew
         return crew
+
+    def next_plan(self, chat, thread: dict) -> dict | None:
+        """The plan an agent of `chat` that ran out of usage goes on with: the next in the chat's order that it hasn't been
+        on since it was last told something. None: it waits for the reset."""
+        from vision import usageorder
+        from vision.models import provider_for
+
+        provider = provider_for(thread["model"])
+        rows = usageorder.rows_for(self.hub.cfg, chat.when_out, chat.out_rows, provider)
+        return usageorder.next_row(rows, provider, thread.get("account") or "", {tuple(x) for x in thread.get("tried") or []} | self.hub.plans_out())
 
     def _land_lock(self, folder: str) -> threading.Lock:
         return self.hub._land_locks.setdefault(os.path.normcase(os.path.realpath(folder)), threading.Lock())

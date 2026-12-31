@@ -8,7 +8,7 @@ test_push.py takes the real `send` back from REAL_SEND."""
 import tempfile
 from pathlib import Path
 
-from vision import config, crew, liveactivity, projects, push, titles
+from vision import config, crew, liveactivity, projects, push, titles, usageorder
 
 REAL_SEND = push.send
 _DIR = tempfile.TemporaryDirectory(prefix="vision-nopush-")
@@ -21,4 +21,5 @@ liveactivity.TOKENS = Path(_DIR.name) / "live_activity.json"
 config.MACHINE_ID_FILE = Path(_DIR.name) / "machine_id"  # hello and push name one
 projects.STORE_DIR = Path(_DIR.name) / "projects"  # …and off the real projects and threads
 projects.NEW_SCOUTS = True  # no new scout is made any more, but what the ones left do is still tested
+usageorder.STORE = Path(_DIR.name) / "usage_order.json"  # …and off the user's own order of plans
 crew.CREW_DIR = Path(_DIR.name) / "chat-agents"  # …and off the real chats' agents
