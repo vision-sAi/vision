@@ -60,6 +60,10 @@ async def set_scene(request: Request) -> dict:
     body = await request.json()
     scene["chats"] = body.get("chats", [])
     scene["history"] = body.get("history", {})
+    scene["search_context_failure"] = body.get("search_context_failure", False)
+    scene["history_limit"] = body.get("history_limit", False)
+    scene["saved_search"] = body.get("saved_search", [])
+    scene["search_delays"] = body.get("search_delays", {})
     scene["status"] = body.get("status")  # None: a Vision from before /health reported it
     scene["folders"] = body.get("folders", {})  # path ("" = where the picker starts) → that folder's listing
     scene["voices"] = body.get("voices")  # what /voice answers; None: a Vision from before the voice could be picked
@@ -319,24 +323,70 @@ async def chat_close(cid: str) -> dict:
 
 @app.get("/history")
 async def history(chat: str = "", limit: int = 60) -> list[dict]:
-    return scene["history"].get(chat, [])
+    rows = scene["history"].get(chat, [])
+    frames.append({"type": "_history_read", "chat": chat, "rows": len(rows)})
+    return rows[-limit:] if scene.get("history_limit") else rows
+
+
+@app.post("/search/context")
+async def search_context(request: Request):
+    from vision.chatsearch import row_ref
+    body = await request.json()
+    frames.append({"type": "_search_context", **body})
+    saved = next((s for s in scene.get("saved_search", []) if s.get("id") == body.get("session_id")
+                  and s.get("provider") == body.get("provider")), None)
+    rows = saved.get("rows", []) if saved else scene["history"].get(body.get("chat"), [])
+    index = next((i for i in range(len(rows) - 1, -1, -1) if row_ref(rows[i]) == body.get("ref")), None)
+    if index is None or scene.get("search_context_failure"):
+        return JSONResponse(status_code=404, content={"detail": "message unavailable"})
+    start = max(0, index - 20)
+    return {"rows": rows[start:index + 21], "target": index - start, "start": start}
 
 
 @app.get("/search")
-async def search(q: str = "", limit: int = 30) -> list[dict]:
-    """vision/server.py Hub.search over the scene: chats whose message holds every word, newest message's text."""
-    words = q.lower().split()
-    frames.append({"type": "_search", "q": q})
-    if len(q.strip()) < 2 or not words:
+async def search(q: str = "", limit: int = 30, model: str = "") -> list[dict]:
+    """Search the scene using the same matching and relevance as the server."""
+    from vision.chatsearch import match, row_ref
+    from vision.server import snippet
+    frames.append({"type": "_search", "q": q, "model": model})
+    if delay := scene.get("search_delays", {}).get(q):
+        await asyncio.sleep(float(delay))
+    if len(q.strip()) < 2:
         return []
+
+    def best(rows, title):
+        found = None
+        for row in reversed(rows):
+            if row.get("role") not in ("user", "assistant", "note"):
+                continue
+            text = str(row.get("text") or "")
+            result = match(text, q)
+            if result and (found is None or result[0] > found[0]):
+                found = (result[0], {"role": row.get("role", ""), "snippet": snippet(text, result[1]), "ref": row_ref(row)})
+        result = match(title, q)
+        if result and (found is None or result[0] > found[0]):
+            found = (result[0], {"role": "title", "snippet": ""})
+        return found
+
     hits = []
     for c in scene["chats"]:
-        rows = scene["history"].get(c["chat"], [])
-        row = next((r for r in reversed(rows) if all(w in str(r.get("text", "")).lower() for w in words)), None)
-        if row:
-            hits.append({"chat": c["chat"], "title": c.get("title", ""), "project": c.get("project", ""),
-                         "role": row.get("role", ""), "snippet": " ".join(str(row["text"]).split())[:140]})
-    return hits[:limit]
+        if model and c.get("model", "") != model:
+            continue
+        title = c.get("title", "")
+        found = best(scene["history"].get(c["chat"], []), title)
+        if found:
+            hits.append((found[0], c.get("updated", 0), {"chat": c["chat"], "title": title,
+                         "project": c.get("project", ""), "model": c.get("model", ""), **found[1]}))
+    for saved in scene.get("saved_search", []):
+        if model and saved.get("model", "") != model:
+            continue
+        title = saved.get("title", "")
+        found = best(saved.get("rows", []), title)
+        if found:
+            hits.append((found[0], saved.get("updated", 0), {"chat": "", "title": title, "project": "",
+                         "provider": saved["provider"], "session_id": saved["id"], "model": saved.get("model", ""), **found[1]}))
+    hits.sort(key=lambda hit: (hit[0], hit[1]), reverse=True)
+    return [hit[2] for hit in hits[:limit]]
 
 
 @app.get("/providers")
@@ -1086,6 +1136,19 @@ async def ws(websocket: WebSocket) -> None:
                 await _rename(msg)
             elif msg.get("type") == "branch":
                 await _branch(websocket, msg)
+            elif msg.get("type") == "resume":
+                saved = next((s for s in scene.get("saved_search", []) if s["id"] == msg.get("session_id")
+                              and s["provider"] == msg.get("provider")), None)
+                if saved:
+                    cid = "resumed-" + saved["id"]
+                    new = {"type": "chat", "chat": cid, "session_id": saved["id"], "provider": saved["provider"],
+                           "title": saved.get("title", ""), "history_id": cid, "busy": False}
+                    scene["chats"].append(new)
+                    scene["history"][cid] = saved.get("rows", [])
+                    await websocket.send_json({**new, "opened": True})
+                    await _send_all(new)
+                else:
+                    await websocket.send_json({"type": "error", "text": "no such conversation"})
             elif msg.get("type") == "account":
                 await _switch_account(msg)
             elif msg.get("type") == "compact" and scene.get("compact"):
