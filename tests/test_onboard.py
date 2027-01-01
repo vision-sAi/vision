@@ -311,6 +311,49 @@ class ServiceUnitTests(unittest.TestCase):
         service.wait_while(lambda: answers.pop(0), poll=2, sleep=naps.append)
         self.assertEqual((answers, naps), ([], [2, 2]))
 
+    def launchd(self, closing: int):
+        """A launchctl whose agent is still there for `closing` looks after a bootout; the commands it was given."""
+        import subprocess
+
+        loaded, looks, given = True, 0, []
+
+        def run(*cmd, check=True):
+            nonlocal loaded, looks
+            given.append(cmd[1])
+            code = 0
+            if cmd[1] == "bootout":
+                looks = closing
+            elif cmd[1] == "print":
+                looks -= 1
+                loaded = loaded and looks >= 0
+                code = 0 if loaded else 113
+            elif loaded:
+                raise service.ServiceError("Bootstrap failed: 5: Input/output error")
+            else:
+                loaded = True
+            return subprocess.CompletedProcess(cmd, code, "", "")
+
+        return run, given
+
+    def test_a_mac_service_starts_again_only_once_the_old_one_is_gone(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plist = Path(tmp) / "agent.plist"
+            for again in (service.install, lambda: (service.stop(), service.start())):
+                run, given = self.launchd(closing=3)
+                with patch.object(service, "kind", return_value="launchd"), patch.object(service, "unit_path", return_value=plist), \
+                        patch.object(service, "STATE_DIR", Path(tmp)), patch.object(service, "_domain", return_value="gui/501"), \
+                        patch.object(service, "_run", run), patch.object(service.time, "sleep"):
+                    again()
+                self.assertEqual(given, ["bootout", "print", "print", "print", "print", "bootstrap"])
+
+    def test_a_mac_service_that_never_stops_is_an_error_not_a_wait_forever(self):
+        run, _ = self.launchd(closing=10**9)
+        with patch.object(service, "kind", return_value="launchd"), patch.object(service, "_domain", return_value="gui/501"), \
+                patch.object(service, "_run", run), self.assertRaisesRegex(service.ServiceError, "didn't stop"):
+            service._bootout(limit=0.01, poll=0.001)
+
     def test_the_launchd_agent_is_a_valid_plist_that_starts_at_login(self):
         import plistlib
 
