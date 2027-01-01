@@ -251,7 +251,7 @@ async function start() {
     end();
     const name = (e as DOMException)?.name;
     host.toast(name === "NotAllowedError" ? "Vision isn't allowed to use the microphone."
-      + (isMac() ? " Allow it in System Settings › Privacy & Security › Microphone." : "")
+      + (!isDesktop ? " Allow it in the browser's settings for this website." : isMac() ? " Allow it in System Settings › Privacy & Security › Microphone." : "")
       : name === "NotFoundError" ? "No microphone found." : `The microphone didn't open: ${e}`);
     return;
   }

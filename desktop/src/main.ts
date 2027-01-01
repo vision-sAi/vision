@@ -3,8 +3,10 @@
 
 import {
   invoke, isDesktop, preparePlatform, listen, isPermissionGranted, onAction, requestPermission,
-  sendNotification, openUrl, relaunch, check, type Update,
+  sendNotification, openUrl, relaunch, check, byTouch, isNarrow, type Update,
 } from "./platform";
+import { computerAt } from "./browser";
+import * as tab from "./tab";
 import * as activity from "./activity";
 import * as agents from "./agents";
 import * as computers from "./computers";
@@ -66,6 +68,9 @@ let voiceWarm: boolean | null = null;           // hello.voice_warm (null: a Vis
 let serverVersion = "";
 let updateHow: string | null = null;            // hello.update: what to run, when a newer Vision is out
 let serverProtocol: number | null = null;
+let updating: Json | null = null;               // hello.server_update, then its frames: how an update started from a page goes; null: can't be
+let updateBegun = false;                        // …by this page: it loads again once the new Vision is up
+let newerPage = false;                          // the website was updated since this page was loaded
 const PROTOCOL = 1;                             // vision/server.py PROTOCOL this app speaks
 let system: Json = {};                          // the system's appearance (lib.rs `appearance`)
 const closing = new Set<string>();             // chats closed here: closing the one on screen moves to the newest
@@ -277,6 +282,7 @@ function handle(ev: Json) {
       call.refresh();
       serverVersion = ev.version ?? "";
       updateHow = ev.update ?? null;
+      updating = ev.server_update ?? null;
       serverProtocol = typeof ev.protocol === "number" ? ev.protocol : null;
       drawNotice();
       settings.refresh("voice");  // back after the restart that ends a voice setup: the page says it's ready
@@ -296,6 +302,8 @@ function handle(ev: Json) {
         if (on === install && chats.has(wanted)) { active = wanted; draft = null; view = "chat"; }
         else if (on === install) toast("That chat is closed. It is in History.");
       }
+      const asked = isDesktop ? "" : tab.takeAsked();  // the address this tab was opened with
+      if (asked && !goTo(asked, false)) toast("That chat is closed. It is in History.");
       if (active && !chats.has(active)) { const was = placeOf(active); active = null; startDraft(was); } // gone while away: never another chat in its place
       if (!active && !draft) { active = conductor.on() && chats.has(conductor.chat()) ? conductor.chat() : newestChat(); if (!active) startDraft(); }
       if (active) loadHistory(active, { rejoined: true });
@@ -358,6 +366,9 @@ function handle(ev: Json) {
     case "scheduled":
       agents.onScheduled();
       schedules.onScheduled();
+      return;
+    case "server_update":
+      if (!isDesktop) updateChanged(ev);
       return;
     case "slept":
       agents.onSlept({ from: ev.from, to: ev.to });
@@ -593,7 +604,51 @@ function select(chat: string) {
   unread.read(placeOf(chat), !!chats.get(chat)?.busy);
   drawAll();
   loadHistory(chat);
-  $("input").focus();
+  focusInput();
+}
+
+/** Ready to type. On a phone the keyboard would cover the chat just opened: it waits for a tap. */
+function focusInput() {
+  if (!byTouch()) $("input").focus();
+}
+
+// ---------------------------------------------------------------- what a browser tab's address names (tab.ts)
+
+/** What is on screen, as the address has it. "" before the first chat is. */
+function placeShown(): string {
+  if (view === "agents") return "activity";
+  if (view === "scheduled") return "coming-up";
+  return draft ? "new" : active ? `chat/${active}` : "";
+}
+
+/** Show what an address names. False when it isn't there any more. `fetch`: now, rather than by whoever called. */
+function goTo(place: string, fetch = true): boolean {
+  const chat = place.startsWith("chat/") ? place.slice(5) : "";
+  if (chat) {
+    if (!chats.has(chat)) return false;
+    if (fetch) select(chat); else { active = chat; draft = null; view = "chat"; }
+  } else if (place === "new") startDraft();
+  else if (place === "activity") act("activity");
+  else if (place === "coming-up") act("scheduled");
+  else return false;
+  return true;
+}
+
+/** In a browser, Ctrl-click (⌘ on a Mac) and the middle button open a chat in a tab of its own. True when this click did. */
+function ownTab(e: MouseEvent, chat: string): boolean {
+  if (isDesktop || !(e.ctrlKey || e.metaKey || e.button === 1)) return false;
+  e.preventDefault();
+  window.open(tab.addressOf(chat), "_blank", "noopener");
+  return true;
+}
+
+/** The tab's address and title say what it shows, and how many chats have something new. */
+function drawTab() {
+  const chat = view === "chat" && !draft && active ? chats.get(active) : undefined;
+  const name = view === "agents" ? "All activity" : view === "scheduled" ? "Coming up" : draft ? "New chat"
+    : chat ? (conductor.is(active) ? "Conductor" : chat.title || "New chat") : "";
+  const news = [...chats.values()].filter((c) => !inFront(c.chat) && (c.waiting || (!c.busy && unread.has(placeOf(c.chat)))));
+  tab.shows(placeShown(), name, news.length);
 }
 
 // ---------------------------------------------------------------- new chats
@@ -613,7 +668,7 @@ async function startDraft(unsentFrom?: string) {
   draft = { workdir: keepFolder?.workdir ?? "", folder: keepFolder?.folder ?? "", mode: "auto", ...lastDefaults };
   active = null;
   drawAll();
-  $("input").focus();
+  focusInput();
   try {
     const [folders, defaults] = await Promise.all([http("GET", "folders"), http("GET", "defaults")]);  // not "models": with no chat named that is the latest chat's
     if (draft && !draft.workdir) { draft.workdir = folders.path; draft.folder = folders.label; }
@@ -652,6 +707,7 @@ function modelLabel(data: Json, model: string, effort: string): string {
 /** The server opened the draft's chat: switch to it and send what was typed. */
 function opened(chat: string) {
   carryUnsent(placeOf(null), placeOf(chat)); // typed while it was opening
+  tab.replaceNext();
   active = chat;
   draft = null;
   transcripts.set(chat, []);
@@ -843,7 +899,7 @@ function drawSidebar() {
     if (!(c.chat === active && view === "chat") && drafts.has(placeOf(c.chat))) sub.append(el("span", "chat-draft", "Draft"));
     if (c.source === "terminal") sub.append(icon("Terminal", 11));
     const model = c.model ? c.model + (c.effort ? " " + effortTitle(c.effort) : "") : "";
-    sub.append(el("span", "chat-machine", c.machine || computerName() || "This computer"));
+    sub.append(el("span", "chat-machine", c.machine || computerName() || (isDesktop ? "This computer" : "Vision")));
     if (model) sub.append(el("span", "chat-model", "· " + model));
     if (c.scheduled?.length) {  // it has something to do by the clock: when that is next
       const next = el("span", "chat-sched");
@@ -858,7 +914,8 @@ function drawSidebar() {
     close.title = c.source === "terminal" ? "Quit this chat in its terminal" : "Close this chat";
     close.onclick = (e) => { e.stopPropagation(); closing.add(c.chat); send({ type: "close", chat: c.chat }); };
     item.append(close);
-    item.onclick = () => select(c.chat);
+    item.onclick = (e) => { if (!ownTab(e, c.chat)) select(c.chat); };
+    item.onauxclick = (e) => ownTab(e, c.chat);
     item.ondblclick = () => startRename(c.chat, "side");
     item.onmouseenter = () => prefetch(c.chat);
     nav.append(item);
@@ -868,6 +925,7 @@ function drawSidebar() {
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=new_chat]")) b.classList.toggle("active", !!draft && view === "chat");
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=agents]")) b.classList.toggle("active", view === "agents");
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=scheduled]")) b.classList.toggle("active", view === "scheduled");
+  if (!isDesktop) drawTab();
 }
 
 /** Conductor's row over the list. What All activity and Coming up show is in the panel beside its chat, so with a
@@ -1003,10 +1061,12 @@ const connectedName = (): string => (isLocal(paired?.url) ? "" : computerName())
 function drawNotice() {
   const box = $("notice");
   const local = isLocal(paired?.url);
+  if (!isDesktop && drawUpdating(box)) return;
+  const on = computerName() || "that computer";
   let text = "";
   let urgent = false;
-  if (serverProtocol === null || serverProtocol < PROTOCOL) { text = `Vision on ${computerName() || "that computer"} is older than this app, so some things won't work.`; urgent = true; }
-  else if (serverProtocol > PROTOCOL) { text = "This app is older than Vision: get the newest app so everything works."; urgent = true; }
+  if (serverProtocol === null || serverProtocol < PROTOCOL) { text = `Vision on ${on} is older than this ${isDesktop ? "app" : "website"}, so some things won't work.`; urgent = true; }
+  else if (serverProtocol > PROTOCOL) { text = isDesktop ? "This app is older than Vision: get the newest app so everything works." : `This website is older than Vision on ${on}: update the Vision it comes from so everything works.`; urgent = true; }
   else if (updateHow) text = "A new version of Vision is out.";
   box.hidden = !text || localStorage.getItem("notice-hidden") === text + updateHow;
   box.replaceChildren();
@@ -1018,6 +1078,10 @@ function drawNotice() {
     // only the installed Vision updates itself; a working checkout gets its git command shown instead
     const b = el("button", "chip-btn bordered", "Update");
     b.onclick = () => upgrade();
+    box.append(b);
+  } else if (canUpdate()) {
+    const b = el("button", "chip-btn bordered", "Update");
+    b.onclick = () => startUpdate();
     box.append(b);
   } else {
     const how = updateHow || "vision upgrade";
@@ -1040,6 +1104,61 @@ async function upgrade() {
     ? "Updated. Vision restarts once every reply has finished, and this window reconnects by itself."
     : `The update stopped: ${lines.filter(Boolean).slice(-1)[0] ?? "no output"}`));
   if (code === 0) updateHow = null;
+}
+
+// ---------------------------------------------------------------- updating the computer's Vision from a page
+
+/** What there is to run on the computer for a newer Vision; null when it has the newest. */
+const serverUpdate = (): string | null => updateHow ?? (serverProtocol === null || serverProtocol < PROTOCOL ? "vision upgrade" : null);
+
+/** Whether the computer can be told to update itself: a page can't run anything there, and a working checkout is its owner's to pull. */
+const canUpdate = (): boolean => !isDesktop && !!updating && !!serverUpdate();
+
+/** How an update of it goes, whoever started it. Null when there is none to tell of. */
+function updateProgress(): { state: string; text: string } | null {
+  const state = updating?.state as string | undefined;
+  if (state === "installing") return { state, text: `Updating Vision…${updating!.detail ? ` ${String(updating!.detail).slice(0, 80)}` : ""}` };
+  if (state === "restarting") return { state, text: "Updated. Vision restarts once every reply has finished, and this page reconnects by itself." };
+  if (state === "failed") return { state, text: `The update stopped: ${updating!.error || "no output"}` };
+  return null;
+}
+
+async function startUpdate() {
+  updateBegun = true;
+  try { updateChanged(await http("POST", "/update")); } catch (e) { updateChanged({ state: "failed", error: e instanceof Refused ? e.message : String(e) }); }
+}
+
+function updateChanged(to: Json) {
+  updating = to;
+  if (to.state === "failed") updateBegun = false;
+  drawNotice();
+  settings.updateChanged();
+}
+
+/** …in the notice over the chat; else that this page is an old one. False when neither is so. */
+function drawUpdating(box: HTMLElement): boolean {
+  const going = updateProgress();
+  if (!going && !newerPage) return false;
+  const failed = going?.state === "failed";
+  box.hidden = false;
+  box.classList.toggle("urgent", failed);
+  box.replaceChildren(going?.state === "installing" ? el("span", "state running") : icon(failed ? "CircleAlert" : going ? "Check" : "Sparkles", 15),
+    el("span", "notice-text", going?.text ?? "Vision was updated. Reload to get the new version of this page."));
+  if (going && !failed) return true;
+  const b = el("button", "chip-btn bordered", failed ? "Try again" : "Reload");
+  b.onclick = () => { if (failed) startUpdate(); else location.reload(); };
+  const x = el("button", "icon-btn");
+  x.append(icon("X", 14));
+  x.onclick = () => { if (failed) updating = { state: "" }; else newerPage = false; drawNotice(); };
+  box.append(b, x);
+  return true;
+}
+
+/** The website was updated while it was out of reach. Loaded again by itself when that was asked for here, and nothing would be cut off. */
+function pageIsOld() {
+  if (updateBegun && !call.on() && !mic.busy() && !unsent.files.some((a) => !a.path && !a.error)) { location.reload(); return; }
+  newerPage = true;
+  drawNotice();
 }
 
 // ---------------------------------------------------------------- updating this app
@@ -1097,11 +1216,12 @@ let asked = false; // the system was asked for permission once (Settings › Not
 async function notify(title: string, body: string, kind: notifications.Kind, chat: string) {
   if (!notifications.allowed(kind)) return;
   let granted = false;
+  if (!isDesktop && !(await tab.first(`${chat}\n${kind}\n${body}`))) return;  // another tab is being looked at, or has told
   try {
     granted = await isPermissionGranted();
     if (!granted && !asked) { asked = true; granted = (await requestPermission()) === "granted"; }
-  } catch { granted = false; }
-  if (granted) sendNotification({ title, body, extra: { chat, computer: paired?.url ?? "" }, ...notifications.sound() });
+    if (granted) sendNotification({ title, body, extra: { chat, computer: paired?.url ?? "" }, ...notifications.sound() });
+  } catch { /* not here: a phone's browser shows none for a page */ }
 }
 
 /** One was clicked: the window comes up (lib.rs), on the chat it was about. */
@@ -2023,7 +2143,7 @@ async function playLine(text: string) {
     await devices.route(audio);
     await new Promise<void>((done, fail) => {
       audio.onended = () => done();
-      audio.onerror = () => fail(new Error("This computer couldn't play it."));
+      audio.onerror = () => fail(new Error(`This ${isDesktop ? "computer" : "browser"} couldn't play it.`));
       audio.play().catch(fail);
     });
   } finally {
@@ -2135,7 +2255,7 @@ setVideoPlayer(poster, async (path) => {
     const unplayable = () => {
       video.onerror = video.onloadedmetadata = null;
       if (mine !== viewing) return;
-      if (converted) return failed("This computer can't play this video's format.");
+      if (converted) return failed(`This ${isDesktop ? "computer" : "browser"} can't play this video's format.`);
       video.pause();
       view.replaceChildren(el("div", "viewer-caption", "Converting video…"));
       open(true);
@@ -2211,7 +2331,7 @@ async function attach(files: FileList | File[]) {
 function showPairing(error = "") {
   const sheet = paired !== null && !$("app").hidden;
   $("pair").classList.toggle("sheet", sheet);
-  $("pair-close").hidden = !sheet && !!paired;
+  $("pair-close").hidden = !sheet && (!isDesktop || !!paired);  // (with none paired yet, the app goes back to its first page)
   $("pair").hidden = false;
   $("pair-error").hidden = !error;
   $("pair-error").textContent = error;
@@ -2247,15 +2367,17 @@ async function pairWith(url: string, token: string, name = "") {
 }
 
 /** Talk to another saved computer: its chats and settings take the window's place. */
-async function switchComputer(url: string) {
-  if (url === paired?.url) return;
+async function switchComputer(url: string): Promise<boolean> {
+  if (url === paired?.url) return true;
   try {
     if (!isDesktop) { call.end(); mic.leave(); }
     await invoke("switch_computer", { url });
     await cameOnline();
+    return true;
   } catch (e) {
     opening = null;
     toast(`Couldn't switch: ${e}`);
+    return false;
   }
 }
 
@@ -2392,6 +2514,7 @@ function applyAppearance(a: Json = system) {
 }
 
 function toggleSidebar() {
+  if (isNarrow()) { document.documentElement.classList.toggle("drawer"); return; }
   const collapsed = document.documentElement.classList.toggle("collapsed");
   localStorage.setItem("sidebar", collapsed ? "hidden" : "shown");
 }
@@ -2425,6 +2548,22 @@ function act(action: string) {
   }
 }
 
+/** Close what lies over the chat, the topmost first (Escape; Back in a browser). False when nothing does. */
+function closeTop(): boolean {
+  if (!$("viewer").hidden) closeViewer();
+  else if (!$("pair").hidden && paired) hidePairing();  // over Settings when adding a computer: it goes first
+  else if (!$("settings").hidden && $("popover").hidden) { if (!settings.toList()) $("settings").hidden = true; }
+  else if (!$("popover").hidden) closePopover();
+  else if (document.documentElement.classList.contains("drawer")) closeDrawer();
+  else return activity.escape();
+  return true;
+}
+
+/** Put the sidebar away where it is a drawer over the chat (a narrow browser window). */
+function closeDrawer() {
+  document.documentElement.classList.remove("drawer");
+}
+
 // ---------------------------------------------------------------- settings
 
 /** Tell the computer whether voice mode is open here, so it keeps the voice loaded between the call's turns. */
@@ -2448,7 +2587,7 @@ settings.setHost({
   },
   computerKey: (url) => invoke<string | null>("saved_key", { url }),
   computers: computers.read,
-  switchComputer,
+  switchComputer: async (url) => { await switchComputer(url); },
   forgetComputer: (url) => forgetComputer(url),
   pairComputer: (url: string, token: string) => pairWith(url, token),
   localVision: () => invoke<{ url: string; token: string } | null>("local_vision"),
@@ -2465,7 +2604,8 @@ settings.setHost({
   readConductor: async () => { const c = await http("GET", "conductor"); if (c?.chat) handle({ ...c, type: "conductor" }); },
   defaultsChanged: () => { if (draft && !$<HTMLTextAreaElement>("input").value.trim()) { draft.workdir = ""; startDraft(); } },
   folderMenu: (anchor, current, pick) => folderMenu(anchor, current, pick),
-  serverUpdate: () => updateHow ?? (serverProtocol === null || serverProtocol < PROTOCOL ? "vision upgrade" : null),
+  serverUpdate,
+  canUpdate, updateProgress, startUpdate,
   upgradeServer: async (line) => {
     const code = await step("upgrade", line).catch((e) => { line(String(e)); return -1; });
     if (code === 0) { updateHow = null; drawNotice(); }
@@ -2614,6 +2754,7 @@ agents.setHost({
   origin: () => [view, active],
   http, toast, chats: () => [...chats.values()],
   openChat: (chat) => { if (chats.has(chat)) select(chat); else { active = chat; view = "chat"; } },
+  connected: connectedName,
   changed: () => { drawBadge(); drawWorking(); },
 });
 
@@ -2652,6 +2793,45 @@ history.setHost({
 
 let hasTray = false;
 
+/** What is a browser tab's only: its address and keys, other tabs' changes, and the sidebar as a drawer where it is narrow. */
+async function startTab() {
+  tab.start({
+    act, closeTop, toast,
+    go: (place) => goTo(place),
+    stands: (place) => !place.startsWith("chat/") || chats.has(place.slice(5)),
+    switchTo: async (id) => {
+      const url = computerAt(id);
+      if (!url) toast("That link is to a computer that isn't saved here.");
+      return !!url && switchComputer(url);
+    },
+  });
+  await listen("newer-page", pageIsOld);
+  unread.watch(drawSidebar);
+  drafts.watch(() => unsentAt, drawSidebar);
+  document.querySelector(".sidebar")!.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).closest(".chat-item, .conductor-row, [data-action]:not([data-action=toggle_sidebar])") && !(e.target as HTMLElement).closest(".close")) closeDrawer();
+  });
+  // iOS lays its keyboard over the page instead of making room for it, and pushes the page up: give it the room that is left.
+  const seen = window.visualViewport;
+  if (byTouch() && seen) {
+    const fit = () => {
+      const covered = seen.scale === 1 && window.innerHeight - seen.height > 100;
+      document.documentElement.style.setProperty("--vh", covered ? `${seen.height / 100}px` : "");
+      document.documentElement.classList.toggle("typing", covered);  // nothing of the phone's below the page then
+      if (covered) window.scrollTo(0, 0);
+    };
+    seen.addEventListener("resize", fit);
+    seen.addEventListener("scroll", fit);
+  }
+  // The chat beside an open drawer only puts it away.
+  $("main").addEventListener("click", (e) => {
+    if (!document.documentElement.classList.contains("drawer")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeDrawer();
+  }, true);
+}
+
 window.addEventListener("DOMContentLoaded", async () => {
   await preparePlatform();
   placeIcons();
@@ -2673,6 +2853,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   onAction((n) => notificationClicked(n as Json)).catch(() => {});  // (a system whose notifications can't be clicked)
   await listen<string>("menu", (e) => act(e.payload));
   await listen<Json>("frame", (e) => handle(e.payload));
+  if (!isDesktop) await startTab();
   await listen<Json>("connection", (e) => {
     const { state, detail } = e.payload;
     setConnection(state, detail);
@@ -2695,7 +2876,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     more: () => computers.others([install, ...conductor.computers().map((c) => c.machine)]).map((c) => computers.nameOf(c) || placeName(c.url).replace(/^This/, "this")),
     openLinking: () => settings.openLinking(),
   });
-  $("conductor-row").onclick = () => openConductor();
+  $("conductor-row").onclick = (e) => { if (!ownTab(e, conductor.chat())) openConductor(); };
+  $("conductor-row").onauxclick = (e) => ownTab(e, conductor.chat());
   $("head-back").onclick = () => openConductor();
   initWorking({
     // Conductor's agents are the panel's; the pill is left with what its own reply has going.
@@ -2723,7 +2905,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("composer").onsubmit = (e) => { e.preventDefault(); submit(); };
   const input = $<HTMLTextAreaElement>("input");
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !byTouch()) { e.preventDefault(); submit(); }
     // Shift+Return breaks the line itself rather than trusting the webview to: undoable, and the box grows with it.
     if (e.key === "Enter" && e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -2780,8 +2962,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   $("mode").onclick = () => setMode("auto");
 
-  // ⌘+ / ⌘− / ⌘0 zoom the whole window, and the level is kept between launches.
-  let zoom = Number(localStorage.getItem("zoom")) || 1;
+  // ⌘+ / ⌘− / ⌘0 zoom the whole window, and the level is kept between launches. (A browser zooms by itself, per website.)
+  let zoom = isDesktop ? Number(localStorage.getItem("zoom")) || 1 : 1;
   // CSS zoom re-lays the page out at the new size, so text stays crisp; the webview's own setZoom scales
   // the rendered bitmap and leaves every glyph soft at anything but 1.
   const applyZoom = () => {
@@ -2791,7 +2973,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     localStorage.setItem("zoom", String(zoom));
   };
   if (zoom !== 1) applyZoom();
-  window.addEventListener("keydown", (e) => {
+  if (isDesktop) window.addEventListener("keydown", (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     const step = e.key === "=" || e.key === "+" ? 1 : e.key === "-" || e.key === "_" ? -1 : e.key === "0" ? 0 : null;
     if (step === null) return;
@@ -2809,12 +2991,15 @@ window.addEventListener("DOMContentLoaded", async () => {
     const paths: string[] = e.payload?.paths ?? [];
     if (paths.length && !$("app").hidden) attachPaths(paths);
   });
+  // In a browser they are the page's, anywhere over the app (one dropped elsewhere is refused: browser.ts).
   let dragDepth = 0;
-  const main = $("main");
-  main.addEventListener("dragenter", (e) => { if (e.dataTransfer?.types.includes("Files")) { dragDepth++; $("drop").hidden = false; } });
-  main.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("drop").hidden = true; } });
-  main.addEventListener("dragover", (e) => e.preventDefault());
+  const main = $(isDesktop ? "main" : "app");
+  const carriesFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
+  main.addEventListener("dragenter", (e) => { if (carriesFiles(e)) { dragDepth++; $("drop").hidden = false; } });
+  main.addEventListener("dragleave", (e) => { if ((isDesktop || carriesFiles(e)) && --dragDepth <= 0) { dragDepth = 0; $("drop").hidden = true; } });
+  main.addEventListener("dragover", (e) => { if (isDesktop || carriesFiles(e)) e.preventDefault(); });
   main.addEventListener("drop", (e) => {
+    if (!isDesktop && !carriesFiles(e)) return;  // words dragged into the message box
     e.preventDefault();
     dragDepth = 0;
     $("drop").hidden = true;
@@ -2839,18 +3024,16 @@ window.addEventListener("DOMContentLoaded", async () => {
   document.addEventListener("click", (e) => {
     if (!$("popover").hidden && !$("popover").contains(e.target as Node)) closePopover();
   });
-  window.addEventListener("resize", closePopover);
+  // (a phone's keyboard coming up changes only the height, and a menu can have a box to type in)
+  let width = window.innerWidth;
+  window.addEventListener("resize", () => { if (isDesktop || window.innerWidth !== width) closePopover(); width = window.innerWidth; });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented) return;
-    if (!$("viewer").hidden) closeViewer();
-    else if (!$("pair").hidden && paired) hidePairing();  // over Settings when adding a computer: it goes first
-    else if (!$("settings").hidden && $("popover").hidden) $("settings").hidden = true;
-    else if (!$("popover").hidden) closePopover();
-    else if (activity.escape()) return;
-    else act("stop");
+    if (!closeTop()) act("stop");
   });
 
   await start();
+  if (!isDesktop) return;  // the website is updated with the Vision it comes from
   installKind = await invoke<string>("install_kind").catch(() => "dev");
   checkAppUpdate();
   setInterval(checkAppUpdate, 6 * 3600 * 1000);

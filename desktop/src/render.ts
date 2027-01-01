@@ -5,6 +5,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import { icon, IconName } from "./icons";
+import { copyText, isDesktop } from "./platform";
 import { forget, reword, ring, say, swapIcon } from "./motion";
 
 export type Json = Record<string, any>;
@@ -260,7 +261,7 @@ export function copyButton(text: () => string, label = ""): HTMLElement {
   if (label) b.append(words);
   let back = 0;
   b.onclick = () => {
-    navigator.clipboard.writeText(text());
+    copyText(text()).catch(() => { if (!isDesktop) { clearTimeout(back); show(false); } });  // a browser may refuse
     clearTimeout(back);
     show(true);
     back = window.setTimeout(() => show(false), 1200);

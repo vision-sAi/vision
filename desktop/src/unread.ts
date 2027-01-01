@@ -64,5 +64,15 @@ function load() {
   }
 }
 
+/** In a browser, other tabs mark and read chats too: this one goes by the same marks. */
+export function watch(changed: () => void) {
+  window.addEventListener("storage", (e) => {
+    if (e.key !== KEY) return;
+    marks.clear();
+    load();
+    changed();
+  });
+}
+
 load();
 window.addEventListener("vision-web-signout", () => marks.clear());

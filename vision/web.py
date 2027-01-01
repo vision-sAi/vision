@@ -29,6 +29,7 @@ COOKIE = "vision_web_session"
 SESSION_SECONDS = 30 * 24 * 3600
 ANSWER_S, MERGE_S = 300, 31 * 60  # a merge may wait for a big repository or its hooks (MERGE_WAIT in lib.rs)
 ASSETS = Path(__file__).with_name("web_assets")
+TOP_FILES = ("vision.png", "icon-192.png", "icon-512.png", "icon-maskable.png", "icon-apple.png", "manifest.webmanifest")
 SECURITY = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -109,6 +110,9 @@ def api_path(path: str) -> str:
         raise HTTPException(400, "Invalid API path.")
     if parts[0] in {"web", "assets", "ws"} or ":" in parts[0]:
         raise HTTPException(400, "That isn't a Vision API route.")
+    if parts[0] == "pairing":
+        # A phone's pairing code carries the computer's own key, which a browser's session must not turn into.
+        raise HTTPException(403, "A browser can't show a pairing code. Run vision pair on that computer.")
     return path
 
 
@@ -497,9 +501,16 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
             raise HTTPException(404)
         return FileResponse(file)
 
-    @app.get("/vision.png")
-    async def logo():
-        return FileResponse(gateway.assets / "vision.png")
+    # What a browser asks for at the top of the site: the icons, and how to install it as an app. By name, not by whatever is asked.
+    kinds = {".png": "image/png", ".webmanifest": "application/manifest+json"}
+
+    def top(name: str) -> None:
+        @app.get(f"/{name}")
+        async def file():
+            return FileResponse(gateway.assets / name, media_type=kinds[Path(name).suffix])
+
+    for name in TOP_FILES:
+        top(name)
 
 
 def create_app(*, key: str, state: Path | None = None, assets: Path | None = None) -> FastAPI:

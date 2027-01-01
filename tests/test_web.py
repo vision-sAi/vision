@@ -41,6 +41,18 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_the_website_can_be_installed_as_an_app(self):
+        manifest = self.client.get("/manifest.webmanifest")
+        self.assertEqual(manifest.headers["content-type"], "application/manifest+json")
+        page = self.client.get("/").text
+        for path in [i["src"] for i in manifest.json()["icons"]] + ["/icon-apple.png", "/vision.png"]:
+            icon = self.client.get(path)
+            self.assertEqual((icon.status_code, icon.headers["content-type"]), (200, "image/png"), path)
+        for named in ("/manifest.webmanifest", "/icon-apple.png", "/vision.png"):
+            self.assertIn(f'href="{named}"', page)
+        # A file is the one the path names, whatever is asked beside it.
+        self.assertEqual(self.client.get("/vision.png?file=/etc/passwd&name=/etc/passwd").content, self.client.get("/vision.png").content)
+
     def test_no_api_access_without_a_session(self):
         for path in ("/web/computers", "/web/api/local/health", "/web/api/nope/history"):
             self.assertEqual(self.client.get(path).status_code, 401)
@@ -194,6 +206,15 @@ class WebTests(unittest.TestCase):
         for path in ("//evil/health", "../health", "web/session", "ws", "%2e%2e/health", "%252e%252e/health", "http://evil", "image?token=bad"):
             with self.subTest(path=path), self.assertRaises(HTTPException): web.api_path(path)
         self.assertEqual(web.api_path("chats/a/agents/b/history"), "chats/a/agents/b/history")
+
+    def test_a_browser_is_not_given_a_computers_pairing_code(self):
+        """It carries the computer's own key, which outlives the session."""
+        self.login()
+        peer = self.save_peer()["id"]
+        for path in ("pairing", "pairing/tailscale", "%70airing", "%2570airing"):
+            for answer in (self.client.get(f"/web/api/{peer}/{path}"), self.client.post(f"/web/api/{peer}/{path}", headers=ORIGIN, json={})):
+                self.assertEqual(answer.status_code, 403, path)
+                self.assertIn("vision pair", answer.json()["detail"])
 
     def test_static_files_do_not_expose_credentials(self):
         root = self.client.get("/")

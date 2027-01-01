@@ -3,6 +3,7 @@
 // to what asks) and never allowed; and, read only, Claude Code's own rules.
 
 import { icon } from "../icons";
+import { isDesktop } from "../platform";
 import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
 import { section, segmented } from "./ui";
@@ -20,7 +21,7 @@ export const page: Page = {
     try {
       data = await host.http("GET", "permissions");
     } catch {
-      body.append(el("p", "dim small", "This computer's Vision is too old to change permissions from here. Update it to see them."));
+      body.append(el("p", "dim small", `${isDesktop ? "This computer's Vision" : `Vision on ${host.machine() || "that computer"}`} is too old to change permissions from here. Update it to see them.`));
       return;
     }
     draw(body, host, data);

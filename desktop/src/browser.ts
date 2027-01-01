@@ -1,6 +1,7 @@
 // Browser transport. Requests use a session cookie; paired-machine keys are stored on the gateway.
 import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 import { Refused } from "./http";
+import { read } from "./address";
 
 interface Computer { id: string; url: string; name: string }
 type Json = Record<string, any>;
@@ -14,6 +15,7 @@ let attempts = 0;
 let connected = false;
 let heardAt = 0;
 let serverVersion = "";
+let greeted = false;  // a computer has answered this page before
 const machines = new Map<string, string>(); // a saved computer's id → which install it said it is
 const CURRENT = "vision-web-computer";
 const SIGNED_OUT = "vision-web-signed-out";
@@ -31,6 +33,10 @@ function signedOut() {
 }
 
 export const version = () => serverVersion;
+/** The id the website knows this tab's computer by. "" before one is picked. */
+export const currentComputer = () => current?.id ?? "";
+/** …and the address of a saved one, as the rest of the page knows it. */
+export const computerAt = (id: string) => computers.find((c) => c.id === id)?.url ?? "";
 const emit = (name: string, payload: any) => { for (const fn of listeners.get(name) ?? []) fn({ payload }); };
 
 export async function listen<T>(name: string, handler: (event: { payload: T }) => void): Promise<() => void> {
@@ -123,6 +129,8 @@ function connect() {
       connected = true;
       attempts = 0;
       emit("connection", { state: "online", detail: "" });
+      if (greeted) void lookForNewer();  // it was away: for an update, maybe
+      greeted = true;
     }
     emit("frame", frame);
   };
@@ -146,8 +154,22 @@ function connect() {
   };
 }
 
+/** The website may have been updated while it was away: then this page is the old one until it is loaded again. */
+async function lookForNewer() {
+  const script = (page: Document) => page.querySelector<HTMLScriptElement>('script[type="module"][src]')?.getAttribute("src");
+  const now = await request("/").then((r) => r.text()).catch(() => "");
+  const there = now && script(new DOMParser().parseFromString(now, "text/html"));
+  if (there && there !== script(document)) emit("newer-page", null);
+}
+
 export async function prepare(): Promise<void> {
   document.documentElement.dataset.platform = "web";
+  // A file dropped where nothing takes one is refused: the browser would open it in place of Vision.
+  for (const kind of ["dragover", "drop"] as const) window.addEventListener(kind, (e) => {
+    if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "none";
+  });
   // Keep failures visible, including a proxy pointing to the wrong port or a gateway still starting.
   const gate = document.createElement("div");
   gate.className = "pair";
@@ -201,6 +223,8 @@ export async function prepare(): Promise<void> {
       };
     });
   }
+  const linked = read()?.computer;  // the address says whose chat this is, over what the tab had open last
+  if (linked) sessionStorage.setItem(CURRENT, linked);
   await refresh();
   gate.remove();
   const leave = document.createElement("button");
@@ -230,6 +254,7 @@ export async function prepare(): Promise<void> {
 export async function signOut(): Promise<void> {
   disconnect();
   try { await json("/web/logout", "POST"); } catch (err) { connect(); throw err; }
+  history.replaceState(null, "", "/");  // the next to sign in starts afresh
   localStorage.setItem(SIGNED_OUT, String(Date.now()));
   signedOut();
 }
@@ -250,7 +275,10 @@ export async function invoke(command: string, args?: InvokeArgs, options?: Invok
     case "appearance": return { os: /Mac/.test(navigator.platform) ? "macos" : /Win/.test(navigator.platform) ? "windows" : "linux", scheme: null, accent: null };
     case "install_kind": return "web";
     case "set_keep_in_tray": return false;
-    case "title_bar": case "set_tray_status": case "set_conductor": return null;
+    case "title_bar":  // the bar over the page, on a phone and in an installed window
+      document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => { m.content = values.dark ? "#17151f" : "#ffffff"; });
+      return null;
+    case "set_tray_status": case "set_conductor": return null;
     case "local_vision": return null; // This browser's laptop and the gateway are different computers.
     case "saved": return current ? { url: current.url, name: current.name } : null;
     case "saved_key": return null;

@@ -13,12 +13,25 @@ code from `vision pair` there. Saved computers appear in the sidebar's computer 
 a different computer, and remembers its choice when refreshed. Chats and agents run on the selected
 computer and continue after the browser closes.
 
+Every chat has its own address, so a refresh, the back button and a bookmark find it again, and Ctrl-click (⌘ on a
+Mac) or the middle button opens one in another tab. The address works only for whoever is signed in, and holds no key.
+
 Every computer has its own key, and `localhost` is always the computer the browser is on: to use another
 one's Vision from there, open that computer's address. The sign-in page names the computer it belongs to.
 
 Other laptops can open the host's LAN or Tailscale address. Use HTTPS for access outside localhost:
 browsers only allow the microphone and notifications there. A reverse proxy in front works as it is. The
 website expects its own hostname at the root, not a subdirectory.
+
+## On a phone, and as an app
+
+On a narrow screen the sidebar is a drawer, and Settings, History and Activity fill the window. Return makes a new
+line there; the round button sends.
+
+Over HTTPS a browser can install the website, with an icon and a window of its own: **Install** in the address bar of
+Chrome or Edge, **Add to Home Screen** in the Share menu on an iPhone and in the menu on Android. It is the same
+website, so it needs the connection: there is no offline page. A phone doesn't show its notifications; the Vision app
+for iPhone does.
 
 ## Host only the website
 
@@ -81,9 +94,19 @@ app. So does having one Conductor for all your computers: **Settings > Computers
 website passes the key of the one to the other. File links download from the selected computer; that computer needs a Vision version with the
 `/file` endpoint. Voice recognition and speech synthesis require voice support on that computer.
 
-Browsers ask for microphone and notification permission. Notifications work while the tab is open;
-closing it does not stop server work. Native tray controls, installing Vision onto the browser's
-laptop, opening a local desktop application and Windows Claude Code dictation remain desktop features.
+Browsers ask for microphone and notification permission. Notifications work while a tab is open, and several tabs
+show one between them; closing them does not stop server work. The tab's title names the chat and counts the ones with
+something new.
+
+Keyboard shortcuts are the desktop app's, except where the browser keeps a key for itself: a new chat is
+Ctrl+Shift+O (⌘⇧O on a Mac), and zooming is the browser's own. **Settings > Shortcuts** lists them.
+
+When a newer Vision is out for the selected computer, **Update** in the notice or in **Settings > About** has that
+computer install it. It restarts once every reply has finished, and the page reconnects. Where Vision runs from a
+source checkout, the command to run there is shown instead. The standalone website is updated where it is hosted.
+
+Pairing a phone, showing a computer's key, signing in to a provider, tray controls, installing Vision onto the
+browser's computer, opening a local desktop application and Windows Claude Code dictation remain desktop features.
 Whisper dictation works in the browser on any supported OS. There is no offline agent execution.
 
 ## Sessions and saved machines
@@ -91,7 +114,8 @@ Whisper dictation works in the browser on any supported OS. There is no offline 
 This is a single-user gateway, like the Vision server. Anyone signed in with its access key can use
 its saved computers. Keys are held on the gateway in `web.json` (`serve_web.json` for `vision serve`),
 written with owner-only permissions;
-the browser gets an HttpOnly, SameSite session cookie. Credentials never go in URLs. Mutating requests
+the browser gets an HttpOnly, SameSite session cookie, and is never given a computer's key or its pairing code.
+Credentials never go in URLs. Mutating requests
 and WebSocket connections check the website's origin. HTTPS sessions use Secure cookies.
 
 Sessions last 30 days and survive a restart. **Settings > General > Sign out** revokes the current
@@ -100,7 +124,9 @@ invalidates all existing sessions. Browser drafts are kept on that browser and c
 
 ## Development and packaging
 
-The frontend is shared with `desktop/`. `src/platform.ts` dispatches to Tauri or the browser adapter;
+The frontend is shared with `desktop/`. `src/platform.ts` dispatches to Tauri or the browser adapter
+(`src/browser.ts`); `src/tab.ts` holds what only a tab needs (addresses, title, keys, one notification out of several
+tabs) and `src/web.css` what only the website looks like, a phone's width included.
 `vision/web.py` supplies the same-origin HTTP and WebSocket gateway. Native clients continue to use
 their existing bearer authentication.
 
@@ -123,5 +149,5 @@ VISION_TEST_PYTHON=/path/to/python npm run test:web
 
 The browser check uses Chromium (`CHROME` overrides its path), two local fake Vision servers and a
 disposable gateway. It exercises actual cookies, HTTP and WebSockets, including switching machines,
-independent tabs, upload, microphone transcription, downloads, reconnect and logout. It never starts
+independent tabs, addresses, keys, notifications, updating, a phone's width, upload, microphone transcription, downloads, reconnect and logout. It never starts
 a model or touches your installed Vision's credentials.

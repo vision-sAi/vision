@@ -1,0 +1,120 @@
+/* What the website needs and the app doesn't: a phone's width, a finger instead of a pointer, and the browser's own ways.
+   Everything here is under data-platform="web" (browser.ts), which the desktop app never has. */
+:root[data-platform="web"] {
+  --lights: 0px; --top-h: 46px;    /* no window buttons of the system's in the page */
+  --vh: 1dvh;                      /* without the browser's own bars, which come and go; main.ts takes the keyboard off */
+  overscroll-behavior: none;       /* pulling a list down isn't pulling the page */
+  -webkit-text-size-adjust: 100%;  /* iOS makes text bigger on its side */
+}
+:root[data-platform="web"] :is(button, .chat-item):not(:disabled) { cursor: pointer; }
+:root[data-platform="web"] .popover { overscroll-behavior: contain; }
+:root[data-platform="web"] #pair-local[hidden] + .or { display: none; }  /* "another computer" than none */
+:root[data-platform="web"] .pair-card { width: min(400px, calc(100vw - 32px)); }
+
+/* On its side a phone has its notch beside the page; a tablet has a line along the bottom. */
+@media (min-width: 761px) {
+  :root[data-platform="web"] body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  :root[data-platform="web"] .app { height: 100%; }
+}
+
+/* ---------------------------------------------------------------- by touch: nothing to hover, and fingers are wide */
+@media (hover: none) {
+  :root[data-platform="web"] * { -webkit-tap-highlight-color: transparent; }
+  :root[data-platform="web"] :is(button, .chat-item, #chat-title, a, summary) { touch-action: manipulation; }  /* no wait for a second tap */
+  /* A long press selects what was said, not the buttons and names around it. */
+  :root[data-platform="web"] :is(button, .sidebar, .chat-head, .composer-bar, .set-nav, .set-head, .popover, .act-head) { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  :root[data-platform="web"] :is(input, textarea) { -webkit-user-select: text; user-select: text; }
+  /* iOS zooms into a box with smaller text than this. */
+  :root[data-platform="web"] :is(input, textarea, select) { font-size: 16px; }
+  /* What a pointer brings out is out. (Shown by the tap itself, iOS would take that for hovering and want a second one.) */
+  :root[data-platform="web"] .chat-item:not(.renaming) { padding-right: 38px; }
+  :root[data-platform="web"] .chat-item:not(.renaming) .close { display: inline-grid; width: 30px; height: 30px; right: 4px; opacity: 0.6; }
+  :root[data-platform="web"] .chat-item:hover :is(.chat-when, .chat-busy) { visibility: visible; }
+  :root[data-platform="web"] .chat-item:hover .badge { display: inline; }
+  :root[data-platform="web"] .msg .actions { opacity: 1; }
+  :root[data-platform="web"] :is(.mem-act, .acct-remove) { visibility: visible; }
+  :root[data-platform="web"] .stoppable > .work-stop { opacity: 1; }
+  :root[data-platform="web"] .stoppable > .work-open { padding-right: 30px; }
+  :root[data-platform="web"] .stoppable > .work-open .work-time { visibility: visible; }
+  :root[data-platform="web"] .composer :is(.bar-left, #model) { opacity: 1; }
+  :root[data-platform="web"] .menu-key { display: none; }  /* no keys to press */
+  :root[data-platform="web"] .chat-head .icon-btn, :root[data-platform="web"] .side-top .icon-btn, :root[data-platform="web"] .side-foot .icon-btn { width: 38px; height: 38px; }
+}
+
+/* ---------------------------------------------------------------- a phone: one thing at a time */
+.set-back, .set-nav .set-close { display: none; }
+@media (max-width: 760px) {
+  :root[data-platform="web"] { --top-h: 50px; --act-w: 100%; }
+  :root[data-platform="web"] body { background: var(--bg); }  /* Safari colours its own bars with it */
+  :root[data-platform="web"] .app {
+    display: block; background: var(--bg);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+  :root[data-platform="web"] .main { height: 100%; border: 0; border-radius: 0; box-shadow: none; }
+
+  /* The sidebar is a drawer over the chat, which dims behind it. */
+  :root[data-platform="web"] .sidebar {
+    position: absolute; z-index: 12; top: 0; bottom: 0; left: 0; width: min(330px, 86%); margin: 0; background: var(--backdrop); box-shadow: 0 0 60px rgba(10, 5, 30, 0.35);
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+    visibility: hidden; transform: translateX(calc(-100% - 60px)); transition: transform 0.32s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s 0.32s;
+  }
+  :root[data-platform="web"].drawer .sidebar { visibility: visible; transform: none; transition-delay: 0s; }
+  :root[data-platform="web"] .main::after {
+    content: ""; position: absolute; inset: 0; z-index: 11; background: rgba(10, 5, 30, 0.4); opacity: 0; pointer-events: none; transition: opacity 0.32s;
+  }
+  :root[data-platform="web"].drawer .main::after { opacity: 1; pointer-events: auto; }
+  :root[data-platform="web"] .when-collapsed { display: inline-grid; }
+
+  :root[data-platform="web"] .chat-head { padding: 0 8px 0 6px; gap: 6px; }
+  :root[data-platform="web"] .chat-head #chat-folder { display: none; }
+  :root[data-platform="web"] .transcript { scrollbar-gutter: auto; }
+  :root[data-platform="web"] .transcript > * { padding: 0 16px; }
+  :root[data-platform="web"] .welcome { padding-left: 16px; padding-right: 16px; }
+  :root[data-platform="web"] .dock { padding: 0 10px calc(10px + env(safe-area-inset-bottom)); }
+  :root[data-platform="web"].typing .dock { padding-bottom: 8px; }
+  :root[data-platform="web"] .bar-left { gap: 2px; }
+  :root[data-platform="web"] .folder-chip [data-icon="ChevronDown"] { display: none; }
+  :root[data-platform="web"] .bar-left:has(#mode:not([hidden])) #context { display: none; }
+  :root[data-platform="web"] .find-bar { left: 10px; right: 10px; }
+  :root[data-platform="web"] .find-input { flex: 1; min-width: 0; }
+  :root[data-platform="web"] .notice { flex-wrap: wrap; }
+
+  /* The boards: one thing under the other. */
+  :root[data-platform="web"] .lanes { grid-template-columns: minmax(0, 1fr); padding: 12px 16px calc(20px + env(safe-area-inset-bottom)); }
+  :root[data-platform="web"] .sched-page { padding: 12px 16px calc(20px + env(safe-area-inset-bottom)); }
+  :root[data-platform="web"] .sched-item { flex-wrap: wrap; }
+  :root[data-platform="web"] .sched-item .sched-text { flex: 1 1 calc(100% - 42px); }
+  :root[data-platform="web"] .sched-item .sched-text + * { margin-left: 42px; }
+
+  /* Activity comes over the whole chat. */
+  :root[data-platform="web"] .activity, :root[data-platform="web"].activity-over .activity {
+    top: env(safe-area-inset-top); right: 0; bottom: 0; width: 100%; border: 0; border-radius: 0; box-shadow: none; padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  /* Sheets fill the window. */
+  :root[data-platform="web"] .pair.sheet:not(#pair) { place-items: stretch; background: var(--raised); }  /* Safari's bars take this colour */
+  :root[data-platform="web"] .settings-card, :root[data-platform="web"] .settings-card.set-paged {
+    width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  :root[data-platform="web"] .set-head { padding: 10px 10px 6px 18px; }
+  :root[data-platform="web"] .set-body, :root[data-platform="web"] .set-paged .set-body { padding: 0 14px 24px; }
+  /* A control that leaves its words no room goes under them. */
+  :root[data-platform="web"] .set-row { flex-wrap: wrap; row-gap: 8px; }
+  :root[data-platform="web"] .set-row > .set-text { flex: 1 1 150px; }
+  :root[data-platform="web"] .set-row > :not(.set-text) { max-width: 100%; }
+  /* Settings: the list of pages, then one page with a way back. */
+  :root[data-platform="web"] .set-paged .set-nav { display: none; }
+  :root[data-platform="web"] .set-paged.at-list .set-nav { display: flex; width: 100%; gap: 4px; padding: 10px 14px 24px; }
+  :root[data-platform="web"] .set-paged.at-list .set-main { display: none; }
+  :root[data-platform="web"] .set-nav-title { display: flex; align-items: center; justify-content: space-between; padding: 0 0 10px 6px; color: var(--text); font-size: 20px; font-weight: 650; text-transform: none; letter-spacing: -0.01em; }
+  :root[data-platform="web"] .set-nav .set-close { display: grid; width: 34px; height: 34px; border-radius: 50%; background: var(--group); color: var(--text); }
+  :root[data-platform="web"] .set-nav-item { padding: 9px 10px; font-size: 15px; }
+  :root[data-platform="web"] .set-nav-item.on { background: none; font-weight: inherit; }
+  :root[data-platform="web"] .set-paged .set-head { padding-left: 8px; justify-content: flex-start; gap: 2px; }
+  :root[data-platform="web"] .set-paged .set-head .set-close { margin-left: auto; }
+  :root[data-platform="web"] .set-back { display: grid; width: 38px; height: 38px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-platform="web"] .sidebar, :root[data-platform="web"] .main::after { transition: none; }
+}

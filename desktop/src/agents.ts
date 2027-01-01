@@ -4,6 +4,7 @@
 
 import { mergeAgent } from "./http";
 import { icon } from "./icons";
+import { isDesktop } from "./platform";
 import { Json, el, markdown } from "./render";
 
 export interface AgentsHost {
@@ -12,6 +13,8 @@ export interface AgentsHost {
   toast: (text: string) => void;
   chats: () => Json[];
   openChat: (chat: string) => void;
+  /** The name of the computer this window talks to, "" when that is this very one. */
+  connected: () => string;
   /** The board's counts changed (the sidebar badge). */
   changed: () => void;
 }
@@ -116,7 +119,7 @@ export function draw(box: HTMLElement) {
   board.append(lanes);
   box.append(board);
 
-  const banner = sleepBanner();
+  const banner = sleepBanner(false, host.connected() || undefined);
   if (banner) lanes.append(banner);
 
   // Three lanes, always in the same places once anything runs; the dot by each title says its kind.
@@ -140,7 +143,7 @@ export function draw(box: HTMLElement) {
   } else {
     const empty = el("div", "board-empty");
     empty.append(icon("Bot", 28), el("h3", "", "No agents running"),
-      el("p", "dim", "Work that runs in the background, on this computer, while you do something else shows here: agents your chats start. Ask for something big in a chat to get one going."));
+      el("p", "dim", `Work that runs in the background${isDesktop ? ", on this computer," : ""} while you do something else shows here: agents your chats start. Ask for something big in a chat to get one going.`));
     lanes.append(empty);
   }
 
