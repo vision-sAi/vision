@@ -184,7 +184,7 @@ export const page: Page = {
     }
     if (data) {
       if ((data.providers ?? []).some((p: Json) => (p.accounts ?? []).length > 1)) {
-        body.append(el("div", "set-note", "Which one new chats start on is in Settings › New chats."));
+        body.append(el("div", "set-note", "Which one new chats start on is picked with the model, in Settings › New chats."));
       }
       body.append(keySection(host));
     }

@@ -602,7 +602,7 @@
 
     // Settings › Accounts: each provider's logins and keys, the one new chats start on ticked, and the box any key goes in.
     // When usage runs out: one switch in Settings with the order of plans under it, and a chat's own choice in its model menu.
-    "when-out": { ...base, http: { "GET accounts": { signing_in: [], providers: [
+    "when-out": { ...base, http: { "GET defaults": (query) => ({ ...LOGIN_MODELS["GET models"](query), workdir: "~", folder: "~", mode: "auto" }), ...LOGIN_MODELS, "GET accounts": { signing_in: [], providers: [
       { provider: "claude", label: "Claude", can_add: { login: true, key: true }, accounts: [
         { id: "main", provider: "claude", kind: "login", label: "dom@example.com", plan: "Max", default: true, usage: null },
         { id: "w1", provider: "claude", kind: "login", label: "dom@work.example", plan: "Pro", default: false, usage: null },
@@ -658,6 +658,7 @@
       { wait: 250, check: "with one plan the chat's row is greyed out too, and opens nothing", fn: () => { const row = document.querySelector("#popover .out-row"); row.click(); return row.classList.contains("off") && row.textContent.includes("Needs another login or provider") && !document.querySelector("#popover .out-picker"); } },
     ] },
     accounts: { ...base, http: {
+      "GET defaults": (query) => ({ ...LOGIN_MODELS["GET models"](query), workdir: "~", folder: "~", mode: "auto" }), ...LOGIN_MODELS,
       "GET accounts": () => (window.__accounts ??= { signing_in: [], providers: [
         { provider: "claude", label: "Claude", can_add: { login: true, key: true }, accounts: [
           { id: "main", provider: "claude", kind: "login", label: "dom@example.com", plan: "Max", default: true, usage: { used_percent: 62, resets_at: Date.now() / 1000 + 3 * 3600, at: Date.now() / 1000 } },
@@ -685,13 +686,13 @@
       } },
       { check: "a login can be added where the provider takes several, and only there", fn: () => document.querySelectorAll(".set-body .acct-add").length === 2 },
       { click: ".set-nav-item[data-page=chats]" },
-      { wait: 250, check: "New chats has a row for each provider with several accounts, emails starred", fn: () => {
-        const picks = [...document.querySelectorAll(".set-body .acct-start")];
-        return picks.length === 2 && picks[0].value === "main" && picks[0].options.length === 3 && picks[0].options[0].textContent === "do********* · Max"
-          && !document.querySelector(".set-body").textContent.includes("@");
-      } },
-      { run: () => { const pick = document.querySelector(".set-body .acct-start"); pick.value = "w1"; pick.dispatchEvent(new Event("change")); } },
+      { wait: 250, click: ".set-body .set-row .chip-btn" },
+      { wait: 250, click: "#popover .model-list:not([hidden]) .login-row" },
+      { wait: 150, check: "New chats picks the account with the model: the menu's login row opens the provider's accounts", fn: () => document.querySelectorAll("#popover .login-picker .login-item").length >= 2
+        && document.querySelector("#popover .login-back").textContent.includes("for new chats") },
+      { run: () => document.querySelectorAll("#popover .login-picker .login-item")[1].click() },
       { wait: 200, check: "picking one makes it the one new chats start on", fn: () => window.__http.find((r) => r.method === "POST" && r.path === "accounts/default")?.body.account === "w1" },
+      { run: () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) },
       { click: ".set-nav-item[data-page=accounts]" },
       { wait: 250, run: () => {} },
       { click: ".set-body .acct-add" },
