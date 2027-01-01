@@ -165,7 +165,13 @@ struct ChatsView: View, Equatable {
                 }
                 if searching { searchFilters.padding(.bottom, 8) }
                 if !searching {
-                    if client.conductorChat != nil { conductorRow.padding(.bottom, 6) }
+                    if client.conductorChat != nil {
+                        VStack(spacing: 0) {
+                            conductorRow
+                            ConductorOfferLine(conductor: client.conductor)
+                        }
+                        .padding(.bottom, 6)
+                    }
                     navRow("Library", icon: "books.vertical", sheet: .library)
                     navRow("Chat history", icon: "bubble.left.and.bubble.right", sheet: .sessions)
                     // No scouts, no section (a computer that still has some shows them).

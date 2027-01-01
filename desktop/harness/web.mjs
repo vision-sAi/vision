@@ -291,6 +291,31 @@ try {
   await phone.wait('document.querySelector(".at-list") && !document.querySelector("#settings").hidden', "Back goes from a page to the list");
   await phone.evaluate("history.back()");
   await phone.wait('document.querySelector("#settings").hidden');
+  // A job's session, over everything: Back goes from it to the job, and from there to the chat.
+  await tellSecond("/__job");
+  await phone.evaluate('document.querySelector(".chat-head [data-action=toggle_sidebar]").click()');
+  await phone.wait(drawer);
+  await phone.evaluate('document.querySelector("#conductor-row").click()');
+  const inPanel = (what) => `[...document.querySelectorAll("#activity button, #activity [role=button]")].find((b) => b.textContent.includes(${JSON.stringify(what)}))`;
+  await phone.wait(`!(${drawer})`);
+  if (!await phone.evaluate(`!!${inPanel("Faster search")}`)) await phone.evaluate('document.querySelector("#activity-btn")?.click()');
+  await phone.wait(inPanel("Faster search"), "the job is on Activity");
+  await phone.evaluate(`${inPanel("Faster search")}.click()`);
+  await phone.wait(inPanel("See the whole session"), "what it is doing, and the way to all of it");
+  await phone.shot("web-phone-job.png");
+  await phone.evaluate(`${inPanel("See the whole session")}.click()`);
+  await phone.wait('/Part 40 of the work/.test(document.querySelector(".session-page")?.textContent)', "its session");
+  await phone.wait('document.getAnimations().every((a) => a.playState !== "running" || a.effect.getTiming().iterations === Infinity)');
+  assert.deepEqual(await phone.evaluate(`(() => { const box = (q) => document.querySelector(q).getBoundingClientRect(), body = document.querySelector(".session-page .thread-body");
+    return [document.scrollingElement.scrollWidth <= innerWidth, box(".session-page").width, box(".session-foot textarea").right <= innerWidth, Math.round(body.scrollHeight - body.scrollTop - body.clientHeight),
+      parseFloat(getComputedStyle(document.querySelector(".session-foot textarea")).fontSize) >= 16]; })()`), [true, 390, true, 0, true], "it fits a phone, and opens at its end");
+  await phone.shot("web-phone-session.png");
+  await phone.evaluate("history.back()");
+  await phone.wait(`!document.querySelector(".session-page") && ${inPanel("See the whole session")}`, "Back goes from the session to the job");
+  await phone.evaluate("history.back()");
+  await phone.wait(`document.querySelector("#activity").hidden || getComputedStyle(document.querySelector("#activity")).visibility === "hidden" || !document.querySelector("#activity").getBoundingClientRect().width`, "and from there to the chat");
+  console.log("PASS a job's session on a phone");
+
   const install = await phone.send("Page.getInstallabilityErrors");
   assert.deepEqual((install.installabilityErrors ?? []).map((e) => e.errorId).filter((e) => e !== "in-incognito"), [], "can be installed");
   await phone.send("Emulation.clearDeviceMetricsOverride");

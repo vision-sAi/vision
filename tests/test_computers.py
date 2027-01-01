@@ -374,9 +374,17 @@ class JobTests(_Two):
             # Looked at, gone on with and merged from here.
             code, diff = await self.ask(home, "GET", f"/chats/{home.conductor.chat_id}/agents/{t['id']}/diff")
             self.assertEqual((code, "work.txt" in json.dumps(diff)), (200, True))
-            with patch("vision.runs.thread_history", lambda thread: [{"role": "user", "text": thread["title"]}]):
+            with patch("vision.runs.thread_history", lambda thread, limit=0: [{"role": "user", "text": thread["title"]}]):
                 code, rows = await self.ask(home, "GET", f"/chats/{home.conductor.chat_id}/agents/{t['id']}/history")
-            self.assertEqual((code, rows["messages"]), (200, [{"role": "user", "text": "Shelf"}]))
+                self.assertEqual((code, rows["messages"]), (200, [{"role": "user", "text": "Shelf"}]))
+                code, session = await self.ask(home, "GET", f"/chats/{home.conductor.chat_id}/agents/{t['id']}/session?limit=5")
+                self.assertEqual((code, [(r["role"], r["text"]) for r in session["rows"]], session["total"], "older" in session), (200, [("user", "Shelf")], 1, False))
+                _, session = await self.ask(home, "GET", f"/chats/{home.conductor.chat_id}/agents/{t['id']}/session?since={session['rev']}")
+                self.assertEqual(session["rows"], [])
+                with patch.object(far.conductor.helping.pipe, "does", {k: v for k, v in far.conductor.helping.pipe.does.items() if k != "session"}):
+                    for ask, got in (("", ["Shelf"]), ("?since=0", ["Shelf"]), ("?since=1", []), ("?before=0", [])):  # its Vision is an older one
+                        _, session = await self.ask(home, "GET", f"/chats/{home.conductor.chat_id}/agents/{t['id']}/session{ask}")
+                        self.assertEqual(([r["text"] for r in session["rows"]], session["older"]), (got, "Studio"), ask)
             await self.do(home.crews.tell, home.conductor.chat, t["id"], "Another board")
             await self.turns(home, 2)
             code, said = await self.ask(home, "POST", f"/chats/{home.conductor.chat_id}/agents/{t['id']}/merge", {})

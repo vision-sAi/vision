@@ -61,6 +61,12 @@ export const el = (tag: string, cls = "", text = "") => {
   return node;
 };
 
+/** Put `nodes` in `box`, touching nothing already in its place: a node that is moved loses its hover and its focus. */
+export function setNodes(box: HTMLElement, nodes: Node[]) {
+  nodes.forEach((n, i) => { if (box.childNodes[i] !== n) box.insertBefore(n, box.childNodes[i] ?? null); });
+  while (box.childNodes.length > nodes.length) box.lastChild!.remove();
+}
+
 /**
  * Shows a fixed menu by `anchor`, on the `prefer`red side unless the other has more room, never wider or
  * taller than the window leaves. Under the ⌘+/⌘− zoom, getBoundingClientRect and the left/top a box is
@@ -295,6 +301,9 @@ function verbOf(t: Tool): string {
   return (t.isError ? plain : t.done ? did : doing) ?? plain;
 }
 
+/** A call in a line of its own: a command by what it is for (its description, or else itself), the rest by what they do. */
+export const callText = (t: Tool): string => (t.name === "Bash" && t.detail ? t.detail : `${verbOf(t)} ${t.detail}`.trim());
+
 /** `key`: what it is the mark of, so the ring that was turning there is seen to close. */
 function stateMark(done: boolean, failed: boolean, key = ""): HTMLElement {
   return ring(failed ? "failed" : done ? "ok" : "running", key, failed ? ["CircleAlert", 14] : undefined);
@@ -439,7 +448,7 @@ function seconds(ms?: number) {
 }
 
 /** What a run of steps did, in a few words: "Read 2 files, searched once, ran a command". */
-function stepsSummary(tools: Tool[], agents: Agent[]): string {
+export function stepsSummary(tools: Tool[], agents: Agent[]): string {
   const kinds: [string, (n: number) => string][] = [];
   const tally = new Map<string, number>();
   const add = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);

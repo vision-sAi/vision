@@ -84,6 +84,7 @@ async function addRows(host: SettingsHost, saved: { url: string }[], fold: () =>
     note.classList.remove("error");
     try {
       await host.pairComputer(u, k);  // Settings stays, and redraws on the new computer
+      linking.ask();
     } catch (err) {
       note.classList.add("error");
       note.textContent = String(err);

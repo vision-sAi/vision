@@ -86,6 +86,14 @@
   :root[data-platform="web"] .sched-item .sched-text { flex: 1 1 calc(100% - 42px); }
   :root[data-platform="web"] .sched-item .sched-text + * { margin-left: 42px; }
 
+  /* So does an agent's page, a job's changes and its session, each with a way back. */
+  :root[data-platform="web"] .thread-heading { padding: 8px 12px 8px 6px; }
+  :root[data-platform="web"] .thread-back { width: 38px; height: 38px; }
+  :root[data-platform="web"] .thread-body { padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
+  :root[data-platform="web"] .session-page .thread-body { padding-bottom: 18px; }
+  :root[data-platform="web"] .session-foot { padding: 8px 10px calc(10px + env(safe-area-inset-bottom)); }
+  :root[data-platform="web"].typing .session-foot { padding-bottom: 8px; }
+
   /* Activity comes over the whole chat. */
   :root[data-platform="web"] .activity, :root[data-platform="web"].activity-over .activity {
     top: env(safe-area-inset-top); right: 0; bottom: 0; width: 100%; border: 0; border-radius: 0; box-shadow: none; padding-bottom: env(safe-area-inset-bottom);

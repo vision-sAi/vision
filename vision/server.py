@@ -6111,6 +6111,11 @@ def create_app(hub: Hub) -> FastAPI:
     async def crew_history(chat_id: str, aid: str) -> dict:
         return {"messages": await crew_call(chat_id, hub.crews.history, aid)}
 
+    @app.get("/chats/{chat_id}/agents/{aid}/session", dependencies=[Depends(bearer)])
+    async def crew_session(chat_id: str, aid: str, since: int | None = None, before: int | None = None, limit: int = 30, brief: bool = False) -> dict:
+        """What it has been doing, in a chat's rows (worklog.view): the newest, those `before` one, or what changed `since`."""
+        return await crew_call(chat_id, lambda c: hub.crews.session(c, aid, since=since, before=before, limit=limit, brief=brief))
+
     # -- Conductor (conductor.py): its overview and notebook, for the apps and `vision conductor`
     def conductor_or_404():
         if hub.conductor is None or hub.conductor.chat is None:

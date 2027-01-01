@@ -756,7 +756,7 @@ class JobTests(_Conducts):
             chat, tree = hub.conductor.chat, []
 
             class Forgets(FakeWorker):
-                def ask(self, prompt, on_question=None, on_tool=None):
+                def ask(self, prompt, on_question=None, on_tool=None, on_text=None):
                     turn = super().ask(prompt, on_question, on_tool)
                     if len(self.prompts) == 1:
                         Path(tree[0], "a.txt").write_text("changed\n", encoding="utf-8")

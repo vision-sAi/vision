@@ -26,8 +26,12 @@ The address and key are kept in the app's config folder (`~/.config/com.vision.d
 - With Conductor on (the chat above the others, which runs the rest): Ctrl/Cmd-J opens it, and Ctrl/Cmd-Shift-A shows
   or hides Activity beside it, where All activity used to be. In a narrow window Activity opens over the chat, and Esc
   puts it away.
+- A job's page in Activity shows what its worker last said and what it runs right now. **See the whole session** opens
+  all of it over the chat, as a conversation whose steps open to their output and changes, with the same box to tell it
+  something; Esc goes back. An agent of any other chat has the same on its own page.
 - Paired with more than one computer, one Conductor can work on all of them: Settings › Computers › Conductor sets it
-  up, lists the computers it works on and unlinks them. Every app then shows the same Conductor.
+  up, lists the computers it works on and unlinks them. Every app then shows the same Conductor. Until then Settings asks
+  once when you add a computer, and a line under Conductor's row leads there; its ✕ puts it away for good.
 
 ## Building
 
@@ -72,6 +76,10 @@ which builds a universal macOS app (Apple Silicon and Intel), Linux deb, rpm and
 Release with the updater's `latest.json`. A newer merge replaces a draft still waiting, so there is only ever
 one. The version's last number is the commit count, the same number Vision itself shows for that commit;
 the first two are written in the files and moved at a milestone with `node scripts/version.mjs 0.3`.
+
+Its text starts with **What's new**, made by `node scripts/notes.mjs`: the subjects of the commits since the last
+published release, less those that only concern the iPhone app, the docs or the tests. Settings › About › Release notes
+leads there, so a subject that says what people notice is worth the minute, and the draft's text can be edited.
 
 Look the draft over and publish it; that makes its `desktop-v<version>` tag, and installed apps find it on
 their next check (at launch and every six hours). The Mac app, an

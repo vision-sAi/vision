@@ -263,7 +263,7 @@ private struct WrappingRow: Layout {
 }
 
 /// Your bubble: the theme's fill, a hairline where it has one, its radius.
-private struct UserBubble: ViewModifier {
+struct UserBubble: ViewModifier {
     let theme: Theme
 
     func body(content: Content) -> some View {
@@ -372,7 +372,7 @@ struct QueuedStrip: View {
 
 /// Main reply tool calls: each edit is a card of its own with its diff (EditBlock), and the calls around
 /// edits make quiet one-line groups (CallGroup), as the terminal draws them.
-private struct ToolBlock: View {
+struct ToolBlock: View {
     let rows: [ToolRow]
     let settled: Bool
     let live: Bool   // the reply is still coming in: its lines fade in as they change; history draws whole

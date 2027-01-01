@@ -94,6 +94,19 @@ NOBODY_MESSAGE = ("Nobody is there to answer. If it's a choice, make the sensibl
                   "can't be finished without it, return status blocked and say why.")
 
 
+# The apps show a worker's session as it goes (worklog.py), where "cd … && python3 - <<'EOF'" says nothing to anybody.
+FOLLOWED = ("The user can follow your session as it happens. So, as the one exception to not narrating, say in one short plain sentence what you are "
+            "about to do and why before each new part of the work (not before every call), and give a shell command its `description` where the tool "
+            "takes one. Your result still goes in the JSON object alone.")
+
+
+def followed(thread: dict) -> list[str]:
+    """Only for those whose session can be read, which also keep their result apart from what they say on the way to it."""
+    from vision.worklog import READS
+
+    return [FOLLOWED] if (thread.get("provider") or "claude") in READS else []
+
+
 def make_worker(base, workdir: str, model: str | None, effort: str | None, denied: list[str] | None, note: str = ""):
     """A task-mode worker brain on a copy of `base` (a BrainConfig): the model and effort asked for, the
     approval-only rules on its deny list, `note` added to its prompt, working in `workdir`. The voice
@@ -357,6 +370,9 @@ def branch_diff(workdir: str, branch: str, path: str = "") -> dict:
     return out
 
 
+CARRIED_ON = "Vision restarted: carry on where you were."
+
+
 def _task_words(text: str) -> str:
     """A message Vision sent a thread's worker, in plain words."""
     try:
@@ -377,7 +393,7 @@ def _task_words(text: str) -> str:
     if kind == "vision_task_answer":
         return str(data.get("answer") or "")
     if kind == "vision_task_resume":
-        return "Vision restarted: carry on where you were."
+        return CARRIED_ON
     return ""  # vision_peer_started and the like: Vision's own business
 
 
@@ -788,7 +804,7 @@ class ProjectThreads:
                         continue
                     self._live.add(t["id"])
                     self._stopping.discard(t["id"])
-                    t = self.store.update(t["id"], queued=False, paused=False, retry_at=0, activity="starting", steps=[], began_at=round(time.time(), 1))
+                    t = self.store.update(t["id"], queued=False, paused=False, retry_at=0, activity="starting", steps=[], calls=[], said="", began_at=round(time.time(), 1))
                     self._changed(t)
                     pending = t.get("pending") or {}
                     threading.Thread(target=self._go, args=(t, pending), daemon=True, name=f"thread-{t['id']}").start()
@@ -857,6 +873,7 @@ class ProjectThreads:
                      "image, a document), not the code you changed, or []. Follow each picture's path with \" — \" and "
                      "what it shows, in a few plain words the user can read under its thumbnail "
                      "(\"/abs/shots/login-dark.png — Login screen with the new Google button, dark mode\").")
+        lines += followed(thread)
         return "PROJECT THREAD\n" + "\n".join(lines)
 
     def _factory(self, thread: dict) -> Callable:
@@ -919,28 +936,44 @@ class ProjectThreads:
     def _hooks(self, thread: dict) -> dict:
         from vision.models import model_label
         from vision.supervisor import progress_label
+        from vision.worklog import call_of, words_of
 
         tid = thread["id"]
         label = model_label(thread["model"]) or thread["model"] or "It"
 
         last_check = 0.0
+        words = ""  # what it has said since its last call
+
+        def on_text(delta: str) -> None:
+            nonlocal words
+            words = (words + delta)[-4000:]
 
         def on_tool(call) -> None:
-            nonlocal last_check
+            nonlocal last_check, words
             t = self.store.get(tid) or {}
             if t.get("state") != "working":
                 return
+            # A call is told several times: as it starts, with what it is called with, as it prints, and once it is over.
+            now, calls = call_of(call), list(t.get("calls") or [])
+            at = next((i for i, c in enumerate(calls) if c["id"] == now["id"]), None) if now["id"] else None
+            if at is not None and calls[at] == now:
+                return
+            if at is None:
+                calls = [*calls[-19:], now]
+            else:
+                calls[at] = now
+            said, words = words_of(words), ""
             activity = progress_label(label, call).split(" is ", 1)[-1].rstrip("…")
             steps = t.get("steps") or []
             if steps[-1:] != [activity]:
                 steps = [*steps[-19:], activity]
-            t = self.store.update(tid, activity=activity, steps=steps,
-                                  tools=int(t.get("tools") or 0) + 1, **self._live_tokens(t))
+            t = self.store.update(tid, activity=activity, steps=steps, calls=calls, said=said or t.get("said") or "",
+                                  tools=int(t.get("tools") or 0) + (at is None), **self._live_tokens(t))
             self._changed(t)
             if t.get("worktree") and time.monotonic() - last_check > 30:
                 last_check = time.monotonic()
                 self.check_overlap(t)
-        return {"on_tool": on_tool}
+        return {"on_tool": on_tool, "on_text": on_text}
 
     def _live_tokens(self, thread: dict) -> dict:
         """The thread's token totals with the go under way counted in: {} when nothing is under way."""

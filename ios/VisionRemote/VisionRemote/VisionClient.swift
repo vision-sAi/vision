@@ -39,6 +39,8 @@ final class VisionClient: ObservableObject {
     @Published var serverURL: String { didSet { UserDefaults.standard.set(serverURL, forKey: "serverURL"); sharePairing() } }
     @Published var token: String { didSet { Keychain.set(token, for: "token"); sharePairing() } }
     /// Every Vision paired so far, in the order they were added; the one in use is among them.
+    /// A computer was added beside another just now: Addresses asks whether one Conductor should work on them all.
+    @Published var addedComputer = false
     @Published private(set) var savedConnections: [SavedConnection] = [] {
         didSet {
             UserDefaults.standard.set(try? JSONEncoder().encode(savedConnections), forKey: "savedConnections")
@@ -322,9 +324,12 @@ final class VisionClient: ObservableObject {
             if let name = obj["name"] as? String, let saved = savedConnections.first(where: { Self.sameServer($0.url, url) }) {
                 rename(saved, to: name)
             }
+            addedComputer = false   // it was there from the start, for all the test knows
         }
         // `--offer-linking`: Conductor's offer to work on another computer too is made again after it was put away (UI tests).
-        if CommandLine.arguments.contains("--offer-linking") { UserDefaults.standard.removeObject(forKey: "conductorOfferDone") }
+        if CommandLine.arguments.contains("--offer-linking") {
+            for key in ["conductorOfferDone", "conductorOfferSeen"] { UserDefaults.standard.removeObject(forKey: key) }
+        }
         #endif
         ThreadsLiveActivity.shared.watch { [weak self] kind, token, machine in self?.registerActivity(kind: kind, token: token, machine: machine) }
         CallRemote.stopSpeaking = { [weak self] in   // the spoken reply's stop, in the Dynamic Island
@@ -409,6 +414,7 @@ final class VisionClient: ObservableObject {
         } else {
             let saved = SavedConnection(id: UUID(), url: serverURL, name: given ?? host)
             Keychain.set(token, for: "token.\(saved.id)")
+            if !savedConnections.isEmpty { addedComputer = true }
             savedConnections.append(saved)
         }
     }
@@ -486,6 +492,7 @@ final class VisionClient: ObservableObject {
             let saved = SavedConnection(id: UUID(), url: url, name: URL(string: url)?.host() ?? url)
             Keychain.set(newToken, for: "token.\(saved.id)")
             savedConnections.append(saved)
+            addedComputer = true
         }
         // The new one sends its notifications here too, and its chats join the list.
         if let hex = UserDefaults.standard.string(forKey: "pushToken") { registerPush(token: hex) }
@@ -3680,6 +3687,17 @@ extension VisionClient {
     /// The other paired computers, for Continue on….
     var otherMachines: [SavedConnection] { savedConnections.filter { $0.id != currentConnection?.id } }
 
+    /// Those of them Conductor doesn't work on, each once: a second address of a computer isn't another one, so each has to
+    /// have said which it is. None with a Vision from before this, which can't be linked.
+    var apartFromConductor: [SavedConnection] {
+        guard let state = conductor.state, let home = state.home else { return [] }
+        var seen: Set<String> = [home.machine]
+        return otherMachines.filter { saved in
+            guard let machine = saved.machine, !state.works(on: machine) else { return false }
+            return seen.insert(machine).inserted
+        }
+    }
+
     /// One look at each other computer: its rows replace the last ones; one that doesn't answer keeps them, dimmed.
     func refreshLinks() async {
         let others = otherMachines
@@ -4074,6 +4092,17 @@ extension VisionClient {
         try JSONDecoder().decode(ConductorJob.self, from: await perform(request("chats/\(job.chat)/agents/\(job.agent)")))
     }
 
+    /// What its worker said and did: the newest rows, those `before` one, or what is new `since` a state of it.
+    func session(_ job: ConductorJobRef, since: Int? = nil, before: Int? = nil, limit: Int, brief: Bool) async throws -> WorkLog.Page {
+        var query = ["limit": "\(limit)"]
+        if let since { query["since"] = "\(since)" }
+        if let before { query["before"] = "\(before)" }
+        if brief { query["brief"] = "1" }
+        let data = try await perform(request("chats/\(job.chat)/agents/\(job.agent)/session", query: query))
+        guard let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ClientError.badResponse }
+        return WorkLog.Page(raw)
+    }
+
     /// Tell a worker something: one at work takes it in, one that has stopped goes on with it. Answers with the worker
     /// that has it now, which is a new one when the old one's work was already merged.
     func tell(_ job: ConductorJobRef, _ text: String) async throws -> ConductorJob {
@@ -4157,6 +4186,7 @@ extension VisionClient {
             take(computers: left.count > 1 ? left : [])
         }
         conductor.linking = nil
+        UserDefaults.standard.set(true, forKey: "conductorOfferDone")   // nothing to offer someone who just undid it
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 

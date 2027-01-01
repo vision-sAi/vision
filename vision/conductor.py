@@ -663,6 +663,14 @@ def doing(activity: str) -> str:
     return _DOING.get(activity) or ("Working" if activity.startswith("using ") else _line(activity[:1].upper() + activity[1:], 80))
 
 
+def doing_now(t: dict) -> str:
+    """What an agent at work is on: its own last words on it, or else what its last call does."""
+    if not (said := _line(_plain(t.get("said")))) or str(t.get("activity") or "").startswith("resuming"):
+        return doing(t.get("activity") or "")
+    # Of "The parser is done. Next I'm writing its tests." the row has room for the end, which is what it is doing.
+    return said if len(said) <= 110 else _line(re.split(r"(?<=[.!?])\s+(?=[A-Z0-9“\"'])", said)[-1], 110)
+
+
 def run_key(t: dict) -> str:
     """Which stop of an agent this is: one that is told to go on stops again, and that is another."""
     runs = t.get("runs") or []
@@ -697,7 +705,7 @@ def stands(t: dict, checking: bool = False, checked: str = "", review: bool = Tr
             return "usage", f"Out of usage, goes on {when(t['retry_at'])}", t["retry_at"]
         if t.get("queued") and not str(t.get("activity") or "").startswith("resuming"):
             return "queued", "Waits for another job to finish", 0
-        return "working", doing(t.get("activity") or ""), 0
+        return "working", doing_now(t), 0
     if t.get("landed"):
         return "merged", "Merged", 0
     if t["state"] == "resolved":

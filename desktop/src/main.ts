@@ -310,7 +310,7 @@ function handle(ev: Json) {
       drawAll();
       prefetchRecent();
       usage.refreshRing();
-      if (conductor.home() && computers.several()) void computers.meet().then(activity.refresh);  // which of them it could work on too
+      if (conductor.home() && computers.several()) void computers.meet().then(() => { activity.refresh(); drawConductorRow(); settings.conductorChanged(); });  // which of them it could work on too
       return;
     }
     case "chat": {
@@ -936,6 +936,7 @@ function drawConductorRow() {
     active: active === id && !draft && view === "chat", summary: chats.get(id),
     unread: on && !chats.get(id)?.busy && unread.has(placeOf(id)), draft: on && drafts.has(placeOf(id)),
   });
+  $("conductor-offer").hidden = !activity.offersAnew();
   for (const b of document.querySelectorAll<HTMLElement>(".side-row[data-action=agents], .side-row[data-action=scheduled]")) b.hidden = on;
 }
 
@@ -2563,7 +2564,11 @@ function closeTop(): boolean {
   else if (!$("settings").hidden && $("popover").hidden) { if (!settings.toList()) $("settings").hidden = true; }
   else if (!$("popover").hidden) closePopover();
   else if (document.documentElement.classList.contains("drawer")) closeDrawer();
-  else return activity.escape();
+  else {
+    const back = document.querySelector<HTMLElement>(".thread-page .thread-back");  // an agent's page, a job's changes or its session
+    if (!back) return activity.escape();
+    back.click();
+  }
   return true;
 }
 
@@ -2887,6 +2892,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   $("conductor-row").onclick = (e) => { if (!ownTab(e, conductor.chat())) openConductor(); };
   $("conductor-row").onauxclick = (e) => ownTab(e, conductor.chat());
+  $("conductor-offer-go").onclick = () => settings.openLinking();
+  $("conductor-offer-no").onclick = () => { activity.offerNoMore(); drawConductorRow(); $("conductor-row").focus(); };
   $("head-back").onclick = () => openConductor();
   initWorking({
     // Conductor's agents are the panel's; the pill is left with what its own reply has going.

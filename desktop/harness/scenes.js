@@ -291,7 +291,58 @@
         : list === "needs" ? STAND({ needs: [back, DARK()] }) : STAND({ done: [back, ...ENDED()] })), 200);
     }, ms);
   });
+  // A worker's own session, as worklog.view gives it: rows that keep their place and have a `rev` that goes up when they change.
+  const CALL = (id, name, detail, more = {}) => ({ type: "tool", id, name, detail, done: true, is_error: false, output: "", input: [], ...more });
+  const SAYS = (n, role, text, tools = [], more = {}) => ({ n, role, text, at: now - 360 + n * 40, rev: n + 1, tools: tools.map((t) => ({ ...t, at: text.length })), ...more });
+  /** Answers for …/session out of what `get` holds right now. A query's values are text, as the native side has them. */
+  const SESSION = (get) => (q = {}) => {
+    if (Object.values(q).some((v) => typeof v !== "string")) throw "invalid type: expected a string";
+    const s = structuredClone(get()), rev = Math.max(0, ...s.rows.map((r) => r.rev));
+    if (s.under) {  // the call under way, which the file doesn't have yet: it is put in each time, under a `rev` nobody has
+      if (s.rows.at(-1).role !== "assistant") s.rows.push({ ...SAYS(s.rows.length, "assistant", ""), rev });
+      const last = s.rows.at(-1);
+      last.tools.push({ ...s.under, at: last.text.length });
+      last.rev = rev + 1;
+    }
+    const total = s.rows.length;
+    if (!s.working) for (const r of s.rows) for (const t of r.tools) t.done = true;
+    const rows = ("since" in q ? s.rows.filter((r) => r.rev > +q.since) : "before" in q ? s.rows.slice(0, +q.before) : s.rows).slice(-(+q.limit || 30));
+    if (q.brief) for (const t of rows.flatMap((r) => r.tools)) for (const k of ["output", "input", "diff"]) delete t[k];
+    return { rows, total, rev, session: s.id ?? "s1", working: s.working, ...(s.older ? { older: s.older } : {}) };
+  };
+  const IMPORT_ROWS = () => [
+    SAYS(0, "user", BRIEF),
+    SAYS(1, "assistant", "I'll look at how entries get in today before adding a second way.", [
+      CALL("t1", "Read", "src/entries.ts", { input: [["file_path", "src/entries.ts"]], output: "export function addEntry(e: Entry) {\n  check(e);\n  store.push(e);\n}" }),
+      CALL("t2", "Read", "src/form.ts"), CALL("t3", "Grep", "addEntry", { output: "src/form.ts:41\nsrc/seed.ts:8" })]),
+    SAYS(2, "assistant", "Entries are written in one place, so a CSV can go through the same check as the form. I'll add the importer there.", [
+      CALL("t4", "Write", "src/import.ts"), CALL("t5", "Edit", "src/entries.ts", { diff: [{ old: 12, new: 12, lines: [" export function addEntry(e: Entry) {", "-  check(e);", "+  if (!check(e)) return false;", "   store.push(e);", "+  return true;", " }"] }] }),
+      CALL("t6", "Bash", "Try the sample file", { is_error: true, input: [["command", "npm run import -- samples/march.csv"], ["description", "Try the sample file"]], output: "Error: no year in '03/14'" })]),
+    SAYS(3, "assistant", "The sample file has dates with no year. The statement's own heading has it, so I take it from there.", [
+      CALL("t7", "Edit", "src/import.ts"), CALL("t8", "Bash", "Try the sample file again", { input: [["command", "npm run import -- samples/march.csv"], ["description", "Try the sample file again"]], output: "31 entries, 1,204.50 in, 987.20 out" })]),
+    SAYS(4, "user", "The amounts use a comma for decimals"),
+    SAYS(5, "assistant", "The totals match the statement now, commas and all. I'm running everything one last time.", [
+      CALL("t9", "Read", "src/import.ts"), CALL("t10", "Edit", "src/import.ts"), CALL("t11", "Bash", "Check the types", { input: [["command", "npx tsc --noEmit"], ["description", "Check the types"]] }),
+      CALL("t12", "Bash", "npm test", { done: false, input: [["command", "npm test"]] })]),
+  ];
+  /** The session a scene's worker w3 has; its steps change it as the work goes on. */
+  let importing = { rows: IMPORT_ROWS(), working: true };
+  const nextRow = (role, text, tools) => { const rows = importing.rows; rows.push(SAYS(rows.length, role, text, tools, { rev: Math.max(...rows.map((r) => r.rev)) + 1, at: Date.now() / 1000 })); };
+  /** The call under way is over, and another one began (or none). */
+  const nextCall = (...more) => { const rows = importing.rows, last = rows[rows.length - 1]; for (const t of last.tools) t.done = true; last.tools.push(...more.map((t) => ({ ...t, at: last.text.length }))); last.rev = Math.max(...rows.map((r) => r.rev)) + 1; };
+  const LONG = (n) => [SAYS(0, "user", BRIEF), ...Array.from({ length: n }, (_, k) => SAYS(k + 1, "assistant", `Looked into part ${k + 1}. ${"It takes a line or two of the window. ".repeat(4)}`, [CALL(`l${k}a`, "Read", `src/part${k + 1}.ts`), CALL(`l${k}b`, "Bash", `Check part ${k + 1}`)]))];
+  const FIXED_ROWS = () => [SAYS(0, "user", FIXED().task), SAYS(1, "assistant", "The cookie is where I'd start.", [CALL("f1", "Read", "auth/session.py"), CALL("f2", "Grep", "LIFETIME")]),
+    SAYS(2, "assistant", "It is given in minutes and read as seconds. I'll say it in days, in one place.", [CALL("f3", "Edit", "auth/session.py"), CALL("f4", "Edit", "tests/test_session.py"), CALL("f5", "Bash", "pytest -q")]),
+    SAYS(3, "assistant", FIXED().summary)];
+  const asked = (agent) => window.__http.filter((r) => r.path === `chats/co/agents/${agent}/session`);
+  const thingsSaid = () => [...document.querySelectorAll("#activity .act-thing")].map((t) => t.querySelector(".act-words")?.textContent.trim() ?? "");
+  const callsNamed = () => [...document.querySelectorAll("#activity .act-call")].map((c) => c.textContent + (c.classList.contains("now") ? " (now)" : c.classList.contains("failed") ? " (failed)" : "")).join("|");
+  const inSession = (sel = "") => document.querySelector(`.session-page ${sel}`);
+  const sessionSays = () => [...document.querySelectorAll(".session-page .session-rows > *, .session-page .session-tail > *")].map((m) => m.className.replace(/^msg /, "").split(" ")[0]).join();
+  const openWhole = () => panel(".act-whole").click();
+
   const CO_HTTP = (more = {}) => ({
+    "GET chats/co/agents/w3/session": SESSION(() => importing), "GET chats/co/agents/w1/session": SESSION(() => ({ rows: FIXED_ROWS(), working: false, id: "s-login" })),
     "GET conductor/places": [{ id: "p1", name: "Website", path: "/home/me/code/website", folder: "~/code/website", about: "The shop's website", also: [] }],
     "GET chats/co/agents/w1": () => FIXED(), "GET chats/co/agents/w1/diff": LOGIN_DIFF, "GET chats/co/agents/w3": () => WORKER("w3"),
     "GET chats/co/agents/w4": () => WORKER("w4", { title: "Weekly reminders", task: "Remind people of what comes round every week.", steps: ["reading the calendar code"], began_at: now - 130 }),
@@ -323,6 +374,8 @@
   const inLink = (sel) => document.querySelector(`#settings-card .link-set ${sel}`);
   const linkText = () => document.querySelector("#settings-card .link-set")?.textContent ?? "";
   const toComputers = [{ wait: 400, click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=computer]" }];
+  const fillTank = () => { const [url, key] = document.querySelectorAll(".set-add .set-field"); url.value = TANK_URL; key.value = "key"; [...document.querySelectorAll(".set-add button")].find((b) => b.textContent === "Connect").click(); };
+  const addTank = () => { [...document.querySelectorAll(".set-row button")].find((b) => b.textContent.startsWith("Add a computer")).click(); setTimeout(fillTank, 100); };
   const pickHome = (name) => () => [...document.querySelectorAll(".link-pick")].find((l) => l.textContent.startsWith(name)).querySelector("input").click();
 
   /** An answer that takes a moment, as a computer's does, or is refused. */
@@ -1159,6 +1212,40 @@
       { run: () => { document.querySelector(".thread-result details").open = true; } },
       { wait: 300, check: "and the files it changed", fn: () => document.querySelector(".thread-result").textContent.includes("vision/server.py") },
     ] },
+    "chat-agent-session": { ...base, http: {
+      "GET chats/c1/agents/a1": () => CREW("a1", { title: "Import bank statements", task: BRIEF }), "GET chats/c1/agents/a1/session": SESSION(() => importing),
+    }, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: false, crew: [CREW("a1", { title: "Import bank statements", task: BRIEF, steps: ["ran the tests"] })] } },
+      { wait: 200, click: "#working-pill" },
+      { wait: 200, run: () => workRows()[0].querySelector(".work-open").click() },
+      { wait: 100, run: () => workRows()[0].querySelector(".work-more .chip-btn").click() },
+      { wait: 300, check: "an agent at work shows its session as a conversation under what it was asked", fn: () => document.querySelectorAll(".thread-progress .session-rows > .msg").length === 5 && !document.querySelector(".session-asked") && document.querySelector(".thread-progress .status").textContent === "Working…" && document.querySelector(".thread-request").textContent.includes("Done when a sample file") },
+      { check: "still with no message box", fn: () => !document.querySelector(".thread-page textarea") },
+      { run: () => nextCall(CALL("t13", "Write", "docs/import.md", { done: false })) },
+      { wait: 2100, check: "as it goes on", fn: () => [...document.querySelectorAll(".thread-progress .steps-text")].at(-1).textContent === "Writing docs/import.md" },
+    ] },
+    "chat-agent-session-done": { ...base, http: {
+      "GET chats/c1/agents/a1": () => CREW("a1", { title: "Import bank statements", task: BRIEF }), "GET chats/c1/agents/a1/session": SESSION(() => importing),
+    }, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: false, crew: [CREW("a1", { title: "Import bank statements", task: BRIEF, steps: ["ran the tests"] })] } },
+      { wait: 200, click: "#working-pill" },
+      { wait: 200, run: () => workRows()[0].querySelector(".work-open").click() },
+      { wait: 100, run: () => workRows()[0].querySelector(".work-more .chip-btn").click() },
+      { wait: 300, run: () => { nextRow("assistant", "Statements import from a CSV.", []); importing.working = false; window.__frame({ type: "crew", chat: "c1", agent: CREW("a1", { title: "Import bank statements", state: "finished", to_merge: false, began_at: 0, worked_s: 300, summary: "Statements import from a CSV." }) }); } },
+      { wait: 300, check: "done, its report takes that place, with the session a click away", fn: () => !document.querySelector(".thread-progress .session") && document.querySelector(".thread-result").textContent.trim() === "Statements import from a CSV." && visible(".thread-page > .thread-body > .act-whole") },
+      { click: ".thread-page > .thread-body > .act-whole" },
+      { wait: 300, check: "all of it, over its page", fn: () => inSession("h2").textContent === "Import bank statements" && sessionSays() === "session-asked,assistant,assistant,assistant,user,assistant,assistant" && !inSession("textarea") },
+      { key: [".session-page .thread-body", "Escape"] },
+      { wait: 100, check: "and back to that", fn: () => !inSession() && !!document.querySelector(".thread-page .thread-result") && document.activeElement.classList.contains("act-whole") },
+      { click: ".thread-page > .thread-body > .act-whole" }, { wait: 300 },
+    ] },
+    "chat-agent-session-old": { ...base, steps: [
+      { wait: 300, frame: { ...CHATS[0], chat: "c1", busy: false, crew: [CREW("a1", { title: "Fix the upload limit", steps: ["read vision/server.py", "ran the upload tests"] })] } },
+      { wait: 200, click: "#working-pill" },
+      { wait: 200, run: () => workRows()[0].querySelector(".work-open").click() },
+      { wait: 100, run: () => workRows()[0].querySelector(".work-more .chip-btn").click() },
+      { wait: 300, check: "on a Vision that can't tell, an agent's page keeps its bare steps", fn: () => document.querySelector(".thread-progress").textContent === "Read vision/server.pyRan the upload tests" && !visible(".thread-page .act-whole") },
+    ] },
     // ------------------------------------------------ Conductor (conductor.ts, activity.ts)
     conductor: { size: "1440,900", ...withConductor(), steps: [
       { wait: 500, check: "the app opens on Conductor", fn: () => document.querySelector("#chat-title").textContent === "Conductor" && document.querySelector("#conductor-row").classList.contains("active") },
@@ -1471,15 +1558,138 @@
       { wait: 300, check: "a job opens in the panel: where, what, and how long it has been at it", fn: () => panel(".act-place").textContent === "Budget" && panel("h2").textContent === "Import bank statements" && panel(".act-status").textContent === "Working6 min · Opus 5.5" },
       { check: "the focus is on its name", fn: () => document.activeElement === panel("h2") },
       { check: "what Conductor asked for, in full", fn: () => panel(".act-brief").textContent.includes("Leave the entries that are already there alone.") },
-      { check: "its steps in plain words, the last one under way", fn: () => [...document.querySelectorAll(".act-step")].map((s) => s.textContent).join("|") === "Reading the import code2 times|Writing the CSV importer|Trying a sample file|Running the tests|Fixing dates with no year|Running the tests again" && !!panel(".act-step.now .cond-ring") },
-      { frame: { type: "crew", chat: "co", agent: WORKER("w3", { activity: "writing it up", steps: [...WORKER("w3").steps, "writing it up"], updated: now + 2 }) } },
-      { wait: 150, check: "a step more shows as it happens", fn: () => panel(".act-step.now").textContent === "Writing it up" },
+      { check: "what it is doing: the last three things it said", fn: () => panel(".act-steps .act-sub").textContent === "What it's doing" && thingsSaid().map((t) => t.split(" ").slice(0, 3).join(" ")).join("|") === "Entries are written|The sample file|The totals match" },
+      { check: "each with a line on what it did then", fn: () => [...document.querySelectorAll("#activity .act-did")].map((d) => d.textContent).join("|") === "Edited 2 files, ran a command|Edited a file, ran a command|Read a file, edited a file, ran 2 commands" },
+      { check: "and the last calls of the newest by name, the one under way turning", fn: () => callsNamed() === "Edited src/import.ts|Check the types|npm test (now)" && !!panel(".act-call.now .cond-ring") && !panel(".act-step") },
+      { check: "all of it is a click away", fn: () => panel(".act-whole").textContent === "See the whole session" },
+      { check: "nothing in it is wider than the panel", fn: () => panel(".act-body").scrollWidth <= panel(".act-body").clientWidth },
       { check: "it can be looked at, stopped and told something", fn: () => buttonsIn(panel(".act-acts")) === "See the changes,Stop" && panel(".act-tell textarea").placeholder === "Tell this worker something" },
       { type: [".act-tell textarea", "Skip the rows with no amount"] },
+      { run: () => nextCall(CALL("t13", "Write", "docs/import.md", { done: false })) },
       { frame: { type: "crew", chat: "co", agent: WORKER("w3", { activity: "running the tests", steps: [...WORKER("w3").steps, "writing it up", "running the tests"], updated: now + 3 }) } },
-      { wait: 100, check: "words being typed stay through that", fn: () => panel(".act-tell textarea").value === "Skip the rows with no amount" },
+      { wait: 2100, check: "a call more shows as it happens", fn: () => callsNamed() === "Check the types|npm test|Writing docs/import.md (now)" },
+      { check: "only what is new was asked for", fn: () => asked("w3").length === 2 && asked("w3")[0].query.brief === "1" && asked("w3")[1].query.since === "6" },
+      { check: "words being typed stay through that", fn: () => panel(".act-tell textarea").value === "Skip the rows with no amount" },
       { key: [".act-tell textarea", "Enter"] },
       { wait: 150, check: "told: it says so, and when it is taken in", fn: () => postsTo("chats/co/agents/w3/tell")[0].body.text === "Skip the rows with no amount" && panel(".act-said").textContent === "Skip the rows with no amountTold. It takes this in at its next step" && panel(".act-tell textarea").value === "" },
+    ] },
+    // ------------------------------------------------ what it is doing, and its whole session
+    conductorjobold: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "GET chats/co/agents/w3/session": () => { throw refused(405, "Method Not Allowed"); } }), steps: [
+      { wait: 500, run: () => openPanelRow("Import bank statements") },
+      { wait: 300, check: "a Vision that can't tell shows the steps in plain words, the last one under way", fn: () => [...document.querySelectorAll(".act-step")].map((s) => s.textContent).join("|") === "Reading the import code2 times|Writing the CSV importer|Trying a sample file|Running the tests|Fixing dates with no year|Running the tests again" && !!panel(".act-step.now .cond-ring") },
+      { check: "and offers no session", fn: () => !panel(".act-whole") },
+      { frame: { type: "crew", chat: "co", agent: WORKER("w3", { activity: "writing it up", steps: [...WORKER("w3").steps, "writing it up"], updated: now + 2 }) } },
+      { wait: 2200, check: "a step more shows as it happens", fn: () => panel(".act-step.now").textContent === "Writing it up" },
+      { check: "it isn't asked time and again", fn: () => asked("w3").length === 1 },
+    ] },
+    conductorsession: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w3/tell": () => WORKER("w3") }), steps: [
+      { wait: 500, run: () => openPanelRow("Import bank statements") },
+      { wait: 200, type: ["#activity .act-tell textarea", "Skip the rows"] },
+      { run: () => { panel(".act-whole").focus(); openWhole(); } },
+      { wait: 300, check: "the whole session opens over the chat", fn: () => inSession("h2").textContent === "Budget: Import bank statements" && inSession(".thread-titles .dim").textContent === "Working · Opus 5.5" && !visible("#transcript") && panelShown() },
+      { check: "as a conversation: what was asked, what it said and did, what it was told, and that it works", fn: () => sessionSays() === "session-asked,assistant,assistant,assistant,user,assistant,status" && inSession(".session-tail .status").textContent === "Working…" },
+      { check: "what was asked is folded away", fn: () => inSession(".session-asked summary").textContent === "What Conductor asked for" && !inSession(".session-asked").open },
+      { check: "its steps read as they do in a chat", fn: () => [...document.querySelectorAll(".session-page .steps-text")].map((t) => t.textContent).join("|") === "Read 2 files, searched once|Edited 2 files, ran a command|Edited a file, ran a command|Running npm test" },
+      { check: "nothing that would answer for a chat's reply", fn: () => [...document.querySelectorAll(".session-page .act")].every((b) => b.title === "Copy") },
+      { check: "one box to tell it something, with what was typed beside it", fn: () => !visible("#activity .act-tell") && inSession("textarea").value === "Skip the rows" && inSession("textarea").placeholder === "Tell this worker something" },
+      { check: "the keyboard is in the page", fn: () => inSession().contains(document.activeElement) },
+      { run: () => document.querySelectorAll(".session-page .steps-head")[1].click() },
+      { run: () => { for (const c of document.querySelectorAll(".session-page .steps.open .card-head")) if (!c.textContent.startsWith("Wrote")) c.click(); } },
+      { wait: 100, check: "a step opens to what changed, and to what came back", fn: () => inSession(".diff-row.add .diff-text").textContent.includes("return false") && inSession(".card-out.failed").textContent.includes("no year") && inSession(".card-cmd").textContent === "$ npm run import -- samples/march.csv" },
+      { run: () => { inSession(".thread-body").scrollTop = 0; window.__kept = inSession(".diff"); nextCall(); nextRow("assistant", "All 48 pass. I'll write down how it is used.", [CALL("t13", "Write", "docs/import.md", { done: false })]); } },
+      { wait: 2100, check: "what is new comes in by itself", fn: () => sessionSays().endsWith("user,assistant,assistant,status") && [...document.querySelectorAll(".session-page .card-verb")].at(-1).textContent === "Writing" },
+      { check: "what was opened stays open, and nothing moved", fn: () => inSession(".diff") === window.__kept && inSession(".thread-body").scrollTop === 0 },
+    ] },
+    conductorsessiontell: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w3/tell": () => WORKER("w3") }), steps: [
+      { wait: 500, run: () => openPanelRow("Import bank statements") },
+      { wait: 200, run: openWhole },
+      { wait: 300, type: [".session-page textarea", "Skip the rows with no amount"] }, { key: [".session-page textarea", "Enter"] },
+      { wait: 150, check: "told something, it shows until it is taken in", fn: () => postsTo("chats/co/agents/w3/tell")[0].body.text === "Skip the rows with no amount" && inSession(".session-tail .queued").textContent === "Skip the rows with no amountTold. It takes this in at its next step" },
+      { run: () => { nextCall(); nextRow("user", "Skip the rows with no amount"); nextRow("assistant", "I'll skip those and say how many.", [CALL("t14", "Edit", "src/import.ts", { done: false })]); } },
+      { wait: 2100, check: "then it stands where it was heard", fn: () => !inSession(".session-tail .queued") && sessionSays().endsWith("user,assistant,status") },
+      { check: "and the job's page says it has it", fn: () => panel(".act-said").textContent === "Skip the rows with no amountIt has this" },
+    ] },
+    conductorsessionclose: { size: "1440,900", ...withConductor(), steps: [
+      { wait: 500, run: () => openPanelRow("Import bank statements") },
+      { wait: 200, run: () => { panel(".act-whole").focus(); openWhole(); } },
+      { wait: 200, type: [".session-page textarea", "And then"] },
+      { key: [".session-page textarea", "Escape"] },
+      { wait: 100, check: "Escape goes back to the chat, and to what opened it", fn: () => !inSession() && visible("#transcript") && document.activeElement === panel(".act-whole") && panel("h2").textContent === "Import bank statements" },
+      { check: "what was being typed is there", fn: () => visible("#activity .act-tell") && panel(".act-tell textarea").value === "And then" },
+      { run: () => { window.__asked = asked("w3").length; window.__node = panel(".act-call.now"); } },
+      { wait: 2200, check: "the job's own page looks on from there, and with nothing new its ring turns on", fn: () => window.__node === panel(".act-call.now") && asked("w3").length === window.__asked + 1 && asked("w3").at(-1).query.brief === "1" },
+      { run: () => { panel(".act-back").click(); window.__asked = asked("w3").length; } },
+      { wait: 2300, check: "with nobody looking nothing is asked", fn: () => asked("w3").length === window.__asked },
+    ] },
+    conductorsessionlong: { size: "1440,900", ...withConductor(), steps: [
+      { wait: 500, run: () => { importing.rows = LONG(70); importing.rows.at(-1).tools.at(-1).done = false; openPanelRow("Import bank statements"); } },
+      { wait: 200, run: () => openWhole() },
+      { wait: 300, check: "a long one opens at its end, with the newest of it", fn: () => { const b = inSession(".thread-body"); return b.scrollHeight - b.scrollTop - b.clientHeight < 2 && document.querySelectorAll(".session-page .session-rows > *").length === 30; } },
+      { run: () => { nextCall(); nextRow("assistant", "One more thing. ".repeat(12), [CALL("m1", "Bash", "npm test", { done: false })]); } },
+      { wait: 2100, check: "and goes along with what is new", fn: () => { const b = inSession(".thread-body"); return inSession(".session-rows").lastElementChild.textContent.startsWith("One more thing") && b.scrollHeight - b.scrollTop - b.clientHeight < 2; } },
+      { run: () => { const b = inSession(".thread-body"); window.__row = inSession(".session-rows").children[2]; b.scrollTop = window.__row.offsetTop - b.offsetTop; b.dispatchEvent(new Event("scroll")); window.__at = window.__row.getBoundingClientRect().top; } },
+      { wait: 200, check: "scrolled up, what came before is put in without moving the page", fn: () => document.querySelectorAll(".session-page .session-rows > *").length === 61 && Math.abs(window.__row.getBoundingClientRect().top - window.__at) < 1 },
+      { check: "asked for by where it ends", fn: () => asked("w3").at(-1).query.before === "41" },
+      { run: () => { nextCall(); nextRow("assistant", "And another.", []); window.__at = window.__row.getBoundingClientRect().top; } },
+      { wait: 2100, check: "what comes in below leaves it where it is too", fn: () => inSession(".session-rows").lastElementChild.textContent.startsWith("And another") && Math.abs(window.__row.getBoundingClientRect().top - window.__at) < 1 },
+      { run: () => { const b = inSession(".thread-body"); b.scrollTop = 0; b.dispatchEvent(new Event("scroll")); } },
+      { wait: 200, check: "up to where it began, and no further", fn: () => !!inSession(".session-asked") && !visible(".session-page .session-before") && document.querySelectorAll(".session-page .session-rows > *").length === 73 },
+    ] },
+    conductorsessiondone: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/tell": () => WORKER("w9", { title: "Login bug", steps: [], activity: "", task: "Carry on with the sign-in fix." }), "GET chats/co/agents/w9/session": SESSION(() => ({ rows: [], working: true, id: "" })), "GET chats/co/agents/w9": WORKER("w9", { title: "Login bug", steps: [], activity: "", task: "Carry on with the sign-in fix." }) }), steps: [
+      { wait: 500, run: () => openPanelRow("Login bug") },
+      { wait: 300, run: () => openWhole() },
+      { wait: 300, check: "one that is done has all of it, its report at the end", fn: () => sessionSays() === "session-asked,assistant,assistant,assistant" && inSession(".session-rows").lastElementChild.textContent.startsWith("The session cookie was given") && inSession(".thread-titles .dim").textContent === "Ready to merge · Opus 5.5" },
+      { run: () => { window.__asked = asked("w1").length; } },
+      { wait: 2200, check: "and isn't asked about again", fn: () => asked("w1").length === window.__asked },
+      { type: [".session-page textarea", "The reset link too, please"] }, { key: [".session-page textarea", "Enter"] },
+      { wait: 300, check: "more to do goes to a new worker, whose session opens in its place", fn: () => asked("w9").length > 0 && inSession(".session-tail").textContent.startsWith("The reset link too, please") && inSession(".thread-titles .dim").textContent.startsWith("Working") && !inSession(".session-asked") },
+    ] },
+    conductorsessionover: { size: "900,760", ...withConductor(), steps: [
+      { wait: 400, run: () => { panel().style.transition = "none"; } },  // (as above: no frames to slide it in with)
+      { click: "#activity-btn" },
+      { wait: 100, run: () => openPanelRow("Import bank statements") },
+      { wait: 300, run: () => { panel(".act-whole").focus({ preventScroll: true }); openWhole(); } },
+      { wait: 400, check: "where Activity lies over the chat, it makes way for the session", fn: () => !!inSession() && !panelShown() && sessionSays().endsWith("status") },
+      { click: ".session-page .thread-back" },
+      { wait: 400, check: "and back is the job's page again", fn: () => panelShown() && panel("h2").textContent === "Import bank statements" && document.activeElement === panel(".act-whole") && callsNamed().endsWith("(now)") },
+      { run: openWhole },
+      { wait: 400 },
+    ] },
+    conductorsessionstart: { size: "1440,900", ...withConductor(), steps: [
+      { wait: 500, run: () => { importing = { rows: [], working: true, id: "" }; openPanelRow("Import bank statements"); } },
+      { wait: 300, check: "one that has only begun says so", fn: () => panel(".act-steps").textContent === "What it's doingNothing yet. It is just starting." && !panel(".act-whole") },
+      { run: () => { importing = { rows: IMPORT_ROWS().slice(0, 2), working: true }; importing.rows[1].tools[2].done = false; } },
+      { wait: 2100, check: "until there is something", fn: () => callsNamed() === "Read src/entries.ts|Read src/form.ts|Searching addEntry (now)" && !!panel(".act-whole") },
+      { run: openWhole },
+      { wait: 200, run: () => { importing = { rows: [SAYS(0, "user", "Another go at it"), SAYS(1, "assistant", "From the top, then.")], working: true, id: "s2" }; } },
+      { wait: 2100, check: "a session begun afresh takes the place of the last one", fn: () => sessionSays() === "session-asked,assistant,status" && inSession(".session-rows").textContent.includes("From the top, then.") && asked("w3").at(-1).query.since === undefined },
+    ] },
+    conductorsessionunder: { size: "1440,900", ...withConductor(), steps: [
+      { wait: 500, run: () => { importing = { rows: IMPORT_ROWS().slice(0, 5), working: true, under: CALL("u1", "Bash", "Try the sample file", { done: false }) }; openPanelRow("Import bank statements"); } },
+      { wait: 200, run: openWhole },
+      { wait: 300, check: "a call its file doesn't have yet shows under way, in a row to itself after what it was told", fn: () => sessionSays() === "session-asked,assistant,assistant,assistant,user,assistant,status" && inSession(".session-rows").lastElementChild.textContent === "RunningTry the sample file" },
+      { run: () => { window.__node = inSession(".session-rows").lastElementChild; } },
+      { wait: 2100, check: "sent again as it was, it isn't drawn again", fn: () => asked("w3").at(-1).query.since === "5" && inSession(".session-rows").lastElementChild === window.__node },
+      { run: () => { importing = { rows: [...importing.rows, SAYS(5, "assistant", "It works.")], working: false }; window.__frame(STAND({ needs: [IMPORT({ state: "merge", line: "Ready to merge" })], working: [] })); } },
+      { wait: 200, check: "over, what was said stands in its place and nothing turns", fn: () => inSession(".session-rows").lastElementChild.textContent.trim() === "It works." && !document.querySelector(".session-page .state.running, .session-page .status, #activity .cond-ring") },
+    ] },
+    conductorsessionlost: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "GET chats/co/agents/w1": () => FIXED({ steps: [] }), "GET chats/co/agents/w1/session": SESSION(() => ({ rows: [], working: false, id: "" })) }), chats: [CO({ crew: [FIXED({ steps: [] }), WORKER("w3")] }), ...CHATS], steps: [
+      { wait: 500, run: () => openPanelRow("Login bug") },
+      { wait: 300, check: "one whose session is gone says that", fn: () => panel(".act-steps").textContent === "Its session isn't kept any more." && !panel(".act-whole") && panel(".act-report").textContent.startsWith("The session cookie") },
+    ] },
+    conductorsessionolder: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "GET chats/co/agents/w3/session": SESSION(() => ({ rows: IMPORT_ROWS().map((r) => ({ ...r, tools: [] })), working: true, older: "tank" })) }), steps: [
+      { wait: 500, run: () => openPanelRow("Import bank statements") },
+      { wait: 300, check: "a computer with an older Vision tells its words, and how to see the steps", fn: () => thingsSaid().length === 3 && !panel(".act-did, .act-call") && panel(".act-older").textContent === "Update Vision on tank to see each step." },
+      { run: openWhole },
+      { wait: 300, check: "on its page too", fn: () => inSession(".act-older").textContent === "Update Vision on tank to see each step." && sessionSays() === "session-asked,assistant,assistant,assistant,user,assistant,act-dim,status" },
+    ] },
+    conductorsessioncut: { size: "1440,900", ...withConductor(), steps: [
+      { wait: 500, run: () => openPanelRow("Import bank statements") },
+      { wait: 200, run: openWhole },
+      { wait: 300, run: () => { window.__emit("connection", { state: "connecting", detail: "" }); window.__asked = asked("w3").length; nextCall(CALL("t13", "Write", "docs/import.md", { done: false })); } },
+      { wait: 2200, check: "with the connection gone it isn't asked, and says why it stands still", fn: () => asked("w3").length === window.__asked && inSession(".status").textContent === "Not connected. What is new shows here once it is back." && sessionSays().startsWith("session-asked,assistant") },
+      { run: () => window.__emit("connection", { state: "online", detail: "" }) },
+      { wait: 300, check: "back, it goes on at once", fn: () => [...document.querySelectorAll(".session-page .steps-text")].at(-1).textContent === "Writing docs/import.md" && inSession(".status").textContent === "Working…" },
     ] },
     conductorjobends: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w3/stop": soon(WORKER("w3"), 80) }), steps: [
       { wait: 500, run: () => openPanelRow("Import bank statements") },
@@ -1489,10 +1699,13 @@
       { wait: 200, run: () => {
         const done = WORKER("w3", { state: "review", activity: "", began_at: 0, worked_s: 540, updated: now + 5, to_merge: true, summary: "Statements import from a CSV, with the totals checked against the file.", changes: ["An import page under Settings"], checks: ["`npm test`: 48 passed"] });
         sceneNow().http["GET chats/co/agents/w3"] = () => done;
+        nextRow("assistant", done.summary, []);
+        importing.working = false;
         window.__frame({ type: "crew", chat: "co", agent: done });
         window.__frame(STAND({ needs: [JOB("w3", "Budget", "Import bank statements", "merge", "Ready to merge", { at: now, files: { n: 5, added: 142, removed: 8 }, text: "Statements import from a CSV." }), DARK()], working: [CHORES()] }));
       } },
       { wait: 300, check: "a job that ends while its page is open turns into its report there", fn: () => panel(".act-status b").textContent === "Ready to merge" && panel(".act-report").textContent.includes("48 passed") && panel(".act-report .cond-files").textContent.startsWith("5 files") },
+      { check: "what it was doing is what it did, its report left out and no call turning any more", fn: () => panel(".act-steps summary").textContent === "What it did" && thingsSaid().at(-1).startsWith("The totals match") && !panel(".act-steps .cond-ring") },
       { check: "with Merge where Stop was", fn: () => buttonsIn(panel(".act-acts")) === "Merge,See the changes,Not yet" },
       { check: "and what was being typed still there", fn: () => panel(".act-tell textarea").value === "And then" },
       { check: "a screen reader hears of it", fn: () => document.querySelector("#activity-says").textContent === "Budget: Import bank statements: Ready to merge." },
@@ -1501,7 +1714,7 @@
       { wait: 500, run: () => openPanelRow("Login bug") },
       { wait: 300, check: "a finished one leads with its report", fn: () => panel(".act-report").textContent.startsWith("The session cookie was given its lifetime in minutes") && ["Changed", "Checked", "Found"].every((t) => panel(".act-report").textContent.includes(t)) },
       { check: "what it was asked comes after", fn: () => panel(".act-report").getBoundingClientRect().bottom <= panel(".act-brief").getBoundingClientRect().top },
-      { check: "the steps are folded away", fn: () => panel(".act-steps details").open === false },
+      { check: "what it did is folded away, without the report it ends with", fn: () => panel(".act-steps details").open === false && panel(".act-steps summary").textContent === "What it did" && thingsSaid().join("|") === "The cookie is where I'd start.|It is given in minutes and read as seconds. I'll say it in days, in one place." && !callsNamed() },
       { check: "with what can be done at its foot", fn: () => buttonsIn(panel(".act-acts")) === "Merge,See the changes,Not yet" && panel(".act-tell textarea").placeholder === "Give this worker more to do" },
     ] },
     conductorreportmerged: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": MERGES() }), steps: [
@@ -1729,9 +1942,32 @@
       { frame: ALONE({ needs: [] }) },
       { wait: 100, check: "and doesn't come back", fn: () => !panel(".act-offer") },
     ] },
+    // The same in a line under Conductor's row, for those who never open Activity.
+    conductorline: { size: "1440,900", ...withConductor(), ...TWO, computers: [{ ...TANK, met: false }], conductor: ALONE(), steps: [
+      { wait: 500, check: "the sidebar says it in a line under Conductor", fn: () => visible("#conductor-offer") && document.querySelector("#conductor-offer").textContent.trim() === "Use one Conductor for all your computers" && document.querySelector("#conductor-offer").getBoundingClientRect().top >= document.querySelector("#conductor-row").getBoundingClientRect().bottom },
+      { check: "on one line, with room for its button", fn: () => document.querySelector("#conductor-offer-go").getBoundingClientRect().height < 30 && document.querySelector("#conductor-offer").scrollWidth <= document.querySelector("#conductor-offer").clientWidth },
+    ] },
+    conductorlineseen: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), steps: [
+      { wait: 500, click: "#conductor-offer-go" },
+      { wait: 400, check: "a click leads to where it is set up", fn: () => linkText().includes("Where should Conductor live?") },
+      { run: () => inLink("[data-key=cancel]").click() },
+      { click: ".set-close" },
+      { frame: ALONE({ needs: [] }) },
+      { wait: 100, check: "looked into once, the line is gone, and Activity still has it", fn: () => !visible("#conductor-offer") && localStorage.getItem("conductor-offer") === "seen" && !!panel(".act-offer") },
+    ] },
+    conductorlineno: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), steps: [
+      { wait: 500, click: "#conductor-offer-no" },
+      { wait: 100, check: "put away, it is gone from Activity too, for good", fn: () => !visible("#conductor-offer") && !panel(".act-offer") && localStorage.getItem("conductor-offer") === "no" },
+      { check: "and the keyboard is on Conductor's row", fn: () => document.activeElement === document.querySelector("#conductor-row") },
+      { frame: ALONE({ needs: [] }) },
+      { wait: 100, check: "also after the next word from the server", fn: () => !visible("#conductor-offer") },
+    ] },
+    conductorlinelinked: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH(), steps: [
+      { wait: 500, check: "linked, there is nothing to say", fn: () => !visible("#conductor-offer") && visible("#conductor-row") },
+    ] },
     // An older Vision knows nothing of this: everything is as it was.
     conductorolder: { size: "1440,900", ...withConductor(), ...TWO, steps: [
-      { wait: 500, check: "an older Vision offers nothing", fn: () => !panel(".act-offer") && !document.querySelector(".cond-on") && document.querySelector("#chat-folder").textContent === "Everything Vision is doing for you" && !window.__asked },
+      { wait: 500, check: "an older Vision offers nothing", fn: () => !visible("#conductor-offer") && !panel(".act-offer") && !document.querySelector(".cond-on") && document.querySelector("#chat-folder").textContent === "Everything Vision is doing for you" && !window.__asked },
       { click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=computer]" },
       { wait: 200, check: "in Settings neither", fn: () => !visible(".link-set") && document.querySelectorAll(".set-name").length === 2 },
     ] },
@@ -1792,8 +2028,33 @@
       ...toComputers,
       { wait: 200, check: "with one computer, it says to add the other first", fn: () => inLink(".set-row").textContent.includes("Add the other computer here first. Its code comes from vision pair, run there.") },
       { run: () => inLink("[data-key=add]").click() },
-      { wait: 200, run: () => { const i = document.querySelector(".set-add .set-field"); i.value = TANK_URL; const k = document.querySelectorAll(".set-add .set-field")[1]; k.value = "key"; [...document.querySelectorAll(".set-add button")].find((b) => b.textContent === "Connect").click(); } },
+      { wait: 200, run: fillTank },
       { wait: 500, check: "added, it goes on to linking them", fn: () => linkText().includes("Where should Conductor live?") && document.querySelectorAll(".link-pick").length === 2 },
+    ] },
+    // Another computer was just added, which is when it first matters: Settings asks there and then.
+    linkask: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, conductors: { [TANK_URL]: ALONE({ home: LIVES("tank", true) }) }, steps: [
+      ...toComputers,
+      { wait: 200, run: addTank },
+      { wait: 500, check: "a computer was added: it asks whether they should share one", fn: () => inLink(".link-ask .set-text > div").textContent === "Use one Conductor for tank and studio?" && !linkText().includes("Where should Conductor live?") },
+      { check: "in place of the row that says the same", fn: () => document.querySelectorAll(".link-set .set-row").length === 1 && inLink(".link-ask").getBoundingClientRect().bottom < innerHeight },
+      { wait: 600, check: "settled", fn: () => true },
+    ] },
+    linkaskyes: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, conductors: { [TANK_URL]: ALONE({ home: LIVES("tank", true) }) }, steps: [
+      ...toComputers,
+      { wait: 200, run: addTank },
+      { wait: 500, run: () => inLink("[data-key=start]").click() },
+      { wait: 200, check: "yes goes on to the questions", fn: () => linkText().includes("Where should Conductor live?") && !inLink(".link-ask") },
+    ] },
+    linkasklater: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, conductors: { [TANK_URL]: ALONE({ home: LIVES("tank", true) }) }, steps: [
+      ...toComputers,
+      { wait: 200, run: addTank },
+      { wait: 500, run: () => inLink("[data-key=later]").click() },
+      { wait: 100, check: "not now: the row is back, and the sidebar keeps its line", fn: () => !inLink(".link-ask") && inLink("[data-key=start]").textContent === "Set it up…" && visible("#conductor-offer") },
+    ] },
+    linkasknot: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: { ...TANK, machine: "m-studio", says: "studio" } }, steps: [
+      ...toComputers,
+      { wait: 200, run: addTank },
+      { wait: 500, check: "another address of the same computer is nothing to ask about", fn: () => document.querySelectorAll(".set-name").length === 2 && !inLink(".link-ask") && !visible("#conductor-offer") },
     ] },
     linkfirstone: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), steps: [
       ...toComputers,

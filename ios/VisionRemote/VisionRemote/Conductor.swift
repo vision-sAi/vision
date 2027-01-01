@@ -298,11 +298,18 @@ struct ConductorJobRef: Hashable {
 
     /// Its id in the computer's lists.
     var item: String { "job:\(chat)/\(agent)" }
+
+    /// The new worker that goes on with this one's work.
+    func carried(on next: ConductorJob) -> ConductorJobRef {
+        ConductorJobRef(chat: chat, agent: next.id, place: place, title: next.title, machine: machine, computer: computer)
+    }
 }
 
 /// The pages of the Activity sheet above its list.
 enum ConductorPage: Hashable {
     case job(ConductorJobRef)
+    /// All its worker said and did.
+    case session(ConductorJobRef)
     case changes(ConductorJobRef)
     case file(ConductorJobRef, WorkDiff.File)
     /// Which computers Conductor works on.
@@ -480,6 +487,158 @@ struct StepLog: Equatable {
     }
 }
 
+/// One thing a worker said, or was told, and the calls it then made (GET …/agents/{agent}/session).
+struct WorkRow: Identifiable, Equatable {
+    enum Who: String { case asked = "user", worker = "assistant", note }
+    let id: Int   // its place in the session, which it keeps
+    let who: Who
+    var text: String
+    var calls: [ToolRow]
+
+    init(id: Int, who: Who, text: String, calls: [ToolRow]) {
+        (self.id, self.who, self.text, self.calls) = (id, who, text, calls)
+    }
+
+    init?(_ raw: [String: Any]) {
+        guard let n = raw["n"] as? Int, let who = Who(rawValue: raw["role"] as? String ?? "") else { return nil }
+        let text = raw["text"] as? String ?? ""
+        self.init(id: n, who: who, text: text, calls: (raw["tools"] as? [[String: Any]] ?? []).compactMap { raw in
+            guard let id = raw["id"] as? String else { return nil }
+            var row = ToolRow(id: id, at: text.unicodeScalars.count)
+            row.apply(raw)
+            return row
+        })
+    }
+}
+
+/// A worker's session as a page holds it: its newest rows, the earlier ones once they are asked for, and while it works
+/// what is new.
+struct WorkLog: Equatable {
+    /// What the computer answers.
+    struct Page {
+        let rows: [WorkRow]
+        let total: Int
+        let rev: Int
+        let session: String
+        let working: Bool
+        /// The computer it works on, when its Vision is too old to tell more than the words.
+        let older: String
+
+        init(_ raw: [String: Any]) {
+            rows = (raw["rows"] as? [[String: Any]] ?? []).compactMap(WorkRow.init)
+            total = raw["total"] as? Int ?? rows.count
+            rev = raw["rev"] as? Int ?? 0
+            session = raw["session"] as? String ?? ""
+            working = raw["working"] as? Bool ?? false
+            older = raw["older"] as? String ?? ""
+        }
+    }
+
+    private(set) var rows: [WorkRow] = []
+    private(set) var rev = 0
+    private(set) var session = ""
+    private(set) var older = ""
+    private(set) var loaded = false
+
+    var hasEarlier: Bool { (rows.first?.id ?? 0) > 0 }
+
+    mutating func begin(_ page: Page) {
+        (rows, rev, session, older, loaded) = (page.rows, page.rev, page.session, page.older, true)
+    }
+
+    /// What is new since the last page. False when that doesn't go on from what is held: it began a fresh session, or did
+    /// more meanwhile than one page has.
+    mutating func follow(_ page: Page) -> Bool {
+        guard page.session == session else { return false }
+        for row in page.rows {
+            if let i = rows.firstIndex(where: { $0.id == row.id }) {
+                rows[i] = row
+            } else if row.id == (rows.last?.id ?? -1) + 1 {
+                rows.append(row)
+            } else if row.id > rows.first?.id ?? 0 {
+                return false
+            }
+        }
+        rows.removeAll { $0.id >= page.total }   // a call under way may have had a row to itself
+        (rev, older) = (page.rev, page.older)
+        if !page.working {   // stopped in the middle of one
+            for i in rows.indices { for j in rows[i].calls.indices { rows[i].calls[j].done = true } }
+        }
+        return true
+    }
+
+    mutating func putBefore(_ page: Page) {
+        guard page.session == session, let first = rows.first?.id else { return }
+        rows = page.rows.filter { $0.id < first } + rows
+    }
+
+    /// The rows as they read: a row without words goes on from the one before it.
+    var parts: [WorkRow] {
+        var out: [WorkRow] = []
+        for row in rows {
+            if row.who == .worker, row.text.isEmpty, out.last?.who == .worker {
+                out[out.count - 1].calls += row.calls
+            } else {
+                out.append(row)
+            }
+        }
+        return out
+    }
+}
+
+/// Keeps a page's `WorkLog` up to date: what is new every two seconds while its worker is at it.
+@MainActor final class WorkFollower: ObservableObject {
+    @Published private(set) var log = WorkLog()
+    /// Its Vision is from before sessions could be read.
+    @Published private(set) var unknown = false
+    @Published private(set) var failed: String?
+    private let limit: Int
+    private let brief: Bool
+    private var fetchingEarlier = false
+
+    /// `brief`: without what the calls gave back, for a page that shows only what it is doing.
+    init(limit: Int, brief: Bool = false) {
+        self.limit = limit
+        self.brief = brief
+    }
+
+    /// Until the page goes, or for the one time when its worker has stopped.
+    func follow(_ job: ConductorJobRef, with client: VisionClient, working: Bool) async {
+        while !Task.isCancelled {
+            await fetch(job, client)
+            guard working, !unknown else { return }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    private func fetch(_ job: ConductorJobRef, _ client: VisionClient) async {
+        do {
+            if log.loaded {
+                var next = log
+                if next.follow(try await client.session(job, since: log.rev, limit: max(limit, 30), brief: brief)) {
+                    if next != log { log = next }
+                    failed = nil
+                    return
+                }
+            }
+            let page = try await client.session(job, limit: limit, brief: brief)
+            log.begin(page)
+            failed = nil
+        } catch ClientError.http(let code, _) where code == 405 || (code == 404 && !log.loaded) {
+            unknown = true
+        } catch {
+            if !Task.isCancelled { failed = ConductorWords.explain(error) }
+        }
+    }
+
+    func earlier(_ job: ConductorJobRef, with client: VisionClient) async {
+        guard log.hasEarlier, !fetchingEarlier, let first = log.rows.first?.id else { return }
+        fetchingEarlier = true
+        defer { fetchingEarlier = false }
+        if let page = try? await client.session(job, before: first, limit: limit, brief: brief) { log.putBefore(page) }
+    }
+}
+
 // MARK: - what a tap is doing
 
 /// Everything the Conductor views draw from, on an object of its own: the computer says how things stand as often as
@@ -560,6 +719,14 @@ struct StepLog: Equatable {
 
     /// The job's computer can't be reached now.
     func isAway(_ job: ConductorJobRef) -> Bool { state?.item(job.item)?.away ?? isAway(job.machine) }
+
+    /// What a worker waits for the user's answer to: a question of its own, or one of Conductor's about it.
+    func question(of job: ConductorJobRef) -> ConductorItem? {
+        state?.needs.first { $0.state == .question && $0.chat == job.chat && $0.agent == job.agent && settled[$0.id] == nil }
+    }
+
+    /// Nobody there to take a word: a question of Conductor's own is still answered here.
+    func isDeaf(_ job: ConductorJobRef) -> Bool { isAway(job) && (question(of: job).map { $0.kind == .job } ?? true) }
 
     private func isAway(_ machine: String) -> Bool {
         state?.computers.first { $0.machine == machine }.map { !$0.online } ?? false

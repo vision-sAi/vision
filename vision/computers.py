@@ -55,6 +55,9 @@ OUTPUT_CHARS = 60_000      # of what a command printed
 ALWAYS = {"chat", "conductor"}
 
 
+NOT_THERE = "That isn't possible there: update Vision on both computers."
+
+
 class Away(ValueError):
     """The other computer can't be reached now, or went while it was asked."""
 
@@ -213,7 +216,7 @@ class Pipe:
     async def _answer(self, n: int, what: str, more: dict) -> None:
         try:
             if (do := self.does.get(what)) is None:
-                raise ValueError("That isn't possible there: update Vision on both computers.")
+                raise ValueError(NOT_THERE)
             got = await do(**more) if inspect.iscoroutinefunction(do) else await asyncio.to_thread(do, **more)
             out = {"re": n, "got": got}
         except KeyError as e:
@@ -808,6 +811,22 @@ class Computer:
         t = self._raw(ref)
         return [] if t.get("waits") or t.get("never_there") else self._ask("history", id=t["id"])
 
+    def session(self, ref: str, **which) -> dict:
+        t = self._raw(ref)
+        if t.get("waits") or t.get("never_there"):
+            return {"rows": [], "total": 0, "rev": 0, "session": "", "working": False}
+        try:
+            return self._ask("session", id=t["id"], **which)
+        except ValueError as e:
+            if str(e) != NOT_THERE:
+                raise
+            words = self._ask("history", id=t["id"])  # its Vision is from before this: it can tell what was said, and no more
+        since, before = which.get("since"), which.get("before")
+        rows = [{"n": n, "role": m["role"], "text": m["text"], "at": 0, "tools": [], "rev": n + 1} for n, m in enumerate(words)]
+        picked = rows[max(0, since):] if since is not None else rows[:max(0, before)] if before is not None else rows
+        return {"rows": picked[-max(1, which.get("limit") or 30):], "total": len(rows), "rev": len(rows), "session": t.get("session_id") or "",
+                "working": t.get("state") == "working", "older": self.name}
+
     # -- the rest of what is asked of it
     def add_place(self, **said) -> dict:
         return {**self._ask("place", **said), "machine": self.machine}
@@ -1240,7 +1259,7 @@ class Helping:
     async def serve(self, send: Callable[[str], Awaitable], messages: AsyncIterable[str]) -> None:
         does = {"hello": self._hello, "everything": self._everything, "join": self._join, "leave": self._leave, "http": self._http,
                 "put": take_piece, "get": self._get, "start": self._start, "tell": self._tell, "stop": self._stop, "merge": self._merge, "close": self._close,
-                "diff": self._diff, "history": self._history, "place": self._place, "forget_place": self._forget_place, "beside": self._beside, "run": self._run,
+                "diff": self._diff, "history": self._history, "session": self._session, "place": self._place, "forget_place": self._forget_place, "beside": self._beside, "run": self._run,
                 "read_chat": self._read_chat, "message_chat": self._message_chat, "reply_of": self._reply_of}
         hears = {"frame": self._frame, "to": self._to, "told": self._told, "push": self._push}
         pipe = Pipe(send, does, hears, self.home.get("name") or "the other computer", self.hub.log)
@@ -1476,6 +1495,11 @@ class Helping:
         from vision.runs import thread_history
 
         return thread_history(self._agent(id))
+
+    def _session(self, id: str, **which) -> dict:  # noqa: A002
+        from vision import worklog
+
+        return worklog.view(self._agent(id), **which)
 
     def _place(self, folder: str, name: str, about: str, also: list[str]) -> dict:
         from vision.conductor import view_place

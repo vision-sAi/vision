@@ -218,6 +218,47 @@ struct ConductorRow: View {
     }
 }
 
+/// Under that row while the app has a computer that Conductor doesn't work on: the way to where it is set up. Looked into or
+/// put away, it is gone for good; Activity keeps its longer word until that is put away too.
+struct ConductorOfferLine: View {
+    @EnvironmentObject private var client: VisionClient
+    @ObservedObject var conductor: ConductorModel
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var still
+    @AppStorage("conductorOfferDone") private var offerDone = false
+    @AppStorage("conductorOfferSeen") private var offerSeen = false
+
+    var body: some View {
+        if !offerDone, !offerSeen, !client.apartFromConductor.isEmpty {
+            HStack(spacing: 4) {
+                Button { conductor.openActivity([.computers]) } label: {
+                    Text("Use one Conductor for all your computers")
+                        .themeFont(.footnote, weight: .medium)
+                        .foregroundStyle(theme.accent ?? .accentColor)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityIdentifier("conductor-offer-line")
+                Button {
+                    withAnimation(still ? nil : .snappy(duration: 0.28)) { offerDone = true }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Don't offer this again")
+            }
+            .padding(.leading, 12)
+            .transition(.opacity)
+        }
+    }
+}
+
 /// "2 need you", in amber.
 private struct NeedsBadge: View {
     let count: Int
@@ -873,6 +914,12 @@ struct ActivityView: View {
                         JobPage(job: job, conductor: conductor) { next in
                             if let i = path.lastIndex(of: page) { path[i] = .job(next) }
                         }
+                    case .session(let job):
+                        SessionPage(job: job, conductor: conductor) { next in
+                            guard let i = path.lastIndex(of: page) else { return }
+                            path.removeSubrange(i...)
+                            if path.last == .job(job) { path[i - 1] = .job(next) } else { path.append(.job(next)) }
+                        }
                     case .changes(let job):
                         ChangesPage(job: job, conductor: conductor)
                     case .file(let job, let file):
@@ -965,8 +1012,8 @@ struct ActivityView: View {
 
     /// Conductor knows one computer and the app has more: once, until it is taken up or put away.
     @ViewBuilder private var offer: some View {
-        let others = client.otherMachines
-        if !offerDone, !others.isEmpty, let state = conductor.state, state.home != nil, !state.isShared {
+        let others = client.apartFromConductor
+        if !offerDone, !others.isEmpty, conductor.state?.unreachable == nil {
             LinkOffer(others: others.map(\.name)) { path.append(.computers) } putAway: {
                 withAnimation(still ? nil : .snappy(duration: 0.28)) { offerDone = true }
             }
@@ -1241,17 +1288,14 @@ struct JobPage: View {
     let carriedOn: (ConductorJobRef) -> Void
 
     @State private var full: ConductorJob?
+    @StateObject private var follower = WorkFollower(limit: 8, brief: true)
+    /// Its steps as a Vision from before sessions tells them: kinds of things, one after the other.
     @State private var log = StepLog()
     /// Why the page couldn't be read.
     @State private var missing: String?
     /// Why the last thing asked of it didn't work.
     @State private var refused: String?
-    @State private var draft = ""
-    @State private var sending = false
     @State private var stopping = false
-    /// Said to it just now, for a moment.
-    @State private var told = false
-    @State private var briefOpen = false
     @State private var allSteps = false
     @State private var openLists: Set<String> = []
     @FocusState private var typing: Bool
@@ -1268,20 +1312,15 @@ struct JobPage: View {
     private var toMerge: Bool { state == "review" && !merged && conductor.settled[job.item] == nil }
     private var title: String { full.map { $0.title.isEmpty ? job.title : $0.title } ?? job.title }
 
-    /// What it waits for the user's answer to: a question of its own, or one of Conductor's about it.
-    private var question: ConductorItem? {
-        conductor.state?.needs.first {
-            $0.state == .question && $0.chat == job.chat && $0.agent == job.agent && conductor.settled[$0.id] == nil
-        }
-    }
+    private var question: ConductorItem? { conductor.question(of: job) }
 
     /// Read again when it moves on, or the computer is back.
     private var loadKey: String { "\(live?.state ?? item?.state.rawValue ?? "")|\(live?.queued ?? false)|\(away)|\(client.connection == .online)" }
 
     /// Its computer can't be reached: what is known of it stays to be read, and nothing can be asked of it.
     private var away: Bool { conductor.isAway(job) }
-    /// Nobody there to take a word: a question of Conductor's own is still answered here.
-    private var deaf: Bool { away && (question == nil || question?.kind == .job) }
+    /// At it just now, not waiting for its turn, more usage or its computer.
+    private var busy: Bool { working && !merging && !isQueued && !isPaused && !away }
 
     var body: some View {
         ScrollView {
@@ -1298,9 +1337,8 @@ struct JobPage: View {
                 }
                 if let full { report(full) }
                 actions
-                if let brief = full?.task, !brief.isEmpty, working { asked(brief) }
-                if !log.steps.isEmpty { steps }
-                if let brief = full?.task, !brief.isEmpty, !working { asked(brief) }
+                if follower.log.loaded { doings } else if follower.unknown || follower.failed != nil, !log.steps.isEmpty { steps }
+                if let brief = full?.task, !brief.isEmpty { AskedCard(text: brief) }
                 if let full { details(full) }
             }
             .padding(.horizontal, 20)
@@ -1310,13 +1348,17 @@ struct JobPage: View {
             .animation(still ? nil : .snappy(duration: 0.28), value: state)
             .animation(still ? nil : .snappy(duration: 0.28), value: question?.id)
             .animation(still ? nil : .snappy(duration: 0.28), value: log.steps.count)
+            .animation(still ? nil : .snappy(duration: 0.28), value: follower.log.rows.map(\.calls.count))
         }
         .scrollDismissesKeyboard(.interactively)
         .softScrollEdges()
         .accessibilityIdentifier("conductor-job")   // before the field, or the field is called this too
-        .safeAreaInset(edge: .bottom, spacing: 0) { field }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            TellField(prompt: tellPrompt(conductor, job, working: working, toMerge: toMerge || merging), off: conductor.isDeaf(job), typing: $typing, send: send)
+        }
         .modifier(ActivityPage(title: "", conductor: conductor))
         .task(id: loadKey) { await load() }
+        .task(id: "\(loadKey)|\(busy)") { await follower.follow(job, with: client, working: busy) }
         .onChange(of: live?.steps, initial: true) { _, steps in
             if let steps, !steps.isEmpty { log.take(steps) }
         }
@@ -1528,33 +1570,50 @@ struct JobPage: View {
         }
     }
 
-    /// The brief, which can run to a page: a few lines of it until a tap.
-    private func asked(_ text: String) -> some View {
-        let long = text.count > 260 || text.filter { $0 == "\n" }.count > 3
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("What Conductor asked for")
-                .themeFont(.footnote, weight: .semibold)
-                .foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
-            Text(text)
-                .themeFont(.callout)
-                .foregroundStyle(Color.primary.opacity(0.9))
-                .lineSpacing(2)
-                .lineLimit(briefOpen || !long ? nil : 4)
-                .textSelection(.enabled)
-            if long {
-                Button(briefOpen ? "Show less" : "Show more") {
-                    withAnimation(still ? nil : .snappy(duration: 0.25)) { briefOpen.toggle() }
+    /// What it is doing, in its own words: the last few things it said, and under each what it then ran, read and changed.
+    /// Under the newest the calls themselves. All of it is a tap away.
+    @ViewBuilder private var doings: some View {
+        let said = follower.log.parts.filter { $0.who == .worker }
+        // Once it is over its last words are its report, which is above.
+        let parts = Array((working || said.last?.calls.isEmpty == false ? said : said.dropLast()).suffix(3))
+        if !parts.isEmpty || (follower.log.loaded && !follower.log.rows.isEmpty) {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(working ? "What it's doing" : "What it did")
+                        .themeFont(.footnote, weight: .semibold)
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                    if parts.isEmpty {
+                        Text(working ? "Getting started" : "It answered without running anything.").themeFont(.callout).foregroundStyle(.secondary)
+                    }
+                    ForEach(parts) { part in
+                        WorkStep(part: part, look: part.id != parts.last?.id ? .done : busy ? .running : state == "failed" ? .failed : .done,
+                                 listed: working && part.id == parts.last?.id)
+                            .transition(.opacity)
+                    }
+                    if !follower.log.older.isEmpty {
+                        Text("Update Vision on \(follower.log.older) to see each step.").themeFont(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(16)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("conductor-steps")
+                Divider().padding(.leading, 16)
+                NavigationLink(value: ConductorPage.session(job)) {
+                    HStack(spacing: 8) {
+                        Text("See the whole session").themeFont(.subheadline, weight: .medium).foregroundStyle(theme.accent ?? Color.accentColor)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .themeFont(.subheadline, weight: .medium)
-                .foregroundStyle(theme.accent ?? Color.accentColor)
-                .frame(minHeight: 30)
-                .contentShape(Rectangle().inset(by: -8))
+                .accessibilityIdentifier("conductor-session-link")
             }
+            .conductorCard(theme)
         }
-        .padding(16)
-        .conductorCard(theme)
     }
 
     /// What it did, newest last, with the one it is on still turning. The last few until more is asked for.
@@ -1617,102 +1676,18 @@ struct JobPage: View {
 
     // MARK: talking to it
 
-    private var prompt: String {
-        if deaf { return "Not until \(job.computer.isEmpty ? "its computer" : job.computer) is back" }
-        if question != nil { return "Your answer" }
-        if working { return "Tell this worker something" }
-        return toMerge || merging ? "Ask for changes" : "Ask it to carry on"
-    }
-
-    private var field: some View {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return VStack(alignment: .leading, spacing: 6) {
-            if told {
-                Label("Sent", systemImage: "checkmark")
-                    .themeFont(.footnote, weight: .medium)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .transition(.opacity)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField(prompt, text: $draft, axis: .vertical)
-                    .themeFont(.body)
-                    .lineLimit(1...5)
-                    .focused($typing)
-                    .padding(.vertical, 10)
-                    .padding(.leading, 10)
-                    .accessibilityLabel(prompt)
-                    .accessibilityIdentifier("conductor-tell")
-                if !text.isEmpty || sending {
-                    Button { send(text) } label: {
-                        Group {
-                            if sending {
-                                ProgressView().controlSize(.small).tint(.white)
-                            } else {
-                                Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
-                            }
-                        }
-                        .frame(width: 32, height: 32)
-                        .background(theme.accent ?? Color.accentColor, in: Circle())
-                        .contentShape(Circle().inset(by: -6))
-                    }
-                    .buttonStyle(PressScaleStyle())
-                    .disabled(sending)
-                    .padding(.bottom, 5)
-                    .accessibilityLabel("Send")
-                    .transition(.scale(scale: 0.7).combined(with: .opacity))
-                }
-            }
-            .padding(.horizontal, 8)
-            .themeSurface(theme.composer, radius: 22)
-            .off(deaf)
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-        .background(theme.backgroundColor.ignoresSafeArea())
-        .animation(still ? nil : .snappy(duration: 0.2), value: text.isEmpty)
-        .animation(still ? nil : .snappy(duration: 0.2), value: told)
-    }
-
-    private func send(_ text: String) {
-        guard !text.isEmpty, !sending else { return }
-        sending = true
+    private func send(_ text: String) async -> Bool {
         refused = nil
-        Task {
-            if let question {   // why it couldn't be sent is on the question's card
-                if await client.answer(question, text) { taken() }
-                sending = false
-                return
-            }
-            do {
-                let now = try await client.tell(job, text)
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                if now.id == job.agent {
-                    full = now
-                    taken()
-                } else {
-                    draft = ""
-                    typing = false
-                    carriedOn(ConductorJobRef(chat: job.chat, agent: now.id, place: job.place, title: now.title,
-                                              machine: job.machine, computer: job.computer))
-                }
-            } catch {
-                refused = ConductorWords.explain(error)
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-            }
-            sending = false
-        }
-    }
-
-    /// It has the words: the field is empty again and says so for a moment.
-    private func taken() {
-        draft = ""
-        typing = false
-        told = true
-        Task {
-            try? await Task.sleep(for: .seconds(3))
-            told = false
+        if let question { return await client.answer(question, text) }   // why it couldn't be sent is on the question's card
+        do {
+            let now = try await client.tell(job, text)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if now.id == job.agent { full = now } else { carriedOn(job.carried(on: now)) }
+            return true
+        } catch {
+            refused = ConductorWords.explain(error)
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return false
         }
     }
 
@@ -1766,6 +1741,393 @@ private struct StepMark: View {
                 }
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
         }
+    }
+}
+
+/// What Conductor asked of a worker, which can run to a page: a few lines of it until a tap.
+private struct AskedCard: View {
+    let text: String
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var open = false
+
+    var body: some View {
+        let long = text.count > 260 || text.filter { $0 == "\n" }.count > 3
+        VStack(alignment: .leading, spacing: 6) {
+            Text("What Conductor asked for")
+                .themeFont(.footnote, weight: .semibold)
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+            Text(text)
+                .themeFont(.callout)
+                .foregroundStyle(Color.primary.opacity(0.9))
+                .lineSpacing(2)
+                .lineLimit(open || !long ? nil : 4)
+                .textSelection(.enabled)
+            if long {
+                Button(open ? "Show less" : "Show more") {
+                    withAnimation(still ? nil : .snappy(duration: 0.25)) { open.toggle() }
+                }
+                .buttonStyle(.plain)
+                .themeFont(.subheadline, weight: .medium)
+                .foregroundStyle(theme.accent ?? Color.accentColor)
+                .frame(minHeight: 30)
+                .contentShape(Rectangle().inset(by: -8))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .conductorCard(theme)
+    }
+}
+
+/// One thing a worker said it would do, and what it then did: a line that adds it up, or for the newest the last calls.
+private struct WorkStep: View {
+    let part: WorkRow
+    let look: StepMark.Look
+    let listed: Bool
+
+    private static let few = 3
+
+    var body: some View {
+        let shown = listed ? part.calls.suffix(Self.few) : []
+        let summed = part.calls.dropLast(shown.count)
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            StepMark(look: look)
+            VStack(alignment: .leading, spacing: 7) {
+                if !part.text.isEmpty {
+                    Text(ReplyMarkdown.inline(part.text, cache: !listed))
+                        .themeFont(.callout, weight: listed ? .medium : .regular)
+                        .foregroundStyle(listed ? Color.primary : Color.primary.opacity(0.8))
+                        .lineLimit(listed ? 6 : 3)
+                }
+                if !summed.isEmpty {
+                    Text(ToolRow.summary(Array(summed)))
+                        .themeFont(part.text.isEmpty ? .callout : .footnote)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(Array(shown)) { call in line(call) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func line(_ call: ToolRow) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: call.symbol)
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: 16)
+                .accessibilityHidden(true)
+            if call.done {
+                Text(call.line).lineLimit(1).truncationMode(.middle)
+            } else {
+                ScanText(text: call.line, scanning: look == .running, live: false)
+            }
+        }
+        .themeFont(.footnote)
+        .foregroundStyle(call.isError ? ConductorTone.red : call.done ? Color.secondary : Color.primary.opacity(0.85))
+    }
+}
+
+// MARK: talking to it
+
+@MainActor private func tellPrompt(_ conductor: ConductorModel, _ job: ConductorJobRef, working: Bool, toMerge: Bool) -> String {
+    if conductor.isDeaf(job) { return "Not until \(job.computer.isEmpty ? "its computer" : job.computer) is back" }
+    if conductor.question(of: job) != nil { return "Your answer" }
+    if working { return "Tell this worker something" }
+    return toMerge ? "Ask for changes" : "Ask it to carry on"
+}
+
+/// A word to a worker, at the foot of its page and of its session.
+private struct TellField: View {
+    let prompt: String
+    let off: Bool
+    var typing: FocusState<Bool>.Binding
+    /// Whether it took the words: they stay in the field when it didn't.
+    let send: (String) async -> Bool
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var draft = ""
+    @State private var sending = false
+    /// Said to it just now, for a moment.
+    @State private var told = false
+
+    var body: some View {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        VStack(alignment: .leading, spacing: 6) {
+            if told {
+                Label("Sent", systemImage: "checkmark")
+                    .themeFont(.footnote, weight: .medium)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .transition(.opacity)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(prompt, text: $draft, axis: .vertical)
+                    .themeFont(.body)
+                    .lineLimit(1...5)
+                    .focused(typing)
+                    .padding(.vertical, 10)
+                    .padding(.leading, 10)
+                    .accessibilityLabel(prompt)
+                    .accessibilityIdentifier("conductor-tell")
+                if !text.isEmpty || sending {
+                    Button { say(text) } label: {
+                        Group {
+                            if sending {
+                                ProgressView().controlSize(.small).tint(.white)
+                            } else {
+                                Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        .background(theme.accent ?? Color.accentColor, in: Circle())
+                        .contentShape(Circle().inset(by: -6))
+                    }
+                    .buttonStyle(PressScaleStyle())
+                    .disabled(sending)
+                    .padding(.bottom, 5)
+                    .accessibilityLabel("Send")
+                    .transition(.scale(scale: 0.7).combined(with: .opacity))
+                }
+            }
+            .padding(.horizontal, 8)
+            .themeSurface(theme.composer, radius: 22)
+            .off(off)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(theme.backgroundColor.ignoresSafeArea())
+        .animation(still ? nil : .snappy(duration: 0.2), value: text.isEmpty)
+        .animation(still ? nil : .snappy(duration: 0.2), value: told)
+    }
+
+    private func say(_ text: String) {
+        guard !text.isEmpty, !sending else { return }
+        sending = true
+        Task {
+            if await send(text) {   // it has the words: the field is empty again and says so for a moment
+                draft = ""
+                typing.wrappedValue = false
+                told = true
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    told = false
+                }
+            }
+            sending = false
+        }
+    }
+}
+
+// MARK: - its session
+
+/// All a worker said and did, as a chat reads, and followed while it works: its calls open to what they ran and what came
+/// back. It opens at its end and stays there as more comes, unless one has scrolled up to read.
+struct SessionPage: View {
+    @EnvironmentObject private var client: VisionClient
+    @Environment(\.theme) private var theme
+    let job: ConductorJobRef
+    @ObservedObject var conductor: ConductorModel
+    let carriedOn: (ConductorJobRef) -> Void
+
+    @StateObject private var follower = WorkFollower(limit: 30)
+    @State private var refused: String?
+    /// What was said to it from here, and the last row there was then.
+    @State private var told: [(text: String, after: Int)] = []
+    @State private var place = ScrollPosition(edge: .bottom)
+    @State private var atEnd = true
+    @State private var hold = Hold()
+    @FocusState private var typing: Bool
+
+    /// What the scrolling needs to know from one moment to the next, which nothing is drawn from.
+    private final class Hold {
+        let view = TranscriptShotter.Box()
+        var nearStart = false
+        var fetching = false
+        /// The first row that is laid out.
+        var first: Int?
+    }
+
+    private var live: ChatCrewAgent? { client.crewAgents[job.chat]?.first { $0.id == job.agent } }
+    private var item: ConductorItem? { conductor.state?.item(job.item) }
+    private var away: Bool { conductor.isAway(job) }
+    private var state: String { live?.state ?? (item?.state == .working ? "working" : item == nil ? "" : "stopped") }
+    private var working: Bool { state == "working" && live?.merging != true }
+    private var busy: Bool { working && live?.queued != true && (live?.retryAt ?? 0) <= Date.now.timeIntervalSince1970 && !away }
+
+    var body: some View {
+        let parts = follower.log.parts
+        Group {
+            if !parts.isEmpty {
+                transcript(parts)
+            } else if follower.log.loaded || follower.unknown {
+                message(follower.unknown ? "Update Vision on \(job.computer.isEmpty ? "the computer" : job.computer) to read a worker's session here."
+                        : working ? "Nothing yet. It is just starting." : "Its session isn't kept any more.")
+            } else if let failed = follower.failed {
+                message(failed)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .accessibilityIdentifier("conductor-session")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let refused {
+                    Text(refused)
+                        .themeFont(.footnote)
+                        .foregroundStyle(ConductorTone.red)
+                        .padding(.horizontal, 20)
+                        .accessibilityIdentifier("conductor-refused")
+                }
+                TellField(prompt: tellPrompt(conductor, job, working: working, toMerge: state == "review"), off: conductor.isDeaf(job), typing: $typing, send: send)
+            }
+        }
+        .modifier(ActivityPage(title: live?.title ?? job.title, conductor: conductor))
+        .task(id: "\(state)|\(busy)|\(client.connection == .online)") { await follower.follow(job, with: client, working: busy) }
+    }
+
+    private func transcript(_ parts: [WorkRow]) -> some View {
+        ScrollView {
+            // Not lazy: rows put in above the ones on screen must be as tall as they are for these to stay where they are.
+            VStack(alignment: .leading, spacing: 18) {
+                if follower.log.hasEarlier {
+                    ProgressView().frame(maxWidth: .infinity).accessibilityLabel("Earlier")
+                }
+                if !follower.log.older.isEmpty {
+                    Text("Update Vision on \(follower.log.older) to see what it ran as well.").themeFont(.footnote).foregroundStyle(.secondary)
+                }
+                ForEach(parts) { part in
+                    row(part, last: part.id == parts.last?.id).id(part.id)
+                }
+                // Until it has taken it in, which is when it is in its session.
+                ForEach(Array(waiting.enumerated()), id: \.offset) { _, text in
+                    VStack(alignment: .trailing, spacing: 4) {
+                        bubble(text).opacity(0.6)
+                        if working { Text("It takes this in at its next step").themeFont(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+                if busy, parts.last.map({ $0.who != .worker || $0.calls.isEmpty }) ?? true {
+                    ScanText(text: "Working…", scanning: true, live: false).themeFont(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(alignment: .top) { TranscriptShotter(box: hold.view).frame(width: 0, height: 0) }
+        }
+        .scrollPosition($place)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(atEnd ? .bottom : nil, for: .sizeChanges)   // at its end it stays there as more comes
+        // Rows that come in above move the page by as much as they are tall, so what is being read stays where it is.
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { was, now in
+            let first = follower.log.rows.first?.id
+            if let first, let before = hold.first, first < before, !atEnd { hold.view.shift(by: now - was) }
+            hold.first = first
+        }
+        .onScrollGeometryChange(for: [Bool].self) { g in
+            let y = g.contentOffset.y + g.contentInsets.top
+            return [y >= g.contentSize.height - g.containerSize.height - 40, y < 500]
+        } action: { _, now in
+            atEnd = now[0]
+            hold.nearStart = now[1]
+            if now[1] { Task { await earlier() } }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .softScrollEdges()
+        .overlay(alignment: .bottomTrailing) {
+            if !atEnd {
+                Button { withAnimation(.snappy) { place.scrollTo(edge: .bottom) } } label: {
+                    Image(systemName: "arrow.down").font(.system(size: 15, weight: .semibold)).frame(width: 40, height: 40)
+                        .background(.regularMaterial, in: Circle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .padding(16)
+                .accessibilityLabel("To the end")
+                .transition(.opacity)
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: atEnd)
+    }
+
+    @ViewBuilder private func row(_ part: WorkRow, last: Bool) -> some View {
+        switch part.who {
+        case .note:
+            Text(part.text).themeFont(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+        case .asked where part.id == 0:
+            AskedCard(text: part.text)
+        case .asked:
+            bubble(part.text)
+        case .worker:
+            VStack(alignment: .leading, spacing: 8) {
+                if !part.text.isEmpty {
+                    ReplyMarkdown(text: part.text, selectable: true).themeFont(.body).lineSpacing(5)
+                }
+                if !part.calls.isEmpty {
+                    ToolBlock(rows: part.calls, settled: !(last && busy), live: false, chatID: "")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var waiting: [String] {
+        told.filter { said in !follower.log.rows.contains { $0.who == .asked && $0.id > said.after && $0.text.contains(said.text) } }.map(\.text)
+    }
+
+    private func bubble(_ text: String) -> some View {
+        Text(text)
+            .themeFont(.body)
+            .lineSpacing(4)
+            .textSelection(.enabled)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .foregroundStyle(theme.userInk ?? .primary)
+            .modifier(UserBubble(theme: theme))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 48)
+    }
+
+    private func earlier() async {
+        guard !hold.fetching else { return }
+        hold.fetching = true
+        defer { hold.fetching = false }
+        while hold.nearStart, follower.log.hasEarlier {
+            let first = follower.log.rows.first?.id
+            await follower.earlier(job, with: client)
+            guard follower.log.rows.first?.id != first else { return }   // it couldn't be read: again with the next scroll
+            try? await Task.sleep(for: .milliseconds(150))   // they are laid out, and the page has moved with them
+        }
+    }
+
+    private func send(_ text: String) async -> Bool {
+        refused = nil
+        if let question = conductor.question(of: job) {
+            if await client.answer(question, text) { return true }
+            refused = conductor.refused[question.id]
+            return false
+        }
+        do {
+            let now = try await client.tell(job, text)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if now.id != job.agent { carriedOn(job.carried(on: now)) } else { told.append((text, follower.log.rows.last?.id ?? 0)) }
+            return true
+        } catch {
+            refused = ConductorWords.explain(error)
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return false
+        }
+    }
+
+    private func message(_ text: String) -> some View {
+        Text(text)
+            .themeFont(.subheadline)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -2055,6 +2417,46 @@ private struct LinkOffer: View {
     }
 }
 
+/// Asked where computers are added, right after another one was, which is when it first matters. "Not now" leaves the line in
+/// the drawer and the offer in Activity.
+struct AsksForOneConductor: ViewModifier {
+    @EnvironmentObject private var client: VisionClient
+    @ObservedObject var conductor: ConductorModel
+    @AppStorage("conductorOfferDone") private var offerDone = false
+    @State private var asks = false
+    @State private var opens = false
+
+    /// Not before the new one has said which computer it is, and the one in use how its Conductor stands.
+    private var due: Bool {
+        client.addedComputer && !offerDone && conductor.state?.isShared == false && !client.apartFromConductor.isEmpty
+    }
+
+    func body(content: Content) -> some View {
+        let names = [client.currentConnection?.name].compactMap { $0 } + client.apartFromConductor.map(\.name)
+        let two = names.count == 2
+        content
+            .task(id: due) {
+                guard due else { return }
+                try? await Task.sleep(for: .milliseconds(700))   // the camera, or the page it was typed on, goes first
+                guard !Task.isCancelled else { return }
+                asks = true
+                client.addedComputer = false
+            }
+            .onDisappear { client.addedComputer = false }   // later it would come out of nowhere
+            .alert(two ? "Use one Conductor for \(names.formatted(.list(type: .and)))?" : "Use one Conductor for all your computers?", isPresented: $asks) {
+                Button("Not now", role: .cancel) {}
+                Button("Set it up") { opens = true }
+            } message: {
+                Text("It lives on one of them and works on the other\(two ? "" : "s") too. Every app shows the same one.")
+            }
+            .navigationDestination(isPresented: $opens) {
+                ConductorComputers(conductor: conductor)
+                    .navigationTitle("Conductor")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+    }
+}
+
 /// Which computers Conductor works on. Until they are linked: which one it is to live on, which others it works on, and
 /// what the user agrees to, said before anything is done. After that, how each of them is, and a way to let one go.
 struct ConductorComputers: View {
@@ -2065,6 +2467,8 @@ struct ConductorComputers: View {
     @State private var picked: UUID?
     @State private var without: Set<UUID> = []
     @State private var leaving: ConductorState.Computer?
+    /// The line in the drawer that leads here has done its work.
+    @AppStorage("conductorOfferSeen") private var offerSeen = false
 
     private var computers: [ConductorState.Computer] { conductor.state?.computers ?? [] }
     private var working: Bool { conductor.linking?.isWorking ?? false }
@@ -2106,6 +2510,7 @@ struct ConductorComputers: View {
             }
         }
         .animation(.snappy(duration: 0.28), value: computers.map(\.machine))
+        .onAppear { offerSeen = true }
         .onDisappear { if !working { conductor.linking = nil } }   // read by now
         .alert("Unlink \(leaving?.name ?? "it")?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
                presenting: leaving) { computer in

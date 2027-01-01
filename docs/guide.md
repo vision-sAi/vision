@@ -702,11 +702,21 @@ work and what is done, along with other chats that are replying or wait for you,
 reminders and scheduled prompts. In the desktop app Ctrl/Cmd-J opens Conductor and Ctrl/Cmd-Shift-A shows or hides
 Activity beside it; on the iPhone it opens from the strip under the chat's title.
 
+**What a job is doing.** Open a job in Activity to follow it. Its page shows the last things its agent said it was going to
+do and, under each, the commands, files and searches that came of it, with what runs right now last. **See the whole
+session** opens all of it as a chat reads, from what Conductor asked for to the last call: a call opens to the command and
+what came back, an edit to its lines. It goes on live, and a message from there goes to the agent. This is read from the
+session file Claude Code or Codex keeps anyway (`vision/worklog.py`), so nothing extra is recorded, a job that ended can
+still be read, and no model runs for it. Agents on other providers show what they said and the last calls they
+reported. For a job on a linked computer the file is read there, which takes a Vision that can do this on that computer
+too; until then the page has only the agent's words and says which computer to update.
+
 **Several computers, one Conductor.** With Vision on more than one computer, link them: Conductor then lives on one of them
 and works on all. Pick the one that is usually on. In the iPhone app that is **Conductor** in Settings, at the bottom of the page
-with the computers' addresses, in the desktop app Settings › Computers, and both offer it once in Activity. In a terminal it
-is `vision conductor link <address>` on the computer Conductor is to live on, with the address and the token `vision pair` shows on the other one. From then
-on:
+with the computers' addresses, in the desktop app and the browser Settings › Computers. They ask when you add another
+computer, and until it is set up a line under Conductor in the list of chats and a card in Activity lead there; put one
+away and neither comes back. In a terminal it is `vision conductor link <address>` on the computer Conductor is to live
+on, with the address and the token `vision pair` shows on the other one. From then on:
 
 - It is the same chat whichever computer an app is connected to. The other computer's Vision passes it on, so nothing has
   to be switched, and there is one list of what needs you and what is at work.
@@ -1313,6 +1323,7 @@ vision/grok.py     Grok CLI headless driver (streaming-json, sessions, usage)
 vision/conversation.py  tool-free Claude voice conversation and delegation loop
 vision/delegation.py    structured task/result contracts and the silent worker prompt
 vision/crew.py     a chat's agents: work that outlives the reply it was started from, on a branch of its own, and comes back as a report
+vision/worklog.py      what an agent said and did, read from the session file its provider keeps, for the apps to show
 vision/computers.py    One Conductor for several computers: the link between two Visions, the jobs on another one, its chat in the apps connected there
 vision/conductor.py    Conductor, the one chat that runs the rest: its notebook, the overview of everything going on, what its model is told
 vision/chatagents.py    `vision agent` where there is no `vision serve` behind the chat: the run, its row in the chat and its report

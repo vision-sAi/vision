@@ -20,12 +20,15 @@ def peer(name: str, token: str) -> FastAPI:
     app.state.links = []  # what it was asked to link, as it was asked
     app.state.refuses = ""  # why it won't
     app.state.update = None  # how an update it was told to do goes; "" state once there is one to do
+    app.state.job = None  # what a worker of its Conductor has said and done so far
     app.state.address = "http://test.invalid"  # where its pairing code says it is
 
     def conductor():
         works_on = [{"machine": each["name"], "name": each["name"], "home": False, "online": True, "trouble": "", "places": 12} for each in app.state.links]
         own = {"machine": name, "name": name, "home": True, "online": True, "trouble": "", "places": 1}
-        return {"type": "conductor", "chat": "conductor", "counts": {"needs": 0, "working": 0}, "needs": [], "working": [], "background": [], "done": [],
+        working = [{"id": "job:conductor/w1", "kind": "job", "place": "Notes", "title": "Faster search", "state": "working", "line": "Timing it.", "chat": "conductor",
+                    "agent": "w1", "mine": True, "began": time.time() - 90}] if app.state.job else []
+        return {"type": "conductor", "chat": "conductor", "counts": {"needs": 0, "working": len(working)}, "needs": [], "working": working, "background": [], "done": [],
                 "home": {"machine": name, "name": name, "here": True, "online": True}, "computers": [own, *works_on] if works_on else []}
 
     def hello():
@@ -105,6 +108,19 @@ def peer(name: str, token: str) -> FastAPI:
         if path in {"voice/model", "voice/rate", "voice/power"}: return {}
         if path == "voice": return {"voices": [], "current": ""}
         if path == "conductor": return conductor()
+        if path == "__job":
+            app.state.job = [{"role": "user", "text": "Make search answer as you type."},
+                             *({"role": "assistant", "text": f"Part {n} of the work.", "tools": [{"id": f"t{n}", "name": "Bash", "detail": f"Check note {n}", "done": True}]}
+                               for n in range(1, 41))]
+            await tell({"type": "chat", "chat": "conductor", "title": "Conductor", "conductor": True, "pinned": True, "model": "test", "provider": "test", "mode": "auto",
+                        "workdir": "/tmp/vision-web-test", "busy": False, "updated": 3, "crew": [{"id": "w1", "title": "Faster search", "state": "working", "updated": 1}]})
+            await tell(conductor())
+            return {"ok": True}
+        if path == "chats/conductor/agents/w1": return {"id": "w1", "title": "Faster search", "state": "working", "task": "Make search answer as you type.", "updated": 1}
+        if path == "chats/conductor/agents/w1/session":
+            q, rows = request.query_params, [{"n": n, "rev": n + 1, "at": 0, "tools": [], **row} for n, row in enumerate(app.state.job)]
+            picked = [r for r in rows if r["rev"] > int(q["since"])] if "since" in q else rows[:int(q["before"])] if "before" in q else rows
+            return {"rows": picked[-int(q.get("limit", 30)):], "total": len(rows), "rev": len(rows), "session": "s1", "working": True}
         if path == "conductor/computers":
             if app.state.refuses: return JSONResponse({"detail": app.state.refuses}, status_code=409)
             body = await request.json()

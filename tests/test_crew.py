@@ -40,7 +40,7 @@ class _Spent(FakeWorker):
         super().__init__(*script)
         self.wrote, self.fresh, self.context = wrote, True, (context, 200_000)
 
-    def ask(self, prompt, on_question=None, on_tool=None):
+    def ask(self, prompt, on_question=None, on_tool=None, on_text=None):
         if not self.fresh:
             return super().ask(prompt, on_question, on_tool)
         self.fresh = False
@@ -146,7 +146,7 @@ class _Cut(FakeWorker):
         super().__init__()
         self.gone = threading.Event()
 
-    def ask(self, prompt, on_question=None, on_tool=None):
+    def ask(self, prompt, on_question=None, on_tool=None, on_text=None):
         self.on_session(self.session)
         self.gone.set()
         return Turn(is_error=True, cut=True, error="Claude Code ended before its reply was over (exit code 1)", session_id=self.session)
@@ -1294,6 +1294,12 @@ class HttpTests(_Serve):
             self.assertIn("vision agent --merge", crews.report_text(one))
             self.assertIn("to merge from", crews.line_of(one))
             self.assertEqual([f["path"] for f in tc.get(f"{at}/{made['id']}/diff").json()["files"]], ["work.txt"])
+            with patch("vision.runs.thread_history", lambda thread, limit=0: [{"role": "user", "text": "Fix"}, {"role": "assistant", "text": "Fixed."}]):
+                session = tc.get(f"{at}/{made['id']}/session").json()
+                self.assertEqual(([r["text"] for r in session["rows"]], session["working"]), (["Fix", "Fixed."], False))
+                self.assertEqual([r["text"] for r in tc.get(f"{at}/{made['id']}/session?before=1").json()["rows"]], ["Fix"])
+                self.assertEqual(tc.get(f"{at}/{made['id']}/session?since={session['rev']}&brief=1").json()["rows"], [])
+            self.assertEqual(tc.get(f"{at}/zzz/session").status_code, 404)
             with patch.object(hub.crews, "tell", side_effect=lambda chat, ref, text, by_chat: (heard.append((text, by_chat)), hub.crews.find(chat, ref))[1]):
                 heard = []
                 tc.post(f"{at}/{made['id']}/tell", json={"text": "Yes"}), tc.post(f"{at}/{made['id']}/tell", json={"text": "Yes", "by": "chat"})
