@@ -10,6 +10,7 @@ struct NotificationPrefs: Codable, Equatable {
         ("reminder", "Reminders", "What you asked to be reminded of"),
         ("scheduled", "Scheduled tasks", "A task's reply, when it runs"),
         ("ask", "Chats waiting on you", "Run this? and questions, with Allow and Deny"),
+        ("conductor", "Conductor", "Its work is done, stuck, or needs an answer from you"),
         ("watch", "Watchers and goals", "Something you're watching changed, or a goal ended"),
         ("scout", "Scouts", "Their reports and requests (each scout's own setting still applies)"),
         ("reply", "Long replies", "A reply that took 20 seconds or more, while Vision is closed"),
@@ -25,7 +26,7 @@ struct NotificationPrefs: Codable, Equatable {
     var quietEnd = "07:00"
     var quietHold = false
     var quietAsks = true
-    /// The threads' card on the Lock Screen and in the Dynamic Island.
+    /// The chats' card on the Lock Screen and in the Dynamic Island.
     var liveCard = true
     /// Computers (SavedConnection ids) whose notifications this phone doesn't want.
     var muted: Set<UUID> = []
@@ -92,10 +93,10 @@ struct NotificationsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await readStatus() }
         .onChange(of: phase) { _, now in if now == .active { Task { await readStatus() } } }   // back from iOS Settings
-        .onChange(of: prefs) { _, value in
+        .onChange(of: prefs) { old, value in
             NotificationPrefs.current = value
             client.sendNotificationPrefs()
-            if !value.liveCard { ThreadsLiveActivity.shared.endAll() }
+            if old.liveCard != value.liveCard { client.liveCardChanged(value.liveCard) }
         }
     }
 
@@ -137,7 +138,8 @@ struct NotificationsView: View {
 
     private var kindsSection: some View {
         Section {
-            ForEach(NotificationPrefs.kinds, id: \.id) { kind in
+            // (Conductor's only where there is one: an older Vision has none.)
+            ForEach(NotificationPrefs.kinds.filter { $0.id != "conductor" || client.conductorChat != nil }, id: \.id) { kind in
                 Toggle(isOn: Binding(get: { prefs.wants(kind.id) }, set: { prefs.kinds[kind.id] = $0 })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(kind.title)
@@ -197,8 +199,8 @@ struct NotificationsView: View {
         Section {
             Toggle(isOn: $prefs.liveCard) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Threads on the Lock Screen")
-                    Text("A live card while a scout's threads are working").font(.footnote).foregroundStyle(.secondary)
+                    Text("Chats on the Lock Screen")
+                    Text("A live card while a chat works, then its reply").font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }

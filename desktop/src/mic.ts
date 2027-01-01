@@ -9,7 +9,7 @@
 // come a phrase at a time instead. Listening natively would need ALSA headers to build on Linux and the same
 // macOS permission prompt anyway.
 
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, invoke, isDesktop } from "./platform";
 import { Mic, createElement } from "lucide";
 import * as devices from "./devices";
 import * as shortcuts from "./settings/shortcuts";
@@ -94,12 +94,13 @@ export function call(on: boolean) {
 
 /** Why the button can't be used right now, or "" when it can. */
 function unusable(): string {
-  if (!navigator.mediaDevices?.getUserMedia) return "This window can't reach a microphone.";
+  if (!navigator.mediaDevices?.getUserMedia) return !isDesktop && !window.isSecureContext
+    ? "Open Vision over HTTPS to use your microphone." : "This window can't reach a microphone.";
   if (!voiceOn) return "Dictation needs the voice on: turn it on in Settings.";
   return "";
 }
 
-const claude = () => document.documentElement.dataset.os === "windows" && localStorage.getItem("dictation-engine") === "claude";
+const claude = () => isDesktop && document.documentElement.dataset.os === "windows" && localStorage.getItem("dictation-engine") === "claude";
 const usable = () => claude() || (installed !== false && !unusable());
 
 function draw() {
@@ -250,7 +251,7 @@ async function start() {
     end();
     const name = (e as DOMException)?.name;
     host.toast(name === "NotAllowedError" ? "Vision isn't allowed to use the microphone."
-      + (isMac() ? " Allow it in System Settings › Privacy & Security › Microphone." : "")
+      + (!isDesktop ? " Allow it in the browser's settings for this website." : isMac() ? " Allow it in System Settings › Privacy & Security › Microphone." : "")
       : name === "NotFoundError" ? "No microphone found." : `The microphone didn't open: ${e}`);
     return;
   }

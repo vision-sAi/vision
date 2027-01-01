@@ -1,6 +1,7 @@
 // The pieces every Settings page is made of: a titled section, a row (label, hint, control), a segmented
 // picker and a switch.
 
+import { flipped } from "../motion";
 import { el } from "../render";
 
 export function section(title: string, ...rows: HTMLElement[]): HTMLElement {
@@ -28,9 +29,15 @@ export function segmented(options: [string, string][], current: string, pick: (v
   return box;
 }
 
-export function toggle(on: boolean, flip: (on: boolean) => void): HTMLElement {
+/** `key`: for a switch whose page is drawn again by the click, so the new one finishes the movement. */
+export function toggle(on: boolean, flip: (on: boolean) => void, key = ""): HTMLElement {
   const b = el("button", "toggle" + (on ? " on" : ""));
   b.setAttribute("role", "switch");
-  b.onclick = () => { b.classList.toggle("on"); flip(b.classList.contains("on")); };
+  if (key) flipped(key, on, b);
+  b.onclick = () => {
+    const now = b.classList.toggle("on");
+    if (key) flipped(key, now);
+    flip(now);
+  };
   return b;
 }

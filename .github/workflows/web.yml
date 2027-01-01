@@ -1,0 +1,44 @@
+name: browser
+
+on:
+  pull_request:
+    paths: ["desktop/**", "vision/web.py", "vision/web_assets/**", "web/**", "tests/*web*", "pyproject.toml", "uv.lock", ".github/workflows/web.yml"]
+  push:
+    branches: [master]
+    paths: ["desktop/**", "vision/web.py", "vision/web_assets/**", "web/**", "tests/*web*", "pyproject.toml", "uv.lock", ".github/workflows/web.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: uv sync --frozen --extra web
+      - run: uv run --frozen --no-sync vision web --help
+      - run: uv run --frozen --no-sync python -m unittest discover -s tests -p test_web.py
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run test:web
+        working-directory: desktop
+        env:
+          VISION_TEST_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          CHROME: /usr/bin/google-chrome
+      - name: Check bundled browser assets are current
+        run: git diff --exit-code -- vision/web_assets
+      - name: Keep browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-check
+          path: desktop/harness/out/web-*

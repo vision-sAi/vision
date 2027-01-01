@@ -2,9 +2,9 @@
 // subscription (Claude, ChatGPT through Codex, Grok). The steps run in the Rust side (lib.rs `setup_run`)
 // and stream what they print back as `setup` events. The subscriptions page is also Settings' way in later.
 
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "./platform";
+import { listen } from "./platform";
+import { openUrl } from "./platform";
 import { icon } from "./icons";
 import { Json, el } from "./render";
 

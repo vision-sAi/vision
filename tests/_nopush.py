@@ -5,10 +5,11 @@ and a live app (create_app) restarts their working threads on the test's stub br
 marked so in the user's own projects folder. Set for the whole process on first import, and not
 with `patch`: any test's `patch.stopall()` would lift that for every test after it;
 test_push.py takes the real `send` back from REAL_SEND."""
+import os
 import tempfile
 from pathlib import Path
 
-from vision import config, crew, liveactivity, projects, push, titles, usageorder
+from vision import conductor, config, crew, liveactivity, projects, push, titles, usageorder
 
 REAL_SEND = push.send
 _DIR = tempfile.TemporaryDirectory(prefix="vision-nopush-")
@@ -23,3 +24,5 @@ projects.STORE_DIR = Path(_DIR.name) / "projects"  # …and off the real project
 projects.NEW_SCOUTS = True  # no new scout is made any more, but what the ones left do is still tested
 usageorder.STORE = Path(_DIR.name) / "usage_order.json"  # …and off the user's own order of plans
 crew.CREW_DIR = Path(_DIR.name) / "chat-agents"  # …and off the real chats' agents
+conductor.FOLDER = Path(_DIR.name) / "conductor"  # …and off the real Conductor's notebook
+os.environ.pop("VISION_CHAT", None)  # …and off the chat whose shell the suite runs in: `vision agent "do it"` started a real one there

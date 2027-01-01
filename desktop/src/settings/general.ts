@@ -1,6 +1,7 @@
 // General: how the window looks and whether closing it leaves Vision in the tray.
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isDesktop, signOut } from "../platform";
+import { el } from "../render";
 import type { Page } from "./index";
 import { section, segmented, setRow, toggle } from "./ui";
 
@@ -9,7 +10,12 @@ export const page: Page = {
   label: "General",
   icon: "Palette",
   build(body, host) {
-    body.append(section("Appearance", setRow("Theme", "System follows your desktop's light or dark setting.",
+    if (!isDesktop) {
+      const leave = el("button", "chip-btn bordered", "Sign out");
+      leave.onclick = () => signOut().catch((err) => host.toast(String(err)));
+      body.append(section("Browser session", setRow("Signed in to Vision", "Sign out when you finish on a shared computer.", leave)));
+    }
+    body.append(section("Appearance", setRow("Theme", `System follows your ${isDesktop ? "desktop" : "device"}'s light or dark setting.`,
       segmented([["system", "System"], ["light", "Light"], ["dark", "Dark"]], localStorage.getItem("appearance") ?? "system", (v) => {
         if (v === "system") localStorage.removeItem("appearance"); else localStorage.setItem("appearance", v);
         host.applyAppearance();

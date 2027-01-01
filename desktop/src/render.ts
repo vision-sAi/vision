@@ -5,6 +5,8 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import { icon, IconName } from "./icons";
+import { copyText, isDesktop } from "./platform";
+import { forget, reword, ring, say, swapIcon } from "./motion";
 
 export type Json = Record<string, any>;
 
@@ -32,6 +34,7 @@ export interface Msg {
   durationMs?: number;
   tools: Tool[];
   agents: Agent[];
+  cards?: Json[];           // Conductor's: the jobs and questions this reply was about (conductor.ts)
   agentsAside?: boolean;    // its turn still runs, so its agents show in the working card (working.ts) and not here
   from?: number;            // the part of a running reply after a message sent into it: how many characters came before
   images?: string[];
@@ -48,6 +51,7 @@ export interface MsgActions {
   stopShell?: () => void;
   editable?: (m: Msg) => boolean;          // a sent message that can be edited and sent again…
   resend?: (m: Msg, text: string) => void; // …as a new chat branched from it
+  card?: (item: Json) => HTMLElement;      // one of Conductor's cards, under the reply it belongs to
 }
 
 export const el = (tag: string, cls = "", text = "") => {
@@ -56,6 +60,12 @@ export const el = (tag: string, cls = "", text = "") => {
   if (text) node.textContent = text;
   return node;
 };
+
+/** Put `nodes` in `box`, touching nothing already in its place: a node that is moved loses its hover and its focus. */
+export function setNodes(box: HTMLElement, nodes: Node[]) {
+  nodes.forEach((n, i) => { if (box.childNodes[i] !== n) box.insertBefore(n, box.childNodes[i] ?? null); });
+  while (box.childNodes.length > nodes.length) box.lastChild!.remove();
+}
 
 /**
  * Shows a fixed menu by `anchor`, on the `prefer`red side unless the other has more room, never wider or
@@ -129,9 +139,9 @@ export let loadPicture: (path: string) => Promise<string> = async () => "";
 export function setPictureLoader(load: (path: string) => Promise<string>) {
   loadPicture = load;
 }
-/** Opens a picture full size (main.ts's viewer). */
-export let showPicture: (src: string, caption: string) => void = () => {};
-export function setPictureViewer(show: (src: string, caption: string) => void) {
+/** Opens a picture full size (main.ts's viewer), growing out of `from`, the one clicked. */
+export let showPicture: (src: string, caption: string, from?: HTMLElement) => void = () => {};
+export function setPictureViewer(show: typeof showPicture) {
   showPicture = show;
 }
 /** A sent video's first frame as a blob URL ("" when there is none), and playing it full size. */
@@ -171,7 +181,7 @@ function picture(path: string, caption = "", cls = "picture"): HTMLElement {
   img.alt = caption;
   img.title = caption || (path.split("/").pop() ?? "");
   loadPicture(path).then((src) => { if (src) img.src = src; else img.classList.add("missing"); });
-  img.onclick = () => img.src && showPicture(img.src, caption);
+  img.onclick = () => img.src && showPicture(img.src, caption, img);
   return img;
 }
 
@@ -200,7 +210,7 @@ export function markdown(text: string): HTMLElement {
   for (const img of body.querySelectorAll("img")) {
     const src = img.getAttribute("src") ?? "";
     if (isLocal(decodeURI(src))) img.replaceWith(picture(decodeURI(src), img.alt));
-    else img.onclick = () => showPicture(img.src, img.alt);
+    else img.onclick = () => showPicture(img.src, img.alt, img);
   }
   // A link to a file: files.ts opens it. One without a scheme is a path too, from the folder the chat works in.
   for (const a of body.querySelectorAll<HTMLAnchorElement>("a[href]")) {
@@ -248,15 +258,19 @@ function decorateCode(pre: HTMLElement) {
 export function copyButton(text: () => string, label = ""): HTMLElement {
   const b = el("button", label ? "copy" : "act");
   b.title = "Copy";
+  const words = el("span", "", label);
   const show = (done: boolean) => {
-    b.replaceChildren(icon(done ? "Check" : "Copy", 14));
-    if (label) b.append(document.createTextNode(done ? "Copied" : label));
+    swapIcon(b, done ? "Check" : "Copy", 14);
+    if (label) reword(words, done ? "Copied" : label);
   };
-  show(false);
+  b.append(icon("Copy", 14));
+  if (label) b.append(words);
+  let back = 0;
   b.onclick = () => {
-    navigator.clipboard.writeText(text());
+    copyText(text()).catch(() => { if (!isDesktop) { clearTimeout(back); show(false); } });  // a browser may refuse
+    clearTimeout(back);
     show(true);
-    setTimeout(() => show(false), 1200);
+    back = window.setTimeout(() => show(false), 1200);
   };
   return b;
 }
@@ -265,23 +279,34 @@ export function copyButton(text: () => string, label = ""): HTMLElement {
 
 const expanded = new Set<string>(); // card ids opened by a click; kept across redraws of a streaming reply
 
-const TOOL_LOOK: Record<string, [IconName, string]> = {
-  Read: ["FileText", "Read"], Edit: ["FilePen", "Edit"], MultiEdit: ["FilePen", "Edit"], Write: ["FilePen", "Write"],
-  NotebookEdit: ["FilePen", "Edit notebook"], Bash: ["Terminal", "Run"], BashOutput: ["Terminal", "Output"],
-  Grep: ["Search", "Search"], Glob: ["FolderSearch", "Find files"], LS: ["Folder", "List"],
-  WebFetch: ["Globe", "Fetch"], WebSearch: ["Globe", "Web search"], TodoWrite: ["ListTodo", "Update tasks"],
+/** Each tool's icon, and its verb: as it is named, while it runs, and once it's done. */
+const TOOL_LOOK: Record<string, [IconName, string, string?, string?]> = {
+  Read: ["FileText", "Read", "Reading", "Read"], Edit: ["FilePen", "Edit", "Editing", "Edited"],
+  MultiEdit: ["FilePen", "Edit", "Editing", "Edited"], Write: ["FilePen", "Write", "Writing", "Wrote"],
+  NotebookEdit: ["FilePen", "Edit notebook", "Editing notebook", "Edited notebook"], Bash: ["Terminal", "Run", "Running", "Ran"],
+  BashOutput: ["Terminal", "Output"], Grep: ["Search", "Search", "Searching", "Searched"],
+  Glob: ["FolderSearch", "Find files", "Finding files", "Found files"], LS: ["Folder", "List", "Listing", "Listed"],
+  WebFetch: ["Globe", "Fetch", "Fetching", "Fetched"], WebSearch: ["Globe", "Web search", "Searching the web", "Searched the web"],
+  TodoWrite: ["ListTodo", "Update tasks", "Updating tasks", "Updated tasks"],
   Task: ["Bot", "Agent"], Agent: ["Bot", "Agent"], ExitPlanMode: ["Lightbulb", "Plan"],
 };
 
-function lookOf(name: string): [IconName, string] {
+function lookOf(name: string): [IconName, string, string?, string?] {
   return TOOL_LOOK[name] ?? (/shell|exec|command/i.test(name) ? ["Terminal", name] : ["Wrench", name.replace(/^mcp__\w+?__/, "")]);
 }
 
-function stateMark(done: boolean, failed: boolean): HTMLElement {
-  const s = el("span", "state" + (failed ? " failed" : done ? " ok" : " running"));
-  if (failed) s.append(icon("CircleAlert", 14));
-  else if (done) s.append(icon("Check", 14));
-  return s;
+/** "Editing" while it runs, "Edited" once it has; one that failed did neither, so it keeps the plain "Edit". */
+function verbOf(t: Tool): string {
+  const [, plain, doing, did] = lookOf(t.name);
+  return (t.isError ? plain : t.done ? did : doing) ?? plain;
+}
+
+/** A call in a line of its own: a command by what it is for (its description, or else itself), the rest by what they do. */
+export const callText = (t: Tool): string => (t.name === "Bash" && t.detail ? t.detail : `${verbOf(t)} ${t.detail}`.trim());
+
+/** `key`: what it is the mark of, so the ring that was turning there is seen to close. */
+function stateMark(done: boolean, failed: boolean, key = ""): HTMLElement {
+  return ring(failed ? "failed" : done ? "ok" : "running", key, failed ? ["CircleAlert", 14] : undefined);
 }
 
 /** `+12 −3` for an edit. */
@@ -316,16 +341,16 @@ export function planOf(t: Tool): string {
 }
 
 function toolCard(t: Tool): HTMLElement {
-  const [glyph, verb] = lookOf(t.name);
+  const [glyph] = lookOf(t.name);
   const plan = planOf(t);
   if (plan) {
-    return card(t.id, [icon("Lightbulb", 15), el("span", "card-verb", "Plan"), el("span", "card-detail", firstLine(plan)), stateMark(t.done, t.isError)],
+    return card(t.id, [icon("Lightbulb", 15), el("span", "card-verb", "Plan"), el("span", "card-detail", firstLine(plan)), stateMark(t.done, t.isError, `mark:${t.id}`)],
       () => [markdown(plan)], "plan");
   }
-  const head: Element[] = [icon(glyph, 15), el("span", "card-verb", verb), el("span", "card-detail", t.detail)];
+  const head: Element[] = [icon(glyph, 15), say(el("span", "card-verb"), `verb:${t.id}`, verbOf(t)), el("span", "card-detail", t.detail)];
   const count = diffCount(t.diff);
   if (count) head.push(count);
-  head.push(stateMark(t.done, t.isError));
+  head.push(stateMark(t.done, t.isError, `mark:${t.id}`));
   return card(t.id, head, () => {
     const parts: HTMLElement[] = [];
     const inputs = t.input.filter(([k]) => k !== "description" || t.name !== "Bash");
@@ -391,7 +416,7 @@ export const stepText = (s: { tool: string; detail: string }) => `${lookOf(s.too
 function agentCard(a: Agent): HTMLElement {
   const head: Element[] = [icon("Bot", 15), el("span", "card-verb", a.label || "Agent"),
     el("span", "card-detail", [a.kind !== "agent" ? a.kind : "", a.model, a.tools ? `${a.tools} tool${a.tools === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ")),
-    stateMark(a.done, a.failed)];
+    stateMark(a.done, a.failed, `mark:${a.id}`)];
   return card(a.id, head, () => agentDetail(a), "agent" + (a.failed ? " failed" : ""));
 }
 
@@ -401,13 +426,13 @@ function shellCard(m: Msg, actions: MsgActions): HTMLElement {
   const head = el("div", "shell-head");
   head.append(icon("Terminal", 14), el("span", "shell-cmd", m.text));
   if (m.shellRunning) {
-    head.append(el("span", "state running"));
+    head.append(stateMark(false, false, `shell:${m.text}`));
     if (actions.stopShell) {
       const stop = el("button", "shell-stop", "Stop");
       stop.onclick = actions.stopShell;
       head.append(stop);
     }
-  } else if (m.shellCode === 0) head.append(stateMark(true, false));
+  } else if (m.shellCode === 0) head.append(stateMark(true, false, `shell:${m.text}`));
   else head.append(el("span", "shell-code", m.shellCode == null ? "stopped" : `exit ${m.shellCode}`));
   card.append(head);
   if (m.shellOutput) card.append(el("pre", "shell-out", m.shellOutput));
@@ -423,7 +448,7 @@ function seconds(ms?: number) {
 }
 
 /** What a run of steps did, in a few words: "Read 2 files, searched once, ran a command". */
-function stepsSummary(tools: Tool[], agents: Agent[]): string {
+export function stepsSummary(tools: Tool[], agents: Agent[]): string {
   const kinds: [string, (n: number) => string][] = [];
   const tally = new Map<string, number>();
   const add = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
@@ -453,11 +478,11 @@ function stepsGroup(items: { tool?: Tool; agent?: Agent }[]): HTMLElement {
   const box = el("div", "steps" + (expanded.has(id) ? " open" : ""));
   const head = el("button", "steps-head");
   const last = items[items.length - 1];
-  const now = running && last.tool ? `${lookOf(last.tool.name)[1]} ${last.tool.detail}` : "";
-  head.append(el("span", "steps-text", now || stepsSummary(tools, agents)));
+  const now = running && last.tool ? `${verbOf(last.tool)} ${last.tool.detail}` : "";
+  head.append(say(el("span", "steps-text"), `text:${id}`, now || stepsSummary(tools, agents)));
   const diff = diffCount(tools.flatMap((t) => t.diff));
   if (diff) head.append(diff);
-  head.append(stateMark(!running, failed), icon("ChevronRight", 14));
+  head.append(stateMark(!running, failed, `mark:${id}`), icon("ChevronRight", 14));
   const list = el("div", "steps-list");
   const fill = () => { if (!list.childElementCount) list.append(...items.map((i) => (i.tool ? toolCard(i.tool) : agentCard(i.agent!)))); };
   if (expanded.has(id)) fill();
@@ -590,9 +615,9 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
   const toolRunning = m.tools.some((t) => !t.done);
   if (live && !toolRunning) {
     const s = el("div", "status");
-    s.append(el("span", "spark"), document.createTextNode(m.status || "Thinking…"));
+    s.append(el("span", "spark"), say(el("span"), "status", m.status || "Thinking…"));
     box.append(s);
-  }
+  } else if (live) forget("status");
   if (m.error) {
     const e = el("div", "reply-error");
     e.append(icon("CircleAlert", 15), el("span", "", m.error));
@@ -602,6 +627,11 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
       e.append(b);
     }
     box.append(e);
+  }
+  if (!live && m.cards?.length && actions.card) {
+    const cards = el("div", "cond-cards");
+    cards.append(...m.cards.map(actions.card));
+    box.append(cards);
   }
   if (!live && (m.text || m.error)) {
     const bar = el("div", "actions");

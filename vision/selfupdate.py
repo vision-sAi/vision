@@ -14,17 +14,21 @@ The terminal says so once a session and `vision serve` tells the phone (hello "u
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 CHECK_TTL = 3600  # one look at the remote is good for this long (it is one small `git ls-remote`)
 RETRY = 30 * 60  # after a look that couldn't tell (offline at boot, say), `watch` tries again this soon
 WATCH_EVERY = 10 * 60  # how often `vision serve` looks on its own
 NUDGE_GAP = 60  # an app coming into view makes `watch` look now, unless it looked this recently
+UPGRADE_LIMIT_S = 20 * 60  # an installer still going after this is stuck, and is ended
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -260,3 +264,101 @@ def watch(on_change, *, every: float = WATCH_EVERY, retry: float = RETRY) -> thr
     thread = threading.Thread(target=loop, daemon=True, name="selfupdate-watch")
     thread.start()
     return thread
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+class Upgrade:
+    """`vision upgrade` run by `vision serve` for an app's Update button (POST /update, `server_update` frames).
+    The installer runs in a process of its own with --no-restart; `done` is then called from this class's thread,
+    whether it worked or not, and the server restarts itself once every reply has finished."""
+
+    def __init__(self, post: Callable[[dict], None], log: Callable[[str], None], done: Callable[[], None]):
+        self._post, self._log, self._done = post, log, done
+        self._lock = threading.Lock()
+        self.state = ""  # "", "installing", "restarting", "failed"
+        self._detail = self._error = ""
+
+    @property
+    def running(self) -> bool:
+        return self.state == "installing"
+
+    def status(self) -> dict | None:
+        """How the update is going, `state` "" when none is; None where an app can't start one (a working
+        checkout is its owner's to pull)."""
+        if not installed():
+            return None
+        return {"state": self.state, "detail": self._detail, "error": self._error}
+
+    def start(self) -> dict:
+        """Begin, unless one is under way. RuntimeError where this Vision can't update itself."""
+        if not installed():
+            raise RuntimeError(f"This Vision is a working checkout. On the computer, run {how()}")
+        with self._lock:
+            if self.state in ("installing", "restarting"):
+                return self.status()
+            self.state, self._detail, self._error = "installing", "", ""
+        self._log("update started from an app")
+        begun = self.status()
+        self._tell()
+        threading.Thread(target=self._run, daemon=True, name="upgrade").start()
+        return begun
+
+    def _tell(self) -> None:
+        self._post({"type": "server_update", **(self.status() or {"state": self.state})})
+
+    def _run(self) -> None:
+        from vision.install import installer_env
+        from vision.procs import WINDOWS, group_kwargs, kill_tree
+
+        lines: list[str] = []
+        code, late = -1, threading.Event()
+
+        def end(proc: subprocess.Popen) -> None:
+            late.set()
+            try:
+                kill_tree(proc.pid, force=WINDOWS)
+            except OSError:
+                pass  # it finished by itself
+
+        try:
+            proc = subprocess.Popen([sys.executable, "-P", "-m", "vision", "upgrade", "--no-restart"], cwd=ROOT,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace", env=installer_env(), **group_kwargs())
+            limit = threading.Timer(UPGRADE_LIMIT_S, end, (proc,))
+            limit.daemon = True
+            limit.start()
+            try:
+                with proc.stdout:
+                    for raw in proc.stdout:
+                        if line := _ANSI.sub("", raw).strip():
+                            lines.append(line)
+                            del lines[:-40]
+                            self._detail = line[:160]
+                            self._tell()
+                code = proc.wait()
+            finally:
+                limit.cancel()
+        except Exception as e:  # noqa: BLE001 - whatever it was, the app says so instead of waiting forever
+            lines.append(str(e) or type(e).__name__)
+        with self._lock:
+            self._detail = ""
+            if code == 0:
+                self.state = "restarting"
+            else:
+                self.state = "failed"
+                self._error = "The installer took too long and was stopped." if late.is_set() else upgrade_failure(lines)
+        self._log("update installed" if code == 0 else "update failed:\n    " + "\n    ".join(lines[-15:]))
+        self._tell()
+        self._done()
+
+
+def upgrade_failure(lines: list[str]) -> str:
+    """What went wrong, for the app: what the installer said as it stopped, else the last error printed."""
+    for seen in (r"Vision's install stopped: (.+)", r"✗ (.+)", r"((?:error|fatal)\b.+)"):
+        for line in reversed(lines):
+            if found := re.search(seen, line, re.IGNORECASE):
+                return found.group(1)[:300]
+    said = [line for line in lines if not line.startswith("The installer failed")]
+    return said[-1][:300] if said else "The installer stopped without saying why."

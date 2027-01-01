@@ -113,10 +113,10 @@ def cli_files(workdir: str, cfg) -> list[Instructions]:
 
 def for_brain(workdir: str, cfg) -> str:
     """`section` with the file name from a BrainConfig (every provider calls this when it builds its prompt),
-    then the CLI instruction files this brain's own CLI wouldn't read."""
+    then the CLI instruction files this brain's own CLI wouldn't read; and what this one chat's brain is told besides."""
     own = section(workdir, _name(cfg))
     other = section(workdir, cap=CLI_MAX_CHARS, found=cli_files(workdir, cfg))
-    return "\n\n".join(p for p in (own, other) if p)
+    return "\n\n".join(p for p in (own, other, getattr(cfg, "chat_note", "")) if p)
 
 
 def summary(workdir: str, cfg) -> str:

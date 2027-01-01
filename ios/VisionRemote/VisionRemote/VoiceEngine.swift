@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Combine
 import QuartzCore
@@ -349,6 +350,7 @@ final class VoiceEngine: ObservableObject {
         engine.disconnectNodeOutput(sink)
         held = false
         playback.stop()
+        spoken = []
         engine.stop()
         converter = nil
         playbackFormat = nil
@@ -373,6 +375,7 @@ final class VoiceEngine: ObservableObject {
             playbackFormat = buffer.format
         }
         playbackPending += 1
+        noteLoudness(of: buffer)
         setSpeaking(true)
         let generation = playbackGeneration
         playback.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -392,7 +395,47 @@ final class VoiceEngine: ObservableObject {
         playbackGeneration += 1
         playbackPending = 0
         playback.stop()
+        spoken = []
         setSpeaking(false)
+    }
+
+    /// The sentences sent to the speaker, as how loud each twentieth of a second of them is, and where on the player's
+    /// own clock each begins. Worked out as they are queued, so the audio graph carries no meter for it.
+    private var spoken: [(start: Double, levels: [Double])] = []
+    private static let loudnessSeconds = 0.05
+
+    /// 0…1, how loud Vision's voice is at this moment, on `level`'s scale.
+    var spokenLevel: Double {
+        guard speaking, !held, let now = playerSeconds,
+              let sentence = spoken.last(where: { $0.start <= now }) else { return 0 }
+        let i = Int((now - sentence.start) / Self.loudnessSeconds)
+        return sentence.levels.indices.contains(i) ? sentence.levels[i] : 0
+    }
+
+    /// The player's clock: 0 when it last started from stopped, still while it is paused.
+    private var playerSeconds: Double? {
+        guard engine.isRunning, playback.isPlaying, let time = playback.lastRenderTime, time.isSampleTimeValid,
+              let at = playback.playerTime(forNodeTime: time), at.isSampleTimeValid else { return nil }
+        return Double(at.sampleTime) / at.sampleRate
+    }
+
+    private func noteLoudness(of buffer: AVAudioPCMBuffer) {
+        let levels = Self.loudness(of: buffer)
+        let now = playerSeconds ?? 0
+        spoken.removeAll { $0.start + Double($0.levels.count) * Self.loudnessSeconds < now }
+        // Right after the one before it, or now if that is already over.
+        let end = spoken.last.map { $0.start + Double($0.levels.count) * Self.loudnessSeconds } ?? 0
+        spoken.append((max(end, now), levels))
+    }
+
+    private static func loudness(of buffer: AVAudioPCMBuffer) -> [Double] {
+        guard let samples = buffer.floatChannelData?[0] else { return [] }
+        let step = max(1, Int(buffer.format.sampleRate * loudnessSeconds)), count = Int(buffer.frameLength)
+        return stride(from: 0, to: count, by: step).map { at in
+            var rms: Float = 0
+            vDSP_rmsqv(samples + at, vDSP_Stride(buffer.stride), &rms, vDSP_Length(min(step, count - at)))
+            return max(0, min(1, (20 * log10(max(Double(rms), 1e-7)) + 50) / 50))
+        }
     }
 
     /// A cut-in began over her voice: pause it, queue intact, while it proves itself.

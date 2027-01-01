@@ -87,11 +87,24 @@ STOPPED = {"hand": "stopped by hand", "coordinator": "stopped by its scout"}
 DIFF_FILES = 200
 PATCH_CHARS = 60_000
 # A thread never stops to ask the user: one that asks anyway is sent on with this, at most UNASKED times a go,
-# and then stops with what it has (_record).
+# and then stops with what it has (_record). One started with `may_ask` (Conductor's agents) stops with its question.
 UNASKED = 2
 NOBODY_MESSAGE = ("Nobody is there to answer. If it's a choice, make the sensible one and note it in `decisions`. If it's something you "
                   "may not run, skip it and list it in `findings`. Finish everything else and return your result; if the task "
                   "can't be finished without it, return status blocked and say why.")
+
+
+# The apps show a worker's session as it goes (worklog.py), where "cd … && python3 - <<'EOF'" says nothing to anybody.
+FOLLOWED = ("The user can follow your session as it happens. So, as the one exception to not narrating, say in one short plain sentence what you are "
+            "about to do and why before each new part of the work (not before every call), and give a shell command its `description` where the tool "
+            "takes one. Your result still goes in the JSON object alone.")
+
+
+def followed(thread: dict) -> list[str]:
+    """Only for those whose session can be read, which also keep their result apart from what they say on the way to it."""
+    from vision.worklog import READS
+
+    return [FOLLOWED] if (thread.get("provider") or "claude") in READS else []
 
 
 def make_worker(base, workdir: str, model: str | None, effort: str | None, denied: list[str] | None, note: str = ""):
@@ -357,6 +370,9 @@ def branch_diff(workdir: str, branch: str, path: str = "") -> dict:
     return out
 
 
+CARRIED_ON = "Vision restarted: carry on where you were."
+
+
 def _task_words(text: str) -> str:
     """A message Vision sent a thread's worker, in plain words."""
     try:
@@ -377,7 +393,7 @@ def _task_words(text: str) -> str:
     if kind == "vision_task_answer":
         return str(data.get("answer") or "")
     if kind == "vision_task_resume":
-        return "Vision restarted: carry on where you were."
+        return CARRIED_ON
     return ""  # vision_peer_started and the like: Vision's own business
 
 
@@ -423,6 +439,11 @@ def left_open(result: dict, question: str, made: bool) -> dict:
     completed when it `made` something to review, else blocked."""
     return {**result, "status": "completed" if made else "blocked", "question": None,
             "findings": [*(result.get("findings") or []), f"Left open: {question}"]}
+
+
+def _said(kind: str, message: str, yes: str | None) -> dict:
+    """What a thread waits to be told. `yes`: which of its words are the user's, kept when that isn't all of them."""
+    return {"kind": kind, "message": message, **({} if yes is None else {"yes": yes})}
 
 
 def _left_open(thread: dict) -> dict:
@@ -492,6 +513,12 @@ class ThreadStore:
             for t in threads:
                 self._threads[t["id"]] = dict(t)
             self._save()
+
+    def drop(self, ids: list[str]) -> None:
+        """Forget threads that are over."""
+        with self._lock:
+            if [tid for tid in ids if self._threads.pop(tid, None) is not None]:
+                self._save()
 
     def update(self, tid: str, **changes) -> dict:
         with self._lock:
@@ -620,12 +647,12 @@ class ProjectThreads:
 
     # -- starting
     def start(self, objective: str, *, title: str = "", edits: bool = True, context: str = "", uses: list[str] | None = None,
-              follows: str = "", model: str = "", effort: str = "", home: str = "", own: bool = True, keep: dict | None = None) -> dict:
+              follows: str = "", model: str = "", effort: str = "", home: str = "", own: bool = True, keep: dict | None = None, tid: str = "") -> dict:
         """A new thread on `objective`. It starts now, or waits for a slot when max_threads are busy (or
         the project is paused). `uses`: earlier threads whose results it builds on (their summaries,
         changes and branches go into its context). `follows`: the closed thread it carries on from. `home`: the
         folder it works in, or whose repository it gets a copy of (default: the project's); `own=False`: no copy.
-        `keep`: what else its record holds from the start."""
+        `keep`: what else its record holds from the start. `tid`: its id, when somebody else has given it one."""
         from vision.models import coerce_effort
 
         objective = objective.strip()
@@ -650,7 +677,7 @@ class ProjectThreads:
             raise ValueError(f"Unsupported effort for {model}: {effort}")
         effort, _ = coerce_effort(model, effort or self.settings.get("thread_effort") or base.effort)
 
-        tid = uuid.uuid4().hex[:6]
+        tid = tid or uuid.uuid4().hex[:6]
         title = _cut(title.strip() or objective.splitlines()[0].rstrip("."), 60)
         thread = self.store.update(
             tid, project=self.project["id"], title=title, objective=objective, context=context.strip(), state="working",
@@ -777,7 +804,7 @@ class ProjectThreads:
                         continue
                     self._live.add(t["id"])
                     self._stopping.discard(t["id"])
-                    t = self.store.update(t["id"], queued=False, paused=False, retry_at=0, activity="starting", steps=[], began_at=round(time.time(), 1))
+                    t = self.store.update(t["id"], queued=False, paused=False, retry_at=0, activity="starting", steps=[], calls=[], said="", began_at=round(time.time(), 1))
                     self._changed(t)
                     pending = t.get("pending") or {}
                     threading.Thread(target=self._go, args=(t, pending), daemon=True, name=f"thread-{t['id']}").start()
@@ -846,6 +873,7 @@ class ProjectThreads:
                      "image, a document), not the code you changed, or []. Follow each picture's path with \" — \" and "
                      "what it shows, in a few plain words the user can read under its thumbnail "
                      "(\"/abs/shots/login-dark.png — Login screen with the new Google button, dark mode\").")
+        lines += followed(thread)
         return "PROJECT THREAD\n" + "\n".join(lines)
 
     def _factory(self, thread: dict) -> Callable:
@@ -908,28 +936,44 @@ class ProjectThreads:
     def _hooks(self, thread: dict) -> dict:
         from vision.models import model_label
         from vision.supervisor import progress_label
+        from vision.worklog import call_of, words_of
 
         tid = thread["id"]
         label = model_label(thread["model"]) or thread["model"] or "It"
 
         last_check = 0.0
+        words = ""  # what it has said since its last call
+
+        def on_text(delta: str) -> None:
+            nonlocal words
+            words = (words + delta)[-4000:]
 
         def on_tool(call) -> None:
-            nonlocal last_check
+            nonlocal last_check, words
             t = self.store.get(tid) or {}
             if t.get("state") != "working":
                 return
+            # A call is told several times: as it starts, with what it is called with, as it prints, and once it is over.
+            now, calls = call_of(call), list(t.get("calls") or [])
+            at = next((i for i, c in enumerate(calls) if c["id"] == now["id"]), None) if now["id"] else None
+            if at is not None and calls[at] == now:
+                return
+            if at is None:
+                calls = [*calls[-19:], now]
+            else:
+                calls[at] = now
+            said, words = words_of(words), ""
             activity = progress_label(label, call).split(" is ", 1)[-1].rstrip("…")
             steps = t.get("steps") or []
             if steps[-1:] != [activity]:
                 steps = [*steps[-19:], activity]
-            t = self.store.update(tid, activity=activity, steps=steps,
-                                  tools=int(t.get("tools") or 0) + 1, **self._live_tokens(t))
+            t = self.store.update(tid, activity=activity, steps=steps, calls=calls, said=said or t.get("said") or "",
+                                  tools=int(t.get("tools") or 0) + (at is None), **self._live_tokens(t))
             self._changed(t)
             if t.get("worktree") and time.monotonic() - last_check > 30:
                 last_check = time.monotonic()
                 self.check_overlap(t)
-        return {"on_tool": on_tool}
+        return {"on_tool": on_tool, "on_text": on_text}
 
     def _live_tokens(self, thread: dict) -> dict:
         """The thread's token totals with the go under way counted in: {} when nothing is under way."""
@@ -1060,6 +1104,7 @@ class ProjectThreads:
     def _go(self, thread: dict, pending: dict) -> None:
         """Run one step of a thread (start, continue, answer or resume) to its next stop, then record it."""
         tid, kind, message = thread["id"], pending.get("kind") or "start", pending.get("message") or ""
+        yes = pending.get("yes")  # the user's own words in it, None when it is all theirs (tell)
         began = time.monotonic()
         with self._lock:
             self._goes[tid] = {"before": (int(thread.get("tokens_in") or 0), int(thread.get("tokens_out") or 0))}
@@ -1075,7 +1120,7 @@ class ProjectThreads:
             if tid in self._stopping:
                 raise RuntimeError("stopped before it started")
             if run is not None and run.worker is not None and kind in ("continue", "answer"):
-                run = self.supervisor.continue_run(run.id, message, **self._hooks(thread))
+                run = self.supervisor.continue_run(run.id, message, yes=yes, **self._hooks(thread))
             else:
                 # A new thread, or one with no worker in this process (a restart since): a fresh run, on
                 # the thread's own session when it has one.
@@ -1098,14 +1143,14 @@ class ProjectThreads:
             for _ in range(UNASKED):
                 with self._lock:
                     halted = self._suspended or tid in self._held or tid in self._stopping
-                if halted or run.state != "waiting_for_user" or run.output_tokens > self.supervisor.cfg.router.max_output_tokens:
+                if halted or run.state != "waiting_for_user" or thread.get("may_ask") or run.output_tokens > self.supervisor.cfg.router.max_output_tokens:
                     break
-                run = self.supervisor.answer(run.id, NOBODY_MESSAGE, **self._hooks(thread))
+                run = self.supervisor.answer(run.id, NOBODY_MESSAGE, yes="", **self._hooks(thread))
         except Exception as e:  # noqa: BLE001  (a thread that can't start says why)
             if self._suspended:
                 return
             try:
-                if self._hold(tid, kind, message) or self._retry_limit(thread, str(e)):
+                if self._hold(tid, kind, message, yes=yes) or self._retry_limit(thread, str(e)):
                     return
             except Exception:  # noqa: BLE001  (the reason it couldn't start is the one to tell)
                 pass
@@ -1163,7 +1208,7 @@ class ProjectThreads:
         while not self._suspended and time.monotonic() < until:
             time.sleep(0.05)
 
-    def _hold(self, tid: str, kind: str, message: str, run=None) -> bool:
+    def _hold(self, tid: str, kind: str, message: str, run=None, yes: str | None = None) -> bool:
         """A worker stopped because its project was paused: the thread stays `working` and `paused`, queued
         to carry on in its session at resume. False when this thread isn't being paused."""
         with self._lock:
@@ -1179,7 +1224,7 @@ class ProjectThreads:
             go = self._goes.pop(tid, None)
         # A step that hadn't begun keeps what it was for; one under way carries on, told why it stopped.
         if kind in ("continue", "answer") and run is None:
-            pending = {"kind": kind, "message": message}
+            pending = _said(kind, message, yes)
         elif session:
             pending = {"kind": "continue", "message": PAUSED_MESSAGE}
         else:
@@ -1205,7 +1250,10 @@ class ProjectThreads:
         if on_purpose and state == "idle":
             error = self._stopped_by.pop(tid, "") or error  # who stopped it, not just "cancelled"
         status, question = run.state, run.question or ""
-        if run.state == "waiting_for_user" and state != "resolved":
+        if run.state == "waiting_for_user" and state != "resolved" and prev.get("may_ask"):
+            question = question or r.get("summary") or "It needs to know how to go on."
+            r, state, error, status = {**r, "status": "needs_input", "question": question}, "idle", "", "needs_input"
+        elif run.state == "waiting_for_user" and state != "resolved":
             # It still asks, with nobody to answer: what it made is there to review, else it couldn't finish.
             made = bool(r.get("changes")) or bool(commits_ahead(prev.get("worktree") or "", prev.get("branch") or ""))
             r = left_open(r, question, made)
@@ -1270,10 +1318,11 @@ class ProjectThreads:
             pass
 
     # -- talking to a thread
-    def tell(self, ref: str, message: str) -> dict:
+    def tell(self, ref: str, message: str, users: bool = True) -> dict:
         """A message to one thread: steers it while it works, gives it more work
         when it has stopped, in a fresh session when its own has grown heavy or cold (why_fresh). A closed
-        one isn't reopened: a new thread follows it, and that is what's returned."""
+        one isn't reopened: a new thread follows it, and that is what's returned. `users`: it is the user's word, so a
+        yes in it may allow the command the thread asked about."""
         message = message.strip()
         if not message:
             raise ValueError("say something to it")
@@ -1286,6 +1335,8 @@ class ProjectThreads:
             if thread.get("queued"):
                 pending = dict(thread.get("pending") or {})
                 if pending.get("kind") in ("continue", "answer"):  # waiting to carry on (paused, or behind others)
+                    if not users or "yes" in pending:
+                        pending["yes"] = "\n\n".join(x for x in (pending.get("yes", pending.get("message")), message if users else "") if x)
                     pending["message"] = "\n\n".join(x for x in (pending.get("message"), f"The user adds: {message}") if x)
                     return self._changed(self.store.update(thread["id"], pending=pending))
                 if pending.get("kind") == "resume":
@@ -1304,7 +1355,7 @@ class ProjectThreads:
                            **self._again(thread))
             self._changed(self.store.update(thread["id"], followed_by=t["id"]))
             return t
-        kind = "continue"
+        kind = "answer" if thread.get("question") and thread.get("session_id") else "continue"
         changes: dict = {}
         if not os.path.isdir(thread["workdir"]):
             # Its worktree went: a fresh session in a new one (a session can't move folders), handed what it did.
@@ -1328,7 +1379,7 @@ class ProjectThreads:
             if (self.store.get(thread["id"]) or {}).get("state") != thread["state"]:
                 raise ValueError("it changed just now: try again in a moment")
             t = self.store.update(thread["id"], state="working", queued=True, question="", error="", reported=True,
-                                  pending={"kind": kind, "message": message}, **changes)
+                                  pending=_said(kind, message, None if users else ""), **changes)
         self._changed(t)
         self._pump()
         return t

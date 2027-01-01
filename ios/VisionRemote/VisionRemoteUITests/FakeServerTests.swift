@@ -718,6 +718,39 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.buttons["agents-bar"].waitForNonExistence(timeout: 5))
     }
 
+    /// What finishes while it's watched changes where it stands: an agent's ring into a check or an x, an edit's line
+    /// into the finished words, with none of the old ones left behind.
+    func testRowsFinishInPlace() throws {
+        try call("_scene", ["chats": [["chat": "c1", "title": "Build", "busy": false, "history_id": "h1"]], "history": ["c1": []]])
+        let app = launch(["--no-push", "-activeChatID", "c1"])
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        try call("_push", ["type": "start", "chat": "c1", "text": "Build all of it"])
+        func agent(_ id: String, _ label: String, _ more: [String: Any] = [:]) throws {
+            try call("_push", ["type": "agent", "chat": "c1", "id": id, "kind": "general-purpose", "label": label, "done": false].merging(more) { $1 })
+        }
+        func edit(_ more: [String: Any] = [:]) throws {
+            try call("_push", ["type": "tool", "chat": "c1", "id": "t1", "name": "Edit", "detail": "src/main.ts", "done": false].merging(more) { $1 })
+        }
+        func row(_ name: String, _ state: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", name, state)).firstMatch
+        }
+        try agent("a1", "Build the kennels")
+        try agent("a2", "Record the sounds")
+        try edit()
+        XCTAssertTrue(row("Build the kennels", "Working").waitForExistence(timeout: 5))
+        XCTAssertTrue(row("main.ts", "Editing").waitForExistence(timeout: 5))
+
+        try agent("a1", "Build the kennels", ["done": true, "failed": false])
+        try agent("a2", "Record the sounds", ["done": true, "failed": true])
+        try edit(["done": true, "diff": [["old": 1, "new": 1, "lines": ["-let a = 1", "+let a = 2"]]]])
+        XCTAssertTrue(row("Build the kennels", "Done").waitForExistence(timeout: 5))
+        XCTAssertTrue(row("Record the sounds", "Failed").waitForExistence(timeout: 5))
+        XCTAssertTrue(row("main.ts", "Edited").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("main.ts", "Editing").exists)
+        shoot(app, "rows-finished")
+    }
+
     func testBackgroundAgentsStayVisibleAfterTheReply() throws {
         let agent: [String: Any] = ["id": "worker1", "title": "Fix search", "state": "working",
                                     "model": "Codex", "activity": "Reading files"]
@@ -1207,6 +1240,82 @@ final class FakeServerTests: XCTestCase {
         hit.tap()
         XCTAssertNotNil(try frame { $0["type"] as? String == "_search_context" })
         XCTAssertTrue(waitUntilHittable(text(app, containing: "The orchrad lantern is blue")))
+    }
+
+    func testChatHistoryFiltersAndOpensOnAnotherComputer() throws {
+        let mac = try secondComputer()
+        try call("_scene", ["chats": [["chat": "c1", "title": "Home", "busy": false, "history_id": "h1"]],
+                            "sessions": [["id": "same", "title": "PC saved chat", "provider": "codex", "age": "just now", "current": false]],
+                            "name": "PC", "machine": "aaaa1111"])
+        try call("_scene", ["chats": [["chat": "m1", "title": "Mac", "busy": false, "history_id": "m1"]],
+                            "sessions": [["id": "same", "title": "Mac saved chat", "provider": "claude", "age": "just now", "current": false]],
+                            "name": "Mac mini", "machine": "bbbb2222"], on: mac)
+        let app = launch(["--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        app.buttons["Chat history"].tap()
+        XCTAssertTrue(text(app, containing: "PC saved chat").waitForExistence(timeout: 15))
+        XCTAssertTrue(text(app, containing: "Mac saved chat").exists)
+        app.buttons["Mac mini"].tap()
+        XCTAssertTrue(text(app, containing: "Mac saved chat").exists)
+        XCTAssertFalse(text(app, containing: "PC saved chat").exists)
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mac saved chat")).firstMatch.tap()
+        let deadline = Date().addingTimeInterval(10)
+        var resumed = false
+        repeat {
+            resumed = (try call("_frames", on: mac) as? [[String: Any]] ?? []).contains {
+                $0["type"] as? String == "resume" && $0["session_id"] as? String == "same"
+            }
+            if !resumed { Thread.sleep(forTimeInterval: 0.3) }
+        } while !resumed && Date() < deadline
+        XCTAssertTrue(resumed, "the session resumes on the Mac")
+    }
+
+    func testChatHistoryCountsFollowTheComputerAndOneThatIsOffSaysSo() throws {
+        func saved(_ id: String, _ title: String, _ provider: String) -> [String: Any] {
+            ["id": id, "title": title, "provider": provider, "age": "just now", "current": false]
+        }
+        let mac = try secondComputer()
+        let macChats: [[String: Any]] = [["chat": "m1", "title": "Mac", "busy": false, "history_id": "m1"]]
+        let macSaved = [saved("m1", "Mac saved chat", "claude")]
+        try call("_scene", ["chats": [["chat": "c1", "title": "Home", "busy": false, "history_id": "h1"]],
+                            "sessions": [saved("a", "First PC chat", "codex"), saved("b", "Second PC chat", "codex"),
+                                         saved("c", "Third PC chat", "claude")],
+                            "name": "PC", "machine": "aaaa1111"])
+        try call("_scene", ["chats": macChats, "sessions": macSaved, "name": "Mac mini", "machine": "bbbb2222"], on: mac)
+        let app = launch(["--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
+        func chip(_ provider: String, _ count: Int) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", provider, " \(count)")).firstMatch
+        }
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        app.buttons["Chat history"].tap()
+        XCTAssertTrue(chip("All", 4).waitForExistence(timeout: 15), "both computers' chats")
+        XCTAssertTrue(chip("Claude", 2).exists)
+        app.buttons["PC"].tap()
+        XCTAssertTrue(chip("All", 3).waitForExistence(timeout: 5), "the PC's alone")
+        XCTAssertTrue(chip("Claude", 1).exists)
+        chip("Codex", 2).tap()
+        app.buttons["Mac mini"].tap()
+        XCTAssertTrue(chip("Codex", 0).waitForExistence(timeout: 5), "the picked provider stays, to be switched off")
+        chip("All", 1).tap()
+        XCTAssertTrue(text(app, containing: "Mac saved chat").waitForExistence(timeout: 5))
+        app.buttons["Close"].tap()
+
+        // The Mac has gone to sleep: asked for a while, then named, and there again once it wakes.
+        try call("_scene", ["chats": macChats, "sessions_down": 5, "name": "Mac mini", "machine": "bbbb2222"], on: mac)
+        app.buttons["Chat history"].tap()
+        XCTAssertTrue(chip("All", 3).waitForExistence(timeout: 15))
+        app.buttons["Mac mini"].tap()
+        XCTAssertTrue(app.activityIndicators["Loading conversations"].waitForExistence(timeout: 3), "still being asked")
+        XCTAssertFalse(text(app, containing: "Nothing here yet").exists)
+        XCTAssertTrue(text(app, containing: "Couldn't reach Mac mini").waitForExistence(timeout: 10))
+        app.buttons["All machines"].tap()
+        XCTAssertTrue(text(app, containing: "Could not load: Mac mini").waitForExistence(timeout: 5))
+        app.buttons["Mac mini"].tap()
+        try call("_scene", ["chats": macChats, "sessions": macSaved, "name": "Mac mini", "machine": "bbbb2222"], on: mac)
+        app.buttons["Try again"].tap()
+        XCTAssertTrue(text(app, containing: "Mac saved chat").waitForExistence(timeout: 10))
     }
 
     func testSearchSwitchesComputer() throws {
@@ -2477,6 +2586,38 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["An update is ready for your computer"].waitForNonExistence(timeout: 10))
     }
 
+    /// A computer that can update itself gets a button in place of the command; the row follows it through the
+    /// restart, and goes once the computer is back on the new version.
+    func testTheComputerIsUpdatedFromSettings() throws {
+        try call("_scene", ["chats": [], "update": "vision upgrade", "server_update": ["state": "", "detail": "", "error": ""]])
+        let app = launch(["--open", "settings"])
+        XCTAssertTrue(app.buttons["updateServer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(text(app, containing: "vision upgrade").exists)
+        shoot(app, "server-update-offered")
+        app.buttons["updateServer"].tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_update" })
+        XCTAssertTrue(app.staticTexts["Updating Vision"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["updateServer"].exists)
+        shoot(app, "server-update-installing")
+
+        try call("_server_update", ["state": "restarting", "detail": "", "error": ""])
+        XCTAssertTrue(app.staticTexts["Restarting Vision"].waitForExistence(timeout: 5))
+        shoot(app, "server-update-restarting")
+        try call("_server_update", ["state": "", "detail": "", "error": "", "restart": true])
+        XCTAssertTrue(app.staticTexts["Restarting Vision"].waitForNonExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["updateServer"].exists)
+    }
+
+    func testAFailedUpdateSaysWhyAndCanBeTriedAgain() throws {
+        // The code may already be the new one, so no update waits any more: the failure still shows.
+        try call("_scene", ["chats": [], "server_update": ["state": "failed", "detail": "", "error": "Setup failed. The disk is full."]])
+        let app = launch(["--open", "settings"])
+        XCTAssertTrue(text(app, containing: "The disk is full").waitForExistence(timeout: 10))
+        shoot(app, "server-update-failed")
+        app.buttons["Try again"].tap()
+        XCTAssertTrue(app.staticTexts["Updating Vision"].waitForExistence(timeout: 5))
+    }
+
     /// Settings shows what the Vision runs for speech in the server's own words, problems included.
     func testSettingsShowsTheServersSpeechStatus() throws {
         try call("_scene", ["chats": [], "status": [
@@ -2700,44 +2841,86 @@ final class FakeServerTests: XCTestCase {
         }
     }
 
-    /// Threads working on the machine put a card on the Lock Screen: the counts, and each thread by name with where
-    /// it stands. Pulled down over the Home Screen, the card is there to read with the app in the background.
-    func testWorkingThreadsPutACardOnTheLockScreen() throws {
+    /// A chat at work puts a card on the Lock Screen: its name and clock, what it asks when it needs you, and its reply once
+    /// it is done, ending with a whole sentence. Pulled down over the Home Screen, the card is there to read with the app in
+    /// the background.
+    func testAChatAtWorkPutsACardOnTheLockScreenThatEndsWithItsReply() throws {
         try call("_scene", ["chats": []])
         let app = launch()
         XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 2)   // connected
-        try call("_push", ["type": "threads_live", "state": [
-            "rows": [["title": "Storage", "state": "waiting_on_you"], ["title": "Write the guide", "state": "working"],
-                     ["title": "Login page", "state": "ready_for_review"]],
-            "working": 1, "needsYou": 1, "ready": 1,
-        ]])
-        Thread.sleep(forTimeInterval: 2)
-        XCUIDevice.shared.press(.home)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.001))
-        top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)))
-        let card = springboard.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Storage'")).firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 10), "the card names the thread waiting on you")
-        XCTAssertTrue(springboard.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Needs you'")).firstMatch.exists)
-        XCTAssertTrue(springboard.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '1 working · 1 needs you'")).firstMatch.exists)
-        let png = XCUIScreen.main.screenshot().pngRepresentation
-        if let dir = ProcessInfo.processInfo.environment["SHOT_DIR"] {
-            try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("threads-card.png"))
+        func says(_ words: String) -> XCUIElement {
+            springboard.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
         }
+        /// The card as it is now, on the Lock Screen with the app away; back in the app after.
+        func card(_ rows: [[String: Any]], working: Int = 0, needsYou: Int = 0, open: Bool = true, shot name: String, _ check: () -> Void) throws {
+            try call("_push", ["type": "threads_live", "state": [
+                "rows": rows, "working": working, "needsYou": needsYou, "ready": 0, "open": open,
+            ]])
+            Thread.sleep(forTimeInterval: 2)
+            XCUIDevice.shared.press(.home)
+            if !app.wait(for: .runningBackground, timeout: 8) { XCUIDevice.shared.press(.home) }
+            Thread.sleep(forTimeInterval: 3)
+            save("island-" + name)
+            if open {   // held, the Dynamic Island opens up to the same words
+                springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).press(forDuration: 1.2)
+                Thread.sleep(forTimeInterval: 1)
+                save("held-" + name)
+                XCUIDevice.shared.press(.home)
+                Thread.sleep(forTimeInterval: 1)
+            }
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.001))
+                .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)))
+            Thread.sleep(forTimeInterval: 1.5)
+            check()
+            save("card-" + name)
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99))
+                .press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+            app.activate()
+            Thread.sleep(forTimeInterval: 2)
+        }
+        func save(_ name: String) {
+            guard let dir = ProcessInfo.processInfo.environment["SHOT_DIR"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+        }
+        let since = Date.now.timeIntervalSince1970 - 134
+        let login: [String: Any] = ["title": "Fix the login loop", "state": "working", "chat": "l1", "since": since, "agents": 2]
+        let reply = "The login loop is fixed. The session cookie was being written before the redirect, so every sign-in came back signed "
+            + "out. I moved it after the redirect and added a test that signs in twice. All 212 tests pass. Nothing is committed yet: say the "
+            + "word and I'll open a pull request with the change and a short note on how it happened."
 
-        // None left running: the card ends (it lingers as "All done" on the Lock Screen for a while).
-        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
-            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
-        app.activate()
-        Thread.sleep(forTimeInterval: 2)
-        try call("_push", ["type": "threads_live", "state": [
-            "rows": [["title": "Login page", "state": "ready_for_review"]], "working": 0, "needsYou": 0, "ready": 1,
-        ]])
-        Thread.sleep(forTimeInterval: 2)
-        XCUIDevice.shared.press(.home)
-        top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)))
-        XCTAssertTrue(springboard.staticTexts.matching(NSPredicate(format: "label CONTAINS 'All done'")).firstMatch.waitForExistence(timeout: 10))
+        try card([login], working: 1, shot: "working") {
+            XCTAssertTrue(says("Fix the login loop").waitForExistence(timeout: 10), "the card names the chat")
+            XCTAssertTrue(says("2 agents are at work").exists)
+        }
+        try card([login.merging(["state": "waiting_on_you", "text": "Should the old sessions be signed out as well?"]) { $1 }],
+                 needsYou: 1, shot: "needs-you") {
+            XCTAssertTrue(says("Needs you").waitForExistence(timeout: 10))
+            XCTAssertTrue(says("Should the old sessions be signed out").exists)
+        }
+        try card([login,
+                  ["title": "Weekend in Lisbon", "state": "done", "chat": "l2", "text": "Two good options, both near Alfama and under budget.", "more": true]],
+                 working: 1, shot: "two") {
+            XCTAssertTrue(says("1 working").waitForExistence(timeout: 10))
+            XCTAssertTrue(says("Two good options").exists)
+        }
+        try card([login.merging(["state": "waiting_on_you", "text": "Should the old sessions be signed out as well?"]) { $1 },
+                  ["title": "Back up the photo library", "state": "working", "chat": "l3", "since": since - 4000],
+                  ["title": "Weekend in Lisbon", "state": "done", "chat": "l2", "text": "Two good options.", "more": false],
+                  ["title": "Check the router's logs", "state": "failed", "chat": "l4", "text": "Out of usage until 3 PM.", "more": false]],
+                 working: 1, needsYou: 1, shot: "several") {
+            XCTAssertTrue(says("1 needs you · 1 working").waitForExistence(timeout: 10))
+        }
+        try card([["title": "Fix the login loop", "state": "done", "chat": "l1", "text": reply, "more": false]], shot: "done") {
+            XCTAssertTrue(says("The login loop is fixed.").waitForExistence(timeout: 10), "the reply is on the card")
+            let shown = says("The login loop is fixed.").label
+            XCTAssertTrue(shown.hasSuffix(". …") || shown == reply, "cut where a sentence ends, not inside one: \(shown)")
+        }
+        // Over: the card ends with the reply on it, and stays on the Lock Screen for a while.
+        try card([["title": "Fix the login loop", "state": "done", "chat": "l1", "text": "It was the cookie.", "more": false]], open: false, shot: "over") {
+            XCTAssertTrue(says("It was the cookie.").waitForExistence(timeout: 10))
+        }
     }
 
     /// Away while one reply ended and the next began: back in the app, each reply sits under its own message.
@@ -2803,6 +2986,1223 @@ final class FakeServerTests: XCTestCase {
         try stream(2, from: 24)
         shot(app, "jump-4-let-go")
         XCTAssertTrue(arrow.waitForExistence(timeout: 3), "a drag up lets go, and the arrow is back")
+    }
+
+    // MARK: - Conductor
+
+    /// Conductor with work of every kind: two jobs of its own (one to merge), a question, a chat that waits, another
+    /// chat's worker, a watch, a morning prompt and what was done today. `changes` puts other keys over the scene's.
+    private func conductorScene(_ changes: [String: Any] = [:], board: [String: Any] = [:], cards: [[String: Any]]? = nil) -> [String: Any] {
+        let now = Date().timeIntervalSince1970
+        let merge: [String: Any] = ["id": "job:k0/a1", "place": "Website", "title": "Login bug", "state": "merge", "at": now - 60,
+                                    "line": "The form was sent twice.", "files": ["n": 2, "added": 18, "removed": 4]]
+        let question: [String: Any] = ["id": "question:q1", "place": "Recipes app", "agent": "a4", "state": "question", "at": now - 50,
+                                       "text": "Follow the phone's setting, or a switch of its own?",
+                                       "options": [["label": "Follow the phone"], ["label": "Its own switch"]]]
+        let full: [String: Any] = [
+            "chat": "k0", "needs": [merge, question],
+            "working": [["id": "job:k0/a2", "place": "Notes", "title": "Faster search", "state": "working", "began": now - 370, "line": "Running the tests"],
+                        ["id": "job:c2/b1", "place": "Website", "title": "New footer", "state": "working", "began": now - 60, "line": "Reading the styles",
+                         "chat_title": "Footer ideas"]],
+            "background": [["id": "watch:w1", "title": "The site is back up", "state": "watching"],
+                           ["id": "scheduled:s1", "title": "Sum up yesterday", "state": "scheduled", "next": now + 86_400]],
+            "done": [["id": "job:k0/a0", "place": "Website", "title": "Broken links", "state": "merged", "at": now - 30]],
+        ]
+        var scene: [String: Any] = [
+            "chats": [["chat": "k0", "title": "Conductor", "conductor": true, "pinned": true, "busy": false, "history_id": "h0"],
+                      ["chat": "c2", "title": "Footer ideas", "busy": false, "history_id": "h2", "updated": 2]],
+            "history": ["k0": [["role": "user", "text": "Fix the login bug and add dark mode to the recipes app"],
+                               ["role": "assistant", "text": "The login bug is fixed and ready. Dark mode has a question.",
+                                "cards": cards ?? [merge, question]]],
+                        "c2": [["role": "user", "text": "Ideas for a footer"], ["role": "assistant", "text": "Three plain columns."]]],
+            "conductor": full.merging(board) { $1 },
+            "agents": [
+                "k0/a1": ["title": "Login bug", "state": "review", "branch": "vision/agents/login-bug", "to_merge": true, "worked_s": 420,
+                          "task": "Find out why the login form fails and fix it.", "steps": ["reading form.py", "editing form.py", "running the tests"],
+                          "result": ["summary": "The form was sent twice, so the second one failed. It is sent once now.",
+                                     "changes": ["form.py: sent once"], "checks": ["All 42 tests pass"], "findings": []]],
+                "k0/a2": ["title": "Faster search", "state": "working", "began_at": now - 370, "task": "Make search answer as you type.",
+                          "branch": "vision/agents/faster-search", "steps": ["reading search.py", "editing search.py"]],
+                "k0/a4": ["title": "Dark mode", "state": "stopped", "task": "Give the recipes app a dark mode.", "worked_s": 240,
+                          "question": "Should it follow the system or have its own setting?"],
+            ],
+            "diffs": ["k0/a1": ["commits": 1, "files": [["path": "web/form.py", "added": 16, "removed": 4], ["path": "web/tests.py", "added": 2, "removed": 0]],
+                                "patches": ["web/form.py": "diff --git a/web/form.py b/web/form.py\n@@ -10,2 +10,2 @@ def send\n context\n-send twice\n+send once\n"]]],
+            "places": [["name": "Website"]],
+        ]
+        scene.merge(changes) { $1 }
+        return scene
+    }
+
+    private func conductorCard(_ app: XCUIApplication, _ headline: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "conductor-card")
+            .containing(NSPredicate(format: "label CONTAINS %@", headline)).firstMatch
+    }
+
+    private func button(_ app: XCUIApplication, containing part: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    /// The same, but the one that can be tapped: the chat under Activity can hold a card about the same thing.
+    private func inSight(_ app: XCUIApplication, containing part: String) -> XCUIElement {
+        onScreen(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", part)))
+    }
+
+    private func anything(_ app: XCUIApplication, containing part: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    /// Its row is the first in the drawer, says how much is going on, and is the only place its chat is listed. The
+    /// Scouts section has gone with the scouts.
+    func testConductorsRowIsOnTopAndNowhereElse() throws {
+        try call("_scene", conductorScene())
+        let app = launch(["--no-push", "-activeChatID", "c2"])
+        XCTAssertTrue(text(app, containing: "Three plain columns.").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["conductor-strip"].exists, "another chat has no strip")
+        app.buttons["Chats"].tap()
+        let row = app.buttons["conductor-row"]
+        XCTAssertTrue(waitUntilHittable(row))
+        shoot(app, "conductor-drawer")
+        // (With another computer paired, by an earlier test say, it also names the one it is on: "PC · 2 working".)
+        XCTAssertTrue(row.label.hasPrefix("Conductor, 2 need you, ") && row.label.hasSuffix("2 working"), row.label)
+        XCTAssertLessThan(row.frame.maxY, app.buttons["Library"].firstMatch.frame.minY + 1, "above everything")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'")).count, 1, "not under Pinned or Recents too")
+        XCTAssertFalse(app.staticTexts["Pinned"].exists)
+        XCTAssertFalse(app.staticTexts["Scouts"].exists, "no scouts, no section")
+
+        // It moves with the computer's list, without a word from the chat.
+        try call("_push", ["type": "conductor", "chat": "k0", "counts": ["needs": 0, "working": 0], "needs": [], "working": [], "background": [], "done": []])
+        let calm = NSPredicate(format: "label BEGINSWITH 'Conductor, ' AND label ENDSWITH 'Ask it for anything' AND NOT label CONTAINS 'need'")
+        expectation(for: calm, evaluatedWith: row)
+        waitForExpectations(timeout: 5)
+
+        row.tap()
+        XCTAssertTrue(text(app, containing: "The login bug is fixed and ready.").waitForExistence(timeout: 10), "its chat is on screen")
+        XCTAssertTrue(app.staticTexts["Conductor"].waitForExistence(timeout: 5), "with its name on top")
+        XCTAssertFalse(app.buttons["conductor-strip"].exists, "nothing has gone on, so there is nothing to open")
+    }
+
+    /// The strip says how things stand and opens Activity, which lists them; a row of another chat's opens that chat.
+    func testConductorsStripOpensActivity() throws {
+        try call("_scene", conductorScene())
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let strip = app.buttons["conductor-strip"]
+        XCTAssertTrue(waitUntilHittable(strip))
+        XCTAssertEqual(strip.value as? String, "2 need you, 2 working")
+        shoot(app, "conductor-chat")
+        strip.tap()
+        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
+        for title in ["Needs you", "Working", "In the background", "Done today"] {
+            XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 3), title)
+        }
+        shoot(app, "conductor-activity")
+        XCTAssertTrue(button(app, containing: "The site is back up").exists)
+        XCTAssertTrue(button(app, containing: "Website: Broken links").exists)
+
+        // One finishes while the list is up: it moves to what is done.
+        try call("_push", ["type": "conductor", "chat": "k0", "counts": ["needs": 0, "working": 1], "needs": [],
+                           "working": [["id": "job:c2/b1", "kind": "job", "place": "Website", "title": "New footer", "state": "working", "mine": false,
+                                        "chat": "c2", "agent": "b1", "chat_title": "Footer ideas", "line": "Reading the styles"]],
+                           "background": [], "done": [["id": "job:k0/a2", "kind": "job", "place": "Notes", "title": "Faster search", "state": "done", "mine": true,
+                                                       "chat": "k0", "agent": "a2", "at": Date().timeIntervalSince1970]]])
+        XCTAssertTrue(app.staticTexts["Needs you"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(button(app, containing: "Notes: Faster search").waitForExistence(timeout: 5), "as a thing that is done")
+        XCTAssertFalse(anything(app, containing: "Running the tests").exists, "not still at it, under Done")
+
+        let other = button(app, containing: "New footer")
+        XCTAssertTrue(other.label.contains("Footer ideas"), "it says whose it is: \(other.label)")
+        other.tap()
+        XCTAssertTrue(text(app, containing: "Three plain columns.").waitForExistence(timeout: 10), "that chat, not a page of its own")
+        XCTAssertFalse(app.navigationBars["Activity"].exists)
+    }
+
+    /// A job to merge, on a card under the reply: a merge that can't be done says why and can be tried again, Not yet
+    /// folds it to a line that brings it back, and merged it is one quiet line.
+    func testAConductorCardMergesAndSaysWhenItCant() throws {
+        try call("_scene", conductorScene(["refuse": ["merge": "the folder has changes of its own"]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = conductorCard(app, "Website: Login bug")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(button(app, containing: "2 files, 18 lines added, 4 removed").exists, "what merging brings in")
+        card.buttons["Merge"].tap()
+        XCTAssertTrue(app.staticTexts["Not merged: the folder has changes of its own."].waitForExistence(timeout: 8), "the computer's own reason, on the card")
+        Thread.sleep(forTimeInterval: 2.5)
+        XCTAssertTrue(app.staticTexts["Not merged: the folder has changes of its own."].exists, "and still there once its list has caught up")
+        XCTAssertFalse(anything(app, containing: "Couldn't be merged").exists, "said once")
+        shoot(app, "conductor-card-refused")
+
+        card.buttons["Not yet"].tap()
+        let later = try frame { $0["type"] as? String == "_conductor_later" }
+        XCTAssertEqual(later?["id"] as? String, "job:k0/a1")
+        XCTAssertEqual(later?["on"] as? Bool, true)
+        let show = app.buttons["Show"]
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        let strip = app.buttons["conductor-strip"]
+        expectation(for: NSPredicate(format: "value == '1 needs you, 2 working'"), evaluatedWith: strip)
+        waitForExpectations(timeout: 5)
+        show.tap()
+        XCTAssertTrue(card.buttons["Merge"].waitForExistence(timeout: 5), "back as it was")
+
+        card.buttons["Merge"].tap()
+        XCTAssertTrue(app.staticTexts["Merging…"].waitForExistence(timeout: 2), "it says it is at it")
+        XCTAssertTrue(card.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(button(app, containing: "Website: Login bug · Merged").waitForExistence(timeout: 5))
+        XCTAssertEqual(try sent("_agent_merge").count, 2)
+    }
+
+    /// A question is answered with a tap on an option or in words through the composer, and can be closed.
+    func testAConductorQuestionIsAnsweredFromItsCard() throws {
+        let long: [String: Any] = ["id": "question:q2", "place": "Notes", "state": "question", "text": "What should happen to notes nobody has opened in a year?",
+                                   "options": [["label": "Archive them", "detail": "Out of the list, still found by search"], ["label": "Leave them", "detail": "Nothing changes"]]]
+        let third: [String: Any] = ["id": "question:q3", "place": "Website", "state": "question", "text": "Which photos go on the front page?"]
+        let first: [String: Any] = ["id": "question:q1", "place": "Recipes app", "agent": "a4", "state": "question", "text": "Follow the phone's setting, or a switch of its own?",
+                                    "options": [["label": "Follow the phone"], ["label": "Its own switch"]]]
+        try call("_scene", conductorScene(["refuse": ["answer": "it was just answered on the computer"]], board: ["needs": [first, long, third]], cards: [first, long, third]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let dark = conductorCard(app, "Recipes app: Dark mode")
+        XCTAssertTrue(dark.waitForExistence(timeout: 10))
+        app.buttons["Follow the phone"].tap()
+        XCTAssertTrue(app.staticTexts["It was just answered on the computer."].waitForExistence(timeout: 8))
+        app.buttons["Follow the phone"].tap()
+        XCTAssertTrue(anything(app, containing: "Recipes app: Dark mode · Answered: Follow the phone").waitForExistence(timeout: 8))
+        XCTAssertEqual(try sent("_conductor_answer").compactMap { $0["text"] as? String }, ["Follow the phone", "Follow the phone"])
+        shoot(app, "conductor-questions")
+
+        // Options that say more under their name are rows.
+        button(app, containing: "Out of the list, still found by search").tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_conductor_answer" && $0["id"] as? String == "q2" && $0["text"] as? String == "Archive them" })
+
+        // No options, so in words: the composer takes it, and what is sent is the answer and no message.
+        let photos = conductorCard(app, "Which photos go on the front page?")
+        XCTAssertTrue(waitUntilHittable(photos.buttons["Answer"]))
+        photos.buttons["Answer"].tap()
+        let bar = app.descendants(matching: .any)["answering-bar"].firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let input = app.textViews["messageInput"]
+        XCTAssertTrue(waitUntilHittable(input))
+        input.typeText("The three from the summer")
+        app.buttons["Send"].firstMatch.tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_conductor_answer" && $0["id"] as? String == "q3" && $0["text"] as? String == "The three from the summer" })
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(try sent("message").isEmpty, "not a message too")
+    }
+
+    /// A job that got stuck can be set going again; another chat that waits for you is opened from its card.
+    func testConductorCardsOfWhatIsStuckAndOfOtherChats() throws {
+        let stuck: [String: Any] = ["id": "job:k0/a3", "place": "Notes", "title": "Sync", "state": "failed", "line": "The tests never finished."]
+        let asking: [String: Any] = ["id": "chat:c2", "title": "Footer ideas", "chat_title": "Footer ideas", "state": "asking", "line": "Wants to run a command"]
+        try call("_scene", conductorScene(["agents": ["k0/a3": ["title": "Sync", "state": "failed", "error": "The tests never finished."]]],
+                                          board: ["needs": [stuck, asking], "working": []], cards: [stuck, asking]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(conductorCard(app, "Notes: Sync").waitForExistence(timeout: 10))
+        shoot(app, "conductor-stuck")
+        app.buttons["Try again"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_agent_tell" }?["agent"] as? String, "a3")
+        XCTAssertTrue(app.buttons["Try again"].waitForNonExistence(timeout: 8), "at work again, a line and no buttons")
+        app.buttons["Open the chat"].tap()
+        XCTAssertTrue(text(app, containing: "Three plain columns.").waitForExistence(timeout: 10))
+    }
+
+    /// A job's page: what was asked, its steps as they come, a word to it, and once it ends what it came back with,
+    /// the changes down to their lines, and Merge.
+    func testAConductorJobsPageFollowsItsWorker() throws {
+        try call("_scene", conductorScene())
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        app.buttons["conductor-strip"].tap()
+        inSight(app, containing: "Faster search").tap()
+        let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(state.label.contains("Working"), state.label)
+        XCTAssertTrue(anything(app, containing: "Make search answer as you type.").waitForExistence(timeout: 5), "what it was asked")
+        XCTAssertTrue(anything(app, containing: "Editing search.py").exists)
+        try call("_push", ["type": "crew", "chat": "k0", "agent": ["id": "a2", "title": "Faster search", "state": "working",
+                                                                   "steps": ["reading search.py", "editing search.py", "running the tests"]]])
+        XCTAssertTrue(anything(app, containing: "Running the tests").waitForExistence(timeout: 5), "the next step, as it is taken")
+        shoot(app, "conductor-job")
+
+        let tell = app.descendants(matching: .any)["conductor-tell"].firstMatch
+        tell.tap()
+        tell.typeText("Leave the old index alone")
+        onScreen(app.buttons.matching(NSPredicate(format: "label == 'Send'"))).tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_agent_tell" }?["text"] as? String, "Leave the old index alone")
+        XCTAssertTrue(anything(app, containing: "Sent").waitForExistence(timeout: 5))
+        app.buttons["Stop"].firstMatch.tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_agent_stop" }?["agent"] as? String, "a2")
+        expectation(for: NSPredicate(format: "label CONTAINS 'Stopped'"), evaluatedWith: state)
+        waitForExpectations(timeout: 8)
+
+        // The one that is done, from its card in Activity: its report, its changes, and Merge at the foot of them.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        inSight(app, containing: "See the changes").tap()
+        XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 5))
+        shoot(app, "conductor-changes")
+        inSight(app, containing: "form.py").tap()
+        XCTAssertTrue(anything(app, containing: "send once").waitForExistence(timeout: 5), "its lines")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 5))
+        inSight(app, containing: "Merge").tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_agent_merge" })
+        XCTAssertTrue(app.navigationBars["Changes"].waitForNonExistence(timeout: 8), "back where it was opened from")
+    }
+
+    /// What the worker on "Faster search" has said and done so far.
+    private let searchWork: [[String: Any]] = [
+        ["role": "user", "text": "Make search answer as you type."],
+        ["text": "I'll look at how search works **today** first.",
+         "tools": [["name": "Read", "detail": "web/search.py"], ["name": "Read", "detail": "web/index.py"], ["name": "Grep", "detail": "def rank"]]],
+        ["text": "Each letter starts a whole new search. I'm making it wait until you pause.",
+         "tools": [["name": "Edit", "detail": "web/search.py", "diff": [["old": 12, "new": 12, "lines": ["-    search(text)", "+    later(search, text)"]]]],
+                   ["name": "Bash", "detail": "Run the search tests", "output": "12 passed in 0.8s"],
+                   ["name": "Bash", "detail": "Time a search over 5,000 notes", "done": false]]],
+    ]
+
+    /// A job's page says what its worker is doing in its own words, with what it runs under them, and follows it. The whole
+    /// session is a tap away: each call opens to what came back, it goes on live, and it takes a word to the worker too.
+    func testAConductorJobsSessionIsReadAsItWorks() throws {
+        try call("_scene", conductorScene(["worklogs": ["k0/a2": ["rows": searchWork]]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        app.buttons["conductor-strip"].tap()
+        inSight(app, containing: "Faster search").tap()
+        let steps = app.descendants(matching: .any)["conductor-steps"].firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: 8))
+        XCTAssertTrue(anything(app, containing: "I'll look at how search works today first.").exists, "its own words")
+        XCTAssertTrue(anything(app, containing: "I'm making it wait until you pause.").exists)
+        XCTAssertTrue(anything(app, containing: "Timing a search over 5,000 notes").exists, "what it runs now")
+        shoot(app, "conductor-doing")
+
+        var now = searchWork[2]
+        var calls = now["tools"] as? [[String: Any]] ?? []
+        calls[2]["done"] = true
+        now["tools"] = calls
+        try call("_worklog", ["agent": "k0/a2", "last": now, "rows": [["text": "Fast enough. Last, the empty list.", "tools": [["name": "Read", "detail": "web/empty.html", "done": false]]]]])
+        XCTAssertTrue(anything(app, containing: "Fast enough. Last, the empty list.").waitForExistence(timeout: 6), "as it goes on")
+
+        named(app, "See the whole session").tap()
+        XCTAssertTrue(app.navigationBars["Faster search"].waitForExistence(timeout: 5))
+        XCTAssertTrue(anything(app, containing: "What Conductor asked for").waitForExistence(timeout: 5))
+        XCTAssertTrue(anything(app, containing: "Edited search.py").exists, "what it changed (its lines are in the picture)")
+        shoot(app, "conductor-session")
+        try call("_worklog", ["agent": "k0/a2", "rows": [["text": "All of it works now."]]])
+        XCTAssertTrue(anything(app, containing: "All of it works now.").waitForExistence(timeout: 6))
+
+        let tell = app.descendants(matching: .any)["conductor-tell"].firstMatch
+        tell.tap()
+        tell.typeText("Leave the old index alone")
+        onScreen(app.buttons.matching(NSPredicate(format: "label == 'Send'"))).tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_agent_tell" }?["text"] as? String, "Leave the old index alone")
+        XCTAssertTrue(anything(app, containing: "It takes this in at its next step").waitForExistence(timeout: 5))
+        try call("_worklog", ["agent": "k0/a2", "rows": [["role": "user", "text": "Leave the old index alone"], ["text": "The old index stays."]]])
+        XCTAssertTrue(anything(app, containing: "The old index stays.").waitForExistence(timeout: 6))
+        XCTAssertFalse(anything(app, containing: "It takes this in at its next step").exists, "it has")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'Leave the old index alone'")).count, 1)
+    }
+
+    /// A long session opens at its end. What came before it is fetched as one scrolls up to it, and nothing that comes in
+    /// pulls one away from what one is reading.
+    func testAConductorSessionGoesBackToItsStart() throws {
+        let rows: [[String: Any]] = [["role": "user", "text": "Make search answer as you type."]] + (1...69).map {
+            ["text": "Part \($0) of the work.", "tools": [["name": "Bash", "detail": "Check note \($0)", "output": "fine"]]]
+        }
+        try call("_scene", conductorScene(["worklogs": ["k0/a2": ["rows": rows]]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        app.buttons["conductor-strip"].tap()
+        inSight(app, containing: "Faster search").tap()
+        named(app, "See the whole session").tap()
+        XCTAssertTrue(waitUntilHittable(anything(app, containing: "Part 69 of the work.")), "its end first")
+        XCTAssertFalse(app.buttons["To the end"].exists, "it is there")
+        app.swipeDown()
+        XCTAssertTrue(waitUntilHittable(app.buttons["To the end"]))
+        let reading = (40...69).reversed().map { anything(app, containing: "Part \($0) of the work.") }.first { $0.isHittable }!
+        let was = reading.frame.minY
+        try call("_worklog", ["agent": "k0/a2", "rows": [["text": "Part 70 of the work."]]])
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertEqual(reading.frame.minY, was, accuracy: 2, "what is being read stays put")
+        // A swipe brings in the rows before, and the ones being read stay there: none is skipped on the way up.
+        let fortieth = anything(app, containing: "Part 40 of the work."), thirtyninth = anything(app, containing: "Part 39 of the work.")
+        for _ in 0..<12 where !fortieth.isHittable { app.swipeDown() }
+        XCTAssertTrue(fortieth.isHittable, "the first row it had")
+        for _ in 0..<2 where !(thirtyninth.exists && thirtyninth.isHittable) { app.swipeDown(velocity: .slow) }
+        XCTAssertTrue(thirtyninth.exists && thirtyninth.isHittable, "and the one before it")
+        let first = anything(app, containing: "What Conductor asked for")
+        for _ in 0..<30 where !(first.exists && first.isHittable) { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(first.exists && first.isHittable, "back to where it began")
+        shoot(app, "conductor-session-start")
+        app.buttons["To the end"].tap()
+        XCTAssertTrue(waitUntilHittable(anything(app, containing: "Part 70 of the work.")))
+    }
+
+    /// One that is over tells what it did; and where its computer's Vision only knows the words, the page says what to update.
+    func testAConductorJobThatIsOverTellsWhatItDid() throws {
+        let rows: [[String: Any]] = [["role": "user", "text": "Find out why the login form fails and fix it."],
+                                     ["text": "The button sends the form, and so does the page.", "tools": [["name": "Edit", "detail": "web/form.py"], ["name": "Bash", "detail": "Run the form tests"]]],
+                                     ["text": "The form was sent twice, so the second one failed. It is sent once now."]]
+        try call("_scene", conductorScene(["worklogs": ["k0/a1": ["rows": rows, "older": "Mac mini"]]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = button(app, containing: "Website: Login bug")
+        XCTAssertTrue(waitUntilHittable(card))
+        card.tap()
+        XCTAssertTrue(anything(app, containing: "What it did").waitForExistence(timeout: 8))
+        XCTAssertTrue(anything(app, containing: "The button sends the form, and so does the page.").exists)
+        XCTAssertTrue(anything(app, containing: "Update Vision on Mac mini to see each step.").exists)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'the second one failed'")).count, 1, "its report, once")
+        shoot(app, "conductor-did")
+    }
+
+    /// A card's words open the job's page straight away, with its report on it.
+    func testAConductorCardOpensItsJob() throws {
+        try call("_scene", conductorScene())
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = button(app, containing: "Website: Login bug")
+        XCTAssertTrue(waitUntilHittable(card))
+        card.tap()
+        let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(state.label.contains("Ready to merge"), state.label)
+        XCTAssertTrue(anything(app, containing: "The form was sent twice, so the second one failed.").waitForExistence(timeout: 5))
+        button(app, containing: "What it checked").tap()
+        XCTAssertTrue(anything(app, containing: "All 42 tests pass").waitForExistence(timeout: 5))
+        shoot(app, "conductor-report")
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(state.waitForNonExistence(timeout: 5), "the whole sheet goes, not just the page")
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+    }
+
+    /// Text on a Conductor screen that says why something didn't work, where it can be seen: the chat under Activity can
+    /// have a card that says the same.
+    private func refusal(_ app: XCUIApplication, timeout: TimeInterval = 8) -> XCUIElement {
+        onScreen(app.staticTexts.matching(identifier: "conductor-refused"), timeout: timeout)
+    }
+
+    /// A button by its whole name, the one that can be tapped.
+    private func named(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        onScreen(app.buttons.matching(NSPredicate(format: "label == %@", name)))
+    }
+
+    /// Merge on a job's page: while it is at it the page says so and has no Stop, and why it couldn't be done stays until
+    /// it is tried again.
+    func testAConductorJobsPageSaysWhyItWasntMerged() throws {
+        try call("_scene", conductorScene(["refuse": ["merge": "the folder has changes of its own"]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = button(app, containing: "Website: Login bug")
+        XCTAssertTrue(waitUntilHittable(card))
+        card.tap()
+        let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(state.label.contains("Ready to merge"), state.label)
+        named(app, "Merge").tap()
+        expectation(for: NSPredicate(format: "label CONTAINS 'Merging'"), evaluatedWith: state)
+        waitForExpectations(timeout: 3)
+        XCTAssertFalse(app.buttons["Stop"].exists, "nothing is at work that could be stopped")
+        shoot(app, "conductor-job-merging")
+
+        XCTAssertEqual(refusal(app).label, "Not merged: the folder has changes of its own.")
+        Thread.sleep(forTimeInterval: 2.5)   // the computer's list goes from merging to back again meanwhile
+        XCTAssertEqual(refusal(app, timeout: 1).label, "Not merged: the folder has changes of its own.", "it stays")
+        XCTAssertTrue(state.label.contains("Ready to merge"), state.label)
+        shoot(app, "conductor-job-refused")
+
+        named(app, "Merge").tap()
+        expectation(for: NSPredicate(format: "label CONTAINS 'Merged'"), evaluatedWith: state)
+        waitForExpectations(timeout: 8)
+        XCTAssertFalse(refusal(app, timeout: 1).exists)
+        XCTAssertFalse(app.buttons["Merge"].exists)
+    }
+
+    /// The same on the page with its changes: Merge stays at the foot, with why over it, and done it goes back a page.
+    func testConductorsChangesPageSaysWhyItWasntMerged() throws {
+        try call("_scene", conductorScene(["refuse": ["merge": "the folder has changes of its own"]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let changes = app.buttons["See the changes"].firstMatch
+        XCTAssertTrue(waitUntilHittable(changes))
+        changes.tap()
+        XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 5))
+        named(app, "Merge").tap()
+        XCTAssertTrue(inSight(app, containing: "Merging").exists, "it says it is at it")
+        XCTAssertEqual(refusal(app).label, "Not merged: the folder has changes of its own.")
+        Thread.sleep(forTimeInterval: 2.5)
+        XCTAssertEqual(refusal(app, timeout: 1).label, "Not merged: the folder has changes of its own.", "it stays")
+        shoot(app, "conductor-changes-refused")
+        named(app, "Merge").tap()
+        XCTAssertTrue(app.navigationBars["Changes"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["conductor-job-state"].firstMatch.label.contains("Merged"))
+    }
+
+    /// A chat read while a merge begun elsewhere is under way: its card goes on to how that ends, and until then neither
+    /// the card nor the job's page takes it for a worker at work.
+    func testAConductorCardReadWhileMergingGoesOnToItsEnd() throws {
+        let merging: [String: Any] = ["id": "job:k0/a1", "place": "Website", "title": "Login bug", "state": "working", "line": "Merging", "settled": "Merging",
+                                      "files": ["n": 2, "added": 18, "removed": 4]]
+        let agents: [String: Any] = ["k0/a1": ["title": "Login bug", "state": "working", "merging": true, "to_merge": true, "worked_s": 420,
+                                               "branch": "vision/agents/login-bug", "task": "Find out why the login form fails and fix it."]]
+        try call("_scene", conductorScene(["agents": agents], board: ["needs": [], "working": [merging]], cards: [merging]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let line = button(app, containing: "Website: Login bug · Merging")
+        XCTAssertTrue(waitUntilHittable(line))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "conductor-line-done").count, 0, "no tick yet")
+        line.tap()
+        let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(state.label.contains("Merging"), state.label)
+        XCTAssertFalse(app.buttons["Stop"].exists)
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(state.waitForNonExistence(timeout: 5))
+
+        try call("_merged", ["agent": "k0/a1", "why": "the folder has changes of its own"])
+        let card = conductorCard(app, "Website: Login bug")
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "refused, it waits for the user again")
+        XCTAssertTrue(anything(app, containing: "Couldn't be merged: the folder has changes of its own").exists, "and says why")
+        shoot(app, "conductor-card-back")
+        card.buttons["Merge"].tap()
+        XCTAssertTrue(button(app, containing: "Website: Login bug · Merged").waitForExistence(timeout: 8))
+    }
+
+    /// A worker that stopped with a question Conductor hasn't made its own: the job itself is what waits for an answer.
+    private func workerAsks() -> [String: Any] {
+        let asks: [String: Any] = ["id": "job:k0/a5", "place": "Website", "title": "Photos", "state": "question"]
+        let agents: [String: Any] = ["k0/a5": ["title": "Photos", "state": "stopped", "task": "Put new photos on the front page.", "worked_s": 300,
+                                               "question": "Which photos go on the front page?"]]
+        return conductorScene(["agents": agents], board: ["needs": [asks], "working": []], cards: [asks])
+    }
+
+    /// Its answer goes to that worker, from its card and from Activity through the composer.
+    func testAConductorWorkersOwnQuestionIsAnsweredFromItsCard() throws {
+        for fromActivity in [false, true] {
+            try call("_scene", workerAsks())
+            let app = launch(["--no-push", "-activeChatID", "k0"])
+            let card = conductorCard(app, "Website: Photos")
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            XCTAssertTrue(anything(app, containing: "Which photos go on the front page?").exists)
+            if fromActivity {
+                app.buttons["conductor-strip"].tap()
+                XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
+            }
+            shoot(app, fromActivity ? "conductor-asks-activity" : "conductor-asks-card")
+            named(app, "Answer").tap()
+            let bar = app.descendants(matching: .any)["answering-bar"].firstMatch
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            let input = app.textViews["messageInput"]
+            expectation(for: NSPredicate(format: "hasKeyboardFocus == true"), evaluatedWith: input)
+            waitForExpectations(timeout: 5)   // from Activity it comes once the sheet has gone
+            input.typeText("The three from the summer")
+            named(app, "Send").tap()
+            let told = try frame { $0["type"] as? String == "_agent_tell" }
+            XCTAssertEqual(told?["agent"] as? String, "a5")
+            XCTAssertEqual(told?["text"] as? String, "The three from the summer")
+            XCTAssertTrue(anything(app, containing: "Website: Photos · Getting started").waitForExistence(timeout: 8), "it is at work again")
+            XCTAssertTrue(try sent("_conductor_answer").isEmpty, "Conductor never asked it")
+            XCTAssertTrue(try sent("message").isEmpty)
+            app.terminate()
+        }
+    }
+
+    /// The page of a worker that asks shows the question, and the field at its foot takes the answer.
+    func testAConductorWorkersOwnQuestionIsAnsweredOnItsPage() throws {
+        try call("_scene", workerAsks())
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = conductorCard(app, "Website: Photos")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.buttons["More"].tap()
+        XCTAssertTrue(app.buttons["Open the job"].waitForExistence(timeout: 5))
+        app.buttons["Open the job"].tap()
+        let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(state.label.contains("Has a question for you"), state.label)
+        XCTAssertTrue(onScreen(app.staticTexts.matching(NSPredicate(format: "label == 'Which photos go on the front page?'"))).isHittable, "what it asks")
+        XCTAssertFalse(app.buttons["Stop"].exists)
+        shoot(app, "conductor-asks-page")
+        let field = app.descendants(matching: .any)["conductor-tell"].firstMatch
+        XCTAssertEqual(field.label, "Your answer")
+        named(app, "Answer").tap()
+        expectation(for: NSPredicate(format: "hasKeyboardFocus == true"), evaluatedWith: field)
+        waitForExpectations(timeout: 5)
+        field.typeText("The three from the summer")
+        named(app, "Send").tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_agent_tell" }?["text"] as? String, "The three from the summer")
+        expectation(for: NSPredicate(format: "label CONTAINS 'Working'"), evaluatedWith: state)
+        waitForExpectations(timeout: 8)
+        XCTAssertNotEqual(field.label, "Your answer", "nothing is asked any more")
+        XCTAssertTrue(try sent("_conductor_answer").isEmpty)
+    }
+
+    /// Closed instead of answered, from its card and from its page: the job is over, and says so with a cross.
+    func testAConductorWorkersOwnQuestionIsClosedWithItsJob() throws {
+        for onItsPage in [false, true] {
+            try call("_scene", workerAsks())
+            let app = launch(["--no-push", "-activeChatID", "k0"])
+            let card = conductorCard(app, "Website: Photos")
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            card.buttons["More"].tap()
+            let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+            if onItsPage {
+                XCTAssertTrue(app.buttons["Open the job"].waitForExistence(timeout: 5))
+                app.buttons["Open the job"].tap()
+                XCTAssertTrue(state.waitForExistence(timeout: 5))
+                named(app, "More").tap()
+            }
+            XCTAssertTrue(app.buttons["Close the job"].waitForExistence(timeout: 5))
+            app.buttons["Close the job"].tap()
+            XCTAssertEqual(try frame { $0["type"] as? String == "_agent_close" }?["agent"] as? String, "a5")
+            if onItsPage {
+                expectation(for: NSPredicate(format: "label CONTAINS 'Closed'"), evaluatedWith: state)
+                waitForExpectations(timeout: 8)
+                app.buttons["Close"].firstMatch.tap()
+            }
+            XCTAssertTrue(line(app, "closed", containing: "Website: Photos · Closed").waitForExistence(timeout: 8))
+            XCTAssertTrue(try sent("_conductor_dismiss").isEmpty)
+            app.terminate()
+        }
+    }
+
+    /// Conductor's question about a job is on that job's page too, with its answers to tap.
+    func testAConductorQuestionIsAnsweredOnItsJobsPage() throws {
+        try call("_scene", conductorScene())
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = conductorCard(app, "Recipes app: Dark mode")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.buttons["More"].tap()
+        XCTAssertTrue(app.buttons["Open the job"].waitForExistence(timeout: 5))
+        app.buttons["Open the job"].tap()
+        let state = app.descendants(matching: .any)["conductor-job-state"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(state.label.contains("Has a question for you"), state.label)
+        shoot(app, "conductor-question-page")
+        named(app, "Its own switch").tap()
+        let answer = try frame { $0["type"] as? String == "_conductor_answer" }
+        XCTAssertEqual(answer?["id"] as? String, "q1")
+        XCTAssertEqual(answer?["text"] as? String, "Its own switch")
+        expectation(for: NSPredicate(format: "label CONTAINS 'Conductor is passing your answer on'"), evaluatedWith: state)
+        waitForExpectations(timeout: 8)
+        XCTAssertFalse(named(app, "Its own switch").isHittable)
+        XCTAssertTrue(try sent("_agent_tell").isEmpty, "Conductor passes it on")
+    }
+
+    /// A question about no job has its own first words for a title: its card says them once, under the place it is about.
+    func testAConductorQuestionSaysItsWordsOnce() throws {
+        let notes: [String: Any] = ["id": "question:q2", "place": "Notes", "state": "question",
+                                    "text": "What should happen to notes nobody has opened in a year, and to the photos in them?"]
+        let bare: [String: Any] = ["id": "question:q3", "state": "question", "text": "Is Friday still the day?"]
+        try call("_scene", conductorScene(board: ["needs": [notes, bare]], cards: [notes, bare]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        for (words, name) in [("What should happen to notes nobody", "Notes"), ("Is Friday still the day?", "A question for you")] {
+            let card = conductorCard(app, words)
+            XCTAssertTrue(card.waitForExistence(timeout: 10), words)
+            XCTAssertEqual(card.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", words)).count, 1, words)
+            XCTAssertTrue(card.staticTexts[name].exists, name)
+        }
+        shoot(app, "conductor-questions-once")
+    }
+
+    /// The quiet line of something settled, by its mark: "closed" has a cross, "done" a tick.
+    private func line(_ app: XCUIApplication, _ mark: String, containing words: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "conductor-line-\(mark)")
+            .matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+    }
+
+    /// Put aside or no longer needed, a question came to nothing: a cross, where an answered one has a tick.
+    func testAConductorQuestionThatCameToNothingHasACross() throws {
+        let first: [String: Any] = ["id": "question:q1", "place": "Recipes app", "agent": "a4", "state": "question", "text": "Follow the phone's setting?",
+                                    "options": [["label": "Yes"], ["label": "No"]]]
+        let second: [String: Any] = ["id": "question:q3", "place": "Website", "state": "question", "text": "Which photos go on the front page?"]
+        let gone: [String: Any] = ["id": "question:q4", "place": "Notes", "state": "question", "text": "As a file or a link?", "settled": "No longer needed"]
+        try call("_scene", conductorScene(board: ["needs": [first, second]], cards: [first, second, gone]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(line(app, "closed", containing: "No longer needed").waitForExistence(timeout: 10))
+        let photos = conductorCard(app, "Which photos go on the front page?")
+        photos.buttons["More"].tap()
+        XCTAssertTrue(app.buttons["Close the question"].waitForExistence(timeout: 5))
+        app.buttons["Close the question"].tap()
+        XCTAssertTrue(line(app, "closed", containing: "Put aside").waitForExistence(timeout: 8))
+        XCTAssertEqual(try frame { $0["type"] as? String == "_conductor_dismiss" }?["id"] as? String, "q3")
+        named(app, "Yes").tap()
+        XCTAssertTrue(line(app, "done", containing: "Answered: Yes").waitForExistence(timeout: 8))
+        shoot(app, "conductor-crosses")
+    }
+
+    /// What waits in the background can be stopped or run from Activity.
+    func testWhatWaitsInConductorsBackgroundIsStoppedAndRun() throws {
+        try call("_scene", conductorScene(board: ["needs": [], "working": []]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        XCTAssertEqual(app.buttons["conductor-strip"].value as? String, "All caught up")
+        app.buttons["conductor-strip"].tap()
+        let morning = button(app, containing: "Sum up yesterday")
+        XCTAssertTrue(waitUntilHittable(morning))
+        morning.tap()
+        XCTAssertTrue(app.buttons["Run it now"].waitForExistence(timeout: 5))
+        app.buttons["Run it now"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_scheduled_run" }?["id"] as? String, "s1")
+        let watch = button(app, containing: "The site is back up")
+        XCTAssertTrue(waitUntilHittable(watch))
+        watch.tap()
+        XCTAssertTrue(app.buttons["Stop watching"].waitForExistence(timeout: 5))
+        app.buttons["Stop watching"].tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_watch_delete" }?["id"] as? String, "w1")
+        XCTAssertTrue(watch.waitForNonExistence(timeout: 5))
+    }
+
+    /// A reply that ends with a card shows it at once, and one put off long ago is not counted.
+    func testAConductorReplyBringsItsCard() throws {
+        try call("_scene", conductorScene(["history": ["k0": [["role": "user", "text": "Hello"], ["role": "assistant", "text": "Hello. What should be done?"]]]],
+                                          board: ["needs": [], "working": [], "background": [], "done": []]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(text(app, containing: "What should be done?").waitForExistence(timeout: 10))
+        let item: [String: Any] = ["id": "question:q9", "kind": "question", "place": "Notes", "state": "question", "mine": true, "chat": "k0",
+                                   "text": "As a file or a link?", "options": [["label": "A file"], ["label": "A link"]]]
+        try call("_push", ["type": "conductor", "chat": "k0", "counts": ["needs": 1, "working": 0], "needs": [item], "working": [], "background": [], "done": []])
+        try call("_push", ["type": "start", "chat": "k0", "text": "Export my notes"])
+        try call("_push", ["type": "delta", "chat": "k0", "text": "One question about the export."])
+        // The machine has the turn, cards and all, by the time it says it is done: the app reads it again then.
+        try call("_history", ["chat": "k0", "rows": [["role": "user", "text": "Export my notes"],
+                                                     ["role": "assistant", "text": "One question about the export.", "cards": [item]]]])
+        try call("_push", ["type": "done", "chat": "k0", "text": "One question about the export.", "error": "", "busy": false, "duration_ms": 900, "cards": [item]])
+        XCTAssertTrue(conductorCard(app, "As a file or a link?").waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(conductorCard(app, "As a file or a link?").exists, "and it stays once the chat was read again")
+        XCTAssertEqual(app.buttons["conductor-strip"].value as? String, "1 needs you")
+    }
+
+    /// Before anything was said it says what it is for, and an example goes into the composer.
+    func testConductorsFirstOpen() throws {
+        try call("_scene", conductorScene(["history": ["k0": []]], board: ["needs": [], "working": [], "background": [], "done": []]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(app.staticTexts["One chat to run the rest"].waitForExistence(timeout: 10))
+        let example = button(app, containing: "Look over Website")
+        XCTAssertTrue(example.waitForExistence(timeout: 5), "with the name of a project it knows")
+        shoot(app, "conductor-first")
+        XCTAssertFalse(app.buttons["conductor-strip"].exists)
+        button(app, containing: "Tell me when my site is back up").tap()
+        let input = app.textViews["messageInput"]
+        expectation(for: NSPredicate(format: "value CONTAINS 'Tell me when my site is back up'"), evaluatedWith: input)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(try sent("message").isEmpty, "nothing is sent until you do")
+        app.buttons["Send"].firstMatch.tap()   // (left there, it would be this chat's draft in the next test)
+        XCTAssertNotNil(try frame { $0["type"] as? String == "message" && ($0["text"] as? String ?? "").hasPrefix("Tell me when my site is back up") })
+    }
+
+    /// A notification's link opens Conductor's chat, and Settings has a switch for its kind.
+    func testConductorsNotificationsHaveASwitchAndOpenItsChat() throws {
+        try call("_scene", conductorScene())
+        var app = launch(["--no-push", "-activeChatID", "c2"])
+        XCTAssertTrue(text(app, containing: "Three plain columns.").waitForExistence(timeout: 10))
+        app.open(URL(string: "vision://chat/k0")!)
+        XCTAssertTrue(app.buttons["conductor-strip"].waitForExistence(timeout: 10))
+        app.terminate()
+        app = launch(["--no-push", "--open", "notifications"])
+        let toggle = app.switches.matching(NSPredicate(format: "label CONTAINS 'Conductor'")).firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+    }
+
+    /// Two computers, each with a Conductor: the row is the one of the computer in use, and says which; the other's is
+    /// not a chat in the list, and takes the row's place when that computer does.
+    func testEachComputersConductorIsTheRowOfItsOwn() throws {
+        let mac = try secondComputer()
+        try call("_scene", conductorScene(["name": "PC", "machine": "aaaa1111"]))
+        try call("_scene", conductorScene(["name": "Mac mini", "machine": "bbbb2222", "agents": [:],
+                                           "chats": [["chat": "k9", "title": "Conductor", "conductor": true, "pinned": true, "busy": false, "history_id": "m0"],
+                                                     ["chat": "m1", "title": "Garden plan", "busy": false, "history_id": "m1", "updated": 3]],
+                                           "history": ["k9": [], "m1": [["role": "user", "text": "Plan it"], ["role": "assistant", "text": "Beans at the back."]]],
+                                           "conductor": ["chat": "k9", "working": [["id": "job:k9/z1", "title": "Seeds", "state": "working"]]]]), on: mac)
+        let app = launch(["--no-push", "-activeChatID", "c2", "--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        let there = button(app, containing: "Garden plan")
+        XCTAssertTrue(there.waitForExistence(timeout: 15), "the Mac's chats are listed")
+        let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'"))
+        XCTAssertEqual(rows.count, 1, "its Conductor isn't")
+        XCTAssertTrue(rows.firstMatch.label.contains("PC"), "and the row says whose it is: \(rows.firstMatch.label)")
+        there.tap()
+        XCTAssertTrue(text(app, containing: "Beans at the back.").waitForExistence(timeout: 15))
+        app.buttons["Chats"].tap()
+        expectation(for: NSPredicate(format: "label CONTAINS 'Mac mini' AND label CONTAINS '1 working'"), evaluatedWith: app.buttons["conductor-row"])
+        waitForExpectations(timeout: 10)
+        XCTAssertEqual(rows.count, 1, "the PC's isn't listed from here either")
+    }
+
+    /// The Mac mini paired beside the computer in use, and no other an earlier test may have left (`<5b5d>` is an empty list).
+    private func alsoPaired(_ mac: URL) -> [String] {
+        ["-savedConnections", "<5b5d>", "--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"]
+    }
+
+    private let pc: [String: Any] = ["machine": "aaaa1111", "computer": "PC"]
+    private let mini: [String: Any] = ["machine": "bbbb2222", "computer": "Mac mini"]
+
+    /// The two fakes as computers of one Conductor, which lives on the PC: the scene of the PC, or of the Mac mini.
+    private func sharedScene(onMac: Bool = false, pcOnline: Bool = true, macOnline: Bool = true, _ changes: [String: Any] = [:],
+                             board: [String: Any] = [:], cards: [[String: Any]]? = nil) -> [String: Any] {
+        let home: [String: Any] = ["machine": "aaaa1111", "name": "PC", "here": !onMac, "online": pcOnline]
+        let computers: [[String: Any]] = [
+            ["machine": "aaaa1111", "name": "PC", "home": true, "online": pcOnline, "trouble": pcOnline ? "" : "PC can't be reached right now.", "places": 2],
+            ["machine": "bbbb2222", "name": "Mac mini", "home": false, "online": macOnline,
+             "trouble": macOnline ? "" : "Mac mini can't be reached right now.", "places": 1],
+        ]
+        let named: [String: Any] = ["name": onMac ? "Mac mini" : "PC", "machine": onMac ? "bbbb2222" : "aaaa1111"]
+        let shared: [String: Any] = ["home": home, "computers": computers]
+        return conductorScene(named.merging(changes) { $1 }, board: shared.merging(board) { $1 }, cards: cards)
+    }
+
+    /// A Conductor that works on its own computer only and could be linked to others.
+    private func aloneScene(_ name: String, _ machine: String, _ changes: [String: Any] = [:]) -> [String: Any] {
+        let home: [String: Any] = ["machine": machine, "name": name, "here": true, "online": true]
+        let named: [String: Any] = ["name": name, "machine": machine]
+        return conductorScene(named.merging(changes) { $1 }, board: ["home": home, "computers": []])
+    }
+
+    private func openAddresses(_ app: XCUIApplication) {
+        onScreen(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'PC'")), timeout: 10).tap()
+        XCTAssertTrue(app.navigationBars["Addresses"].waitForExistence(timeout: 5))
+    }
+
+    /// One Conductor for two computers: its row belongs to neither, its lists say whose a thing is, and the chat of a job on
+    /// the other computer opens there, where the same Conductor is. A computer the app isn't paired with is named.
+    func testOneConductorNamesTheComputersAndOpensTheirChats() throws {
+        let mac = try secondComputer()
+        let now = Date().timeIntervalSince1970
+        let merge: [String: Any] = ["id": "job:k0/a1", "place": "Website", "title": "Login bug", "state": "merge", "at": now - 60,
+                                    "line": "The form was sent twice."]
+        let watering: [String: Any] = ["id": "job:m1/b1", "place": "Garden", "title": "Watering plan", "state": "working", "began": now - 60,
+                                       "line": "Reading the notes", "chat_title": "Garden plan"]
+        let sorting: [String: Any] = ["id": "job:s1/c1", "place": "Photos", "title": "Sort by year", "state": "working", "began": now - 90,
+                                      "line": "Reading the folders", "chat_title": "Photo library", "machine": "cccc3333", "computer": "Studio"]
+        let board: [String: Any] = ["needs": [merge.merging(pc) { $1 }], "working": [watering.merging(mini) { $1 }, sorting], "background": [], "done": []]
+        try call("_scene", sharedScene(board: board, cards: [merge.merging(pc) { $1 }]))
+        let garden: [String: Any] = [
+            "chats": [["chat": "k0", "title": "Conductor", "conductor": true, "pinned": true, "busy": false, "history_id": "h0"],
+                      ["chat": "m1", "title": "Garden plan", "busy": false, "history_id": "m1", "updated": 3]],
+            "history": ["k0": [["role": "user", "text": "How is the garden?"], ["role": "assistant", "text": "The watering plan is on its way."]],
+                        "m1": [["role": "user", "text": "Plan it"], ["role": "assistant", "text": "Beans at the back."]]],
+            "agents": [:],
+        ]
+        try call("_scene", sharedScene(onMac: true, garden, board: board), on: mac)
+        let app = launch(["--no-push", "-activeChatID", "k0"] + alsoPaired(mac))
+        XCTAssertTrue(conductorCard(app, "Website · PC: Login bug").waitForExistence(timeout: 10), "a card says whose it is")
+        let strip = app.buttons["conductor-strip"]
+        XCTAssertTrue(waitUntilHittable(strip))
+        strip.tap()
+        let there = inSight(app, containing: "Watering plan")
+        XCTAssertTrue(there.label.contains("Garden · Mac mini"), "so does a row: \(there.label)")
+        XCTAssertFalse(app.descendants(matching: .any)["conductor-offer"].exists, "they are linked already")
+        shoot(app, "conductor-two-computers")
+
+        inSight(app, containing: "Sort by year").tap()
+        let told = text(app, containing: "That chat is on Studio. Add Studio in Settings to open it here.")
+        XCTAssertTrue(told.waitForExistence(timeout: 5))
+        let clear = expectation(for: NSPredicate { _, _ in told.exists && told.frame.minY >= strip.frame.maxY }, evaluatedWith: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [clear], timeout: 2.5), .completed, "under the top bar, not on the clock")
+        XCTAssertTrue(app.navigationBars["Activity"].waitForNonExistence(timeout: 5))
+
+        XCTAssertTrue(waitUntilHittable(strip))
+        strip.tap()
+        inSight(app, containing: "Watering plan").tap()
+        XCTAssertTrue(text(app, containing: "Beans at the back.").waitForExistence(timeout: 15), "on the Mac, with that chat open")
+        app.buttons["Chats"].tap()
+        let row = app.buttons["conductor-row"]
+        XCTAssertTrue(waitUntilHittable(row))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'")).count, 1, "the same one, not a second")
+        XCTAssertFalse(row.label.contains("Mac mini") || row.label.contains("PC"), "which is no computer's own: \(row.label)")
+        row.tap()
+        XCTAssertTrue(text(app, containing: "The watering plan is on its way.").waitForExistence(timeout: 10), "its chat, read from the Mac")
+    }
+
+    /// The app goes to the other computer with Conductor on screen: it stays there. Let go, that computer has a Conductor of
+    /// its own again, which takes its place on screen.
+    func testConductorStaysOnScreenAsTheAppChangesComputers() throws {
+        let mac = try secondComputer()
+        try call("_scene", sharedScene())
+        try call("_scene", sharedScene(onMac: true), on: mac)
+        let app = launch(["--no-push", "-activeChatID", "k0", "--open", "settings"] + alsoPaired(mac))
+        openAddresses(app)
+        inSight(app, containing: "Mac mini").tap()
+        XCTAssertTrue(button(app, containing: "PC").waitForExistence(timeout: 5), "the Mac is in use, and the PC can be picked")
+        app.navigationBars["Addresses"].buttons.firstMatch.tap()
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]), "still on Conductor")
+        XCTAssertTrue(text(app, containing: "The login bug is fixed and ready.").exists)
+
+        // As the real one does it: the list names another chat first, then everything is told anew.
+        let own: [String: Any] = ["type": "conductor", "chat": "k9", "home": ["machine": "bbbb2222", "name": "Mac mini", "here": true, "online": true],
+                                  "computers": [], "needs": [], "working": [], "background": [], "done": []]
+        try call("_push", own, on: mac)
+        let changes: [String: Any] = ["chats": [["chat": "k9", "title": "Conductor", "conductor": true, "pinned": true, "busy": false, "history_id": "m9"]],
+                                      "history": ["k9": [["role": "user", "text": "Hello again"], ["role": "assistant", "text": "Back on the Mac alone."]]], "agents": [:]]
+        var alone = aloneScene("Mac mini", "bbbb2222", changes)
+        alone["conductor"] = own
+        try call("_scene", alone, on: mac)
+        try call("_push", ["type": "hello"], on: mac)
+        XCTAssertTrue(text(app, containing: "Back on the Mac alone.").waitForExistence(timeout: 10), "its own Conductor, where the other was")
+        app.buttons["Chats"].tap()
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-row"]))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'")).count, 1)
+    }
+
+    /// From the offer in Activity: what it means is said before anything is sent, a computer that is too old or won't yet
+    /// says so and can be tried again, and then what joined is named.
+    func testComputersAreLinkedFromTheOfferInActivity() throws {
+        let mac = try secondComputer()
+        let why = "Mac mini runs a job for Conductor. Let it finish first."
+        try call("_scene", aloneScene("PC", "aaaa1111", ["joins": ["machine": "bbbb2222", "places": 12, "decisions": 3], "refuse": ["link": why]]))
+        try call("_scene", conductorScene(["name": "Mac mini", "machine": "bbbb2222"]), on: mac)   // a Vision from before this
+        let app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        app.buttons["conductor-strip"].tap()
+        XCTAssertTrue(text(app, containing: "Let Conductor work on Mac mini too").waitForExistence(timeout: 5))
+        shoot(app, "conductor-offer")
+        app.buttons["Set it up"].tap()
+
+        let agreed = app.staticTexts["conductor-agreement"]
+        XCTAssertTrue(agreed.waitForExistence(timeout: 5))
+        XCTAssertTrue(agreed.label.hasPrefix("Conductor on PC can then start work, run commands and read files on Mac mini"), agreed.label)
+        let link = app.buttons["conductor-link"]
+        XCTAssertEqual(link.label, "Link Mac mini")
+        shoot(app, "conductor-link")
+        XCTAssertTrue(try sent("_conductor_link").isEmpty, "nothing before the user says so")
+        link.tap()
+        XCTAssertTrue(anything(app, containing: "Update Vision on Mac mini first.").waitForExistence(timeout: 10))
+        XCTAssertTrue(try sent("_conductor_link").isEmpty)
+
+        try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
+        XCTAssertEqual(link.label, "Try again")
+        link.tap()
+        XCTAssertTrue(anything(app, containing: why).waitForExistence(timeout: 10), "the computer's own words")
+        shoot(app, "conductor-link-refused")
+        link.tap()
+        XCTAssertTrue(anything(app, containing: "12 projects and 3 decisions from Mac mini").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Unlink Mac mini"].waitForExistence(timeout: 5), "and it is one of its computers")
+        shoot(app, "conductor-linked")
+        let asked = try sent("_conductor_link")
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(asked.last?["token"] as? String, "fake")
+        XCTAssertEqual(asked.last?["name"] as? String, "Mac mini")
+        XCTAssertEqual(asked.last?["urls"] as? [String], ["https://mac-mini.example", "http://192.0.2.7:8787"], "none that only works on the Mac itself")
+
+        app.navigationBars["Computers"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Let Conductor work on Mac mini too"].exists, "nothing left to offer")
+    }
+
+    /// From Settings, with Conductor to live on the other computer: that one is asked, with the key of the one in use.
+    func testComputersAreLinkedFromSettingsOnTheOtherOne() throws {
+        let mac = try secondComputer()
+        try call("_scene", aloneScene("PC", "aaaa1111"))
+        try call("_scene", aloneScene("Mac mini", "bbbb2222", ["joins": ["machine": "aaaa1111", "places": 2]]), on: mac)
+        let app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
+        openAddresses(app)
+        let row = app.buttons["conductor-computers"]
+        XCTAssertTrue(waitUntilHittable(row))
+        row.tap()
+        XCTAssertTrue(text(app, containing: "Where should Conductor live?").waitForExistence(timeout: 5))
+        XCTAssertTrue(onScreen(app.buttons.matching(NSPredicate(format: "label == 'PC'"))).isSelected, "the one in use, unless another is picked")
+        onScreen(app.buttons.matching(NSPredicate(format: "label == 'Mac mini'"))).tap()
+        let agreed = app.staticTexts["conductor-agreement"]
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'Conductor on Mac mini can then start work, run commands and read files on PC'"), evaluatedWith: agreed)
+        waitForExpectations(timeout: 5)
+        shoot(app, "conductor-settings")
+        app.buttons["conductor-link"].tap()
+        XCTAssertTrue(anything(app, containing: "2 projects from PC").waitForExistence(timeout: 10))
+        let asked = (try call("_frames", on: mac) as? [[String: Any]] ?? []).first { $0["type"] as? String == "_conductor_link" }
+        XCTAssertEqual(asked?["name"] as? String, "PC")
+        XCTAssertEqual(asked?["token"] as? String, "fake")
+        XCTAssertTrue(try sent("_conductor_link").isEmpty, "not asked of the one in use")
+    }
+
+    /// A computer is let go: asked once, a refusal says why, and then each has its own again.
+    func testAComputerIsUnlinked() throws {
+        let mac = try secondComputer()
+        try call("_scene", sharedScene(["refuse": ["unlink": "Mac mini is just merging something. Try again when it is done."]]))
+        try call("_scene", sharedScene(onMac: true), on: mac)
+        let app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
+        openAddresses(app)
+        let row = app.buttons["conductor-computers"]
+        XCTAssertTrue(waitUntilHittable(row))
+        XCTAssertTrue(row.label.contains("Works on PC and Mac mini"), row.label)
+        row.tap()
+        func unlink() {
+            app.buttons["Unlink Mac mini"].tap()
+            let asks = app.alerts["Unlink Mac mini?"]
+            XCTAssertTrue(asks.waitForExistence(timeout: 5))
+            asks.buttons["Unlink"].tap()
+        }
+        XCTAssertTrue(app.buttons["Unlink Mac mini"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Unlink PC"].exists, "Conductor lives there")
+        shoot(app, "conductor-computers")
+        unlink()
+        XCTAssertTrue(anything(app, containing: "Mac mini is just merging something. Try again when it is done.").waitForExistence(timeout: 10))
+        unlink()
+        XCTAssertTrue(text(app, containing: "Where should Conductor live?").waitForExistence(timeout: 10))
+        XCTAssertEqual(try sent("_conductor_unlink").compactMap { $0["machine"] as? String }, ["bbbb2222", "bbbb2222"])
+    }
+
+    /// What is on a computer that is off: its buttons are off too and it says why. A job that hasn't begun there can be closed.
+    func testAJobOnAComputerThatIsOffWaitsForIt() throws {
+        let now = Date().timeIntervalSince1970
+        let away: [String: Any] = mini.merging(["away": true]) { $1 }
+        let merge: [String: Any] = ["id": "job:k0/a1", "place": "Website", "title": "Login bug", "state": "merge", "at": now - 60,
+                                    "line": "Ready to merge once Mac mini is back", "files": ["n": 2, "added": 18, "removed": 4]].merging(away) { $1 }
+        let waits: [String: Any] = ["id": "job:k0/a2", "place": "Notes", "title": "Faster search", "state": "queued", "began": now - 60,
+                                    "line": "Waits for Mac mini to be back"].merging(away) { $1 }
+        let agents: [String: Any] = ["k0/a2": ["title": "Faster search", "state": "working", "queued": true, "task": "Make search answer as you type."]]
+        try call("_scene", sharedScene(macOnline: false, ["agents": agents], board: ["needs": [merge], "working": [waits], "background": [], "done": []], cards: [merge]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = conductorCard(app, "Website · Mac mini: Login bug")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertFalse(card.buttons["Merge"].isEnabled)
+        XCTAssertFalse(card.buttons["See the changes"].isEnabled)
+        XCTAssertTrue(card.buttons["Not yet"].isEnabled, "that is between the user and Conductor")
+        XCTAssertTrue(anything(app, containing: "Ready to merge once Mac mini is back").exists)
+        shoot(app, "conductor-away-card")
+
+        app.buttons["conductor-strip"].tap()
+        let row = inSight(app, containing: "Faster search")
+        XCTAssertTrue(row.label.contains("Waits for Mac mini to be back"), row.label)
+        shoot(app, "conductor-away-activity")
+        row.tap()
+        let close = app.buttons["Close the job"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Stop"].exists && app.buttons["Stop"].isHittable, "it isn't at work, so there is nothing to stop")
+        XCTAssertFalse(app.descendants(matching: .any)["conductor-tell"].firstMatch.isEnabled, "nobody there to tell")
+        shoot(app, "conductor-away-job")
+        close.tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_agent_close" }?["agent"] as? String, "a2")
+    }
+
+    /// Conductor lives on a computer the one in use can't reach: the row and the chat say so, and a message stays in the
+    /// composer. Once it is back, so is the chat.
+    func testConductorSaysThatItsComputerCannotBeReached() throws {
+        let words = "Mac mini can't be reached right now, and Conductor is there."
+        func home(_ online: Bool) -> [String: Any] {
+            let it: [String: Any] = ["machine": "bbbb2222", "name": "Mac mini", "here": false, "online": online]
+            let computers: [[String: Any]] = [["machine": "bbbb2222", "name": "Mac mini", "home": true, "online": online, "trouble": "", "places": 1],
+                                              ["machine": "aaaa1111", "name": "PC", "home": false, "online": true, "trouble": "", "places": 2]]
+            return ["home": it, "computers": computers]
+        }
+        try call("_scene", conductorScene(["name": "PC", "machine": "aaaa1111"], board: home(false)))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(app.descendants(matching: .any)["conductor-away-bar"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(anything(app, containing: words).exists)
+        let input = app.textViews["messageInput"]
+        input.tap()
+        input.typeText("How far are you?")
+        app.buttons["Send"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(input.value as? String, "How far are you?", "kept for when it can be sent")
+        XCTAssertNil(try frame(timeout: 1) { ($0["text"] as? String)?.contains("How far") ?? false })
+        input.clearText()
+        shoot(app, "conductor-unreachable")
+        app.buttons["Chats"].tap()
+        let row = app.buttons["conductor-row"]
+        XCTAssertTrue(waitUntilHittable(row))
+        XCTAssertTrue(row.label.contains("Mac mini can't be reached") && !row.label.contains("need"), row.label)
+        shoot(app, "conductor-unreachable-row")
+        row.tap()
+
+        var back = home(true)
+        back["type"] = "conductor"
+        try call("_push", back)
+        XCTAssertTrue(app.descendants(matching: .any)["conductor-away-bar"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(text(app, containing: "The login bug is fixed and ready.").waitForExistence(timeout: 10), "read as soon as it can be")
+    }
+
+    /// The offer is put away once and for all. A Vision from before this is never offered anything, in Activity or Settings.
+    func testTheOfferToLinkIsPutAwayAndAnOlderVisionHasNone() throws {
+        let mac = try secondComputer()
+        func activity(_ app: XCUIApplication) {
+            XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+            app.buttons["conductor-strip"].tap()
+            XCTAssertTrue(app.staticTexts["Working"].waitForExistence(timeout: 5))
+        }
+        let offer = "Let Conductor work on Mac mini too"
+        try call("_scene", aloneScene("PC", "aaaa1111"))
+        try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
+        var app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
+        activity(app)
+        XCTAssertTrue(text(app, containing: offer).waitForExistence(timeout: 5))
+        app.descendants(matching: .any)["conductor-offer"].firstMatch.buttons["Don't offer this again"].tap()   // the drawer's line has one too
+        XCTAssertTrue(text(app, containing: offer).waitForNonExistence(timeout: 5))
+        app.terminate()
+        app = launch(["--no-push", "-activeChatID", "k0"] + alsoPaired(mac))
+        activity(app)
+        XCTAssertFalse(text(app, containing: offer).exists, "for good")
+        app.terminate()
+
+        try call("_scene", conductorScene(["name": "PC", "machine": "aaaa1111"]))
+        app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
+        activity(app)
+        XCTAssertFalse(text(app, containing: offer).exists)
+        app.terminate()
+        app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
+        openAddresses(app)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(app.buttons["conductor-computers"].exists)
+    }
+
+    /// For those who never open Activity: a line under Conductor's row in the drawer. Looked into once it is gone, and Activity
+    /// keeps the offer; put away, it is gone from both.
+    func testTheLineUnderConductorLeadsToLinking() throws {
+        let mac = try secondComputer()
+        try call("_scene", aloneScene("PC", "aaaa1111"))
+        try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
+        var app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
+        let line = { app.buttons["conductor-offer-line"] }, offer = "Let Conductor work on Mac mini too"
+        func drawer() {
+            XCTAssertTrue(app.buttons["conductor-strip"].waitForExistence(timeout: 10))
+            app.buttons["Chats"].tap()
+            XCTAssertTrue(waitUntilHittable(app.buttons["conductor-row"]))
+        }
+        drawer()
+        XCTAssertTrue(waitUntilHittable(line()))
+        XCTAssertEqual(line().label, "Use one Conductor for all your computers")
+        XCTAssertGreaterThanOrEqual(line().frame.minY, app.buttons["conductor-row"].frame.maxY)
+        XCTAssertLessThan(line().frame.height, 40, "on one line")
+        shoot(app, "conductor-line")
+        line().tap()
+        XCTAssertTrue(text(app, containing: "Where should Conductor live?").waitForExistence(timeout: 5))
+        app.navigationBars["Computers"].buttons.firstMatch.tap()
+        XCTAssertTrue(text(app, containing: offer).waitForExistence(timeout: 5), "Activity still has it")
+        app.terminate()
+        app = launch(["--no-push", "-activeChatID", "k0"] + alsoPaired(mac))
+        drawer()
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(line().exists, "it has done its work")
+        app.terminate()
+
+        app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
+        drawer()
+        XCTAssertTrue(waitUntilHittable(line()))
+        app.buttons["Don't offer this again"].firstMatch.tap()
+        XCTAssertTrue(line().waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["conductor-row"].isHittable, "only the line went")
+        app.terminate()
+        app = launch(["--no-push", "-activeChatID", "k0"] + alsoPaired(mac))
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        app.buttons["conductor-strip"].tap()
+        XCTAssertTrue(app.staticTexts["Working"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(text(app, containing: offer).exists, "nor does Activity offer it")
+    }
+
+    /// A second computer was scanned, which is when this first matters: Addresses asks there and then, once.
+    func testScanningAnotherComputerAsksForOneConductor() throws {
+        let mac = try secondComputer()
+        try call("_scene", aloneScene("PC", "aaaa1111"))
+        try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
+        let app = launch(["--no-push", "--open", "settings", "--offer-linking", "-savedConnections", "<5b5d>",
+                          "--scan", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\", \"machine\": \"bbbb2222\"}"])
+        openAddresses(app)
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "one computer is nothing to ask about")
+        onScreen(app.buttons.matching(identifier: "Scan pairing code")).tap()
+        let ask = app.alerts.firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 15))
+        XCTAssertEqual(ask.label, "Use one Conductor for Mac mini and PC?")
+        shoot(app, "conductor-ask")
+        ask.buttons["Not now"].tap()
+        XCTAssertTrue(ask.waitForNonExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "asked once")
+        XCTAssertTrue(app.navigationBars["Addresses"].exists)
+    }
+
+    /// The same for one typed in by hand, which doesn't switch to it; yes leads to the page where it is set up.
+    func testTypingInAnotherComputerAsksForOneConductor() throws {
+        let mac = try secondComputer()
+        try call("_scene", aloneScene("PC", "aaaa1111"))
+        try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
+        let app = launch(["--no-push", "--open", "settings", "--offer-linking", "-savedConnections", "<5b5d>"])
+        openAddresses(app)
+        onScreen(app.buttons.matching(identifier: "Enter address manually")).tap()
+        let address = app.textFields["https://vision.example.com"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap()
+        address.typeText(mac.absoluteString)
+        app.textFields["Access key"].tap()
+        app.textFields["Access key"].typeText("fake")
+        onScreen(app.buttons.matching(identifier: "Save")).tap()
+        let ask = app.alerts.firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 15))
+        XCTAssertTrue(ask.label.hasPrefix("Use one Conductor for PC and "), ask.label)
+        ask.buttons["Set it up"].tap()
+        XCTAssertTrue(text(app, containing: "Where should Conductor live?").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Conductor"].exists)
+    }
+
+    /// A Vision from before Conductor: no row, no strip, no switch, and everything else as it was.
+    func testAVisionWithoutConductorShowsNoneOfIt() throws {
+        try call("_scene", ["chats": [["chat": "c2", "title": "Footer ideas", "busy": false, "history_id": "h2"]],
+                            "history": ["c2": [["role": "user", "text": "Ideas for a footer"], ["role": "assistant", "text": "Three plain columns."]]]])
+        var app = launch(["--no-push", "-activeChatID", "c2"])
+        XCTAssertTrue(text(app, containing: "Three plain columns.").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["conductor-strip"].exists)
+        app.buttons["Chats"].tap()
+        XCTAssertTrue(waitUntilHittable(app.buttons["Library"].firstMatch))
+        XCTAssertFalse(app.buttons["conductor-row"].exists)
+        app.terminate()
+        app = launch(["--no-push", "--open", "notifications"])
+        XCTAssertTrue(app.switches.matching(NSPredicate(format: "label CONTAINS 'Reminders'")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.switches.matching(NSPredicate(format: "label CONTAINS 'Conductor'")).firstMatch.exists)
+    }
+
+    /// Its screens in light, in dark and in the largest type, for looking at (/tmp/conductor-<look>-….png): twenty jobs,
+    /// a title that runs on, and in every look a Merge that can be reached and tapped.
+    /// (The switch to dark does nothing on some Macs: for dark pictures, `xcrun simctl ui <id> appearance dark` from outside.)
+    func testConductorsScreensInEveryLook() throws {
+        let now = Date().timeIntervalSince1970
+        let title = "Rework how the shopping list is put together when two recipes ask for the same thing"
+        var many: [[String: Any]] = []
+        for i in 0..<18 {
+            let queued = i > 14
+            var job: [String: Any] = ["id": "job:k0/w\(i)", "kind": "job", "mine": true, "chat": "k0", "agent": "w"]
+            job["place"] = i % 3 == 0 ? "Recipes app" : "Notes"
+            job["title"] = i == 0 ? title : "Job number \(i)"
+            job["state"] = queued ? "queued" : "working"
+            job["line"] = queued ? "Waiting its turn" : "Reading list.py"
+            job["began"] = now - Double(i * 400)
+            many.append(job)
+        }
+        let looks: [(name: String, style: XCUIDevice.Appearance, extra: [String])] = [
+            ("light", .light, []), ("dark", .dark, []),
+            ("large", .light, ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]),
+        ]
+        defer { XCUIDevice.shared.appearance = .light }
+        for look in looks {
+            XCUIDevice.shared.appearance = look.style
+            try call("_scene", conductorScene(["refuse": ["merge": "the folder has changes of its own"]]))
+            let app = launch(["--no-push", "-activeChatID", "k0"] + look.extra)
+            let strip = app.buttons["conductor-strip"]
+            XCTAssertTrue(waitUntilHittable(strip), look.name)
+            Thread.sleep(forTimeInterval: 1)
+            shoot(app, "conductor-\(look.name)-chat")
+            let merge = app.buttons["Merge"].firstMatch
+            // Under the title and the strip it counts as hittable, but a tap there isn't one on it.
+            func inTheClear() -> Bool { merge.isHittable && merge.frame.minY > strip.frame.maxY }
+            for _ in 0..<4 where !inTheClear() { app.swipeDown(velocity: .slow) }
+            XCTAssertTrue(inTheClear(), "\(look.name): Merge can be reached")
+            merge.tap()
+            XCTAssertTrue(app.staticTexts["Not merged: the folder has changes of its own."].waitForExistence(timeout: 8), look.name)
+            strip.tap()
+            XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 1)
+            shoot(app, "conductor-\(look.name)-activity")
+            inSight(app, containing: "Website: Login bug").tap()
+            XCTAssertTrue(app.descendants(matching: .any)["conductor-job-state"].firstMatch.waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 1)
+            shoot(app, "conductor-\(look.name)-job")
+            app.buttons["Close"].firstMatch.tap()
+            try call("_push", ["type": "conductor", "chat": "k0", "counts": ["needs": 0, "working": 18], "needs": [],
+                               "working": many, "background": [], "done": []])
+            XCTAssertTrue(waitUntilHittable(strip))
+            strip.tap()
+            XCTAssertTrue(button(app, containing: "Rework how the shopping list").waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 1)
+            shoot(app, "conductor-\(look.name)-twenty")
+            app.buttons["Close"].firstMatch.tap()
+            app.buttons["Chats"].tap()
+            XCTAssertTrue(waitUntilHittable(app.buttons["conductor-row"]))
+            Thread.sleep(forTimeInterval: 1)
+            shoot(app, "conductor-\(look.name)-drawer")
+            app.terminate()
+        }
     }
 
     /// How long switching into a heavy chat takes, from the drawer tap until its whole transcript is drawn and the

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tauri::menu::{Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -29,15 +30,44 @@ struct Pairing {
     token: String,
     #[serde(default)]
     name: String,
+    /// Which install it is, in its own words (`machine` in its hello): the same whichever address it is reached at.
+    #[serde(default)]
+    machine: String,
 }
 
-#[derive(Default)]
 struct Link {
     pairing: Mutex<Option<Pairing>>,
     outbox: Mutex<Option<mpsc::UnboundedSender<String>>>,
     /// Bumped on every (re)connect or unpair: a socket task from an older one stops.
     generation: AtomicU64,
     http: reqwest::Client,
+}
+
+impl Default for Link {
+    /// The client notices a computer that has gone (asleep, off the network) while a long answer is waited for.
+    fn default() -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(ANSWER_WAIT)
+            .tcp_keepalive(Duration::from_secs(30))
+            .build()
+            .unwrap_or_default();
+        Self { pairing: Default::default(), outbox: Default::default(), generation: Default::default(), http }
+    }
+}
+
+const ANSWER_WAIT: Duration = Duration::from_secs(60);
+/// What Vision gives git for a merge (GIT_LONG_S in vision/runs.py), and a little for its answer.
+const MERGE_WAIT: Duration = Duration::from_secs(31 * 60);
+
+/// How long an answer may take. A merge has a big repository or its hooks to wait for, and mustn't look failed meanwhile.
+fn answer_wait(method: &reqwest::Method, path: &str) -> Duration {
+    if method == reqwest::Method::POST && path.ends_with("/merge") { MERGE_WAIT } else { ANSWER_WAIT }
+}
+
+/// Vision's no, as the page gets it: the status code, and its own words (`errorOf` in http.ts).
+fn refused(code: u16, data: &Value) -> Value {
+    let detail = data.get("detail").and_then(Value::as_str).filter(|d| !d.is_empty());
+    json!({ "status": code, "detail": detail.map_or_else(|| format!("HTTP {code}"), str::to_string) })
 }
 
 fn normalize(address: &str) -> Option<String> {
@@ -120,6 +150,20 @@ fn save_computers(app: &AppHandle, all: &Computers) -> Result<(), String> {
     Ok(())
 }
 
+/// Keep which install answers at a saved address, once it has said so (`hello` is its greeting, or its `GET /health`).
+/// On the main thread, where the commands that change the list run.
+fn learn_machine(app: &AppHandle, url: &str, hello: &Value) {
+    let Some(machine) = hello.get("machine").and_then(Value::as_str).filter(|m| !m.is_empty()) else { return };
+    let (app, url, machine) = (app.clone(), url.to_string(), machine.to_string());
+    let _ = app.clone().run_on_main_thread(move || {
+        let mut all = load_computers(&app);
+        if let Some(known) = all.find_mut(&url).filter(|p| p.machine != machine) {
+            known.machine = machine;
+            let _ = save_computers(&app, &all);
+        }
+    });
+}
+
 /// The computer this window talks to now.
 fn load_pairing(app: &AppHandle) -> Option<Pairing> {
     load_computers(app).current().cloned()
@@ -180,6 +224,7 @@ async fn run_socket(app: AppHandle, pairing: Pairing, generation: u64, mut outbo
                             if frame.get("type").and_then(Value::as_str) == Some("hello") {
                                 wait = 1;
                                 status(&app, "online", "");
+                                learn_machine(&app, &pairing.url, &frame);
                             }
                             let _ = app.emit("frame", frame);
                         }
@@ -228,7 +273,7 @@ fn saved(app: AppHandle) -> Option<Value> {
 #[tauri::command]
 fn computers(app: AppHandle) -> Value {
     let all = load_computers(&app);
-    json!(all.list.iter().map(|p| json!({"url": p.url, "name": p.name, "current": p.url == all.current})).collect::<Vec<_>>())
+    json!(all.list.iter().map(|p| json!({"url": p.url, "name": p.name, "machine": p.machine, "current": p.url == all.current})).collect::<Vec<_>>())
 }
 
 /// Talk to another saved computer instead.
@@ -313,7 +358,7 @@ fn pair(app: AppHandle, url: String, token: String, name: Option<String>) -> Res
             known.clone()
         }
         None => {
-            let p = Pairing { url: url.clone(), token, name: name.unwrap_or_default() };
+            let p = Pairing { url: url.clone(), token, name: name.unwrap_or_default(), machine: String::new() };
             all.list.push(p.clone());
             p
         }
@@ -346,7 +391,7 @@ fn send(link: State<'_, Link>, frame: Value) -> Result<(), String> {
     tx.send(frame.to_string()).map_err(|_| "Not connected.".to_string())
 }
 
-/// One HTTP call to the paired Vision; the JSON it answers, or its `detail` as the error.
+/// One HTTP call to the paired Vision: the JSON it answers. The error is its no (`refused`), or a string when none came.
 #[tauri::command]
 async fn http(
     link: State<'_, Link>,
@@ -354,14 +399,89 @@ async fn http(
     path: String,
     query: Option<HashMap<String, String>>,
     body: Option<Value>,
-) -> Result<Value, String> {
+) -> Result<Value, Value> {
     let pairing = link.pairing.lock().unwrap().clone().ok_or("Not paired.")?;
+    call(&link.http, &pairing, &method, &path, query, body).await
+}
+
+/// `http` to a saved computer by its address, whichever one the window talks to.
+#[tauri::command]
+async fn computer_http(
+    app: AppHandle,
+    link: State<'_, Link>,
+    url: String,
+    method: String,
+    path: String,
+    query: Option<HashMap<String, String>>,
+    body: Option<Value>,
+) -> Result<Value, Value> {
+    let pairing = saved_computer(&app, &url)?;
+    let answer = call(&link.http, &pairing, &method, &path, query, body).await?;
+    if path == "health" {
+        learn_machine(&app, &url, &answer);
+    }
+    Ok(answer)
+}
+
+/// Let the Conductor of one saved computer (`home`) work on another (`other`) too: what the first answers, as from `http`.
+/// The other's key goes from here to there and never to the page.
+#[tauri::command]
+async fn link_computer(app: AppHandle, link: State<'_, Link>, home: String, other: String) -> Result<Value, Value> {
+    link_computers(&link.http, &saved_computer(&app, &home)?, &saved_computer(&app, &other)?).await
+}
+
+fn saved_computer(app: &AppHandle, url: &str) -> Result<Pairing, String> {
+    load_computers(app).list.into_iter().find(|p| p.url == url).ok_or("That computer isn't saved here.".into())
+}
+
+/// Ask `other` where it can be reached, then `home` to link it there. When either gives no answer the error says which
+/// (`silent`), for the page has the names.
+async fn link_computers(client: &reqwest::Client, home: &Pairing, other: &Pairing) -> Result<Value, Value> {
+    let silent = |who: &'static str| move |e: Value| if e.is_object() { e } else { json!({ "silent": who, "detail": e }) };
+    let pairing = call(client, other, "GET", "pairing", None, None).await.map_err(silent("other"))?;
+    let own = |key: &str| pairing.get(key).and_then(Value::as_str).unwrap_or_default();
+    let urls = reachable([other.url.as_str(), own("url"), own("local")]);
+    if urls.is_empty() {
+        return Err(json!({ "silent": "address" }));
+    }
+    let mut body = json!({ "urls": urls, "token": other.token });
+    if !other.name.is_empty() {
+        body["name"] = json!(other.name);
+    }
+    call(client, home, "POST", "conductor/computers", None, Some(body)).await.map_err(silent("home"))
+}
+
+/// The addresses another computer can reach: none that mean "this very computer", and each once.
+fn reachable<'a>(addresses: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for address in addresses {
+        let Some(url) = normalize(address) else { continue };
+        let Some(host) = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_lowercase())) else { continue };
+        let itself = host.parse::<std::net::IpAddr>().map_or(host == "localhost" || host.ends_with(".localhost"), |ip| {
+            ip.is_loopback() || ip.is_unspecified()
+        });
+        if !itself && !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out
+}
+
+/// One HTTP call to a Vision with its key: the JSON it answers, its no (`refused`), or a string when no answer came.
+async fn call(
+    client: &reqwest::Client,
+    pairing: &Pairing,
+    method: &str,
+    path: &str,
+    query: Option<HashMap<String, String>>,
+    body: Option<Value>,
+) -> Result<Value, Value> {
     let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes()).map_err(|e| e.to_string())?;
-    let mut req = link
-        .http
+    let wait = answer_wait(&method, path);
+    let mut req = client
         .request(method, format!("{}/{}", pairing.url, path.trim_start_matches('/')))
         .bearer_auth(&pairing.token)
-        .timeout(Duration::from_secs(60));
+        .timeout(wait);
     if let Some(query) = query {
         req = req.query(&query);
     }
@@ -372,8 +492,7 @@ async fn http(
     let code = resp.status();
     let data: Value = resp.json().await.unwrap_or(Value::Null);
     if !code.is_success() {
-        let detail = data.get("detail").and_then(Value::as_str).unwrap_or("");
-        return Err(if detail.is_empty() { format!("HTTP {}", code.as_u16()) } else { detail.to_string() });
+        return Err(refused(code.as_u16(), &data));
     }
     Ok(data)
 }
@@ -685,6 +804,8 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let search = item("search", "Search Chats", "CmdOrCtrl+K")?;
     let find = item("find", "Find in Chat", "CmdOrCtrl+F")?;
     let sidebar = item("toggle_sidebar", "Toggle Sidebar", "CmdOrCtrl+B")?;
+    // Off until the page says this Vision has one (`set_conductor`).
+    let conductor = MenuItemBuilder::with_id("conductor", "Conductor").accelerator("CmdOrCtrl+J").enabled(false).build(app)?;
     let board = item("agents", "All Activity", "CmdOrCtrl+Shift+A")?;
     let coming = item("scheduled", "Coming Up", "CmdOrCtrl+Shift+L")?;
     let usage = item("usage", "Usage", "CmdOrCtrl+Shift+U")?;
@@ -694,7 +815,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
     let mut file = SubmenuBuilder::new(app, "File").item(&new_chat).separator().item(&connect);
     let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().separator().item(&find).build()?;
-    let view = SubmenuBuilder::new(app, "View").item(&board).item(&coming).item(&usage).separator().item(&sidebar).item(&search).separator().fullscreen().build()?;
+    let view = SubmenuBuilder::new(app, "View").item(&conductor).item(&board).item(&coming).item(&usage).separator().item(&sidebar).item(&search).separator().fullscreen().build()?;
     let chat = SubmenuBuilder::new(app, "Chat").item(&model).item(&stop).separator().item(&terminal).build()?;
     let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?;
 
@@ -1020,11 +1141,12 @@ fn install_kind() -> &'static str {
 }
 
 /// Whether closing the window leaves Vision in the tray (Settings; on unless switched off), and the tray's
-/// status line, when there is a tray to keep it in.
+/// status line and activity item, when there is a tray to keep them in.
 struct Tray {
     keep: AtomicBool,
     present: AtomicBool,
     status: Mutex<Option<MenuItem<tauri::Wry>>>,
+    board: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
 
 fn show_window(app: &AppHandle) {
@@ -1032,6 +1154,16 @@ fn show_window(app: &AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+    }
+}
+
+/// What an item of the tray's menu has the page do. "activity" only ever shows it: whoever picks it here can't see whether
+/// it is on screen already, so it isn't the menu bar's and the shortcut's "agents", which puts it away again.
+fn tray_action(id: &str) -> Option<&'static str> {
+    match id {
+        "tray_new_chat" => Some("new_chat"),
+        "tray_agents" => Some("activity"),
+        _ => None,
     }
 }
 
@@ -1052,10 +1184,13 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     builder
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray_show" => show_window(app),
-            "tray_new_chat" => { show_window(app); let _ = app.emit("menu", "new_chat"); }
-            "tray_agents" => { show_window(app); let _ = app.emit("menu", "agents"); }
             "tray_quit" => app.exit(0),
-            _ => {}
+            id => {
+                if let Some(action) = tray_action(id) {
+                    show_window(app);
+                    let _ = app.emit("menu", action);
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
@@ -1065,6 +1200,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
         .build(app)?;
     let state = app.state::<Tray>();
     *state.status.lock().unwrap() = Some(status);
+    *state.board.lock().unwrap() = Some(board);
     state.present.store(true, Ordering::SeqCst);
     Ok(())
 }
@@ -1079,6 +1215,27 @@ fn set_tray_status(app: AppHandle, tray: State<'_, Tray>, text: String) {
     if let Some(icon) = app.tray_by_id("vision") {
         let _ = icon.set_tooltip(Some(if text.is_empty() { "Vision".to_string() } else { format!("Vision · {text}") }));
     }
+}
+
+/// Whether the Vision this window talks to has a Conductor: then its menu item works, and what was All Activity is the
+/// panel beside its chat.
+#[tauri::command]
+fn set_conductor(app: AppHandle, tray: State<'_, Tray>, on: bool) {
+    let label = if on { "Activity" } else { "All Activity" };
+    if let Some(item) = menu_item(&app, "conductor") {
+        let _ = item.set_enabled(on);
+    }
+    if let Some(item) = menu_item(&app, "agents") {
+        let _ = item.set_text(label);
+    }
+    if let Some(item) = tray.board.lock().unwrap().as_ref() {
+        let _ = item.set_text(label);
+    }
+}
+
+/// An item of the menu bar, by its id.
+fn menu_item(app: &AppHandle, id: &str) -> Option<MenuItem<tauri::Wry>> {
+    app.menu()?.items().ok()?.iter().find_map(|m| m.as_submenu()?.get(id)?.as_menuitem().cloned())
 }
 
 /// Settings' "Keep running in the tray": whether closing the window only hides it.
@@ -1099,7 +1256,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(Link::default())
         .manage(dictation::Session::default())
-        .manage(Tray { keep: AtomicBool::new(true), present: AtomicBool::new(false), status: Mutex::new(None) })
+        .manage(Tray { keep: AtomicBool::new(true), present: AtomicBool::new(false), status: Mutex::new(None), board: Mutex::new(None) })
         .on_window_event(|window, event| {
             // Closed with a tray to go to, the window only hides: replies, agents and their notifications go on.
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -1128,9 +1285,12 @@ pub fn run() {
             if let Err(e) = tray(app.handle()) {
                 eprintln!("no tray icon: {e}");
             }
+            // A click on a notification brings the window up; the page opens the chat it was about (main.ts).
+            let handle = app.handle().clone();
+            let _ = app.notification().on_action(move |_| show_window(&handle));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, open_file, set_tray_status, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe, dictation::voice_open, dictation::voice_key])
+        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, computer_http, link_computer, appearance, upload, upload_path, paste_files, speak, fetch_bytes, open_file, set_tray_status, set_conductor, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe, dictation::voice_open, dictation::voice_key])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -1301,6 +1461,116 @@ mod tests {
         assert_eq!(percent_decode("my%20photo%C3%A9.png"), "my photoé.png");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("a%2"), "a%2");
+    }
+
+    #[test]
+    fn a_no_keeps_its_code_and_its_words() {
+        assert_eq!(refused(404, &json!({ "detail": "no agent a1" })), json!({ "status": 404, "detail": "no agent a1" }));
+        // A proxy's page, or a field that didn't fit: nothing there to read out.
+        for data in [Value::Null, json!({ "detail": "" }), json!({ "detail": [{ "msg": "Field required" }] })] {
+            assert_eq!(refused(502, &data), json!({ "status": 502, "detail": "HTTP 502" }));
+        }
+    }
+
+    #[test]
+    fn a_merge_is_waited_for_as_long_as_it_may_take() {
+        let post = reqwest::Method::POST;
+        assert!(answer_wait(&post, "chats/co/agents/a1/merge") > Duration::from_secs(1800));
+        for path in ["chats/co/agents/a1/close", "chats/co/agents/a1/tell", "merge/chats"] {
+            assert_eq!(answer_wait(&post, path), Duration::from_secs(60), "{path}");
+        }
+        assert_eq!(answer_wait(&reqwest::Method::GET, "chats/co/agents/a1/merge"), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_saved_list_from_an_older_version_still_loads() {
+        let all: Computers = serde_json::from_str(r#"{"current": "https://studio.example", "list": [{"url": "https://studio.example", "token": "k", "name": "Studio"}]}"#).unwrap();
+        assert_eq!(all.current().unwrap().machine, "", "which install it is comes with its next greeting");
+        let kept = serde_json::to_string(&Computers { list: vec![Pairing { machine: "m1".into(), ..all.list[0].clone() }], ..all }).unwrap();
+        assert_eq!(serde_json::from_str::<Computers>(&kept).unwrap().list[0].machine, "m1");
+    }
+
+    #[test]
+    fn only_addresses_another_computer_can_reach_are_passed_on() {
+        let given = [
+            "http://127.0.0.1:8765", "http://localhost:8765", "http://[::1]:8765", "http://127.1.2.3", "http://0.0.0.0:8765", "http://app.localhost",
+            "", "http://192.168.1.20:8765/", "https://tank.example.ts.net", "http://192.168.1.20:8765", "localhost.example.com",
+        ];
+        assert_eq!(reachable(given), ["http://192.168.1.20:8765", "https://tank.example.ts.net", "https://localhost.example.com"]);
+        assert!(reachable(["http://127.0.0.1:8765", ""]).is_empty());
+    }
+
+    /// A Vision that gives these answers, one per connection and in this order, and keeps what it was asked.
+    fn vision(answers: Vec<(u16, Value)>) -> (Pairing, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            answers
+                .into_iter()
+                .map(|(code, answer)| {
+                    let (mut socket, _) = server.accept().unwrap();
+                    let (mut got, mut buf) = (Vec::new(), [0; 4096]);
+                    loop {
+                        let n = socket.read(&mut buf).unwrap();
+                        got.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&got);
+                        let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                        let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()));
+                        if n == 0 || body.len() >= length.unwrap_or(0) {
+                            break;
+                        }
+                    }
+                    let answer = answer.to_string();
+                    write!(socket, "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+                    String::from_utf8(got).unwrap()
+                })
+                .collect()
+        });
+        (Pairing { url, token: "key".into(), name: String::new(), machine: String::new() }, asked)
+    }
+
+    fn linked(home: &Pairing, other: &Pairing) -> Result<Value, Value> {
+        tauri::async_runtime::block_on(link_computers(&reqwest::Client::new(), home, other))
+    }
+
+    #[test]
+    fn linking_asks_one_computer_where_it_is_and_tells_the_other() {
+        let (home, home_asked) = vision(vec![(200, json!({ "computers": [], "added": { "name": "tank", "places": 12 } }))]);
+        let (mut other, other_asked) = vision(vec![(200, json!({ "url": "https://tank.example.ts.net", "local": "http://192.168.1.20:8765" }))]);
+        other.token = "its key".into();
+        other.name = "tank".into();
+        assert_eq!(linked(&home, &other).unwrap()["added"]["places"], 12);
+        let asked = &other_asked.join().unwrap()[0];
+        assert!(asked.starts_with("GET /pairing ") && asked.contains("Bearer its key"), "{asked}");
+        let asked = &home_asked.join().unwrap()[0];
+        let (head, body) = asked.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /conductor/computers ") && head.contains("Bearer key"), "{head}");
+        let body: Value = serde_json::from_str(body).unwrap();
+        // Not the address it was asked at: 127.0.0.1 is the first computer itself to the first computer.
+        assert_eq!(body, json!({ "urls": ["https://tank.example.ts.net", "http://192.168.1.20:8765"], "token": "its key", "name": "tank" }));
+    }
+
+    #[test]
+    fn linking_passes_a_no_on_and_says_who_gave_no_answer() {
+        let here = json!({ "url": "https://tank.example.ts.net", "local": "" });
+        let (home, home_asked) = vision(vec![(409, json!({ "detail": "Update Vision on tank first." }))]);
+        let (other, _) = vision(vec![(200, here.clone())]);
+        assert_eq!(linked(&home, &other).unwrap_err(), json!({ "status": 409, "detail": "Update Vision on tank first." }));
+        home_asked.join().unwrap(); // and its door is closed from here on
+        let (other, _) = vision(vec![(200, here)]);
+        assert_eq!(linked(&home, &other).unwrap_err()["silent"], "home");
+        assert_eq!(linked(&other, &home).unwrap_err()["silent"], "other");
+        // It listens to its own computer only.
+        let (other, _) = vision(vec![(200, json!({ "url": "http://127.0.0.1:8765", "local": "" }))]);
+        assert_eq!(linked(&home, &other).unwrap_err()["silent"], "address");
+    }
+
+    #[test]
+    fn the_tray_only_ever_shows_activity() {
+        assert_eq!(tray_action("tray_agents"), Some("activity"));
+        assert_eq!(tray_action("tray_new_chat"), Some("new_chat"));
+        assert_eq!(tray_action("tray_status"), None);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 // in one of its own. An older server still lists its scouts' check-ins (kind `checkin`): they're left out here.
 // main.ts hands in `scheduled` frames.
 
+import { flipped } from "./motion";
 import { icon } from "./icons";
 import { Json, el } from "./render";
 
@@ -124,6 +125,7 @@ function row(t: Json): HTMLElement {
   };
   const onoff = el("button", "toggle" + (t.enabled ? " on" : ""));
   onoff.setAttribute("role", "switch");
+  flipped(`sched:${t.id}`, !!t.enabled, onoff);
   onoff.title = t.enabled ? "On: switch off to pause it" : "Paused: switch on to resume it";
   onoff.onclick = async () => {
     try { await host.http("POST", "scheduled", undefined, { ...t, enabled: !t.enabled }); await load(); } catch (e) { host.toast(String(e)); }
@@ -141,7 +143,7 @@ function row(t: Json): HTMLElement {
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]; // the server's weekday: Monday = 0
 
 /** "Every day at 8:30 AM", "Weekdays at 7:00 AM", "Sundays at 6:00 PM", "Once, Oct 26 at 9:00 AM", "Every 2 hours". */
-function repeatText(t: Json): string {
+export function repeatText(t: Json): string {
   const at = clockText(t.time ?? "");
   switch (t.repeat) {
     case "daily": return `Every day at ${at}`;
@@ -160,7 +162,7 @@ function repeatText(t: Json): string {
 }
 
 /** "today at 6:00 PM, in 2 hours", "tomorrow at 7:00 AM", "Mon, Nov 3 at 8:30 AM". */
-function nextText(ts: number): string {
+export function nextText(ts: number): string {
   const at = new Date(ts * 1000);
   const now = new Date();
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);

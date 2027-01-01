@@ -1,8 +1,10 @@
 // Computers: every Vision this window is paired with (renamed, switched to, keys shown, removed), adding another,
-// and the code that pairs a phone with the current one.
+// and the code that pairs a phone with the current one (not in a browser, which is never given a key or a code).
 
 import { el } from "../render";
+import { copyText, isDesktop } from "../platform";
 import type { Page, SettingsHost } from "./index";
+import * as linking from "./linking";
 import { section, setRow } from "./ui";
 
 export const page: Page = {
@@ -28,6 +30,8 @@ export const page: Page = {
     };
     add.onclick = () => (form.length ? fold() : unfold());
     if (addNext) { addNext = false; unfold(); }
+    body.append(linking.build(host, all, () => { if (!form.length) unfold(); addRow.scrollIntoView({ block: "nearest" }); }));
+    if (!isDesktop) return;
     const current = all.find((c) => c.current);
     const name = host.machine() || (current ? host.placeName(current.url) : "");
     body.append(phoneSection(host, name || "this computer"));
@@ -80,6 +84,7 @@ async function addRows(host: SettingsHost, saved: { url: string }[], fold: () =>
     note.classList.remove("error");
     try {
       await host.pairComputer(u, k);  // Settings stays, and redraws on the new computer
+      linking.ask();
     } catch (err) {
       note.classList.add("error");
       note.textContent = String(err);
@@ -92,12 +97,13 @@ async function addRows(host: SettingsHost, saved: { url: string }[], fold: () =>
 /** One saved computer: its name, editable where it stands (click, type, Enter; Escape puts it back), where it
  *  is, and Use (or "Connected"), its key, and Remove. The name is what this window calls it, as the phone lets you
  *  name each one; kept in this window only, and clearing it goes back to the name the computer gives itself. */
-function computerRow(host: SettingsHost, c: { url: string; name: string; current: boolean }): HTMLElement {
+function computerRow(host: SettingsHost, c: { url: string; name: string; current: boolean; id?: string }): HTMLElement {
   const own = () => (c.current ? host.ownName() : "") || host.placeName(c.url);
   const input = el("input", "set-name") as HTMLInputElement;
   let saved = c.name || own();
   input.value = saved;
   input.title = "Click to rename";
+  input.disabled = !isDesktop && c.id === "local";
   input.maxLength = 60;
   input.spellcheck = false;
   input.setAttribute("aria-label", "Computer name");
@@ -128,7 +134,7 @@ function computerRow(host: SettingsHost, c: { url: string; name: string; current
   keyBtn.onclick = async () => {
     const k = await host.computerKey(c.url).catch(() => null);
     if (!k) { host.toast("There's no key saved here."); return; }
-    await navigator.clipboard.writeText(k);
+    await copyText(k);
     host.toast("Key copied.");
   };
   const remove = el("button", "chip-btn bordered danger", "Remove");
@@ -137,7 +143,8 @@ function computerRow(host: SettingsHost, c: { url: string; name: string; current
     await host.forgetComputer(c.url);
     if (!c.current) row.remove();
   };
-  buttons.append(keyBtn, remove);
+  if (isDesktop) buttons.append(keyBtn);
+  if (isDesktop || c.id !== "local") buttons.append(remove);
 
   const row = setRow("", host.placeName(c.url) === "This computer" ? "This computer" : c.url, buttons);
   row.querySelector(".set-text > div")!.replaceWith(input);

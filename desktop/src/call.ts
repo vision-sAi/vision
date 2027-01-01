@@ -10,10 +10,10 @@
 // the web view's echo canceller's to remove; where it says it has none, the call is half duplex: nothing is
 // heard while Vision talks, so there is no cutting in (Esc still stops the reply).
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./platform";
 import * as devices from "./devices";
-import { icon } from "./icons";
 import * as mic from "./mic";
+import { swapIcon } from "./motion";
 import type { Json } from "./render";
 
 type Phase = "off" | "starting" | "listening" | "transcribing" | "waiting" | "speaking";
@@ -79,6 +79,7 @@ let onset = 0, voiced = 0, quiet = 0, heardFor = 0;
 const VOICE_RATE = 24000;
 const CUSHION_S = 0.15;            // kept in hand when starting from silence, so a late frame isn't heard
 let out: AudioContext | null = null;
+let meter: AnalyserNode | null = null;  // what is playing goes through it, for how loud it is right now
 let playUntil = 0;                 // on out's clock
 let played = false;
 let generation = 0;                // stopping bumps it: a sentence still being decoded is dropped
@@ -94,6 +95,16 @@ export const silent = () => on() && silenced;
 export const chat = () => (on() ? bound : null);
 
 const speakingFor = (tail: number) => !!out && played && out.currentTime < playUntil + tail;
+
+/** How loud Vision's voice is at this moment, 0 to 1. */
+function spoken(): number {
+  if (!meter) return 0;
+  const block = new Float32Array(meter.fftSize);
+  meter.getFloatTimeDomainData(block);
+  let sum = 0;
+  for (const v of block) sum += v * v;
+  return Math.min(1, Math.sqrt(sum / block.length) * 5);
+}
 
 function label(): string {
   if (caption) return caption;
@@ -154,17 +165,20 @@ function draw() {
   dock.dataset.phase = muted && phase === "listening" ? "muted" : phase;
   $("call-state").textContent = label();
   dock.style.setProperty("--level", (muted ? 0 : level).toFixed(2));
+  // The whole card's edge glows with whoever is talking (mic.css): you, or Vision.
+  composer.dataset.voice = phase === "speaking" ? "vision" : muted || phase === "starting" ? "" : "you";
+  composer.style.setProperty("--talk", (phase === "speaking" ? spoken() : muted ? 0 : level).toFixed(2));
   const m = $("call-mute");
   if (m.dataset.muted !== String(muted)) {
     m.dataset.muted = String(muted);
-    m.replaceChildren(icon(muted ? "MicOff" : "Mic", 24));
+    swapIcon(m, muted ? "MicOff" : "Mic", 24);
     m.title = muted ? "Unmute" : "Mute";
     m.setAttribute("aria-pressed", String(muted));
   }
   const v = $("call-voice");
   if (v.dataset.silenced !== String(silenced)) {
     v.dataset.silenced = String(silenced);
-    v.replaceChildren(icon(silenced ? "VolumeX" : "Volume2", 17));
+    swapIcon(v, silenced ? "VolumeX" : "Volume2", 17);
     v.title = silenced ? "Vision's voice is off: replies come as text. Turn it back on" : "Mute Vision's voice";
     v.setAttribute("aria-pressed", String(silenced));
   }
@@ -234,6 +248,8 @@ export async function start() {
     await ctx.resume().catch(() => {});
     if (phase !== "starting") return; // hung up meanwhile: end() has closed everything
     const voice = out = new AudioContext({ sampleRate: VOICE_RATE });
+    meter = voice.createAnalyser();
+    meter.connect(voice.destination);
     await devices.route(voice);
     await voice.resume().catch(() => {});
     if (phase !== "starting") return;
@@ -278,7 +294,7 @@ export function end() {
   stream?.getTracks().forEach((t) => t.stop());
   ctx?.close().catch(() => {});
   out?.close().catch(() => {});
-  tap = source = stream = ctx = out = null;
+  tap = source = stream = ctx = out = meter = null;
   if (bound) host.send({ type: "hush", chat: bound });
   phase = "off";
   bound = null;
@@ -397,7 +413,7 @@ function play(b64: string) {
     if (!out || mine !== generation) return;
     const node = out.createBufferSource();
     node.buffer = buffer;
-    node.connect(out.destination);
+    node.connect(meter ?? out.destination);
     // Exactly where the last piece ends; only once that has played out is there anything to start afresh.
     const at = playUntil > out.currentTime + 0.005 ? playUntil : out.currentTime + CUSHION_S;
     node.start(at);

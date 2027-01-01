@@ -182,7 +182,7 @@ struct ChatView: View {
     #endif
     @State private var showUsage = false
     @State private var contextNote: String?           // the gauge's readout, shown just above the composer
-    @State private var beforeRewrite: String?         // what was typed and not sent when a sent message's Edit took the composer
+    @State private var beforeRewrite: String?         // what was typed and not sent when a sent message's Edit (or a question of Conductor's) took the composer
     /// Live voice mode, inside the chat: the words stream into the transcript and the composer stays live.
     @StateObject private var call = VoiceCall()
     /// The composer's microphone: dictation into the draft.
@@ -302,7 +302,7 @@ struct ChatView: View {
         .onChange(of: client.editDraft) { _, text in
             // A message taken back to edit (long-press → Edit): into the composer, keyboard up.
             guard let edit = text else { return }
-            if client.rewriting != nil {
+            if client.rewriting != nil || client.answering != nil {
                 if beforeRewrite == nil { beforeRewrite = draft }
                 attachments = []
             }
@@ -331,6 +331,7 @@ struct ChatView: View {
                 // Left while rewording a sent message: that goes, and what was typed before it stays with its chat.
                 beforeRewrite = nil
                 if client.rewriting != nil { client.cancelRewrite(); attachments = [] }
+                client.cancelAnswer()
                 draft = kept
             }
             stashComposer(for: old)
@@ -401,6 +402,11 @@ struct ChatView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     switch CommandLine.arguments[i + 1] {
                     case "chats": showChats = true
+                    // Conductor's chat, and Activity over it (simulator screenshots).
+                    case "conductor": client.openConductor()
+                    case "activity":
+                        client.openConductor()
+                        client.conductor.openActivity()
                     case "scout":
                         // The first scout's chat with its sheet up (simulator screenshots).
                         if let first = client.projects.first { client.open(notifiedProject: first.id, thread: "", chat: first.chat, sheet: true) }
@@ -529,7 +535,17 @@ struct ChatView: View {
             // point per frame, each one redrawing the whole chat screen. The two are the same box whenever the menu is
             // up: the chat lays out with no safe area (SideDrawer), and over the keyboard the menu lives elsewhere.
             .onCardFrame { pageBox = $0 }
-        .background { ChatPageBackground().ignoresSafeArea() }
+        .background {
+            ChatPageBackground().ignoresSafeArea()
+            ConductorSheetHost(conductor: client.conductor)
+                .onChange(of: client.answering == nil) { _, over in
+                    // Conductor's question was answered, here or elsewhere: what was being typed before it comes back,
+                    // unless there are words in the composer still.
+                    guard over, let kept = beforeRewrite, client.rewriting == nil else { return }
+                    beforeRewrite = nil
+                    if draft.isEmpty { draft = kept }
+                }
+        }
         .navigationTitle("Vision")
         .navigationBarTitleDisplayMode(.inline)
         // No bar: just the buttons floating over the chat, no title or background; a fade at the top
@@ -537,9 +553,20 @@ struct ChatView: View {
         // (A project's chat keeps the title slot: its name and threads sit there.)
         .toolbar(removing: client.activeProject == nil ? .title : nil)
         .toolbarBackground(.hidden, for: .navigationBar)
-        // The main screen fades only the strip under the clock and battery, not down past its buttons.
-        .softScrollEdges(top: false)
+        // The main screen fades only the strip under the clock and battery, not down past its buttons. Conductor's has a
+        // title and its strip there, which words scrolling up behind them would make unreadable: it fades past those.
+        .softScrollEdges(top: client.onConductor)
         .overlay(alignment: .top) { StatusBarFade() }
+        // A call lights the edge of the screen, over the fade and under the top bar's buttons.
+        .overlay {
+            ZStack {
+                if client.inCall { CallGlow(engine: call.engine, accent: theme.accent ?? .accentColor).transition(.opacity) }
+            }
+            .animation(.easeInOut(duration: 0.5), value: client.inCall)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         // The model sheet, as in the Claude app: every provider's models as rows, the effort slider under them.
         .sheet(isPresented: $modelSheetShown) { ModelSheet(state: picker, isPresented: $modelsExpanded) }
         // Swiped away: the sheet only says so once it has gone.
@@ -564,9 +591,20 @@ struct ChatView: View {
             inputFocused = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if modelsExpanded { modelSheetShown = true } }
         }
+        // Under the top bar, so put on before it: over the whole page it lay on the clock, which the drawer leaves no safe
+        // area for (see SideDrawer).
+        .overlay(alignment: .top) { toastView }
         // The buttons are a top bar of the chat's own (`chatBar`), not the navigation bar's, which under the drawer's
         // shrink laid itself out lower and snapped back as the chat landed.
-        .topBar { chatBar }
+        // Conductor's chat has how things stand on a strip under them.
+        .topBar {
+            VStack(spacing: 0) {
+                chatBar
+                if client.onConductor && !client.inCall {
+                    ConductorStrip(conductor: client.conductor, online: client.connection == .online)
+                }
+            }
+        }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showPhoneModels) { NavigationStack { PhoneModelsView() } }
         .sheet(isPresented: $showNotifications) { NavigationStack { NotificationsView() } }
@@ -607,7 +645,6 @@ struct ChatView: View {
             QuestionSheet(form: form) { client.answer($0) }
                 .interactiveDismissDisabled()
         }
-        .overlay(alignment: .top) { toastView }
         // A project's chat coming on screen (or the socket coming back to it) fetches its threads; frames keep them live.
         .task(id: threadsKey) {
             if let project = client.activeProject?.id, client.connection == .online {
@@ -625,7 +662,7 @@ struct ChatView: View {
             drawerButton
         } title: {
             // A project's chat: its name and threads as the title; a tap opens the project.
-            ThreadStrip()
+            if client.onConductor { ConductorTitle() } else { ThreadStrip() }
         } trailing: {
             // Mid-call the corner turns to the voice's settings, as in the Claude app.
             if client.inCall {
@@ -692,7 +729,11 @@ struct ChatView: View {
             }
         case "projects": showScouts()
         case "chat":
-            if let id = url.pathComponents.dropFirst().first { client.open(notifiedChat: id) }
+            if let id = url.pathComponents.dropFirst().first {
+                let machine = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "machine" }?.value
+                client.open(notifiedChat: id, machine: machine)
+                ThreadsLiveActivity.shared.read(chat: id)   // it may have been the Lock Screen card that was tapped
+            }
         case "chats": showChats = true
         default: break
         }
@@ -723,7 +764,7 @@ struct ChatView: View {
         let old = client.active
         let unused = client.messages.isEmpty
         client.startNewChat(in: path)
-        if let old, unused, !old.busy, old.source != "terminal" {
+        if let old, unused, !old.busy, old.source != "terminal", old.id != client.conductorChat {
             client.close(chat: old.id)
         }
     }
@@ -1235,13 +1276,10 @@ struct ChatView: View {
     /// The chat list button, with a badge while another chat is working or waiting on you.
     private var chatsButtonLabel: some View {
         let others = client.chats.filter { $0.id != client.active?.id }
-        let waiting = others.contains { $0.waiting }
-        let working = others.contains { $0.busy }
         return Image(systemName: "list.bullet")
             .overlay(alignment: .topTrailing) {
-                if waiting || working {
-                    Circle().fill(waiting ? Color.purple : Color.orange).frame(width: 8, height: 8).offset(x: 4, y: -4)
-                }
+                ChatsButtonDot(waiting: others.contains { $0.waiting }, working: others.contains { $0.busy },
+                               onConductor: client.onConductor, conductor: client.conductor)
             }
     }
 
@@ -1259,7 +1297,8 @@ struct ChatView: View {
             if client.messages.contains(where: \.queued) {   // no empty slot (and its spacing) when nothing waits
                 QueuedStrip(messages: client.messages.filter(\.queued), client: client)
             }
-            if let chat = client.active, !client.inCall,
+            // (Conductor's workers are on its strip and in Activity.)
+            if let chat = client.active, !client.inCall, !client.onConductor,
                let crew = client.crewAgents[chat.id], crew.contains(where: \.needsAttention) {
                 ChatCrewBar(chatID: chat.id)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -1280,6 +1319,16 @@ struct ChatView: View {
                 rewriteBar
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if let question = client.answering, client.onConductor {
+                AnsweringBar(question: question) {
+                    draft = beforeRewrite ?? ""
+                    beforeRewrite = nil
+                    attachments = []
+                    client.cancelAnswer()
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if client.onConductor, !client.inCall { ConductorAwayBar(conductor: client.conductor) }
             Group {
                 if let attach, attach != .menu, !overKeyboard {
                     // One full-width card in the composer's slot: the camera or the recent-photos grid.
@@ -1367,8 +1416,7 @@ struct ChatView: View {
             ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 14) {
             ComposerField(text: $draft, focused: $inputFocused, caret: composerCaret,
-                          placeholder: client.inCall ? call.prompt : shellMode ? "Run a command on the computer"
-                              : planMode ? "Plan with Vision" : compactComposer ? collapsedPlaceholder : "Message Vision",
+                          placeholder: placeholder,
                           fadesPlaceholder: swapShot != nil,
                           liveText: draft.isEmpty ? call.engine.interimTranscript : "",
                           hidesCaret: client.inCall,
@@ -1608,6 +1656,17 @@ struct ChatView: View {
         .drawerSwipeGuard()
     }
 
+    private var placeholder: String {
+        if client.inCall { return call.prompt }
+        if shellMode { return "Run a command on the computer" }
+        if client.onConductor {
+            if client.answering != nil { return "Your answer" }
+            if !planMode { return "Ask for anything" }   // its name is in the title, and wouldn't fit on a line here
+        }
+        if planMode { return "Plan with Vision" }
+        return compactComposer ? collapsedPlaceholder : "Message Vision"
+    }
+
     /// The collapsed composer's placeholder: the model and effort the next message goes to ("Opus 5.5 · High"),
     /// as the model button that says so is hidden until the composer opens.
     private var collapsedPlaceholder: String {
@@ -1741,17 +1800,24 @@ struct ChatView: View {
                            y: fromTop ? blobOffset.height + attachFrame.height / 2
                                       : menu.height + blobOffset.height - attachFrame.height / 2)
         let cardRect = CGRect(x: 0, y: fromTop ? 0 : menu.height - cardSize.height, width: cardSize.width, height: cardSize.height)
+        // Auto or plan lives here with the other things you pick before sending: only for a chat whose
+        // Vision says which it is in.
+        let plan = client.connection == .online && !client.mode.isEmpty
+        let project = client.connection == .online ? client.activeProject : nil
+        let last = 2 + (plan ? 1 : 0) + (project == nil ? 0 : 1)
+        func arriving(_ row: Int) -> AttachArrival {
+            AttachArrival(place: fromTop ? row : last - row, here: open || card, fromTop: fromTop)
+        }
         return VStack(spacing: 0) {
             attachRow("camera", "Camera", enabled: UIImagePickerController.isSourceTypeAvailable(.camera)) { expandAttach(.camera) }
-            attachRow("photo", "Photos") { expandAttach(.photos) }
-            attachRow("paperclip", "Files") { closeAttach(); showFiles = true }
-            // Auto or plan lives here with the other things you pick before sending: only for a chat whose
-            // Vision says which it is in.
-            if client.connection == .online, !client.mode.isEmpty {
-                Divider().padding(.vertical, 6).padding(.horizontal, 6)
-                planModeRow
+                .modifier(arriving(0))
+            attachRow("photo", "Photos") { expandAttach(.photos) }.modifier(arriving(1))
+            attachRow("paperclip", "Files") { closeAttach(); showFiles = true }.modifier(arriving(2))
+            if plan {
+                Divider().padding(.vertical, 6).padding(.horizontal, 6).modifier(arriving(3))
+                planModeRow.modifier(arriving(3))
             }
-            if client.connection == .online, let project = client.activeProject { threadsRow(project) }
+            if let project { threadsRow(project).modifier(arriving(last)) }
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 17)
@@ -1787,8 +1853,9 @@ struct ChatView: View {
 
     /// An open chat's folder as one plain line under the composer: always in sight, nothing to tap (a chat stays in
     /// the folder it started in). An empty chat says it under its greeting instead; a call's dock has no room for it.
+    /// Conductor's is a folder of its own that says nothing: its work is in the projects.
     @ViewBuilder private var folderLine: some View {
-        if !shown.isEmpty, !client.inCall, attach == nil || attach == .menu,
+        if !shown.isEmpty, !client.inCall, !client.onConductor, attach == nil || attach == .menu,
            let path = client.active?.folder, !path.isEmpty {
             Text(path)
                 .themeFont(.caption)
@@ -1965,10 +2032,12 @@ struct ChatView: View {
                 }
             } label: {
                 ContextGauge(tokens: tokens, window: window)
+                    .id(client.activeChatID)   // another chat's figure is there at once: only this one's own growing rolls
             }
             .accessibilityHint("Shows the figures and Compact")
         } else {
             ContextGauge(tokens: tokens, window: window)
+                .id(client.activeChatID)
                 .onTapGesture { contextNote = said }
         }
     }
@@ -2006,6 +2075,7 @@ struct ChatView: View {
                 if number {
                     Text("\(percent)%")
                         .themeFont(.footnote, digits: true)
+                        .contentTransition(.numericText(value: Double(percent)))
                         .foregroundStyle(fraction >= 0.7 ? tint : .secondary)
                 }
             }
@@ -2129,15 +2199,17 @@ struct ChatView: View {
         note(client.toast, edge: .top) { client.toast = nil }
     }
 
-    /// A capsule that slides in from `edge` and clears itself after three seconds.
+    /// A few words that slide in from `edge` and clear themselves after three seconds.
     private func note(_ text: String?, edge: Edge, clear: @escaping () -> Void) -> some View {
         Group {
             if let text {
                 Text(text)
                     .themeFont(.footnote)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .padding(.horizontal, 16)
                     .padding(edge == .top ? .top : .bottom, 8)
                     .transition(.move(edge: edge).combined(with: .opacity))
                     .task(id: text) {
@@ -2153,6 +2225,10 @@ struct ChatView: View {
 
     private func sendDraft(now: Bool = false) {
         guard !uploading, client.canTalk else { return }
+        if client.onConductor, client.conductor.state?.unreachable != nil {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)   // the bar above says why, and the words stay
+            return
+        }
         if client.onPhone && !attachments.isEmpty {
             client.toast = "Photos and files go to the computer. The iPhone's models read text only."
             return
@@ -2162,9 +2238,17 @@ struct ChatView: View {
         let photos = attachments
         let chatID = client.activeChatID
         let rewording = client.rewriting != nil
+        let answering = client.answering != nil && client.onConductor
         guard !photos.isEmpty else {
             draft = ""
-            if rewording { beforeRewrite = nil; Task { await client.resend(text) } } else { client.send(text, now: now) }
+            if rewording {
+                beforeRewrite = nil
+                Task { await client.resend(text) }
+            } else if answering {
+                client.sendAnswer(text)
+            } else {
+                client.send(text, now: now)
+            }
             return
         }
         uploading = true
@@ -2199,6 +2283,8 @@ struct ChatView: View {
                 if rewording {
                     beforeRewrite = nil
                     Task { await client.resend(text, images: paths, thumbnails: thumbnails) }
+                } else if answering, client.answering != nil {
+                    client.sendAnswer(text, images: paths, thumbnails: thumbnails)
                 } else {
                     client.send(text, images: paths, thumbnails: thumbnails, now: now)
                 }
@@ -2270,6 +2356,24 @@ private struct AttachBloom: ViewModifier, Animatable {
     private func mix(_ a: CGRect, _ b: CGRect, _ t: CGFloat) -> CGRect {
         CGRect(x: a.minX + (b.minX - a.minX) * t, y: a.minY + (b.minY - a.minY) * t,
                width: a.width + (b.width - a.width) * t, height: a.height + (b.height - a.height) * t)
+    }
+}
+
+/// The attach menu's rows come in one after another as the glass grows, the one by the "+" first, each rising the last
+/// few points out of it. Shut, they go back with the glass as one piece, and only then are put back for next time.
+private struct AttachArrival: ViewModifier {
+    let place: Int   // counted from the "+"
+    let here: Bool
+    let fromTop: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let shown = here || reduceMotion
+        content
+            .opacity(shown ? 1 : 0)
+            .scaleEffect(shown ? 1 : 0.86, anchor: .leading)
+            .offset(y: shown ? 0 : fromTop ? -18 : 18)
+            .animation(here ? .spring(duration: 0.3, bounce: 0.25).delay(0.025 * Double(place)) : .linear(duration: 0.01).delay(0.35), value: here)
     }
 }
 
@@ -2704,7 +2808,7 @@ private struct FoundFlash: View {
 
 /// A view of no size inside the transcript's content, which can picture the scroll view it sits in as it last drew
 /// on screen: what a chat switch fades out from.
-private struct TranscriptShotter: UIViewRepresentable {
+struct TranscriptShotter: UIViewRepresentable {
     final class Box {
         /// Every transcript's marker, held weakly: across a switch the old chat's and the new one's are both alive
         /// for a moment and either may report in last, so the one on screen is picked when a picture is wanted.

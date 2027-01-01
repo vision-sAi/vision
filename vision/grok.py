@@ -301,6 +301,7 @@ class GrokBrain:
             pass
         self.voice_mode = voice_mode
         self.task_mode = False
+        self.aside = False  # Conductor's: `vision -c` goes on with the last conversation somebody had, not with this one
         self.session_id = session_id
         self._proc: subprocess.Popen | None = None
         self._acp = None  # the agent-mode session (vision.grok_acp.AgentSession): running a turn, or kept for the next
@@ -357,7 +358,8 @@ class GrokBrain:
             return
         if self.session_id:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
-            LAST_SESSION_FILE.write_text(json.dumps({"id": self.session_id, "model": self.cfg.model, "at": time.time()}), encoding="utf-8")
+            if not self.aside:
+                LAST_SESSION_FILE.write_text(json.dumps({"id": self.session_id, "model": self.cfg.model, "at": time.time()}), encoding="utf-8")
             remember_session_id(self.session_id)
 
     def new_session(self) -> None:
@@ -619,10 +621,8 @@ class GrokBrain:
                 turn.error = turn.error or last_error or (err_lines[-1] if err_lines else f"grok exited with code {proc.returncode}")
             if "resume" in err_blob or "session" in err_blob or "couldn't start session" in err_blob:
                 self.session_id = None
-                try:
-                    LAST_SESSION_FILE.unlink()
-                except FileNotFoundError:
-                    pass
+                if not self.aside:
+                    LAST_SESSION_FILE.unlink(missing_ok=True)
         else:
             if turn.session_id:
                 self.session_id = turn.session_id

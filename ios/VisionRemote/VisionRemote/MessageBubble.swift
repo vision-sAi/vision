@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 
 struct MessageBubble: View {
     let message: Message
@@ -11,7 +12,14 @@ struct MessageBubble: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        content.imagePreview($preview)
+        VStack(alignment: .leading, spacing: 12) {
+            content
+            // Conductor's cards go under its reply, as wide as the chat: the reply's own column leaves room at the right.
+            if !message.cards.isEmpty {
+                ConductorCards(cards: message.cards, conductor: client.conductor, client: client)
+            }
+        }
+        .imagePreview($preview)
     }
 
     @ViewBuilder
@@ -255,7 +263,7 @@ private struct WrappingRow: Layout {
 }
 
 /// Your bubble: the theme's fill, a hairline where it has one, its radius.
-private struct UserBubble: ViewModifier {
+struct UserBubble: ViewModifier {
     let theme: Theme
 
     func body(content: Content) -> some View {
@@ -364,7 +372,7 @@ struct QueuedStrip: View {
 
 /// Main reply tool calls: each edit is a card of its own with its diff (EditBlock), and the calls around
 /// edits make quiet one-line groups (CallGroup), as the terminal draws them.
-private struct ToolBlock: View {
+struct ToolBlock: View {
     let rows: [ToolRow]
     let settled: Bool
     let live: Bool   // the reply is still coming in: its lines fade in as they change; history draws whole
@@ -418,6 +426,9 @@ private struct EditBlock: View {
             }
             .animation(.snappy, value: row.done)
             .padding(.vertical, 4)
+            // Drawn while it ran, it stays drawn: standing in for it the moment it finished made its line anew, and
+            // the words couldn't turn into the finished ones.
+            .onAppear { if !row.done { near = true } }
             .accessibilityElement(children: .combine)
             #if DEBUG
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { drawn in
@@ -500,7 +511,6 @@ private struct EditHeader: View {
                 .frame(width: 18)
             ScanText(text: row.isError ? "Couldn't edit \(file)" : row.done ? "\(row.name == "Write" && row.removals == 0 ? "Wrote" : "Edited") \(file)" : "\(row.doing) \(file)",
                      scanning: !row.done, live: live)
-                .id(row.done)
                 .foregroundStyle(row.isError ? Color.red : Color.secondary)
             Spacer(minLength: 8)
             if row.done && !row.diff.isEmpty {
@@ -664,10 +674,10 @@ private struct DiffSheet: View {
 
 /// Calls with no prose or edit between them, as the terminal draws them: while the group is going it is one
 /// quiet line, the tool's symbol and what it is doing ("Reading ChatView.swift"), with a light scan across the
-/// words; each new call swaps the symbol and fades its words in left to right. Once something follows, or the
-/// reply is done, the line settles into the group's total. A tap, live or settled, opens the calls in a sheet
-/// (ToolCallsSheet), as the Claude app does: each call on a line, and a tap on one shows what it was called with
-/// and what came back.
+/// words; each new call swaps the symbol and its words come in over the last ones' (see ScanText). Once something
+/// follows, or the reply is done, the line settles into the group's total. A tap, live or settled, opens the calls
+/// in a sheet (ToolCallsSheet), as the Claude app does: each call on a line, and a tap on one shows what it was
+/// called with and what came back.
 private struct CallGroup: View {
     let rows: [ToolRow]
     let settled: Bool
@@ -699,7 +709,6 @@ private struct CallGroup: View {
                     .frame(width: 18)
                 ScanText(text: folded ? ToolRow.summary(rows) : latest.map(\.live) ?? "",
                          scanning: !folded && latest?.waitsOnUser != true, live: live)
-                    .id(folded ? "total" : latest?.id ?? "")
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -801,7 +810,6 @@ private struct ToolCallLine: View {
             .padding(.top, 12)
             VStack(alignment: .leading, spacing: 2) {
                 ScanText(text: row.done ? row.did : row.doing, scanning: !row.done && !row.waitsOnUser, live: false)
-                    .id(row.done)
                     .foregroundStyle(row.isError ? Color.red : Color.primary)
                 if !row.detail.isEmpty {
                     Text(row.detail)
@@ -937,20 +945,30 @@ private enum ShellColours {
 }
 
 /// One line that fades in a character at a time, left to right, when it appears, and while `scanning`
-/// has a soft band of light sweep across it, the way a system "thinking" label does. A project thread's
-/// activity line wears it too (ThreadViews.swift).
+/// has a soft band of light sweep across it, the way a system "thinking" label does. When its words change for
+/// ones that start or end the same ("Editing main.ts", then "Edited main.ts") the letters they share slide to their
+/// new places and only the others change; quite different words fade in afresh. A project thread's activity line
+/// wears it too (ThreadViews.swift).
 struct ScanText: View {
     let text: String
     let scanning: Bool
-    @State private var reveal: Double
-    @State private var sweep = 0.0
+    private let live: Bool
+    /// Both motions run from one whole number to the next, `…Goal` being the one they are on their way to: a change
+    /// landing in the middle of a motion starts the next from there.
+    @State private var reveal = 0.0
+    @State private var revealGoal: Double
+    @State private var slide = 0.0
+    @State private var slideGoal = 0.0
+    @State private var trail = GlyphTrail()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// `live`: the line belongs to a reply still coming in, so it fades in; a line from history draws whole,
     /// as a thread opening with dozens of them fading at once looked ghostly and cost the drawer its frames.
     init(text: String, scanning: Bool, live: Bool) {
         self.text = text
         self.scanning = scanning
-        _reveal = State(initialValue: live ? 0 : 1)
+        self.live = live
+        _revealGoal = State(initialValue: live ? 1 : 0)
     }
 
     /// The line's width, for the band's travel.
@@ -960,56 +978,192 @@ struct ScanText: View {
         let line = Text(text)
             .lineLimit(1)
             .truncationMode(.middle)
-            .textRenderer(RevealRenderer(reveal: reveal))
+            .textRenderer(LineRenderer(text: text, trail: trail, reveal: reveal, revealGoal: revealGoal,
+                                       slide: slide, slideGoal: slideGoal))
+            // New words take their place at once and the renderer does the rest: in the block's own animation SwiftUI
+            // fades the old words out behind the sliding ones.
+            .animation(nil, value: text)
         // Scanning, the line sits at 55% and the band brings it up to full as it passes: the line again, seen
         // through a soft band the GPU slides across it. The glyphs are drawn once. Drawn afresh every frame with the
         // band worked into them (a text renderer), the sweep kept the main thread a fifth busy for as long as a
         // tool ran, and took frames off whatever else moved meanwhile, the drawer most of all.
-        line
-            .opacity(scanning ? 0.55 : 1)
-            .overlay(alignment: .leading) {
-                if scanning, width > 0 {
-                    let band = 0.22 * width   // the scan's half-width
-                    line.mask(alignment: .leading) {
-                        // The band's profile: the square of a ramp to its middle, in four steps.
-                        LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white.opacity(0.25), location: 0.25),
-                                               .init(color: .white, location: 0.5), .init(color: .white.opacity(0.25), location: 0.75),
-                                               .init(color: .clear, location: 1)],
-                                       startPoint: .leading, endPoint: .trailing)
-                            .frame(width: 2 * band)
-                            .offset(x: -2 * band + sweep * (width + 2 * band))
-                    }
-                }
+        // Side by side, not one over the other: offered the line's own width, the copy of a name cut short was cut
+        // again, at another letter.
+        ZStack(alignment: .leading) {
+            line
+                .animation(.easeOut(duration: 0.3)) { $0.opacity(scanning ? 0.55 : 1) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            // Made anew for each width: a sweep under way doesn't take up a new one. Gone at once: fading out, it
+            // kept the old words in sight behind the new.
+            if scanning, width > 0 { ScanBand(line: line, width: width).id(width).transition(.identity) }
+        }
+        .onAppear {
+            if reveal < revealGoal { withAnimation(.easeOut(duration: 0.45)) { reveal = revealGoal } }
+        }
+        .onChange(of: text) { old, new in
+            if SharedEnds(old, new).worthKeeping, !reduceMotion {
+                slideGoal += 1
+                withAnimation(.smooth(duration: 0.4)) { slide = slideGoal }
+            } else if live {
+                revealGoal += 1
+                withAnimation(.easeOut(duration: 0.45)) { reveal = revealGoal }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .onAppear {
-                if reveal < 1 { withAnimation(.easeOut(duration: 0.45)) { reveal = 1 } }
-                // Only a live line sweeps. Callers re-id the view when `scanning` flips, so this runs again for the
-                // settled line.
-                if scanning { withAnimation(.linear(duration: 1.6).repeatForever(autoreverses: false)) { sweep = 1 } }
-            }
+        }
     }
 }
 
-/// Fades the line in a glyph at a time, left to right.
-private struct RevealRenderer: TextRenderer, Animatable {
-    var reveal: Double
+/// ScanText's band of light, sweeping from the moment it is there.
+private struct ScanBand<Line: View>: View {
+    let line: Line
+    let width: CGFloat
+    @State private var sweep = 0.0
 
-    var animatableData: Double {
-        get { reveal }
-        set { reveal = newValue }
+    var body: some View {
+        let band = 0.22 * width   // the scan's half-width
+        line.mask(alignment: .leading) {
+            // The band's profile: the square of a ramp to its middle, in four steps.
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white.opacity(0.25), location: 0.25),
+                                   .init(color: .white, location: 0.5), .init(color: .white.opacity(0.25), location: 0.75),
+                                   .init(color: .clear, location: 1)],
+                           startPoint: .leading, endPoint: .trailing)
+                .frame(width: 2 * band)
+                .offset(x: -2 * band + sweep * (width + 2 * band))
+        }
+        .onAppear { withAnimation(.linear(duration: 1.6).repeatForever(autoreverses: false)) { sweep = 1 } }
+    }
+}
+
+/// How much two lines share at their start and, past that, at their end, counted as a text layout counts (UTF-16).
+private struct SharedEnds {
+    private let head: Int
+    private let tail: Int
+    private let old: Int
+    private let new: Int
+
+    init(_ old: String, _ new: String) {
+        let a = Array(old.utf16), b = Array(new.utf16), short = min(a.count, b.count)
+        var head = 0, tail = 0
+        while head < short, a[head] == b[head] { head += 1 }
+        while tail < short - head, a[a.count - 1 - tail] == b[b.count - 1 - tail] { tail += 1 }
+        (self.head, self.tail, self.old, self.new) = (head, tail, a.count, b.count)
+    }
+
+    /// Enough in common that it reads as the same line changing. A letter or two is chance.
+    var worthKeeping: Bool { head + tail >= 4 }
+
+    /// Where the new line's letter stood in the old one; nil for one that wasn't there.
+    func before(_ place: Int) -> Int? {
+        place < head ? place : place >= new - tail ? place - new + old : nil
+    }
+}
+
+/// Where a ScanText's glyphs were when it last drew, and the same for the words before those: what its letters slide
+/// from. Written as it draws, which may be off the main thread.
+private final class GlyphTrail: Sendable {
+    /// The glyphs by the place in the text each stands for: one cut short in the middle has a gap there.
+    struct Line {
+        var text = ""
+        var glyphs: [Int: Text.Layout.RunSlice] = [:]
+        var width: CGFloat { glyphs.values.map(\.typographicBounds.rect.maxX).max() ?? 0 }
+    }
+
+    private let lines = OSAllocatedUnfairLock(uncheckedState: (now: Line(), before: Line(), cut: false))
+
+    /// Called as a line is laid out: notes whether words not drawn yet will be cut short in the room they get.
+    func fit(_ text: String, in width: CGFloat, whole: () -> CGFloat) {
+        guard lines.withLockUnchecked({ !$0.now.text.isEmpty && $0.now.text != text }) else { return }
+        let cut = whole() > width
+        lines.withLockUnchecked { $0.cut = cut }
+    }
+
+    /// The room the last words' letters need to leave in, past the line's end. None for words cut short: a Text is laid
+    /// out in the room it draws in, so they would run on into it.
+    func room(after text: String) -> CGFloat {
+        lines.withLockUnchecked { $0.cut ? 0 : ($0.now.text == text ? $0.before : $0.now).width }
+    }
+
+    /// Notes the line as it is now and gives back the one before it.
+    func draw(_ text: String, _ glyphs: [Int: Text.Layout.RunSlice]) -> Line {
+        lines.withLockUnchecked { lines in
+            if lines.now.text != text { lines.before = lines.now }
+            lines.now = Line(text: text, glyphs: glyphs)
+            return lines.before
+        }
+    }
+}
+
+/// Draws a ScanText a glyph at a time: fading in left to right, or sliding over from where the last words had them.
+private struct LineRenderer: TextRenderer, Animatable {
+    let text: String
+    let trail: GlyphTrail
+    var reveal: Double
+    let revealGoal: Double
+    var slide: Double
+    let slideGoal: Double
+
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(reveal, slide) }
+        set { (reveal, slide) = (newValue.first, newValue.second) }
+    }
+
+    var displayPadding: EdgeInsets {
+        slide < slideGoal ? EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: trail.room(after: text)) : EdgeInsets()
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, text line: TextProxy) -> CGSize {
+        if let width = proposal.width, width > 0, width < .infinity {
+            trail.fit(text, in: width) { line.sizeThatFits(.unspecified).width }
+        }
+        return line.sizeThatFits(proposal)
     }
 
     func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
         let glyphs = layout.flatMap { $0 }.flatMap { $0 }
+        let first = glyphs.first?.characterIndices.first
+        let placed = Dictionary(glyphs.compactMap { glyph in
+            glyph.characterIndices.first.flatMap { at in first.map { ($0.distance(to: at), glyph) } }
+        }, uniquingKeysWith: { one, _ in one })
+        let before = trail.draw(text, placed)
+        let moved = 1 - (slideGoal - slide)
+        if moved < 1, !before.glyphs.isEmpty {
+            drawSliding(placed, from: before, moved: max(0, moved), in: ctx)
+            return
+        }
+        let shown = 1 - (revealGoal - reveal)
         let count = Double(max(glyphs.count, 1))
         let spread = 0.35  // of the fade-in, how long one glyph takes to come up
         for (i, glyph) in glyphs.enumerated() {
             let start = Double(i) / count * (1 - spread)
             var copy = ctx
-            copy.opacity = min(max((reveal - start) / spread, 0), 1)
+            copy.opacity = min(max((shown - start) / spread, 0), 1)
             copy.draw(glyph)
         }
+    }
+
+    /// The letters both lines have slide across, the last words' others blur out and the new ones blur in.
+    private func drawSliding(_ glyphs: [Int: Text.Layout.RunSlice], from before: GlyphTrail.Line, moved: Double, in ctx: GraphicsContext) {
+        let same = SharedEnds(before.text, text)
+        let leaving = min(moved / 0.45, 1), coming = min(max((moved - 0.25) / 0.6, 0), 1)
+        var left = before.glyphs
+        for (place, glyph) in glyphs {
+            guard let was = same.before(place).flatMap({ left.removeValue(forKey: $0) }) else {
+                drawBlurred(glyph, coming, in: ctx)
+                continue
+            }
+            var copy = ctx
+            copy.translateBy(x: (was.typographicBounds.rect.minX - glyph.typographicBounds.rect.minX) * (1 - moved), y: 0)
+            copy.draw(glyph)
+        }
+        if leaving < 1 {
+            for glyph in left.values { drawBlurred(glyph, 1 - leaving, in: ctx) }
+        }
+    }
+
+    private func drawBlurred(_ glyph: Text.Layout.RunSlice, _ shown: Double, in ctx: GraphicsContext) {
+        var copy = ctx
+        copy.opacity = shown
+        if shown < 1 { copy.addFilter(.blur(radius: 3 * (1 - shown))) }
+        copy.draw(glyph)
     }
 }
 
@@ -1121,9 +1275,188 @@ private struct AnsweredBlock: View {
     }
 }
 
+/// How a piece of work stands, as one mark: a ring turning while it is at it, which closes as it ends, fills green and
+/// draws its own tick (red and a cross if it failed). Only an ending seen live is played; work that was over before it
+/// came on screen is just its tick.
+struct RingCheck: View {
+    enum Mark { case working, done, failed }
+
+    let mark: Mark
+    /// Whose mark it is: one that ends as its row moves to another list, and so is drawn anew there, still closes.
+    let id: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        // The symbol it stands in for, unseen, gives it its size and its baseline at every text size.
+        Image(systemName: "checkmark.circle.fill")
+            .hidden()
+            .overlay { Ring(mark: mark, id: id, still: reduceMotion) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(mark == .working ? "Working" : mark == .done ? "Done" : "Failed")
+    }
+
+    /// Turned, closed and drawn by Core Animation, so a dozen agents at work cost the app nothing a frame.
+    private struct Ring: UIViewRepresentable {
+        let mark: Mark
+        let id: String
+        let still: Bool
+
+        func makeUIView(context: Context) -> RingView { RingView() }
+        func updateUIView(_ view: RingView, context: Context) { view.show(mark, id: id, still: still) }
+        static func dismantleUIView(_ view: RingView, coordinator: ()) { view.left() }
+    }
+
+    private final class RingView: UIView {
+        /// When each was last drawn at work; still going counts as now.
+        private static var atWork: [String: CFTimeInterval] = [:]
+
+        private let ring = CALayer()
+        private let track = CAShapeLayer(), arc = CAShapeLayer()
+        private let disc = CAShapeLayer(), sign = CAShapeLayer()
+        private var mark: Mark?
+        private var id = ""
+        private var still = false
+        private var closing = false   // it ended just now, and that is still to be played
+        private static let gap = 0.3  // how much of the ring the turning arc fills
+        private static let turn = 0.9
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            for layer in [track, arc, sign] { layer.fillColor = nil; layer.lineCap = .round; layer.lineJoin = .round }
+            ring.addSublayer(track)
+            ring.addSublayer(arc)
+            layer.addSublayer(ring)
+            layer.addSublayer(disc)
+            layer.addSublayer(sign)
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: RingView, _: UITraitCollection) in view.setNeedsLayout() }
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+        func show(_ mark: Mark, id: String, still: Bool) {
+            guard mark != self.mark || id != self.id || still != self.still else { return }
+            let now = CACurrentMediaTime()
+            if mark == .working {
+                Self.atWork[id] = .infinity
+                closing = false
+            } else if mark != self.mark || id != self.id {
+                closing = Self.atWork[id].map { now - $0 < 1 } ?? false
+                if closing { Self.atWork[id] = now }
+            }
+            (self.mark, self.id, self.still) = (mark, id, still)
+            setNeedsLayout()
+        }
+
+        /// Off the screen for good: if it was at work, this is when it was last seen so.
+        func left() {
+            let now = CACurrentMediaTime()
+            Self.atWork = Self.atWork.filter { now - $0.value < 1 }
+            if mark == .working { Self.atWork[id] = now }
+        }
+
+        // Core Animation drops animations when the view leaves the window, so they are put back.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            setNeedsLayout()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let side = min(bounds.width, bounds.height)
+            guard side > 0, let mark else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let box = CGRect(x: 0, y: 0, width: side, height: side), line = side * 0.13
+            for layer in [ring, track, arc, disc, sign] as [CALayer] {
+                layer.bounds = box
+                layer.position = layer.superlayer === ring ? CGPoint(x: side / 2, y: side / 2) : CGPoint(x: bounds.midX, y: bounds.midY)
+            }
+            let circle = UIBezierPath(arcCenter: CGPoint(x: side / 2, y: side / 2), radius: (side - line) / 2,
+                                      startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: true).cgPath
+            let working = mark == .working
+            let tone = (working ? UIColor.systemCyan : mark == .done ? .systemGreen : .systemRed).resolvedColor(with: traitCollection)
+            for layer in [track, arc] { layer.path = circle; layer.lineWidth = line }
+            track.strokeColor = tone.withAlphaComponent(0.25).cgColor
+            arc.strokeColor = tone.cgColor
+            arc.strokeEnd = working ? Self.gap : 1
+            disc.path = CGPath(ellipseIn: box, transform: nil)
+            disc.fillColor = tone.cgColor
+            disc.opacity = working ? 0 : 1
+            let points: [[CGPoint]] = mark == .failed ? [[.init(x: 0.34, y: 0.34), .init(x: 0.66, y: 0.66)], [.init(x: 0.66, y: 0.34), .init(x: 0.34, y: 0.66)]]
+                                                      : [[.init(x: 0.29, y: 0.53), .init(x: 0.44, y: 0.68), .init(x: 0.71, y: 0.35)]]
+            let drawn = CGMutablePath()
+            for stroke in points { drawn.addLines(between: stroke.map { CGPoint(x: $0.x * side, y: $0.y * side) }) }
+            sign.path = drawn
+            sign.lineWidth = side * 0.115
+            sign.strokeColor = UIColor.white.cgColor
+            sign.strokeEnd = working ? 0 : 1
+            CATransaction.commit()
+            guard window != nil else { return }
+            if working { turn() } else if closing { close(tone) }
+        }
+
+        private func turn() {
+            guard ring.animation(forKey: "turn") == nil else { return }
+            for layer in [arc, disc, sign] { layer.removeAllAnimations() }
+            let turn: CABasicAnimation
+            if still {
+                // Reduce Motion: it stays put and breathes.
+                turn = CABasicAnimation(keyPath: "opacity")
+                (turn.fromValue, turn.toValue, turn.autoreverses) = (1, 0.4, true)
+            } else {
+                turn = CABasicAnimation(keyPath: "transform.rotation.z")
+                (turn.fromValue, turn.toValue) = (0, 2 * Double.pi)
+                // By the clock, so one drawn anew carries on where it was and several turn as one.
+                turn.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: Self.turn)
+            }
+            turn.duration = Self.turn
+            turn.repeatCount = .infinity
+            turn.isRemovedOnCompletion = false
+            ring.add(turn, forKey: "turn")
+        }
+
+        /// The arc runs on until the ring is whole, the disc comes up inside it and the tick is drawn on that.
+        private func close(_ tone: UIColor) {
+            closing = false
+            if still {
+                ring.removeAllAnimations()
+                let fade = CATransition()
+                fade.duration = 0.25
+                layer.add(fade, forKey: "fade")
+                return
+            }
+            let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+            func play(_ layer: CALayer, _ path: String, from: Any, to: Any, at: Double, for duration: Double,
+                      _ curve: CAMediaTimingFunctionName = .easeOut) {
+                let move = CABasicAnimation(keyPath: path)
+                (move.fromValue, move.toValue) = (from, to)
+                (move.beginTime, move.duration, move.fillMode) = (now + at, duration, .backwards)
+                move.timingFunction = CAMediaTimingFunction(name: curve)
+                layer.add(move, forKey: path)
+            }
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in if self?.mark != .working { self?.ring.removeAllAnimations() } }
+            if ring.animation(forKey: "turn") == nil { turn() }   // drawn anew on another list: the last of its turn
+            let cyan = UIColor.systemCyan.resolvedColor(with: traitCollection)
+            play(arc, "strokeEnd", from: Self.gap, to: 1, at: 0, for: 0.3, .easeInEaseOut)
+            play(arc, "strokeColor", from: cyan.cgColor, to: tone.cgColor, at: 0.1, for: 0.2)
+            play(disc, "opacity", from: 0, to: 1, at: 0.26, for: 0.08)
+            play(disc, "transform.scale", from: 0.3, to: 1, at: 0.26, for: 0.18)
+            play(sign, "strokeEnd", from: 0, to: 1, at: 0.38, for: 0.24)
+            let pop = CAKeyframeAnimation(keyPath: "transform.scale")
+            (pop.values, pop.keyTimes) = ([1, 1.16, 1], [0, 0.4, 1])
+            (pop.beginTime, pop.duration) = (now + 0.28, 0.36)
+            pop.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeInEaseOut)]
+            layer.add(pop, forKey: "pop")
+            CATransaction.commit()
+        }
+    }
+}
+
 /// Subagents a reply ran, two lines each: what it was asked, with a green tick or red cross and how long
 /// it took, then the model, effort and tool count. Running ones sit here too, where they started, with a
-/// pulsing sparkle, a live clock and a verb for what they're doing. More than three fold to one line; tap to open it.
+/// turning ring, a live clock and a verb for what they're doing. More than three fold to one line; tap to open it.
 private struct AgentBlock: View {
     let rows: [AgentRow]
     @EnvironmentObject private var client: VisionClient
@@ -1467,7 +1800,7 @@ private struct AgentLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            badge
+            RingCheck(mark: !row.done ? .working : row.failed || row.cutOff ? .failed : .done, id: row.id)
                 .themeFont(.footnote, weight: .semibold)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 2) {
@@ -1492,18 +1825,6 @@ private struct AgentLine: View {
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private var badge: some View {
-        if !row.done {
-            Image(systemName: "sparkle")
-                .foregroundStyle(Color.cyan)
-                .symbolEffect(.pulse, options: .repeating)
-        } else if row.failed || row.cutOff {
-            Image(systemName: "xmark.circle.fill").foregroundStyle(Color.red)
-        } else {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.green)
-        }
     }
 
     /// Running: a live clock. Done: how long it took, the time out of the status (`3 tools · 17.3s · ↓1,204`).
@@ -1812,7 +2133,8 @@ struct BubbleSlot: View {
     }
 
     var body: some View {
-        if !near, let known = BubbleHeights.known(message, typeSize: typeSize) {
+        // (One with a card still open draws at once: the card is as tall as its thing stands now, not as it was measured.)
+        if !near, message.cards.allSatisfy({ $0.isSettled }), let known = BubbleHeights.known(message, typeSize: typeSize) {
             Color.clear
                 .frame(maxWidth: .infinity)
                 .frame(height: known.height)
@@ -1871,6 +2193,7 @@ struct BubbleSlot: View {
 
     private static func key(_ m: Message, _ typeSize: DynamicTypeSize) -> String {
         [m.role.rawValue, m.text, m.picture ?? "", m.imagePaths.joined(separator: ","), m.files.joined(separator: ","), m.shellOutput,
+         m.cards.map { "\($0.id) \($0.headline) \($0.settled)" }.joined(separator: ","),
          "\(m.durationMs ?? -1)", "\(m.tools.count)", "\(m.agents.count)", "\(m.answered.count)", "\(m.isError)", "\(m.held)",
          "\(typeSize)"].joined(separator: "\u{1F}")
     }

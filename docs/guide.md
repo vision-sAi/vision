@@ -18,6 +18,8 @@ vision listen         # transcribe one utterance from the mic
 vision listen -f clip.wav
 vision voices --preview   # list and audition the voices
 vision voice design jarvis   # invent a voice from a description (built-in: jarvis, narrator, friday)
+vision conductor      # the one chat that is always there and hands work on to agents in your projects
+vision conductor status   # what needs you, what is at work, what is done
 vision usage          # subscription rate-limit windows used
 vision --version      # Vision plus the Claude Code, Codex and Grok CLI versions
 vision update         # update those CLIs with their own updaters (or: vision update grok)
@@ -281,7 +283,7 @@ Conversations are read from Claude Code's, Codex's and Grok's own session stores
 session 30 days after its last use (`cleanupPeriodDays` in `~/.claude/settings.json`). Such a chat is then
 read from Vision's own record of it (`~/.local/share/vision/chat-journals`): it stays in History and in
 `vision sessions`, and its next message carries on in a new session that is handed the conversation.
-`vision -c` / `vision talk -c` continues the last conversation.
+`vision -c` / `vision talk -c` continues the last conversation, never Conductor's (`vision conductor` opens that).
 `/export` saves the current conversation as markdown (a title line, then a `## You` / `## Vision`
 section per turn, tool calls left out) to `~/Documents/vision/<date>-<title>.md`; `/export <file>` or
 `/export <folder>` puts it elsewhere. From the shell, `vision sessions` lists every conversation,
@@ -610,7 +612,9 @@ vision agent --list | --merge <id> | --stop <id> | --close <id>
 It works in `vision serve`, not in the reply, so the chat stays free: it goes on when the reply is over and when Vision
 restarts, and when the plan's usage runs out it waits for the reset, on the same login. Its report comes to the chat as
 a message of its own, which the model reads and answers. It gets the task it is given and nothing of the conversation, it
-can't start agents itself, and it never pushes or publishes anything. Four work side by side in a chat; the rest wait.
+can't start agents itself, and it never pushes or publishes anything. One that asks to is allowed that command only by a
+yes of yours, passed on by the model in a reply to you, never by one the model gives by itself. Four work side by side in
+a chat; the rest wait.
 
 In a git repository it works in a copy of the last commit, on a branch of its own (`vision/agents/<title>-<id>`), so two
 agents can't get in each other's way. The model merges that branch into your folder once it has looked at it, or leaves it
@@ -636,6 +640,105 @@ and prints its report as the output.
 
 Grok can only be opened together with Codex: a list that still blocks Codex gets Grok's rule added back, for
 lists saved before Vision had Grok.
+
+### Conductor
+
+One chat is always there, at the top of the list: Conductor (`vision/conductor.py`). Ask it for anything in any of your
+projects. It answers small things itself and hands the rest to agents (above), each in the project it is about, so it is
+free for the next thing you say while they work. When one is done it checks the result against what you asked, sends it
+back if something is missing, and only then tells you. In between it says nothing.
+
+`vision serve` makes the chat at its first start, without running a model. It is an ordinary chat otherwise: it runs on
+your default model until you pick another with `/model`, with the same permissions, and its agents run on its model. It
+can't be closed, renamed or unpinned, and there is only ever one.
+
+```
+vision conductor                       # open it in this terminal
+vision conductor status [--all]        # what needs you, what is at work, what is done
+vision conductor places [words]        # the projects it knows
+vision conductor place add <folder> [--name "Website"] [--about "one line"] [--also "the shop"]
+vision conductor place forget <name>
+vision conductor decide "Dates are written day first" [--place Website]
+vision conductor forget <id>
+vision conductor chats | read <chat> | message <chat> "…"
+vision conductor computers             # where it lives, and the other computers it works on
+vision conductor link <address> | unlink <computer>
+vision conductor run <computer> [--dir <folder>] "<command>"
+vision conductor copy <computer>:<file>      # and `copy <file> <computer>` the other way
+```
+
+None of these runs a model (a message to another chat is answered there, of course). They are mostly for Conductor
+itself, which uses them from its shell, but they are yours too.
+
+**What it keeps.** Its notebook is in `~/.local/share/vision/conductor`: the projects, the work it handed on and how that
+ended, what you decided, and the questions still open. Vision writes it, not the model, and a short piece of it goes with
+each message, or a line when nothing in it has changed since the last one, so "where are we?" is answered right after a
+restart, or once the conversation has been compacted. It finds the projects in the folders you have had chats in, takes
+the line about each from its README, and looks beside those folders for a name it doesn't know. When the conversation
+grows long it is compacted by itself, while nothing is going on.
+
+**Merging is yours.** What an agent of Conductor's made in a git repository waits on its branch until you press **Merge**
+or tell Conductor to merge it. In a turn you didn't start (a report coming in, a scheduled prompt) Vision refuses it the
+merge. An agent that finished but left changes uncommitted is sent back once to commit them before anyone looks.
+Pushing, installing and deploying stay off for its agents too: one that asks to is allowed that command only by a yes of
+your own, given to Conductor or to the agent in an app, never by one Conductor gives by itself.
+
+**Questions.** What only you can decide comes as a question with buttons, which waits as long as you like and survives a
+restart; answer with a button or in words. The chat stays free meanwhile.
+
+**On a call** the one that talks to you has no shell, as in any chat, but it has the same notebook: ask it where things
+are, have it start something in one of your projects, pass a word on to a job, answer an open question or put one away.
+What it starts is a job like any other, on Conductor's model unless you name one, and Conductor checks it when it is back.
+What a call can't do is merge, push or publish, note a decision or add a project: press **Merge**, or write it in the
+chat. Typed messages work the same way while the router is on (`[router] mode = "on"`); reports still go to Conductor
+itself.
+
+**Notifications.** One when something is done, one when it is stuck and one when it asks you something, a switch of its
+own among the kinds a phone can turn off. Work that ends together is told together. If the checking itself fails (the
+plan's usage ran out, say), the plain line goes out instead: which agent, and how it ended.
+
+**What is going on.** `vision conductor status`, and Activity in the apps, show it at any time: what needs you, what is at
+work and what is done, along with other chats that are replying or wait for you, their agents, and your watches,
+reminders and scheduled prompts. In the desktop app Ctrl/Cmd-J opens Conductor and Ctrl/Cmd-Shift-A shows or hides
+Activity beside it; on the iPhone it opens from the strip under the chat's title.
+
+**What a job is doing.** Open a job in Activity to follow it. Its page shows the last things its agent said it was going to
+do and, under each, the commands, files and searches that came of it, with what runs right now last. **See the whole
+session** opens all of it as a chat reads, from what Conductor asked for to the last call: a call opens to the command and
+what came back, an edit to its lines. It goes on live, and a message from there goes to the agent. This is read from the
+session file Claude Code or Codex keeps anyway (`vision/worklog.py`), so nothing extra is recorded, a job that ended can
+still be read, and no model runs for it. Agents on other providers show what they said and the last calls they
+reported. For a job on a linked computer the file is read there, which takes a Vision that can do this on that computer
+too; until then the page has only the agent's words and says which computer to update.
+
+**Several computers, one Conductor.** With Vision on more than one computer, link them: Conductor then lives on one of them
+and works on all. Pick the one that is usually on. In the iPhone app that is **Conductor** in Settings, at the bottom of the page
+with the computers' addresses, in the desktop app and the browser Settings › Computers. They ask when you add another
+computer, and until it is set up a line under Conductor in the list of chats and a card in Activity lead there; put one
+away and neither comes back. In a terminal it is `vision conductor link <address>` on the computer Conductor is to live
+on, with the address and the token `vision pair` shows on the other one. From then on:
+
+- It is the same chat whichever computer an app is connected to. The other computer's Vision passes it on, so nothing has
+  to be switched, and there is one list of what needs you and what is at work.
+- It knows the projects of all of them, and a job runs where its project is, with that computer's own logins and rules, on
+  its own models where the one Conductor runs on isn't set up there. Its report, its questions and **Merge** come back to
+  the one chat. A project that is on two computers is listed with both: Conductor takes the one you worked in last and says
+  which, or you say "on studio".
+- A computer that is off is no error. Conductor says so, and what you ask for there begins when it is back. What was already
+  at work there goes on without the connection, and is reported afterwards.
+- What the other Conductor had decided and was still asking joins it. That one steps back with its conversation and notebook
+  as they are, and **Unlink** brings it back, on either computer and also while the other is off. Jobs on that computer are
+  its own again; one that was still waiting to begin there is listed as never started.
+
+You approve the link once, and only you can: no chat can link a computer. What it means is that Conductor can start
+agents, run commands (`vision conductor run`) and fetch files on the other computer. The rules for what is asked first
+or never done are those of both, for a file the ones about reading it, and merging stays yours. The computer where
+Conductor lives connects to the other one with a key made for this alone, which ends with the link; your pairing token
+is used once and not kept. They have to reach each other, over the same network or Tailscale, and both need a Vision
+that can do this.
+
+To do without it, set `enabled = false` under `[conductor]` in config.toml and restart Vision. The chat goes from the
+list; its conversation and notebook stay on disk, and are there again when you turn it back on.
 
 ### Several accounts: more logins, and API keys
 
@@ -805,6 +908,11 @@ contribution breakdown, or Grok's per-product split, when available.
 
 ## Remote (`vision serve`)
 
+The server also hosts the [browser app](browser.md) at its root address. Sign in with the key or
+pairing code from `vision pair`, then use the computer picker to connect to other Vision machines.
+`vision web` hosts only the browser gateway, with no local brain; Docker packaging and NPM setup are
+in the browser guide.
+
 `vision serve` starts with no chat open. The phone can open a new chat with its first message or
 the new-chat button. Use `--new` to open a fresh chat at startup, or `--continue` to reopen the
 last conversation for the selected model's provider.
@@ -871,15 +979,24 @@ every key the app answers to; the menu's are fixed, the dictation keys can be ch
 
 The iPhone app's Settings › Notifications does the same for the phone. It says whether iOS lets Vision notify
 and sends a test. It has a switch for each kind a computer sends (reminders, scheduled tasks, chats waiting on
-you, watchers and goals, scouts, and long replies: one that took 20 seconds or more, off unless turned on), how long a
+you, watchers and goals, scouts, Conductor, and long replies: one that took 20 seconds or more, off unless turned on), how long a
 waiting chat waits before the phone is told (else `[push] ask_after`), whether those break through a Focus (Time
 Sensitive), whether the words show on the Lock Screen (hidden, the buttons go too), quiet hours (delivered silently,
 or held and sent when they end, reminders and watches too, waiting chats let through or not; held ones are kept in `push_held.json`
-beside the phones, so a restart in the night loses none, and any held over a day are dropped), the threads' Lock Screen card, and, with
+beside the phones, so a restart in the night loses none, and any held over a day are dropped), the chats' Lock Screen card, and, with
 several computers paired, which of them may notify. The choices travel with the phone's push registration to
 every computer it is paired with (`prefs` in `POST /push/register`, kept in `push_devices.json`), which sends
 accordingly; a computer on an older Vision ignores them. How loud a notification is travels sealed and the
 phone's notification extension applies it, since the relay rebuilds what Apple carries.
+
+A chat that has been at work for 20 seconds puts a **card** on the iPhone's Lock Screen and in its Dynamic Island (a
+Live Activity): its name and how long it has been at it, how many agents it has at work, "Needs you" with the question
+when it asks one, and the reply when it is done, cut at the end of a sentence where not all of it fits. A tap opens the
+chat; several at once are a line each. Finished, it stays in the Dynamic Island for three minutes and on the Lock Screen
+for fifteen. It follows every chat on the computer, a terminal's and Conductor's too, with the app shut as well where
+notifications are set up; scheduled prompts aren't on it, as they have a notification of their own. The names and the
+words travel sealed, like a notification's. With **Show what it says** off in Settings › Notifications it says only how things
+stand, and **Chats on the Lock Screen** there turns it off.
 
 The app has Home Screen and Lock Screen widgets. **Projects** shows how many project threads are working
 or ready to review, and (medium size) the first few by name, each a tap away from its project; on the Lock Screen
@@ -946,7 +1063,9 @@ the installer, then restarts `vision serve` once every chat has finished replyin
 this command is updated by running its installer again and `vision restart`), or
 `git -C <folder> pull && vision restart` for a checkout. `vision serve` tells the phone (hello `update`,
 then an `update` event as soon as the answer changes), which shows it in Settings and says so in a
-toast over the chat, once a day while it waits. Separately, hello
+toast over the chat, once a day while it waits. The iPhone app's Settings has an Update button there for an
+installed Vision (`POST /update`, `server_update` frames, hello `server_update`): the computer runs
+`vision upgrade` itself, and restarts once every reply has finished. Separately, hello
 carries `protocol`, one number for what the app and the server need from each other (`PROTOCOL` in
 `vision/server.py`, `VisionClient.protocolVersion` in the app); a Vision that sends none is 1. An app
 ahead of the server says the computer's Vision is out of date, in Settings and once in a toast; an app
@@ -1204,6 +1323,9 @@ vision/grok.py     Grok CLI headless driver (streaming-json, sessions, usage)
 vision/conversation.py  tool-free Claude voice conversation and delegation loop
 vision/delegation.py    structured task/result contracts and the silent worker prompt
 vision/crew.py     a chat's agents: work that outlives the reply it was started from, on a branch of its own, and comes back as a report
+vision/worklog.py      what an agent said and did, read from the session file its provider keeps, for the apps to show
+vision/computers.py    One Conductor for several computers: the link between two Visions, the jobs on another one, its chat in the apps connected there
+vision/conductor.py    Conductor, the one chat that runs the rest: its notebook, the overview of everything going on, what its model is told
 vision/chatagents.py    `vision agent` where there is no `vision serve` behind the chat: the run, its row in the chat and its report
 vision/weather.py  Apple WeatherKit client: signed tokens, geocoding, the spoken report the voice loop prefetches
 vision/models.py   shared model catalogue, provider routing, effort capabilities

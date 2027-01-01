@@ -1130,9 +1130,12 @@ def recap(transcript: list[dict]) -> str:
 
 
 def strip_status(text: str) -> str:
-    """A turn as the user sent it: the status block a project chat's turn carries taken off."""
-    if text.startswith(STATUS_OPEN) and STATUS_CLOSE in text:
-        return text.split(STATUS_CLOSE, 1)[1].lstrip()
+    """A turn as the user sent it: the status block a project chat's turn carries taken off, or Conductor's."""
+    from vision.conductor import CLOSE, OPEN
+
+    for opens, closes in ((STATUS_OPEN, STATUS_CLOSE), (OPEN, CLOSE)):
+        if text.startswith(opens) and closes in text:
+            return text.split(closes, 1)[1].lstrip()
     return text
 
 
@@ -1197,6 +1200,15 @@ def unwrap_turn(text: str) -> tuple[str, str]:
     if note is None:
         note = scheduled.unwrap(text)
     return ("note", note) if note is not None else ("user", text)
+
+
+def users_own(text: str) -> bool:
+    """Whether the turn `text` starts is the user's: something they said, or the reply to it taken up again after it was
+    cut off. Not an agent's report, a scheduled prompt, a watch or a goal's next round."""
+    from vision import carry, scheduled
+
+    said = carry.asked(text)
+    return bool(said.strip()) and carry.unwrap(said) is None and scheduled.unwrap(said) is None and unwrap_turn(said)[0] == "user"
 
 
 # -- check-ins: a scout's turn on its own, on its schedule

@@ -5,7 +5,8 @@
 // without a reply and may come back with work to merge: that one's row stays, with a Merge button, until it's dealt with.
 
 import { crewBusy, crewRefused, crewWaits, finishAgent, lasted, mergeable, openAgent } from "./agents";
-import { icon } from "./icons";
+import { icon, IconName } from "./icons";
+import { ring, say, still } from "./motion";
 import { Agent, Flow, Json, agentDetail, el, markdown } from "./render";
 
 export interface Host {
@@ -49,6 +50,8 @@ let sureTimer = 0;
 const asked = new Set<string>();      // stopped workflows whose resume has been asked for
 let clock = 0;
 let pending = false;
+const leaving = new Map<string, number>(); // one that has just ended → when its row folds away, its check having been seen
+const LINGER_MS = 1100;
 
 const roomy = () => $("main").clientWidth >= CLEAR;
 const isOpen = () => (roomy() ? localStorage.getItem("working-card") !== "closed" : overText);
@@ -126,10 +129,9 @@ function crewDetail(chat: string, a: Json): HTMLElement[] {
 
 const timeOf = (i: Item) => (stopping.has(i.id) && i.state === "working" ? "Stopping…" : i.state !== "working" ? (i.ms ? lasted(i.ms / 1000) : "") : i.started ? lasted(Date.now() / 1000 - i.started) : "");
 
-function mark(state: State): HTMLElement {
-  const s = el("span", "state " + (state === "working" ? "running" : state === "finished" || state === "review" ? "ok" : state));
-  if (state !== "working") s.append(icon(state === "failed" ? "X" : state === "stopped" ? "Square" : "Check", state === "stopped" ? 11 : 14));
-  return s;
+function mark(i: Item): HTMLElement {
+  const end: [IconName, number] | undefined = i.state === "failed" ? ["X", 14] : i.state === "stopped" ? ["Square", 11] : undefined;
+  return ring(i.state === "working" ? "running" : end ? i.state : "ok", `row:${i.id}`, end);
 }
 
 /** In the time's place while its row is pointed at. */
@@ -165,7 +167,7 @@ function rowOf(i: Item): HTMLElement {
   const head = el("button", "work-open");
   head.setAttribute("aria-expanded", String(open));
   head.title = i.title;
-  head.append(spinner ?? mark(i.state), el("span", "work-name", i.title), r.time);
+  head.append(spinner ?? mark(i), el("span", "work-name", i.title), r.time);
   if (wait) r.time.textContent = "Stopping…";
   if (i.now) head.append(el("span", "work-now", i.now));
   head.onclick = () => { openRow = openRow === i.id ? "" : i.id; draw(); };
@@ -226,7 +228,7 @@ function sectionHead(kind: Kind, name: string, count: string): HTMLElement {
   });
   box.className = "work-head" + (folded.has(kind) ? "" : " open");
   box.firstElementChild!.setAttribute("aria-expanded", String(!folded.has(kind)));
-  box.querySelector(".work-tally")!.textContent = count;
+  say(box.querySelector<HTMLElement>(".work-tally")!, `tally:${shown}:${kind}`, count);
   return box;
 }
 
@@ -337,7 +339,7 @@ function draw() {
   const chat = c?.chat ?? "";
   if (chat !== shown) {
     shown = chat; order = []; openRow = openFold = sure = ""; overText = false;
-    stopping.clear(); rows.clear(); heads.clear(); asked.clear();
+    stopping.clear(); rows.clear(); heads.clear(); asked.clear(); leaving.clear();
   }
   const pill = $("working-pill"), card = $("working");
   pill.hidden = !items.length;
@@ -362,7 +364,26 @@ function draw() {
       byId.set(id, { ...was, state: "finished", stop: null, ...(was.crew ? { crew: undefined, merge: false, now: "", detail: () => [] } : {}) });
     }
     order = [...order.filter((id) => byId.has(id)), ...now.filter((id) => !order.includes(id))];
-  } else order = now;
+  } else {
+    // One that has just ended stays a moment, for its ring to be seen closing, and then folds away.
+    const at = performance.now();
+    for (const id of order) {
+      const i = byId.get(id);
+      if (i && i.state !== "working" && !now.includes(id) && rows.get(id)?.item.state === "working" && !still()) {
+        leaving.set(id, at + LINGER_MS);
+        setTimeout(drawWorking, LINGER_MS + 20);
+      }
+    }
+    for (const [id, until] of leaving) if (until <= at || !byId.has(id)) leaving.delete(id);
+    const was = order;
+    order = now;
+    // After the row it was under, or first: the others don't change places around it.
+    was.forEach((id, n) => {
+      if (!leaving.has(id) || order.includes(id)) return;
+      const above = was.slice(0, n).reverse().find((o) => order.includes(o));
+      order.splice(above ? order.indexOf(above) + 1 : 0, 0, id);
+    });
+  }
   const inPlace = new Set(order);
   const [running, ...folds] = [...card.children] as HTMLElement[];
   running.hidden = !order.length;
@@ -383,13 +404,10 @@ function drawPill(pill: HTMLElement, working: number, review: number, failed: nu
   pill.setAttribute("aria-expanded", String(open));
   pill.title = (open ? "Hide" : "Show") + (working ? " what's running" : " what ran");
   const state = working ? "running" : "ok";
-  let s = pill.querySelector<HTMLElement>(".state");
-  if (!s?.classList.contains(state)) {
-    s = el("span", `state ${state}`);
-    if (!working) s.append(icon("Check", 14));
-    pill.replaceChildren(s, el("span", "work-pill-text"), el("span", "work-pill-failed"));
-  }
-  pill.querySelector(".work-pill-text")!.textContent = working ? `${working} working` : review ? `${review} to merge` : finished || !stopped ? `${finished} done` : `${stopped} stopped`;
+  if (!pill.childElementCount) pill.append(el("span", "state"), el("span", "work-pill-text"), el("span", "work-pill-failed"));
+  const s = pill.querySelector<HTMLElement>(".state")!;
+  if (!s.classList.contains(state)) s.replaceWith(ring(state, `pill:${shown}`));
+  say(pill.querySelector<HTMLElement>(".work-pill-text")!, `pilltext:${shown}`, working ? `${working} working` : review ? `${review} to merge` : finished || !stopped ? `${finished} done` : `${stopped} stopped`);
   pill.querySelector(".work-pill-failed")!.textContent = failed ? `${failed} failed` : "";
 }
 

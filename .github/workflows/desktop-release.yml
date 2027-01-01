@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0  # the version counts every commit
+          fetch-depth: 0  # the version counts every commit, and the notes need the last release's tag
       - id: draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,12 +52,10 @@ jobs:
             echo "::notice::$tag is already published; nothing to build."
             exit 0
           fi
+          notes="$(node desktop/scripts/notes.mjs)"  # what's new since the last one, and which file is whose
           id="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
             -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="Vision desktop $tag" -F draft=true \
-            -f body='**macOS** (Apple Silicon and Intel): the .dmg.
-          **Linux**: the .AppImage (updates itself), or the .rpm (Fedora) / .deb (Ubuntu, Debian).
-          **Windows**: the -setup.exe. It isn'"'"'t code signed yet, so SmartScreen asks before the first run.
-          Vision runs on a computer with `vision serve`; the app sets it up if this computer doesn'"'"'t have it.' \
+            -f body="$notes" \
             --jq .id)"
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "::notice::Draft $tag made; its installers follow."

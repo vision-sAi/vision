@@ -6,6 +6,7 @@ import SwiftUI
 /// while we look for it, an error face when it turned us down — so there is nothing to read and
 /// nothing to tidy away once the first message lands.  The exceptions: "Set up Vision" before pairing,
 /// and a project's title, and the line under the greeting naming the computer and folder a fresh chat works in.
+/// Conductor's chat has a screen of its own instead (ConductorWelcome).
 struct EmptyChatView: View {
     @EnvironmentObject private var client: VisionClient
     var onSetUp: () -> Void
@@ -13,6 +14,15 @@ struct EmptyChatView: View {
     var onPlace: () -> Void = {}
 
     var body: some View {
+        if client.onConductor {
+            // Conductor's says what it is for. Not until its history is read: a chat with messages in it would flash this first.
+            if client.historyLanded(client.activeChatID) { ConductorWelcome().transition(.opacity) }
+        } else {
+            scout
+        }
+    }
+
+    private var scout: some View {
         VStack(spacing: 16) {
             VisionFace(mood: mood, width: 99, pettable: true)
             if let line = greeting {

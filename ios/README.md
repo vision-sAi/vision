@@ -114,11 +114,30 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   and a scout's Land button and a chat's Allow and Deny answer that computer.
 - lists its open chats in the drawer, beside the one in use. Each row says which computer it is on; a
   computer that isn't answering keeps its rows, dimmed. Tapping another computer's row switches to it.
+  (Conductor is never among them: see below.)
 - can take a chat over: long-press a chat, then **Continue on ▸** another computer, and pick the folder
   it should work in there. The conversation goes across as text (the other computer's model starts a
   fresh session knowing what was said and that the files stayed behind), the new chat opens on that
   computer, and the old one keeps a "Continued on …" note. Both computers need a Vision new enough to
   offer it.
+
+Each computer comes with a Conductor of its own, and the row on top of the drawer is that of the one in use and says
+which. They can also share one, which works on all of them and is the same whichever of them the app is on. **Conductor** under
+Settings, at the bottom of the page with your computers' addresses, is where it is set up and undone. That page asks when you
+add another computer; until it is set up a line under Conductor's row leads there, as does a card in Activity. The ✕ on
+either puts both away for good.
+
+- Pick the computer it should live on, best the one that is usually on, and the others it works on. The page says what you
+  agree to before anything is done, and then what came along ("12 projects and 3 decisions from Mac mini"). The computers
+  talk to each other directly, so each must be able to reach the other; the phone only hands over the address and the key it
+  already has.
+- Its cards and lists then say which computer a thing is on. Tapping another computer's chat switches to that computer; one
+  this phone isn't paired with is named, so you can add it.
+- While a computer is off, the buttons of its jobs are off too and say so. If it is the one Conductor lives on, the row
+  says that it can't be reached, and what you type stays in the composer.
+- **Unlink** gives a computer its own Conductor back. To have it live on another one, unlink them and link them again.
+
+Every computer needs a Vision new enough for this. With an older one nothing is offered, and each keeps its own.
 
 ## Using it
 
@@ -168,8 +187,18 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   microphone active in the background so later turns can be spoken too, and shows Pip, a waveform
   while it hears you, a speaker while Vision talks, a call timer, and mute and hang-up.
   Force-quitting the app ends iOS background audio.
+- A chat that works for a while has a card of its own on the Lock Screen and in the Dynamic Island: its name and a
+  clock, "Needs you" with the question, and its reply when it is done. It comes and changes with the app shut too.
 - When Vision asks a question, a form appears; Skip lets it carry on without answers.
 - Menu: new conversation, earlier conversations (for the active provider), model + effort, settings.
+- **Conductor**, on top of the drawer, is the one chat that runs the rest (computers with a Vision new enough to have
+  it): its row says how much is at work and how much needs you. In its chat a job to merge, a question or work that
+  got stuck is a card with its buttons, under the reply it belongs to; settled, it is one quiet line. The strip at
+  the top opens **Activity**: what needs you, what is at work, what waits in the background and what is done. A job
+  opens to what its agent says it is doing and the commands and files under that, what was asked, what it came back with
+  and its changes, with a field to tell it something (or to answer what it asks) and Stop. **See the whole session** is
+  all it said and did, read like a chat and followed live: it opens at the end, earlier parts come as you scroll up, and a
+  tap on a call shows what it ran and what came back. Settings › Notifications has a switch for what it sends.
 - The app wears Panes, the desktop app's look: violet on a soft glow, the chat floating beside the drawer as a
   card. It follows the phone's light and dark; there is no other theme to pick.
 - Scouts are a section of the drawer, with no screen of their own: each is a row by its task with its name and what
@@ -246,3 +275,7 @@ model last recorded for each conversation. Conversations without a recorded mode
 all terms must match the same message or title. The first search can take longer while transcripts are read; saved transcripts are cached briefly (up to 30 seconds).
 A result opens its conversation and loads the surrounding messages. Transcripts that the provider and Vision's
 journal no longer retain are unavailable to search.
+
+Chat history loads saved conversations from each paired computer and can filter by computer and provider.
+Unavailable computers are named in the list, and picking one offers to try it again. Opening a conversation switches to
+its computer.

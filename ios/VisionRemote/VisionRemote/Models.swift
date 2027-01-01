@@ -31,6 +31,7 @@ struct Message: Identifiable, Equatable {
     var shellCode: Int?                  // …its exit code; nil while it runs, or when it was stopped
     var shellRunning = false
     var picture: String?                 // a note with a picture: a scout's thread showing its work so far (a file on the machine)
+    var cards: [ConductorItem] = []      // what a reply of Conductor's reported on or asked, drawn under it (Conductor.swift)
 
     init(id: UUID = UUID(), role: Role, text: String, status: String = "", streaming: Bool = false, isError: Bool = false,
          images: [UIImage] = [], imagePaths: [String] = [], files: [String] = []) {
@@ -266,6 +267,12 @@ struct ChatCrewAgent: Identifiable, Equatable {
     let summary: String
     let error: String
     let queued: Bool
+    let steps: [String]     // what it did, the last twenty, oldest first
+    let beganAt: Double
+    let retryAt: Double     // out of usage: when it goes on
+    let merging: Bool       // its work is on its way in ("working" meanwhile)
+    let merged: Bool
+    let question: String    // it stopped with this to ask
 
     init?(_ raw: [String: Any]) {
         guard let id = raw["id"] as? String, !id.isEmpty, raw["gone"] as? Bool != true else { return nil }
@@ -277,6 +284,12 @@ struct ChatCrewAgent: Identifiable, Equatable {
         summary = raw["summary"] as? String ?? ""
         error = raw["error"] as? String ?? ""
         queued = raw["queued"] as? Bool ?? false
+        steps = raw["steps"] as? [String] ?? []
+        beganAt = raw["began_at"] as? Double ?? 0
+        retryAt = raw["retry_at"] as? Double ?? 0
+        merging = raw["merging"] as? Bool ?? false
+        merged = raw["merged"] as? Bool ?? false
+        question = raw["question"] as? String ?? ""
     }
 
     var needsAttention: Bool { state == "working" || state == "review" || state == "failed" || queued }
@@ -413,6 +426,14 @@ struct ToolRow: Identifiable, Hashable {
             return Self.gerund(String(what[..<space])) + what[space...]
         }
         return what.isEmpty ? doing : "\(doing) \(what)"
+    }
+
+    /// The call on a line of its own, whichever way it is: `Reading ChatView.swift`, `Ran git status`, `Render frame 120`.
+    var line: String {
+        let what = subject
+        if !done { return live }
+        if name == "Bash", what.first?.isUppercase == true { return what }
+        return what.isEmpty ? did : "\(did) \(what)"
     }
 
     /// `Run` → `Running`, `Make` → `Making`, `List` → `Listing`, keeping the capital.
@@ -662,6 +683,7 @@ struct ChatInfo: Identifiable, Equatable {
     var project = ""           // the project this is the chat of ("" for an ordinary chat, or from an older Vision)
     var account: BrainAccount? // the login or key it runs on; nil where there is none to name
     var pinned = false         // pinned to the top of the list, the same on every app (the machine keeps it)
+    var conductor = false      // Conductor's own chat: a row above the list, never one in it (Conductor.swift)
     var created: Double
     var updated: Double
     /// Listed from another paired computer than the one in use (VisionClient's light links): which one, its name,
@@ -724,6 +746,7 @@ struct ChatInfo: Identifiable, Equatable {
         goal = ChatGoal(ev["goal"] as? [String: Any])
         project = ev["project"] as? String ?? ""
         pinned = ev["pinned"] as? Bool ?? false
+        conductor = ev["conductor"] as? Bool ?? false
         created = ev["created"] as? Double ?? 0
         updated = ev["updated"] as? Double ?? 0
     }
@@ -1154,7 +1177,7 @@ struct ThreadDiff: Decodable, Hashable {
     var cut: Bool?
 }
 
-private extension KeyedDecodingContainer {
+extension KeyedDecodingContainer {
     /// The value under `key`, or `fallback` when it is missing, null or of another type.
     func lenient<T: Decodable>(_ key: Key, _ fallback: T) -> T {
         (try? decodeIfPresent(T.self, forKey: key)) ?? fallback
@@ -1219,6 +1242,12 @@ enum Staleness: Equatable {
         }
     }
 
+    /// `detail` where the computer's Vision can be updated from here.
+    var updatable: String {
+        let restarts = "Vision restarts once every reply has finished."
+        return breaks ? "This app is newer than it, so some things here won't work. \(restarts)" : restarts
+    }
+
     /// As markdown, so each command reads as one. `how` is the whole command, restart included; a
     /// Vision too old to say how gets both ways.
     private static func steps(_ how: String?) -> String {
@@ -1237,6 +1266,24 @@ enum Staleness: Equatable {
         case .update: "An update is ready for your computer. Settings says how to get it."
         }
     }
+}
+
+/// How an update of the computer's Vision, started from an app, is going (hello's "server_update" and the frames of
+/// that name; vision/selfupdate.py, Upgrade). `state`: "" (none), installing, restarting or failed.
+struct ServerUpdate: Equatable {
+    var state: String
+    var detail: String
+    var error: String
+
+    /// nil from a Vision that can't be updated from here: an older one, or a working checkout.
+    init?(_ any: Any?) {
+        guard let d = any as? [String: Any], let state = d["state"] as? String else { return nil }
+        self.state = state
+        detail = d["detail"] as? String ?? ""
+        error = d["error"] as? String ?? ""
+    }
+
+    var underway: Bool { state == "installing" || state == "restarting" }
 }
 
 struct Hello: Decodable {
@@ -1323,6 +1370,7 @@ struct HistoryItem: Decodable {
     let code: Int?             // …and its exit code (null: stopped)
     let running: Bool?
     let picture: String?       // a note: the picture a scout's thread showed with it
+    let cards: [ConductorItem]?   // a reply of Conductor's: what it reported on or asked, and how each ended
 }
 
 /// A tool call as the machine keeps it with a past reply (the same fields as a live `tool` frame).
@@ -1507,6 +1555,8 @@ struct SessionRow: Decodable, Identifiable {
     let updated: Double?       // epoch seconds; absent from older machines
     var model: String? = nil   // "Opus 5.5", when the machine knows what it last ran on
     var effort: String? = nil
+    var historyMachine: UUID? = nil
+    var historyMachineName: String? = nil
     var stableID: String { "\(provider):\(id)" }
 
     /// "Opus 5.5 medium", else the provider's name.

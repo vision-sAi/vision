@@ -1,16 +1,17 @@
-// Notifications: which kinds the desktop shows, a sound, quiet hours, and the system's permission. main.ts
-// asks `allowed(kind)` before each one; the sidebar badge and the tray keep counting whatever is muted.
+// Notifications: which kinds the desktop shows, a sound (the app's: a browser has its own), quiet hours, and the
+// system's permission. main.ts asks `allowed(kind)` before each one; the sidebar badge and the tray keep counting whatever is muted.
 
-import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import { device, isDesktop, isPermissionGranted, requestPermission, sendNotification } from "../platform";
 import { el } from "../render";
 import type { Page, SettingsHost } from "./index";
 import { refresh } from "./index";
 import { section, setRow, toggle } from "./ui";
 
 /** What a notification is about: each has its switch. */
-export type Kind = "replies" | "asks";
+export type Kind = "conductor" | "replies" | "asks";
 
 const KINDS: [Kind, string, string][] = [
+  ["conductor", "Conductor", "Something it runs for you is done, is stuck, or needs an answer."],
   ["replies", "Replies", "A reply finishes, a scheduled prompt's too, while you're in another window."],
   ["asks", "Questions", "A chat asks you something."],
 ];
@@ -56,8 +57,11 @@ export const page: Page = {
   label: "Notifications",
   icon: "Bell",
   async build(body, host) {
+    const cant = isDesktop ? "" : whyNot();
+    if (cant) { body.append(el("p", "dim small", cant)); return; }
+    if (!isDesktop) body.append(el("p", "dim small", "These show while Vision is open in a tab. Work goes on without one, and is there when you come back."));
     const p = prefs();
-    body.append(section("Notify me about", ...KINDS.map(([kind, label, hint]) => {
+    body.append(section("Notify me about", ...KINDS.filter(([kind]) => kind !== "conductor" || host.conductor()).map(([kind, label, hint]) => {
       const row = setRow(label, hint, toggle(!p.off.includes(kind), (on) =>
         save((q) => { q.off = q.off.filter((k) => k !== kind); if (!on) q.off.push(kind); })));
       row.dataset.kind = kind;
@@ -66,7 +70,7 @@ export const page: Page = {
     // A reminder is put on the screen by the computer Vision runs on (server.py's notify-send), not here.
     body.append(el("p", "dim small", "Reminders show on the computer Vision runs on, and on a paired phone."));
 
-    body.append(section("Sound", setRow("Play a sound", "The system's message sound, with each notification.",
+    if (isDesktop) body.append(section("Sound", setRow("Play a sound", "The system's message sound, with each notification.",
       toggle(p.sound, (on) => save((q) => { q.sound = on; })))));
 
     const time = (value: string, set: (q: Prefs, v: string) => void) => {
@@ -86,8 +90,8 @@ export const page: Page = {
     const pause = toggle(p.quiet.on, (on) => { save((q) => { q.quiet.on = on; }); from.disabled = to.disabled = !on; });
     pause.classList.add("quiet-on");
     body.append(section("Quiet hours",
-      setRow("Pause notifications", "Nothing notifies in these hours. The sidebar and the tray still keep count.", pause),
-      setRow("Every day from", "By this computer's clock.", span)));
+      setRow("Pause notifications", `Nothing notifies in these hours. The sidebar ${isDesktop ? "and the tray still keep" : "still keeps"} count.`, pause),
+      setRow("Every day from", `By this ${device}'s clock.`, span)));
 
     const system = section("System");
     body.append(system);
@@ -102,8 +106,8 @@ export const page: Page = {
         refresh();
       };
     }
-    system.append(setRow("Permission", granted ? "The system lets Vision show notifications."
-      : "The system isn't letting Vision show notifications yet.", control));
+    system.append(setRow("Permission", granted ? `${isDesktop ? "The system" : "Your browser"} lets Vision show notifications.`
+      : `${isDesktop ? "The system" : "Your browser"} isn't letting Vision show notifications yet.`, control));
 
     const test = el("button", "chip-btn bordered set-test", "Send");
     test.onclick = async () => {
@@ -114,7 +118,18 @@ export const page: Page = {
   },
 };
 
+/** Why no page can show one here; "" where one can. */
+function whyNot(): string {
+  if (!window.isSecureContext) return "Browsers show notifications only for a secure address. Open Vision over HTTPS to get them.";
+  // A phone has them come from a page that isn't open, by a push service: Vision pushes to its own iPhone app only.
+  const apple = /iPhone|iPad/.test(navigator.userAgent) || (isMac() && navigator.maxTouchPoints > 1);
+  if (apple) return "A page can't show notifications here. The Vision app for iPhone does.";
+  if (!("Notification" in window) || /Android.*Chrome\//.test(navigator.userAgent)) return "This browser can't show a page's notifications. The sidebar and the title of the tab still keep count.";
+  return "";
+}
+
 function blocked(host: SettingsHost) {
+  if (!isDesktop) { host.toast("Allow notifications for this website in your browser's site settings."); return; }
   host.toast(isMac() ? "Notifications are off for Vision: turn them on in System Settings › Notifications."
     : "Notifications are off for Vision in the system's settings.");
 }

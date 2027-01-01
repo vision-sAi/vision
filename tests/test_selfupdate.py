@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import threading
 import time
 import unittest
@@ -191,7 +192,7 @@ class FollowDefaultTests(unittest.TestCase):
 
 
 class UpgradeTests(unittest.TestCase):
-    def run_upgrade(self, *, installed=True, code=0, serving=True, orphan=None, follow="master"):
+    def run_upgrade(self, *args, installed=True, code=0, serving=True, orphan=None, follow="master"):
         from typer.testing import CliRunner
 
         from vision import cli
@@ -204,7 +205,7 @@ class UpgradeTests(unittest.TestCase):
                 patch("vision.cli.subprocess.run", return_value=SimpleNamespace(returncode=code)) as run, \
                 patch("vision.remote.running_server", return_value={"url": "x"} if serving else None), \
                 patch("vision.cli.restart") as restart:
-            result = CliRunner().invoke(cli.app, ["upgrade"])
+            result = CliRunner().invoke(cli.app, ["upgrade", *args])
         return result, run, forget, restart
 
     def test_it_runs_the_installer_then_restarts_the_server(self):
@@ -255,6 +256,67 @@ class UpgradeTests(unittest.TestCase):
         self.assertIn("git pull", " ".join(result.output.split()))
         run.assert_not_called()
         restart.assert_not_called()
+
+
+    def test_no_restart_leaves_restarting_to_the_server_that_ran_it(self):
+        result, run, forget, restart = self.run_upgrade("--no-restart")
+        self.assertEqual(result.exit_code, 0, result.output)
+        run.assert_called_once()
+        forget.assert_called_once()
+        restart.assert_not_called()
+
+
+class AppUpgradeTests(unittest.TestCase):
+    """POST /update: the installer run by the server, with a stand-in for the installer."""
+
+    def run_it(self, script, installed=True, limit=30):
+        frames, done = [], threading.Event()
+        up = selfupdate.Upgrade(frames.append, lambda _: None, done.set)
+        real = selfupdate.subprocess.Popen
+
+        def popen(cmd, **kw):
+            if "upgrade" not in cmd:  # taskkill, ending a stuck one
+                return real(cmd, **kw)
+            self.cmd = cmd
+            return real([sys.executable, "-c", script], **kw)
+
+        with patch.object(selfupdate, "installed", return_value=installed), patch.object(selfupdate, "UPGRADE_LIMIT_S", limit), \
+                patch.object(selfupdate.subprocess, "Popen", popen):
+            begun = up.start()
+            self.assertEqual(begun["state"], "installing")
+            self.assertTrue(done.wait(20))
+        return up, frames
+
+    def test_it_installs_and_leaves_the_restart_to_the_hub(self):
+        up, frames = self.run_it("print('Setting up')")
+        self.assertEqual(self.cmd[-2:], ["upgrade", "--no-restart"])
+        self.assertEqual([f["state"] for f in frames], ["installing", "installing", "restarting"])
+        self.assertEqual(frames[1]["detail"], "Setting up")
+        self.assertFalse(up.running)
+
+    def test_a_failure_says_why_and_can_be_tried_again(self):
+        up, frames = self.run_it("print(\"Vision's install stopped: Couldn't update it (local changes?).\"); print('At line 1'); raise SystemExit(1)")
+        self.assertEqual((up.state, frames[-1]["error"]), ("failed", "Couldn't update it (local changes?)."))
+        with patch.object(selfupdate, "installed", return_value=True), patch.object(selfupdate.threading, "Thread"):
+            self.assertEqual(up.start(), {"state": "installing", "detail": "", "error": ""})
+
+    def test_a_stuck_installer_is_ended(self):
+        up, frames = self.run_it("import time; time.sleep(60)", limit=0.5)
+        self.assertEqual(up.state, "failed")
+        self.assertIn("too long", frames[-1]["error"])
+
+    def test_a_working_checkout_offers_and_starts_nothing(self):
+        up = selfupdate.Upgrade(self.fail, self.fail, self.fail)
+        with patch.object(selfupdate, "installed", return_value=False):
+            self.assertIsNone(up.status())
+            self.assertRaises(RuntimeError, up.start)
+
+    def test_a_second_press_starts_no_second_installer(self):
+        up = selfupdate.Upgrade(lambda _: None, lambda _: None, lambda: None)
+        with patch.object(selfupdate, "installed", return_value=True), patch.object(selfupdate.threading, "Thread") as thread:
+            up.start()
+            up.start()
+        thread.assert_called_once()
 
 
 class WatchTests(unittest.TestCase):
@@ -322,6 +384,7 @@ class HelloTests(unittest.TestCase):
         hello = self.hub().hello()
         self.assertEqual(hello["protocol"], server.PROTOCOL)
         self.assertIsNone(hello["update"])
+        self.assertIsNone(hello["server_update"])
 
     def test_vision_serve_tells_the_phones_when_an_update_comes_and_goes(self):
         hub = self.hub()
@@ -345,8 +408,8 @@ class ProtocolTests(unittest.TestCase):
         swift = REPO / "ios/VisionRemote/VisionRemote/VisionClient.swift"
         if not swift.exists():
             self.skipTest("no ios/ in this checkout")
-        app = re.search(r"static let protocolVersion = (\d+)", swift.read_text())
-        fake_n = re.search(r"^PROTOCOL = (\d+)", (REPO / "ios/fake_server.py").read_text(), re.M)
+        app = re.search(r"static let protocolVersion = (\d+)", swift.read_text(encoding="utf-8"))
+        fake_n = re.search(r"^PROTOCOL = (\d+)", (REPO / "ios/fake_server.py").read_text(encoding="utf-8"), re.M)
         self.assertEqual(int(app.group(1)), server.PROTOCOL, "VisionClient.protocolVersion")
         self.assertEqual(int(fake_n.group(1)), server.PROTOCOL, "ios/fake_server.py PROTOCOL")
         kotlin = (REPO / "android/app/src/main/java/com/vision/remote/core/Chat.kt").read_text(encoding="utf-8")

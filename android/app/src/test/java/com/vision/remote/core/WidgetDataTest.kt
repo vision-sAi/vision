@@ -41,6 +41,14 @@ class WidgetDataTest {
         assertNull(data.chats)
         assertNull(data.computer)
         assertEquals(emptyList<Any>(), data.scouts)
+        assertNull(data.card)
+    }
+
+    @Test fun theChatsAtWorkAreTheirOwnList() {
+        val data = WidgetData.from(parseObject("""{"at":1,"threads":{"working":0},"card":{"rows":[{"title":"Login","state":"working","chat":"a","since":5},{"title":"Trip","state":"done","text":"Booked."}],"working":1,"needsYou":0,"ready":0,"open":true}}""")!!)
+        assertFalse(data.threads.active)
+        assertEquals(listOf("Working" to "Login", "Done" to "Trip"), data.card!!.rows.map { it.says to it.title })
+        assertEquals("1 working", data.card!!.headline)
     }
 
     @Test fun threadsInAFewWords() {

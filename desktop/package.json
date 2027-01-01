@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:web": "tsc && vite build --mode web",
+    "test:web": "node harness/web.mjs",
     "preview": "vite preview",
     "tauri": "node scripts/tauri.mjs",
     "shots": "node harness/shots.mjs"

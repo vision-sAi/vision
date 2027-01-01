@@ -1,9 +1,8 @@
 // About: which versions are running, and updating them: this app (from GitHub's releases), Vision on the
-// computer (`vision upgrade`, run from here when that computer is this one) and the provider CLIs there.
+// computer (`vision upgrade`, run from here when that computer is this one, by the computer itself when a browser asks)
+// and the provider CLIs there.
 
-import { getVersion } from "@tauri-apps/api/app";
-import { invoke } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { copyText, getVersion, invoke, isDesktop, openUrl } from "../platform";
 import { icon } from "../icons";
 import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
@@ -31,8 +30,9 @@ export const page: Page = {
       button.onclick = () => openUrl(url).catch((err) => host.toast(String(err)));
       return setRow(label, hint, button);
     };
-    body.append(appSection(version, kind, host), serverSection(host), cliSection(host), section("Links",
-      link("Release notes", "Every version of Vision and this app, and what changed.", RELEASES),
+    if (isDesktop) body.append(appSection(version, kind, host));  // the website is part of the Vision it comes from
+    body.append(serverSection(host), cliSection(host), section("Links",
+      link("Release notes", isDesktop ? "Every version of Vision and this app, and what changed." : "Every version of Vision and its apps, and what changed.", RELEASES),
       link("Guide", "How Vision works: its settings, commands and the apps.", GUIDE)));
   },
 };
@@ -132,8 +132,21 @@ function cantTell(why: string): string {
   return "Couldn't reach where Vision updates from. Try again in a bit.";
 }
 
+let drawn: { box: HTMLElement; host: SettingsHost } | null = null;  // the part below, as the page has it
+
+/** An update started from a page went a step further: its row says so. */
+export function updateChanged() {
+  if (drawn?.box.isConnected) drawn.box.replaceWith(serverSection(drawn.host));
+}
+
 /** Vision on the computer this window talks to: its version, and how to update it when a newer one is out. */
 function serverSection(host: SettingsHost): HTMLElement {
+  const box = serverBox(host);
+  drawn = { box, host };
+  return box;
+}
+
+function serverBox(host: SettingsHost): HTMLElement {
   const where = host.local() ? "this computer" : host.machine() || "the computer";
   const version = host.serverVersion();
   const how = host.serverUpdate();
@@ -142,6 +155,14 @@ function serverSection(host: SettingsHost): HTMLElement {
   const button = el("button", "chip-btn bordered", "Upgrade Vision") as HTMLButtonElement;
   const [row, hint] = liveRow(version ? `Vision ${version}` : "Vision", how ? "A newer version is out." : "Up to date.", button);
   const box = section(`Vision on ${where}`, row);
+  const going = host.updateProgress();
+  if (going || host.canUpdate()) {  // in a browser: the computer does it, and says how it goes
+    if (going) hint.textContent = going.text;
+    button.textContent = !going ? "Update Vision" : going.state === "failed" ? "Try again" : going.state === "installing" ? "Updating…" : "Updated";
+    button.disabled = !!going && going.state !== "failed";
+    button.onclick = () => { button.disabled = true; host.startUpdate(); };
+    return box;
+  }
   if (!upgradable) button.remove();
   if (!how) {
     const look = el("button", "chip-btn bordered", "Check for updates") as HTMLButtonElement;
@@ -180,7 +201,7 @@ function serverSection(host: SettingsHost): HTMLElement {
   const copy = el("button", "icon-btn");
   copy.title = "Copy";
   copy.append(icon("Copy", 14));
-  copy.onclick = () => { navigator.clipboard.writeText(how).then(() => host.toast("Copied."), () => {}); };
+  copy.onclick = () => copyText(how).then(() => host.toast("Copied."), () => {});
   command.append(el("code", "", how), copy);
   box.append(command);
   return box;

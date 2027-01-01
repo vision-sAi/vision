@@ -259,6 +259,7 @@ class CodexBrain:
             pass
         self.voice_mode = voice_mode
         self.task_mode = False
+        self.aside = False  # Conductor's: `vision -c` goes on with the last conversation somebody had, not with this one
         self.session_id = session_id
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
@@ -302,7 +303,7 @@ class CodexBrain:
         return CodexBrain._read_last().get("model") or None
 
     def _remember_session(self) -> None:
-        if self.task_mode:
+        if self.task_mode or self.aside:
             return
         if self.session_id:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -593,7 +594,7 @@ class CodexBrain:
                 turn.usage = turn.usage or self._cancelled_usage(turn, turn_id, fresh_thread=not requested)
             if "no rollout found" in (turn.error + diagnostic_text).lower() or "thread/resume" in diagnostic_text.lower():
                 self.session_id = None  # stale thread id: next turn starts clean
-                if not self.task_mode:
+                if not (self.task_mode or self.aside):
                     try:
                         LAST_SESSION_FILE.unlink()
                     except FileNotFoundError:

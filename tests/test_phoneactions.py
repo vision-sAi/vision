@@ -42,7 +42,7 @@ class PickTests(unittest.TestCase):
 
 class RoundTripTests(unittest.TestCase):
     def _hub(self):
-        hub = SimpleNamespace(authorized=lambda token: token == "tok", log=lambda _: None, clients=set(), phones=set(), cfg=None,
+        hub = SimpleNamespace(authorized=lambda token: token == "tok", log=lambda _: None, clients=set(), phones=set(), cfg=None, conductor=None,
                               phone_actions=PhoneActions(), hello=lambda: {"type": "hello", "chats": []}, warm_up=lambda: None)
 
         async def handle(ws, msg):

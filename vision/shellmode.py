@@ -19,16 +19,16 @@ LIVE_S = 0.25  # what a running command printed is shown at most this often
 
 
 def run(command: str, cwd: str | None, started: Callable[[subprocess.Popen], None] = lambda proc: None,
-        on_output: Callable[[str], None] | None = None) -> tuple[str, int | None]:
+        on_output: Callable[[str], None] | None = None, env: dict[str, str] | None = None) -> tuple[str, int | None]:
     """Run `command` with the user's shell in `cwd`, stdin closed, in a process group of its own (stop()
     ends it and whatever it started). Returns (what it printed, stdout and stderr together; its exit code,
     or None when it was stopped or timed out). `started` gets the process as soon as it runs; `on_output`
     gets what it prints as it prints it (from a reader thread), so a command that prints and then waits
-    (a login's one-time code) shows that straight away rather than once it ends."""
+    (a login's one-time code) shows that straight away rather than once it ends. `env` instead of Vision's own."""
     try:
         proc = subprocess.Popen(user_shell(command), cwd=cwd or None,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                env={**os.environ, "PYTHONUNBUFFERED": "1"},  # a Python script's prints as they happen
+                                env={**(os.environ if env is None else env), "PYTHONUNBUFFERED": "1"},  # a Python script's prints as they happen
                                 **group_kwargs())
     except OSError as e:
         return str(e), 127

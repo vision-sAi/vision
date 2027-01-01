@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import ntpath
 import os
 import tempfile
 import unittest
@@ -37,6 +38,16 @@ class MatcherTests(unittest.TestCase):
             self.assertFalse(m("Edit(docs/**)", "Edit", {"file_path": "src/a.py"}, d))
             self.assertTrue(m("Write", "Write", {"file_path": "anything"}, d))
             self.assertFalse(m("Read(secrets/**)", "Read", {"file_path": "README.md"}, d))
+
+    def test_path_globs_on_windows(self):
+        m = toolrules.matches
+        with patch.object(toolrules, "os", SimpleNamespace(path=ntpath, sep="\\", getcwd=lambda: "D:\\work")):
+            for rule in (r"Read(C:\keys\**)", "Read(C:/keys/**)", r"Read(C:\keys/**)"):  # a drive's colon names no parameter
+                for folder in ("", r"C:\work", r"D:\work"):  # (another drive's is no way up from the folder)
+                    self.assertTrue(m(rule, "Read", {"file_path": r"C:\keys\a.pem"}, folder), (rule, folder))
+                    self.assertFalse(m(rule, "Read", {"file_path": r"C:\notes\a.md"}, folder), (rule, folder))
+            self.assertTrue(m("Edit(docs/**)", "Edit", {"file_path": r"D:\work\docs\a.md"}, r"D:\work"))
+            self.assertFalse(m("Edit(docs/**)", "Edit", {"file_path": r"C:\docs\a.md"}, r"D:\work"))
 
     def test_parameter_and_domain_specifiers(self):
         m = toolrules.matches

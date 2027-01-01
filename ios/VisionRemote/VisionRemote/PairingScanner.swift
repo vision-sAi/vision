@@ -5,12 +5,21 @@ import VisionKit
 struct PairingScanner: UIViewControllerRepresentable {
     let onScan: (String) -> Void
 
+    /// `--scan '<pairing code>'`: what the camera reads, where there is no camera (UI tests).
+    private static var testCode: String? {
+        #if DEBUG
+        if let i = CommandLine.arguments.firstIndex(of: "--scan"), i + 1 < CommandLine.arguments.count { return CommandLine.arguments[i + 1] }
+        #endif
+        return nil
+    }
+
     static var isSupported: Bool {
-        DataScannerViewController.isSupported && DataScannerViewController.isAvailable
+        testCode != nil || DataScannerViewController.isSupported && DataScannerViewController.isAvailable
     }
 
     func makeUIViewController(context: Context) -> Host {
-        Host(delegate: context.coordinator)
+        if let code = Self.testCode { DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { onScan(code) } }
+        return Host(delegate: context.coordinator)
     }
 
     func updateUIViewController(_ uiViewController: Host, context: Context) {}
@@ -37,7 +46,7 @@ struct PairingScanner: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            guard scanner == nil else { return }
+            guard scanner == nil, PairingScanner.testCode == nil else { return }
             let scanner = DataScannerViewController(
                 recognizedDataTypes: [.barcode(symbologies: [.qr])],
                 qualityLevel: .balanced,

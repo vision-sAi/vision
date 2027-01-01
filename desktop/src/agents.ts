@@ -2,8 +2,11 @@
 // when this computer slept; and an agent's own page, opened from its chat. main.ts owns the connection and
 // hands frames in (onCrew, onScheduled, onSlept); this module keeps what it is told and draws it.
 
+import { mergeAgent } from "./http";
 import { icon } from "./icons";
+import { isDesktop } from "./platform";
 import { Json, el, markdown } from "./render";
+import { SessionPage, follow, sessionPage, talkView, wholeSession } from "./session";
 
 export interface AgentsHost {
   origin: () => [string, string | null];
@@ -11,6 +14,8 @@ export interface AgentsHost {
   toast: (text: string) => void;
   chats: () => Json[];
   openChat: (chat: string) => void;
+  /** The name of the computer this window talks to, "" when that is this very one. */
+  connected: () => string;
   /** The board's counts changed (the sidebar badge). */
   changed: () => void;
 }
@@ -91,7 +96,7 @@ export function whenAt(ts: number): string {
   return days <= 0 ? clock(ts) : `${then.toLocaleDateString([], days < 7 ? { weekday: "short" } : { month: "short", day: "numeric" })} ${clock(ts)}`;
 }
 
-function span(seconds: number): string {
+export function span(seconds: number): string {
   const m = Math.round(seconds / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min` : ""}`.trim();
 }
@@ -115,7 +120,7 @@ export function draw(box: HTMLElement) {
   board.append(lanes);
   box.append(board);
 
-  const banner = sleepBanner();
+  const banner = sleepBanner(false, host.connected() || undefined);
   if (banner) lanes.append(banner);
 
   // Three lanes, always in the same places once anything runs; the dot by each title says its kind.
@@ -139,26 +144,29 @@ export function draw(box: HTMLElement) {
   } else {
     const empty = el("div", "board-empty");
     empty.append(icon("Bot", 28), el("h3", "", "No agents running"),
-      el("p", "dim", "Work that runs in the background, on this computer, while you do something else shows here: agents your chats start. Ask for something big in a chat to get one going."));
+      el("p", "dim", `Work that runs in the background${isDesktop ? ", on this computer," : ""} while you do something else shows here: agents your chats start. Ask for something big in a chat to get one going.`));
     lanes.append(empty);
   }
 
   lanes.append(scheduledSection());
 }
 
-/** A sleep that ended in the last twelve hours: say that work paused, so a stalled agent doesn't look stuck. */
-function sleepBanner(): HTMLElement | null {
+/** A sleep that ended in the last twelve hours: say that work paused, so a stalled agent doesn't look stuck. `brief` is
+ *  the panel beside Conductor's (activity.ts), about the computer it calls `who`. */
+export function sleepBanner(brief = false, who = "This computer", dismissed = redraw): HTMLElement | null {
   const now = Date.now() / 1000;
   const last = [...asleep].reverse().find((g) => g.to > now - 12 * 3600 && g.to - g.from > 300);
   if (!last || localStorage.getItem("sleep-seen") === String(last.to)) return null;
   const b = el("div", "sleep-banner");
   const text = el("div", "sleep-text");
-  text.append(el("b", "", `This computer was asleep from ${clock(last.from)} to ${clock(last.to)} (${span(last.to - last.from)}).`),
-    el("span", "", " Agents and scheduled tasks paused then and carried on when it woke. To keep them going around the clock, run Vision on a computer that stays on."));
+  text.append(el("b", "", `${who} was asleep from ${clock(last.from)} to ${clock(last.to)}${brief ? "" : ` (${span(last.to - last.from)})`}.`),
+    el("span", "", brief ? " Work paused then, and carried on when it woke."
+      : " Agents and scheduled tasks paused then and carried on when it woke. To keep them going around the clock, run Vision on a computer that stays on."));
   const x = el("button", "icon-btn");
   x.append(icon("X", 14));
   x.title = "Dismiss";
-  x.onclick = () => { localStorage.setItem("sleep-seen", String(last.to)); redraw(); };
+  x.setAttribute("aria-label", "Dismiss");
+  x.onclick = () => { localStorage.setItem("sleep-seen", String(last.to)); dismissed(); };
   b.append(icon("Moon", 16), text, x);
   return b;
 }
@@ -267,7 +275,8 @@ export async function finishAgent(chat: string, a: Json, what: "merge" | "close"
   host.changed();
   let ok = true;
   try {
-    await host.http("POST", `chats/${chat}/agents/${a.id}/${what}`, undefined, {});
+    const base = `chats/${chat}/agents/${a.id}`;
+    await (what === "merge" ? mergeAgent(host.http, base) : host.http("POST", `${base}/close`, undefined, {}));
     host.toast(`${what === "merge" ? "Merged" : "Closed"} “${a.title || "Agent"}”`);
   } catch (e) {
     ok = false;
@@ -279,8 +288,8 @@ export async function finishAgent(chat: string, a: Json, what: "merge" | "close"
   return ok;
 }
 
-/** A chat's agent in full: what it was asked, its steps, its result and the files it changed. What to do next is said
- *  to the chat, so there's no message box here. */
+/** A chat's agent in full: what it was asked, its session while it works, its result and the files it changed, with all of
+ *  its session a click away then. What to do next is said to the chat, so there's no message box here. */
 export function openAgent(chat: string, id: string) {
   page?.close();
   const first = crewOf(chat, id);
@@ -293,8 +302,8 @@ export function openAgent(chat: string, id: string) {
   const titles = el("div", "thread-titles"), status = el("div", "dim small"), actions = el("div", "thread-actions");
   titles.append(el("h2", "", first.title || "Agent"), status);
   head.append(back, titles, actions);
-  const body = el("div", "thread-body"), asked = el("div", "thread-history"), progress = el("div", "thread-progress"), result = el("div", "thread-result");
-  body.append(asked, progress, result);
+  const body = el("div", "thread-body"), asked = el("div", "thread-history"), progress = el("div", "thread-progress"), result = el("div", "thread-result"), whole = wholeSession(() => openWhole());
+  body.append(asked, progress, result, whole);
   box.append(head, body);
   document.getElementById("main")!.append(box);
   const task = el("div", "thread-request");
@@ -303,8 +312,20 @@ export function openAgent(chat: string, id: string) {
   // The card has the start of what it was asked; here is all of it.
   host.http("GET", `chats/${chat}/agents/${id}`).then((full) => { if (full?.task && box.isConnected) task.replaceChildren(markdown(full.task)); }).catch(() => {});
 
+  const base = `chats/${chat}/agents/${id}`, say = () => "It can't be loaded right now. It shows here once it can.";
+  const talk = follow({ http: host.http, base, on: () => box.isConnected && !deep, offline: () => offline, changed: onNews }), view = talkView(talk, body, { asked: "", say });
+  let deep: SessionPage | undefined;  // all of it, over this page
+  function onNews() { if (box.isConnected) refresh(); }  // (an answer may come once the page is closed)
+  const atIt = (a?: Json) => a?.state === "working" && !crewWaits(a) && !offline;
+  function openWhole() {
+    deep = sessionPage({ http: host.http, base, title: [first!.title || "Agent"], label: `Session: ${first!.title || "Agent"}`, asked: "What it was asked for", say, offline: () => offline, changed: onNews,
+      stand: () => { const a = crewOf(chat, id); return { atIt: atIt(a), key: a?.state ?? "", sub: status.textContent ?? "", status: offline ? "Reconnecting…" : atIt(a) ? "Working…" : a ? crewWaits(a) : "" }; },
+      closed: () => { deep = undefined; whole.focus(); } });
+    deep.refresh();
+  }
+
   const timer = window.setInterval(() => showStatus(crewOf(chat, id)), 1000);
-  const close = () => { clearInterval(timer); box.remove(); page = undefined; };
+  const close = () => { deep?.close(); clearInterval(timer); view.end(); box.remove(); page = undefined; };
   back.onclick = close;
   box.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   function showStatus(a?: Json) {
@@ -325,8 +346,16 @@ export function openAgent(chat: string, id: string) {
     const a = crewOf(chat, id);
     if (!a) { close(); return; } // put away, or the next message took it off the card
     showStatus(a);
+    deep?.refresh();
+    talk.sync(atIt(a), a.state);
+    const working = a.state === "working", plain = talk.can === false || (!talk.can && (!!talk.error || offline));  // a Vision that can't tell what happens in there
+    whole.hidden = working || !talk.can || !talk.rows.length;
+    if (working && !plain) {
+      if (!view.box.isConnected) progress.replaceChildren(view.box);
+      view.draw(offline ? "Reconnecting…" : atIt(a) ? "Working…" : crewWaits(a), atIt(a));
+    }
     const busy = crewBusy(chat, a), no = crewRefused(chat, a);
-    const sig = JSON.stringify([a.state, a.steps, a.summary, a.error, a.note, a.merged, a.to_merge, busy, no]);
+    const sig = JSON.stringify([a.state, plain && a.steps, a.summary, a.error, a.note, a.merged, a.to_merge, busy, no]);
     if (sig === previous) return;
     previous = sig;
     actions.replaceChildren();
@@ -337,11 +366,12 @@ export function openAgent(chat: string, id: string) {
       put.onclick = () => finishAgent(chat, a, "close");
       actions.append(put, merge);
     }
-    progress.replaceChildren();
-    if (a.state === "working") for (const s of a.steps ?? []) progress.append(el("div", "dim", String(s)[0].toUpperCase() + String(s).slice(1)));
+    if (!working && view.box.isConnected) body.scrollTop = 0;  // it is done: on to what it reports
+    if (!working || plain) progress.replaceChildren();
+    if (working && plain) for (const s of a.steps ?? []) progress.append(el("div", "dim", String(s)[0].toUpperCase() + String(s).slice(1)));
     const open = result.querySelector("details")?.open;
     result.replaceChildren();
-    if (a.state === "working") return;
+    if (working) return;
     if (no) result.append(el("div", "reply-error", no));
     if (a.error) result.append(el("div", a.state === "stopped" ? "dim" : "reply-error", a.error));
     if (a.summary && a.summary !== a.error) result.append(markdown(a.summary));
@@ -351,7 +381,7 @@ export function openAgent(chat: string, id: string) {
     if (mergeable(a)) {
       const files = document.createElement("details");
       files.append(el("summary", "dim", "File changes"));
-      files.ontoggle = () => { if (files.open && files.childElementCount === 1) drawChanges(files, `chats/${chat}/agents/${id}`); };
+      files.ontoggle = () => { if (files.open && files.childElementCount === 1) drawChanges(files, base); };
       files.open = !!open;
       result.append(files);
     }
@@ -368,13 +398,23 @@ export function onCrew() {
   page?.refresh();
 }
 
+/** The files a branch changes, each opening to its lines. */
 async function drawChanges(pane: HTMLElement, base: string) {
   const loading = el("div", "dim small pad", "Loading…");
   pane.append(loading);
-  const d = await host.http("GET", base + "/diff").catch(e => ({ error: String(e) }));
+  const d = await host.http("GET", base + "/diff").catch((e) => ({ error: noChanges(e) }));
   loading.remove();
-  if (d.files) pane.querySelector("summary")!.textContent = d.files.length + (d.files.length === 1 ? " file changed" : " files changed");
-  if (d.error) { pane.append(el("div", "dim small pad", /409|branch/.test(d.error) ? "It works in the folder itself, so there's no branch to compare." : d.error)); return; }
+  const sum = pane.querySelector("summary");
+  if (d.files && sum) sum.textContent = d.files.length + (d.files.length === 1 ? " file changed" : " files changed");
+  if (d.error) pane.append(el("div", "dim small pad", d.error)); else fillChanges(pane, base, d);
+}
+
+/** Why there are none to show. */
+export const noChanges = (e: unknown, say = String as (e: unknown) => string): string =>
+  (/^HTTP 409|no branch (to compare|of its own)/.test(String(e)) ? "It works in the folder itself, so there's no branch to compare." : say(e));
+
+/** `open`: with no more files than this, they start open. */
+export function fillChanges(pane: HTMLElement, base: string, d: Json, open = 0, say = String as (e: unknown) => string) {
   pane.append(el("div", "dim small pad", `${d.commits} commit${d.commits === 1 ? "" : "s"} on top of ${d.base || "the folder's branch"}`));
   for (const f of d.files ?? []) {
     const file = el("details", "change-file") as HTMLDetailsElement;
@@ -397,9 +437,10 @@ async function drawChanges(pane: HTMLElement, base: string) {
           pre.append(row);
         }
         file.append(pre);
-      } catch (e) { host.toast(String(e)); }
+      } catch (e) { host.toast(say(e)); }
     });
     pane.append(file);
+    file.open = d.files.length <= open;
   }
   if (d.more) pane.append(el("div", "dim small pad", `and ${d.more} more file${d.more === 1 ? "" : "s"}`));
 }
