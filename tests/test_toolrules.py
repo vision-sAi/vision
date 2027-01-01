@@ -37,6 +37,8 @@ class MatcherTests(unittest.TestCase):
             self.assertFalse(m("Edit(docs/**)", "Edit", {"file_path": "src/a.py"}, d))
             self.assertTrue(m("Write", "Write", {"file_path": "anything"}, d))
             self.assertFalse(m("Read(secrets/**)", "Read", {"file_path": "README.md"}, d))
+            self.assertTrue(m("Read(C:/keys/**)", "Read", {"file_path": "C:/keys/a.pem"}, d))  # a drive, not a parameter
+            self.assertFalse(m("Read(C:/keys/**)", "Read", {"file_path": "C:/notes/a.md"}, d))
 
     def test_parameter_and_domain_specifiers(self):
         m = toolrules.matches

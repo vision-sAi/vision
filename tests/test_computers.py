@@ -25,6 +25,7 @@ from typer.testing import CliRunner
 
 from vision import computers, push, scheduled, server
 from vision.computers import Away, FarClient, Pipe, call_app, slug_of
+from vision.procs import WINDOWS
 from vision.projects import strip_status, unwrap_turn
 
 
@@ -763,7 +764,7 @@ class AppTests(_Two):
                 self.assertEqual(await asked, (200, {"text": "Set."}))
                 ws.got.clear()
                 await self.cut(home, far)
-                self.assertEqual(home.phone_actions.phones(), [])
+                await self.until(lambda: not home.phone_actions.phones(), "a phone that can't be reached is still asked")
                 await self.mend(home)
         self.run_async(go())
 
@@ -930,7 +931,8 @@ class RunTests(_Two):
     def test_a_shell_there_is_conductors_too(self):
         async def go():
             home, far = await self.two()
-            show = "echo $VISION_CHAT $VISION_FAR; command -v claude"
+            show = ("echo $env:VISION_CHAT $env:VISION_FAR; (Get-Command claude -ErrorAction SilentlyContinue).Source" if WINDOWS
+                    else "echo $VISION_CHAT $VISION_FAR; command -v claude")
             with patch.dict(os.environ, {"VISION_CHAT": "", "VISION_FAR": ""}):
                 got = (await self.do(home.conductor.run, "studio", show))["output"].split()
                 self.assertEqual(got[:2], [home.conductor.chat_id, "1"])
@@ -969,7 +971,7 @@ class RunTests(_Two):
             here = await self.do(home.conductor.copy, f"studio:{self.shop / 'plan.pdf'}")
             self.assertEqual((Path(here).read_bytes() == data, here.endswith("-plan.pdf")), (True, True))
             there = await self.do(home.conductor.copy, str(self.site / "README.md") if (self.site / "README.md").exists() else here, "studio")
-            self.assertTrue(there.startswith("studio:/") and Path(there.partition(":")[2]).is_file())
+            self.assertTrue(there.startswith("studio:") and Path(there.partition(":")[2]).is_absolute() and Path(there.partition(":")[2]).is_file())
             with self.assertRaisesRegex(ValueError, "no file"):
                 await self.do(home.conductor.copy, "studio:/nowhere.txt")
             self.assertRaises(ValueError, computers.take_piece, "../../x", "a", "", True)

@@ -20,6 +20,7 @@ import re
 
 _RULE = re.compile(r"^([A-Za-z0-9_*?]+)(?:\((.*)\))?$")  # the tool position takes a glob (`mcp__*`)
 _PATH_TOOLS = ("Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep")
+_DRIVE = re.compile(r"[A-Za-z]:[\\/]")  # how an absolute path starts on Windows: its colon names no parameter
 _SPLIT = re.compile(r"\n|;|&&|\|\||\||\$\(|`")  # as localtools splits a pipeline or list
 
 
@@ -54,7 +55,7 @@ def matches(rule: str, tool: str, tool_input: dict | None, workdir: str = "") ->
         if spec.endswith(":*"):
             return denied(command, [f"Bash({spec})"]) is not None
         return any(seg.strip().lstrip("({ ").strip() == spec for seg in _SPLIT.split(command))  # exact: that command, in any segment
-    if tool in _PATH_TOOLS and ":" not in spec:
+    if tool in _PATH_TOOLS and (":" not in spec or _DRIVE.match(spec)):
         path = str(args.get("file_path") or args.get("notebook_path") or args.get("path") or "")
         return _path_matches(path, spec, workdir)
     if ":" in spec:
