@@ -3640,7 +3640,10 @@ final class FakeServerTests: XCTestCase {
         shoot(app, "conductor-two-computers")
 
         inSight(app, containing: "Sort by year").tap()
-        XCTAssertTrue(text(app, containing: "That chat is on Studio. Add Studio in Settings to open it here.").waitForExistence(timeout: 5))
+        let told = text(app, containing: "That chat is on Studio. Add Studio in Settings to open it here.")
+        XCTAssertTrue(told.waitForExistence(timeout: 5))
+        let clear = expectation(for: NSPredicate { _, _ in told.exists && told.frame.minY >= strip.frame.maxY }, evaluatedWith: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [clear], timeout: 2.5), .completed, "under the top bar, not on the clock")
         XCTAssertTrue(app.navigationBars["Activity"].waitForNonExistence(timeout: 5))
 
         XCTAssertTrue(waitUntilHittable(strip))
