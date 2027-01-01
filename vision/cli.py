@@ -4100,6 +4100,13 @@ def talk(
 
 
 # ---------------------------------------------------------------- a chat's agents
+def _elsewhere(path: str) -> bool:
+    """Whether a path names a folder or file of another computer ("studio:/home/me/site"), as Conductor has them. One letter
+    before the colon is a Windows drive."""
+    word, colon, _ = path.partition(":")
+    return bool(colon) and len(word) > 1 and "/" not in word and "\\" not in word and not Path(path).expanduser().exists()
+
+
 @app.command()
 def agent(
     task: list[str] = typer.Argument(None, help="What it should do, as you would brief someone. Omit to read from stdin."),
@@ -4154,9 +4161,10 @@ def agent(
         _crew_going(ask, found, wait, "is on it")
         return
     if not go_on:
-        if folder and not Path(folder).expanduser().is_dir():
+        if folder and not _elsewhere(folder) and not Path(folder).expanduser().is_dir():
             raise SystemExit(f"no folder {folder}")
-        body = {"task": text, "title": title, "model": model, "effort": effort or "", "folder": str(Path(folder or os.getcwd()).expanduser().resolve()),
+        body = {"task": text, "title": title, "model": model, "effort": effort or "",
+                "folder": folder if folder and _elsewhere(folder) else str(Path(folder or os.getcwd()).expanduser().resolve()),
                 "edits": not read, "own": not here}
         found = ask("", body)
         if found and not found.get("threads"):
@@ -4170,10 +4178,13 @@ def _crew_going(ask, found: dict, wait: bool, verb: str) -> None:
     from vision import crew
 
     where = f"in a copy of the repository, on the branch {found['branch']}" if found.get("branch") else f"in {found.get('folder')}"
-    print(f"agent {found['id']} {verb}, on {found['model']}, {where}" + (f" ({found['note']})" if found.get("note") else ""), flush=True)
+    if found.get("computer"):
+        where += f", on {found['computer']}"
+    print(f"agent {found['id']} {'is set to start' if found.get('waits_on') and verb == 'started' else verb}, on {found['model']}, {where}"
+          + (f" ({found['note']})" if found.get("note") else ""), flush=True)
     if not wait:
         waits = crew.waits_for(found)
-        print("Its report comes to this chat as a message: don't wait for it." + (f" Right now it is {waits}." if waits else ""))
+        print("Its report comes to this chat as a message: don't wait for it." + (f" Right now it {waits if found.get('waits_on') else 'is ' + waits}." if waits else ""))
         return
     ref = found["id"]
     while found["state"] == "working":
@@ -5569,14 +5580,14 @@ conductor_app.add_typer(place_app, name="place")
 
 @place_app.command("add")
 def conductor_place_add(
-    folder: str = typer.Argument(..., help="Its folder."),
+    folder: str = typer.Argument(..., help="Its folder. On another computer: its name, a colon and the path."),
     name: str = typer.Option("", "--name", "-n", help="What it is called (default: from the folder)."),
     about: str = typer.Option("", "--about", help="One line on what it is (default: from its README)."),
     also: list[str] = typer.Option(None, "--also", help="Another name for it. Can be given several times."),
 ):
     """Add a project, or say more about one it knows."""
-    path = Path(folder).expanduser().resolve()
-    print(_place_line(_conductor_call("/places", {"folder": str(path), "name": name, "about": about, "also": list(also or [])})))
+    path = folder if _elsewhere(folder) else str(Path(folder).expanduser().resolve())
+    print(_place_line(_conductor_call("/places", {"folder": path, "name": name, "about": about, "also": list(also or [])})))
 
 
 @place_app.command("forget")
@@ -5623,7 +5634,8 @@ def conductor_answered(ref: str = typer.Argument(..., help="The question's id.")
 def conductor_chats():
     """Your other open chats and how they stand."""
     rows = _conductor_call("/chats")
-    print("\n".join(f"{c['id'][:8]}  {c['title']}" + (f"  ({c['place']})" if c["place"] else "") + f": {c['line']}" for c in rows) or "no other chat is open")
+    print("\n".join(f"{c['id'][:8]}  {c['title']}" + (f"  ({c['place']})" if c["place"] else "") + (f" on {c['computer']}" if c.get("computer") else "")
+                    + f": {c['line']}" for c in rows) or "no other chat is open")
 
 
 @conductor_app.command("read")
@@ -5632,7 +5644,7 @@ def conductor_read(chat: list[str] = typer.Argument(..., help="Its id, the start
     from urllib.parse import quote
 
     c = _conductor_call(f"/chats/{quote(' '.join(chat), safe='')}")
-    print(f"“{c['title']}” in {c['folder']}" + (", replying now" if c["busy"] else ""))
+    print(f"“{c['title']}” in {c['folder']}" + (f" on {c['computer']}" if c.get("computer") else "") + (", replying now" if c["busy"] else ""))
     for r in c["rows"]:
         print(f"\n{'User' if r['role'] == 'user' else 'Reply'}:\n{r['text']}")
 
@@ -5644,6 +5656,84 @@ def conductor_message(chat: str = typer.Argument(..., help="Its id, the start of
 
     m = _conductor_call(f"/chats/{quote(chat, safe='')}/message", {"text": " ".join(text)})
     print(f"sent to “{m['title']}”. Its reply comes to Conductor by itself: don't wait for it.")
+
+
+@conductor_app.command("computers")
+def conductor_computers():
+    """Where Conductor lives, and the computers it works on."""
+    got = _conductor_call("/computers")
+    if not got["computers"]:
+        print(f"only {got['home']['name'] or 'this computer'}. To have it work on another one too: vision conductor link <its address>, or Conductor in the app")
+        return
+    for c in got["computers"]:
+        how = "Conductor lives here" if c["home"] else "linked" if c["online"] else c["trouble"] or "can't be reached right now"
+        print(f"{c['name']}  {how}  {c['places']} project{'' if c['places'] == 1 else 's'}")
+
+
+@conductor_app.command("link")
+def conductor_link(
+    address: str = typer.Argument(..., help="The other computer's address, as `vision pair` shows it there."),
+    token: str = typer.Option("", "--token", help="Its token, from the same place (asked for when left out)."),
+    name: str = typer.Option("", "--name", "-n", help="What it is called (default: what it calls itself)."),
+):
+    """Have this computer's Conductor work on another computer too. There is one Conductor for both from then on: this one."""
+    if os.environ.get("VISION_CHAT") or os.environ.get("VISION_AGENT"):
+        raise SystemExit("linking a computer is the user's to do: in the app, or in a terminal of their own")
+    urls = [address]
+    if address.lstrip().startswith("{"):  # all of what the QR carries
+        try:
+            code = json.loads(address)
+            urls, token, name = [u for u in (code["url"], code.get("local")) if u], token or str(code["token"]), name or str(code.get("name") or "")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise SystemExit("that isn't a pairing code: give the address `vision pair` shows there") from None
+    elif "://" not in address:
+        urls = [f"http://{address}"]
+    token = token or typer.prompt("Its token", hide_input=True)
+    got = _conductor_call("/computers", {"urls": urls, "token": token, "name": name}, timeout=90)["added"]
+    also = [f"{n} {what}{'' if n == 1 else 's'}" for n, what in ((got["places"], "project"), (got["jobs"], "job"), (got["questions"], "open question"), (got["decisions"], "decision")) if n]
+    print(f"Conductor works on {got['name']} too now" + (f": {', '.join(also)} came with it" if also else ""))
+
+
+@conductor_app.command("unlink")
+def conductor_unlink(name: list[str] = typer.Argument(..., help="The computer's name.")):
+    """Stop working on a computer. It has a Conductor of its own again, with its own projects."""
+    if os.environ.get("VISION_CHAT") or os.environ.get("VISION_AGENT"):
+        raise SystemExit("unlinking a computer is the user's to do: in the app, or in a terminal of their own")
+    asked, got = " ".join(name).casefold(), _conductor_call("/computers")
+    found = next((c for c in got["computers"] if asked in (c["name"].casefold(), c["machine"])), None)
+    if found is None:
+        raise SystemExit(f"no computer called {' '.join(name)} is linked")
+    if found["home"]:
+        raise SystemExit(f"Conductor lives on {found['name']}: unlink the others instead")
+    _serve_call(f"/conductor/computers/{found['machine']}", method="DELETE", why="Conductor lives in it", timeout=60)
+    print(f"unlinked {found['name']}")
+
+
+@conductor_app.command("run")
+def conductor_run(
+    computer: str = typer.Argument(..., help="The other computer's name."),
+    command: list[str] = typer.Argument(..., help="The command, as one text in quotes."),
+    folder: str = typer.Option("", "--dir", "-d", help="The folder to run it in there (default: its home folder)."),
+):
+    """Run a command on another computer Conductor works on, and print what it says."""
+    got = _conductor_call("/run", {"computer": computer, "command": " ".join(command), "folder": folder}, timeout=2000)
+    sys.stdout.write(got["output"] + ("" if not got["output"] or got["output"].endswith("\n") else "\n"))
+    if got["code"]:
+        raise typer.Exit(got["code"] if 0 < got["code"] < 256 else 1)
+
+
+@conductor_app.command("copy")
+def conductor_copy(source: str = typer.Argument(..., help="The file: a path, with the computer's name and a colon ahead of it when it is there."),
+                   to: str = typer.Argument("", help="The computer it goes to, for a file of this one.")):
+    """Bring a file here from another computer, or send one there. Prints where it is then."""
+    if not _elsewhere(source):
+        path = Path(source).expanduser().resolve()
+        if not path.is_file():
+            raise SystemExit(f"no file {source}")
+        if not to:
+            raise SystemExit("say which computer it goes to")
+        source = str(path)
+    print(_conductor_call("/copy", {"source": source, "dest": to}, timeout=2000)["path"])
 
 
 # ---------------------------------------------------------------- projects (projects.py)

@@ -26,8 +26,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from vision.config import DATA_DIR
-from vision.runs import (CUT_OFF, FRESH_CONTEXT, GIT_LONG_S, ProjectThreads, _cut, _git, branch_tip, commits_ahead, count_ahead, git_root,
-                         make_worker, remove_worktree)
+from vision.runs import (CUT_OFF, FRESH_CONTEXT, GIT_LONG_S, ProjectThreads, _cut, _git, branch_diff, branch_tip, commits_ahead, count_ahead, git_root,
+                         make_worker, remove_worktree, thread_history)
 
 CREW_DIR = DATA_DIR / "chat-agents"
 AT_ONCE = 4               # how many of a chat's agents work side by side; the rest wait their turn
@@ -518,13 +518,7 @@ class Crew(ProjectThreads):
     def view(self, since: float = 0.0) -> list[dict]:
         """The agents to show: those at work or with work to merge, however they ended, and those that stopped or were merged
         since `since` (when the user last spoke), oldest first."""
-        out, over = [], []
-        for t in self.store.list():
-            if t["state"] in ("working", "landing") or to_merge(t):
-                out.append(t)
-            elif not gone(t) and (t.get("updated") or 0) > since:
-                over.append(t)
-        return [agent_view(t) for t in sorted(out + over[-SHOWN:], key=lambda t: t.get("created") or 0)]
+        return shown(self.store.list(), since)
 
     def _record(self, tid: str, run, kind: str, began: float) -> None:
         # Stopped, as its record says from here on, and not yet to be reported: Conductor may send it back first (Crews.stopped).
@@ -534,6 +528,10 @@ class Crew(ProjectThreads):
         finally:
             if self.handing.get(tid) == began:  # (sent back, it may have stopped again by now)
                 self.handing.pop(tid, None)
+
+    def unreport(self, tid: str) -> None:
+        """Its chat is to be told of it (again)."""
+        self.store.update(tid, reported=False)
 
     def busy(self) -> int:
         """How many are at work or waiting to be."""
@@ -612,6 +610,17 @@ def gone(t: dict) -> bool:
     return (t["state"] == "resolved" and not t.get("landed")) or bool(t.get("followed_by"))
 
 
+def shown(agents: list[dict], since: float) -> list[dict]:
+    """Those of `agents` the apps show in the Agents card (Crew.view), as they get them."""
+    out, over = [], []
+    for t in agents:
+        if t["state"] in ("working", "landing") or to_merge(t):
+            out.append(t)
+        elif not gone(t) and (t.get("updated") or 0) > since:
+            over.append(t)
+    return [agent_view(t) for t in sorted(out + over[-SHOWN:], key=lambda t: t.get("created") or 0)]
+
+
 def state_of(t: dict) -> str:
     """One word on how an agent stands, which is what its row's mark says."""
     if t["state"] in ("working", "landing"):
@@ -650,6 +659,8 @@ def agent_view(t: dict) -> dict:
         "summary": r.get("summary") or "", "changes": list(r.get("changes") or [])[:12], "checks": list(r.get("checks") or [])[:8],
         "findings": list(r.get("findings") or [])[:8], "error": "" if t.get("landed") else t.get("error") or "", "note": t.get("note") or "",
         "question": t.get("question") or "",  # it stopped with one, for its chat to answer (Conductor's only)
+        # One of Conductor's on another computer (computers.py): which one, and that it has to be back before this one goes on.
+        **({"computer": t["computer"]} if t.get("computer") else {}), **({"waits_on": t["waits_on"]} if t.get("waits_on") else {}),
     }
 
 
@@ -657,6 +668,8 @@ def waits_for(a: dict) -> str:
     """Why one that is to work isn't at it, "" when it is."""
     from vision.carry import when
 
+    if a.get("waits_on"):
+        return f"waits for {a['waits_on']} to be back"
     if (a.get("retry_at") or 0) > time.time():
         return f"out of usage, goes on {when(a['retry_at'])}"
     return "waiting for one of the others to finish" if a.get("queued") else ""
@@ -666,7 +679,7 @@ def line_of(a: dict) -> str:
     """An agent (as GET /chats/{id}/agents gives it) in one line, for `vision agent --list`."""
     how = {"review": f"done, to merge from {a['branch']}", "working": waits_for(a) or a.get("activity") or "working"}
     stands = how.get(a["state"]) or ("merged" if a.get("merged") else a["state"] + (f", with work on {a['branch']}" if a.get("to_merge") else ""))
-    return f"{a['id']}  {stands}  {a['title']}  ({a['model']})"
+    return f"{a['id']}  {stands}  {a['title']}  ({a['model']}{', on ' + a['computer'] if a.get('computer') else ''})"
 
 
 def report_text(a: dict) -> str:
@@ -681,7 +694,8 @@ def report_text(a: dict) -> str:
         if items := [str(x).strip() for x in r.get(key) or [] if str(x).strip()]:
             lines += ["", f"{title}:"] + [f"- {x}" for x in items]
     if a.get("to_merge"):
-        lines += ["", f"Its work is on the branch {a['branch']}. To bring it in: vision agent --merge {a['id']}"]
+        where = f" on {a['computer']}" if a.get("computer") else ""
+        lines += ["", f"Its work is on the branch {a['branch']}{where}. To bring it in: vision agent --merge {a['id']}"]
     lines += ["", f"To go on with it: vision agent --continue {a['id']} \"message\""]
     return "\n".join(lines)
 
@@ -779,13 +793,39 @@ class Crews:
     def _land_lock(self, folder: str) -> threading.Lock:
         return self.hub._land_locks.setdefault(os.path.normcase(os.path.realpath(folder)), threading.Lock())
 
-    def view(self, chat) -> list[dict]:
+    # Conductor has agents on other computers too (computers.py). What a Crew does for those here, a Computer does for those there.
+    def far(self, chat) -> list:
+        conductor = self._conductor(chat)
+        return list(conductor.computers) if conductor is not None else []
+
+    def hands(self, chat, t: dict):
+        """Who looks after an agent of `chat`: its crew, or the computer the agent is on."""
+        if not t.get("machine"):
+            return self.of(chat)
+        computer = conductor.computers.of(t) if (conductor := self._conductor(chat)) else None
+        if computer is None:
+            raise ValueError("the computer it was on isn't linked any more")
+        return computer
+
+    def agents(self, chat) -> list[dict]:
         crew = self.of(chat)
-        return crew.view(chat.spoke_at) if crew is not None else []
+        return [*(crew.list() if crew is not None else []), *(t for c in self.far(chat) for t in c.list())]
+
+    def unreported(self, chat) -> list[dict]:
+        crew = self.of(chat)
+        return [*(crew.unreported() if crew is not None else []), *(t for c in self.far(chat) for t in c.unreported())]
+
+    def mark_reported(self, chat, ids) -> None:
+        ids = list(ids)
+        for hands in (self.of(chat), *self.far(chat)):
+            if hands is not None:
+                hands.mark_reported(ids)
+
+    def view(self, chat) -> list[dict]:
+        return shown(self.agents(chat), chat.spoke_at)
 
     def busy(self, chat) -> int:
-        crew = self.of(chat)
-        return crew.busy() if crew is not None else 0
+        return sum(hands.busy() for hands in (self.of(chat), *self.far(chat)) if hands is not None)
 
     # -- what the chat's model (`vision agent`) and the apps ask for; all of it off the event loop
     def start(self, chat, body: dict) -> dict:
@@ -807,13 +847,23 @@ class Crews:
         provider = provider_for(model)
         if why := blocked(model, cfg.denied_tools, own=chat.brain.provider):
             raise ValueError(why)
+        conductor = self._conductor(chat)
+        if conductor:
+            there, folder = conductor.computers.where(str(body.get("folder") or ""))
+            if there is not None:
+                label = label_of(task, str(body.get("title") or ""))
+                t = there.start({"task": task, "title": label, "folder": folder, "model": model, "effort": str(body.get("effort") or "").lower(),
+                                 "edits": body.get("edits") is not False, "own": body.get("own") is not False, "named": bool(body.get("model"))})
+                chat.log(f"agent {t['id']} started {t['title']!r} on {there.name}")
+                return t
+            body = {**body, "folder": folder}
         if provider != chat.brain.provider and (provider not in {p.name for p in providers.enabled(self.hub.cfg)} or not providers.ready(provider, self.hub.cfg)):
             raise ValueError(f"{provider_label(provider)} isn't set up here")
         home = home_for(str(body.get("folder") or ""), chat.workdir)
-        crew, conductor = self.of(chat, make=True), self._conductor(chat)
+        crew = self.of(chat, make=True)
         t = crew.start(task, title=label_of(task, str(body.get("title") or "")), model=model, effort=str(body.get("effort") or "").lower(),
                        edits=body.get("edits") is not False, own=body.get("own") is not False, home=home,
-                       keep={"review": True, "may_ask": True} if conductor else None)
+                       keep={"review": True, "may_ask": True} if conductor else None, tid=str(body.get("id") or ""))
         chat.log(f"agent {t['id']} started {t['title']!r}" + (f" on {t['branch']}" if t.get("branch") else ""))
         if conductor:
             conductor.job_started(t)
@@ -824,23 +874,29 @@ class Crews:
         return self.hub.conductor_of(chat) if hasattr(self.hub, "conductor_of") else None
 
     def find(self, chat, ref: str) -> dict:
-        crew = self.of(chat)
-        t = crew.find(ref) if crew is not None else None
-        if t is None:
+        whole, hits = (ref or "").strip().lower(), []
+        for hands in (self.of(chat), *self.far(chat)):
+            if hands is not None and (t := hands.find(ref)) is not None:
+                if t["id"] == whole:
+                    return t
+                hits.append(t)
+        if len(hits) > 1:
+            raise ValueError(f"{ref!r} fits more than one agent")
+        if not hits:
             raise KeyError(ref)
-        return t
+        return hits[0]
 
     def tell(self, chat, ref: str, text: str, by_chat: bool = False) -> dict:
         """`by_chat`: in the words of the chat's model. A yes of its own allows an agent nothing: only one it passes on in a
         turn that is the user's."""
         t = self.find(chat, ref)
-        t = self.of(chat).tell(t["id"], text, users=not by_chat or chat.users_turn())
+        t = self.hands(chat, t).tell(t["id"], text, users=not by_chat or chat.users_turn())
         chat.log(f"agent {t['id']} told: {text.strip()[:80]}")
         return t
 
     def stop(self, chat, ref: str, by_chat: bool = False) -> dict:
         t = self.find(chat, ref)
-        return self.of(chat).stop(t["id"], "coordinator" if by_chat else "")
+        return self.hands(chat, t).stop(t["id"], "coordinator" if by_chat else "")
 
     def merge(self, chat, ref: str, by_chat: bool = False) -> dict:
         """`by_chat`: the chat's model, which may bring a branch into the folder but not merge a pull request, nor what the
@@ -853,7 +909,7 @@ class Crews:
         elif by_chat and before.get("review"):
             raise ValueError("this one is the user's to merge (it is from a scout that waited for their review): it has a Merge button "
                              "in the Agents card")
-        t = self.of(chat).land(before["id"], pulls=not by_chat)
+        t = self.hands(chat, before).land(before["id"], pulls=not by_chat)
         if before.get("landed"):
             return t
         chat.log(f"agent {t['id']} merged")
@@ -866,16 +922,16 @@ class Crews:
         """Merged or put away before the chat heard of it: the user's click doesn't take the report from it, which it may be
         waiting for. The chat's own model knows."""
         if by_chat:
-            self.of(chat).mark_reported([t["id"]])
+            self.mark_reported(chat, [t["id"]])
         elif t.get("reported") is False:
             self.report_soon(chat, self.SOON_S)
 
     def close(self, chat, ref: str, by_chat: bool = False) -> dict:
         before = self.find(chat, ref)
-        crew = self.of(chat)
-        if not by_chat:
-            crew.store.update(before["id"], closed_by_user=time.time())
-        t = crew.resolve(before["id"], "coordinator" if by_chat else "")
+        hands = self.hands(chat, before)
+        if not (by_chat or before.get("machine")):  # (there it is written down by Helping._close)
+            hands.store.update(before["id"], closed_by_user=time.time())
+        t = hands.resolve(before["id"], "coordinator" if by_chat else "")
         self._settled(chat, t, by_chat)
         if not by_chat:
             where = f" without merging it; its work is on the branch {t['branch']}." if t.get("branch") and not t.get("landed") else "."
@@ -893,8 +949,21 @@ class Crews:
         if chat.busy and reply == chat.reply_no:
             self._heard[t["id"]] = now
             if t["state"] not in ("working", "landing") and t.get("reported") is False:
-                self.of(chat).mark_reported([t["id"]])
+                self.mark_reported(chat, [t["id"]])
         return t
+
+    def diff(self, chat, ref: str, path: str = "") -> dict:
+        """What merging it would bring in, as a thread's …/diff."""
+        t = self.find(chat, ref)
+        if not t.get("branch"):
+            raise ValueError("it worked in the folder itself, so there's no branch to compare")
+        if t.get("machine"):
+            return self.hands(chat, t).diff(t["id"], path)
+        return branch_diff(self.of(chat).home_of(t), t["branch"], path)
+
+    def history(self, chat, ref: str) -> list[dict]:
+        t = self.find(chat, ref)
+        return self.hands(chat, t).history(t["id"]) if t.get("machine") else thread_history(t)
 
     def usage_back(self, provider: str, account: str, model: str = "") -> None:
         """A login has usage again, whatever an agent was told: a banked reset, more bought, or a chat's own reply went through
@@ -926,30 +995,36 @@ class Crews:
             return
         if crew is not None:
             crew.handing.pop(t["id"], None)
-        soon = state_of(t) == "failed" or t.get("question") or crew is None or not crew.busy()
+        if conductor and conductor.away:
+            conductor.touch()  # the Conductor it works for is told, which has it from here on
+            return
+        self.back(chat, t)
+
+    def back(self, chat, t: dict) -> None:
+        """An agent has stopped and is to be reported: now, or together with the others."""
+        soon = state_of(t) == "failed" or t.get("question") or not self.busy(chat)
         self.report_soon(chat, self.SOON_S if soon else self.BATCH_S)
 
     def halted(self, chat, t: dict) -> None:
         """Stopped on purpose. The chat's model hears of the user's own stop with their next message, or at once when a
         /goal is waiting on that agent."""
-        crew = self.of(chat)
-        if chat.closed or crew is None:
+        conductor = self._conductor(chat)
+        if chat.closed or (conductor and conductor.away):
             return
         if not t.get("error", "").startswith(Crew.STOPPED["hand"]):
             if chat.goal is not None:  # the model did, and its reply may have ended before the agent had: the goal waits on nobody then
                 self._later(self.STALLED_S, self._stalled, chat, t["id"])
         elif chat.goal is not None:
-            crew.store.update(t["id"], reported=False)
+            self.hands(chat, t).unreport(t["id"])
             self.report_soon(chat, self.SOON_S)
         else:
             chat.tell_model(f"The user stopped the agent “{t['title']}” ({t['id']}).")
 
     def _stalled(self, chat, aid: str) -> None:
-        crew = self.of(chat)
-        if crew is None or chat.closed or chat.busy or chat._pending or chat.goal is None or chat.carry is not None or crew.busy():
+        if chat.closed or chat.busy or chat._pending or chat.goal is None or chat.carry is not None or self.busy(chat):
             return
-        if (crew.store.get(aid) or {}).get("state") == "idle":
-            crew.store.update(aid, reported=False)
+        if (t := next((t for t in self.agents(chat) if t["id"] == aid), None)) is not None and t["state"] == "idle":
+            self.hands(chat, t).unreport(aid)
             self.report(chat)
 
     def report_soon(self, chat, delay: float) -> None:
@@ -965,13 +1040,15 @@ class Crews:
         or waiting for usage, gets it afterwards (run_turn's end and tick ask again)."""
         crew, conductor = self.of(chat), self._conductor(chat)
         if conductor:
+            if conductor.away:
+                return  # they work for the Conductor on another computer
             conductor.caught_up()
-        if crew is None or not self._free(chat):
+        if not self._free(chat):
             return
-        now = time.time()
-        due = [t for t in crew.unreported() if now - self._heard.get(t["id"], 0) > self.HEARD_S and t["id"] not in crew.handing]
+        now, handing = time.time(), crew.handing if crew is not None else {}
+        due = [t for t in self.unreported(chat) if now - self._heard.get(t["id"], 0) > self.HEARD_S and t["id"] not in handing]
         if conductor and chat.goal is None and (merged := [t["id"] for t in due if t.get("landed")]):
-            crew.mark_reported(merged)  # the user has merged it already: there is nothing left to check, and its model knows (merge)
+            self.mark_reported(chat, merged)  # the user has merged it already: there is nothing left to check, and its model knows (merge)
             due = [t for t in due if t["id"] not in merged]
         if not due:
             return
@@ -979,7 +1056,7 @@ class Crews:
                                              if c.session_id and (c.provider, c.session_id) == (chat.provider, chat.session_id)), None)):
             self.tell_terminal(chat, owner)
             return
-        working = [t["title"] for t in crew.list() if t["state"] == "working"]
+        working = [t["title"] for t in self.agents(chat) if t["state"] == "working"]
         if conductor:
             self._bring(chat, conductor, due, working)
             return
@@ -994,7 +1071,7 @@ class Crews:
         chat.auto_steps += 1
         chat.log(f"{len(due)} agent{'s' if len(due) != 1 else ''} back")
         chat.queue(text, speak=speak, voice=voice)
-        self.of(chat).mark_reported(t["id"] for t in due)
+        self.mark_reported(chat, (t["id"] for t in due))
 
     def _bring(self, chat, conductor, due: list[dict], working: list[str]) -> None:
         """Conductor's: it goes over the work before the user hears of it, so its own model answers, on a call too. What it is
@@ -1018,8 +1095,7 @@ class Crews:
                 self.report_soon(chat, self.SOON_S)
 
         def go_in(text: str) -> None:
-            crew = self.of(chat)
-            stand = {t["id"]: run_key(t) for t in crew.unreported()} if crew is not None else {}
+            stand = {t["id"]: run_key(t) for t in self.unreported(chat)}
             if not self._free(chat) or any(stand.get(t["id"]) != run_key(t) for t in due):
                 threading.Thread(target=call_off, daemon=True, name="crew-report").start()
                 return
@@ -1056,7 +1132,7 @@ class Crews:
             chat = self.hub.chats.get(cid)
             if chat is None:
                 continue
-            if any(now - (t.get("updated") or 0) > self.BATCH_S for t in crew.unreported()):
+            if any(now - (t.get("updated") or 0) > self.BATCH_S for t in self.unreported(chat)):
                 self.report(chat)
             if crew.overdue():
                 threading.Thread(target=crew._wake, daemon=True, name="crew-wake").start()

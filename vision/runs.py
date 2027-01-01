@@ -631,12 +631,12 @@ class ProjectThreads:
 
     # -- starting
     def start(self, objective: str, *, title: str = "", edits: bool = True, context: str = "", uses: list[str] | None = None,
-              follows: str = "", model: str = "", effort: str = "", home: str = "", own: bool = True, keep: dict | None = None) -> dict:
+              follows: str = "", model: str = "", effort: str = "", home: str = "", own: bool = True, keep: dict | None = None, tid: str = "") -> dict:
         """A new thread on `objective`. It starts now, or waits for a slot when max_threads are busy (or
         the project is paused). `uses`: earlier threads whose results it builds on (their summaries,
         changes and branches go into its context). `follows`: the closed thread it carries on from. `home`: the
         folder it works in, or whose repository it gets a copy of (default: the project's); `own=False`: no copy.
-        `keep`: what else its record holds from the start."""
+        `keep`: what else its record holds from the start. `tid`: its id, when somebody else has given it one."""
         from vision.models import coerce_effort
 
         objective = objective.strip()
@@ -661,7 +661,7 @@ class ProjectThreads:
             raise ValueError(f"Unsupported effort for {model}: {effort}")
         effort, _ = coerce_effort(model, effort or self.settings.get("thread_effort") or base.effort)
 
-        tid = uuid.uuid4().hex[:6]
+        tid = tid or uuid.uuid4().hex[:6]
         title = _cut(title.strip() or objective.splitlines()[0].rstrip("."), 60)
         thread = self.store.update(
             tid, project=self.project["id"], title=title, objective=objective, context=context.strip(), state="working",

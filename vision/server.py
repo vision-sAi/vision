@@ -121,6 +121,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import copy
 import io
 import json
@@ -863,6 +864,7 @@ class Chat:
         self._parts: list[int] = []  # ms each earlier part of this turn's reply took (a steered message starts the next)
         self._question: Future | None = None
         self._questions: list[dict] = []
+        self._form = None  # the running turn's own way to put a question up and wait for the answer (on_question), for its commands
         self._wire: WireSpeaker | None = None
         self._lock = threading.Lock()
         # A remote transcript includes typed and spoken turns, never the private worker's JSON.
@@ -2394,6 +2396,7 @@ class Chat:
                 if not self.closed:  # closed while it waited: no snapshot to put it back on every phone
                     self.hub.post(self.summary())
 
+        self._form = on_question
         from vision.cli import _turn_brain
 
         conductor = conductor_of(self)
@@ -2462,7 +2465,7 @@ class Chat:
                 pass
             self.post({"type": "audio_end"})
         self._wire = None
-        self._driver = None
+        self._driver = self._form = None
         self.brain.on_steer_taken = self.brain.on_background = self.brain.on_jobs = None
         self._close_lost(every=True)
         self._jobs, self._all_jobs = [], []
@@ -3088,6 +3091,7 @@ class Hub:
         self._titled: set[tuple[str, str]] = set()  # (project, goal) a title was asked for (title_soon)
         self._starting_scouts: set[str] = set()  # project ids reserved while opening a chat or reading changes
         self._checkins: dict[str, float] = {}  # chat id → when the check-in it's running started
+        self.app = None  # the whole server as one callable (create_app), for a request that comes from another computer (computers.py)
         self._own_rules = (list(cfg.brain.ask_tools or []), list(cfg.brain.denied_tools or []))  # [brain]'s, for threads
         from vision.projects import set_default_rules
 
@@ -3592,6 +3596,10 @@ class Hub:
 
     def task_chat(self, task: dict):
         """The chat a task was set from, while it is still open (see scheduled.py: `chat`)."""
+        if (c := self.conductor) is not None and c.away and task.get("chat") == c.chat_id:
+            from vision.computers import HomesChat
+
+            return HomesChat(c.helping)  # set by the Conductor this computer had: it goes to the one there is
         chat = self.chats.get(task.get("chat") or "")
         return None if chat is None or getattr(chat, "closed", False) else chat
 
@@ -3643,6 +3651,8 @@ class Hub:
             crew = self.crews.of(home)
             working = [t["title"] for t in crew.list() if t["state"] == "working"] if crew is not None else []
             prompt = scheduled.turn(task, why=why, missed=task.get("missed"), working=working)
+        elif (c := self.conductor) is not None and home.id == c.helping.chat:
+            prompt = scheduled.turn(task, why=why, missed=task.get("missed"), working=[])
         else:
             prompt = f"[Scheduled: {title}] {task['prompt']}"  # a terminal's chat takes it as if typed there
             if isinstance(home, LinkedChat) and any(text == prompt for text, _ in list(home._scheduled)):
@@ -3677,6 +3687,8 @@ class Hub:
         is what each phone's notification settings decide on; `only`: just these phones (by token)."""
         from vision import push
 
+        if (c := self.conductor) is not None and chat and chat == c.chat_id:
+            c.computers.push(title, body, **{k: v for k, v in (("category", category), ("approval", approval), ("urgent", urgent), ("kind", kind)) if v})
         if not push.ready(self.cfg.push):
             return
 
@@ -4224,6 +4236,9 @@ class Hub:
     # -- snapshot for a (re)connecting client
     def hello(self) -> dict:
         chats = sorted(self.chats.values(), key=lambda c: c.created)
+        listed = [c.summary() for c in chats]
+        if (away := self.conductor) is not None and away.away:  # Conductor is on another computer, and listed here all the same
+            listed = away.helping.listed(listed)
         return {
             "type": "hello",
             "version": selfupdate.version(),
@@ -4251,7 +4266,7 @@ class Hub:
             "transcribe": whisper_installed(),  # POST /transcribe has a Whisper here (and answers 503 while voice_on is off)
             "workdir": chats[0].workdir if chats else "",
             "asleep": self.sleep.recent() if getattr(self, "sleep", None) else [],  # suspends in the last day
-            "chats": [c.summary() for c in chats],
+            "chats": listed,
             "projects": [self.view_project(p) for p in self.projects.list()],
             # what is going on everywhere (Conductor.overview), and a `conductor` frame when it changes; not there when it's off
             **({"conductor": self.conductor.shown()} if self.conductor is not None else {}),
@@ -5145,6 +5160,9 @@ class Hub:
 
     # -- event fan-out (events queued from any thread, sent in order from the loop)
     def post(self, ev: dict) -> None:
+        if (c := self.conductor) is not None and c.away and ev.get("chat") == c.chat_id:
+            c.touch(ev)
+            return  # this computer's own Conductor has made way for another's (computers.py)
         if ev.get("type") == "done" and self.reply_worth_telling(ev):
             # Long enough to have walked away from: for the phones that asked (the "reply" kind is off unless
             # turned on); the app hides it while it is open on the phone.
@@ -5153,6 +5171,7 @@ class Hub:
         if self.loop and self.events:
             self.loop.call_soon_threadsafe(self.events.put_nowait, ev)
         if self.conductor is not None:
+            self.conductor.computers.relay(ev)
             self.conductor.touch(ev)
 
     async def broadcast(self, ev: dict) -> None:
@@ -5196,6 +5215,11 @@ class Hub:
         if kind == "phone_can":
             if ws in self.phones:
                 self.phone_actions.ready(ws, msg.get("can"))
+                if self.conductor is not None and self.conductor.away:
+                    self.conductor.helping.phone_can(ws, msg)
+            return
+        if (c := self.conductor) is not None and c.away and msg.get("chat") and msg["chat"] == c.helping.chat:
+            await c.helping.pass_on(ws, msg)
             return
         if kind == "new" and msg.get("project"):
             # A project's chat: the open one, or a new one in the project's folder.
@@ -5826,14 +5850,22 @@ def create_app(hub: Hub) -> FastAPI:
         hub._resume.clear()
         hub.restore_threads()
         hub.crews.restore()
+        if hub.conductor is not None:
+            hub.conductor.computers.start()
         hub.warm_up()
         yield
+        if hub.conductor is not None:
+            hub.conductor.computers.stop()
         # The voice transport stays alive between requests; reap it when the server stops.
         await asyncio.to_thread(hub.cancel)
 
     # No docs pages and no /openapi.json: that one would hand the whole route list to anyone who finds
     # the port, token or not.
     app = FastAPI(title="Vision Remote", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    hub.app = app
+    from vision.computers import Relay
+
+    app.add_middleware(Relay, hub=hub)
 
     def bearer(request: Request) -> None:
         if not hub.authorized(bearer_token(request.headers)):
@@ -6026,8 +6058,7 @@ def create_app(hub: Hub) -> FastAPI:
         """The chat's agents, oldest first, those put away left out."""
         from vision.crew import gone
 
-        crew = await crew_call(chat_id, hub.crews.of)
-        return [agent_full(t) for t in (crew.list() if crew else []) if not gone(t)]
+        return [agent_full(t) for t in await crew_call(chat_id, hub.crews.agents) if not gone(t)]
 
     @app.post("/chats/{chat_id}/agents", dependencies=[Depends(bearer)])
     async def crew_start(chat_id: str, body: dict) -> dict:
@@ -6058,20 +6089,11 @@ def create_app(hub: Hub) -> FastAPI:
     @app.get("/chats/{chat_id}/agents/{aid}/diff", dependencies=[Depends(bearer)])
     async def crew_diff(chat_id: str, aid: str, path: str = "") -> dict:
         """What merging it would bring in, as a thread's …/diff."""
-        from vision.runs import branch_diff
-
-        def diff(chat, ref: str) -> dict:
-            t = hub.crews.find(chat, ref)
-            if not t.get("branch"):
-                raise ValueError("it worked in the folder itself, so there's no branch to compare")
-            return branch_diff(hub.crews.of(chat).home_of(t), t["branch"], path)
-        return await crew_call(chat_id, diff, aid)
+        return await crew_call(chat_id, hub.crews.diff, aid, path)
 
     @app.get("/chats/{chat_id}/agents/{aid}/history", dependencies=[Depends(bearer)])
     async def crew_history(chat_id: str, aid: str) -> dict:
-        from vision.runs import thread_history
-
-        return {"messages": await crew_call(chat_id, lambda chat, ref: thread_history(hub.crews.find(chat, ref)), aid)}
+        return {"messages": await crew_call(chat_id, hub.crews.history, aid)}
 
     # -- Conductor (conductor.py): its overview and notebook, for the apps and `vision conductor`
     def conductor_or_404():
@@ -6135,16 +6157,12 @@ def create_app(hub: Hub) -> FastAPI:
     @app.get("/conductor/places", dependencies=[Depends(bearer)])
     async def conductor_places(q: str = "") -> list[dict]:
         """The projects it knows, the last used first; with `q`, those that may be meant by it."""
-        from vision.conductor import view_places
-
-        return await conductor_call(view_places, conductor_or_404().book, q)
+        return await conductor_call(conductor_or_404().view_places, q)
 
     @app.get("/conductor/places/beside", dependencies=[Depends(bearer)])
     async def conductor_beside(q: str) -> dict:
         """Folders next to the known ones that fit `q`."""
-        from vision.conductor import beside
-
-        return {"folders": await conductor_call(beside, conductor_or_404().book["places"], q)}
+        return {"folders": await conductor_call(conductor_or_404().beside, q)}
 
     @app.post("/conductor/places", dependencies=[Depends(bearer)])
     async def conductor_place(body: dict) -> dict:
@@ -6152,9 +6170,9 @@ def create_app(hub: Hub) -> FastAPI:
         c = conductor_or_404()
         by_conductor(body)
         if body.get("forget"):
-            return await conductor_call(c.book.forget_place, str(body["forget"]))
+            return await conductor_call(c.forget_place, str(body["forget"]))
         also = [str(a) for a in body.get("also") or []] if isinstance(body.get("also"), list) else []
-        return await conductor_call(c.book.add_place, str(body.get("folder") or ""), str(body.get("name") or ""), str(body.get("about") or ""), also)
+        return await conductor_call(c.add_place, str(body.get("folder") or ""), str(body.get("name") or ""), str(body.get("about") or ""), also)
 
     @app.post("/conductor/decisions", dependencies=[Depends(bearer)])
     async def conductor_decide(body: dict) -> dict:
@@ -6185,6 +6203,73 @@ def create_app(hub: Hub) -> FastAPI:
     async def conductor_message(ref: str, body: dict) -> dict:
         c = conductor_or_404()
         return await conductor_call(c.message, ref, str(body.get("text") or ""), by_conductor(body))
+
+    # -- one Conductor for all the user's computers (computers.py). Asked of a computer that helps, these are its home's to answer (Relay).
+    def linking():
+        """Conductor, for linking a computer. In words, which the apps show (a 404 loses them)."""
+        if hub.conductor is None or hub.conductor.chat is None:
+            name = machine_name() or "this computer"
+            raise HTTPException(status_code=409, detail=f"Conductor is turned off on {name}." if hub.conductor is None else f"Conductor on {name} is only just starting. Try again in a minute.")
+        return hub.conductor
+
+    @app.get("/conductor/computers", dependencies=[Depends(bearer)])
+    async def conductor_computers() -> dict:
+        """Where Conductor lives, and which computers it works on: {home, computers}, as in its overview."""
+        over = await conductor_call(linking().overview)
+        return {"home": over["home"], "computers": over["computers"]}
+
+    @app.post("/conductor/computers", dependencies=[Depends(bearer)])
+    async def conductor_link(body: dict) -> dict:
+        """Conductor works on another computer too: {urls: its addresses, token: its pairing key, name?}. → {computers, added}."""
+        c = linking()
+        if body.get("by"):
+            raise HTTPException(status_code=409, detail="Linking a computer is the user's to do: in the app, or in a terminal of their own.")
+        try:
+            return await c.computers.link(body.get("urls"), str(body.get("token") or ""), str(body.get("name") or ""))
+        except (ValueError, OSError) as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+
+    @app.delete("/conductor/computers/{machine}", dependencies=[Depends(bearer)])
+    async def conductor_unlink(machine: str) -> dict:
+        """That computer is on its own again. Asked of a computer that helps about itself, it is done there at once."""
+        c = linking()
+        if c.away:
+            await c.helping.unlink()
+            return {"computers": []}
+        try:
+            return await c.computers.unlink(machine)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="not linked") from None
+
+    @app.post("/conductor/grant", dependencies=[Depends(bearer)])
+    async def conductor_grant(body: dict) -> dict:
+        """The Conductor on another computer wants to work here too ({machine, name}): a key for that and nothing else."""
+        return await conductor_call(linking().helping.grant, str(body.get("machine") or ""), " ".join(str(body.get("name") or "").split())[:40])
+
+    @app.websocket("/link")
+    async def link(websocket: WebSocket) -> None:
+        """The home of Conductor, which this computer helps (computers.Helping)."""
+        c, key = hub.conductor, bearer_token(websocket.headers)
+        await websocket.accept()
+        if c is None or not c.helping.authorized(key):
+            await websocket.close(code=4401 if c is not None else 4404, reason="not linked" if c is not None else "Conductor is turned off")
+            return
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+            await c.helping.serve(websocket.send_text, websocket.iter_text())
+            await websocket.close()
+
+    @app.post("/conductor/run", dependencies=[Depends(bearer)])
+    async def conductor_run(body: dict) -> dict:
+        """A command on another computer: {computer, command, folder?}. → {output, code}."""
+        c = conductor_or_404()
+        return await conductor_call(c.run, str(body.get("computer") or ""), str(body.get("command") or ""), str(body.get("folder") or ""), by_conductor(body))
+
+    @app.post("/conductor/copy", dependencies=[Depends(bearer)])
+    async def conductor_copy(body: dict) -> dict:
+        """A file from another computer, or to one: {source, dest?}. → {path}: where it is there."""
+        c = conductor_or_404()
+        by_conductor(body)
+        return {"path": await conductor_call(c.copy, str(body.get("source") or ""), str(body.get("dest") or ""))}
 
     # Pin and Close over HTTP: a phone using another computer acts on this one's chats from its drawer.
     @app.post("/chats/{chat_id}/pin", dependencies=[Depends(bearer)])
@@ -6866,7 +6951,12 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/phone/result", dependencies=[Depends(bearer)])
     async def phone_result(body: dict) -> dict:
-        return {"ok": hub.phone_actions.answered(str(body.get("id") or ""), bool(body.get("ok")), str(body.get("text") or ""))}
+        rid, ok, text = str(body.get("id") or ""), bool(body.get("ok")), str(body.get("text") or "")
+        done = hub.phone_actions.answered(rid, ok, text)
+        if not done and hub.conductor is not None and hub.conductor.away and hub.conductor.helping.online:
+            hub.conductor.helping.pipe.tell("phone_result", id=rid, ok=ok, text=text)  # Conductor asked for it, from its home
+            done = True
+        return {"ok": done}
 
     @app.get("/scheduled", dependencies=[Depends(bearer)])
     async def scheduled_list() -> list[dict]:
@@ -7691,6 +7781,9 @@ def create_app(hub: Hub) -> FastAPI:
         if not hub.authorized(token):
             await websocket.close(code=4401, reason="bad token")
             return
+        helping = hub.conductor.helping if hub.conductor is not None and hub.conductor.away else None
+        if helping is not None:
+            await helping.fresh()  # how Conductor's chat stands on its home, for hello
         hub.clients.add(websocket)
         who = "terminal" if websocket.query_params.get("client") == "terminal" else "phone"
         # A terminal window following one chat (remote.py) says which, and its pid: one window per chat.
@@ -7728,6 +7821,8 @@ def create_app(hub: Hub) -> FastAPI:
                 actions.left(websocket)
             if mirror:
                 hub.mirror_left(mirror, websocket)
+            if hub.conductor is not None and hub.conductor.away:
+                hub.conductor.helping.client_left(websocket)
             hub.log(f"{who} disconnected")
 
     @app.exception_handler(404)
