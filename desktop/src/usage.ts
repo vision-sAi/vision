@@ -4,6 +4,7 @@
 // stays on screen meanwhile. main.ts opens it.
 
 import { IconName, icon } from "./icons";
+import { say } from "./motion";
 import { Json, el } from "./render";
 
 export interface UsageHost {
@@ -90,11 +91,11 @@ export function drawRing() {
   const ring = document.getElementById("usage-ring");
   if (!ring) return;
   const w = ringWindow();
-  const pct: number | null = w?.used_percent ?? null;
+  const pct: number | null = w?.used_percent ?? null, want = host.provider();
   const shown = pct === null ? null : Math.max(0, Math.min(100, pct));
   ring.style.setProperty("--fill", String(shown ?? 0));
   ring.dataset.level = shown === null ? "" : shown < 60 ? "ok" : shown < 85 ? "warn" : "full";
-  document.getElementById("usage-ring-text")!.textContent = shown === null ? "–" : String(Math.round(shown));
+  say(document.getElementById("usage-ring-text")!, `ring:${want ? keyNow(want) : ""}`, shown === null ? "–" : String(Math.round(shown)));
   ring.title = shown === null ? "Usage" : `Usage: ${Math.round(shown)}% of this ${title(w!.label ?? "").toLowerCase()} used`;
 }
 
@@ -324,7 +325,7 @@ function card(p: Json, loading: boolean): HTMLElement {
     box.append(el("p", "dim small usage-none", "Nothing to show yet."));
   } else {
     const bars = el("div", "usage-bars");
-    for (const w of windows) bars.append(bar(w, loading));
+    for (const w of windows) bars.append(bar(w, loading, keyOf(p.provider, p.account)));
     box.append(bars);
   }
   const banked = bankedItems(p.banked);
@@ -346,12 +347,12 @@ function title(label: string): string {
 
 /** A window as one line of words over a bar, then when it resets. Status colours only when a limit is close:
  * amber from 75%, red from 90%; below that the bar wears its provider's colour. */
-function bar(w: Json, loading: boolean): HTMLElement {
+function bar(w: Json, loading: boolean, whose: string): HTMLElement {
   const pct = typeof w.used_percent === "number" ? Math.max(0, Math.min(100, w.used_percent)) : null;
   const level = pct === null ? "" : pct >= 90 ? " full" : pct >= 75 ? " warn" : "";
   const box = el("div", "usage-bar" + level);
   const top = el("div", "usage-bar-top");
-  top.append(el("span", "usage-bar-title", title(w.label ?? "")), el("span", "usage-pct" + (pct === null ? " dim" : ""), pct === null ? "—" : `${Math.round(pct)}%`));
+  top.append(el("span", "usage-bar-title", title(w.label ?? "")), say(el("span", "usage-pct" + (pct === null ? " dim" : "")), `pct:${whose}:${w.label}`, pct === null ? "—" : `${Math.round(pct)}%`));
   const track = el("div", "usage-track");
   if (pct !== null || loading) {
     const fill = el("div", "usage-fill");

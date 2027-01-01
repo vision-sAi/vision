@@ -38,11 +38,13 @@ struct VoiceDock<Attach: View, Model: View>: View {
                     Image(systemName: call.engine.onSpeaker ? "speaker.wave.2" : "iphone")
                         .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(Color.primary)
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(width: 48, height: 48)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .modifier(ComposerGlass(interactive: true, radius: 24))
+                .animation(.snappy(duration: 0.25), value: call.engine.onSpeaker)
                 .accessibilityLabel(call.engine.onSpeaker ? "Speaker on, switch to the earpiece" : "Earpiece, switch to the speaker")
                 Button(action: onEnd) {
                     Image(systemName: "xmark")
@@ -67,10 +69,12 @@ struct VoiceDock<Attach: View, Model: View>: View {
             Image(systemName: muted ? "mic.slash" : "mic")
                 .font(.system(size: 24, weight: .regular))
                 .foregroundStyle(muted ? Color.red : Color.primary)
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 64, height: 64)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .animation(.snappy(duration: 0.25), value: muted)
         .modifier(ComposerGlass(interactive: true, radius: 32))
         .background {
             TimelineView(.animation(paused: !call.engine.speaking)) { context in
@@ -87,6 +91,204 @@ struct VoiceDock<Attach: View, Model: View>: View {
             .allowsHitTesting(false)
         }
         .accessibilityLabel(muted ? "Unmute" : "Mute")
+    }
+}
+
+// MARK: - the light round the screen
+
+/// A call's light round the edge of the screen: the accent, swelling with your voice, and the call button's blue while
+/// Vision talks, swelling with its own. Muted it is barely there; under Reduce Motion it holds still.
+///
+/// Four pictures, painted once as the call starts, that Core Animation only fades and nudges: nothing is blurred or
+/// masked while it runs, and no SwiftUI view is redrawn for it (it hears the voices from the engine itself).
+struct CallGlow: UIViewRepresentable {
+    let engine: VoiceEngine
+    let accent: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let voice = UIColor(red: 0x2f / 255, green: 0xc6 / 255, blue: 0xe8 / 255, alpha: 1)
+
+    func makeUIView(context: Context) -> GlowView { GlowView(engine: engine, yours: UIColor(accent), visions: Self.voice) }
+    func updateUIView(_ view: GlowView, context: Context) { view.still = reduceMotion }
+    static func dismantleUIView(_ view: GlowView, coordinator: ()) { view.end() }
+
+    final class GlowView: UIView {
+        private let engine: VoiceEngine
+        /// Each voice's light in two pictures, bright on opposite sides of the screen, fading in turn so it drifts.
+        private let yours = Light(), visions = Light()
+        private let colors: [UIColor]
+        private var painted = CGSize.zero
+        private var watching: Set<AnyCancellable> = []
+        private var clock: CADisplayLink?
+        private var strength = 0.0
+        var still = false { didSet { if still != oldValue { drift(); show() } } }
+
+        private final class Light: CALayer {
+            let sides = [CALayer(), CALayer()]
+        }
+
+        init(engine: VoiceEngine, yours: UIColor, visions: UIColor) {
+            self.engine = engine
+            colors = [yours, visions]
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            accessibilityElementsHidden = true
+            clipsToBounds = true
+            for light in [self.yours, self.visions] {
+                light.opacity = 0
+                light.sides.forEach(light.addSublayer)
+                layer.addSublayer(light)
+            }
+            // `receive(on:)`: a published value is announced before it is set.
+            engine.$level.map { _ in }.merge(with: engine.$speaking.map { _ in }, engine.$muted.map { _ in })
+                .receive(on: RunLoop.main).sink { [weak self] in self?.show() }.store(in: &watching)
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: GlowView, _: UITraitCollection) in
+                view.painted = .zero
+                view.setNeedsLayout()
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.width > 0, bounds.size != painted else { return }
+            painted = bounds.size
+            let size = bounds.size, radius = DisplayCorner.radius
+            let tones = colors.map { $0.resolvedColor(with: traitCollection).cgColor }
+            // Off the main thread: the blurs are wide, and the dock is springing up meanwhile. The light comes up after.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let pictures = tones.map { tone in [0, CGFloat.pi].map { Self.paint(size, radius: radius, tone, from: $0) } }
+                DispatchQueue.main.async {
+                    guard let self, self.painted == size else { return }
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    for (light, sides) in zip([self.yours, self.visions], pictures) {
+                        // Not by its frame, which would be measured through the scale it may already hang back at.
+                        light.bounds = CGRect(origin: .zero, size: size)
+                        light.position = CGPoint(x: size.width / 2, y: size.height / 2)
+                        for (side, picture) in zip(light.sides, sides) {
+                            side.frame = light.bounds
+                            side.contents = picture
+                        }
+                    }
+                    CATransaction.commit()
+                    self.drift()
+                    self.show()
+                }
+            }
+        }
+
+        // Core Animation drops animations when the view leaves the window, so they are put back.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            drift()
+            show()
+        }
+
+        func end() {
+            watching = []
+            clock?.invalidate()
+            clock = nil
+        }
+
+        /// The light going round: one side of the screen comes up as the other goes down.
+        private func drift() {
+            for light in [yours, visions] {
+                for (side, place) in zip(light.sides, [0.0, 1.0]) {
+                    side.removeAnimation(forKey: "drift")
+                    side.opacity = 0.7
+                    guard !still, window != nil else { continue }
+                    let fade = CABasicAnimation(keyPath: "opacity")
+                    (fade.fromValue, fade.toValue) = (1 - place * 0.75, 0.25 + place * 0.75)
+                    (fade.duration, fade.autoreverses, fade.repeatCount) = (3.5, true, .infinity)
+                    fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    fade.isRemovedOnCompletion = false
+                    side.add(fade, forKey: "drift")
+                }
+            }
+        }
+
+        private func show() {
+            guard window != nil else { return }
+            let speaking = now.speaking, muted = now.muted, loud = now.loud
+            var strength = speaking ? 0.4 + 0.6 * min(1, loud * 1.3) : muted ? 0.12 : 0.34 + 0.66 * min(1, loud * 1.5)
+            if still { strength = speaking ? 0.45 : muted ? 0.12 : 0.35 }
+            // Up with the voice, down after it.
+            let rising = strength > self.strength
+            self.strength = strength
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(still ? 0.4 : rising ? 0.12 : 0.4)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            yours.opacity = Float(speaking ? 0 : strength)
+            visions.opacity = Float(speaking ? strength : 0)
+            if !still, bounds.width > 0 {
+                // Quiet, it hangs back past the edge; a voice brings it in.
+                let back = 12 * (1 - strength)
+                let out = CATransform3DMakeScale(1 + 2 * back / bounds.width, 1 + 2 * back / bounds.height, 1)
+                yours.transform = out
+                visions.transform = out
+            }
+            CATransaction.commit()
+            // Vision's voice is read off the player as it plays: a look at it every so often, only while it talks.
+            let wanted = speaking && !still || rehearsing
+            if wanted, clock == nil {
+                let clock = CADisplayLink(target: Beat(self), selector: #selector(Beat.tick))
+                clock.preferredFrameRateRange = CAFrameRateRange(minimum: 12, maximum: 20, preferred: 15)
+                clock.add(to: .main, forMode: .common)
+                self.clock = clock
+            } else if !wanted {
+                clock?.invalidate()
+                clock = nil
+            }
+        }
+
+        /// A display link holds on to its target, so it gets this instead of the view.
+        private final class Beat: NSObject {
+            weak var view: GlowView?
+            init(_ view: GlowView) { self.view = view }
+            @objc func tick(_ clock: CADisplayLink) { if let view { view.show() } else { clock.invalidate() } }
+        }
+
+        #if DEBUG
+        /// Motion hook (`--call-voices`): three seconds of you, three of Vision, two muted, all made up, for a
+        /// simulator with no voices.
+        private let rehearsing = CommandLine.arguments.contains("--call-voices")
+        #else
+        private let rehearsing = false
+        #endif
+
+        private var now: (speaking: Bool, muted: Bool, loud: Double) {
+            guard rehearsing else { return (engine.speaking, engine.muted, engine.speaking ? engine.spokenLevel : engine.level) }
+            let t = CACurrentMediaTime(), at = t.truncatingRemainder(dividingBy: 8)
+            return (at >= 3 && at < 6, at >= 6, max(0, sin(t * 7) * sin(t * 2.3)) * 0.8)
+        }
+
+        /// The light as a picture: three glows in from the screen's own outline, the widest the faintest, brightest at
+        /// `angle` and a third of that across from it.
+        nonisolated private static func paint(_ size: CGSize, radius: CGFloat, _ color: CGColor, from angle: CGFloat) -> CGImage? {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1   // all of it blur: nothing a sharper picture would add
+            let box = CGRect(origin: .zero, size: size)
+            return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+                let ctx = renderer.cgContext
+                let frame = CGMutablePath()
+                frame.addRect(box.insetBy(dx: -120, dy: -120))
+                frame.addPath(UIBezierPath(roundedRect: box, cornerRadius: radius).cgPath)
+                ctx.setFillColor(color)
+                for (blur, alpha) in [(64, 0.55), (26, 0.5), (8, 0.55)] as [(CGFloat, CGFloat)] {
+                    ctx.setShadow(offset: .zero, blur: blur, color: color.copy(alpha: alpha))
+                    ctx.addPath(frame)
+                    ctx.fillPath(using: .evenOdd)
+                }
+                ctx.setShadow(offset: .zero, blur: 0, color: nil)
+                ctx.setBlendMode(.destinationIn)
+                let shades = [1, 0.3, 0.55, 0.3, 1].map { UIColor.black.withAlphaComponent($0).cgColor }
+                if let round = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: shades as CFArray, locations: [0, 0.3, 0.5, 0.7, 1]) {
+                    CGContextDrawConicGradient(ctx, round, CGPoint(x: box.midX, y: box.midY), angle - .pi / 3)
+                }
+            }.cgImage
+        }
     }
 }
 

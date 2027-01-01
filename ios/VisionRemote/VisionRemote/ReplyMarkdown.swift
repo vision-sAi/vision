@@ -608,10 +608,14 @@ private struct CodeBlock: View {
                         copied = false
                     }
                 } label: {
+                    // The word on the icon's left: the icon turns into the check where it is.
                     HStack(spacing: 4) {
+                        if copied { Text("Copied").transition(.blurReplace) }
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        if copied { Text("Copied") }
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 14)
                     }
+                    .animation(.snappy(duration: 0.25), value: copied)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 30, minHeight: 26, alignment: .trailing)

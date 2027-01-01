@@ -63,6 +63,7 @@
       close() { return Promise.resolve(); }
       decodeAudioData() { return Promise.resolve({ duration: scene.mic.sentenceSeconds ?? 4 }); }
       createBufferSource() { return { connect() {}, start(at) { window.__played.push(at); }, stop() { window.__stopped++; } }; }
+      createAnalyser() { return { fftSize: 2048, connect() {}, getFloatTimeDomainData(d) { d.fill(window.__voiceLevel ?? 0.12); } }; }
       createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
       createScriptProcessor(size) {
         const node = {

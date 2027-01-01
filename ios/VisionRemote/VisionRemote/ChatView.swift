@@ -557,6 +557,16 @@ struct ChatView: View {
         // title and its strip there, which words scrolling up behind them would make unreadable: it fades past those.
         .softScrollEdges(top: client.onConductor)
         .overlay(alignment: .top) { StatusBarFade() }
+        // A call lights the edge of the screen, over the fade and under the top bar's buttons.
+        .overlay {
+            ZStack {
+                if client.inCall { CallGlow(engine: call.engine, accent: theme.accent ?? .accentColor).transition(.opacity) }
+            }
+            .animation(.easeInOut(duration: 0.5), value: client.inCall)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         // The model sheet, as in the Claude app: every provider's models as rows, the effort slider under them.
         .sheet(isPresented: $modelSheetShown) { ModelSheet(state: picker, isPresented: $modelsExpanded) }
         // Swiped away: the sheet only says so once it has gone.
@@ -1783,17 +1793,24 @@ struct ChatView: View {
                            y: fromTop ? blobOffset.height + attachFrame.height / 2
                                       : menu.height + blobOffset.height - attachFrame.height / 2)
         let cardRect = CGRect(x: 0, y: fromTop ? 0 : menu.height - cardSize.height, width: cardSize.width, height: cardSize.height)
+        // Auto or plan lives here with the other things you pick before sending: only for a chat whose
+        // Vision says which it is in.
+        let plan = client.connection == .online && !client.mode.isEmpty
+        let project = client.connection == .online ? client.activeProject : nil
+        let last = 2 + (plan ? 1 : 0) + (project == nil ? 0 : 1)
+        func arriving(_ row: Int) -> AttachArrival {
+            AttachArrival(place: fromTop ? row : last - row, here: open || card, fromTop: fromTop)
+        }
         return VStack(spacing: 0) {
             attachRow("camera", "Camera", enabled: UIImagePickerController.isSourceTypeAvailable(.camera)) { expandAttach(.camera) }
-            attachRow("photo", "Photos") { expandAttach(.photos) }
-            attachRow("paperclip", "Files") { closeAttach(); showFiles = true }
-            // Auto or plan lives here with the other things you pick before sending: only for a chat whose
-            // Vision says which it is in.
-            if client.connection == .online, !client.mode.isEmpty {
-                Divider().padding(.vertical, 6).padding(.horizontal, 6)
-                planModeRow
+                .modifier(arriving(0))
+            attachRow("photo", "Photos") { expandAttach(.photos) }.modifier(arriving(1))
+            attachRow("paperclip", "Files") { closeAttach(); showFiles = true }.modifier(arriving(2))
+            if plan {
+                Divider().padding(.vertical, 6).padding(.horizontal, 6).modifier(arriving(3))
+                planModeRow.modifier(arriving(3))
             }
-            if client.connection == .online, let project = client.activeProject { threadsRow(project) }
+            if let project { threadsRow(project).modifier(arriving(last)) }
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 17)
@@ -2008,10 +2025,12 @@ struct ChatView: View {
                 }
             } label: {
                 ContextGauge(tokens: tokens, window: window)
+                    .id(client.activeChatID)   // another chat's figure is there at once: only this one's own growing rolls
             }
             .accessibilityHint("Shows the figures and Compact")
         } else {
             ContextGauge(tokens: tokens, window: window)
+                .id(client.activeChatID)
                 .onTapGesture { contextNote = said }
         }
     }
@@ -2049,6 +2068,7 @@ struct ChatView: View {
                 if number {
                     Text("\(percent)%")
                         .themeFont(.footnote, digits: true)
+                        .contentTransition(.numericText(value: Double(percent)))
                         .foregroundStyle(fraction >= 0.7 ? tint : .secondary)
                 }
             }
@@ -2323,6 +2343,24 @@ private struct AttachBloom: ViewModifier, Animatable {
     private func mix(_ a: CGRect, _ b: CGRect, _ t: CGFloat) -> CGRect {
         CGRect(x: a.minX + (b.minX - a.minX) * t, y: a.minY + (b.minY - a.minY) * t,
                width: a.width + (b.width - a.width) * t, height: a.height + (b.height - a.height) * t)
+    }
+}
+
+/// The attach menu's rows come in one after another as the glass grows, the one by the "+" first, each rising the last
+/// few points out of it. Shut, they go back with the glass as one piece, and only then are put back for next time.
+private struct AttachArrival: ViewModifier {
+    let place: Int   // counted from the "+"
+    let here: Bool
+    let fromTop: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let shown = here || reduceMotion
+        content
+            .opacity(shown ? 1 : 0)
+            .scaleEffect(shown ? 1 : 0.86, anchor: .leading)
+            .offset(y: shown ? 0 : fromTop ? -18 : 18)
+            .animation(here ? .spring(duration: 0.3, bounce: 0.25).delay(0.025 * Double(place)) : .linear(duration: 0.01).delay(0.35), value: here)
     }
 }
 

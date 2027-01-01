@@ -10,6 +10,7 @@ import { Update, check } from "@tauri-apps/plugin-updater";
 import * as activity from "./activity";
 import * as agents from "./agents";
 import * as conductor from "./conductor";
+import { forget, say, still } from "./motion";
 import { drawWorking, initWorking } from "./working";
 import * as schedules from "./schedules";
 import * as usage from "./usage";
@@ -726,6 +727,7 @@ function fadeIfNew() {
   const key = `${view}/${active ?? ""}/${draft ? "draft" : ""}`;
   if (key === shownKey) return;
   shownKey = key;
+  forget();  // another chat's words and numbers aren't a change in this one's
   for (const id of ["transcript", "welcome", "agents", "scheduled"]) {
     const box = $(id);
     box.classList.remove("opening");
@@ -1376,7 +1378,7 @@ function drawContext(ctx: { tokens: number; window: number } | null | undefined)
   el.style.setProperty("--fill", String(percent));
   el.classList.toggle("warn", fraction >= 0.7 && fraction < 0.9);
   el.classList.toggle("full", fraction >= 0.9);
-  $("context-text").textContent = `${percent}%`;
+  say($("context-text"), `context:${active}`, `${percent}%`);
   const k = (n: number) => n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
   el.title = `Context: ${k(ctx.tokens)} of ${k(ctx.window)} tokens`;
 }
@@ -2008,11 +2010,26 @@ function poster(path: string): Promise<string> {
 
 let playing = ""; // the open video's blob URL: let go when the viewer closes, as a clip can be 100 MB
 let viewing = 0; // which opening of the viewer this is, for a video that arrives after it was closed
+let shutting: HTMLElement | null = null; // the thumbnail a closing picture is on its way back to
 
-function closeViewer() {
+function closeViewer(now = false) {
   const view = $("viewer");
+  const from = grownFrom;
+  grownFrom = null;
+  // Back into its thumbnail first; a second click or Esc on the way, or another picture, closes it there and then.
+  const going = from && !now ? zoomViewer(from, false) : null;
+  if (from && (!going || now)) from.style.visibility = "";
+  if (going) {
+    const mine = ++viewing;
+    shutting = from;
+    going.onfinish = () => { if (mine === viewing) closeViewer(true); };
+    return;
+  }
+  if (shutting) shutting.style.visibility = "";
+  shutting = null;
   viewing++;
   view.hidden = true;
+  view.getAnimations().forEach((a) => a.cancel());
   view.querySelector("video")?.pause();
   view.replaceChildren();
   if (playing) URL.revokeObjectURL(playing);
@@ -2020,7 +2037,7 @@ function closeViewer() {
 }
 
 setVideoPlayer(poster, async (path) => {
-  closeViewer();
+  closeViewer(true);
   const view = $("viewer");
   const mine = viewing;
   const failed = (words: string) => { if (mine === viewing) view.replaceChildren(el("div", "viewer-caption", words)); };
@@ -2060,15 +2077,39 @@ setVideoPlayer(poster, async (path) => {
   open(false);
 });
 
-setPictureViewer((src, caption) => {
-  closeViewer();
+let grownFrom: HTMLElement | null = null; // the thumbnail the open picture came out of, out of sight while it's open
+
+setPictureViewer((src, caption, from) => {
+  closeViewer(true);
   const view = $("viewer");
   const img = el("img") as HTMLImageElement;
   img.src = src;
   view.append(img);
   if (caption) view.append(el("div", "viewer-caption", caption));
   view.hidden = false;
+  const mine = viewing;
+  // Its size on screen isn't known until it is decoded: the same file is already drawn in the chat, so that is at once.
+  if (from && !still()) img.decode().then(() => { if (mine === viewing) { grownFrom = from; zoomViewer(from, true); } }).catch(() => {});
 });
+
+/** The open picture grows out of its thumbnail, or goes back into it, cropped as the thumbnail is on the way. */
+function zoomViewer(from: HTMLElement, opening: boolean): Animation | null {
+  const view = $("viewer"), img = view.querySelector("img");
+  const small = from.getBoundingClientRect(), big = img?.getBoundingClientRect();
+  if (!img || !big?.width || !small.width || !from.isConnected) return null;
+  const k = big.width / img.offsetWidth || 1;  // ⌘+ zooms the page
+  const scale = Math.max(small.width / big.width, small.height / big.height);
+  const crop = [(big.height - small.height / scale) / 2 / k, (big.width - small.width / scale) / 2 / k];
+  const x = (small.left + small.width / 2 - big.left - big.width / 2) / k, y = (small.top + small.height / 2 - big.top - big.height / 2) / k;
+  const away = { transform: `translate(${x}px, ${y}px) scale(${scale})`, clipPath: `inset(${crop[0]}px ${crop[1]}px round ${10 / scale}px)` };
+  const here = { transform: "none", clipPath: "inset(0px 0px round 8px)" };
+  from.style.visibility = "hidden";
+  const how: KeyframeAnimationOptions = { duration: opening ? 340 : 260, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: opening ? "backwards" : "both" };
+  const clear = { backgroundColor: "rgba(0, 0, 0, 0)" }, dark = { backgroundColor: "rgba(0, 0, 0, 0.82)" };
+  view.animate(opening ? [clear, dark] : [dark, clear], how);
+  view.querySelector(".viewer-caption")?.animate(opening ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 1 }, { opacity: 0 }], how);
+  return img.animate(opening ? [away, here] : [here, away], how);
+}
 
 // ---------------------------------------------------------------- attachments
 
@@ -2584,7 +2625,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   initCompact({ chat: () => (active && !draft ? chats.get(active) : undefined), send, popover, closePopover });
   $("computer").onclick = () => computerMenu($("computer"));
-  $("viewer").onclick = closeViewer;
+  $("viewer").onclick = () => closeViewer();
   $("settings").onclick = (e) => { if (e.target === $("settings")) $("settings").hidden = true; };
   $("pair-close").onclick = hidePairing;
   $("pair").onclick = (e) => { if (e.target === $("pair") && !$("pair-close").hidden) hidePairing(); };

@@ -718,6 +718,39 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.buttons["agents-bar"].waitForNonExistence(timeout: 5))
     }
 
+    /// What finishes while it's watched changes where it stands: an agent's ring into a check or an x, an edit's line
+    /// into the finished words, with none of the old ones left behind.
+    func testRowsFinishInPlace() throws {
+        try call("_scene", ["chats": [["chat": "c1", "title": "Build", "busy": false, "history_id": "h1"]], "history": ["c1": []]])
+        let app = launch(["--no-push", "-activeChatID", "c1"])
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        try call("_push", ["type": "start", "chat": "c1", "text": "Build all of it"])
+        func agent(_ id: String, _ label: String, _ more: [String: Any] = [:]) throws {
+            try call("_push", ["type": "agent", "chat": "c1", "id": id, "kind": "general-purpose", "label": label, "done": false].merging(more) { $1 })
+        }
+        func edit(_ more: [String: Any] = [:]) throws {
+            try call("_push", ["type": "tool", "chat": "c1", "id": "t1", "name": "Edit", "detail": "src/main.ts", "done": false].merging(more) { $1 })
+        }
+        func row(_ name: String, _ state: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", name, state)).firstMatch
+        }
+        try agent("a1", "Build the kennels")
+        try agent("a2", "Record the sounds")
+        try edit()
+        XCTAssertTrue(row("Build the kennels", "Working").waitForExistence(timeout: 5))
+        XCTAssertTrue(row("main.ts", "Editing").waitForExistence(timeout: 5))
+
+        try agent("a1", "Build the kennels", ["done": true, "failed": false])
+        try agent("a2", "Record the sounds", ["done": true, "failed": true])
+        try edit(["done": true, "diff": [["old": 1, "new": 1, "lines": ["-let a = 1", "+let a = 2"]]]])
+        XCTAssertTrue(row("Build the kennels", "Done").waitForExistence(timeout: 5))
+        XCTAssertTrue(row("Record the sounds", "Failed").waitForExistence(timeout: 5))
+        XCTAssertTrue(row("main.ts", "Edited").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("main.ts", "Editing").exists)
+        shoot(app, "rows-finished")
+    }
+
     func testBackgroundAgentsStayVisibleAfterTheReply() throws {
         let agent: [String: Any] = ["id": "worker1", "title": "Fix search", "state": "working",
                                     "model": "Codex", "activity": "Reading files"]

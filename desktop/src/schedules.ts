@@ -3,6 +3,7 @@
 // in one of its own. An older server still lists its scouts' check-ins (kind `checkin`): they're left out here.
 // main.ts hands in `scheduled` frames.
 
+import { flipped } from "./motion";
 import { icon } from "./icons";
 import { Json, el } from "./render";
 
@@ -124,6 +125,7 @@ function row(t: Json): HTMLElement {
   };
   const onoff = el("button", "toggle" + (t.enabled ? " on" : ""));
   onoff.setAttribute("role", "switch");
+  flipped(`sched:${t.id}`, !!t.enabled, onoff);
   onoff.title = t.enabled ? "On: switch off to pause it" : "Paused: switch on to resume it";
   onoff.onclick = async () => {
     try { await host.http("POST", "scheduled", undefined, { ...t, enabled: !t.enabled }); await load(); } catch (e) { host.toast(String(e)); }
