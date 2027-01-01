@@ -253,3 +253,7 @@ model last recorded for each conversation. Conversations without a recorded mode
 all terms must match the same message or title. The first search can take longer while transcripts are read; saved transcripts are cached briefly (up to 30 seconds).
 A result opens its conversation and loads the surrounding messages. Transcripts that the provider and Vision's
 journal no longer retain are unavailable to search.
+
+Chat history loads saved conversations from each paired computer and can filter by computer and provider.
+Unavailable computers are named in the list, and picking one offers to try it again. Opening a conversation switches to
+its computer.

@@ -415,7 +415,7 @@ final class VisionClient: ObservableObject {
     func use(url: String, token newToken: String, name: String? = nil) {
         let url = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let otherServer = !Self.sameServer(url, serverURL)
-        if otherServer { route = nil }
+        if otherServer { route = nil; pendingRemoteSession = nil }
         guard otherServer || newToken != token else {
             rememberCurrent(name: name)
             if connection != .online { connect() }
@@ -487,6 +487,7 @@ final class VisionClient: ObservableObject {
 
     func switchTo(_ saved: SavedConnection) {
         guard saved.id != currentConnection?.id else { return }
+        pendingRemoteSession = nil
         use(url: saved.url, token: Keychain.get("token.\(saved.id)") ?? "")
     }
 
@@ -1314,6 +1315,19 @@ final class VisionClient: ObservableObject {
         throw last
     }
 
+    private var pendingRemoteSession: (machine: UUID, session: String, provider: String)?
+
+    /// Open a saved conversation on its own computer, switching there before resuming if needed.
+    func resume(sessionID id: String, provider: String, on machine: UUID?) {
+        guard let machine, machine != currentConnection?.id else {
+            resume(sessionID: id, provider: provider)
+            return
+        }
+        guard let saved = savedConnections.first(where: { $0.id == machine }) else { return }
+        switchTo(saved)
+        pendingRemoteSession = (machine, id, provider)
+    }
+
     /// Bring an earlier conversation up as its own chat (or jump to it if it is already open).
     func resume(sessionID id: String, provider: String? = nil) {
         pendingSend = nil
@@ -1571,6 +1585,12 @@ final class VisionClient: ObservableObject {
             reconnectAttempt = 0
             connection = .online
             applyHello(ev)
+            if let pending = pendingRemoteSession {
+                pendingRemoteSession = nil
+                if currentConnection?.id == pending.machine {
+                    resume(sessionID: pending.session, provider: pending.provider)
+                }
+            }
             fetchProviders()
             enablePush()
             ThreadsLiveActivity.shared.reregister { [weak self] kind, token in self?.registerActivity(kind: kind, token: token) }
@@ -2899,6 +2919,24 @@ final class VisionClient: ObservableObject {
 
     func fetchSessions() async throws -> [SessionRow] {
         try await JSONDecoder().decode([SessionRow].self, from: perform(request("sessions")))
+    }
+
+    /// Saved conversations on a paired computer, using its own credentials and fallback address.
+    func fetchSessions(on saved: SavedConnection) async throws -> [SessionRow] {
+        guard let bearer = Keychain.get("token.\(saved.id)"), !bearer.isEmpty else { throw ClientError.notConfigured }
+        var last: Error = ClientError.notConfigured
+        for base in saved.bases {
+            do {
+                var req = try request("sessions", base: base, bearer: bearer)
+                req.timeoutInterval = 8
+                return try await JSONDecoder().decode([SessionRow].self, from: perform(req))
+            } catch ClientError.http(let code, let detail) {
+                throw ClientError.http(code, detail)
+            } catch {
+                last = error
+            }
+        }
+        throw last
     }
 
     /// Subscription usage for every provider, or one. The machine answers a slow read with its last good figures,
