@@ -9,9 +9,10 @@ import { Json, el } from "./render";
 
 export interface ConductorHost {
   http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
-  /** What this window calls the computer Vision runs on, "" when that is this one. */
-  elsewhere: () => string;
-  openChat: (chat: string) => void;
+  /** What this window calls the computer it is connected to, "" when that is this very one. */
+  connected: () => string;
+  /** `i`: the item it was opened from. One Conductor may work on several computers, and the chat is then on the item's. */
+  openChat: (chat: string, i?: Json) => void;
   /** Put an example into the message box, to be read over and sent. */
   write: (text: string) => void;
   /** What it stands at changed: the row, the panel and the tray follow. */
@@ -44,9 +45,34 @@ export const setOpener = (o: Opener) => { opener = o; };
 export const on = (): boolean => !!now;
 export const chat = (): string => now?.chat ?? "";
 export const is = (id: string | null | undefined): boolean => !!id && id === now?.chat;
-export const isOffline = (): boolean => offline;
-/** The computer it runs on by name, "" when that is this one. */
-export const elsewhere = (): string => host.elsewhere();
+
+/** Where it lives (`home`), which needn't be the computer this window is connected to: linked, several computers have one
+ *  Conductor between them. None: this Vision is older than that. */
+export const home = (): Json | null => now?.home ?? null;
+/** The computers it works on, the one it lives on first. None while that is the only one. */
+export const computers = (): Json[] => now?.computers ?? [];
+/** Its computer by name, "" when that is this very one. */
+export const elsewhere = (): string => { const h = home(); return h && !h.here ? h.name : host.connected(); };
+/** …and that name while the computer this window is connected to can't reach it. */
+export const homeAway = (): string => { const h = home(); return h && !h.here && !h.online ? h.name || "Its computer" : ""; };
+/** Nothing can be asked of it now: there is no connection, or none from there to where it lives. */
+export const isOffline = (): boolean => offline || !!homeAway();
+
+const cantReach = (name: string) => `${name} can't be reached right now`;
+/** As the server says it, for a message or a request that won't get there. */
+export const homeAwayText = (): string => `${cantReach(homeAway())}, and Conductor is there.`;
+
+/** In place of its chat, when that can't be fetched from there. */
+export function unreachable(): HTMLElement {
+  const box = el("div", "cond-hello"), tile = el("span", "cond-tile big off");
+  tile.append(icon("Waypoints", 30));
+  box.append(tile, el("h2", "", `${homeAway()} can't be reached`),
+    el("p", "", `Conductor lives on ${homeAway()}. Your chat with it shows here again once that computer is back, and nothing in it is lost.`));
+  return box;
+}
+
+/** "studio", "studio and tank", "studio, tank and attic". */
+export const listed = (names: string[]): string => names.length < 2 ? names[0] ?? "" : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 
 /** An item as its kind is dealt with, those settled a moment ago left out. */
 export function list(which: "needs" | "working" | "background" | "done"): Json[] {
@@ -116,14 +142,26 @@ export function setOffline(value: boolean) {
 
 // ---------------------------------------------------------------- words
 
-const sentence = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : "");
+/** A line of the server's as a sentence. One that starts with a computer's name keeps it as it is written. */
+export const sentence = (s: string) =>
+  !s || [home()?.name, host.connected(), ...computers().map((c) => c.name)].some((n) => n && s.startsWith(n)) ? s : s[0].toUpperCase() + s.slice(1);
 
 /** Its title, "" for a question that goes by its own first words: they're under it already. */
 export const titleOf = (i: Json): string =>
   i.kind === "question" && String(i.text ?? "").startsWith(String(i.title ?? "").replace(/(…|\.\.\.)$/, "").trimEnd()) ? "" : i.title ?? "";
 
-/** "Website: Login bug". A question about no job goes by its place alone. */
-export const nameOf = (i: Json): string => [i.place, titleOf(i)].filter(Boolean).join(": ") || (i.kind === "question" ? "A question for you" : "Untitled");
+/** "Website: Login bug", and with several computers whose it is too: "Website · tank: Login bug". A question about no job
+ *  goes by its place alone. */
+export const nameOf = (i: Json): string => nameParts(i).map((p) => (typeof p === "string" ? p : p.textContent)).join("");
+
+/** …to be shown: the computer's name is the quiet part of it. */
+export function nameParts(i: Json): (string | HTMLElement)[] {
+  const title = titleOf(i), on = i.computer ? [el("span", "cond-on", ` · ${i.computer}`)] : [];
+  return i.place ? [i.place, ...on, ...(title ? [`: ${title}`] : [])] : [title || (i.kind === "question" ? "A question for you" : "Untitled"), ...on];
+}
+
+/** Its project and the computer that is on: "Website · tank". */
+export const whereOf = (i: Json): string => [i.place, i.computer].filter(Boolean).join(" · ");
 
 /** The line under its name. A question is its own line, and what is said beside the line isn't said in it too. */
 export function lineOf(i: Json): string {
@@ -137,16 +175,16 @@ export const notMerged = (i: Json): boolean => i.state === "merge" && /^couldn't
 
 /** Its state for the dot by it: green to merge, amber when it asks or couldn't finish, violet at work, else grey. */
 export const toneOf = (i: Json): string =>
-  i.state === "merge" ? "ready" : ["question", "asking", "failed"].includes(i.state) ? "ask" : i.state === "working" ? "busy" : "idle";
+  i.state === "merge" ? "ready" : ["question", "asking", "failed"].includes(i.state) ? "ask" : i.state === "working" && !i.away ? "busy" : "idle";
 
-export const stateWord = (i: Json): string => ({
+export const stateWord = (i: Json): string => i.away && i.state === "working" ? "Out of reach" : ({
   merge: "Ready to merge", question: "Has a question for you", failed: "Couldn't finish", asking: "Waits for your answer", working: "Working",
   queued: "Waits its turn", usage: "Out of usage", watching: "Watching", scheduled: "Coming up", done: "Done", merged: "Merged", stopped: "Stopped",
 } as Record<string, string>)[i.state] ?? "";
 
 /** It got no answer, rather than a no. */
 const unreached = (e: unknown): boolean => !(e instanceof Refused) && /error sending request|timed out|connection (closed|refused|reset)|Not paired/i.test(String(e));
-const outOfReach = () => `Couldn't reach ${host.elsewhere() || "Vision"}.`;
+const outOfReach = () => `Couldn't reach ${host.connected() || "Vision"}.`;
 
 /** Why a request didn't go through, as a sentence. */
 export function why(e: unknown): string {
@@ -229,6 +267,25 @@ export async function answer(i: Json, text: string, key: string) {
   return ok;
 }
 
+/** What takes the computer an item is on. That can be away while Conductor isn't: the rest of its buttons still work, and so
+ *  does putting away a job that hasn't begun there. */
+const needsIt = (i: Json, key: string): boolean => !!i.away && (["merge", "changes", "stop", "again", "run", "pause", "drop", "chat"].includes(key)
+  || (key === "close" && i.state !== "queued") || (i.kind === "job" && /^(option:|own$|words$)/.test(key)));
+
+/** Why a button of its can't be used now, "" when it can. */
+const offBecause = (i: Json, key: string): string =>
+  offline ? "Not connected" : homeAway() ? cantReach(homeAway()) : needsIt(i, key) ? cantReach(i.computer || "Its computer") : "";
+
+/** Said by an item whose computer is away, as the server words it. "" for a question, which Conductor itself takes the answer to. */
+export const awayText = (i: Json): string =>
+  !i.away || i.kind === "question" ? "" : i.line && i.line !== i.text && i.state !== "question" ? sentence(i.line) : `${cantReach(i.computer || "Its computer")}.`;
+
+export function awayNote(i: Json): HTMLElement {
+  const note = el("div", "cond-away");
+  note.append(icon("Clock", 13), el("span", "", awayText(i)));
+  return note;
+}
+
 /** A button that says what it is doing while it does it. */
 export function button(i: Json, key: string, label: string, run: () => void, o: { cls?: string; going?: string; title?: string } = {}): HTMLButtonElement {
   const at = busy(i.id), mine = at === key;
@@ -236,8 +293,9 @@ export function button(i: Json, key: string, label: string, run: () => void, o: 
   b.type = "button";
   b.dataset.key = key;
   if (mine) { b.prepend(el("span", "cond-ring")); b.setAttribute("aria-busy", "true"); }
-  b.disabled = !!at || offline;
-  b.title = offline ? "Not connected" : o.title ?? "";
+  const off = offBecause(i, key);
+  b.disabled = !!at || !!off;
+  b.title = off || (o.title ?? "");
   b.onclick = (e) => { e.stopPropagation(); run(); };
   return b;
 }
@@ -278,7 +336,7 @@ export function choices(i: Json, o: { page?: boolean } = {}): HTMLElement[] {
     // With nothing to pick from, the box comes first and the rest under it.
     if (own) options.length ? out.push(ownWords(i)) : out.unshift(ownWords(i));
   } else if (i.state === "asking") {
-    row.append(button(i, "chat", "Open the chat", () => host.openChat(i.chat), { cls: "lead" }));
+    row.append(button(i, "chat", "Open the chat", () => host.openChat(i.chat, i), { cls: "lead" }));
     wait();
   }
   return out;
@@ -297,7 +355,7 @@ function ownWords(i: Json): HTMLElement {
   send.setAttribute("aria-label", "Send your answer");
   const sync = () => {
     typed.set(i.id, box.value);
-    send.disabled = !box.value.trim() || !!busy(i.id) || offline;
+    send.disabled = !box.value.trim() || !!busy(i.id) || !!offBecause(i, "words");
     box.style.height = "auto";
     box.style.height = `${Math.min(box.scrollHeight, 140)}px`;
   };
@@ -307,7 +365,7 @@ function ownWords(i: Json): HTMLElement {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
     else if (e.key === "Escape" && i.options?.length) { e.preventDefault(); e.stopPropagation(); writing.delete(i.id); host.changed(); focusIn(i.id, '[data-key="own"]'); }
   });
-  form.onsubmit = (e) => { e.preventDefault(); const text = box.value.trim(); if (text && !offline) void answer(i, text, "words"); };
+  form.onsubmit = (e) => { e.preventDefault(); const text = box.value.trim(); if (text && !offBecause(i, "words")) void answer(i, text, "words"); };
   form.append(box, send);
   requestAnimationFrame(sync);
   return form;
@@ -381,7 +439,7 @@ function standing(copy: Json, older: boolean): Stand {
   if (older && !how) return line("More on this below", "ChevronDown");
   if (how && (older || !(now && waits))) return line(how, /^(closed|stopped|put aside|no longer)/i.test(how) ? "X" : /^(merging|went back)/i.test(how) && item.state === "working" ? "ring" : "Check");
   if (waits) return putOff(item) && !reopened.has(copy.id) ? line("Not yet", "Clock") : { open: true, item, text: "", glyph: "Check" };
-  if (["working", "queued", "usage"].includes(item.state)) return line(item.state === "working" ? item.line || "Working" : item.line || stateWord(item), item.state === "working" ? "ring" : "Clock");
+  if (["working", "queued", "usage"].includes(item.state)) return line(item.line || stateWord(item), item.state === "working" && !item.away ? "ring" : "Clock");
   return line(stateWord(item) || "Done", item.state === "stopped" ? "X" : "Check");
 }
 
@@ -389,7 +447,7 @@ function drawCard(box: HTMLElement, older: boolean) {
   const d = drawn.get(box);
   if (!d) return;
   const s = standing(d.copy, older), i = s.item;
-  const sig = JSON.stringify([s, busy(i.id), refusal(i.id), offline, writing.has(i.id)]);
+  const sig = JSON.stringify([s, busy(i.id), refusal(i.id), offline, homeAway(), writing.has(i.id)]);
   if (d.sig === sig) return;
   const was = d.sig ? box.classList.contains("open") : s.open;
   d.sig = sig;
@@ -397,12 +455,14 @@ function drawCard(box: HTMLElement, older: boolean) {
   box.setAttribute("role", "group");
   box.setAttribute("aria-label", `${nameOf(i)}: ${s.open ? stateWord(i) : s.text}`);
   if (s.open) {
-    const head = el("div", "cond-head"), count = files(i.files);
-    head.append(dot(i), el("span", "cond-name", nameOf(i)));
+    const head = el("div", "cond-head"), count = files(i.files), name = el("span", "cond-name");
+    name.append(...nameParts(i));
+    head.append(dot(i), name);
     if (count) head.append(count);
     box.replaceChildren(head);
-    const held = !refusal(i.id) && notMerged(i) ? i.line : "", text = i.text || (held ? "" : lineOf(i));
+    const held = !refusal(i.id) && notMerged(i) ? i.line : "", away = held ? "" : awayText(i), text = i.text || (held || away ? "" : lineOf(i));
     if (text) box.append(el("div", "cond-text", text));
+    if (away) box.append(awayNote(i));
     if (refusal(i.id) || held) box.append(refusalLine(i.id, held || undefined));
     box.append(...choices(i));
     return;
@@ -411,8 +471,9 @@ function drawCard(box: HTMLElement, older: boolean) {
   const line = el(i.agent ? "button" : "div", "cond-line");
   if (i.agent) (line as HTMLButtonElement).onclick = () => opener.item(i.id.startsWith("job:") ? i.id : `job:${i.chat}/${i.agent}`, i.id.startsWith("job:") ? i : undefined);
   else line.tabIndex = -1;
-  const how = el("span", "cond-how", s.text);
-  line.append(s.glyph === "ring" ? el("span", "cond-ring") : icon(s.glyph, 13), el("span", "cond-name", nameOf(i)), how);
+  const how = el("span", "cond-how", s.text), name = el("span", "cond-name");
+  name.append(...nameParts(i));
+  line.append(s.glyph === "ring" ? el("span", "cond-ring") : icon(s.glyph, 13), name, how);
   line.title = `${nameOf(i)}: ${s.text}`;
   box.replaceChildren(line);
   if (s.text !== "Not yet") return;
@@ -434,9 +495,9 @@ export function refusalLine(id: string, text = refusal(id)): HTMLElement {
 export function drawRow(row: HTMLElement, o: { active: boolean; summary?: Json; unread: boolean; draft: boolean }) {
   row.hidden = !now;
   if (!now) return;
-  const c = counts(), replying = !!o.summary?.busy && !o.summary?.background, asks = !!o.summary?.waiting;
-  const needs = asks ? "Asks you something" : needsText(c.needs);
-  const sub = [replying && "Replying", c.working && `${c.working} working`].filter(Boolean).join(" · ") || (needs ? "Nothing running" : "All quiet");
+  const c = counts(), replying = !!o.summary?.busy && !o.summary?.background, asks = !!o.summary?.waiting, away = homeAway();
+  const needs = away ? "" : asks ? "Asks you something" : needsText(c.needs);
+  const sub = away ? `${away} can't be reached` : [replying && "Replying", c.working && `${c.working} working`].filter(Boolean).join(" · ") || (needs ? "Nothing running" : "All quiet");
   const sig = JSON.stringify([o.active, sub, needs, o.unread, o.draft]);
   row.classList.toggle("active", o.active);
   if (row.dataset.sig === sig) return;

@@ -20,9 +20,20 @@ export interface ActivityHost {
   /** An agent as its chat's summary has it, step by step. */
   crew: (chat: string, agent: string) => Json | undefined;
   chatTitle: (chat: string) => string;
-  openChat: (chat: string) => void;
+  /** `i`: the item it was opened from, whose computer the chat is on. */
+  openChat: (chat: string, i?: Json) => void;
   openComing: () => void;
   openUsage: () => void;
+  /** What this window calls the computer it is connected to, "" when that is this very one. */
+  connected: () => string;
+  /** `i` is another computer's than the one the window is connected to. */
+  onOther: (i: Json) => boolean;
+  /** `http` to the computer `i` is on, if this window knows that one. */
+  httpAt: (i: Json, method: string, path: string, query?: Json, body?: Json) => Promise<any>;
+  /** The computers this window knows that Conductor could work on too, by name. */
+  more: () => string[];
+  /** To where that is set up. */
+  openLinking: () => void;
 }
 
 interface Page {
@@ -267,7 +278,7 @@ function section(key: string, title: string, nodes: HTMLElement[], extra?: HTMLE
 function row(key: string, i: Json, cls: string, what: unknown, fill: (box: HTMLElement) => void): HTMLElement {
   let r = rows.get(key);
   if (!r) { const box = el("div"); box.dataset.id = i.id; rows.set(key, (r = { box, sig: "" })); }
-  const sig = JSON.stringify([cls, what, conductor.isOffline()]);
+  const sig = JSON.stringify([cls, what, conductor.isOffline(), conductor.homeAway()]);
   if (r.sig !== sig) { r.sig = sig; r.box.className = cls; r.box.replaceChildren(); fill(r.box); }
   return r.box;
 }
@@ -281,8 +292,9 @@ function since(ts: number): string {
 function name(i: Json): HTMLElement {
   const box = el("span", "act-name");
   const own = conductor.titleOf(i) || (i.kind === "question" ? "A question" : "Untitled");
-  if (i.place) box.append(el("b", "", i.place), " ", el("span", "", own));
-  else box.append(el("b", "", own));
+  const on = i.computer ? [el("span", "cond-on", ` · ${i.computer}`)] : [];
+  if (i.place) box.append(el("b", "", i.place), ...on, " ", el("span", "act-own", own));
+  else box.append(el("b", "", own), ...on);
   return box;
 }
 
@@ -292,7 +304,7 @@ function bigRow(i: Json, which: string): HTMLElement {
   const when = i.state === "usage" && i.next ? whenAt(i.next) : i.state === "queued" ? "" : which === "working" ? since(i.began || i.at) : since(i.at);
   const line = [!i.mine && i.kind !== "chat" && i.chat_title && `In “${i.chat_title}”`, off && "Not yet", conductor.lineOf(i)].filter(Boolean).join(" · ");
   const merge = i.state === "merge" && !!i.agent;
-  return row(`${which}/${i.id}`, i, `act-row tone-${conductor.toneOf(i)}` + (off ? " off" : ""), [i.place, i.title, line, when, merge, no, going, i.kind], (box) => {
+  return row(`${which}/${i.id}`, i, `act-row tone-${conductor.toneOf(i)}` + (off ? " off" : ""), [i.place, i.computer, i.title, line, when, merge, no, going, i.kind, !!i.away], (box) => {
     const b = el("button", "act-open");
     b.dataset.key = "open";
     b.append(conductor.dot(i), name(i), el("span", "act-when", merge ? "" : when), el("span", "act-line", line));
@@ -309,11 +321,12 @@ const slimGlyph = (i: Json) => icon(i.kind === "watch" ? "Eye" : i.kind === "rem
 /** What waits in the background, or is done: a line. */
 function slimRow(i: Json, which: string): HTMLElement {
   const when = which === "done" ? clock(i.at) : i.state === "watching" ? "watching" : i.next ? whenAt(i.next) : "";
-  const text = which === "done" ? conductor.nameOf(i) : i.title || i.line;
+  const own = i.title || i.line, text = which === "done" ? conductor.nameOf(i) : [own, i.computer].filter(Boolean).join(" · ");
   return row(`${which}/${i.id}`, i, "act-slim", [text, when, i.state, i.kind], (box) => {
-    const b = el("button", "act-open");
+    const b = el("button", "act-open"), name = el("span", "act-name");
+    name.append(...(which === "done" ? conductor.nameParts(i) : [own, i.computer ? el("span", "cond-on", ` · ${i.computer}`) : ""]));
     b.dataset.key = "open";
-    b.append(slimGlyph(i), el("span", "act-name", text), el("span", "act-when", when));
+    b.append(slimGlyph(i), name, el("span", "act-when", when));
     b.title = [text, i.line].filter(Boolean).join("\n");
     b.onclick = () => openFrom(i);
     box.append(b);
@@ -329,13 +342,15 @@ function note(cls: string, glyph: "Moon" | "Gauge" | "CircleAlert", text: string
   return box;
 }
 
-/** Why nothing moves: no connection, a plan that is used up, a computer that slept. */
+/** Why nothing moves: no connection (to the computer the window talks to, or from there to where Conductor lives), a plan
+ *  that is used up, a computer that slept. */
 function notes(): HTMLElement[] {
-  const out: HTMLElement[] = [], where = conductor.elsewhere();
+  const out: HTMLElement[] = [], where = host.connected(), home = conductor.home();
   if (unreachable) {
-    out.push(note("off", "CircleAlert", where ? `Can't reach ${where}. This is how things stood. If it is asleep, its work goes on when it wakes.`
-      : "Vision isn't answering. This is how things stood."));
-  }
+    const cut = where ? `Can't reach ${where}.` : "Vision isn't answering.";
+    out.push(note("off", "CircleAlert", home && !home.here ? `${cut} This is how things stood. Conductor is on ${home.name} and goes on there.`
+      : `${cut} This is how things stood.${where ? " If it is asleep, its work goes on when it wakes." : ""}`));
+  } else if (conductor.homeAway()) out.push(note("off", "CircleAlert", `${conductor.homeAwayText()} This is how things stood.`));
   const stuck = conductor.list("working").filter((i) => i.state === "usage"), next = Math.min(...stuck.map((i) => i.next || Infinity));
   if (stuck.length && !unreachable) {
     const see = el("button", "link-btn", "See usage");
@@ -345,6 +360,33 @@ function notes(): HTMLElement[] {
   const slept = sleepBanner(true, where || "This computer", refresh);
   if (slept) out.push(slept);
   return out;
+}
+
+// ---------------------------------------------------------------- letting it work on the user's other computers
+
+const OFFER_KEY = "conductor-offer";
+
+/** Nor is it offered to someone who just unlinked a computer. Settings keeps its own way to it. */
+export function offerNoMore() { localStorage.setItem(OFFER_KEY, "no"); refresh(); }
+
+/** The window knows a computer that Conductor doesn't: an offer to let it work there too. Put away, it doesn't come back. */
+function offer(): HTMLElement | null {
+  const more = conductor.home() && !conductor.isOffline() && localStorage.getItem(OFFER_KEY) !== "no" ? host.more() : [];
+  if (!more.length) { rows.delete("offer"); return null; }
+  let r = rows.get("offer");
+  if (!r) rows.set("offer", (r = { box: el("section", "act-offer"), sig: "" }));
+  const sig = more.join("\n"), where = more.length > 1 ? "your other computers" : more[0];
+  if (r.sig === sig) return r.box;
+  r.sig = sig;
+  const yes = el("button", "cond-btn small", "Set it up"), no = el("button", "icon-btn"), text = el("div");
+  yes.onclick = () => host.openLinking();
+  no.append(icon("X", 14));
+  no.title = "Don't offer this again";
+  no.setAttribute("aria-label", no.title);
+  no.onclick = () => { offerNoMore(); focusTitle(); };
+  text.append(el("b", "", `Let Conductor work on ${where} too`), el("p", "", "One Conductor for all of them, the same whichever one you are connected to."), yes);
+  r.box.replaceChildren(icon("Monitor", 16), text, no);
+  return r.box;
 }
 
 /** To Coming up, where reminders and scheduled prompts are added and changed by hand. */
@@ -368,6 +410,8 @@ function drawList() {
   parts.push(...noteNodes);
   if (needs.length) parts.push(section("needs", "Needs you", needs.map((i) => bigRow(i, "needs"))));
   if (working.length) parts.push(section("working", "Working", working.map((i) => bigRow(i, "working"))));
+  const more = offer();
+  if (more) parts.push(more);
   if (!nothing()) parts.push(section("background", "In the background", background.length ? background.map((i) => slimRow(i, "background")) : [none("Reminders, scheduled prompts and watches wait here.")], coming("Add or change")));
   if (done.length) {
     const today = new Date().setHours(0, 0, 0, 0) / 1000;
@@ -415,7 +459,7 @@ export function open(id: string, stub?: Json) {
   const [, chat = "", agent = ""] = id.match(/^job:([^/]+)\/(.+)$/) ?? [];
   const i = conductor.live(id) ?? stub ?? (agent ? { id, kind: "job", chat, agent, mine: true, state: "", title: "" } : null);
   if (!i) return;
-  if (i.kind === "chat" || !i.mine && i.kind === "job") { host.openChat(i.chat); return; }
+  if (i.kind === "chat" || !i.mine && i.kind === "job") { host.openChat(i.chat, i); return; }
   page = i.kind === "job" ? jobPage(id, i) : i.kind === "question" ? questionPage(id, i) : i.kind === "watch" ? watchPage(id, i) : schedulePage(id, i);
   if (!shown) { visit = true; place(); }
   draw();
@@ -439,7 +483,7 @@ function titles(i: Json) {
   h.tabIndex = -1;
   box.append(place, h, status);
   const sync = (now: Json) => {
-    place.textContent = now.place || i.place || "";
+    place.textContent = conductor.whereOf({ place: now.place || i.place, computer: now.computer ?? i.computer });
     place.hidden = !place.textContent;
     const text = now.title || i.title || "Untitled";
     if (h.textContent !== text) h.textContent = text;
@@ -541,6 +585,7 @@ function jobPage(id: string, stub: Json): Page {
     // While it is being merged it is what it was, with that going on: the report stays, and there's nothing to stop.
     const state = here === "Merged" ? "merged" : conductor.merging(live) ? "merge" : live?.state || stateOf(a) || stub.state, going = state !== "merged" && conductor.busy(id) === "merge";
     const i: Json = { ...stub, ...live, state, place: live?.place || stub.place, title: live?.title || a.title || stub.title };
+    const away = !!i.away, off = [conductor.isOffline(), conductor.homeAway(), away];
     if (here === "Put away") return false;
     const key = [state, live?.at ?? 0].join();
     if (key !== asOf && !conductor.isOffline()) { const first = !asOf; asOf = key; if (first || !host.crew(chat, agent)) void its.load(); }
@@ -553,7 +598,7 @@ function jobPage(id: string, stub: Json): Page {
     // At work, but not the worker: it has stopped, and Conductor goes over it or has your answer to pass on. The line says which.
     if (a.state === "working") lastDone = i.line;
     const rests = state === "working" && !!a.id && a.state !== "working" && i.line !== lastDone;
-    const word = going ? "Merging" : rests ? sentence(i.line) : state === "usage" && (i.next || a.retry_at) ? `Out of usage, goes on at ${whenAt(i.next || a.retry_at)}` : conductor.stateWord(i);
+    const word = going ? "Merging" : rests && !away ? sentence(i.line) : state === "usage" && (i.next || a.retry_at) ? `Out of usage, goes on at ${whenAt(i.next || a.retry_at)}` : conductor.stateWord(i);
     top.status.className = `act-status tone-${conductor.toneOf(going ? { state: "working" } : i)}`;
     const line = JSON.stringify([word, took < 60 ? 0 : Math.round(took / 60), a.model || i.model]);
     if (top.status.dataset.sig !== line) {
@@ -564,11 +609,13 @@ function jobPage(id: string, stub: Json): Page {
 
     const question = state === "question" ? i : conductor.list("needs").find((q) => q.kind === "question" && q.agent === agent && q.chat === chat);
     asks.box.dataset.id = question?.id ?? "";
-    asks.draw([question, question && [conductor.busy(question.id), conductor.refusal(question.id), conductor.writingTo(question.id)], conductor.isOffline()], () => (question ? questionBody(question) : []));
+    asks.draw([question, question && [conductor.busy(question.id), conductor.refusal(question.id), conductor.writingTo(question.id)], ...off], () => (question ? questionBody(question) : []));
 
     const why = conductor.refusal(id);
     const held = !why && !going && conductor.notMerged(i) ? sentence(i.line) : "";
-    report.draw([busy, held, a.summary, a.error, a.changes, a.checks, a.findings, state, lost, trouble, i.files, why, conductor.busy(id), conductor.isOffline()], () => {
+    const awayText = state === "question" ? "" : conductor.awayText(i);  // (a question's own part says it)
+    report.draw([busy, held, a.summary, a.error, a.changes, a.checks, a.findings, state, lost, trouble, i.files, why, conductor.busy(id), ...off, awayText], () => {
+      if (awayText) return [conductor.awayNote(i), a.summary && markdown(a.summary), why && conductor.refusalLine(id)];
       if (lost) return [el("p", "act-dim", `The details of this one aren't kept any more. ${i.line ? sentence(i.line) : ""}`)];
       if (trouble) return [!busy && i.line && el("p", "", sentence(i.line)), el("p", "act-dim", trouble), why && conductor.refusalLine(id)];
       if (busy) return why ? [conductor.refusalLine(id)] : [];
@@ -584,7 +631,7 @@ function jobPage(id: string, stub: Json): Page {
     brief.draw([task, i.mine], () => (task ? [heading(i.mine ? "What Conductor asked for" : "What it was asked for"), folded(task)] : []));
 
     const did = runs(a.steps ?? []);
-    const atIt = state === "working" && !rests;
+    const atIt = state === "working" && !rests && !away;
     steps.draw([did, busy, atIt, !!trouble], () => {
       if (!did.length) return atIt && !trouble ? [heading("Steps"), stepRow("Getting started", 1, true)] : [];
       const list = did.map((s, n) => stepRow(s.text, s.times, atIt && n === did.length - 1));
@@ -602,10 +649,10 @@ function jobPage(id: string, stub: Json): Page {
       return m;
     })] : []));
 
-    drop.draw([state === "merge" && i, conductor.busy(id), conductor.isOffline()], () => (state === "merge"
+    drop.draw([state === "merge" && i, conductor.busy(id), ...off], () => (state === "merge"
       ? [conductor.button(i, "close", "Close without merging", () => void conductor.close(i), { cls: "quiet flat", going: "Closing…", title: "Put it away. Its work stays on its branch" })] : []));
 
-    acts.draw([i, a.branch, a.to_merge, rests, conductor.busy(id), !!why, conductor.isOffline(), conductor.putOff(i)], () => {
+    acts.draw([i, a.branch, a.to_merge, rests, conductor.busy(id), !!why, ...off, conductor.putOff(i)], () => {
       const see = () => conductor.button(i, "changes", "See the changes", () => openChanges(i));
       const line = el("div", "cond-acts");
       if (["merge", "failed"].includes(state) && agent) {
@@ -613,21 +660,23 @@ function jobPage(id: string, stub: Json): Page {
         if (state === "failed" && a.to_merge) out[0].insertBefore(see(), out[0].lastElementChild);
         return out;
       }
-      if (busy) line.append(...(a.branch ? [see()] : []), ...(rests ? [] : [conductor.button(i, "stop", "Stop", () => void conductor.stop(i), { going: "Stopping…", title: "Stop it. What it did so far is kept" })]));
+      // Not begun, on a computer that isn't there: nothing to stop, and it can be taken back.
+      if (away && state === "queued") line.append(conductor.button(i, "close", "Put it away", () => void conductor.close(i), { going: "Putting it away…", title: "It hasn't begun, and won't" }));
+      else if (busy) line.append(...(a.branch ? [see()] : []), ...(rests ? [] : [conductor.button(i, "stop", "Stop", () => void conductor.stop(i), { going: "Stopping…", title: "Stop it. What it did so far is kept" })]));
       else if (state === "stopped" && a.id) {
         line.append(conductor.button(i, "again", "Carry on", () => void conductor.again(i), { cls: "lead", going: "Carrying on…", title: "It picks up where it left off" }));
         if (a.to_merge) line.append(see(), conductor.button(i, "merge", "Merge", () => void conductor.merge(i), { going: "Merging…", title: "Bring what it did so far into the folder" }));
       }
       return line.childElementCount ? [line] : [];
     });
-    tell.sync(busy ? "Tell this worker something" : "Give this worker more to do", state === "question" || lost || (!a.id && !trouble));  // (a question has a box of its own, above)
+    tell.sync(busy ? "Tell this worker something" : "Give this worker more to do", state === "question" || lost || away || (!a.id && !trouble));  // (a question has a box of its own, above)
     return true;
   }
   const self: Page = { id, box, foot, refresh: redraw };
   return self;
 }
 
-const sentence = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : "");
+const { sentence } = conductor;
 const wrap = (...nodes: Node[]) => { const d = el("div"); d.append(...nodes); return d; };
 
 /** A worker's steps in words, the same one again and again counted. */
@@ -708,7 +757,7 @@ function tellBox(id: string, i: Json, send: (text: string) => Promise<unknown>) 
 // ---------------------------------------------------------------- a question, and what waits in the background
 
 function questionBody(q: Json): HTMLElement[] {
-  return [q.text && el("p", "act-question", q.text), conductor.refusal(q.id) && conductor.refusalLine(q.id), ...conductor.choices(q, { page: true })].filter(Boolean) as HTMLElement[];
+  return [q.text && el("p", "act-question", q.text), conductor.awayText(q) && conductor.awayNote(q), conductor.refusal(q.id) && conductor.refusalLine(q.id), ...conductor.choices(q, { page: true })].filter(Boolean) as HTMLElement[];
 }
 
 function questionPage(id: string, stub: Json): Page {
@@ -721,25 +770,35 @@ function questionPage(id: string, stub: Json): Page {
     top.sync({ ...q, title: conductor.titleOf(q) || "A question for you" });
     top.status.className = "act-status tone-ask";
     top.status.replaceChildren(conductor.dot(q), el("b", "", "Waits for your answer"), el("span", "", since(q.at) === "now" ? "" : `asked ${since(q.at)} ago`));
-    ask.draw([q, conductor.busy(id), conductor.refusal(id), conductor.writingTo(id), conductor.isOffline()], () => questionBody(q));
+    ask.draw([q, conductor.busy(id), conductor.refusal(id), conductor.writingTo(id), conductor.isOffline(), conductor.homeAway()], () => questionBody(q));
     about.draw([q.agent], () => {
       if (!q.agent) return [];
       const b = el("button", "link-btn", "Open the job it is about");
-      b.onclick = () => open(`job:${q.chat}/${q.agent}`, { id: `job:${q.chat}/${q.agent}`, kind: "job", chat: q.chat, agent: q.agent, mine: true, state: "", title: q.title, place: q.place });
+      b.onclick = () => open(`job:${q.chat}/${q.agent}`, { id: `job:${q.chat}/${q.agent}`, kind: "job", chat: q.chat, agent: q.agent, mine: true, state: "", title: q.title, place: q.place, machine: q.machine, computer: q.computer, away: q.away });
       return [b];
     });
     return true;
   } };
 }
 
-/** A page of facts about something that waits, fetched as it opens, with what can be done about it. */
-function factsPage(id: string, stub: Json, list: string, fill: (t: Json, reload: () => void) => { words: string; code?: boolean; facts: string[]; buttons: HTMLElement[] }): Page {
+type Ask = (method: string, path: string, body?: Json) => Promise<any>;
+
+/** A page of facts about something that waits, fetched as it opens, with what can be done about it. Each computer lists its
+ *  own: what the one the window is connected to doesn't have is asked of the one the item names. */
+function factsPage(id: string, stub: Json, list: string, fill: (t: Json, reload: () => void, ask: Ask) => { words: string; code?: boolean; facts: string[]; buttons: HTMLElement[] }): Page {
   const box = el("div", "act-page"), top = titles(stub), facts = part("act-facts"), foot = el("div", "act-page-foot"), acts = part("act-acts");
   const own = id.slice(id.indexOf(":") + 1);
-  let task: Json | null = null, asOf = "", gone = false;
+  let task: Json | null = null, asOf = "", gone = false, there = false;
+  const ask: Ask = (method, path, body) => (there ? host.httpAt(stub, method, path, undefined, body) : host.http(method, path, undefined, body));
+  const all = async (): Promise<Json[]> => {
+    there = false;
+    const here: Json[] = await ask("GET", list);
+    there = host.onOther(stub) && !here.some((t) => String(t.id) === own);
+    return there ? ask("GET", list) : here;
+  };
   box.append(top.box, facts.box);
   foot.append(acts.box);
-  const its = fetching<Json[]>(() => host.http("GET", list), (all) => { task = all.find((t) => String(t.id) === own) ?? null; gone = !task; }, () => page === self);
+  const its = fetching<Json[]>(all, (all) => { task = all.find((t) => String(t.id) === own) ?? null; gone = !task; }, () => page === self);
   const self: Page = { id, box, foot, refresh: () => {
     const i = conductor.live(id) ?? stub;
     if (gone) return false;
@@ -749,41 +808,41 @@ function factsPage(id: string, stub: Json, list: string, fill: (t: Json, reload:
     top.sync(i);
     top.status.className = "act-status tone-idle";
     top.status.replaceChildren(slimGlyph(i), el("span", "", { watch: "Watching", reminder: "Reminder", prompt: "Scheduled prompt" }[i.kind as string] ?? ""));
-    const v = task ? fill(task, () => void its.load()) : null, no = conductor.refusal(id), lost = its.error() ? conductor.notHere(its.error()) : "";
-    facts.draw([task, lost, no, conductor.isOffline()], () => !v ? [el("p", "act-dim", lost || i.line || "Loading…")] : [
-      v.words && el("div", "act-box" + (v.code ? " code" : ""), v.words), ...v.facts.filter(Boolean).map((f) => el("p", "act-fact", f)), no && conductor.refusalLine(id)]);
-    acts.draw([task, conductor.busy(id), conductor.isOffline()], () => { if (!v) return []; const line = el("div", "cond-acts"); line.append(...v.buttons); return [line]; });
+    const v = task ? fill(task, () => void its.load(), ask) : null, no = conductor.refusal(id), lost = its.error() ? conductor.notHere(its.error()) : "";
+    const off = [conductor.isOffline(), conductor.homeAway(), !!i.away];
+    facts.draw([task, lost, no, i.line, ...off], () => !v ? [i.away ? conductor.awayNote(i) : el("p", "act-dim", lost || i.line || "Loading…")] : [
+      i.away && conductor.awayNote(i), v.words && el("div", "act-box" + (v.code ? " code" : ""), v.words), ...v.facts.filter(Boolean).map((f) => el("p", "act-fact", f)), no && conductor.refusalLine(id)]);
+    acts.draw([task, conductor.busy(id), ...off], () => { if (!v) return []; const line = el("div", "cond-acts"); line.append(...v.buttons); return [line]; });
     return true;
   } };
   return self;
 }
 
 function schedulePage(id: string, stub: Json): Page {
-  return factsPage(id, stub, "scheduled", (t, reload) => {
+  return factsPage(id, stub, "scheduled", (t, reload, ask) => {
     const reminder = t.kind === "reminder", i = conductor.live(id) ?? stub;
-    const post = (path: string, body: Json) => host.http("POST", path, undefined, body);
     const chat = t.chat && !conductor.is(t.chat) ? host.chatTitle(t.chat) : "";
     return {
       words: t.prompt && t.prompt !== t.title ? t.prompt : "",
-      facts: [repeatText(t), t.enabled && t.next_run ? `Next ${nextText(t.next_run)}` : t.enabled ? "" : "Paused", reminder ? "" : chat ? `Answered in “${chat}”` : conductor.is(t.chat) ? "Answered here, by Conductor" : "Answered in a chat of its own"],
+      facts: [repeatText(t), t.enabled && t.next_run ? `Next ${nextText(t.next_run)}` : t.enabled ? "" : "Paused", reminder ? "" : chat ? `Answered in “${chat}”` : conductor.is(t.chat) ? "Answered here, by Conductor" : t.chat && host.onOther(i) ? "" : "Answered in a chat of its own"],
       buttons: [
-        conductor.button(i, "run", reminder ? "Send now" : "Run now", () => void conductor.act(i, "run", () => post(`scheduled/${t.id}/run`, {}).then((r) => { if (r?.chat && !reminder && !conductor.is(r.chat)) host.openChat(r.chat); })), { going: reminder ? "Sending…" : "Starting…" }),
-        conductor.button(i, "pause", t.enabled ? "Pause" : "Resume", () => void conductor.act(i, "pause", () => post("scheduled", { ...t, enabled: !t.enabled })).then(reload)),
-        conductor.button(i, "drop", "Cancel it", () => void conductor.act(i, "drop", () => host.http("DELETE", `scheduled/${t.id}`)).then((ok) => { if (ok && page?.id === id) back(); }), { cls: "quiet danger", going: "Cancelling…", title: t.repeat === "once" ? "" : "It, and every time after" }),
+        conductor.button(i, "run", reminder ? "Send now" : "Run now", () => void conductor.act(i, "run", () => ask("POST", `scheduled/${t.id}/run`, {}).then((r) => { if (r?.chat && !reminder && !conductor.is(r.chat)) host.openChat(r.chat, i); })), { going: reminder ? "Sending…" : "Starting…" }),
+        conductor.button(i, "pause", t.enabled ? "Pause" : "Resume", () => void conductor.act(i, "pause", () => ask("POST", "scheduled", { ...t, enabled: !t.enabled })).then(reload)),
+        conductor.button(i, "drop", "Cancel it", () => void conductor.act(i, "drop", () => ask("DELETE", `scheduled/${t.id}`)).then((ok) => { if (ok && page?.id === id) back(); }), { cls: "quiet danger", going: "Cancelling…", title: t.repeat === "once" ? "" : "It, and every time after" }),
       ],
     };
   });
 }
 
 function watchPage(id: string, stub: Json): Page {
-  return factsPage(id, stub, "watches", (t) => {
+  return factsPage(id, stub, "watches", (t, _reload, ask) => {
     const i = conductor.live(id) ?? stub, every = t.every ?? 300;
     const often = every < 120 ? `${every} seconds` : every < 7200 ? `${Math.round(every / 60)} minutes` : `${Math.round(every / 3600)} hours`;
     const when = t.when === "match" ? `Tells you once it finds “${t.pattern}”` : t.when === "ok" ? "Tells you once it works" : "Tells you when it changes";
     return {
       words: t.cmd || t.url || "", code: true,
       facts: [when, `Looks every ${often}`, t.last_check ? `Last looked ${since(t.last_check) === "now" ? "just now" : `${since(t.last_check)} ago`}` : "", t.last_error ? `The last look didn't work: ${t.last_error}` : "", t.keep ? "Goes on after that" : ""],
-      buttons: [conductor.button(i, "drop", "Stop watching", () => void conductor.act(i, "drop", () => host.http("DELETE", `watches/${t.id}`)).then((ok) => { if (ok && page?.id === id) back(); }), { cls: "quiet danger", going: "Stopping…" })],
+      buttons: [conductor.button(i, "drop", "Stop watching", () => void conductor.act(i, "drop", () => ask("DELETE", `watches/${t.id}`)).then((ok) => { if (ok && page?.id === id) back(); }), { cls: "quiet danger", going: "Stopping…" })],
     };
   });
 }
@@ -799,7 +858,9 @@ export function openChanges(i: Json) {
   b.append(icon("ChevronRight", 20));
   b.title = "Back (Esc)";
   b.setAttribute("aria-label", "Back");
-  titles.append(el("h2", "", conductor.nameOf(i)), sub);
+  const title = el("h2");
+  title.append(...conductor.nameParts(i));
+  titles.append(title, sub);
   sub.append(conductor.files(i.files) ?? "What it changed");
   top.append(b, titles, acts);
   box.append(top, no, list);
@@ -829,7 +890,7 @@ export function openChanges(i: Json) {
     its.sync();
     drawList();
     const now = conductor.live(i.id) ?? i, going = conductor.busy(i.id), open = (now.state === "merge" || conductor.merging(now)) && !conductor.settledAs(now);
-    const why = conductor.refusal(i.id) || (!going && conductor.notMerged(now) ? sentence(now.line) : ""), s = JSON.stringify([open, going, why, conductor.isOffline()]);
+    const why = conductor.refusal(i.id) || (!going && conductor.notMerged(now) ? sentence(now.line) : ""), s = JSON.stringify([open, going, why, conductor.isOffline(), conductor.homeAway(), !!now.away]);
     if (s === sig) return;
     sig = s;
     const inside = acts.contains(document.activeElement);

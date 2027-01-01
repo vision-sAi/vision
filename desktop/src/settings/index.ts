@@ -2,6 +2,7 @@
 // file of its own in this folder: it builds its body from the pieces in ui.ts and reaches the rest of the
 // window through `host`.
 
+import type { Computer } from "../computers";
 import { IconName, icon } from "../icons";
 import { Json, el } from "../render";
 import * as general from "./general";
@@ -13,6 +14,7 @@ import * as memory from "./memory";
 import * as permissions from "./permissions";
 import * as accounts from "./accounts";
 import * as computer from "./computer";
+import * as linking from "./linking";
 import * as about from "./about";
 
 /** What the pages need from the window (main.ts). */
@@ -28,7 +30,7 @@ export interface SettingsHost {
   /** A saved computer's key, to show when asked. */
   computerKey(url: string): Promise<string | null>;
   /** Every saved computer (no keys), the one this window talks to marked. */
-  computers(): Promise<{ url: string; name: string; current: boolean }[]>;
+  computers(): Promise<Computer[]>;
   switchComputer(url: string): Promise<void>;
   /** Forget a saved computer; the current one gives way to the next saved, else the connect screen. */
   forgetComputer(url: string): Promise<void>;
@@ -54,6 +56,8 @@ export interface SettingsHost {
   hasTray(): boolean;
   /** Whether this Vision has a Conductor. */
   conductor(): boolean;
+  /** Ask how Conductor stands now, rather than wait to be told. */
+  readConductor(): Promise<void>;
   applyAppearance(): void;
   /** The model picker the composer uses, anchored to `anchor`. */
   modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => Promise<Json>, pick: (model: string, effort: string, label: string) => void): void;
@@ -167,6 +171,17 @@ export function isOpen(): boolean {
 export function addComputer() {
   computer.addOnOpen();
   open("computer");
+}
+
+/** Settings › Computers, at letting one Conductor work on them all. */
+export function openLinking() {
+  linking.startOnOpen();
+  open("computer");
+}
+
+/** How Conductor stands changed, and where it works with it. */
+export function conductorChanged() {
+  if (isOpen()) linking.refresh();
 }
 
 export function closeSettings() {
