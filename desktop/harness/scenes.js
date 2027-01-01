@@ -300,6 +300,31 @@
       { id: "s2", title: "Renew the domain", prompt: "Renew the domain", kind: "reminder", chat: "", repeat: "once", date: "2027-01-08", time: "09:00", enabled: true, next_run: TODAY + 3 * D + 9 * 3600 }],
     ...more });
   const withConductor = (more = {}) => ({ chats: [CO(), ...CHATS], history: { ...HISTORY, co: TALK }, conductor: STAND(), http: CO_HTTP(), ...more });
+  // One Conductor for two computers: it lives on one of them and works on the other too. `TANK`: the window's other computer.
+  const TANK_URL = "https://tank.example.ts.net";
+  const TANK = { url: TANK_URL, name: "", machine: "m-tank", says: "tank" };
+  const LIVES = (name, here, online = true) => ({ machine: `m-${name}`, name, here, online });
+  const ONE = (name, more = {}) => ({ machine: `m-${name}`, name, home: false, online: true, trouble: "", places: 12, ...more });
+  const AWAY = (name) => ({ online: false, trouble: `${name} can't be reached right now.` });
+  /** An item as it is with several computers: whose it is, and whether that one can be reached. */
+  const ON = (name, i, more = {}) => ({ ...i, machine: `m-${name}`, computer: name, away: false, ...more });
+  const ALONE = (more = {}) => STAND({ home: LIVES("studio", true), computers: [], ...more });
+  const BOTH = (more = {}) => STAND({ home: LIVES("studio", true), computers: [ONE("studio", { home: true, places: 9 }), ONE("tank")],
+    needs: [ON("tank", LOGIN()), ON("studio", DARK())], working: [ON("studio", IMPORT()), ON("tank", CHORES())],
+    background: LATER().map((i) => ON("studio", i)), done: ENDED().map((i, n) => ON(n % 2 ? "studio" : "tank", i)), ...more });
+  const TWO = { machine: "m-studio", computers: [TANK] };
+  /** What linking answers after `ms`, and how things stand from then on. */
+  const LINKS = (added, stand = BOTH, ms = 300) => () => new Promise((yes) => setTimeout(() => {
+    const now = stand();
+    Object.assign(sceneNow().http, { "GET conductor": now });
+    window.__frame(now);
+    yes({ computers: now.computers, added });
+  }, ms));
+  const inLink = (sel) => document.querySelector(`#settings-card .link-set ${sel}`);
+  const linkText = () => document.querySelector("#settings-card .link-set")?.textContent ?? "";
+  const toComputers = [{ wait: 400, click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=computer]" }];
+  const pickHome = (name) => () => [...document.querySelectorAll(".link-pick")].find((l) => l.textContent.startsWith(name)).querySelector("input").click();
+
   /** An answer that takes a moment, as a computer's does, or is refused. */
   const soon = (value, ms = 400, refuse = "") => () => new Promise((yes, no) => setTimeout(() => (refuse ? no(refuse) : yes(value)), ms));
 
@@ -1611,6 +1636,197 @@
       { wait: 100, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent.includes("Tank")).click() },
       { wait: 400, check: "another computer's Conductor takes its place, and says whose it is", fn: () => document.querySelector("#chat-folder").textContent === "Everything Vision is doing on Tank" && panelSections() === "Working 1, In the background 0" },
       { check: "with nothing of the first one's left open or typed", fn: () => !panel(".act-page") && box().value === "" && document.querySelector(".cond-row-sub").textContent === "1 working" },
+    ] },
+    // One Conductor for several computers: every row, card and page says whose it is.
+    conductorcomputers: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ working: [ON("studio", IMPORT()), ON("tank", CHORES()), ON("tank", ITEM("chat:t1", "chat", "", "Tidy up the photos", "working", "Replying", { chat: "t1", mine: false, chat_title: "Tidy up the photos", at: now - 45, began: now - 45 }))] }),
+      history: { ...HISTORY, co: [...TALK.slice(0, 5), { role: "assistant", text: "The login bug is fixed and ready for you. The dark mode needs one answer first.", duration_ms: 21000, cards: [ON("tank", LOGIN()), ON("studio", DARK())] }, ...TALK.slice(6)] }, steps: [
+      { wait: 500, check: "a row names its project and the computer that is on", fn: () => panelRow("Login bug").querySelector(".act-name").textContent === "Website · tank Login bug" && panelRow("Import").textContent.includes("Budget · studio") },
+      { check: "one without a project says it after its name", fn: () => panelRow("Tidy up").querySelector(".act-name").textContent === "Tidy up the photos · tank" },
+      { check: "what is done and what waits say it too", fn: () => panelRow("Smaller receipts").textContent.includes("Budget · tank: Smaller receipts") && panelRow("Renew the domain").textContent.includes("· studio") },
+      { check: "and so do the cards", fn: () => cardOf("job:co/w1").querySelector(".cond-name").textContent === "Website · tank: Login bug" && !cardOf("job:co/w1").querySelector(".go").disabled },
+      { check: "the chat names the computers it works on", fn: () => document.querySelector("#chat-folder").textContent === "Everything Vision is doing on studio and tank" },
+      { check: "nothing is offered: they are linked", fn: () => !panel(".act-offer") },
+      { run: () => openPanelRow("Login bug") },
+      { wait: 200, check: "a job's page says where it is", fn: () => panel(".act-place").textContent === "Website · tank" },
+      { run: () => pressIn(panel(".act-foot"), "See the changes") },
+      { wait: 200, check: "and its changes", fn: () => document.querySelector(".changes-page h2").textContent === "Website · tank: Login bug" && window.__http.some((r) => r.path === "chats/co/agents/w1/diff") },
+      { click: ".changes-page .thread-back" }, { wait: 50, click: ".act-back" }, { wait: 50, run: () => document.activeElement.blur() },
+    ] },
+    // A row for a chat of another computer: the window talks to that one first, if it knows it.
+    conductorgoes: { ...base, size: "1440,900", ...withConductor(), ...TWO, computers: [{ ...TANK, met: false }], conductor: BOTH({ needs: [ON("tank", ITEM("chat:t1", "chat", "", "Tidy up the photos", "asking", "Waits for your answer", { chat: "t1", mine: false }))], working: [ON("attic", ITEM("chat:a1", "chat", "", "Back up the disks", "working", "Replying", { chat: "a1", mine: false }))] }),
+      conductors: { [TANK_URL]: BOTH({ home: LIVES("studio", false), needs: [], working: [] }) }, chatsOn: { [TANK_URL]: [CO(), chat("t1", "Tidy up the photos", 60), chat("t2", "Another one", 10)] },
+      history: { ...HISTORY, co: TALK, t1: [{ role: "user", text: "Tidy up the photos" }, { role: "assistant", text: "Which ones can go?", duration_ms: 900 }] }, steps: [
+      { wait: 500, run: () => openPanelRow("Back up the disks") },
+      { wait: 200, check: "a chat on a computer this window doesn't know says where it is and what to do", fn: () => document.querySelector("#toast").textContent === "That chat is on attic. Add attic in Settings to open it here." && !window.__switched },
+      { run: () => openPanelRow("Tidy up") },
+      { wait: 400, check: "one on a computer it does know opens there", fn: () => window.__switched?.[0] === TANK_URL && document.querySelector("#chat-title").textContent === "Tidy up the photos" && document.querySelector("#transcript").textContent.includes("Which ones can go?") },
+      { click: "#conductor-row" },
+      { wait: 200, check: "and there it is the same Conductor", fn: () => document.querySelector("#chat-title").textContent === "Conductor" && document.querySelector("#chat-folder").textContent === "Everything Vision is doing on studio and tank" },
+    ] },
+    // A computer that is off: what needs it rests and says why, the rest goes on.
+    conductoraway: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ computers: [ONE("studio", { home: true }), ONE("tank", AWAY("tank"))],
+        needs: [ON("tank", LOGIN({ line: "tank can't be reached right now" }), { away: true }), ON("studio", DARK())],
+        working: [ON("studio", IMPORT()), ON("tank", JOB("w8", "Photos", "Faster thumbnails", "queued", "Waits for tank to be back"), { away: true }), ON("tank", ITEM("chat:t1", "chat", "", "Tidy up the photos", "working", "tank can't be reached right now", { chat: "t1", mine: false }), { away: true })] }),
+      http: CO_HTTP({ "GET chats/co/agents/w8": () => WORKER("w8", { title: "Faster thumbnails", state: "working", queued: true, steps: [], began_at: 0, task: "Make the thumbnails load faster." }), "POST chats/co/agents/w8/close": {} }), steps: [
+      { wait: 500, check: "its work can't be merged or looked at, and the card says why", fn: () => { const c = cardOf("job:co/w1"), b = (t) => [...c.querySelectorAll("button")].find((x) => x.textContent === t);
+        return b("Merge").disabled && b("See the changes").disabled && !b("Not yet").disabled && c.querySelector(".cond-away").textContent === "tank can't be reached right now" && b("Merge").title === "tank can't be reached right now"; } },
+      { check: "its row says so too", fn: () => panelRow("Login bug").querySelector(".cond-btn").disabled && panelRow("Login bug").querySelector(".act-line").textContent === "tank can't be reached right now" },
+      { check: "another computer's work isn't held up by it", fn: () => [...cardOf("question:q1").querySelectorAll("button")].every((b) => !b.disabled) },
+      { run: () => openPanelRow("Tidy up") },
+      { wait: 100, check: "a chat there isn't opened in vain", fn: () => document.querySelector("#toast").textContent === "That chat is on tank, and tank can't be reached right now." && !window.__switched },
+      { run: () => openPanelRow("thumbnails") },
+      { wait: 200, check: "a job that waits for it says so, with nothing to stop", fn: () => panel(".cond-away").textContent === "Waits for tank to be back" && !panel(".act-foot").textContent.includes("Stop") && !visible(".act-tell") },
+      { run: () => pressIn(panel(".act-foot"), "Put it away") },
+      { wait: 200, check: "and can be put away", fn: () => window.__http.some((r) => r.path === "chats/co/agents/w8/close") && !panel(".act-page") },
+      { run: () => { document.querySelector("#toast").hidden = true; document.activeElement.blur(); } },
+    ] },
+    // Connected to one computer, and Conductor lives on the other, which that one can't reach.
+    conductorhome: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ home: LIVES("tank", false), computers: [ONE("tank", { home: true }), ONE("studio")] }), steps: [
+      { wait: 500, check: "on another computer, it is the same Conductor", fn: () => document.querySelector("#chat-folder").textContent === "Everything Vision is doing on tank and studio" && !document.querySelector(".cond-card.open .go").disabled },
+      { run: () => { window.__emit("connection", { state: "offline", detail: "" }); } },
+      { wait: 1700, check: "with the connection gone, it says which computer that is to, and where Conductor goes on", fn: () => panel(".act-note.off").textContent === "Vision isn't answering. This is how things stood. Conductor is on tank and goes on there." },
+      { run: () => { window.__emit("connection", { state: "online", detail: "" }); window.__frame(BOTH({ home: LIVES("tank", false, false), computers: [ONE("tank", { home: true, ...AWAY("tank") }), ONE("studio")] })); } },
+      { wait: 200, check: "that one out of reach, its row says so and counts nothing", fn: () => document.querySelector("#conductor-row").textContent === "Conductortank can't be reached" },
+      { check: "the chat and the panel say it", fn: () => document.querySelector("#chat-folder").textContent === "tank can't be reached right now, and Conductor is there" && panel(".act-note.off").textContent === "tank can't be reached right now, and Conductor is there. This is how things stood." },
+      { check: "and every button rests", fn: () => [...document.querySelectorAll(".cond-card.open .cond-btn, .act-row > .cond-btn")].every((b) => b.disabled) },
+      { type: ["#input", "Where are we on the budget?"] },
+      { run: () => document.querySelector("#composer").requestSubmit() },
+      { wait: 100, check: "a message isn't sent in vain: it stays in the box", fn: () => !window.__sent.some((f) => f.type === "message") && box().value === "Where are we on the budget?" && document.querySelector("#toast").textContent === "tank can't be reached right now, and Conductor is there." },
+      { run: () => { document.querySelector("#toast").hidden = true; document.activeElement.blur(); } },
+    ] },
+    // …and with the window only just open, there is nothing of the chat to show.
+    conductorreturns: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ home: LIVES("tank", false, false), computers: [ONE("tank", { home: true, ...AWAY("tank") }), ONE("studio")] }), history: { ...HISTORY }, http: CO_HTTP({
+        "GET history": (q) => { const s = sceneNow(); if (q.chat !== "co") return s.history[q.chat] ?? []; if (!s.back) throw refused(503, "tank can't be reached right now, and Conductor is there."); return TALK; } }), steps: [
+      { wait: 500, check: "the chat says why there is nothing in it, and nothing pops up", fn: () => document.querySelector("#transcript h2").textContent === "tank can't be reached" && document.querySelector("#toast").hidden },
+      { run: () => { sceneNow().back = true; window.__frame(BOTH({ home: LIVES("tank", false) })); } },
+      { wait: 300, check: "once it is back, so is the chat", fn: () => document.querySelector("#transcript").textContent.includes("On it. One worker on each") && !document.querySelector("#transcript .cond-tile.off") },
+      { run: () => { sceneNow().back = false; window.__emit("menu", "new_chat"); } },
+    ] },
+    conductorunseen: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ home: LIVES("tank", false, false), computers: [ONE("tank", { home: true, ...AWAY("tank") }), ONE("studio")] }), history: { ...HISTORY }, http: CO_HTTP({
+        "GET history": (q) => { if (q.chat !== "co") return sceneNow().history[q.chat] ?? []; throw refused(503, "tank can't be reached right now, and Conductor is there."); } }), steps: [
+      { wait: 500, check: "the message box says it too", fn: () => box().placeholder === "tank can't be reached right now" },
+    ] },
+    // A reminder lives on one computer: what the connected one doesn't list is asked of the one it is on.
+    conductorthere: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ home: LIVES("tank", false), computers: [ONE("tank", { home: true }), ONE("studio")], background: [ON("tank", LATER()[1]), ON("attic", LATER()[2])] }), http: CO_HTTP({ "GET scheduled": [] }),
+      there: { [TANK_URL]: { "GET scheduled": CO_HTTP()["GET scheduled"], "POST scheduled": {} } }, steps: [
+      { wait: 500, run: () => openPanelRow("Renew the domain") },
+      { wait: 200, check: "one on a computer this window doesn't know says where it is", fn: () => panel(".act-facts").textContent === "This is on attic. Add attic in Settings to see more of it here." },
+      { click: ".act-back" },
+      { wait: 50, run: () => openPanelRow("Morning summary") },
+      { wait: 200, check: "one on another computer shows its times", fn: () => panel(".act-facts").textContent.includes("Say what needs me today") && panel(".act-place").textContent === "tank" },
+      { run: () => pressIn(panel(".act-foot"), "Pause") },
+      { wait: 200, check: "and is paused there", fn: () => window.__asked.some((r) => r.method === "POST" && r.path === "scheduled" && r.body.enabled === false) && !window.__http.some((r) => r.method === "POST") },
+    ] },
+    // Two computers that each have a Conductor of their own: an offer to make it one.
+    conductoroffer: { size: "1440,900", ...withConductor(), ...TWO, computers: [{ ...TANK, met: false }, { url: "http://192.168.1.20:8765", name: "", machine: "m-studio", met: false }], conductor: ALONE(), steps: [
+      { wait: 500, check: "Activity offers to work on the other computer too", fn: () => panel(".act-offer b").textContent === "Let Conductor work on tank too" },
+      { check: "a second address of this one isn't another computer", fn: () => !panel(".act-offer").textContent.includes("other computers") },
+      { check: "with one of its own, nothing says whose it is", fn: () => !document.querySelector(".cond-on") },
+    ] },
+    conductorofferno: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), steps: [
+      { wait: 500, click: ".act-offer .icon-btn" },
+      { wait: 100, check: "put away, the offer is gone for good", fn: () => !panel(".act-offer") && localStorage.getItem("conductor-offer") === "no" },
+      { frame: ALONE({ needs: [] }) },
+      { wait: 100, check: "and doesn't come back", fn: () => !panel(".act-offer") },
+    ] },
+    // An older Vision knows nothing of this: everything is as it was.
+    conductorolder: { size: "1440,900", ...withConductor(), ...TWO, steps: [
+      { wait: 500, check: "an older Vision offers nothing", fn: () => !panel(".act-offer") && !document.querySelector(".cond-on") && document.querySelector("#chat-folder").textContent === "Everything Vision is doing for you" && !window.__asked },
+      { click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=computer]" },
+      { wait: 200, check: "in Settings neither", fn: () => !visible(".link-set") && document.querySelectorAll(".set-name").length === 2 },
+    ] },
+    // Settings › Computers: linking them, from the offer. What it lets Conductor do is said before anything is asked.
+    linkpick: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), steps: [
+      { wait: 500, run: () => pressIn(panel(".act-offer"), "Set it up") },
+      { wait: 400, check: "the offer leads to where it is set up", fn: () => linkText().includes("Where should Conductor live?") && linkText().includes("Pick the one that is usually on.") },
+      { check: "nothing is picked for the user", fn: () => ![...document.querySelectorAll(".link-pick input")].some((i) => i.checked) && inLink("[data-key=link]").disabled },
+      { run: pickHome("tank") },
+      { wait: 100, check: "picking one says what that lets Conductor do", fn: () => inLink(".link-agree").textContent === "Conductor on tank can then start work, run commands and read files on studio, and ask you before it merges, pushes or deletes, as it does now. Apps connected to studio show the same Conductor." },
+      { run: pickHome("studio") },
+      { wait: 100, check: "and the other way round", fn: () => inLink(".link-agree").textContent.startsWith("Conductor on studio can then start work, run commands and read files on tank,") && inLink("[data-key=link]").textContent === "Link tank" },
+      { check: "nothing was sent yet", fn: () => !window.__links },
+    ] },
+    linkdone: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), http: CO_HTTP(), link: LINKS({ machine: "m-tank", name: "tank", places: 12, decisions: 3, jobs: 0, questions: 0 }), steps: [
+      ...toComputers,
+      { wait: 200, check: "Settings has it with the computers", fn: () => linkText().includes("One Conductor for all your computers") },
+      { run: () => inLink("[data-key=start]").click() },
+      { wait: 200, run: pickHome("studio") },
+      { wait: 50, run: () => inLink("[data-key=link]").click() },
+      { wait: 100, check: "it says it is at it", fn: () => !!inLink(".cond-ring") && linkText().includes("Linking tank…") },
+      { check: "asking the one Conductor lives on, with the other's address", fn: () => JSON.stringify(window.__links) === JSON.stringify([["http://127.0.0.1:8765", TANK_URL]]) },
+      { wait: 500, check: "and then what joined", fn: () => inLink(".link-step").textContent === "Conductor on studio works on tank now12 projects and 3 decisions from tank joined it." },
+      { check: "with the computers listed under it", fn: () => [...document.querySelectorAll(".link-one")].map((r) => r.textContent).join("|") === "studioConductor lives here · 9 projects|tank12 projectsUnlink" },
+      { check: "and the chat behind it names both", fn: () => document.querySelector("#chat-folder").textContent === "Everything Vision is doing on studio and tank" },
+    ] },
+    linkrefused: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), http: CO_HTTP(), link: () => { const s = sceneNow(); if (!s.went) { s.went = true; return soon(null, 200, refused(409, "tank couldn't reach studio at http://192.168.1.20:8765."))(); }
+        return s.twice ? soon(null, 100, { silent: "address" })() : (s.twice = true, soon(null, 100, { silent: "other", detail: "timed out" })()); }, steps: [
+      ...toComputers,
+      { wait: 200, run: () => inLink("[data-key=start]").click() },
+      { wait: 200, run: pickHome("tank") },
+      { wait: 50, run: () => inLink("[data-key=link]").click() },
+      { wait: 400, check: "refused, it says why in the server's words", fn: () => inLink(".link-step").textContent === "studio isn't linkedtank couldn't reach studio at http://192.168.1.20:8765." },
+      { run: () => inLink("[data-key=again]").click() },
+      { wait: 300, check: "without an answer, which computer gave none", fn: () => inLink(".link-step").textContent === "studio isn't linkedstudio can't be reached right now." },
+      { run: () => inLink("[data-key=again]").click() },
+      { wait: 300, check: "and one nobody else can reach, what to do about it", fn: () => inLink(".link-step").textContent.includes("Vision on studio listens on its own computer only, so tank can't reach it.") },
+    ] },
+    // The answer got lost on the way, and the computers are linked all the same.
+    linklost: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), http: CO_HTTP(), link: () => { sceneNow().greets = { "http://127.0.0.1:8765": { name: "studio", machine: "m-studio", conductor: BOTH() } }; return soon(null, 200, { silent: "home", detail: "timed out" })(); }, steps: [
+      ...toComputers,
+      { wait: 200, run: () => inLink("[data-key=start]").click() },
+      { wait: 200, run: pickHome("studio") },
+      { wait: 50, run: () => inLink("[data-key=link]").click() },
+      { wait: 500, check: "an answer that got lost isn't a failure when it went through", fn: () => inLink(".link-step").textContent === "Conductor on studio works on tank now" },
+    ] },
+    // Three computers, one of them older and one off.
+    linkolder: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), computers: [TANK, { url: "https://attic.example.ts.net", name: "", machine: "m-attic", says: "attic" }, { url: "https://cellar.example.ts.net", name: "Cellar", machine: "m-cellar" }],
+      greets: { "https://attic.example.ts.net": { name: "attic", machine: "m-attic", conductor: STAND() }, "https://cellar.example.ts.net": "error sending request for url" }, steps: [
+      ...toComputers,
+      { wait: 200, run: () => inLink("[data-key=start]").click() },
+      { wait: 200, check: "an older Vision is to be updated first, and one that is off says so", fn: () => linkText().includes("atticUpdate Vision on attic first.") && linkText().includes("CellarCellar can't be reached right now.") },
+      { run: pickHome("studio") },
+      { wait: 100, check: "neither can be picked to work on", fn: () => [...document.querySelectorAll(".link-pick input[type=checkbox]")].map((i) => `${i.checked}${i.disabled}`).join() === "truefalse,falsetrue,falsetrue" && inLink("[data-key=link]").textContent === "Link tank" },
+    ] },
+    // This window knows one computer only, whatever the phone knows: adding the other comes first, and leads on.
+    linkfirst: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, steps: [
+      ...toComputers,
+      { wait: 200, check: "with one computer, it says to add the other first", fn: () => inLink(".set-row").textContent.includes("Add the other computer here first. Its code comes from vision pair, run there.") },
+      { run: () => inLink("[data-key=add]").click() },
+      { wait: 200, run: () => { const i = document.querySelector(".set-add .set-field"); i.value = TANK_URL; const k = document.querySelectorAll(".set-add .set-field")[1]; k.value = "key"; [...document.querySelectorAll(".set-add button")].find((b) => b.textContent === "Connect").click(); } },
+      { wait: 500, check: "added, it goes on to linking them", fn: () => linkText().includes("Where should Conductor live?") && document.querySelectorAll(".link-pick").length === 2 },
+    ] },
+    linkfirstone: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), steps: [
+      ...toComputers,
+      { wait: 300, check: "and nothing is offered in Activity", fn: () => !panel(".act-offer") },
+    ] },
+    // Linked: the computers, one of them off, and Unlink, which asks once.
+    linkedlist: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ computers: [ONE("studio", { home: true, places: 9 }), ONE("attic", { places: 1 }), ONE("tank", AWAY("tank"))] }), http: CO_HTTP({
+        "DELETE conductor/computers/m-attic": () => { const s = sceneNow(); if (!s.went) { s.went = true; throw noAnswer("conductor/computers/m-attic"); } const now = BOTH({ computers: [ONE("studio", { home: true, places: 9 }), ONE("tank", AWAY("tank"))] }); s.http["GET conductor"] = now; return { computers: now.computers }; } }), steps: [
+      ...toComputers,
+      { wait: 200, check: "each computer says how it stands", fn: () => [...document.querySelectorAll(".link-one")].map((r) => r.textContent).join("|") === "studioConductor lives here · 9 projects|attic1 projectUnlink|tanktank can't be reached right now.Unlink" },
+      { run: () => inLink('[data-key="unlink:m-attic"]').click() },
+      { wait: 100, check: "Unlink asks once, and says what it does", fn: () => linkText().includes("Unlink attic?Conductor on studio can't work there any more, and attic has its own Conductor again, as it was before.") && !window.__http.some((r) => r.method === "DELETE") },
+      { run: () => inLink('[data-key="unlink:m-attic"]').click() },
+      { wait: 200, check: "one that got no answer says so", fn: () => linkText().includes("Couldn't reach Vision. Try again.") },
+      { run: () => inLink('[data-key="unlink:m-attic"]').click() },
+      { wait: 300, check: "unlinked, it is gone from the list", fn: () => document.querySelectorAll(".link-one").length === 2 && !linkText().includes("attic") },
+      { run: () => inLink('[data-key="unlink:m-tank"]').click() }, { wait: 100, run: () => document.activeElement.blur() },
+    ] },
+    // The one it lives on is out of reach: this computer can still be taken out, and its own Conductor is back.
+    linkedaway: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ home: LIVES("tank", false, false), computers: [ONE("tank", { home: true, ...AWAY("tank") }), ONE("attic"), ONE("studio")] }), http: CO_HTTP({
+        "DELETE conductor/computers/m-studio": () => { const s = sceneNow(); s.chats = [chat("mine", "Conductor", 30, { conductor: true }), ...CHATS]; s.history.mine = [{ role: "assistant", text: "Back to this computer.", duration_ms: 10 }]; s.conductor = ALONE({ chat: "mine", needs: [], working: [] }); s.http["GET conductor"] = s.conductor; return { computers: [] }; } }), steps: [
+      ...toComputers,
+      { wait: 200, check: "only this computer can be unlinked", fn: () => inLink('[data-key="unlink:m-attic"]').disabled && !inLink('[data-key="unlink:m-studio"]').disabled },
+      { run: () => inLink('[data-key="unlink:m-studio"]').click() }, { wait: 50, run: () => inLink('[data-key="unlink:m-studio"]').click() },
+      { wait: 500, check: "and the window goes on in its own Conductor", fn: () => document.querySelector("#transcript").textContent.includes("Back to this computer.") && document.querySelector("#chat-title").textContent === "Conductor" && !rowNamed("Conductor") },
+      { check: "linking is there to do again, and Activity doesn't press it", fn: () => linkText().includes("One Conductor for all your computers") && !panel(".act-offer") },
+    ] },
+    linknarrow: { size: "640,720", ...withConductor(), ...TWO, conductor: ALONE(), steps: [
+      ...toComputers,
+      { wait: 200, run: () => inLink("[data-key=start]").click() },
+      { wait: 200, run: pickHome("studio") },
+      { wait: 200, run: () => inLink(".link-agree").scrollIntoView({ block: "center" }) },
+      { wait: 100, check: "in a narrow window nothing runs out of its card", fn: () => { const c = document.querySelector("#settings-card .set-body"); return c.scrollWidth <= c.clientWidth; } },
     ] },
     conductortells: { size: "1440,900", ...withConductor(), steps: [
       { wait: 400, run: () => { Object.defineProperty(window.Notification, "permission", { value: "granted", configurable: true }); openRow(FIRST); look(false); } },

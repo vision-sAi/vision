@@ -3,6 +3,7 @@
 
 import { el } from "../render";
 import type { Page, SettingsHost } from "./index";
+import * as linking from "./linking";
 import { section, setRow } from "./ui";
 
 export const page: Page = {
@@ -28,6 +29,7 @@ export const page: Page = {
     };
     add.onclick = () => (form.length ? fold() : unfold());
     if (addNext) { addNext = false; unfold(); }
+    body.append(linking.build(host, all, () => { if (!form.length) unfold(); addRow.scrollIntoView({ block: "nearest" }); }));
     const current = all.find((c) => c.current);
     const name = host.machine() || (current ? host.placeName(current.url) : "");
     body.append(phoneSection(host, name || "this computer"));
