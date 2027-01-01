@@ -169,7 +169,8 @@ export async function prepare(): Promise<void> {
     serverVersion = status.version;
     authenticated = status.authenticated;
     hint.textContent = status.local
-      ? "Paste the key or pairing code from vision pair on the computer hosting this website."
+      ? status.name ? `This is ${status.name}'s Vision. Paste the key or pairing code from vision pair on ${status.name}.`
+        : "Paste the key or pairing code from vision pair on the computer hosting this website."
       : "Use this website's access key. Once signed in, you can pair your Vision computers.";
   } catch (err) {
     hint.textContent = "Couldn't reach the Vision website. Check the connection, then try signing in.";

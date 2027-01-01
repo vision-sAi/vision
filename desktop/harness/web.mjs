@@ -82,7 +82,7 @@ try {
   await first.send("Page.navigate", { url: sites.url });
   await first.wait('document.querySelector("#web-key") && !document.querySelector("#web-login button").disabled');
   await first.evaluate('document.querySelector("#web-key").value = "wrong"; document.querySelector("#web-login").requestSubmit()');
-  await first.wait('!document.querySelector("#web-login-error").hidden');
+  await first.wait('document.querySelector("#web-login-error").textContent.includes("this website\'s access key")');
   await first.evaluate(`document.querySelector("#web-key").value = ${JSON.stringify(sites.key)}; document.querySelector("#web-login").requestSubmit()`);
   await first.wait('document.querySelector("#pair") && !document.querySelector("#pair").hidden');
   console.log("PASS sign-in and first pairing screen");

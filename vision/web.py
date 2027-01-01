@@ -145,11 +145,12 @@ async def small_body(request: Request) -> dict:
 
 
 class Gateway:
-    def __init__(self, key, *, state: Path | None = None, local: bool = False, assets: Path | None = None):
+    def __init__(self, key, *, state: Path | None = None, local: bool = False, name: str = "", assets: Path | None = None):
         self.key = key  # a function: rotating the host's pairing key invalidates existing sessions
         # Each keeps what it read in memory, so `vision serve` and `vision web` on one machine need a file each.
         self.path = state or CONFIG_DIR / ("serve_web.json" if local else "web.json")
         self.local = local
+        self.name = name  # what the computer calls itself: `localhost` looks the same on every one of them
         self.assets = assets or ASSETS
         self._data: dict | None = None
         self.failures: dict[str, deque] = {}
@@ -168,6 +169,14 @@ class Gateway:
         now = time.time()
         self.data["sessions"] = {k: v for k, v in self.data["sessions"].items() if v["expires"] > now}
         write_private(self.path, json.dumps(self.data, indent=2) + "\n")
+
+    def wrong_key(self) -> str:
+        """Why a key was refused, naming the one that isn't: every computer has its own."""
+        if not self.local:
+            return "That isn't this website's access key. A computer's own key, from vision pair, is for adding it once you're signed in."
+        if not self.name:
+            return "That isn't this computer's key. Use the one from vision pair on the computer hosting this website."
+        return f"This is {self.name}'s Vision, and that isn't its key. Use the one from vision pair on {self.name}."
 
     def session(self, request: Request | WebSocket) -> str | None:
         cookie = request.cookies.get(COOKIE, "")
@@ -231,7 +240,8 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
 
     @app.get("/web/session")
     async def session(request: Request):
-        return {"authenticated": bool(gateway.session(request)), "local": gateway.local, "version": __version__}
+        return {"authenticated": bool(gateway.session(request)), "local": gateway.local, "name": gateway.name,
+                "version": __version__}
 
     @app.post("/web/login")
     async def login(request: Request):
@@ -248,7 +258,7 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
         token = str(body.get("key", "")).strip() if isinstance(body, dict) else ""
         if not gateway.key() or not secrets.compare_digest(token.encode(), gateway.key().encode()):
             attempts.append(now)
-            raise HTTPException(401, "That access key wasn't accepted.")
+            raise HTTPException(401, gateway.wrong_key())
         attempts.clear()
         cookie = secrets.token_urlsafe(32)
         gateway.data["sessions"][digest(cookie)] = {"owner": digest(gateway.key()), "expires": time.time() + SESSION_SECONDS,

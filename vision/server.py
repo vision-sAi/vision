@@ -7856,7 +7856,7 @@ def create_app(hub: Hub) -> FastAPI:
 
     from vision.web import Gateway, mount  # the browser app, on the same address
 
-    mount(app, Gateway(lambda: getattr(hub, "token", ""), local=True))
+    mount(app, Gateway(lambda: getattr(hub, "token", ""), local=True, name=machine_name()))
     return app
 
 

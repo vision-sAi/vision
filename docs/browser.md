@@ -13,6 +13,9 @@ code from `vision pair` there. Saved computers appear in the sidebar's computer 
 a different computer, and remembers its choice when refreshed. Chats and agents run on the selected
 computer and continue after the browser closes.
 
+Every computer has its own key, and `localhost` is always the computer the browser is on: to use another
+one's Vision from there, open that computer's address. The sign-in page names the computer it belongs to.
+
 Other laptops can open the host's LAN or Tailscale address. Use HTTPS for access outside localhost:
 browsers only allow the microphone and notifications there. A reverse proxy in front works as it is. The
 website expects its own hostname at the root, not a subdirectory.

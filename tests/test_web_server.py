@@ -31,6 +31,7 @@ class EmbeddedWebTests(unittest.TestCase):
             with patch.object(server.selfupdate, "nudge"), running(app) as url, httpx.Client(base_url=url) as browser:
                 headers = {"Origin": url, "X-Vision-Web": "1"}
                 self.assertEqual(browser.get("/").status_code, 200)
+                self.assertEqual(browser.get("/web/session").json()["name"], server.machine_name())
                 response = browser.post("/web/login", json={"key": KEY}, headers=headers)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(browser.get("/health").status_code, 401)

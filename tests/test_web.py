@@ -100,6 +100,23 @@ class WebTests(unittest.TestCase):
             failed = self.client.post("/web/computers", headers=ORIGIN, json={**code, "local": ""})
             self.assertEqual(failed.status_code, 502)
 
+    def test_a_wrong_key_is_told_whose_it_should_be(self):
+        """Each computer has its own key, and `localhost` in the address bar doesn't say which one this is."""
+        def refused(**options):
+            app = FastAPI()
+            web.mount(app, web.Gateway(lambda: KEY, state=self.state, **options))
+            with TestClient(app) as client:
+                name = client.get("/web/session").json()["name"]
+                answer = client.post("/web/login", json={"key": "another-computers-key"}, headers=ORIGIN)
+                self.assertEqual(answer.status_code, 401)
+                return name, answer.json()["detail"]
+        name, said = refused(local=True, name="studio")
+        self.assertEqual(name, "studio")
+        self.assertIn("This is studio's Vision", said)
+        self.assertIn("vision pair on studio", said)
+        self.assertIn("the computer hosting this website", refused(local=True)[1])
+        self.assertIn("this website's access key", refused()[1])
+
     def test_login_rate_limit_and_bounded_json_body(self):
         self.assertEqual(self.client.post("/web/login", content="[", headers=ORIGIN).status_code, 400)
         self.assertEqual(self.client.post("/web/login", content="x" * 8193, headers=ORIGIN).status_code, 413)
