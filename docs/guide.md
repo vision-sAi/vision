@@ -948,7 +948,9 @@ the installer, then restarts `vision serve` once every chat has finished replyin
 this command is updated by running its installer again and `vision restart`), or
 `git -C <folder> pull && vision restart` for a checkout. `vision serve` tells the phone (hello `update`,
 then an `update` event as soon as the answer changes), which shows it in Settings and says so in a
-toast over the chat, once a day while it waits. Separately, hello
+toast over the chat, once a day while it waits. The iPhone app's Settings has an Update button there for an
+installed Vision (`POST /update`, `server_update` frames, hello `server_update`): the computer runs
+`vision upgrade` itself, and restarts once every reply has finished. Separately, hello
 carries `protocol`, one number for what the app and the server need from each other (`PROTOCOL` in
 `vision/server.py`, `VisionClient.protocolVersion` in the app); a Vision that sends none is 1. An app
 ahead of the server says the computer's Vision is out of date, in Settings and once in a toast; an app
