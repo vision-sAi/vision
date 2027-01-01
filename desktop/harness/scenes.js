@@ -323,6 +323,8 @@
   const inLink = (sel) => document.querySelector(`#settings-card .link-set ${sel}`);
   const linkText = () => document.querySelector("#settings-card .link-set")?.textContent ?? "";
   const toComputers = [{ wait: 400, click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=computer]" }];
+  const fillTank = () => { const [url, key] = document.querySelectorAll(".set-add .set-field"); url.value = TANK_URL; key.value = "key"; [...document.querySelectorAll(".set-add button")].find((b) => b.textContent === "Connect").click(); };
+  const addTank = () => { [...document.querySelectorAll(".set-row button")].find((b) => b.textContent.startsWith("Add a computer")).click(); setTimeout(fillTank, 100); };
   const pickHome = (name) => () => [...document.querySelectorAll(".link-pick")].find((l) => l.textContent.startsWith(name)).querySelector("input").click();
 
   /** An answer that takes a moment, as a computer's does, or is refused. */
@@ -1729,9 +1731,32 @@
       { frame: ALONE({ needs: [] }) },
       { wait: 100, check: "and doesn't come back", fn: () => !panel(".act-offer") },
     ] },
+    // The same in a line under Conductor's row, for those who never open Activity.
+    conductorline: { size: "1440,900", ...withConductor(), ...TWO, computers: [{ ...TANK, met: false }], conductor: ALONE(), steps: [
+      { wait: 500, check: "the sidebar says it in a line under Conductor", fn: () => visible("#conductor-offer") && document.querySelector("#conductor-offer").textContent.trim() === "Use one Conductor for all your computers" && document.querySelector("#conductor-offer").getBoundingClientRect().top >= document.querySelector("#conductor-row").getBoundingClientRect().bottom },
+      { check: "on one line, with room for its button", fn: () => document.querySelector("#conductor-offer-go").getBoundingClientRect().height < 30 && document.querySelector("#conductor-offer").scrollWidth <= document.querySelector("#conductor-offer").clientWidth },
+    ] },
+    conductorlineseen: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), steps: [
+      { wait: 500, click: "#conductor-offer-go" },
+      { wait: 400, check: "a click leads to where it is set up", fn: () => linkText().includes("Where should Conductor live?") },
+      { run: () => inLink("[data-key=cancel]").click() },
+      { click: ".set-close" },
+      { frame: ALONE({ needs: [] }) },
+      { wait: 100, check: "looked into once, the line is gone, and Activity still has it", fn: () => !visible("#conductor-offer") && localStorage.getItem("conductor-offer") === "seen" && !!panel(".act-offer") },
+    ] },
+    conductorlineno: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), steps: [
+      { wait: 500, click: "#conductor-offer-no" },
+      { wait: 100, check: "put away, it is gone from Activity too, for good", fn: () => !visible("#conductor-offer") && !panel(".act-offer") && localStorage.getItem("conductor-offer") === "no" },
+      { check: "and the keyboard is on Conductor's row", fn: () => document.activeElement === document.querySelector("#conductor-row") },
+      { frame: ALONE({ needs: [] }) },
+      { wait: 100, check: "also after the next word from the server", fn: () => !visible("#conductor-offer") },
+    ] },
+    conductorlinelinked: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH(), steps: [
+      { wait: 500, check: "linked, there is nothing to say", fn: () => !visible("#conductor-offer") && visible("#conductor-row") },
+    ] },
     // An older Vision knows nothing of this: everything is as it was.
     conductorolder: { size: "1440,900", ...withConductor(), ...TWO, steps: [
-      { wait: 500, check: "an older Vision offers nothing", fn: () => !panel(".act-offer") && !document.querySelector(".cond-on") && document.querySelector("#chat-folder").textContent === "Everything Vision is doing for you" && !window.__asked },
+      { wait: 500, check: "an older Vision offers nothing", fn: () => !visible("#conductor-offer") && !panel(".act-offer") && !document.querySelector(".cond-on") && document.querySelector("#chat-folder").textContent === "Everything Vision is doing for you" && !window.__asked },
       { click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=computer]" },
       { wait: 200, check: "in Settings neither", fn: () => !visible(".link-set") && document.querySelectorAll(".set-name").length === 2 },
     ] },
@@ -1792,8 +1817,33 @@
       ...toComputers,
       { wait: 200, check: "with one computer, it says to add the other first", fn: () => inLink(".set-row").textContent.includes("Add the other computer here first. Its code comes from vision pair, run there.") },
       { run: () => inLink("[data-key=add]").click() },
-      { wait: 200, run: () => { const i = document.querySelector(".set-add .set-field"); i.value = TANK_URL; const k = document.querySelectorAll(".set-add .set-field")[1]; k.value = "key"; [...document.querySelectorAll(".set-add button")].find((b) => b.textContent === "Connect").click(); } },
+      { wait: 200, run: fillTank },
       { wait: 500, check: "added, it goes on to linking them", fn: () => linkText().includes("Where should Conductor live?") && document.querySelectorAll(".link-pick").length === 2 },
+    ] },
+    // Another computer was just added, which is when it first matters: Settings asks there and then.
+    linkask: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, conductors: { [TANK_URL]: ALONE({ home: LIVES("tank", true) }) }, steps: [
+      ...toComputers,
+      { wait: 200, run: addTank },
+      { wait: 500, check: "a computer was added: it asks whether they should share one", fn: () => inLink(".link-ask .set-text > div").textContent === "Use one Conductor for tank and studio?" && !linkText().includes("Where should Conductor live?") },
+      { check: "in place of the row that says the same", fn: () => document.querySelectorAll(".link-set .set-row").length === 1 && inLink(".link-ask").getBoundingClientRect().bottom < innerHeight },
+      { wait: 600, check: "settled", fn: () => true },
+    ] },
+    linkaskyes: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, conductors: { [TANK_URL]: ALONE({ home: LIVES("tank", true) }) }, steps: [
+      ...toComputers,
+      { wait: 200, run: addTank },
+      { wait: 500, run: () => inLink("[data-key=start]").click() },
+      { wait: 200, check: "yes goes on to the questions", fn: () => linkText().includes("Where should Conductor live?") && !inLink(".link-ask") },
+    ] },
+    linkasklater: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, conductors: { [TANK_URL]: ALONE({ home: LIVES("tank", true) }) }, steps: [
+      ...toComputers,
+      { wait: 200, run: addTank },
+      { wait: 500, run: () => inLink("[data-key=later]").click() },
+      { wait: 100, check: "not now: the row is back, and the sidebar keeps its line", fn: () => !inLink(".link-ask") && inLink("[data-key=start]").textContent === "Set it up…" && visible("#conductor-offer") },
+    ] },
+    linkasknot: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: { ...TANK, machine: "m-studio", says: "studio" } }, steps: [
+      ...toComputers,
+      { wait: 200, run: addTank },
+      { wait: 500, check: "another address of the same computer is nothing to ask about", fn: () => document.querySelectorAll(".set-name").length === 2 && !inLink(".link-ask") && !visible("#conductor-offer") },
     ] },
     linkfirstone: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), steps: [
       ...toComputers,

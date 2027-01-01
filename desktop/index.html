@@ -21,6 +21,11 @@
         </div>
         <!-- Conductor (conductor.ts), over everything else, on a Vision that has one. -->
         <button id="conductor-row" class="conductor-row" hidden></button>
+        <!-- Said under it while the window knows a computer that Conductor doesn't work on (activity.ts has the longer word). -->
+        <div id="conductor-offer" class="conductor-offer" hidden>
+          <button id="conductor-offer-go">Use one Conductor for all your computers</button>
+          <button id="conductor-offer-no" class="icon-btn" data-icon="X" title="Don't offer this again" aria-label="Don't offer this again"></button>
+        </div>
         <div class="side-actions">
           <button class="side-row" data-action="new_chat"><span data-icon="SquarePen"></span>New chat</button>
           <button class="side-row" data-action="agents"><span data-icon="Activity"></span>All activity<span id="agents-badge" class="pill" hidden></span></button>

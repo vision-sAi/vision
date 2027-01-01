@@ -122,9 +122,10 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   offer it.
 
 Each computer comes with a Conductor of its own, and the row on top of the drawer is that of the one in use and says
-which. They can also share one, which works on all of them and is the same whichever of them the app is on: Activity
-offers it once, and **Conductor** under Settings, at the bottom of the page with your computers' addresses, is where it is
-set up and undone.
+which. They can also share one, which works on all of them and is the same whichever of them the app is on. **Conductor** under
+Settings, at the bottom of the page with your computers' addresses, is where it is set up and undone. That page asks when you
+add another computer; until it is set up a line under Conductor's row leads there, as does a card in Activity. The ✕ on
+either puts both away for good.
 
 - Pick the computer it should live on, best the one that is usually on, and the others it works on. The page says what you
   agree to before anything is done, and then what came along ("12 projects and 3 decisions from Mac mini"). The computers

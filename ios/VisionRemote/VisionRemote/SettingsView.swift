@@ -353,6 +353,7 @@ private struct ConnectionsView: View {
         }
         .navigationTitle("Addresses")
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(AsksForOneConductor(conductor: client.conductor))
         .sheet(isPresented: $showScanner) {
             PairingSheet(isPresented: $showScanner) { payload in
                 guard client.pair(with: payload) else {

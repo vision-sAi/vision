@@ -5,7 +5,7 @@
 // What is open and how far it got is kept here rather than in the page, which is drawn afresh whenever a computer is added.
 
 import { invoke } from "../platform";
-import { offerNoMore } from "../activity";
+import { offerNoMore, offerSeen, offered } from "../activity";
 import * as computers from "../computers";
 import type { Computer } from "../computers";
 import * as conductor from "../conductor";
@@ -28,6 +28,8 @@ let saved: Computer[] = [];
 let setup = false;                       // its questions are open…
 let opening = false;                     // …just now: they come in once, not each time they are drawn
 let linkNext = false;                    // …or will be once the page is there, and another computer with it
+let asking = false;                      // a computer was just added: does the user want one Conductor for them all?
+let asks = false;                        // …and that stands on the page
 let home = "";                           // the address picked for it to live on
 const looks = new Map<string, Look>();
 const left = new Set<string>();          // computers unticked
@@ -38,7 +40,16 @@ let unlinking = "";
 let refusal: { machine: string; why: string } | null = null;
 
 /** Open the questions as soon as the page is (the offer in Activity). */
-export function startOnOpen() { linkNext = true; }
+export function startOnOpen() { linkNext = true; offerSeen(); }
+
+/** Another computer was just added, which is when this first matters: ask, as soon as it is known to be another one and
+ *  how Conductor stands there. Not over the questions themselves, which adding it may have been part of. */
+export function ask() {
+  if (linkNext || setup || running()) return;
+  asking = true;
+  asks = false;
+  refresh();
+}
 
 /** The part for the page. `add` opens its form for another computer. */
 export function build(h: SettingsHost, all: Computer[], add: () => void): HTMLElement {
@@ -49,6 +60,7 @@ export function build(h: SettingsHost, all: Computer[], add: () => void): HTMLEl
   box.tabIndex = -1;
   drawn = "";
   asked = "";
+  asks = false;
   if (linkNext && all.length > 1) { linkNext = false; start(); requestAnimationFrame(() => requestAnimationFrame(() => box?.scrollIntoView({ block: "start" }))); }
   if (!running() && steps.length && !steps.some((s) => s.state === "refused")) { steps = []; setup = false; }
   draw();
@@ -76,14 +88,16 @@ function each(): Computer[] {
 
 function start() {
   setup = opening = true;
+  asking = false;
+  offerSeen();
   home = "";
   steps = [];
   left.clear();
   looks.clear();
-  for (const c of saved) void ask(c);
+  for (const c of saved) void greet(c);
 }
 
-async function ask(c: Computer) {
+async function greet(c: Computer) {
   looks.set(c.url, { asking: true, said: null, why: "" });
   let said: Json | null = null, why = "";
   try {
@@ -199,7 +213,8 @@ const change = (run: () => void) => () => { run(); refresh(); };
 function draw() {
   if (!box) return;
   const shows = !!conductor.home() || setup;
-  const sig = JSON.stringify([shows, setup, home, [...looks], [...left], steps, asked, unlinking, refusal, conductor.home(), conductor.computers(), conductor.isOffline(), saved]);
+  const more = asking && !setup && !steps.length && !linked() ? offered() : [];
+  const sig = JSON.stringify([shows, setup, more, home, [...looks], [...left], steps, asked, unlinking, refusal, conductor.home(), conductor.computers(), conductor.isOffline(), saved]);
   if (sig === drawn) return;
   drawn = sig;
   const a = document.activeElement as HTMLElement | null, held = a && box.contains(a) ? a.dataset.key ?? "" : null;
@@ -207,16 +222,32 @@ function draw() {
   box.replaceChildren();
   if (!shows) return;
   box.append(el("h3", "", "Conductor"));
+  if (more.length) { box.append(question(more)); if (!asks) comeUp(); asks = true; }
   if (steps.length) box.append(...progress());
   else if (setup) { box.append(...questions()); box.classList.toggle("opening", opening); opening = false; }
   if (linked()) { if (steps.length || setup) box.append(el("div", "link-gap")); box.append(...list()); }
-  else if (!setup && !steps.length) box.append(saved.length > 1
+  else if (!setup && !steps.length && !more.length) box.append(saved.length > 1
     ? setRow("One Conductor for all your computers", "It lives on one of them and works on the others too. Every app shows the same one.", button("start", "Set it up…", change(start)))
     : addFirst());
   if (held === null) return;
   const same = held && box.querySelector<HTMLElement>(`[data-key="${CSS.escape(held)}"]:not(:disabled)`);
   (same || box).focus({ preventScroll: true });
 }
+
+/** Asked once, right after another computer was added. "Not now" leaves the line in the sidebar and the row here. */
+function question(more: string[]): HTMLElement {
+  const here = connected(), names = [(here && computers.nameOf(here)) || conductor.home()?.name || "this computer", ...more], two = names.length === 2;
+  const buttons = el("div", "set-buttons");
+  buttons.append(button("later", "Not now", change(() => { asking = false; })), button("start", "Set it up", change(start), "primary"));
+  const row = setRow(two ? `Use one Conductor for ${conductor.listed(names)}?` : "Use one Conductor for all your computers?",
+    `It lives on one of them and works on the other${two ? "" : "s"} too. Every app shows the same one.`, buttons);
+  row.classList.add("link-ask");
+  row.setAttribute("role", "status");
+  return row;
+}
+
+/** Bring the part into sight, once the page is laid out. */
+const comeUp = () => requestAnimationFrame(() => requestAnimationFrame(() => box?.scrollIntoView({ block: "nearest" })));
 
 /** This window knows no other computer yet: the phone may, and that doesn't help here. */
 function addFirst(): HTMLElement {
@@ -276,7 +307,7 @@ function questions(): HTMLElement[] {
       el("p", "link-agree dim", `${one ? "Its" : "Their"} projects, decisions and open questions join in. You can unlink ${one ? "it" : "them"} again at any time.`));
   } else if (where && others.length === 1 && !linked() && !look(others[0]).asking) foot.append(el("p", "link-agree warn", notOther(others[0])));
   const buttons = el("div", "set-buttons");
-  if ([...looks.values()].some((l) => !l.asking && l.why)) buttons.append(button("look", "Look again", change(() => { for (const c of saved) if (look(c).why) void ask(c); })));
+  if ([...looks.values()].some((l) => !l.asking && l.why)) buttons.append(button("look", "Look again", change(() => { for (const c of saved) if (look(c).why) void greet(c); })));
   const go = button("link", names.length > 1 ? `Link ${names.length} computers` : one ? `Link ${names[0]}` : "Link", () => void link(), "primary");
   go.disabled = !names.length || !where;
   buttons.append(button("cancel", "Cancel", change(() => { setup = false; })), go);

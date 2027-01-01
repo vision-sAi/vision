@@ -704,9 +704,10 @@ Activity beside it; on the iPhone it opens from the strip under the chat's title
 
 **Several computers, one Conductor.** With Vision on more than one computer, link them: Conductor then lives on one of them
 and works on all. Pick the one that is usually on. In the iPhone app that is **Conductor** in Settings, at the bottom of the page
-with the computers' addresses, in the desktop app Settings › Computers, and both offer it once in Activity. In a terminal it
-is `vision conductor link <address>` on the computer Conductor is to live on, with the address and the token `vision pair` shows on the other one. From then
-on:
+with the computers' addresses, in the desktop app and the browser Settings › Computers. They ask when you add another
+computer, and until it is set up a line under Conductor in the list of chats and a card in Activity lead there; put one
+away and neither comes back. In a terminal it is `vision conductor link <address>` on the computer Conductor is to live
+on, with the address and the token `vision pair` shows on the other one. From then on:
 
 - It is the same chat whichever computer an app is connected to. The other computer's Vision passes it on, so nothing has
   to be switched, and there is one list of what needs you and what is at work.

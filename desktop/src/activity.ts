@@ -364,14 +364,24 @@ function notes(): HTMLElement[] {
 
 // ---------------------------------------------------------------- letting it work on the user's other computers
 
+// What became of the offer: "seen", it was looked into once, and only Activity still has it; "no", it was put away.
 const OFFER_KEY = "conductor-offer";
 
 /** Nor is it offered to someone who just unlinked a computer. Settings keeps its own way to it. */
 export function offerNoMore() { localStorage.setItem(OFFER_KEY, "no"); refresh(); }
 
+/** Someone had a look at where it is set up: the line in the sidebar has done its work. */
+export function offerSeen() { if (!localStorage.getItem(OFFER_KEY)) localStorage.setItem(OFFER_KEY, "seen"); }
+
+/** The computers it could be offered for, by name: none on a Vision that can't do this, or once it was put away. */
+export const offered = (): string[] => (conductor.home() && localStorage.getItem(OFFER_KEY) !== "no" ? host.more() : []);
+
+/** …and nobody has looked into it yet. */
+export const offersAnew = (): boolean => !localStorage.getItem(OFFER_KEY) && offered().length > 0;
+
 /** The window knows a computer that Conductor doesn't: an offer to let it work there too. Put away, it doesn't come back. */
 function offer(): HTMLElement | null {
-  const more = conductor.home() && !conductor.isOffline() && localStorage.getItem(OFFER_KEY) !== "no" ? host.more() : [];
+  const more = conductor.isOffline() ? [] : offered();
   if (!more.length) { rows.delete("offer"); return null; }
   let r = rows.get("offer");
   if (!r) rows.set("offer", (r = { box: el("section", "act-offer"), sig: "" }));

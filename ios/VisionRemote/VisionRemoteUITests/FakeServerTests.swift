@@ -3871,7 +3871,7 @@ final class FakeServerTests: XCTestCase {
         var app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
         activity(app)
         XCTAssertTrue(text(app, containing: offer).waitForExistence(timeout: 5))
-        app.buttons["Don't offer this again"].tap()
+        app.descendants(matching: .any)["conductor-offer"].firstMatch.buttons["Don't offer this again"].tap()   // the drawer's line has one too
         XCTAssertTrue(text(app, containing: offer).waitForNonExistence(timeout: 5))
         app.terminate()
         app = launch(["--no-push", "-activeChatID", "k0"] + alsoPaired(mac))
@@ -3888,6 +3888,96 @@ final class FakeServerTests: XCTestCase {
         openAddresses(app)
         Thread.sleep(forTimeInterval: 1)
         XCTAssertFalse(app.buttons["conductor-computers"].exists)
+    }
+
+    /// For those who never open Activity: a line under Conductor's row in the drawer. Looked into once it is gone, and Activity
+    /// keeps the offer; put away, it is gone from both.
+    func testTheLineUnderConductorLeadsToLinking() throws {
+        let mac = try secondComputer()
+        try call("_scene", aloneScene("PC", "aaaa1111"))
+        try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
+        var app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
+        let line = { app.buttons["conductor-offer-line"] }, offer = "Let Conductor work on Mac mini too"
+        func drawer() {
+            XCTAssertTrue(app.buttons["conductor-strip"].waitForExistence(timeout: 10))
+            app.buttons["Chats"].tap()
+            XCTAssertTrue(waitUntilHittable(app.buttons["conductor-row"]))
+        }
+        drawer()
+        XCTAssertTrue(waitUntilHittable(line()))
+        XCTAssertEqual(line().label, "Use one Conductor for all your computers")
+        XCTAssertGreaterThanOrEqual(line().frame.minY, app.buttons["conductor-row"].frame.maxY)
+        XCTAssertLessThan(line().frame.height, 40, "on one line")
+        shoot(app, "conductor-line")
+        line().tap()
+        XCTAssertTrue(text(app, containing: "Where should Conductor live?").waitForExistence(timeout: 5))
+        app.navigationBars["Computers"].buttons.firstMatch.tap()
+        XCTAssertTrue(text(app, containing: offer).waitForExistence(timeout: 5), "Activity still has it")
+        app.terminate()
+        app = launch(["--no-push", "-activeChatID", "k0"] + alsoPaired(mac))
+        drawer()
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(line().exists, "it has done its work")
+        app.terminate()
+
+        app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
+        drawer()
+        XCTAssertTrue(waitUntilHittable(line()))
+        app.buttons["Don't offer this again"].firstMatch.tap()
+        XCTAssertTrue(line().waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["conductor-row"].isHittable, "only the line went")
+        app.terminate()
+        app = launch(["--no-push", "-activeChatID", "k0"] + alsoPaired(mac))
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        app.buttons["conductor-strip"].tap()
+        XCTAssertTrue(app.staticTexts["Working"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(text(app, containing: offer).exists, "nor does Activity offer it")
+    }
+
+    /// A second computer was scanned, which is when this first matters: Addresses asks there and then, once.
+    func testScanningAnotherComputerAsksForOneConductor() throws {
+        let mac = try secondComputer()
+        try call("_scene", aloneScene("PC", "aaaa1111"))
+        try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
+        let app = launch(["--no-push", "--open", "settings", "--offer-linking", "-savedConnections", "<5b5d>",
+                          "--scan", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\", \"machine\": \"bbbb2222\"}"])
+        openAddresses(app)
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "one computer is nothing to ask about")
+        onScreen(app.buttons.matching(identifier: "Scan pairing code")).tap()
+        let ask = app.alerts.firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 15))
+        XCTAssertEqual(ask.label, "Use one Conductor for Mac mini and PC?")
+        shoot(app, "conductor-ask")
+        ask.buttons["Not now"].tap()
+        XCTAssertTrue(ask.waitForNonExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "asked once")
+        XCTAssertTrue(app.navigationBars["Addresses"].exists)
+    }
+
+    /// The same for one typed in by hand, which doesn't switch to it; yes leads to the page where it is set up.
+    func testTypingInAnotherComputerAsksForOneConductor() throws {
+        let mac = try secondComputer()
+        try call("_scene", aloneScene("PC", "aaaa1111"))
+        try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
+        let app = launch(["--no-push", "--open", "settings", "--offer-linking", "-savedConnections", "<5b5d>"])
+        openAddresses(app)
+        onScreen(app.buttons.matching(identifier: "Enter address manually")).tap()
+        let address = app.textFields["https://vision.example.com"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap()
+        address.typeText(mac.absoluteString)
+        app.textFields["Access key"].tap()
+        app.textFields["Access key"].typeText("fake")
+        onScreen(app.buttons.matching(identifier: "Save")).tap()
+        let ask = app.alerts.firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 15))
+        XCTAssertTrue(ask.label.hasPrefix("Use one Conductor for PC and "), ask.label)
+        ask.buttons["Set it up"].tap()
+        XCTAssertTrue(text(app, containing: "Where should Conductor live?").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Conductor"].exists)
     }
 
     /// A Vision from before Conductor: no row, no strip, no switch, and everything else as it was.

@@ -218,6 +218,47 @@ struct ConductorRow: View {
     }
 }
 
+/// Under that row while the app has a computer that Conductor doesn't work on: the way to where it is set up. Looked into or
+/// put away, it is gone for good; Activity keeps its longer word until that is put away too.
+struct ConductorOfferLine: View {
+    @EnvironmentObject private var client: VisionClient
+    @ObservedObject var conductor: ConductorModel
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var still
+    @AppStorage("conductorOfferDone") private var offerDone = false
+    @AppStorage("conductorOfferSeen") private var offerSeen = false
+
+    var body: some View {
+        if !offerDone, !offerSeen, !client.apartFromConductor.isEmpty {
+            HStack(spacing: 4) {
+                Button { conductor.openActivity([.computers]) } label: {
+                    Text("Use one Conductor for all your computers")
+                        .themeFont(.footnote, weight: .medium)
+                        .foregroundStyle(theme.accent ?? .accentColor)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityIdentifier("conductor-offer-line")
+                Button {
+                    withAnimation(still ? nil : .snappy(duration: 0.28)) { offerDone = true }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Don't offer this again")
+            }
+            .padding(.leading, 12)
+            .transition(.opacity)
+        }
+    }
+}
+
 /// "2 need you", in amber.
 private struct NeedsBadge: View {
     let count: Int
@@ -965,8 +1006,8 @@ struct ActivityView: View {
 
     /// Conductor knows one computer and the app has more: once, until it is taken up or put away.
     @ViewBuilder private var offer: some View {
-        let others = client.otherMachines
-        if !offerDone, !others.isEmpty, let state = conductor.state, state.home != nil, !state.isShared {
+        let others = client.apartFromConductor
+        if !offerDone, !others.isEmpty, conductor.state?.unreachable == nil {
             LinkOffer(others: others.map(\.name)) { path.append(.computers) } putAway: {
                 withAnimation(still ? nil : .snappy(duration: 0.28)) { offerDone = true }
             }
@@ -2055,6 +2096,46 @@ private struct LinkOffer: View {
     }
 }
 
+/// Asked where computers are added, right after another one was, which is when it first matters. "Not now" leaves the line in
+/// the drawer and the offer in Activity.
+struct AsksForOneConductor: ViewModifier {
+    @EnvironmentObject private var client: VisionClient
+    @ObservedObject var conductor: ConductorModel
+    @AppStorage("conductorOfferDone") private var offerDone = false
+    @State private var asks = false
+    @State private var opens = false
+
+    /// Not before the new one has said which computer it is, and the one in use how its Conductor stands.
+    private var due: Bool {
+        client.addedComputer && !offerDone && conductor.state?.isShared == false && !client.apartFromConductor.isEmpty
+    }
+
+    func body(content: Content) -> some View {
+        let names = [client.currentConnection?.name].compactMap { $0 } + client.apartFromConductor.map(\.name)
+        let two = names.count == 2
+        content
+            .task(id: due) {
+                guard due else { return }
+                try? await Task.sleep(for: .milliseconds(700))   // the camera, or the page it was typed on, goes first
+                guard !Task.isCancelled else { return }
+                asks = true
+                client.addedComputer = false
+            }
+            .onDisappear { client.addedComputer = false }   // later it would come out of nowhere
+            .alert(two ? "Use one Conductor for \(names.formatted(.list(type: .and)))?" : "Use one Conductor for all your computers?", isPresented: $asks) {
+                Button("Not now", role: .cancel) {}
+                Button("Set it up") { opens = true }
+            } message: {
+                Text("It lives on one of them and works on the other\(two ? "" : "s") too. Every app shows the same one.")
+            }
+            .navigationDestination(isPresented: $opens) {
+                ConductorComputers(conductor: conductor)
+                    .navigationTitle("Conductor")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+    }
+}
+
 /// Which computers Conductor works on. Until they are linked: which one it is to live on, which others it works on, and
 /// what the user agrees to, said before anything is done. After that, how each of them is, and a way to let one go.
 struct ConductorComputers: View {
@@ -2065,6 +2146,8 @@ struct ConductorComputers: View {
     @State private var picked: UUID?
     @State private var without: Set<UUID> = []
     @State private var leaving: ConductorState.Computer?
+    /// The line in the drawer that leads here has done its work.
+    @AppStorage("conductorOfferSeen") private var offerSeen = false
 
     private var computers: [ConductorState.Computer] { conductor.state?.computers ?? [] }
     private var working: Bool { conductor.linking?.isWorking ?? false }
@@ -2106,6 +2189,7 @@ struct ConductorComputers: View {
             }
         }
         .animation(.snappy(duration: 0.28), value: computers.map(\.machine))
+        .onAppear { offerSeen = true }
         .onDisappear { if !working { conductor.linking = nil } }   // read by now
         .alert("Unlink \(leaving?.name ?? "it")?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
                presenting: leaving) { computer in
