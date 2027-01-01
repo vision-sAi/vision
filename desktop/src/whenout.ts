@@ -61,7 +61,16 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
       const grip = el("span", "order-grip", "⋮⋮");
       grip.title = "Drag to change the order";
       const name = el("div", "order-name");
-      name.append(el("span", "order-n", String(i + 1)), el("span", "order-label", plan.label ?? r.provider));
+      // The provider is a small mark of Vision's own (a letter on its colour, every one the same size), not its
+      // name spelled out and not its logo; the words beside it are the login.
+      const full = String(plan.label ?? r.provider), cut = full.indexOf(" · ");
+      const maker = cut >= 0 ? full.slice(0, cut) : full;
+      const mark = el("span", "order-mark", maker.slice(0, 1).toUpperCase());
+      mark.dataset.provider = r.provider;
+      mark.title = maker;
+      const label = el("span", "order-label", cut >= 0 ? full.slice(cut + 3) : full);
+      label.title = full;
+      name.append(el("span", "order-n", String(i + 1)), mark, label);
       if (plan.plan) name.append(el("span", "acct-tag", plan.plan));
       if (plan.bills) {
         const bills = el("span", "acct-tag bills", "Bills you");

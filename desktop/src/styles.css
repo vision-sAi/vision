@@ -1473,6 +1473,11 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .order-name { grid-column: 1 / span 2; grid-row: 1; min-width: 0; height: 24px; padding-right: 56px; display: flex; align-items: center; gap: 5px; font-size: 13px; }
 .order-n { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
 .order-n::after { content: "."; }
+.order-mark { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; font-size: 12px; font-weight: 700; line-height: 1;
+  color: #fff; background: var(--accent); }
+.order-mark[data-provider="claude"] { background: #c96f4f; }
+.order-mark[data-provider="codex"] { background: #1f9d7c; }
+.order-mark[data-provider="grok"] { background: #6b7280; }
 .order-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .order-name .acct-tag { flex: none; padding: 0; border: 0; background: none; color: var(--dim); font-size: 13px; font-weight: inherit; }
 .order-name .acct-tag::before { content: "· "; color: var(--dim); }
@@ -1493,23 +1498,24 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .order-empty { padding: 6px 0; }
 .order-box { padding-top: 4px; padding-bottom: 4px; }
 /* In Settings the order is a table: every plan's name, model, effort and handles share one set of columns. */
-.order-box .order-row { grid-template-columns: 14px minmax(0, 1fr) 128px 100px 20px 24px; column-gap: 8px; row-gap: 1px; padding: 11px 0; }
+.order-box .order-row { grid-template-columns: 14px 26px minmax(0, 1fr) 128px 100px 20px 24px; column-gap: 8px; row-gap: 1px; padding: 11px 0; }
 .order-box .order-name { display: contents; }
 .order-box .order-n { grid-column: 1; grid-row: 1 / span 2; font-size: 13px; }
 .order-box .order-n::after { content: none; }
-.order-box .order-label { grid-column: 2; grid-row: 1 / span 2; font-size: 13px; font-weight: 500; }
+.order-box .order-mark { grid-column: 2; grid-row: 1 / span 2; width: 26px; height: 26px; border-radius: 8px; font-size: 13px; }
+.order-box .order-label { grid-column: 3; grid-row: 1 / span 2; font-size: 13px; font-weight: 500; }
 .order-box .order-label:has(+ .acct-tag) { grid-row: 1; align-self: end; }
-.order-box .order-name .acct-tag { grid-column: 2; grid-row: 2; align-self: start; font-size: 11.5px; }
+.order-box .order-name .acct-tag { grid-column: 3; grid-row: 2; align-self: start; font-size: 11.5px; }
 .order-box .order-name .acct-tag::before { content: none; }
 .order-box .order-name .acct-tag:has(+ .bills) { display: none; }
 .order-box .order-pick { grid-row: 1 / span 2; height: 32px; border-color: transparent; background-color: color-mix(in srgb, var(--text) 7%, transparent); }
 .order-box .order-pick:hover { border-color: transparent; background-color: color-mix(in srgb, var(--text) 11%, transparent); }
 .order-box .order-pick:focus-visible { border-color: var(--accent); }
-.order-box .order-picks .order-pick:first-child { grid-column: 3; }
-.order-box .order-picks .order-pick + .order-pick { grid-column: 4; }
-.order-box .order-grip { grid-column: 5; grid-row: 1 / span 2; margin: 0; width: 20px; }
-.order-box .order-remove { grid-column: 6; grid-row: 1 / span 2; }
-.order-box .order-add { width: auto; align-self: flex-start; field-sizing: content; height: 28px; margin: 6px 0 8px 14px; padding: 0 8px; border-color: transparent; background: none; color: var(--accent); font-weight: 500; }
+.order-box .order-picks .order-pick:first-child { grid-column: 4; }
+.order-box .order-picks .order-pick + .order-pick { grid-column: 5; }
+.order-box .order-grip { grid-column: 6; grid-row: 1 / span 2; margin: 0; width: 20px; }
+.order-box .order-remove { grid-column: 7; grid-row: 1 / span 2; }
+.order-box .order-add { width: auto; align-self: flex-start; field-sizing: content; height: 28px; margin: 6px 0 8px 48px; padding: 0 8px 0 0; border-color: transparent; background: none; color: var(--accent); font-weight: 500; }
 .order-box .order-add:hover { border-color: transparent; background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .when-out-switch.off { opacity: 0.55; }
 .when-out-switch.off .toggle { cursor: default; }
