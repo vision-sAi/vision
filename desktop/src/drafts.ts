@@ -88,3 +88,9 @@ function load() {
 
 load();
 window.addEventListener("pagehide", flush);
+window.addEventListener("vision-web-signout", () => {
+  clearTimeout(timer);
+  timer = 0;
+  kept.clear();
+  written = "{}"; // pagehide must not write the previous user's drafts back after sign-out
+});

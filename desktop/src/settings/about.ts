@@ -1,9 +1,7 @@
 // About: which versions are running, and updating them: this app (from GitHub's releases), Vision on the
 // computer (`vision upgrade`, run from here when that computer is this one) and the provider CLIs there.
 
-import { getVersion } from "@tauri-apps/api/app";
-import { invoke } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { getVersion, invoke, openUrl } from "../platform";
 import { icon } from "../icons";
 import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
@@ -47,6 +45,7 @@ function liveRow(label: string, hint: string, control: HTMLElement): [HTMLElemen
 
 /** This app: its version, and a look for a newer one (installed in place where the app updates itself). */
 function appSection(version: string, kind: string, host: SettingsHost): HTMLElement {
+  if (kind === "web") return section("This website", setRow(`Vision web ${version}`, "Updates with the Vision installation hosting this website.", el("span")));
   const button = el("button", "chip-btn bordered", "Check for updates") as HTMLButtonElement;
   const [row, hint] = liveRow(`Vision desktop ${version}`, kind === "dev" ? "A development build. Updates come with releases." : "", button);
   if (kind === "dev") { button.remove(); return section("This app", row); }

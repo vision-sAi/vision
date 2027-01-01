@@ -1,8 +1,7 @@
 // Links in a reply: a web address opens in the browser, a file on the Vision computer opens here. A link
 // followed in this window would replace the whole app, so every click on one ends up in `follow`.
 
-import { invoke } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke, isDesktop, openUrl } from "./platform";
 import * as devices from "./devices";
 import { el, loadPicture, showPicture } from "./render";
 
@@ -40,7 +39,7 @@ export async function follow(a: HTMLAnchorElement, host: Host) {
     const src = await loadPicture(path);
     if (src) return showPicture(src, a.textContent ?? "");
   }
-  if (!host.here()) return host.toast(`That file is on ${host.computer() || "the other computer"}: ${path}`);
+  if (isDesktop && !host.here()) return host.toast(`That file is on ${host.computer() || "the other computer"}: ${path}`);
   await invoke("open_file", { path }).catch((err) => host.toast(`${nameOf(path)}: ${err}`));
 }
 

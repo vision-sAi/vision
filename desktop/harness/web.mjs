@@ -1,0 +1,185 @@
+// A real browser, gateway and two fake Vision machines. No Tauri shim or model subscription.
+// Run with VISION_TEST_PYTHON pointing to a Python with the web and test dependencies.
+import { spawn, execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, existsSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+
+const root = resolve(fileURLToPath(new URL("..", import.meta.url)), "..");
+const desktop = join(root, "desktop");
+const scratch = mkdtempSync(join(tmpdir(), "vision-web-browser-"));
+const out = join(desktop, "harness/out");
+mkdirSync(out, { recursive: true });
+const python = process.env.VISION_TEST_PYTHON || "python3";
+const browser = process.env.CHROME || ["helium", "chromium", "google-chrome"].find((name) => spawnSync("which", [name]).status === 0);
+if (!browser) throw new Error("Set CHROME to a Chromium browser.");
+execFileSync("npm", ["run", "build:web"], { cwd: desktop, stdio: "inherit" });
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const fixture = spawn(python, ["tests/web_fixture.py"], { cwd: root, env: { ...process.env, PYTHONPATH: root }, stdio: ["ignore", "pipe", "pipe"] });
+let fixtureOutput = "", fixtureErrors = "";
+fixture.stdout.on("data", (data) => { fixtureOutput += data; });
+fixture.stderr.on("data", (data) => { fixtureErrors += data; });
+let chrome;
+let inspected;
+const connections = [];
+
+async function until(fn, label, seconds = 12) {
+  const limit = Date.now() + seconds * 1000;
+  while (Date.now() < limit) { if (await fn()) return; await pause(50); }
+  throw new Error(`Timed out: ${label}`);
+}
+
+async function page(url) {
+  const socket = new WebSocket(url);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  connections.push(socket);
+  let next = 0;
+  const pending = new Map();
+  const errors = [];
+  socket.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    if (message.id) {
+      const call = pending.get(message.id);
+      pending.delete(message.id);
+      if (message.error) call?.reject(new Error(JSON.stringify(message.error))); else call?.resolve(message.result);
+    } else if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
+  };
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++next;
+    pending.set(id, { resolve, reject });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async (expression) => {
+    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    return result.result?.value;
+  };
+  const wait = (expression, label = expression) => until(() => evaluate(expression), label);
+  const click = async (selector) => {
+    const point = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x: r.x + r.width/2, y:r.y + r.height/2}; })()`);
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
+  };
+  await send("Runtime.enable");
+  await send("Page.enable");
+  return { send, evaluate, wait, click, errors };
+}
+
+try {
+  await until(() => fixtureOutput.includes("\n") || fixture.exitCode !== null, "fixture startup");
+  if (fixture.exitCode !== null) throw new Error(fixtureErrors);
+  const sites = JSON.parse(fixtureOutput.trim().split("\n")[0]);
+  const profile = join(scratch, "profile");
+  chrome = spawn(browser, ["--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--disable-gpu",
+    "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--window-size=1280,900", "about:blank"], { stdio: "ignore" });
+  await until(() => existsSync(join(profile, "DevToolsActivePort")), "browser startup");
+  const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const first = await page(targets.find((p) => p.type === "page").webSocketDebuggerUrl);
+  inspected = first;
+  await first.send("Page.navigate", { url: sites.url });
+  await first.wait('document.querySelector("#web-key") && !document.querySelector("#web-login button").disabled');
+  await first.evaluate('document.querySelector("#web-key").value = "wrong"; document.querySelector("#web-login").requestSubmit()');
+  await first.wait('!document.querySelector("#web-login-error").hidden');
+  await first.evaluate(`document.querySelector("#web-key").value = ${JSON.stringify(sites.key)}; document.querySelector("#web-login").requestSubmit()`);
+  await first.wait('document.querySelector("#pair") && !document.querySelector("#pair").hidden');
+  console.log("PASS sign-in and first pairing screen");
+  await first.evaluate(`document.querySelector("#pair-url").value = ${JSON.stringify(JSON.stringify({ url: sites.first, token: "first-key", name: "First" }))}; document.querySelector("#pair-form").requestSubmit()`);
+  await first.wait('document.querySelector("#machine").textContent === "First" && document.querySelector("#conn").classList.contains("online")');
+  const message = (p, text) => p.evaluate(`document.querySelector("#input").value = ${JSON.stringify(text)}; document.querySelector("#input").dispatchEvent(new Event("input", {bubbles:true})); document.querySelector("#composer").requestSubmit()`);
+  await first.wait('document.querySelector("#chat-title").textContent.includes("First")');
+  await message(first, "Hello browser");
+  await first.wait('document.querySelector("#transcript").textContent.includes("First heard: Hello browser")');
+  console.log("PASS real WebSocket chat and streaming response");
+
+  await first.click("#computer");
+  await first.wait('[...document.querySelectorAll("#popover button")].some(b => b.textContent.includes("Add a computer"))');
+  await first.evaluate('[...document.querySelectorAll("#popover button")].find(b => b.textContent.includes("Add a computer")).click()');
+  await first.wait('document.querySelector(".set-add input")');
+  await first.evaluate(`document.querySelector(".set-add input").value = ${JSON.stringify(JSON.stringify({ url: sites.second, token: "second-key", name: "Second" }))}; [...document.querySelectorAll("#settings button")].find(b => b.textContent === "Connect").click()`);
+  await first.wait('document.querySelector("#machine").textContent === "Second"');
+  await first.evaluate('document.querySelector("#settings").hidden = true');
+  await message(first, "Hello second");
+  await first.wait('document.querySelector("#transcript").textContent.includes("Second heard: Hello second")');
+  assert.equal(await first.evaluate('document.querySelector("#transcript").textContent.includes("First heard:")'), false);
+  console.log("PASS saved-machine switching and isolated histories");
+
+  const target = await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(sites.url)}`, { method: "PUT" })).json();
+  const second = await page(target.webSocketDebuggerUrl);
+  await second.wait('document.querySelector("#machine")?.textContent === "First"');
+  await message(second, "Other tab");
+  await second.wait('document.querySelector("#transcript").textContent.includes("First heard: Other tab")');
+  assert.equal(await first.evaluate('document.querySelector("#machine").textContent'), "Second");
+  await first.send("Page.reload");
+  await first.wait('document.querySelector("#machine")?.textContent === "Second"');
+  console.log("PASS independent tabs and saved selection after reload");
+
+  await first.evaluate('(() => { const data = new DataTransfer(); data.items.add(new File(["browser upload"], "browser-note.txt", {type:"text/plain"})); const input=document.querySelector("#file"); input.files=data.files; input.dispatchEvent(new Event("change", {bubbles:true})); })()');
+  await until(async () => (await (await fetch(sites.second + "/__state", { headers: { Authorization: "Bearer second-key" } })).json()).uploads.some((f) => f.name === "browser-note.txt"), "file upload");
+  await message(first, "With a file");
+  await first.wait('document.querySelector("#transcript").textContent.includes("Second heard: With a file")');
+  const state = await (await fetch(sites.second + "/__state", { headers: { Authorization: "Bearer second-key" } })).json();
+  assert(state.messages.some((m) => m.text === "With a file" && m.images?.includes("/tmp/browser-note.txt")));
+  console.log("PASS browser file upload attached to a message");
+
+  await first.click("#mic");
+  await first.wait('document.querySelector("#input").value.includes("A browser dictation")');
+  await first.click("#mic");
+  await first.wait('!document.querySelector("#mic").classList.contains("live")');
+  const voiced = await (await fetch(sites.second + "/__state", { headers: { Authorization: "Bearer second-key" } })).json();
+  assert(voiced.uploads.some((f) => f.name === "speech.wav" && f.wav && f.size > 44));
+  console.log("PASS browser microphone and WAV transcription");
+
+  await fetch(sites.second + "/__close", { method: "POST", headers: { Authorization: "Bearer second-key" } });
+  await first.wait('document.querySelector("#conn").classList.contains("offline")');
+  await first.wait('document.querySelector("#conn").classList.contains("online")');
+  await message(first, "After reconnect");
+  await first.wait('document.querySelector("#transcript").textContent.includes("Second heard: After reconnect")');
+  console.log("PASS reconnect and resume chat");
+
+  await first.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: scratch });
+  await message(first, "[Report](/tmp/report.txt)");
+  await first.wait('document.querySelector("#transcript a[data-file]")');
+  await first.evaluate('[...document.querySelectorAll("#transcript a[data-file]")].at(-1).click()');
+  await until(() => existsSync(join(scratch, "report.txt")), "file download");
+  assert.match(readFileSync(join(scratch, "report.txt"), "utf8"), /Second/);
+  console.log("PASS linked file download");
+
+  // Forgotten in one tab, a computer isn't quietly swapped for another in the tab still showing it.
+  const row = (await first.evaluate('fetch("/web/computers").then((r) => r.json())')).find((c) => c.name === "First");
+  await first.evaluate(`fetch("/web/computers/${row.id}", { method: "DELETE", headers: { "X-Vision-Web": "1" } })`);
+  await second.wait('!document.querySelector("#pair").hidden && document.querySelector("#pair-error").textContent.includes("removed")');
+  assert.equal(await second.evaluate('document.querySelector("#machine").textContent'), "First");
+  console.log("PASS removing a computer another tab is using");
+
+  const image = await first.send("Page.captureScreenshot", { format: "png" });
+  writeFileSync(join(out, "web-chat.png"), Buffer.from(image.data, "base64"));
+  assert.deepEqual(first.errors, []);
+  assert.deepEqual(second.errors, []);
+  assert.equal(await first.evaluate('JSON.stringify(localStorage).includes("second-key") || document.cookie.includes("vision_web_session")'), false);
+  await first.evaluate('document.querySelector("#input").value = "private unsent draft"; document.querySelector("#input").dispatchEvent(new Event("input", {bubbles:true})); document.querySelector("[data-action=settings]").click()');
+  await first.wait('[...document.querySelectorAll("#settings button")].some(b => b.textContent === "General")');
+  await first.evaluate('[...document.querySelectorAll("#settings button")].find(b => b.textContent === "General").click()');
+  await first.wait('[...document.querySelectorAll("#settings button")].some(b => b.textContent === "Sign out")');
+  await first.evaluate('[...document.querySelectorAll("#settings button")].find(b => b.textContent === "Sign out").click()');
+  await first.wait('document.querySelector("#web-key")');
+  await second.wait('document.querySelector("#web-key")');
+  assert.equal(await first.evaluate('localStorage.getItem("unsent")'), null);
+  console.log("PASS HttpOnly session, logout, and no unhandled browser errors");
+} catch (error) {
+  if (inspected) {
+    console.error("Browser errors:", inspected.errors);
+    writeFileSync(join(out, "web-failed.html"), await inspected.evaluate("document.documentElement.outerHTML"));
+    const shot = await inspected.send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(join(out, "web-failed.png"), Buffer.from(shot.data, "base64"));
+  }
+  throw error;
+} finally {
+  for (const socket of connections) socket.close();
+  chrome?.kill("SIGTERM");
+  fixture.kill("SIGTERM");
+  await pause(500);
+  rmSync(scratch, { recursive: true, force: true });
+}

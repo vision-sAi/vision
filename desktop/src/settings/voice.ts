@@ -1,6 +1,7 @@
 // Voice: setting it up where it isn't yet, then Vision speaking its replies, which voice, how fast.
 
 import * as devices from "../devices";
+import { isDesktop } from "../platform";
 import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
 import { refresh } from "./index";
@@ -35,7 +36,7 @@ export const page: Page = {
   icon: "Volume2",
   async build(body, host) {
     drawProgress = drawModel = null;
-    if (document.documentElement.dataset.os === "windows") {
+    if (isDesktop && document.documentElement.dataset.os === "windows") {
       const engine = localStorage.getItem("dictation-engine") ?? "whisper";
       const hint = (value: string) => value === "claude"
         ? "Claude Code sends audio from this PC's default mic to Anthropic."

@@ -1,7 +1,7 @@
 // Notifications: which kinds the desktop shows, a sound, quiet hours, and the system's permission. main.ts
 // asks `allowed(kind)` before each one; the sidebar badge and the tray keep counting whatever is muted.
 
-import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import { isPermissionGranted, requestPermission, sendNotification, isDesktop } from "../platform";
 import { el } from "../render";
 import type { Page, SettingsHost } from "./index";
 import { refresh } from "./index";
@@ -57,6 +57,7 @@ export const page: Page = {
   label: "Notifications",
   icon: "Bell",
   async build(body, host) {
+    if (!isDesktop) body.append(el("p", "dim small", "Browser notifications work while this tab is open. Your work continues on the connected computer after you close it."));
     const p = prefs();
     body.append(section("Notify me about", ...KINDS.filter(([kind]) => kind !== "conductor" || host.conductor()).map(([kind, label, hint]) => {
       const row = setRow(label, hint, toggle(!p.off.includes(kind), (on) =>
@@ -116,6 +117,7 @@ export const page: Page = {
 };
 
 function blocked(host: SettingsHost) {
+  if (!isDesktop) { host.toast("Allow notifications for this website in your browser's site settings."); return; }
   host.toast(isMac() ? "Notifications are off for Vision: turn them on in System Settings › Notifications."
     : "Notifications are off for Vision in the system's settings.");
 }

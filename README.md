@@ -133,6 +133,9 @@ Everything else, including the voice pipeline, the router, provider details and 
 
 All are clients of `vision serve` on your machine; the conversations run there. (The phones can also run small models of their own.)
 
+- **Browser.** Open your `vision serve` address and sign in with its pairing key. The shared desktop interface
+  supports saved computers, chat, files and voice. `vision web` hosts just the website and connections to other
+  machines, with optional Docker packaging for a homelab. See [docs/browser.md](docs/browser.md).
 - **iPhone.** Vision Remote, in `ios/`: chat, dictation, live voice calls and notifications. It isn't on the
   App Store; build it onto your phone under your own Apple team, as [ios/README.md](ios/README.md) explains.
 - **Android.** In `android/`, newer and smaller so far: chat, question forms, model switching, photos and files,
@@ -172,8 +175,9 @@ Config lives in `~/.config/vision/config.toml`, written with commented defaults 
 
 The model's thinking happens wherever your chosen brain runs (Anthropic, OpenAI, xAI, or your own
 model server). Speech recognition and the voice run on your machine, and nothing else leaves it
-unless you turn on the weather, web search, or `vision serve`. `vision serve` needs a bearer token for
-every request; put it behind Tailscale or a similar private network rather than the open internet.
+unless you turn on the weather, web search, or `vision serve`. The apps' requests need a
+bearer token, and a browser signs in with a key first; put both behind Tailscale or a similar private
+network rather than the open internet ([browser guide](docs/browser.md)).
 
 ## Contributing
 

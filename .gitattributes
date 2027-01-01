@@ -1,0 +1,2 @@
+# Built from desktop/ by `npm run build:web` (docs/browser.md).
+vision/web_assets/** linguist-generated=true -diff
