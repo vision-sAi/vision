@@ -1,15 +1,17 @@
-// Accounts: the logins and API keys each provider runs on (several where it can have them), which one a new chat
-// starts on, and adding another: a sign-in in the browser, or a pasted key. Then the plans' usage and the
+// Accounts: the logins and API keys each provider runs on (several where it can have them; which one a new chat
+// starts on is in New chats), and adding another: a sign-in in the browser, or a pasted key. Then the plans' usage and the
 // subscriptions' own install and sign-in.
 
 import { openUrl } from "../platform";
 import { icon } from "../icons";
 import { Json, el } from "../render";
+import { accountName } from "../secret";
 import { subscriptions } from "../setup";
 import * as usage from "../usage";
 import type { Page, SettingsHost } from "./index";
 import { closeSettings, refresh } from "./index";
-import { section, setRow } from "./ui";
+import { NO_PLAN, orderList } from "../whenout";
+import { section, setRow, toggle } from "./ui";
 
 /** Whose key a pasted one is, by its prefix, as the computer will file it (vision/accounts.py KEY_SHAPES). */
 const KEY_SHAPES: [string, string][] = [
@@ -39,7 +41,7 @@ function about(a: Json): string {
 
 function accountRow(host: SettingsHost, p: Json, a: Json): HTMLElement {
   const name = el("div", "acct-name");
-  name.append(el("span", "", a.label));
+  name.append(accountName(String(a.label ?? a.id)));
   if (a.plan) name.append(el("span", "acct-tag", a.plan));
   const hint = el("div", "dim small", about(a));
   const text = el("div", "set-text");
@@ -54,20 +56,6 @@ function accountRow(host: SettingsHost, p: Json, a: Json): HTMLElement {
       catch (e) { host.toast(String(e)); }
     };
     side.append(remove);
-  }
-  if (a.default) {
-    const tick = el("span", "acct-on");
-    tick.title = "New chats start on this one";
-    tick.append(icon("Check", 18));
-    side.append(tick);
-  } else if (a.kind !== "none") {
-    const use = el("button", "chip-btn bordered", "Use");
-    use.title = "Start new chats on this one";
-    use.onclick = async () => {
-      try { await host.http("POST", "accounts/default", undefined, { provider: p.provider, account: a.id }); refresh("accounts"); }
-      catch (e) { host.toast(String(e)); }
-    };
-    side.append(use);
   }
   const row = el("div", "set-row acct-row");
   row.append(text, side);
@@ -150,6 +138,39 @@ function keySection(host: SettingsHost): HTMLElement {
   return box;
 }
 
+/** Usage: how much is used, and one switch that says what happens when it runs out, in one sentence of its own,
+ * with the accounts to carry on with under it, once it is on, in the order to try them. */
+function whenOut(host: SettingsHost, view: Json, first: HTMLElement): HTMLElement {
+  const box = section("Usage");
+  box.classList.add("when-out");
+  const set = async (body: Json, redraw = false) => {
+    try { view = await host.http("POST", "usage_order", undefined, body); } catch (e) { host.toast(String(e)); }
+    if (redraw) draw();
+  };
+  const draw = () => {
+    box.replaceChildren(el("h3", "", "Usage"), first);
+    const flip = toggle(!!view.on && !!view.can, (on) => { void set({ on }, true); });
+    const hint = view.can ? "Chats and their agents carry on with the next one below. They don't wait for the reset." : `${NO_PLAN}. Add one above.`;
+    const row = setRow("Use another account when usage runs out", hint, flip);
+    row.classList.add("when-out-switch");
+    if (!view.can) { row.classList.add("off"); (flip as HTMLButtonElement).disabled = true; }
+    box.append(row);
+    if (!view.on || !view.can) return;
+    const order = el("div", "set-row order-box");
+    order.append(orderList(view, view.rows ?? [], (rows) => { void set({ rows }); }));
+    box.append(order);
+    const note = el("div", "set-note", "Tried from the top. A chat's own choice is in its model menu.");
+    if (!view.automatic) {
+      const auto = el("button", "link-btn", "Work the order out for me");
+      auto.onclick = () => { void set({ automatic: true }, true); };
+      note.append(" ", auto);
+    }
+    box.append(note);
+  };
+  draw();
+  return box;
+}
+
 export const page: Page = {
   id: "accounts",
   label: "Accounts",
@@ -164,14 +185,17 @@ export const page: Page = {
     }
     if (data) {
       if ((data.providers ?? []).some((p: Json) => (p.accounts ?? []).length > 1)) {
-        body.append(el("div", "set-note", "New chats start on the ticked one. A chat's own is picked in its model menu."));
+        body.append(el("div", "set-note", "Which one new chats start on is in Settings › New chats."));
       }
       body.append(keySection(host));
     }
 
     const showUsage = el("button", "chip-btn bordered", "Show…");
     showUsage.onclick = () => usage.open();
-    body.append(section("Usage", setRow("Subscription usage", "How much of each plan's session and week is used, and when they reset.", showUsage)));
+    const used = setRow("Subscription usage", "How much of each plan's session and week is used, and when they reset.", showUsage);
+    // (A computer whose Vision is older has no order to give: the section is then the one row.)
+    const order: Json | null = data ? await host.http("GET", "usage_order").catch(() => null) : null;
+    body.append(order ? whenOut(host, order, used) : section("Usage", used));
     if (host.local()) {
       const manage = el("button", "chip-btn bordered", "Manage…");
       manage.onclick = () => { closeSettings(); subscriptions(false); };

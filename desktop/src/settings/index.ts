@@ -61,7 +61,8 @@ export interface SettingsHost {
   readConductor(): Promise<void>;
   applyAppearance(): void;
   /** The model picker the composer uses, anchored to `anchor`. */
-  modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => Promise<Json>, pick: (model: string, effort: string, label: string) => void): void;
+  modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => Promise<Json>, pick: (model: string, effort: string, label: string) => void,
+    logins?: { can(provider: string): boolean; pick(provider: string, account: string): void; moved(model: string, effort: string, apply: () => void): void; manage(): void; whose: string }): void;
   modelLabel(data: Json, model: string, effort: string): string;
   /** The default model or folder changed: an empty draft picks it up. */
   defaultsChanged(): void;

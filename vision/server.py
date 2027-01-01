@@ -812,6 +812,10 @@ class Chat:
         self._alone_text = ""  # a scout's goal, sent as its first turn (Hub.checkin): nobody is there to ask
         self._project_prompt = ""  # …and what its brain is told about it every turn
         self.auto_steps = 0  # thread (or agent) reports run here since the user last said anything (projects.AUTO_STEPS)
+        out = (restored or {}).get("when_out") or {}
+        self.when_out = str(out.get("mode") or "")  # what it does when its plan runs out: "" (as Settings has it), wait, default, custom
+        self.out_rows: list[dict] = list(out.get("rows") or [])  # …and a custom one's own order (usageorder.py)
+        self._tried_plans: set = set()  # the plans it has moved off since the user last spoke
         self.spoke_at = float((restored or {}).get("spoke") or 0)  # when the user last did: agents that ended before it leave the card
         self._call_until = 0.0  # a call is taken to be on until then: a while after the last thing said on one
         self.retry_at = 0.0
@@ -1166,6 +1170,7 @@ class Chat:
             "model_id": self.brain.cfg.model,
             "effort": self.brain.cfg.effort or "",
             "account": chat_account(self.brain),  # the login or key it runs on (accounts.py); None where there is none to name
+            "when_out": {"mode": self.when_out, "rows": self.out_rows},  # its own say on a used-up plan ("": as Settings has it)
             "mode": self.brain.cfg.mode,  # auto or plan; approving a plan turns a plan chat to auto, as in the terminal
             "workdir": self.workdir,
             "folder": tilde(self.workdir),  # the same, as the phone shows it
@@ -1506,6 +1511,77 @@ class Chat:
             for text in texts:
                 self._transcript.extend(_turn_entries(text, "", UNSENT, "", [], []))
 
+    OUT_ASK_S = 90.0  # with someone there: how long the form about a used-up plan waits before the chat moves by its order
+
+    def set_when_out(self, mode: str, rows: list | None = None) -> None:
+        """What this chat does when its plan runs out: wait, default (the order in Settings), custom (`rows`), or ""
+        to follow Settings again."""
+        from vision import usageorder
+
+        self.when_out = mode if mode in usageorder.MODES else ""
+        if rows is not None:
+            self.out_rows = usageorder.clean(rows)
+        if self.journal:
+            self.journal.append("when_out", mode=self.when_out, rows=self.out_rows)
+        self.hub.post(self.summary())
+
+    async def _next_plan(self) -> dict | None:
+        """The plan this chat carries on with now that the one it is on ran out, None when it waits."""
+        from vision import usageorder
+
+        rows = await asyncio.to_thread(usageorder.rows_for, self.hub.cfg, self.when_out, self.out_rows, self.brain.provider)
+        return usageorder.next_row(rows, self.brain.provider, self.cfg.brain.account, self._tried_plans | self.hub.plans_out())
+
+    async def _move_to(self, row: dict) -> bool:
+        """Carry on with another plan: its account, and the model and effort its row names. False when that very account
+        can't be had: never on another one of its provider, which may be a key that bills."""
+        from vision import accounts, usageorder
+
+        provider = self.brain.provider
+        self._tried_plans.add((provider, accounts.resolve(provider, self.cfg.brain.account) if accounts.supported(provider) else ""))
+        model = usageorder.model_of(row, provider, self.cfg.brain.model)
+        effort = row.get("effort") or None
+        if row["provider"] == provider:
+            moved = await self.switch_account(row.get("account") or "", during_turn=True)
+            if moved and (model != self.cfg.brain.model or (effort and effort != self.cfg.brain.effort)):
+                await self.switch_model(model, effort, during_turn=True)
+            return moved
+        account = row.get("account") or ""
+        if account and accounts.supported(row["provider"]) and accounts.resolve(row["provider"], account) != account:
+            return False  # signed out of since the order was read
+        return await self.switch_model(model, effort, during_turn=True, account=account)
+
+    async def go_elsewhere(self, asked: bool = False) -> None:
+        """Waiting for its plan's reset, and now told to use another plan instead: it goes on there at once. Not where the
+        user picked the wait in the form, unless they ask for this chat itself (`asked`)."""
+        from vision import carry
+
+        def waits() -> bool:
+            return (self.carry is not None and self.carry.why == carry.LIMIT and (asked or not self.carry.chosen)
+                    and not (self.busy or self.closed or self.hub.restarting))
+
+        row = await self._next_plan() if waits() else None
+        if row is None or not waits():
+            return
+        who, moved = self._plan_name(), False
+        self.busy = True  # nothing may start in this chat meanwhile
+        try:
+            moved = await self._move_to(row)
+            if moved and self.carry is not None:
+                self.mark(f"{who} is out of usage. Carrying on with {row['label']}.")
+        finally:
+            self.busy = False
+            self.hub.post(self.summary())
+            self.go_on(moved=moved)
+            self.hub.maybe_restart()
+
+    def _plan_name(self) -> str:
+        from vision import accounts
+        from vision.models import provider_label
+
+        provider = self.brain.provider
+        return accounts.describe(provider, self.cfg.brain.account)["label"] if accounts.supported(provider) else provider_label(provider)
+
     def pick_for_limit(self, how: str, which: str, effort: str | None = None) -> bool:
         """A model or an account picked from the menu while the form about the used-up plan is open answers it."""
         from vision import accounts
@@ -1542,8 +1618,7 @@ class Chat:
         except to the providers `[brain] failover` lists; `failover = "off"` waits for nothing unasked either."""
         from dataclasses import replace
 
-        from vision import accounts, carry, failover
-        from vision.models import provider_label
+        from vision import carry, failover
 
         begun = self._had_begun(text)
         if self.carry is not None:  # a message sent while it waits: the plan is still spent, so this waits with it
@@ -1566,6 +1641,7 @@ class Chat:
                 return ""
             kept.text, kept.begun = "", False  # what is queued behind it waits all the same
         back = await asyncio.to_thread(failover.back_at, self.brain, self._turn_error)
+        self.hub.plan_out(provider, self.cfg.brain.account, back)
         kept.at = carry.next_try(back, kept.tries, now)
         if kept.spent():
             self._hand_back(carry.NO_USAGE)
@@ -1588,10 +1664,10 @@ class Chat:
             return self._user_stopped
 
         others = [] if setting == "off" else await asyncio.to_thread(failover.candidates, self.cfg, provider, self._tried)
-        who = accounts.describe(provider, self.cfg.brain.account)["label"] if accounts.supported(provider) else provider_label(provider)
+        who = self._plan_name()
         if off():
             return ""
-        if isinstance(setting, list) and others:
+        if isinstance(setting, list) and others and self.when_out != "wait":  # this chat's own say comes before the config's list
             self._tried.add(provider)
             moved = await self.switch_model(others[0][0], None, during_turn=True)
             if off():
@@ -1605,19 +1681,38 @@ class Chat:
             logins = await asyncio.to_thread(failover.other_accounts, provider, self.cfg.brain.account)
         if off():
             return ""
+        row = await self._next_plan()
+        if off():
+            return ""
         if again and unasked:
+            if row is not None and not kept.chosen and await self._move_to(row):  # it has been told to use another since it began to wait
+                if off():
+                    return ""
+                self.mark(f"{who} is out of usage. Carrying on with {row['label']}.")
+                return self._take(kept, moved=True)
             self.mark(f"{'Out' if settled else 'Still out'} of usage. {until}")
             return ""
-        form, picks = failover.limit_question(who, back, logins, others)
+        form, picks = failover.limit_question(who, back, logins, others, row and f"With no answer in {self.OUT_ASK_S:.0f} seconds it carries on with {row['label']}." or "")
         answers = self._limit_pick = None
-        if not any(item[2] or item[3] for item in self._pending):  # something said on a call is waiting: no form in its way
+        # Its order (usageorder.py): with nobody there (a scheduled prompt, a turn of Vision's own, no app open) it moves at
+        # once; with someone there the form is asked first, and the chat moves when it goes unanswered.
+        away = row is not None and bool(push_title or self._turn_note or not self.hub.clients)
+        asked_at = time.time()
+        if not away and not any(item[2] or item[3] for item in self._pending):  # something said on a call is waiting: no form in its way
             self._asking_limit = True
             self.hub.maybe_restart()  # one that was only waiting for this reply needn't wait for the form
             try:
-                answers = await self.ask_user([form])
+                answers = await self.ask_user([form], self.OUT_ASK_S if row is not None else None)
             finally:
                 self._asking_limit = False
         how, which, words = failover.limit_answer(answers, form, picks)
+        unanswered = row is not None and not how and not self._limit_pick and not words and (away or time.time() - asked_at >= self.OUT_ASK_S - 1)
+        if unanswered and not off():
+            if await self._move_to(row):
+                if off():
+                    return ""
+                self.mark(f"{who} is out of usage. Carrying on with {row['label']}.")
+                return self._take(kept, moved=True)
         effort = None
         if self._limit_pick:
             how, which, effort = self._limit_pick
@@ -1864,7 +1959,9 @@ class Chat:
         else:
             asyncio.ensure_future(self.switch_model(model, effort))
 
-    async def switch_model(self, model: str, effort: str | None, *, during_turn=False) -> bool:
+    async def switch_model(self, model: str, effort: str | None, *, during_turn=False, account: str = "") -> bool:
+        """Run this chat on another model from the next turn on; one of another provider runs on `account` there, or on
+        that provider's default."""
         from vision.cli import _effort_word, _model_label, _switch_model
 
         if not model:
@@ -1884,7 +1981,7 @@ class Chat:
                 return False
             self.brain, _detail = await loop.run_in_executor(
                 None, lambda: _switch_model(self.cfg, self.brain, model, voice_mode=False, effort=effort or None,
-                                            history=history)
+                                            history=history, account=account)
             )
             warm_soon(self.brain)  # the process for the new pick boots while the next message is being typed
             self.conversation.agent = self.brain
@@ -1963,7 +2060,7 @@ class Chat:
                 if not was_busy:
                     self.go_on(moved=switched and picked)
 
-    async def ask_user(self, questions: list[dict]) -> dict | None:
+    async def ask_user(self, questions: list[dict], wait: float | None = None) -> dict | None:
         """Put a form to the user between turns (the one a turn's AskUserQuestion shows) and wait for
         the answers; None when it was dismissed or nobody answered in time."""
         fut: Future = Future()
@@ -1975,7 +2072,7 @@ class Chat:
         self.hub.post(self.summary())
         answers = None
         try:
-            answers = await asyncio.get_running_loop().run_in_executor(None, lambda: fut.result(timeout=QUESTION_TIMEOUT_S))
+            answers = await asyncio.get_running_loop().run_in_executor(None, lambda: fut.result(timeout=wait or QUESTION_TIMEOUT_S))
         except Exception:  # noqa: BLE001  (nobody answered)
             answers = None
         finally:
@@ -2296,6 +2393,7 @@ class Chat:
             self.set_goal(goals.Goal(wanted))
         if note is None or standing:
             self.auto_steps, self.spoke_at = 0, self.updated
+            self._tried_plans = set()  # their word: every plan may be tried again when one runs out
         if note is None:
             self._title_turns += 1
         if not self.title:
@@ -3088,6 +3186,8 @@ class Hub:
         from vision.crew import Crews
 
         self.crews = Crews(self)  # the ordinary chats' agents
+        self._plans_out: dict[tuple[str, str], float] = {}  # the plans known to be out of usage, and until when (usageorder.py)
+        self._moving: set[asyncio.Task] = set()  # chats on their way to another plan (use_other_plans)
         self._moods: dict[str, str] = {}  # project id → the mood its scout was last shown in
         self._titled: set[tuple[str, str]] = set()  # (project, goal) a title was asked for (title_soon)
         self._starting_scouts: set[str] = set()  # project ids reserved while opening a chat or reading changes
@@ -3604,6 +3704,18 @@ class Hub:
         chat = self.chats.get(task.get("chat") or "")
         return None if chat is None or getattr(chat, "closed", False) else chat
 
+    def plan_out(self, provider: str, account: str, back: float = 0) -> None:
+        """A chat ran out on this plan: until its reset (a quarter of an hour when nobody knows it) nothing is moved to it."""
+        from vision import accounts
+
+        key = (provider, accounts.resolve(provider, account) if accounts.supported(provider) else "")
+        self._plans_out[key] = back if back > time.time() else time.time() + 900
+
+    def plans_out(self) -> set:
+        """The plans out of usage right now, as chats and agents found them."""
+        now = time.time()
+        return {k for k, at in list(self._plans_out.items()) if at > now} | {k[:2] for k, at in list(self.crews.limits.until.items()) if at > now and not k[2]}
+
     def scheduled_view(self, chat_id: str) -> list[dict]:
         """The prompts that run in a chat by the clock, as its row and header show them: [{id, title, words, next}], the
         soonest first."""
@@ -3947,11 +4059,21 @@ class Hub:
                 chat.carry_on()
                 return
 
+    def use_other_plans(self) -> None:
+        """The switch in Settings was turned on: the chats that wait for a reset, and have no say of their own, go on now."""
+        for chat in list(self.chats.values()):
+            if isinstance(chat, Chat) and not chat.when_out and chat.carry is not None:
+                task = asyncio.create_task(chat.go_elsewhere())
+                self._moving.add(task)  # held: the loop keeps no hold on a task of its own
+                task.add_done_callback(self._moving.discard)
+
     def usage_back(self, provider: str, account: str = "") -> None:
         """A provider's limit was reset early (a banked reset): the chats waiting for it go on now."""
         from dataclasses import replace
 
         from vision import accounts
+
+        self._plans_out.pop((provider, accounts.resolve(provider, account) if accounts.supported(provider) else ""), None)
 
         def whose(name: str) -> str:
             return accounts.resolve(provider, name) if accounts.supported(provider) else ""
@@ -5482,6 +5604,12 @@ class Hub:
                 await ws.send_json({"type": "error", "text": still_busy(chat, "switch accounts")})
             else:
                 await chat.switch_account(str(msg.get("account") or ""))
+        elif kind == "when_out":
+            # What this chat does when its plan runs out: {mode: wait | default | custom | "", rows?} (usageorder.py).
+            if isinstance(chat, Chat):
+                chat.set_when_out(str(msg.get("mode") or ""), msg.get("rows") if isinstance(msg.get("rows"), list) else None)
+                if chat.when_out == "default":  # (an order of its own is still being put together: that one counts from the next try)
+                    await chat.go_elsewhere(asked=True)
         elif kind == "mode":
             from vision.config import MODES
 
@@ -6784,6 +6912,44 @@ def create_app(hub: Hub) -> FastAPI:
             elif key := accounts.endpoint_account(p.name):
                 rows.append({"provider": p.name, "label": p.label, "accounts": [{**key, "default": True, "usage": None}], "can_add": {"login": False, "key": True}})
         return {"providers": rows, "signing_in": sorted(hub._adding_login), "sign_in_pages": dict(hub._login_pages)}
+
+    @app.get("/usage_order", dependencies=[Depends(bearer)])
+    async def usage_order_get() -> dict:
+        """When usage runs out (usageorder.py): {on, automatic, rows: [{provider, account, model, effort, label, plan,
+        bills}], plans: [the same, every plan there is], can: whether there is more than one plan}."""
+        return await run_off_loop(usage_order_view)
+
+    def usage_order_view() -> dict:
+        """…with `models`: {provider: [{id, label, efforts: [{id, label}]}]}, what a row can be set to."""
+        from vision import usageorder
+        from vision.models import effort_choices
+        from vision.providers import model_tabs
+
+        view = usageorder.view(hub.cfg)
+        models: dict = {}
+        try:
+            for tab, entries, _ in model_tabs(hub.cfg, setup_rows=False, stale=True):
+                provider = tab_account(tab).get("provider") or ""
+                models[provider] = [{"id": v, "label": label, "efforts": [{"id": e, "label": words} for e, words, _ in effort_choices(v)]}
+                                    for v, label, _ in entries]
+        except Exception as e:  # noqa: BLE001  (a provider that can't list its models now: the rows keep the ones they have)
+            hub.log(f"usage order: models not listed: {e}")
+        return {**view, "models": models}
+
+    @app.post("/usage_order", dependencies=[Depends(bearer)])
+    async def usage_order_set(body: dict) -> dict:
+        """Change it: {on?, rows?: [{provider, account, model?, effort?}], automatic?: true to have the order worked out
+        again}. Answers as GET does; every app hears `usage_order`."""
+        from vision import usageorder
+
+        rows = body.get("rows") if isinstance(body.get("rows"), list) else None
+        was = await run_off_loop(usageorder.load)
+        now = await run_off_loop(usageorder.save, body.get("on") if "on" in body else None, rows, bool(body.get("automatic")))
+        if now["on"] and not was["on"]:
+            hub.use_other_plans()
+        view = await run_off_loop(usage_order_view)
+        hub.post({"type": "usage_order", **{k: v for k, v in view.items() if k != "models"}})
+        return view
 
     @app.get("/accounts", dependencies=[Depends(bearer)])
     async def get_accounts() -> dict:

@@ -404,6 +404,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     replied = False  # nothing has happened since a reply that went through: a goal's check comes next
     spoke = 0.0  # when the user last said something that ran
     told: list[str] = []  # what the model is still to be told with its next turn (server.Chat.tell_model)
+    when_out: dict = {}  # what the chat does when its plan runs out, once it has its own say (usageorder.py)
     cut_at: int | None = None  # where in `history` the reply it takes up again begins: nothing has run since
     updated = meta.get("at") or time.time()
     from vision import scheduled
@@ -520,6 +521,8 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             told.append(record.get("text") or "")
             if record.get("acted"):  # with something the user did that counts as their word (a scout turned into this chat)
                 spoke = updated
+        elif kind == "when_out":
+            when_out = {"mode": record.get("mode") or "", "rows": record.get("rows") or []}
         elif kind == "title":
             title = record.get("title") or title  # renamed by the user, or written by titles.py (`auto`)
             title_auto = int(record.get("auto") or 0)
@@ -555,7 +558,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             "carry": carry, "carried": carried, "carried_at": carried_at, "cut_off": bool(active) or cut_at is not None,
             "active": active, "replied": replied, "limited": limited, "unsent": unsent,
             "spoken": [text for text in spoken if text in pending], "sent_since": [text for text in sent_since if text in pending],
-            "spoke": spoke, "told": [text for text in told if text]}
+            "spoke": spoke, "told": [text for text in told if text], "when_out": when_out}
 
 
 def _interrupted(active: dict) -> list[dict]:

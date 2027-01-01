@@ -15,7 +15,9 @@ import * as conductor from "./conductor";
 import { forget, say, still } from "./motion";
 import { drawWorking, initWorking } from "./working";
 import * as schedules from "./schedules";
+import { accountName } from "./secret";
 import * as usage from "./usage";
+import * as whenout from "./whenout";
 import * as history from "./history";
 import * as files from "./files";
 import * as settings from "./settings";
@@ -1802,11 +1804,13 @@ interface ModelLogins {
   manage(): void;
   /** Whose pick it is, as the picker's heading says it: "this chat", "the new chat". */
   whose: string;
+  /** What an open chat does when its plan runs out (whenout.ts); absent for a new chat, or an older computer. */
+  out?: { own: string; rows: Json[]; view: Json; provider: string; account: string; pick(mode: string, rows?: Json[]): void };
 }
 
 /**
  * A model and effort menu by `anchor`: `data` is what /models or /defaults answers, `levels` the efforts a
- * model offers, and `pick` gets each choice (with its label) as it is made. Under the tabs each provider names
+ * model offers, and `pick` gets each choice (with its label) as it is made. Above its models each provider names
  * the login or key it runs on (a tab's `account`), always; with `logins` it opens the accounts to pick from.
  */
 function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => Promise<Json>, pick: (model: string, effort: string, label: string) => void,
@@ -1817,23 +1821,9 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   const box = el("div", "menu");
   const efforts = el("div", "efforts");
   const apply = () => pick(model, effort, modelLabel({ ...data, efforts: lastEfforts }, model, effort));
-  // Every change of height goes through here: the menu eases from the height it has on screen (mid-ease too,
-  // when tabs are clicked quickly) to the one its new content wants, and only the last change ends the ease.
-  let eased = 0;
-  const ease = (change: () => void) => {
-    const from = box.offsetHeight;
-    clearTimeout(eased);
-    box.classList.remove("easing");
-    box.style.height = "";
-    change();
-    const to = box.offsetHeight;
-    if (reducedMotion() || Math.abs(to - from) <= 1) return;
-    box.style.height = `${from}px`;
-    void box.offsetHeight;
-    box.classList.add("easing");
-    box.style.height = `${to}px`;
-    eased = window.setTimeout(() => { box.classList.remove("easing"); box.style.height = ""; }, 340);
-  };
+  // The menu keeps one height from the moment it opens (set below, once it is on screen): changing tab, opening
+  // the logins or what to do when usage runs out swaps what is inside, and a list too long for it scrolls.
+  const ease = (change: () => void) => change();
   // A slider over the levels this model offers, weakest first as the server lists them: the selected
   // level's name shows above it as it moves, and letting go picks it.
   const drawEfforts = (all: Json[]) => {
@@ -1887,7 +1877,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     const ic = el("span", "login-ic");
     ic.append(icon(a.kind === "key" ? "KeyRound" : "User", 14));
     const text = el("span", "menu-text");
-    text.append(el("span", "", a.label));
+    text.append(accountName(String(a.label ?? a.id)));
     if (a.plan) text.append(el("span", "menu-sub", a.plan));
     row.append(ic, text);
     if (open) {
@@ -1895,6 +1885,66 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
       row.onclick = (ev) => { ev.stopPropagation(); showLogins(tab, row); };
     }
     return row;
+  };
+  // What the chat does when its plan runs out, under its login: greyed out where there is no other plan to go to.
+  const outRow = (): HTMLElement => {
+    const o = logins!.out!;
+    const can = !!o.view.can;
+    const mode = whenout.modeOf(o.own, !!o.view.on);
+    const row = el("button", "menu-item out-row" + (can ? "" : " fixed off"));
+    const ic = el("span", "login-ic");
+    ic.append(icon("Gauge", 14));
+    const text = el("span", "menu-text");
+    const next = can && mode === "default" ? whenout.nextPlans(o.view, o.provider, o.account)[0] : undefined;
+    text.append(el("span", "", "When usage runs out"),
+      next ? whenout.nextLine(next, "Use ", o.view.plans ?? [])
+        : el("span", "menu-sub", !can ? whenout.NO_PLAN : mode === "custom" ? "Use another, in my own order" : whenout.WORDS[mode]));
+    row.append(ic, text);
+    if (can) {
+      row.append(icon("ChevronRight", 14));
+      row.onclick = (ev) => { ev.stopPropagation(); showOut(row); };
+    }
+    return row;
+  };
+  const showOut = (row: HTMLElement) => {
+    const o = logins!.out!;
+    const rest = [...box.children], scrolled = lists.scrollTop;
+    const picker = el("div", "login-picker out-picker");
+    const close = () => ease(() => { box.replaceChildren(...rest); row.replaceWith(outRow()); lists.scrollTop = scrolled; placeMarker(); });
+    const draw = () => {
+      const mode = whenout.modeOf(o.own, !!o.view.on);
+      picker.replaceChildren();
+      const back = el("button", "menu-item login-back");
+      back.append(icon("ChevronLeft", 15), el("span", "menu-text", "When this chat runs out of usage"));
+      back.onclick = (ev) => { ev.stopPropagation(); close(); };
+      picker.append(back);
+      for (const m of ["wait", "default", "custom"] as whenout.Mode[]) {
+        const b = el("button", "menu-item login-item" + (m === mode ? " on" : ""));
+        const text = el("span", "menu-text");
+        text.append(el("span", "", whenout.WORDS[m]));
+        const next = m === "default" ? whenout.nextPlans(o.view, o.provider, o.account)[0] : undefined;
+        if (next) text.append(whenout.nextLine(next, "next: ", o.view.plans ?? []));
+        b.append(text, icon("Check", 16));
+        b.onclick = (ev) => {
+          ev.stopPropagation();
+          // Its own order starts from the one in Settings, to change from there.
+          if (m === "custom" && !o.rows.length) {
+            o.rows = whenout.nextPlans(o.view, o.provider, o.account)
+              .map((r) => ({ provider: r.provider, account: r.account, model: r.model, effort: r.effort }));
+          }
+          o.own = m;
+          o.pick(m, m === "custom" ? o.rows : undefined);
+          if (m === "custom") ease(draw); else close();
+        };
+        picker.append(b);
+      }
+      if (mode === "custom") {
+        picker.append(el("div", "menu-sep"), whenout.orderList(o.view, o.rows, (rows) => { o.rows = rows; o.pick("custom", rows); }, { provider: o.provider, account: o.account || "main" }));
+      }
+    };
+    draw();
+    box.classList.add("settled");
+    ease(() => box.replaceChildren(picker));
   };
   // The accounts of one provider, in place of the menu: picking one is for this chat (or the new one) alone.
   const showLogins = (tab: Json, row: HTMLElement) => {
@@ -1911,7 +1961,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
       const ic = el("span", "login-ic");
       ic.append(icon(a.kind === "key" ? "KeyRound" : "User", 14));
       const text = el("span", "menu-text");
-      text.append(el("span", "", a.label));
+      text.append(accountName(String(a.label ?? a.id)));
       const sub = [a.plan, a.default ? "default" : ""].filter(Boolean).join(" · ");
       if (sub) text.append(el("span", "menu-sub", sub));
       b.append(ic, text, icon("Check", 16));
@@ -1938,9 +1988,8 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     box.classList.add("settled");
     ease(() => box.replaceChildren(picker));
   };
-  // One provider at a time, as on the phone: tabs on top with a marker that slides between them, the shown
-  // provider's models under them, and the popup easing to each list's height. Picking a tab picks no model.
-  // Only the models scroll: the tabs and the effort slider stay put above and below them.
+  // One provider at a time: their marks down the left with a marker that slides between them, the shown provider's
+  // models beside them, and the popup one height for all. Picking a provider picks no model. Only the models scroll.
   const tabs: Json[] = (data.tabs ?? []).filter((t: Json) => t.models?.length);
   const lists = el("div", "model-lists");
   const listOf: HTMLElement[] = [];
@@ -1948,17 +1997,34 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   const bar = el("div", "provider-tabs");
   const marker = el("span", "tab-marker");
   bar.append(marker);
-  let shown = Math.max(0, tabs.findIndex((t) => t.models.some((m: Json) => m.id === model)));
+  const title = el("div", "provider-name");
+  const ownerOf = () => tabs.findIndex((t) => t.models.some((m: Json) => m.id === model));
+  let shown = Math.max(0, ownerOf());
+  // A provider's mark; one without a logo gets two letters, as several may start with the same one.
+  const markOf = (tab: Json) => {
+    const mark = whenout.marked(tab.provider ?? "", tab.tab)[0];
+    if (!mark.classList.contains("logo")) mark.textContent = String(tab.tab).slice(0, 2);
+    mark.removeAttribute("title");
+    return mark;
+  };
+  // The effort is the picked model's, so it shows only beside that model; a dot marks its provider meanwhile.
+  const sync = () => {
+    const owner = ownerOf();
+    efforts.hidden = owner >= 0 && owner !== shown;
+    tabBtns.forEach((b, i) => b.classList.toggle("has", i === owner));
+    title.textContent = tabs[shown]?.tab ?? "";
+    box.querySelectorAll<HTMLElement>(".model-item").forEach((x) => x.classList.toggle("on", x.dataset.model === model));
+  };
   const placeMarker = () => {
     const b = tabBtns[shown];
     if (!b) return;
-    marker.style.left = `${b.offsetLeft}px`;
-    marker.style.width = `${b.offsetWidth}px`;
+    marker.style.top = `${b.offsetTop}px`;
+    marker.style.height = `${b.offsetHeight}px`;
     b.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
   const show = (i: number) => {
     if (i === shown) return;
-    const dir = i > shown ? "from-right" : "from-left";
+    const dir = i > shown ? "from-below" : "from-above";
     const list = listOf[i];
     ease(() => {
       listOf[shown].hidden = true;
@@ -1967,8 +2033,9 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
       tabBtns[i].classList.add("on");
       list.hidden = false;
       lists.scrollTop = 0;
+      sync();
     });
-    list.classList.remove("from-right", "from-left");
+    list.classList.remove("from-below", "from-above");
     void list.offsetWidth;
     list.classList.add(dir);
     placeMarker();
@@ -1981,6 +2048,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     const moved = had && models.length > 0 && !models.some((m) => m.id === model);
     if (moved) model = models[0].id;
     fill(tab, listOf[tabs.indexOf(tab)]);
+    sync();
     if (!moved) return;
     const now = model;
     levels(now).then((next) => {
@@ -1993,49 +2061,70 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   const fill = (tab: Json, list: HTMLElement) => {
     list.replaceChildren();
     if (tab.account) list.append(loginRow(tab));
-    for (const m of tab.models ?? []) {
-      const b = el("button", "menu-item model-item" + (m.id === model ? " on" : ""));
-      const text = el("span", "menu-text");
-      text.append(el("span", "", m.label));
-      if (m.description) text.append(el("span", "menu-sub", m.description));
-      b.append(text, icon("Check", 16));
-      b.onclick = async (ev) => {
-        ev.stopPropagation();
-        if (m.id === model) return;
-        model = m.id;
-        box.querySelectorAll(".model-item").forEach((x) => x.classList.remove("on"));
-        b.classList.add("on");
-        try {
-          const next = await levels(m.id);
-          if (model !== m.id) return;  // another was picked meanwhile: its own answer counts
-          lastEfforts = next.efforts ?? [];
-          if (!lastEfforts.some((e) => e.id === effort)) effort = next.effort ?? lastEfforts[0]?.id ?? effort;
-          ease(() => drawEfforts(lastEfforts));
-        } catch { if (model !== m.id) return; /* keep the old levels */ }
-        apply();
-      };
-      list.append(b);
-    }
+    if (logins?.out && tab.provider === logins.out.provider) list.append(outRow());
+    for (const m of tab.models ?? []) list.append(modelRow(m));
+  };
+  const modelRow = (m: Json): HTMLElement => {
+    const b = el("button", "menu-item model-item" + (m.id === model ? " on" : ""));
+    b.dataset.model = m.id;
+    const text = el("span", "menu-text");
+    text.append(el("span", "", m.label));
+    if (m.description) text.append(el("span", "menu-sub", m.description));
+    b.append(text, icon("Check", 16));
+    b.onclick = (ev) => { ev.stopPropagation(); choose(m); };
+    return b;
+  };
+  const choose = async (m: Json) => {
+    if (m.id === model) return;
+    model = m.id;
+    sync();
+    try {
+      const next = await levels(m.id);
+      if (model !== m.id) return;  // another was picked meanwhile: its own answer counts
+      lastEfforts = next.efforts ?? [];
+      if (!lastEfforts.some((e) => e.id === effort)) effort = next.effort ?? lastEfforts[0]?.id ?? effort;
+      ease(() => drawEfforts(lastEfforts));
+    } catch { if (model !== m.id) return; /* keep the old levels */ }
+    apply();
   };
   tabs.forEach((tab, i) => {
-    const t = el("button", "provider-tab" + (i === shown ? " on" : ""), tab.tab);
+    const t = el("button", "provider-tab" + (i === shown ? " on" : ""));
+    t.title = tab.tab;
+    t.setAttribute("aria-label", tab.tab);
+    t.append(markOf(tab));
     t.onclick = (ev) => { ev.stopPropagation(); show(i); };
     bar.append(t);
     tabBtns.push(t);
     const list = el("div", "model-list");
     list.hidden = i !== shown;
     // Left on, the slide would play again whenever the list is put back (from the logins) or copied (closing).
-    list.onanimationend = (ev) => { if (ev.target === list) list.classList.remove("from-right", "from-left"); };
+    list.onanimationend = (ev) => { if (ev.target === list) list.classList.remove("from-below", "from-above"); };
     fill(tab, list);
     lists.append(list);
     listOf.push(list);
   });
-  if (tabs.length > 1) box.append(bar);
-  box.append(lists);
-  box.append(efforts);
+  const side = el("div", "model-side");
+  const body = el("div", "model-body");
+  if (tabs.length > 1) { body.append(bar); side.append(title); }
+  side.append(lists, efforts);
+  body.append(side);
+  box.append(body);
   drawEfforts(lastEfforts);
+  sync();
   box.classList.add("model-menu");
-  popover(anchor, box, 360, anchor.id === "model" ? "right" : "left");
+  const edge = anchor.id === "model" ? "right" : "left";
+  const wide = tabs.length > 1 ? 400 : 360;
+  popover(anchor, box, wide, edge);
+  // The height of its tallest tab, and room enough for the lists that open in its place; then it is placed again,
+  // at the size it keeps.
+  let tall = 380;
+  listOf.forEach((_, i) => {
+    listOf.forEach((l, j) => { l.hidden = j !== i; });
+    tall = Math.max(tall, box.offsetHeight);
+  });
+  listOf.forEach((l, j) => { l.hidden = j !== shown; });
+  box.style.height = `${tall}px`;
+  popover(anchor, box, wide, edge);
   placeMarker();
   void marker.offsetWidth;
   marker.classList.add("ready");
@@ -2052,6 +2141,8 @@ async function openModels() {
     data = forDraft ? await http("GET", "models", { model: draft!.model ?? "", effort: draft!.effort ?? "" })
       : await http("GET", "models", { chat: active! });
   } catch (e) { toast(String(e)); return; }
+  // What happens when its plan runs out (an older computer has no such thing: the row then isn't there).
+  const order: Json | null = forDraft ? null : await http("GET", "usage_order").catch(() => null);
   const chat = active;
   // A draft's own picks stand in for the defaults the computer answered with.
   if (forDraft) for (const tab of data.tabs ?? []) {
@@ -2086,6 +2177,11 @@ async function openModels() {
     },
     manage: () => settings.open("accounts"),
     whose: forDraft ? "the new chat" : "this chat",
+    out: forDraft || !order || !chats.get(chat!)?.when_out ? undefined : {
+      own: chats.get(chat!)!.when_out.mode ?? "", rows: chats.get(chat!)!.when_out.rows ?? [], view: order, provider: own ?? "",
+      account: chats.get(chat!)!.account?.id ?? "",
+      pick: (mode, rows) => send({ type: "when_out", chat, mode, ...(rows ? { rows } : {}) }),
+    },
   });
 }
 

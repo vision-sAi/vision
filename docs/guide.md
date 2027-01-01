@@ -99,7 +99,7 @@ figure comes from what turns and `/usage` already recorded, never from an extra 
 **A chat that was cut off carries on by itself.** In the apps (`vision serve`), a reply stopped by a used-up plan
 isn't lost. The chat asks how to go on: wait here for the reset, move to another login of the same provider or to
 another provider now, or leave it. If nobody answers, it waits and goes on at the reset, on the same login: nothing is
-ever switched, or billed to a key, unless you pick it (or list providers under `failover`). Messages you had queued and a
+ever switched, or billed to a key, unless you pick it (or list providers under `failover`, or turn on the switch below). Messages you had queued and a
 `/goal` wait with it, and a line over the desktop app's message box says when it goes on, with **Go now** and **Cancel**.
 A message you send meanwhile goes out as usual; once one gets through, you have taken the chat on and the wait is over.
 When nothing says when the limit resets, it tries again after 15 minutes, half an hour, then every hour, six times at most. A
@@ -162,6 +162,16 @@ box, leaves without running anything; Esc or Ctrl-C stops a command that is runn
 ten minutes is stopped. The commands and their output go to the brain ahead of your next message (`<bash-input>`
 / `<bash-stdout>`, as Claude Code passes them), in a chat joined to the phone too; history views show only
 your message. They are not replayed when the chat is reopened.
+
+**Or it carries on with another account.** In the desktop and browser apps, **Settings › Accounts › Use another account when
+usage runs out** (off by default, and greyed out with only one account) has chats, and the agents they started, go on with the next
+account in a list instead of waiting. The list starts out as your other logins: those of the chat's own provider first, then the other providers'. An API key
+is never put there for you, as it bills by the token; add one yourself if you want it used. Each row names the account, the model and the
+effort; drag a row by its grip, or use the arrow keys on it, to change the order. With an app open the chat asks first, says which account is
+next, and moves if nobody answers within 90 seconds; with none open it moves at once. Turning the switch on also moves the
+chats already waiting for a reset, except those where you picked the wait yourself. A chat's own choice is in its model menu: wait,
+use another account, or use an order of its own, which counts from the next time it runs out or tries again. A chat set to wait does so even
+where `failover` lists providers. The list is kept in `usage_order.json` in Vision's data folder.
 
 The phone has it too, for chats running in `vision serve` (hello `shell: true`; an older Vision gets no `!`):
 `!` typed into the empty composer turns its border and send button pink, and the line runs on the computer
