@@ -857,6 +857,12 @@
       { wait: 100, check: "a key can be added, and says that it is paid per use", fn: () => document.querySelectorAll(".when-out .order-row").length === 4 && document.querySelectorAll(".when-out .order-row")[3].textContent.includes("Pay per use") },
       { run: () => { const pick = document.querySelectorAll(".when-out .order-row")[1].querySelector(".order-pick"); pick.value = "sonnet"; pick.dispatchEvent(new Event("change")); } },
       { wait: 100, check: "a row names its model, and the list is saved as it changes", fn: () => { const last = window.__http.filter((r) => r.method === "POST" && r.path === "usage_order").at(-1).body.rows; return last.length === 4 && last[1].model === "sonnet" && last[1].account === "w1"; } },
+      { run: () => { const rows = [...document.querySelectorAll(".when-out .order-row")], at = (x) => { const r = x.getBoundingClientRect(); return r.top + r.height / 2; };
+        const send = (type, on, y) => on.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, button: 0, clientX: 5, clientY: y }));
+        send("pointerdown", rows[0].querySelector(".order-grip"), at(rows[0])); send("pointermove", window, at(rows[2]) + 4); send("pointerup", window, at(rows[2]) + 4); } },
+      { wait: 100, check: "a row is dragged to another place by its grip", fn: () => { const last = window.__http.filter((r) => r.method === "POST" && r.path === "usage_order").at(-1).body.rows; return last.map((r) => r.provider + "/" + r.account).join() === "claude/w1,codex/main,claude/main,claude/k1" && [...document.querySelectorAll(".when-out .order-n")].map((n) => n.textContent).join("") === "1234"; } },
+      { run: () => { for (let i = 2; i > 0; i--) document.querySelectorAll(".when-out .order-grip")[i].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); } },
+      { wait: 100, check: "and back with the arrow keys, which stay on it", fn: () => { const last = window.__http.filter((r) => r.method === "POST" && r.path === "usage_order").at(-1).body.rows; return last.map((r) => r.provider + "/" + r.account).join() === "claude/main,claude/w1,codex/main,claude/k1" && document.activeElement === document.querySelector(".when-out .order-grip"); } },
       { run: () => document.querySelectorAll(".when-out .order-row")[0].querySelector(".order-remove").click() },
       { wait: 100, check: "and one is taken out", fn: () => document.querySelectorAll(".when-out .order-row").length === 3 && document.querySelector(".when-out .order-n").textContent === "1" },
     ] },
@@ -878,6 +884,12 @@
       { wait: 150, check: "its own order starts from the one in Settings, to change from there", fn: () => { const rows = [...document.querySelectorAll("#popover .out-picker .order-row")]; return rows.length === 2 && !rows.some((r) => r.textContent.includes("Max")) && sentOf("when_out").at(-1)?.mode === "custom" && sentOf("when_out").at(-1)?.rows.length === 2; } },
       { check: "each row names a model and an effort: there is no leaving it open", fn: () => [...document.querySelectorAll("#popover .out-picker .order-row")].every((r) => { const [m, e] = r.querySelectorAll(".order-pick"); return m.value && e.value && ![...m.options, ...e.options].some((o) => o.value === ""); })
         && [...document.querySelectorAll("#popover .out-picker .order-row")].map((r) => [...r.querySelectorAll(".order-pick")].map((x) => x.value).join("/")).join() === "opus/high,gpt-6.3-astra/medium" },
+    ] },
+    // The computer lists Claude first; a Codex chat still goes to the other Codex login first while the order is worked out.
+    "when-out-provider-first": { ...base, chats: [{ ...CHATS[0], provider: "codex", model_id: "gpt-5.5", account: { id: "main", kind: "login" }, when_out: { mode: "", rows: [] } }, ...CHATS.slice(1)],
+      http: { "GET models": (query) => ({ ...LOGIN_MODELS["GET models"](query), current: "gpt-5.5" }), "GET usage_order": () => { const view = ORDER_HTTP(3, true)["GET usage_order"](); const w2 = { ...view.plans[2], account: "w2", label: "GPT · dom@work.example", plan: "Pro" }; return { ...view, plans: [...view.plans, w2], rows: [...view.rows, w2] }; } }, steps: [
+      { wait: 300, click: "#model" },
+      { wait: 250, check: "the next plan is its own provider's other login", fn: () => { const row = document.querySelector("#popover .out-row"); return row?.querySelector(".out-next .order-mark")?.title === "GPT" && row.textContent.includes("Use Pro"); } },
     ] },
     // The picture of the chat's three choices.
     "when-out-menu": { ...base, chats: [{ ...CHATS[0], provider: "claude", account: { id: "main", kind: "login" }, when_out: { mode: "", rows: [] } }, ...CHATS.slice(1)],

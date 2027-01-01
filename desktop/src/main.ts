@@ -1895,7 +1895,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     const ic = el("span", "login-ic");
     ic.append(icon("Gauge", 14));
     const text = el("span", "menu-text");
-    const next = can && mode === "default" ? whenout.nextPlan(o.view.rows ?? [], o.provider, o.account) : undefined;
+    const next = can && mode === "default" ? whenout.nextPlans(o.view, o.provider, o.account)[0] : undefined;
     text.append(el("span", "", "When usage runs out"),
       next ? whenout.nextLine(next, "Use ", o.view.plans ?? [])
         : el("span", "menu-sub", !can ? whenout.NO_PLAN : mode === "custom" ? "Use another, in my own order" : whenout.WORDS[mode]));
@@ -1922,15 +1922,15 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
         const b = el("button", "menu-item login-item" + (m === mode ? " on" : ""));
         const text = el("span", "menu-text");
         text.append(el("span", "", whenout.WORDS[m]));
-        const next = m === "default" ? whenout.nextPlan(o.view.rows ?? [], o.provider, o.account) : undefined;
+        const next = m === "default" ? whenout.nextPlans(o.view, o.provider, o.account)[0] : undefined;
         if (next) text.append(whenout.nextLine(next, "next: ", o.view.plans ?? []));
         b.append(text, icon("Check", 16));
         b.onclick = (ev) => {
           ev.stopPropagation();
           // Its own order starts from the one in Settings, to change from there.
           if (m === "custom" && !o.rows.length) {
-            o.rows = (o.view.rows ?? []).filter((r: Json) => !(r.provider === o.provider && (r.account || "main") === (o.account || "main")))
-              .map((r: Json) => ({ provider: r.provider, account: r.account, model: r.model, effort: r.effort }));
+            o.rows = whenout.nextPlans(o.view, o.provider, o.account)
+              .map((r) => ({ provider: r.provider, account: r.account, model: r.model, effort: r.effort }));
           }
           o.own = m;
           o.pick(m, m === "custom" ? o.rows : undefined);

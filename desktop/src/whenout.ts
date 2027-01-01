@@ -21,10 +21,11 @@ export const modeOf = (own: string, on: boolean): Mode => (own === "wait" || own
 
 const same = (a: Json, b: Json) => a.provider === b.provider && (a.account || "") === (b.account || "");
 
-/** The plan a chat on `provider` and `account` would go to first, if there is one. */
-export function nextPlan(rows: Json[], provider: string, account: string): Json | undefined {
-  // Its provider's other plans come first when the order was worked out, as the computer does it.
-  return rows.find((r) => !(r.provider === provider && (r.account || "main") === (account || "main")));
+/** The plans a chat on `provider` and `account` would go to, in order: its provider's other ones come first while the
+ * order is worked out, as the computer does it (usageorder.order). `view`: what GET /usage_order answers. */
+export function nextPlans(view: Json, provider: string, account: string): Json[] {
+  const rows: Json[] = (view.rows ?? []).filter((r: Json) => !(r.provider === provider && (r.account || "main") === (account || "main")));
+  return view.automatic ? [...rows.filter((r) => r.provider === provider), ...rows.filter((r) => r.provider !== provider)] : rows;
 }
 
 /** A plan as its maker's mark and its login: [mark, the words beside it]. Every mark is drawn the same size. */
@@ -82,7 +83,7 @@ function select(options: [string, string][], value: string, pick: (v: string) =>
 
 /**
  * The list: one row a plan, tried from the top. Each row names the account, the model and the effort to work with
- * there; it is dragged to another place, or taken out. `view` is what GET /usage_order answers (its `plans` and
+ * there; its grip takes it to another place (dragged, or with the arrow keys), and it can be taken out. `view` is what GET /usage_order answers (its `plans` and
  * `models`); `change` gets the rows whenever they change.
  */
 export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => void, skip?: Json): HTMLElement {
@@ -90,17 +91,59 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
   // (`skip`: the plan a chat is on. It can't go to that one, so its own order doesn't list it.)
   if (skip) view = { ...view, plans: (view.plans ?? []).filter((p: Json) => !same(p, skip)) };
   let list = rows.filter((r) => !skip || !same(r, skip)).map((r) => ({ ...r }));
-  let dragged = -1;
   const out = () => change(list.map((r) => ({ provider: r.provider, account: r.account || "", model: r.model || "", effort: r.effort || "" })));
+  const move = (from: number, to: number) => {
+    const [moved] = list.splice(from, 1);
+    list.splice(to, 0, moved);
+    out(); draw();
+  };
+  // By pointer events, not the browser's own drag and drop: the Windows app's window takes that one for dropped files,
+  // and a finger has none. The rows it passes step around it, so the grip stays in the page under the pointer.
+  const drag = (e: PointerEvent, row: HTMLElement, from: number) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const id = e.pointerId;
+    let to = from;
+    row.classList.add("dragging");
+    const beside = (x: Element | null) => (x instanceof HTMLElement && x.classList.contains("order-row") ? x : null);
+    const middle = (x: HTMLElement) => { const r = x.getBoundingClientRect(); return r.top + r.height / 2; };
+    const moving = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
+      for (let next = beside(row.nextElementSibling); next && ev.clientY > middle(next); next = beside(row.nextElementSibling)) { row.before(next); to++; }
+      for (let prev = beside(row.previousElementSibling); prev && ev.clientY < middle(prev); prev = beside(row.previousElementSibling)) { row.after(prev); to--; }
+      box.querySelectorAll(".order-n").forEach((n, i) => { n.textContent = String(i + 1); });
+    };
+    const end = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
+      removeEventListener("pointermove", moving);
+      removeEventListener("pointerup", end);
+      removeEventListener("pointercancel", end);
+      row.classList.remove("dragging");
+      if (ev.type === "pointercancel") draw(); else if (to !== from) move(from, to);
+    };
+    addEventListener("pointermove", moving);
+    addEventListener("pointerup", end);
+    addEventListener("pointercancel", end);
+  };
   const draw = () => {
     box.replaceChildren();
     list.forEach((r, i) => {
       const plan: Json = (view.plans ?? []).find((p: Json) => same(p, r)) ?? r;
       const row = el("div", "order-row");
-      row.draggable = true;
-      row.dataset.at = String(i);
-      const grip = el("span", "order-grip", "⋮⋮");
-      grip.title = "Drag to change the order";
+      const grip = el("button", "order-grip", "⋮⋮");
+      grip.title = "Drag to change the order, or use the arrow keys";
+      grip.setAttribute("aria-label", `Place ${i + 1} of ${list.length}. Arrow keys change the order`);
+      grip.onpointerdown = (e) => drag(e, row, i);
+      grip.onclick = (e) => e.stopPropagation();
+      grip.onkeydown = (e) => {
+        const to = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : -1;
+        if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (to < 0 || to >= list.length) return;
+        move(i, to);
+        box.querySelectorAll<HTMLElement>(".order-grip")[to].focus();
+      };
       const name = el("div", "order-name");
       // The provider is its maker's own mark; the words beside it are the login.
       const full = String(plan.label ?? r.provider);
@@ -124,16 +167,6 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
       const picks = el("div", "order-picks");
       picks.append(model, effort);
       row.append(grip, name, picks, remove);
-      row.ondragstart = (e) => { dragged = i; row.classList.add("dragging"); e.dataTransfer?.setData("text/plain", String(i)); };
-      row.ondragend = () => { dragged = -1; row.classList.remove("dragging"); };
-      row.ondragover = (e) => { if (dragged >= 0 && dragged !== i) e.preventDefault(); };
-      row.ondrop = (e) => {
-        e.preventDefault();
-        if (dragged < 0 || dragged === i) return;
-        const [moved] = list.splice(dragged, 1);
-        list.splice(i, 0, moved);
-        out(); draw();
-      };
       box.append(row);
     });
     const rest: Json[] = (view.plans ?? []).filter((p: Json) => !list.some((r) => same(p, r)));

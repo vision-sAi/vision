@@ -506,11 +506,11 @@ def limit_answer(answers: dict | None, form: dict, picks: dict[str, tuple[str, s
     return "said", "", said
 
 
-def limit_question(who: str, back: float, others: list[dict], models: list[tuple[str, str]]) -> tuple[dict, dict[str, tuple[str, str]]]:
+def limit_question(who: str, back: float, others: list[dict], models: list[tuple[str, str]], unanswered: str = "") -> tuple[dict, dict[str, tuple[str, str]]]:
     """What a chat asks when its plan runs out: to wait for the reset (`back`, 0 when nobody knows when), to go on now
     on another account of the provider (`others`, accounts.describe rows) or on another provider (`models`, as
     candidates gives them), or to be left alone. Returns the form and what each answer means: ("wait" | "account" |
-    "model" | "leave", the account's id or the model)."""
+    "model" | "leave", the account's id or the model). `unanswered`: what the chat does by itself when nobody answers."""
     from vision.carry import when
 
     def about(a: dict) -> str:
@@ -522,7 +522,7 @@ def limit_question(who: str, back: float, others: list[dict], models: list[tuple
     options += [(label, f"carry on now on {label.split(' · ')[0]}, from the conversation so far", ("model", model)) for model, label in models]
     options.append((LEAVE, "nothing more happens until you send a message", ("leave", "")))
     return ({
-        "question": f"{who} is out of usage" + (f". There is more {when(back)}" if back else "") + ". How should this chat carry on?",
+        "question": f"{who} is out of usage" + (f". There is more {when(back)}" if back else "") + ". How should this chat carry on?" + (f" {unanswered}" if unanswered else ""),
         "header": "Limit",
         "multiSelect": False,
         "options": [{"label": label, "description": text} for label, text, _ in options],

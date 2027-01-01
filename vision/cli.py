@@ -186,8 +186,9 @@ def _handoff_text(brain, history: list[dict] | None) -> str | None:
 
 
 def _switch_model(cfg: Config, brain, model: str, voice_mode: bool, effort: str | None = None, full: bool = False,
-                  history: list[dict] | None = None):
-    """Apply a model (and optionally effort), replacing the driver when providers differ.
+                  history: list[dict] | None = None, account: str = ""):
+    """Apply a model (and optionally effort), replacing the driver when providers differ: on `account` of the new
+    provider, or its default.
 
     Same-provider switches keep the existing session. Cross-provider switches carry the conversation
     as text without calling the outgoing model: the saved session, or `history` (the chat's own
@@ -215,7 +216,7 @@ def _switch_model(cfg: Config, brain, model: str, voice_mode: bool, effort: str 
     if new_provider != old_provider:
         from vision import accounts
 
-        cfg.brain.account = accounts.default_id(new_provider) if accounts.supported(new_provider) else ""  # the old pick was the other provider's
+        cfg.brain.account = accounts.resolve(new_provider, account) if accounts.supported(new_provider) else ""  # the old pick was the other provider's
         getattr(brain, "close", brain.cancel)()  # its kept process goes with it
         brain = create_brain(cfg.brain, voice_mode=voice_mode)
         session_note = f"new {provider_label(new_provider)} conversation"

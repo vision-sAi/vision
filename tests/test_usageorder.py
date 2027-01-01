@@ -11,7 +11,7 @@ from test_carry import LIMIT, _Chats
 from test_crew import _Serve, _Spent
 from test_runs import LOOKED
 
-from vision import usageorder
+from vision import server, usageorder
 from vision.turnjournal import ChatJournal, recover
 
 MAX = {"provider": "claude", "account": "main", "model": "opus", "effort": "", "label": "Claude · me@example.com", "plan": "Max", "bills": False}
@@ -101,6 +101,101 @@ class ChatTest(_Chats):
             self.assertEqual((chat.brain.moves, chat.carry), (["w1"], None))
         self.run_async(go())
 
+    def test_the_form_says_what_happens_when_nobody_answers(self):
+        async def go():
+            hub = self.hub()
+            hub.clients = {object()}
+            chat = self.chat(hub, LIMIT, LIMIT)
+            chat.queue("first", False, False)
+            self.assertNotIn("With no answer", (await self.answered(chat, "Leave"))["question"])  # it waits: nothing to say
+            chat.set_when_out("default")
+            chat.queue("second", False, False)
+            form = await self.answered(chat, "Leave")
+            self.assertTrue(form["question"].endswith("With no answer in 90 seconds it carries on with Claude · work@example.com."), form)
+            self.assertEqual(chat.brain.moves, [])
+        self.run_async(go())
+
+    def test_on_another_provider_it_runs_on_the_very_account_its_row_names(self):
+        async def go():
+            hub = self.hub()
+            self.plans = [dict(MAX), {**GPT, "account": "work"}]
+            self.stack.enter_context(patch("vision.providers.unavailable_reason", lambda *_a: ""))
+            made = []
+            create = server.Chat.switch_model
+
+            async def switch(chat, model, effort, **kw):
+                made.append((model, kw.get("account")))
+                return await create(chat, model, effort, **kw)
+            with patch.object(server.Chat, "switch_model", switch):
+                chat = self.chat(hub, LIMIT)
+                chat.set_when_out("default")
+                chat.queue("first", False, False)
+                await self.until(lambda: made and not chat.busy)
+            self.assertEqual((made, chat.cfg.brain.account, chat.brain.asked, chat.brain.moves), ([("gpt-6.3-astra", "work")], "work", ["first"], []))
+        self.run_async(go())
+
+    def test_an_account_that_is_gone_is_not_swapped_for_its_providers_default(self):
+        async def go():
+            hub = self.hub()
+            self.plans = [dict(MAX), {**GPT, "account": "gone"}]
+            chat = self.chat(hub, LIMIT)
+            chat.set_when_out("default")
+            # Signed out of between the order being read and the move: the default, maybe a key, would be next in line.
+            with patch("vision.accounts.resolve", lambda provider, account="": "k1" if account == "gone" else account or "main"):
+                chat.queue("first", False, False)
+                await self.until(lambda: not chat.busy)
+            self.assertEqual((chat.brain.provider, chat.cfg.brain.model, chat.brain.asked), ("claude", hub.cfg.brain.model, ["first"]))
+            self.assertIsNotNone(chat.carry)  # it waits for the reset
+        self.run_async(go())
+
+    def test_waiting_comes_before_the_configs_own_list(self):
+        async def go():
+            self.models = [("gpt-6.3-astra", "GPT")]
+            hub = self.hub(failover=["codex"])
+            chat = self.chat(hub, LIMIT)
+            chat.set_when_out("wait")
+            chat.queue("first", False, False)
+            await self.answered(chat)
+            self.assertEqual((chat.cfg.brain.model, chat.brain.asked), (hub.cfg.brain.model, ["first"]))
+            self.assertIsNotNone(chat.carry)
+        self.run_async(go())
+
+    def test_a_chat_already_waiting_goes_on_once_it_is_told_to_use_another(self):
+        async def go():
+            hub = self.hub()
+            hub.clients = {object()}
+            quiet, told, picked = (self.chat(hub, LIMIT) for _ in range(3))
+            for chat, answer in ((quiet, None), (told, "Carry on here"), (picked, "Carry on here")):
+                chat.queue("first", False, False)
+                await self.answered(chat, answer)
+                self.assertIsNotNone(chat.carry)
+            usageorder.save(on=True)
+            hub._plans_out.clear()
+            hub.use_other_plans()
+            await self.until(lambda: len(quiet.brain.asked) == 2 and not quiet.busy and not hub._moving)
+            self.assertEqual((quiet.brain.moves, quiet.carry), (["w1"], None))
+            self.assertEqual(picked.brain.moves, [])  # the wait was picked for it, and the switch is for every chat
+            told.set_when_out("default")
+            await told.go_elsewhere(asked=True)
+            await self.until(lambda: len(told.brain.asked) == 2 and not told.busy)
+            self.assertEqual((told.brain.moves, told.carry), (["w1"], None))
+        self.run_async(go())
+
+    def test_an_order_of_its_own_counts_from_the_next_try(self):
+        async def go():
+            hub = self.hub()
+            hub.clients = {object()}
+            chat = self.chat(hub, LIMIT, LIMIT)
+            chat.queue("first", False, False)
+            await self.answered(chat)
+            chat.set_when_out("custom", [{"provider": "claude", "account": "w1"}])
+            self.assertEqual(chat.brain.moves, [])
+            self.due(chat)
+            chat.carry_on()
+            await self.until(lambda: len(chat.brain.asked) == 3 and not chat.busy)
+            self.assertEqual((chat.brain.moves, chat.carry), (["w1"], None))
+        self.run_async(go())
+
     def test_a_chat_that_waits_and_what_it_keeps_over_a_restart(self):
         async def go():
             hub = self.hub()
@@ -151,12 +246,11 @@ class HttpTest(unittest.TestCase):
 
         from fastapi.testclient import TestClient
 
-        from vision import server
-
         with tempfile.TemporaryDirectory() as d, patch.object(usageorder, "STORE", Path(d) / "u.json"), \
                 patch.object(usageorder, "plans", lambda cfg: [dict(MAX), dict(PRO), dict(KEY)]):
             posted = []
-            hub = SimpleNamespace(authorized=lambda t: t == "t", log=lambda _: None, post=posted.append, cfg=None)
+            turned_on = []
+            hub = SimpleNamespace(authorized=lambda t: t == "t", log=lambda _: None, post=posted.append, cfg=None, use_other_plans=lambda: turned_on.append(1))
             self.enterContext(patch("vision.providers.model_tabs", lambda cfg, **kw: []))
             tc = TestClient(server.create_app(hub), headers={"Authorization": "Bearer t"})
             view = tc.get("/usage_order").json()
@@ -166,6 +260,7 @@ class HttpTest(unittest.TestCase):
             self.assertEqual((posted[-1]["type"], posted[-1]["on"]), ("usage_order", True))
             self.assertTrue(tc.post("/usage_order", json={"automatic": True}).json()["automatic"])
             self.assertEqual(json.loads((Path(d) / "u.json").read_text()), {"on": True, "rows": None})
+            self.assertEqual(turned_on, [1])  # when it was turned on, not at every change after
 
 
 if __name__ == "__main__":
