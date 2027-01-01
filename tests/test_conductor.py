@@ -925,7 +925,7 @@ class JobTests(_Conducts):
             hub.conductor.chat.queue = lambda *a, **k: None  # it goes down right there
             t = self.job(hub, self.site, "Menu")
             crew = hub.crews.of(hub.conductor.chat)
-            await self.until(lambda: not crew.unreported() and crew.find(t["id"])["state"] == "ready_for_review")
+            await self.until(lambda: crew.find(t["id"])["state"] == "ready_for_review" and not crew.unreported())  # (in that order: it can stop in between)
             await self._said_by_the_next(hub, t)
         self.run_async(go())
 
