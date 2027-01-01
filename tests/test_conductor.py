@@ -1804,10 +1804,13 @@ class EverythingTests(_Conducts):
             for n in range(3):
                 chat.queue(f"message {n}", False, False)
                 await self.turns(hub, n + 1)
+            files = lambda: len(list((self.tmp / "journals").glob(f"{chat.id}*")))  # noqa: E731
             with patch.object(c, "ROLL_BYTES", 10):
                 chat.updated = time.time() - 600
-                c.tick()
-            self.assertEqual(len(list((self.tmp / "journals").glob(f"{chat.id}*"))), 2)
+                with patch("vision.conductor.os.replace", side_effect=PermissionError("open elsewhere")):  # as Windows has it
+                    c.tick()
+                self.assertEqual((files(), chat.journal.path.exists(), in_use(chat.journal.path)), (1, True, True))  # it goes on as it was
+                await self.until(lambda: (c.tick(), files() == 2)[1])  # …and is tried again
             chat.queue("and one more", False, False)
             await self.turns(hub, 4)
             again = await self.up_again(hub)
