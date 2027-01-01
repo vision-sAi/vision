@@ -7738,6 +7738,17 @@ def create_app(hub: Hub) -> FastAPI:
         """A sound a reply links to (`[the mix](/abs/path.mp3)`), for an app to play in the chat."""
         return reply_file(path, AUDIO_TYPES, "no such sound")
 
+    @app.get("/file", dependencies=[Depends(bearer)])
+    async def download_file(path: str) -> FileResponse:
+        """Any file a reply links to, for the browser app to download: the folders /image may read, never opened in the page."""
+        try:
+            real = Path(path).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise HTTPException(status_code=404, detail="no such file")
+        if not real.is_file() or not image_path_allowed(real):
+            raise HTTPException(status_code=404, detail="no such file")
+        return FileResponse(real, filename=real.name, media_type="application/octet-stream")
+
     def reply_file(path: str, types: dict[str, str], missing: str) -> FileResponse:
         try:
             real = Path(path).expanduser().resolve(strict=True)
@@ -7843,6 +7854,9 @@ def create_app(hub: Hub) -> FastAPI:
     async def _404(request: Request, exc) -> JSONResponse:
         return JSONResponse({"detail": "not found"}, status_code=404)
 
+    from vision.web import Gateway, mount  # the browser app, on the same address
+
+    mount(app, Gateway(lambda: getattr(hub, "token", ""), local=True))
     return app
 
 

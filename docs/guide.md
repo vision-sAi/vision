@@ -898,6 +898,11 @@ contribution breakdown, or Grok's per-product split, when available.
 
 ## Remote (`vision serve`)
 
+The server also hosts the [browser app](browser.md) at its root address. Sign in with the key or
+pairing code from `vision pair`, then use the computer picker to connect to other Vision machines.
+`vision web` hosts only the browser gateway, with no local brain; Docker packaging and NPM setup are
+in the browser guide.
+
 `vision serve` starts with no chat open. The phone can open a new chat with its first message or
 the new-chat button. Use `--new` to open a fresh chat at startup, or `--continue` to reopen the
 last conversation for the selected model's provider.

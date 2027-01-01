@@ -4990,6 +4990,18 @@ def recover_turns():
 
 
 @app.command()
+def web(
+    host: str = typer.Option("127.0.0.1", help="Bind address; use 0.0.0.0 behind a reverse proxy."),
+    port: int = typer.Option(8766, "--port", "-p", min=1, max=65535),
+    proxy_ips: str = typer.Option("127.0.0.1", help="Trusted reverse proxy IPs or networks for forwarded HTTPS headers."),
+):
+    """Host the browser app and connect to other Vision computers. No local brain required."""
+    from vision.web import serve as serve_web
+
+    serve_web(host, port, proxy_ips)
+
+
+@app.command()
 def serve(
     host: Optional[str] = typer.Option(None, "--host", help="Bind address (config: remote.host, default 0.0.0.0: the LAN, for the phone)."),
     port: Optional[int] = typer.Option(None, "--port", "-p", help="Port (config: remote.port, default 8765)."),
@@ -5002,7 +5014,7 @@ def serve(
     cont: bool = typer.Option(False, "--continue", "-c", help="Continue the last Vision conversation."),
     new: bool = typer.Option(False, "--new", help="Open a fresh chat on startup."),
 ):
-    """Serve Vision to the Vision Remote iOS app (chat + voice over HTTP/WebSocket). Pair by scanning the QR code."""
+    """Serve Vision to browsers and apps (chat + voice). Open the address in a browser or scan the pairing QR code."""
     from vision.remote import running_server
     from vision.server import TOKEN_FILE, pairing_info, serve as run_server
 
