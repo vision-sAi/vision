@@ -114,11 +114,6 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
       const label = el("span", "order-label", starred(plan));
       name.append(el("span", "order-n", String(i + 1)), mark, label);
       if (plan.plan) name.append(el("span", "acct-tag", plan.plan));
-      if (plan.bills) {
-        const bills = el("span", "acct-tag bills", "Bills you");
-        bills.title = "An API key is paid for by the token, on top of any plan";
-        name.append(bills);
-      }
       const models: Json[] = view.models?.[r.provider] ?? [];
       // Each row names its model and its effort outright: nothing is left to be guessed.
       if (!models.some((m) => m.id === r.model) && models.length) r.model = models.some((m) => m.id === plan.model) ? plan.model : models[0].id;
@@ -149,7 +144,7 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
     });
     const rest: Json[] = (view.plans ?? []).filter((p: Json) => !list.some((r) => same(p, r)));
     if (rest.length) {
-      const add = select([["", "+ Add a plan"], ...rest.map((p, i): [string, string] => [String(i), p.label + (p.bills ? " (bills you)" : "")])], "", (v) => {
+      const add = select([["", "+ Add a plan"], ...rest.map((p, i): [string, string] => [String(i), [marked(p.provider, String(p.label ?? p.provider))[0].title, starred(p), p.plan].filter(Boolean).join(" · ")])], "", (v) => {
         if (v === "") return;
         const p = rest[+v];
         list.push({ provider: p.provider, account: p.account, model: p.model ?? "", effort: p.effort ?? "" });
