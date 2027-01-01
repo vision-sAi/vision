@@ -233,6 +233,18 @@ def _domain() -> str:
     return f"gui/{os.getuid()}"
 
 
+def _bootout(limit: float = 30, poll: float = 0.25) -> None:
+    """macOS: stop the agent and wait until launchd has let go of it. `bootout` can return while the server is still
+    closing, and a `bootstrap` before it is gone fails ("5: Input/output error") and leaves nothing running. launchd
+    kills what hasn't closed after 20 seconds, so `limit` is past that."""
+    _run("launchctl", "bootout", f"{_domain()}/{LABEL}", check=False)  # fails when there is none, or it is still closing
+    end = time.monotonic() + limit
+    while running():
+        if time.monotonic() >= end:
+            raise ServiceError("the background service didn't stop; try again in a moment")
+        time.sleep(poll)
+
+
 def installed() -> bool:
     return unit_path().exists()
 
@@ -292,7 +304,7 @@ def stop() -> None:
     elif kind() == "systemd":
         _run("systemctl", "--user", "stop", UNIT)
     elif kind() == "launchd":
-        _run("launchctl", "bootout", f"{_domain()}/{LABEL}")
+        _bootout()
 
 
 def start() -> None:
@@ -325,7 +337,7 @@ def install() -> Path:
         _run("systemctl", "--user", "restart", UNIT)
     else:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        _run("launchctl", "bootout", f"{_domain()}/{LABEL}", check=False)  # an earlier install, if any
+        _bootout()  # an earlier install, if any
         path.write_text(launchd_plist(command(), env_path), encoding="utf-8")
         _run("launchctl", "bootstrap", _domain(), str(path))
     return path
@@ -342,7 +354,7 @@ def remove() -> bool:
     elif k == "systemd":
         _run("systemctl", "--user", "disable", "--now", UNIT, check=False)
     elif k == "launchd":
-        _run("launchctl", "bootout", f"{_domain()}/{LABEL}", check=False)
+        _bootout()
     path.unlink()
     if k == "systemd":
         _run("systemctl", "--user", "daemon-reload", check=False)
