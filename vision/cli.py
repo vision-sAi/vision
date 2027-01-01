@@ -4128,6 +4128,8 @@ def agent(
 
     if os.environ.get("VISION_AGENT"):
         raise SystemExit(chatagents.NESTED)
+    if os.environ.get("VISION_FAR"):
+        raise SystemExit("this runs on another computer: start the agent from your own shell, with --dir <computer>:<folder>")
     chat = os.environ.get("VISION_CHAT", "")
 
     def ask(path: str = "", body: dict | None = None):
@@ -5336,6 +5338,12 @@ def _serve_call(path: str, body: dict | None = None, method: str = "",
         raise SystemExit(f"couldn't reach vision serve: {e}")
 
 
+def _set_from() -> str:
+    """The chat whose shell a reminder, a prompt or a watch is set in. None in one that Conductor runs on another computer: that
+    computer has no such chat, and what is set there is done there."""
+    return "" if os.environ.get("VISION_FAR") else os.environ.get("VISION_CHAT", "")
+
+
 def _ancestors() -> list[int]:
     """This process's parents, nearest first: a terminal chat is found by its pid among them."""
     out, pid = [], os.getppid()
@@ -5380,7 +5388,7 @@ def _schedule(kind: str, text: str, at: str, delay: str, on: str, repeat: str, e
             body = {"repeat": "once", "date": date, "time": clock}
     except ValueError as e:
         raise SystemExit(str(e))
-    body.update(kind=kind, prompt=text, chat=os.environ.get("VISION_CHAT", ""), pids=_ancestors())
+    body.update(kind=kind, prompt=text, chat=_set_from(), pids=_ancestors())
     task = _serve_call("/scheduled", body)
     if not task.get("next_run"):
         _serve_call(f"/scheduled/{task['id']}", method="DELETE")
@@ -5453,7 +5461,7 @@ def watch(title: list[str] = typer.Argument(..., help="What it is watching for, 
         raise SystemExit("give one of --match or --ok (neither: it fires on any change)")
     body = {"title": " ".join(title), "cmd": cmd, "url": url, "every": every, "then": then, "keep": keep,
             "when": "match" if match else "ok" if ok else "change", "pattern": match,
-            "chat": os.environ.get("VISION_CHAT", ""), "pids": _ancestors()}
+            "chat": _set_from(), "pids": _ancestors()}
     w = _serve_call("/watches", body, why="watches run in it")
     what = {"change": "when it changes", "match": f"when /{w['pattern']}/ shows up", "ok": "when it succeeds"}[w["when"]]
     then_word = ", then runs the prompt" if w.get("then") else ""
@@ -5526,6 +5534,8 @@ def _conductor_call(path: str = "", body: dict | None = None, timeout: float = 3
     own may change anything, and an agent's may not even ask."""
     if os.environ.get("VISION_AGENT"):
         raise SystemExit("you are an agent: Conductor isn't yours to use. Put what it should know in your result")
+    if os.environ.get("VISION_FAR"):
+        raise SystemExit("this runs on another computer: use `vision conductor` in your own shell, where it works on all of them")
     if body is not None and (chat := os.environ.get("VISION_CHAT")):
         body = {**body, "by": chat}
     return _serve_call(f"/conductor{path}", body, why="Conductor lives in it", timeout=timeout)

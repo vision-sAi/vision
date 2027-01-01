@@ -314,7 +314,7 @@ def brain_env(provider: str, chat: str = "", account: str = "", denied: list[str
         from vision import accounts
 
         accounts.turn_env(env, provider, account)
-    env.pop("VISION_CHAT", None)
+    env.pop("VISION_CHAT", None), env.pop("VISION_FAR", None)
     if chat:
         env["VISION_CHAT"] = chat
     if agent:

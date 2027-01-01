@@ -1200,7 +1200,7 @@ class Chat:
             "tools": list(self.tools.values()) if busy else [],
             "project": self.project,
             "pinned": self.hub.is_pinned(self.id),
-            **({"conductor": True} if conductor_of(self) else {}),
+            **({"conductor": True, "asked": self._asked} if conductor_of(self) else {}),  # (when: for the phones of another computer, Hub.asks_to_push)
             "created": self.created,
             "updated": self.updated,
         }
@@ -3687,7 +3687,7 @@ class Hub:
         is what each phone's notification settings decide on; `only`: just these phones (by token)."""
         from vision import push
 
-        if (c := self.conductor) is not None and chat and chat == c.chat_id:
+        if (c := self.conductor) is not None and chat and chat == c.chat_id and kind != "ask":  # (that one each computer tells its own: asks_to_push)
             c.computers.push(title, body, **{k: v for k, v in (("category", category), ("approval", approval), ("urgent", urgent), ("kind", kind)) if v})
         if not push.ready(self.cfg.push):
             return
@@ -3721,8 +3721,10 @@ class Hub:
         default = int(getattr(self.cfg.push, "ask_after", 60))
         delays = {d["token"]: push.ask_after(d, default) for d in push.devices()} or {"": default}
         now = time.time() if now is None else now
-        out = []
-        for cid, chat in list(self.chats.items()):
+        out, chats = [], [(cid, chat, delays) for cid, chat in list(self.chats.items())]
+        if (c := self.conductor) is not None and c.away and (chat := c.helping.asking()) is not None:  # Conductor's, which is on another computer
+            chats.append((chat.id, chat, {t: after for t, after in delays.items() if t and not c.helping.reaches(t)}))
+        for cid, chat, delays in chats:
             questions = list(getattr(chat, "_questions", None) or [])
             asked = float(getattr(chat, "_asked", 0.0) or 0.0)
             if not questions or not asked:
@@ -5219,7 +5221,12 @@ class Hub:
                     self.conductor.helping.phone_can(ws, msg)
             return
         if (c := self.conductor) is not None and c.away and msg.get("chat") and msg["chat"] == c.helping.chat:
-            await c.helping.pass_on(ws, msg)
+            if kind == "open_terminal" and c.helping.online:  # a window on this computer, which the app is connected to
+                from vision.computers import HomesChat
+
+                await self.open_in_terminal(ws, HomesChat(c.helping))
+            else:
+                await c.helping.pass_on(ws, msg)
             return
         if kind == "new" and msg.get("project"):
             # A project's chat: the open one, or a new one in the project's folder.
@@ -5454,32 +5461,35 @@ class Hub:
             if why:
                 await ws.send_json({"type": "toast", "text": why})
         elif kind == "open_terminal":
-            # An app (the phone, the desktop) asks for this chat in a terminal window here: `vision --join <chat>` (remote.py
-            # attaches it; this process keeps running the conversation, the window mirrors it).
-            if chat.source == "terminal":
-                await ws.send_json({"type": "toast", "text": "That chat is already open in a terminal."})
-                return
-            windows = self.mirrors.get(chat.id)
-            if windows:
-                pids = [pid for pid in windows.values() if pid]
-                shown = bool(pids) and await asyncio.to_thread(focus_terminal, pids[-1])
-                text = "Already open on the computer; brought it to the front." if shown else "That chat is already open on the computer."
-                await ws.send_json({"type": "toast", "text": text})
-                return
-            if self.opening(chat.id):
-                await ws.send_json({"type": "toast", "text": "That chat is already opening on the computer."})
-                return
-            self._opening[chat.id] = time.monotonic()  # before the await: a second tap lands while it runs
-            try:
-                term = await asyncio.to_thread(open_terminal, chat.id, chat.workdir)
-            except Exception as e:  # noqa: BLE001
-                self._opening.pop(chat.id, None)
-                await ws.send_json({"type": "error", "text": f"could not open a terminal: {e}"})
-                return
-            chat.log(f"opened in a terminal ({term}) from an app")
-            await ws.send_json({"type": "toast", "text": "Opened in a terminal on the computer."})
+            await self.open_in_terminal(ws, chat)
         else:
             await ws.send_json({"type": "error", "text": f"unknown frame type {kind!r}"})
+
+    async def open_in_terminal(self, ws, chat) -> None:
+        """An app (the phone, the desktop) asks for this chat in a terminal window here: `vision --join <chat>` (remote.py
+        attaches it; this process keeps running the conversation, the window mirrors it)."""
+        if chat.source == "terminal":
+            await ws.send_json({"type": "toast", "text": "That chat is already open in a terminal."})
+            return
+        windows = self.mirrors.get(chat.id)
+        if windows:
+            pids = [pid for pid in windows.values() if pid]
+            shown = bool(pids) and await asyncio.to_thread(focus_terminal, pids[-1])
+            text = "Already open on the computer; brought it to the front." if shown else "That chat is already open on the computer."
+            await ws.send_json({"type": "toast", "text": text})
+            return
+        if self.opening(chat.id):
+            await ws.send_json({"type": "toast", "text": "That chat is already opening on the computer."})
+            return
+        self._opening[chat.id] = time.monotonic()  # before the await: a second tap lands while it runs
+        try:
+            term = await asyncio.to_thread(open_terminal, chat.id, chat.workdir)
+        except Exception as e:  # noqa: BLE001
+            self._opening.pop(chat.id, None)
+            await ws.send_json({"type": "error", "text": f"could not open a terminal: {e}"})
+            return
+        chat.log(f"opened in a terminal ({term}) from an app")
+        await ws.send_json({"type": "toast", "text": "Opened in a terminal on the computer."})
 
     async def find_session(self, sid: str, provider: str | None = None):
         """An earlier conversation by its id or the start of one (sessions.SessionInfo), `provider`'s
@@ -5850,12 +5860,12 @@ def create_app(hub: Hub) -> FastAPI:
         hub._resume.clear()
         hub.restore_threads()
         hub.crews.restore()
-        if hub.conductor is not None:
-            hub.conductor.computers.start()
+        if (conductor := getattr(hub, "conductor", None)) is not None:
+            conductor.computers.start()
         hub.warm_up()
         yield
-        if hub.conductor is not None:
-            hub.conductor.computers.stop()
+        if conductor is not None:
+            conductor.computers.stop()
         # The voice transport stays alive between requests; reap it when the server stops.
         await asyncio.to_thread(hub.cancel)
 
@@ -5866,6 +5876,11 @@ def create_app(hub: Hub) -> FastAPI:
     from vision.computers import Relay
 
     app.add_middleware(Relay, hub=hub)
+
+    def helping():
+        """The other computer's Conductor that this one helps (computers.Helping), None while it has its own."""
+        c = getattr(hub, "conductor", None)
+        return c.helping if c is not None and c.away else None
 
     def bearer(request: Request) -> None:
         if not hub.authorized(bearer_token(request.headers)):
@@ -6215,7 +6230,8 @@ def create_app(hub: Hub) -> FastAPI:
     @app.get("/conductor/computers", dependencies=[Depends(bearer)])
     async def conductor_computers() -> dict:
         """Where Conductor lives, and which computers it works on: {home, computers}, as in its overview."""
-        over = await conductor_call(linking().overview)
+        c = linking()
+        over = c.helping.shown() if c.away else await conductor_call(c.overview)  # (its home's to say, unless that can't be reached)
         return {"home": over["home"], "computers": over["computers"]}
 
     @app.post("/conductor/computers", dependencies=[Depends(bearer)])
@@ -6268,8 +6284,7 @@ def create_app(hub: Hub) -> FastAPI:
     async def conductor_copy(body: dict) -> dict:
         """A file from another computer, or to one: {source, dest?}. → {path}: where it is there."""
         c = conductor_or_404()
-        by_conductor(body)
-        return {"path": await conductor_call(c.copy, str(body.get("source") or ""), str(body.get("dest") or ""))}
+        return {"path": await conductor_call(c.copy, str(body.get("source") or ""), str(body.get("dest") or ""), by_conductor(body))}
 
     # Pin and Close over HTTP: a phone using another computer acts on this one's chats from its drawer.
     @app.post("/chats/{chat_id}/pin", dependencies=[Depends(bearer)])
@@ -6953,8 +6968,8 @@ def create_app(hub: Hub) -> FastAPI:
     async def phone_result(body: dict) -> dict:
         rid, ok, text = str(body.get("id") or ""), bool(body.get("ok")), str(body.get("text") or "")
         done = hub.phone_actions.answered(rid, ok, text)
-        if not done and hub.conductor is not None and hub.conductor.away and hub.conductor.helping.online:
-            hub.conductor.helping.pipe.tell("phone_result", id=rid, ok=ok, text=text)  # Conductor asked for it, from its home
+        if not done and (far := helping()) is not None and far.online:
+            far.pipe.tell("phone_result", id=rid, ok=ok, text=text)  # Conductor asked for it, from its home
             done = True
         return {"ok": done}
 
@@ -7781,9 +7796,8 @@ def create_app(hub: Hub) -> FastAPI:
         if not hub.authorized(token):
             await websocket.close(code=4401, reason="bad token")
             return
-        helping = hub.conductor.helping if hub.conductor is not None and hub.conductor.away else None
-        if helping is not None:
-            await helping.fresh()  # how Conductor's chat stands on its home, for hello
+        if (far := helping()) is not None:
+            await far.fresh()  # how Conductor's chat stands on its home, for hello
         hub.clients.add(websocket)
         who = "terminal" if websocket.query_params.get("client") == "terminal" else "phone"
         # A terminal window following one chat (remote.py) says which, and its pid: one window per chat.
@@ -7821,8 +7835,8 @@ def create_app(hub: Hub) -> FastAPI:
                 actions.left(websocket)
             if mirror:
                 hub.mirror_left(mirror, websocket)
-            if hub.conductor is not None and hub.conductor.away:
-                hub.conductor.helping.client_left(websocket)
+            if (far := helping()) is not None:
+                far.client_left(websocket)
             hub.log(f"{who} disconnected")
 
     @app.exception_handler(404)

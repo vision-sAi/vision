@@ -30,6 +30,10 @@ class PhoneActions:
         self._can.pop(ws, None)
         self._can[ws] = {str(a) for a in can} if isinstance(can, list) else set()
 
+    def phones(self) -> list[tuple[object, set[str]]]:
+        """Those that are connected and what each can do, the last one heard from at the end."""
+        return list(self._can.items())
+
     def talked(self, ws, chat: str) -> None:
         """`ws` sent chat `chat` a message: what that chat asks for is done there."""
         if ws in self._can:

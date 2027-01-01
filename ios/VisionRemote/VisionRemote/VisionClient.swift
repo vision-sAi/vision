@@ -4122,7 +4122,10 @@ extension VisionClient {
             let data = try await perform(request(path, method: "DELETE"))
             take(computers: try JSONDecoder().decode(ConductorLinked.self, from: data).computers)
         } catch {
-            guard let saved = paired(computer.machine, name: computer.name), saved.id != currentConnection?.id,
+            // A refusal is an answer, and says why: only silence from Conductor's computer leaves it to the other one.
+            var refused = false
+            if case ClientError.http(let code, _) = error { refused = code != 503 }
+            guard !refused, let saved = paired(computer.machine, name: computer.name), saved.id != currentConnection?.id,
                   (try? await ask(saved, path, method: "DELETE", patience: 20)) != nil else {
                 conductor.linking = .failed(Self.whyNotLinked(error, currentConnection?.name ?? "The computer"), again: false)
                 UINotificationFeedbackGenerator().notificationOccurred(.error)

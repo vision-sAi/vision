@@ -2217,8 +2217,8 @@ struct ChatView: View {
 
     private func sendDraft(now: Bool = false) {
         guard !uploading, client.canTalk else { return }
-        if client.onConductor, let name = client.conductor.state?.unreachable {
-            client.toast = ConductorWords.away(name)   // and the words stay where they are
+        if client.onConductor, client.conductor.state?.unreachable != nil {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)   // the bar above says why, and the words stay
             return
         }
         if client.onPhone && !attachments.isEmpty {

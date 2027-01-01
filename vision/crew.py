@@ -14,6 +14,7 @@ Kept in <data>/chat-agents/<chat id>/threads.json (runs.ThreadStore) for as long
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -239,6 +240,21 @@ class Crew(ProjectThreads):
             if n:
                 out["note"] = f"its copy is of the last commit: {n} uncommitted change{'s' if n != 1 else ''} in the folder {'are' if n != 1 else 'is'} not in it"
         return out
+
+    def clear_way(self, tid: str, home: str) -> None:
+        """Before an agent is begun again under the id it was given: an earlier Vision that ended in the middle of it left a copy of
+        the repository and its branch, but no record of the agent, so nobody has worked there. In its way the agent would
+        end up in the folder itself."""
+        root = git_root(home)
+        if not root or self.store.get(tid) is not None:
+            return
+        dest = self.worktrees / tid
+        shutil.rmtree(dest, ignore_errors=True)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            _git("worktree", "remove", "--force", "--force", str(dest), cwd=root)  # (twice: one that is only half made is locked)
+            for branch in _git("for-each-ref", "--format=%(refname:short)", "refs/heads/vision/", cwd=root).stdout.split():
+                if branch.endswith(f"-{tid}"):
+                    _git("branch", "-D", branch, cwd=root)
 
     def _note(self, thread: dict) -> str:
         others = [t["title"] for t in self.store.list() if t["id"] != thread["id"] and t["state"] == "working"

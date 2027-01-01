@@ -1063,39 +1063,45 @@ class Conductor:
     def run(self, name: str, command: str, folder: str = "", by_model: bool = True) -> dict:
         """A command on another computer: {output, code}. The user's rules hold as in the chat's own shell, those of this computer
         and those of that one. What asks first is asked here, and isn't run in a turn nobody is there for."""
-        command, chat = str(command or "").strip(), self.chat
+        command = str(command or "").strip()
         if not command:
             raise ValueError("say what to run")
         there, path = self.computers.where(folder)
         c = there or self._computer(name)
+        return self._by_rules(c, "Bash", {"command": command}, path, by_model, lambda allowed: c.run(command, path, allowed, by_model))
+
+    def copy(self, source: str, dest: str = "", by_model: bool = True) -> str:
+        """A file from another computer, or to one. Where it is there. By the same rules as reading it where it is."""
+        c, path = self.computers.where(source)
+        if c is not None:
+            if dest:
+                raise ValueError("name the file there alone: it is brought here, and where it is then is printed")
+            return self._by_rules(c, "Read", {"file_path": path}, "", by_model, lambda allowed: c.fetch(path, allowed))["path"]
+        if (c := self.computers.where(dest)[0] if ":" in dest else self._computer(dest)) is None:
+            raise ValueError("say to which computer, with a colon behind its name")
+        return self._by_rules(c, "Read", {"file_path": path}, "", by_model, lambda allowed: {"path": c.at(c.send(path))})["path"]
+
+    def _by_rules(self, c, tool: str, call: dict, folder: str, by_model: bool, do: Callable[[bool], dict]) -> dict:
+        """`do` (given whether the user has allowed it) with the other computer `c`, by this computer's rules. It does nothing and
+        says {asks: rule} where the rules there want the user asked."""
+        chat, what = self.chat, "run" if tool == "Bash" else "copied"
         if by_model and chat.brain.cfg.mode == "plan":
-            raise ValueError("this chat is in plan mode: nothing is run until the plan is approved")
-        rule = refused(chat, command, path) if by_model else ""
-        done = c.run(command, path, allowed=not by_model) if not rule else {"asks": rule}
+            raise ValueError(f"this chat is in plan mode: nothing is {what} until the plan is approved")
+        rule = refused(chat, tool, call, folder) if by_model else ""
+        done = do(not by_model) if not rule else {"asks": rule}
         if not (rule := done.get("asks")):
             return done
         from vision.toolrules import YES_FOR_TURN, ask_question, declined_message
 
         if not (self.users_turn and (asks := chat._form)):
-            raise ValueError(f"not run: the user's rules have them asked first (`{rule}`), and this turn isn't theirs. Leave it, and ask them with "
+            raise ValueError(f"not {what}: the user's rules have them asked first (`{rule}`), and this turn isn't theirs. Leave it, and ask them with "
                              "`vision conductor ask` if it matters")
-        form, call = ask_question("Bash", {"command": command}, rule), {"command": command}
+        form = ask_question(tool, call, rule)
         form["question"] = form["question"].replace("Run this?", f"Run this on {c.name}?", 1)
         answer = asks([form])
         if (answer or {}).get(form["question"]) not in ("Yes", YES_FOR_TURN):
-            raise ValueError(declined_message("Bash", call))
-        return c.run(command, path, allowed=True)
-
-    def copy(self, source: str, dest: str = "") -> str:
-        """A file from another computer, or to one. Where it is there."""
-        c, path = self.computers.where(source)
-        if c is not None:
-            if dest:
-                raise ValueError("name the file there alone: it is brought here, and where it is then is printed")
-            return c.fetch(path)
-        if (c := self.computers.where(dest)[0] if ":" in dest else self._computer(dest)) is None:
-            raise ValueError("say to which computer, with a colon behind its name")
-        return c.at(c.send(path))
+            raise ValueError(declined_message(tool, call))
+        return do(True)
 
     def _under_way(self) -> str:
         """Everything its chat is answering, holds or is about to be sent, as one text to look for an id in."""

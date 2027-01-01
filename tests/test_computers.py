@@ -8,6 +8,7 @@ import base64
 import contextlib
 import json
 import os
+import shutil
 import threading
 import time
 import unittest
@@ -32,7 +33,8 @@ class _Wire:
 
     def __init__(self):
         self.up, self.far, self.ends = True, {}, []
-        self.lose = None  # a word said to the helper after which the line goes dead, before it is answered
+        self.lose = None  # a word said to the helper after which the line goes, before it is answered
+        self.dead = False  # nothing gets through, and nobody has noticed yet
 
     async def connect(self, computer) -> None:
         helper = self.far.get(computer.machine)
@@ -50,12 +52,17 @@ class _Wire:
             while (text := await q.get()) is not None:
                 yield text
 
+        async def to_home(text):
+            if not self.dead:
+                await here.put(text)
+
         async def to_helper(text):
-            await there.put(text)
+            if not self.dead:
+                await there.put(text)
             if self.lose and f'"do": "{self.lose}"' in text:
                 self.lose = None
                 self.cut()
-        serving = asyncio.create_task(helper.helping.serve(here.put, words(there)))
+        serving = asyncio.create_task(helper.helping.serve(to_home, words(there)))
         try:
             await computer.hold(to_helper, words(here))
         finally:
@@ -64,7 +71,7 @@ class _Wire:
                 await serving
 
     def cut(self) -> None:
-        self.up = False
+        self.up = self.dead = False
         for q in self.ends:
             q.put_nowait(None)
         self.ends = []
@@ -216,6 +223,31 @@ class LinkTests(_Two):
             self.assertEqual([c["name"] for c in (await self.link(home))["computers"]], ["Desk", "Studio"])  # again: the same one, once
         self.run_async(go())
 
+    def test_what_is_over_there_did_not_come_with_it(self):
+        async def go():
+            home, far = await self.two(link=False)
+            for n, title in enumerate(("Merged", "Asked", "Open"), 1):
+                t = await self.start(far, self.shop if title != "Asked" else self.tmp, title)  # (no repository: nothing to merge)
+                await self.turns(far, n)
+                if title == "Merged":
+                    code, said = await self.ask(far, "POST", f"/chats/{far.conductor.chat_id}/agents/{t['id']}/merge", {})
+                    self.assertEqual((code, said.get("merged")), (200, True), said)
+            self.assertEqual([r["title"] for r in far.conductor.overview()["needs"]], ["Open"])
+            self.assertEqual((await self.link(home))["added"]["jobs"], 1)
+        self.run_async(go())
+
+    def test_two_computers_of_one_name(self):
+        async def go():
+            home, far = self.vision("Desk"), self.vision("Studio")
+            far.conductor.computers.me["name"] = "Desk"
+            await self.link(home)
+            c, all_ = self.there(home), home.conductor.computers
+            self.assertEqual((all_.slug, c.slug, c.name), ("desk", "desk-2", "Desk"))
+            self.assertEqual([all_.where(f"{w}:/x") for w in ("desk", "Desk", "desk-2", "m-studio")], [(None, "/x"), (None, "/x"), (c, "/x"), (c, "/x")])
+            with self.assertRaisesRegex(ValueError, "this computer"):
+                home.conductor._computer("Desk")
+        self.run_async(go())
+
     def test_what_another_computer_answers_to_the_first_word(self):
         async def go():
             home = self.vision("Desk")
@@ -298,6 +330,24 @@ class LinkTests(_Two):
 
     def test_unlinked_while_it_is_away(self):
         self.unlinked("the home while it is away")
+
+    def test_unlinked_on_the_computer_that_helped_while_the_home_is_away(self):
+        async def go():
+            home, far = await self.two()
+            await self.do(far.conductor.book.add_place, str(self.shop))
+            far.conductor.touch()
+            await self.until(lambda: self.there(home).places)
+            await self.cut(home, far)
+            await self.start(home, f"studio:{self.shop}", "Shelf")
+            self.assertEqual((await self.ask(far, "DELETE", "/conductor/computers/m-studio")), (200, {"computers": []}))
+            self.assertFalse(far.conductor.away)
+            self.wire.up = True
+            self.there(home).try_now()
+            await self.until(lambda: not home.conductor.computers.all, "it is still waited for")
+            await self.until(lambda: home.conductor.overview()["done"])
+            over = home.conductor.overview()
+            self.assertEqual((over["computers"], over["working"], [(r["title"], r["line"]) for r in over["done"]]), ([], [], [("Shelf", "Never started: Studio isn't linked any more")]))
+        self.run_async(go())
 
 
 GRANT = computers.Computers._grant
@@ -419,6 +469,98 @@ class JobTests(_Two):
             await self.turns(home, 1)
             await self.quiet(home, 0.2)
             self.assertEqual(([x["id"] for x in far.crews.agents(far.conductor.chat)], len(self.built), len(home.conductor.chat.brain.asked)), ([t["id"]], 1, 1))
+        self.run_async(go())
+
+    def held(self, name: str, after: bool = False):
+        """Something the helper does (`Helping.<name>`) stands still, before or `after` it is done, until `gate` is set."""
+        real, entered, gate = getattr(computers.Helping, name), threading.Event(), threading.Event()
+
+        def slow(helping, *a, **k):
+            got = real(helping, *a, **k) if after else None
+            entered.set(), gate.wait(5)
+            return got if after else real(helping, *a, **k)
+        self.stack.enter_context(patch.object(computers.Helping, name, slow))
+        return entered, gate
+
+    def test_what_is_said_while_the_last_is_passed_on_isnt_lost(self):
+        async def go():
+            home, far = await self.two()
+            t = await self.start(home, f"studio:{self.shop}", "Shelf")
+            await self.turns(home, 1)
+            await self.cut(home, far)
+            await self.do(home.crews.tell, home.conductor.chat, t["id"], "In oak")
+            await self.do(home.crews.tell, home.conductor.chat, t["id"], "And waxed")
+            entered, gate = self.held("_tell")
+            self.wire.up = True
+            self.there(home).try_now()
+            await self.until(entered.is_set)
+            more = asyncio.create_task(self.do(home.crews.tell, home.conductor.chat, t["id"], "With a back"))
+            await asyncio.sleep(0.1)
+            gate.set()
+            self.assertNotIn("waits_on", await more)
+            await self.turns(home, 2)
+            await self.until(lambda: "With a back" in json.dumps([w.prompts for w in self.built]))
+            said = json.dumps([w.prompts for w in self.built])
+            self.assertIn("In oak\\n\\nAnd waxed", said.replace("\\\\", "\\"))
+            self.assertEqual(self.there(home).words, {})
+        self.run_async(go())
+
+    def test_what_may_have_got_there_is_said_again_as_it_was(self):
+        async def go():
+            home, far = await self.two()
+            t = await self.start(home, f"studio:{self.shop}", "Shelf")
+            await self.turns(home, 1)
+            self.wire.lose = "tell"  # it gets there, and the answer doesn't come back
+            await self.do(home.crews.tell, home.conductor.chat, t["id"], "In oak")
+            await self.until(lambda: not self.there(home).online)
+            await self.do(home.crews.tell, home.conductor.chat, t["id"], "And waxed")
+            self.assertEqual([w["text"] for w in self.there(home).words[t["id"]]], ["In oak", "And waxed"])
+            told = []
+            real = type(far.crews.of(far.conductor.chat)).tell
+            with patch.object(type(far.crews.of(far.conductor.chat)), "tell", lambda crew, ref, text, users=True: told.append(text) or real(crew, ref, text, users)):
+                await self.mend(home)
+                await self.until(lambda: not self.there(home).words)
+            self.assertEqual(told, ["And waxed"])
+        self.run_async(go())
+
+    def test_what_is_added_to_one_that_is_just_being_begun(self):
+        async def go():
+            home, far = await self.two()
+            await self.do(far.conductor.book.add_place, str(self.shop))
+            far.conductor.touch()
+            await self.until(lambda: self.there(home).places)
+            await self.cut(home, far)
+            t = await self.start(home, f"studio:{self.shop}", "Shelf", "Build the shelf")
+            entered, gate = self.held("_start_it", after=True)
+            self.wire.up = True
+            self.there(home).try_now()
+            await self.until(entered.is_set)
+            more = asyncio.create_task(self.do(home.crews.tell, home.conductor.chat, t["id"], "In oak"))
+            await asyncio.sleep(0.1)
+            gate.set()
+            await more
+            await self.until(lambda: "In oak" in json.dumps([w.prompts for w in self.built]), "it never heard of it")
+            self.assertEqual(len(far.crews.agents(far.conductor.chat)), 1)
+        self.run_async(go())
+
+    def test_one_that_was_cut_short_as_its_copy_was_made_gets_one_all_the_same(self):
+        async def go():
+            home, far = await self.two()
+            await self.do(far.conductor.book.add_place, str(self.shop))
+            far.conductor.touch()
+            await self.until(lambda: self.there(home).places)
+            await self.cut(home, far)
+            t = await self.start(home, f"studio:{self.shop}", "Shelf")
+            # Vision there was asked for it before, and ended between making the copy and writing the agent down.
+            crew = far.crews.of(far.conductor.chat, make=True)
+            left = await self.do(crew._place, "Shelf", t["id"], True, home=str(self.shop), own=True)
+            (Path(left["worktree"]) / "half").write_text("made")
+            git(self.shop, "worktree", "lock", left["worktree"])  # as it is while it is being made
+            await self.mend(home)
+            await self.turns(home, 1)
+            now = far.crews.find(far.conductor.chat, t["id"])
+            self.assertEqual((now["branch"], now["worktree"], now["note"]), (left["branch"], left["worktree"], ""))
+            self.assertFalse((Path(left["worktree"]) / "half").exists() or (self.shop / "work.txt").exists())
         self.run_async(go())
 
     def test_what_finished_while_the_home_was_away_is_told_when_it_is_back(self):
@@ -569,8 +711,70 @@ class AppTests(_Two):
             self.assertEqual([(f["chat"], f["text"]) for f in ws.of("error")], [(chat, "Desk can't be reached right now, and Conductor is there.")])
             self.assertEqual(await self.ask(far, "GET", "/conductor"), (503, {"detail": "Desk can't be reached right now, and Conductor is there."}))
             self.assertEqual((await self.ask(far, "GET", f"/history?chat={chat}"))[0], 503)
+            code, known = await self.ask(far, "GET", "/conductor/computers")  # enough to unlink it here
+            self.assertEqual((code, [(c["machine"], c["online"]) for c in known["computers"]]), (200, [("m-desk", False), ("m-studio", True)]))
             self.assertEqual(far.hello()["conductor"]["home"]["online"], False)
             self.assertEqual([c["online"] for c in far.hello()["conductor"]["computers"]], [False, True])
+        self.run_async(go())
+
+    def test_on_a_line_that_is_dead_nothing_is_lost_without_a_word(self):
+        async def go():
+            home, far = await self.two()
+            ws, chat = await self.opened(far), home.conductor.chat_id
+            own = far.task_chat({"chat": far.conductor.chat_id})
+            self.wire.dead = True
+            with patch.object(computers, "HEARD_S", 0.2):
+                await far.handle(ws, {"type": "message", "chat": chat, "text": "Hello?"})
+                own.queue("Check the oven", push_title="Oven"), own.remind("Call the baker")
+                await self.until(lambda: ws.of("error"))
+                self.assertEqual(ws.of("error")[0]["text"], "Desk hasn't answered, so that may not have got there.")
+                await self.cut(home, far)
+                self.assertEqual([o["do"] for o in far.conductor.helping.owes], ["prompt", "remind"])
+            await self.mend(home)
+            await self.turns(home, 1)
+            await self.until(lambda: not far.conductor.helping.owes)
+            self.assertIn("Check the oven", self.prompts(home)[0])
+            self.assertIn("Call the baker", json.dumps(home.conductor.chat.history(9)))
+        self.run_async(go())
+
+    def test_what_came_due_is_taken_on_once(self):
+        async def go():
+            home, far = await self.two()
+            there = self.there(home)
+            there._prompt("Check the oven", "Oven", "w1"), there._prompt("Check the oven", "Oven", "w1")
+            await self.turns(home, 1)
+            await self.quiet(home, 0.2)
+            self.assertEqual(len(home.conductor.chat.brain.asked), 1)
+            await self.until(lambda: "w1" in json.loads(there.path.read_text())["heard"])  # over a restart too
+        self.run_async(go())
+
+    def test_a_phone_there_can_be_asked_after_the_line_went(self):
+        async def go():
+            home, far = self.vision("Desk"), self.vision("Studio")
+            ws = await self.opened(far)
+            far.phones.add(ws)
+            await far.handle(ws, {"type": "phone_can", "can": ["timer"]})  # before the two were linked, too
+            await self.link(home)
+            for _ in range(2):
+                await self.until(lambda: home.phone_actions.phones(), "Conductor knows of no phone")
+                asked = asyncio.create_task(self.ask(home, "POST", "/phone/action", {"action": "timer", "args": {"minutes": 3}}))
+                await self.until(lambda: ws.of("phone_action"))
+                self.assertEqual((await self.ask(far, "POST", "/phone/result", {"id": ws.of("phone_action")[-1]["id"], "ok": True, "text": "Set."}))[1], {"ok": True})
+                self.assertEqual(await asked, (200, {"text": "Set."}))
+                ws.got.clear()
+                await self.cut(home, far)
+                self.assertEqual(home.phone_actions.phones(), [])
+                await self.mend(home)
+        self.run_async(go())
+
+    def test_a_window_opens_where_the_app_is(self):
+        async def go():
+            home, far = await self.two()
+            ws, opened = await self.opened(far), []
+            with patch.object(server, "open_terminal", lambda chat, folder: opened.append(chat) or "xterm"):
+                await far.handle(ws, {"type": "open_terminal", "chat": home.conductor.chat_id})
+            self.assertEqual((opened, ws.of("toast")[-1]["text"]), ([home.conductor.chat_id], "Opened in a terminal on the computer."))
+            self.assertEqual((list(far._opening), list(home._opening)), ([home.conductor.chat_id], []))
         self.run_async(go())
 
     def test_its_own_chats_are_untouched(self):
@@ -641,6 +845,38 @@ class AppTests(_Two):
             self.assertEqual(only, [("Shelf is done", home.conductor.chat_id, {"studio"})])
         self.run_async(go())
 
+    def test_a_question_is_told_to_each_phone_once_after_its_own_wait(self):
+        async def go():
+            home, far = self.vision("Desk"), self.vision("Studio")
+            desk = [{"token": "both"}, {"token": "slow", "prefs": {"ask_after": 300}}]
+            studio = [{"token": "both"}, {"token": "studio"}, {"token": "patient", "prefs": {"ask_after": 300}}, {"token": "never", "prefs": {"ask_after": -1}}]
+            told = []
+            far.push = lambda title, body, chat="", **more: told.append((title, chat, more.get("kind"), more.get("only")))
+            with patch.object(push, "devices", lambda path=None: desk):
+                await self.link(home)
+                chat = home.conductor.chat
+                chat.brain.does = [lambda text: chat.brain.on_question([{"question": "Which one?", "options": [{"label": "A"}]}]) and "ok"]
+                chat.queue("Pick", False, False)
+                await self.until(lambda: far.conductor.helping.asking() and far.conductor.helping.asking()._questions)
+                at = chat._asked
+                self.assertEqual([only for c, _, only in home.asks_to_push(now=at + 61)], [{"both"}])
+                home.push_ask(chat, chat._questions, {"both"}), home.push_ask(chat, chat._questions, {"slow"})
+                await asyncio.sleep(0.1)
+                self.assertEqual(told, [])  # the home's are the home's
+            with patch.object(push, "devices", lambda path=None: studio):
+                self.assertEqual(far.asks_to_push(now=at + 30), [])
+                for after, whom in ((61, {"studio"}), (120, None), (301, {"patient"}), (9999, None)):
+                    due = far.asks_to_push(now=at + after)
+                    self.assertEqual([only for _, _, only in due], [whom] if whom else [])
+                    for one in due:
+                        far.push_ask(*one)
+                self.assertEqual(told, [("Conductor has a question", chat.id, "ask", {"studio"}), ("Conductor has a question", chat.id, "ask", {"patient"})])
+                chat.answer({"Which one?": "A"})
+                await self.idle(chat)
+                await self.until(lambda: not far.conductor.helping.asking()._questions)
+                self.assertEqual(far.asks_to_push(now=at + 99999), [])
+        self.run_async(go())
+
 
 class RunTests(_Two):
     def test_a_command_there_by_both_computers_rules(self):
@@ -689,6 +925,41 @@ class RunTests(_Two):
                 await self.idle(chat)
             self.assertEqual(got[0], "hi")
             self.assertNotEqual(got[1], "hi")
+        self.run_async(go())
+
+    def test_a_shell_there_is_conductors_too(self):
+        async def go():
+            home, far = await self.two()
+            show = "echo $VISION_CHAT $VISION_FAR; command -v claude"
+            with patch.dict(os.environ, {"VISION_CHAT": "", "VISION_FAR": ""}):
+                got = (await self.do(home.conductor.run, "studio", show))["output"].split()
+                self.assertEqual(got[:2], [home.conductor.chat_id, "1"])
+                self.assertTrue(len(got) < 3 or "shim" in got[2] or str(Path(got[2]).parent) != str(Path(shutil.which("claude") or "/x").parent), got)
+                self.assertNotIn(home.conductor.chat_id, (await self.do(home.conductor.run, "studio", show, "", False))["output"])  # the user's own
+        self.run_async(go())
+
+    def test_a_file_is_copied_by_the_rules_for_reading_it(self):
+        async def go():
+            home, far = await self.two()
+            key = self.tmp / "far" / "secret" / "key.pem"
+            key.parent.mkdir(parents=True), key.write_text("k")
+            copy, rule = home.conductor.copy, f"Read({key.parent}/**)"
+            for hub in (home, far):
+                cfg = hub.conductor.chat.brain.cfg
+                cfg.denied_tools, before = [rule], cfg.denied_tools
+                with self.assertRaisesRegex(ValueError, "not copied: the user's rules don't allow it"):
+                    await self.do(copy, f"studio:{key}")
+                if hub is home:
+                    with self.assertRaisesRegex(ValueError, "not copied"):
+                        await self.do(copy, str(key), "studio")
+                cfg.denied_tools, cfg.ask_tools = before, [rule]
+                with self.assertRaisesRegex(ValueError, "not copied: .*asked first"):
+                    await self.do(copy, f"studio:{key}")
+                self.assertEqual(Path(await self.do(copy, f"studio:{key}", "", False)).read_text(), "k")  # the user's own
+                cfg.ask_tools = []
+            home.conductor.chat.brain.cfg.mode = "plan"
+            with self.assertRaisesRegex(ValueError, "nothing is copied until the plan"):
+                await self.do(copy, f"studio:{key}")
         self.run_async(go())
 
     def test_files_go_both_ways(self):
@@ -766,28 +1037,31 @@ class PipeTests(unittest.TestCase):
 class SocketTests(_Conducts):
     """Two servers on real ports: what the connection itself does."""
 
-    def test_over_the_network(self):
+    async def up(self, name, port=0):
         import uvicorn
 
+        own = self.tmp / name.lower()
+        with patch("vision.conductor.FOLDER", own / "conductor"), patch("vision.turnjournal.JOURNAL_DIR", own / "journals"):
+            hub = self.hub()
+        hub.conductor.computers.me = {"machine": f"m-{name.lower()}", "name": name}
+        hub.token = f"tok-{name.lower()}"
+        s = uvicorn.Server(uvicorn.Config(server.create_app(hub), port=port, log_level="error", ws="websockets-sansio"))
+        s.install_signal_handlers = lambda: None
+        s.capture_signals = contextlib.nullcontext
+        task = asyncio.create_task(s.serve())
+        await self.until(lambda: s.started)
+        return hub, s, task, s.servers[0].sockets[0].getsockname()[1]
+
+    def setUp(self):
+        super().setUp()
         for p in (patch("vision.link.LIVE_DIR", self.tmp / "live"), patch.object(server.Hub, "warm_up", lambda self: None), patch.object(computers, "RETRY_S", 0.2)):
             self.stack.enter_context(p)
+
+    def test_over_the_network(self):
         self.shop = make_repo(self.tmp / "far" / "shop")
 
-        async def up(name, port=0):
-            own = self.tmp / name.lower()
-            with patch("vision.conductor.FOLDER", own / "conductor"), patch("vision.turnjournal.JOURNAL_DIR", own / "journals"):
-                hub = self.hub()
-            hub.conductor.computers.me = {"machine": f"m-{name.lower()}", "name": name}
-            hub.token = f"tok-{name.lower()}"
-            s = uvicorn.Server(uvicorn.Config(server.create_app(hub), port=port, log_level="error", ws="websockets-sansio"))
-            s.install_signal_handlers = lambda: None
-            s.capture_signals = contextlib.nullcontext
-            task = asyncio.create_task(s.serve())
-            await self.until(lambda: s.started)
-            return hub, s, task, s.servers[0].sockets[0].getsockname()[1]
-
         async def go():
-            (home, one, t1, _), (far, two, t2, port) = await up("Desk"), await up("Studio")
+            (home, one, t1, _), (far, two, t2, port) = await self.up("Desk"), await self.up("Studio")
             links = home.conductor.computers
             with self.assertRaisesRegex(ValueError, "didn't take that key"):
                 await links.link([f"http://127.0.0.1:{port}"], "wrong", "Studio")
@@ -812,6 +1086,21 @@ class SocketTests(_Conducts):
             await t1
         self.run_async(go())
 
+    def test_unlinked_there_before_the_home_is_back(self):
+        """The key is refused as the connection begins, which has to be told from a computer that can't be reached."""
+        async def go():
+            (home, one, t1, _), (far, two, t2, port) = await self.up("Desk"), await self.up("Studio")
+            links = home.conductor.computers
+            await links.link([f"http://127.0.0.1:{port}"], "tok-studio", "Studio")
+            far.conductor.helping.leave()  # as DELETE there does when the home can't be told
+            await self.until(lambda: not links.all, "it is still waited for")
+            self.assertEqual(json.loads(links.path.read_text()), {"computers": []})
+            await links.link([f"http://127.0.0.1:{port}"], "tok-studio", "Studio")
+            self.assertTrue(links.get("m-studio").online)
+            two.should_exit = one.should_exit = True
+            await t2, await t1
+        self.run_async(go())
+
 
 class CommandTests(unittest.TestCase):
     """What Conductor's model and the user type."""
@@ -832,6 +1121,14 @@ class CommandTests(unittest.TestCase):
         got, calls = self.call(["conductor", "run", "studio", "--dir", "/srv/shop", "make test"], {"output": "ok", "code": 2}, {"VISION_CHAT": "c1"})
         self.assertEqual((got.output, got.exit_code), ("ok\n", 2))
         self.assertEqual(calls, [("/conductor/run", {"computer": "studio", "command": "make test", "folder": "/srv/shop", "by": "c1"}, "")])
+
+    def test_in_a_shell_on_another_computer(self):
+        env = {"VISION_CHAT": "c1", "VISION_FAR": "1"}
+        for args in (["conductor", "run", "studio", "git push"], ["conductor", "link", "attic:8765", "--token", "k"], ["conductor", "status"], ["agent", "Build it"]):
+            got, calls = self.call(args, {}, env)
+            self.assertEqual((got.exit_code, calls), (1, []), args)
+        got, calls = self.call(["remind", "Look at the build", "--in", "5m"], {"id": "s1", "next_run": time.time() + 300, "title": "Look", "kind": "reminder", "repeat": "once"}, env)
+        self.assertEqual(calls[0][1]["chat"], "")  # that computer's own
 
     def test_linking(self):
         added = {"added": {"name": "Studio", "places": 2, "jobs": 1, "questions": 0, "decisions": 0}}

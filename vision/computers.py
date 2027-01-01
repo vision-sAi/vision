@@ -42,6 +42,7 @@ BODY_BYTES = 10_000_000    # the longest answer to a request that is passed on
 PIECE = 1_000_000          # a file goes in pieces of this
 JOBS_AT_ONCE = 20
 ANSWER_S = 30.0
+HEARD_S = 20.0             # news that mustn't be lost has been heard within this, or the line is dead and nobody has noticed yet
 LONG_S = 2000.0            # copying or merging a big repository, and a command, take as long as they take
 RETRY_S = 20.0             # the longest between two tries to reach a computer
 LINK_S = 20.0              # a new link must stand within this
@@ -102,8 +103,9 @@ def _write(path: Path, data: dict) -> None:
 # ---------------------------------------------------------------- the connection
 class Pipe:
     """One connection between two Visions. `tell` is news nobody answers, heard in the order it was told; `ask` is a call, and
-    its answer. Both ends do both. `does` are the calls this end answers, each on a thread unless it is a coroutine;
-    `hears` the news it takes, on the event loop, one after the other."""
+    its answer, or news that mustn't be lost: that is answered once it has been heard, in its turn. Both ends do both. `does`
+    are the calls this end answers, each on a thread unless it is a coroutine; `hears` the news it takes, on the event loop,
+    one after the other."""
 
     def __init__(self, send: Callable[[str], Awaitable], does: dict[str, Callable], hears: dict[str, Callable], name: str = "the other computer",
                  log: Callable[[str], None] = lambda text: None):
@@ -192,17 +194,21 @@ class Pipe:
                     answer.set_exception(KeyError(m["no"]) if m.get("kind") == "key" else ValueError(m["no"]))
                 else:
                     answer.set_result(m.get("got"))
-        elif n is not None:
-            task = asyncio.create_task(self._answer(n, what, more))
-            self._answering.add(task)
-            task.add_done_callback(self._answering.discard)
         elif (hear := self.hears.get(what)) is not None:
+            out = {"got": True}
             try:
                 done = hear(**more)
                 if inspect.isawaitable(done):
                     await done
             except Exception as e:  # noqa: BLE001  (one piece of news that can't be taken doesn't end the connection)
                 self.log(f"{self.name}: {what}: {type(e).__name__}: {e}")
+                out = {"no": str(e)}
+            if n is not None:
+                self._put({"re": n, **out})
+        elif n is not None:
+            task = asyncio.create_task(self._answer(n, what, more))
+            self._answering.add(task)
+            task.add_done_callback(self._answering.discard)
 
     async def _answer(self, n: int, what: str, more: dict) -> None:
         try:
@@ -364,7 +370,10 @@ class Computer:
         self.places: list[dict] = [p for p in kept.get("places") or [] if isinstance(p, dict) and all(isinstance(p.get(k), str) for k in ("id", "name", "path"))]
         self.jobs: dict[str, dict] = {k: t for k, t in (kept.get("jobs") or {}).items() if isinstance(t, dict) and t.get("id") == k and t.get("state")}
         self.said: dict[str, list] = {k: v for k, v in (kept.get("said") or {}).items() if isinstance(v, list) and len(v) == 2}  # agent → (its stop, whether it has been brought)
-        self.words: dict[str, dict] = {k: w for k, w in (kept.get("words") or {}).items() if isinstance(w, dict) and w.get("text")}  # agent → what it is told once it can be
+        self.words: dict[str, list[dict]] = {k: w for k, w in (kept.get("words") or {}).items()  # agent → what it is told once it can be, in order
+                                             if isinstance(w, list) and w and all(isinstance(x, dict) and x.get("text") for x in w)}
+        self.heard: dict[str, None] = dict.fromkeys(w for w in kept.get("heard") or [] if isinstance(w, str))  # what came due there and has been taken on
+        self._turns: dict[str, threading.RLock] = {}
         self.rows: list[dict] = []        # the other chats there and their agents, as Conductor.others has them
         self.background: list[dict] = []
         self.chats: list[dict] = []
@@ -391,7 +400,13 @@ class Computer:
             ids = set(self.jobs)
             self.said = {k: v for k, v in self.said.items() if k in ids}
             self.words = {k: w for k, w in self.words.items() if k in ids}
-            _write(self.path, {"places": self.places, "jobs": self.jobs, "said": self.said, "words": self.words})
+            _write(self.path, {"places": self.places, "jobs": self.jobs, "said": self.said, "words": self.words, "heard": list(self.heard)})
+
+    def _at(self, tid: str) -> threading.RLock:
+        """Held while an agent is begun, told something or ended from here. What is asked meanwhile comes after it, and doesn't
+        get lost under it."""
+        with self._lock:
+            return self._turns.setdefault(tid, threading.RLock())
 
     # -- staying in touch
     async def stay(self) -> None:
@@ -406,6 +421,11 @@ class Computer:
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
+                if _closed(e) == 4401:  # the user unlinked it over there, and this one couldn't be told
+                    self.trouble = f"{self.name} isn't linked any more."
+                    self.met.set()
+                    self.computers.dropped(self)
+                    return
                 self._couldnt(e)
             was, self.pipe, self.watched = self.pipe, None, False
             for client in list(self.clients.values()):
@@ -428,8 +448,8 @@ class Computer:
         from websockets.exceptions import ConnectionClosed, InvalidStatus
 
         before = self.trouble
-        if isinstance(e, ConnectionClosed) and e.rcvd is not None and e.rcvd.code == 4401:
-            self.trouble = f"{self.name} isn't linked any more. Unlink it here, then link it again."
+        if _closed(e) == 4404:
+            self.trouble = f"Conductor is turned off on {self.name}."
         elif isinstance(e, InvalidStatus) and e.response.status_code in (403, 404):
             self.trouble = f"Update Vision on {self.name} first."
         elif isinstance(e, _Differs):
@@ -481,13 +501,18 @@ class Computer:
 
     async def _meet(self, pipe: Pipe, running: asyncio.Task) -> None:
         me, conductor = self.computers.me, self.conductor
-        hi = asyncio.create_task(pipe.ask("hello", version=VERSION, machine=me["machine"], name=me["name"], chat=conductor.chat_id))
+        hi = asyncio.create_task(pipe.ask("hello", version=VERSION, machine=me["machine"], name=me["name"], chat=conductor.chat_id, phones=self.computers.phones()))
         await asyncio.wait({hi, running}, return_when=asyncio.FIRST_COMPLETED)
         if not hi.done():
             hi.cancel()
             await running  # says why it ended
             raise pipe.away()
-        said = hi.result()
+        try:
+            said = hi.result()
+        except Away:
+            if not pipe.open:
+                await running  # the same
+            raise
         if said["version"] != VERSION:
             older = said["version"] < VERSION
             raise _Differs(f"Update Vision on {self.name if older else me['name']} first.")
@@ -518,7 +543,7 @@ class Computer:
         if told:
             self._tell_told(told)
         for t in [t for t in list(self.jobs.values()) if t.get("waits")]:
-            self._begin(t)
+            self._begin(t["id"])
         for aid in list(self.words):
             self._pass_on(aid)
 
@@ -659,17 +684,21 @@ class Computer:
     def _start_there(self, body: dict) -> dict:
         return self._ask("start", LONG_S, **{**body, "task": self.take_along(body["task"])})
 
-    def _begin(self, t: dict) -> None:
+    def _begin(self, tid: str) -> None:
         """One that waited for the computer, now that it is there."""
-        try:
-            self._take([self._start_there(t["waits"])])
-        except Away:
-            return
-        except (ValueError, KeyError) as e:
-            why, now = str(e), time.time()
-            result = {"status": "failed", "summary": why}
-            self._take([{**t, "state": "idle", "queued": False, "waits": None, "never_there": t["waits"], "error": why, "last_result": result, "reported": False,
-                         "updated": now, "runs": [*(t.get("runs") or []), {"at": now, "kind": "start", **result, "findings": [], "changes": []}]}])
+        with self._at(tid):
+            t = self.jobs.get(tid)
+            if t is None or not t.get("waits"):
+                return  # called off, or begun meanwhile
+            try:
+                self._take([self._start_there(t["waits"])])
+            except Away:
+                return
+            except (ValueError, KeyError) as e:
+                why, now = str(e), time.time()
+                result = {"status": "failed", "summary": why}
+                self._take([{**t, "state": "idle", "queued": False, "waits": None, "never_there": t["waits"], "error": why, "last_result": result, "reported": False,
+                             "updated": now, "runs": [*(t.get("runs") or []), {"at": now, "kind": "start", **result, "findings": [], "changes": []}]}])
 
     def take_along(self, text: str) -> str:
         """`text` for an agent there, with the files the user attached here sent over and called by where they are there."""
@@ -681,25 +710,33 @@ class Computer:
         return re.sub(re.escape(str(UPLOAD_DIR)) + r"[\\/][^\s`'\"<>()\[\]]+", over, text)
 
     def tell(self, ref: str, text: str, users: bool = True) -> dict:
-        t, text = self._raw(ref), text.strip()
+        tid, text = self._get(ref)["id"], text.strip()
         if not text:
             raise ValueError("say something to it")
-        if body := t.get("waits") or t.get("never_there"):  # nobody is at it yet: it is part of the brief
-            self._have({**t, "waits": {**body, "task": f"{body['task']}\n\nThe user adds: {text}"}, "never_there": None, "state": "working", "queued": True,
-                        "error": "", "last_result": None, "reported": None, "updated": time.time()})
-            if self.online:
-                self._begin(self._raw(t["id"]))
-            return self._get(t["id"])
-        before, word = self.words.get(t["id"]), secrets.token_hex(6)
-        if self.online and before is None:
-            with contextlib.suppress(Away):  # (it went while it was told: it is told again, and takes it once)
-                return self._have(self._ask("tell", LONG_S, id=t["id"], text=self.take_along(text), users=users, word=word))
-        if t["state"] == "resolved":
-            raise Away(f"{self.why()} It is closed, so that has to wait until then.")
-        with self._lock:  # it is told once the computer is back. What is the user's word in it stays apart from what isn't
-            before = self.words.get(t["id"]) or {}
-            self.words[t["id"]] = {"text": "\n\n".join(x for x in (before.get("text"), text) if x), "users": users and before.get("users", True), "word": word}
-        return self._show_again(t["id"])
+        with self._at(tid):
+            t = self._raw(tid)
+            if body := t.get("waits") or t.get("never_there"):  # nobody is at it yet: it is part of the brief
+                self._have({**t, "waits": {**body, "task": f"{body['task']}\n\nThe user adds: {text}"}, "never_there": None, "state": "working", "queued": True,
+                            "error": "", "last_result": None, "reported": None, "updated": time.time()})
+                if self.online:
+                    self._begin(tid)
+                return self._get(tid)
+            word = {"text": text, "users": users, "word": secrets.token_hex(6)}
+            if self.online and tid not in self.words:
+                word["tried"] = True
+                with contextlib.suppress(Away):  # (it went while it was told: it is told again, and takes it once)
+                    return self._have(self._ask("tell", LONG_S, id=tid, text=self.take_along(text), users=users, word=word["word"]))
+            if t["state"] == "resolved":
+                raise Away(f"{self.why()} It is closed, so that has to wait until then.")
+            with self._lock:  # it is told once the computer is back. What is the user's word in it stays apart from what isn't
+                held = self.words.setdefault(tid, [])
+                if held and not (held[-1].get("tried") or word.get("tried")):
+                    held[-1] = {**held[-1], "text": f"{held[-1]['text']}\n\n{text}", "users": users and held[-1]["users"]}
+                else:  # (what may have got there is said again as it was, or it would be told that twice)
+                    held.append(word)
+            if not word.get("tried"):
+                self._pass_on(tid)
+            return self._show_again(tid)
 
     def _show_again(self, tid: str) -> dict:
         self.save()
@@ -710,32 +747,43 @@ class Computer:
 
     def _pass_on(self, tid: str) -> None:
         """What it was told while its computer was away."""
-        word = self.words.get(tid)
-        if word is None or tid not in self.jobs:
-            return
-        try:
-            told = self._ask("tell", LONG_S, id=tid, text=self.take_along(word["text"]), users=word["users"], word=word["word"])
-        except Away:
-            return
-        except (ValueError, KeyError) as e:
-            self.words.pop(tid, None)
-            self.hub.log(f"conductor: {self.name}: agent {tid} couldn't be told: {e}")
-            if (chat := self.conductor.chat) is not None:
-                chat.tell_model(f"The agent {tid} on {self.name} couldn't be given what you told it while that computer was away: {e}")
-            self._show_again(tid)
-            return
-        self.words.pop(tid, None)
-        self._take([told])
-        self.save()
+        with self._at(tid):
+            while self.online and tid in self.jobs and (held := self.words.get(tid)):
+                word = held[0]
+                word["tried"] = True
+                self.save()
+                try:
+                    told = self._ask("tell", LONG_S, id=tid, text=self.take_along(word["text"]), users=word["users"], word=word["word"])
+                except Away:
+                    return
+                except (ValueError, KeyError) as e:
+                    self._drop(tid, word)
+                    self.hub.log(f"conductor: {self.name}: agent {tid} couldn't be told: {e}")
+                    if (chat := self.conductor.chat) is not None:
+                        chat.tell_model(f"The agent {tid} on {self.name} couldn't be given what you told it while that computer was away: {e}")
+                    self._show_again(tid)
+                    continue
+                self._drop(tid, word)
+                self._take([told])
+                self.save()
+
+    def _drop(self, tid: str, word: dict) -> None:
+        with self._lock:
+            if left := [w for w in self.words.get(tid) or [] if w is not word]:
+                self.words[tid] = left
+            else:
+                self.words.pop(tid, None)
 
     def stop(self, ref: str, by: str = "") -> dict:
-        t = self._raw(ref)
-        if t.get("waits"):
-            return self._never_begun(t, "stopped by " + ("the chat" if by else "hand") + " before it started", "idle")
-        if t["id"] in self.words and t["state"] != "working":
-            self.words.pop(t["id"])
-            return self._show_again(t["id"])
-        return self._have(self._ask("stop", id=t["id"], by=by))
+        tid = self._get(ref)["id"]
+        with self._at(tid):
+            t = self._raw(tid)
+            if t.get("waits"):
+                return self._never_begun(t, "stopped by " + ("the chat" if by else "hand") + " before it started", "idle")
+            if tid in self.words and t["state"] != "working":
+                self.words.pop(tid, None)
+                return self._show_again(tid)
+            return self._have(self._ask("stop", id=tid, by=by))
 
     def _never_begun(self, t: dict, why: str, state: str) -> dict:
         return self._have({**t, "waits": None, "never_there": t.get("waits") or t.get("never_there"), "state": state, "queued": False, "error": why, "reported": True,
@@ -745,11 +793,13 @@ class Computer:
         return self._have(self._ask("merge", LONG_S, id=self._get(ref)["id"], pulls=pulls))
 
     def resolve(self, ref: str, by: str = "") -> dict:
-        t = self._raw(ref)
-        if t.get("waits") or t.get("never_there"):
-            return self._never_begun(t, "", "resolved")
-        self.words.pop(t["id"], None)
-        return self._have(self._ask("close", LONG_S, id=t["id"], by=by))
+        tid = self._get(ref)["id"]
+        with self._at(tid):
+            t = self._raw(tid)
+            if t.get("waits") or t.get("never_there"):
+                return self._never_begun(t, "", "resolved")
+            self.words.pop(tid, None)
+            return self._have(self._ask("close", LONG_S, id=tid, by=by))
 
     def diff(self, ref: str, path: str = "") -> dict:
         return self._ask("diff", id=self._get(ref)["id"], path=path)
@@ -768,19 +818,21 @@ class Computer:
     def beside(self, asked: str) -> list[str]:
         return self._ask("beside", asked=asked)
 
-    def run(self, command: str, folder: str = "", allowed: bool = False) -> dict:
-        return self._ask("run", LONG_S, command=command, folder=folder, allowed=allowed)
+    def run(self, command: str, folder: str = "", allowed: bool = False, by_model: bool = True) -> dict:
+        return self._ask("run", LONG_S, command=command, folder=folder, allowed=allowed, by_model=by_model)
 
-    def fetch(self, path: str) -> str:
-        """A file from there, and where it is here now."""
+    def fetch(self, path: str, allowed: bool = False) -> dict:
+        """A file from there: {path: where it is here now}, or {asks}, as `run`."""
         ref, at = secrets.token_hex(4), 0
         while True:
-            got = self._ask("get", path=path, at=at)
+            got = self._ask("get", path=path, at=at, allowed=allowed)
+            if got.get("asks"):
+                return got
             at += len(base64.b64decode(got["data"]))
             over = at >= got["size"] or not got["data"]
             here = take_piece(ref, got["name"], got["data"], over)
             if over:
-                return here
+                return {"path": here}
 
     def send(self, path: str) -> str:
         return send_file(self._ask, path)
@@ -821,13 +873,21 @@ class Computer:
         """An app connects there: how Conductor's chat stands this moment."""
         self.computers.introduce(self)
 
-    def _remind(self, text: str) -> None:
-        if (chat := self.conductor.chat) is not None:
+    def _was_heard(self, word: str) -> bool:
+        """Whether this has been taken on already: it is said again when the answer to it never got there."""
+        if word in self.heard:
+            return True
+        self.heard = {**dict.fromkeys(list(self.heard)[-100:]), word: None}
+        self.computers.one(self.save)
+        return False
+
+    def _remind(self, text: str, word: str) -> None:
+        if (chat := self.conductor.chat) is not None and not self._was_heard(word):
             chat.remind(text)
 
-    def _prompt(self, text: str, title: str) -> None:
+    def _prompt(self, text: str, title: str, word: str) -> None:
         """A prompt on a schedule, or a watch's, that was set in the Conductor that was there before."""
-        if (chat := self.conductor.chat) is not None:
+        if (chat := self.conductor.chat) is not None and not self._was_heard(word):
             chat.queue(text, speak=False, voice=False, push_title=title)
 
     def _phone_result(self, id: str, ok: bool, text: str) -> None:  # noqa: A002  (as the phone names it)
@@ -853,6 +913,13 @@ class Computer:
                     await self.hub.handle(client, frame)
             except Exception as e:  # noqa: BLE001
                 self.hub.log(f"conductor: {self.name}: a message from an app there: {type(e).__name__}: {e}")
+
+
+def _closed(e: Exception) -> int:
+    """The code the other end closed the connection with, 0 when that isn't what ended it."""
+    from websockets.exceptions import ConnectionClosed
+
+    return e.rcvd.code if isinstance(e, ConnectionClosed) and e.rcvd is not None else 0
 
 
 class _Differs(Exception):
@@ -924,7 +991,12 @@ class Computers:
     # -- finding one
     def named(self, word: str) -> Computer | None:
         word = str(word or "").strip().casefold()
-        return next((c for c in self if word and word in (c.slug, c.name.casefold(), c.machine)), None)
+        for c in self:
+            if word and word in (c.slug, c.machine):
+                return c
+        if word == self.me["name"].casefold():
+            return None  # two can have one name: it is this one's first, the other goes by its slug
+        return next((c for c in self if word and word == c.name.casefold()), None)
 
     def get(self, machine: str | None) -> Computer | None:
         return self.all.get(machine or "")
@@ -965,12 +1037,17 @@ class Computers:
 
     def push(self, title: str, body: str, **more) -> None:
         """A notification about Conductor's chat, for phones that are paired with one of the helpers and not with this one."""
-        from vision import push
-
         online = [c for c in self.all.values() if c.online]
-        reached = [_seal(d["token"]) for d in push.devices()] if online else []
+        reached = self.phones() if online else []
         for c in online:
             c.pipe.tell("push", title=title, body=body, reached=reached, more=more)
+
+    @staticmethod
+    def phones() -> list[str]:
+        """Those this Vision tells itself."""
+        from vision import push
+
+        return [_seal(d["token"]) for d in push.devices()]
 
     def introduce(self, c: Computer) -> None:
         """A helper that has just come is given Conductor's chat and its overview."""
@@ -1040,6 +1117,8 @@ class Computers:
         book = self.conductor.book
 
         def take() -> dict:
+            from vision.conductor import NEEDS, WORKING, stands
+
             known = {(d["text"], d.get("place") or "") for d in book["decisions"]}
             new = [d for d in had.get("decisions") or [] if d.get("text") and (d["text"], d.get("place") or "") not in known]
             for d in new:
@@ -1047,7 +1126,7 @@ class Computers:
             asked = [q for q in had.get("questions") or [] if q.get("text")]
             for q in asked:
                 book.ask(q["text"], q.get("options") or [], q.get("job") or "", q.get("place") or "", at=q.get("at"))
-            open_ = sum(1 for t in c.list() if t["state"] not in ("resolved",) and not t.get("followed_by"))
+            open_ = sum(1 for t in c.list() if stands(t)[0] in (*NEEDS, *WORKING) and not t.get("followed_by"))  # (what is over is history)
             return {"decisions": len(new), "questions": len(asked), "jobs": open_}
         return await asyncio.to_thread(take)
 
@@ -1086,9 +1165,12 @@ class Computers:
         self.changed()
 
     def _jobs_over(self, c: Computer, for_good: bool = False) -> None:
-        """Its jobs are that computer's own again: the notebook has them as history."""
+        """Its jobs are that computer's own again: the notebook has them as history. One that still waited to begin there is nobody's,
+        so the user is shown that it came to nothing."""
         open_ = {j["id"]: {"over": True, "owed": "", "state": "stopped", "line": f"{c.name} isn't linked any more", "ended": 0} for j in self.conductor.book["jobs"].values()
                  if j.get("machine") == c.machine and not j.get("over")}
+        for aid in [aid for aid in open_ if (c.jobs.get(aid) or {}).get("waits")]:
+            open_[aid].update(line=f"Never started: {c.name} isn't linked any more", ended=time.time())
         if open_:
             self.conductor.book.keep_jobs(open_)
         if for_good:
@@ -1110,7 +1192,10 @@ class Helping:
         self.active = bool(kept.get("active") and self.home.get("key") and self.home.get("chat"))
         self.overview: dict | None = kept.get("overview") if isinstance(kept.get("overview"), dict) else None  # Conductor's, as the home sent it last
         self.summary: dict | None = kept.get("summary") if isinstance(kept.get("summary"), dict) else None     # …and its chat's frame
-        self.owes: list[dict] = [p for p in kept.get("owes") or [] if isinstance(p, dict) and p.get("do")]  # what came due while it couldn't be reached
+        self.owes: list[dict] = [p for p in kept.get("owes") or [] if isinstance(p, dict) and p.get("do")]  # what came due, until the home says it has it
+        self._paying = False
+        self._passing: set[asyncio.Task] = set()
+        self._reached: set[str] = set()      # the phones the home tells itself (_seal)
         self.pipe: Pipe | None = None
         self._refs: dict[str, object] = {}
         self._sent: dict[str, str] = {}      # what the home has: each part, and each agent's record
@@ -1154,7 +1239,7 @@ class Helping:
     # -- the connection, which the home makes
     async def serve(self, send: Callable[[str], Awaitable], messages: AsyncIterable[str]) -> None:
         does = {"hello": self._hello, "everything": self._everything, "join": self._join, "leave": self._leave, "http": self._http,
-                "put": take_piece, "get": read_piece, "start": self._start, "tell": self._tell, "stop": self._stop, "merge": self._merge, "close": self._close,
+                "put": take_piece, "get": self._get, "start": self._start, "tell": self._tell, "stop": self._stop, "merge": self._merge, "close": self._close,
                 "diff": self._diff, "history": self._history, "place": self._place, "forget_place": self._forget_place, "beside": self._beside, "run": self._run,
                 "read_chat": self._read_chat, "message_chat": self._message_chat, "reply_of": self._reply_of}
         hears = {"frame": self._frame, "to": self._to, "told": self._told, "push": self._push}
@@ -1171,8 +1256,9 @@ class Helping:
                 self.hub.log(f"conductor: {self.home.get('name')} went away")
                 self._show()
 
-    async def _hello(self, version: int, machine: str, name: str, chat: str) -> dict:
+    async def _hello(self, version: int, machine: str, name: str, chat: str, phones: list[str] = ()) -> dict:
         if version == VERSION and chat:
+            self._reached = set(phones)
             if fresh := not self.active or self.home.get("chat") != chat:
                 self.overview = self.summary = None  # (the apps hear of it once these are here: _frame)
             self.home.update(machine=machine, chat=chat)
@@ -1228,12 +1314,14 @@ class Helping:
             self._sent = {k: json.dumps(v) for k, v in parts.items()}
             self._sent_jobs = {}
             self._send_jobs(jobs)
-        for p in self.owes:
-            self.pipe.tell(p["do"], **p["with"])
-        if self.owes:
-            self.owes = []
-            self.save()
+        self.hub.loop.call_soon_threadsafe(self._catch_up)
         return {**parts, "ids": [t["id"] for t in jobs]}
+
+    def _catch_up(self) -> None:
+        """The home is there (again): what came due meanwhile, and the phones that can be asked to do something here."""
+        for ws, can in self.hub.phone_actions.phones():
+            self.phone_can(ws, {"type": "phone_can", "can": sorted(can)})
+        self._pay()
 
     def _crew(self, make: bool = False):
         if self.conductor.chat is None:
@@ -1341,6 +1429,7 @@ class Helping:
             if provider != chat.brain.provider:
                 note = f"{provider_label(provider)} isn't set up on {self.conductor.computers.me['name']}, so it runs on that computer's own model"
             model, effort = "", ""
+        crew.clear_way(id, os.path.expanduser(folder))
         t = self.hub.crews.start(chat, {"id": id, "task": task, "title": title, "folder": folder, "model": model, "effort": effort, "edits": edits, "own": own})
         if note:
             t = crew.store.update(t["id"], note="; ".join(x for x in (note, t.get("note")) if x))
@@ -1407,12 +1496,22 @@ class Helping:
 
         return beside(self.conductor.book["places"], asked)
 
-    def _run(self, command: str, folder: str, allowed: bool) -> dict:
+    def _run(self, command: str, folder: str, allowed: bool, by_model: bool) -> dict:
         """A command of Conductor's in a folder here: {output, code}, or {asks: rule} when this computer's rules have the user
-        asked first and they haven't been (`allowed`)."""
-        if rule := refused(self.conductor.chat, command, folder):
-            return {"asks": rule} if not allowed else run_command(command, folder)
-        return run_command(command, folder)
+        asked first and they haven't been (`allowed`). Its model's runs in the same surroundings as one in a chat's shell here."""
+        brain = self.conductor.chat.brain
+        if (rule := refused(self.conductor.chat, "Bash", {"command": command}, folder)) and not allowed:
+            return {"asks": rule}
+        from vision.brain import brain_env
+
+        env = {**brain_env(brain.provider, self.chat, denied=brain.cfg.denied_tools), "VISION_FAR": "1"} if by_model else None
+        return run_command(command, folder, env)
+
+    def _get(self, path: str, at: int, allowed: bool) -> dict:
+        """A piece of a file here, by the same rules as reading it in a chat."""
+        if (rule := refused(self.conductor.chat, "Read", {"file_path": path}, "")) and not allowed:
+            return {"asks": rule}
+        return read_piece(path, at)
 
     def _read_chat(self, ref: str) -> dict:
         return self.conductor.read_chat(ref)
@@ -1494,8 +1593,18 @@ class Helping:
     def _push(self, title: str, body: str, reached: list[str], more: dict) -> None:
         from vision import push
 
-        if only := {d["token"] for d in push.devices() if _seal(d["token"]) not in reached}:
+        self._reached = set(reached)
+        if only := {d["token"] for d in push.devices() if not self.reaches(d["token"])}:
             self.hub.push(title, body, self.chat, only=only, **more)
+
+    def reaches(self, token: str) -> bool:
+        """Whether the home tells this phone itself."""
+        return _seal(token) in self._reached
+
+    def asking(self) -> HomesChat | None:
+        """Conductor's chat as Hub.asks_to_push wants it: what it waits on the user for is told to this computer's phones from here,
+        each after its own wait. None while nothing could be answered."""
+        return HomesChat(self) if self.online and self.summary is not None else None
 
     async def pass_on(self, ws, frame: dict) -> None:
         """A frame an app sent about Conductor's chat."""
@@ -1509,7 +1618,21 @@ class Helping:
             await ws.send_json({"type": "error", "chat": self.chat, "text": str(e)})
             return
         self._refs[str(id(ws))] = ws
-        self.pipe.tell("said", ref=str(id(ws)), frame=frame)
+        said = asyncio.ensure_future(self._said(ws, frame))  # (not waited for: this app's other chats go on. They leave in order)
+        self._passing.add(said)
+        said.add_done_callback(self._passing.discard)
+
+    async def _said(self, ws, frame: dict) -> None:
+        try:
+            if (pipe := self.pipe) is None:
+                raise Away
+            await pipe.ask("said", HEARD_S, ref=str(id(ws)), frame=frame)
+        except Away:
+            why = self.away_line() if not self.online else f"{self.home.get('name') or 'The other computer'} hasn't answered, so that may not have got there."
+            with contextlib.suppress(Exception):  # (it went: its own loop sees to that)
+                await ws.send_json({"type": "error", "chat": self.chat, "text": why})
+        except (ValueError, KeyError) as e:
+            self.hub.log(f"conductor: {self.home.get('name')} couldn't take a message from an app here: {e}")
 
     async def _attached(self, path: str, kind: str) -> str:
         """Where something attached to a message is over there: sent along with the message, and only named by any other frame."""
@@ -1533,21 +1656,50 @@ class Helping:
             self.pipe.tell("watched", on=False)
 
     def pass_later(self, what: str, **more) -> None:
-        """Something that came due here for Conductor's chat, which the home gets now or once it can be reached."""
-        if self.online:
-            self.pipe.tell(what, **more)
-        else:
-            self.owes = [*self.owes, {"do": what, "with": more}][-50:]
-            self.save()
+        """Something that came due here for Conductor's chat. It is kept until the home says it has it, now or once it can be reached."""
+        with self._flag:
+            self.owes = [*self.owes, {"do": what, "with": {**more, "word": secrets.token_hex(6)}}][-50:]
+        self.save()
+        self.hub.loop.call_soon_threadsafe(self._pay)
+
+    def _pay(self) -> None:
+        if self.owes and self.online and not self._paying:
+            self._paying = True
+            paying = asyncio.ensure_future(self._pay_all())
+            self._passing.add(paying)
+            paying.add_done_callback(self._passing.discard)
+
+    async def _pay_all(self) -> None:
+        try:
+            while self.owes and (pipe := self.pipe) is not None:
+                owed = self.owes[0]
+                try:
+                    await pipe.ask(owed["do"], HEARD_S, **owed["with"])
+                except Away:
+                    if pipe.open:  # it is slow: tried again, and taken on once
+                        self.hub.loop.call_later(HEARD_S, self._pay)
+                    return
+                except (ValueError, KeyError) as e:
+                    self.hub.log(f"conductor: {self.home.get('name')} couldn't take what came due here: {e}")
+                with self._flag:
+                    self.owes = [o for o in self.owes if o is not owed]
+                await asyncio.to_thread(self.save)
+        finally:
+            self._paying = False
 
 
 class HomesChat:
-    """Conductor's chat on the home, in the place of this computer's own, for the reminders, prompts and watches that one had set
-    (Hub.task_chat)."""
-    closed, title = False, "Conductor"
+    """Conductor's chat on the home, in the place of this computer's own: for the reminders, prompts and watches that one had set
+    (Hub.task_chat), what it asks the user (Hub.asks_to_push) and a window onto it here (Hub.open_in_terminal)."""
+    closed, title, source, workdir = False, "Conductor", "server", ""
 
     def __init__(self, helping: Helping):
         self.helping, self.id = helping, helping.chat
+        now = helping.summary or {}
+        self._questions, self._asked = now.get("questions") or [], float(now.get("asked") or 0)
+
+    def log(self, text: str) -> None:
+        self.helping.hub.log(f"conductor: {text}")
 
     def remind(self, text: str) -> None:
         self.helping.pass_later("remind", text=text)
@@ -1557,25 +1709,25 @@ class HomesChat:
 
 
 # ---------------------------------------------------------------- commands
-def refused(chat, command: str, folder: str) -> str:
-    """The rule by which the user is to be asked before `command` runs, "" for none. ValueError when they have ruled it out.
-    The same rules as for a command in the chat's own shell (toolrules.py)."""
+def refused(chat, tool: str, call: dict, folder: str) -> str:
+    """The rule by which the user is to be asked before this is done (a command, or a file that is read), "" for none. ValueError
+    when they have ruled it out. The same rules as for what the chat does by itself (toolrules.py)."""
     from vision.toolrules import first_match
 
-    cfg, call = chat.brain.cfg, {"command": command}
-    if rule := first_match(cfg.denied_tools, "Bash", call, folder):
-        raise ValueError(f"not run: the user's rules don't allow it ({rule}). Don't work around it")
-    rule = first_match(getattr(cfg, "ask_tools", None), "Bash", call, folder)
-    return rule if rule and not first_match(getattr(cfg, "allow_tools", None), "Bash", call, folder) else ""
+    cfg = chat.brain.cfg
+    if rule := first_match(cfg.denied_tools, tool, call, folder):
+        raise ValueError(f"not {'run' if tool == 'Bash' else 'copied'}: the user's rules don't allow it ({rule}). Don't work around it")
+    rule = first_match(getattr(cfg, "ask_tools", None), tool, call, folder)
+    return rule if rule and not first_match(getattr(cfg, "allow_tools", None), tool, call, folder) else ""
 
 
-def run_command(command: str, folder: str) -> dict:
+def run_command(command: str, folder: str, env: dict[str, str] | None = None) -> dict:
     from vision import shellmode
 
     where = os.path.expanduser(folder or "~")
     if not os.path.isdir(where):
         raise ValueError(f"no folder {folder}")
-    output, code = shellmode.run(command, where)
+    output, code = shellmode.run(command, where, env=env)
     if len(output) > OUTPUT_CHARS:
         output = f"{output[:OUTPUT_CHARS // 3]}\n(… {len(output) - OUTPUT_CHARS} characters left out …)\n{output[-2 * OUTPUT_CHARS // 3:]}"
     return {"output": output, "code": code}
@@ -1598,7 +1750,7 @@ class Relay:
         self.app, self.hub = app, hub
 
     async def __call__(self, scope, receive, send) -> None:
-        conductor = self.hub.conductor if scope["type"] == "http" else None
+        conductor = getattr(self.hub, "conductor", None) if scope["type"] == "http" else None
         if conductor is None or not (conductor.away or conductor.computers):
             return await self.app(scope, receive, send)
         from starlette.datastructures import Headers
@@ -1634,7 +1786,8 @@ class Relay:
             with contextlib.suppress(ValueError, AttributeError):
                 about = str(json.loads(body or b"{}").get("chat") or "")
         if conductor.away:
-            own = scope["method"] == "DELETE" and path == f"/conductor/computers/{conductor.computers.me['machine']}"
+            own = scope["method"] == "DELETE" and path == f"/conductor/computers/{conductor.computers.me['machine']}" or (
+                scope["method"] == "GET" and path == "/conductor/computers" and not helping.online)  # (so that it can be unlinked here then)
             if (path == "/conductor" or path.startswith("/conductor/")) and path != "/conductor/grant" and not own:
                 return [helping.pipe]
             if path.startswith(f"/chats/{helping.chat}/") or (about == helping.chat and path in ("/history", "/models", "/usage", *self.BY_BODY)):
