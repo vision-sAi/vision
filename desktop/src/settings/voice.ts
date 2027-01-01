@@ -1,7 +1,7 @@
 // Voice: setting it up where it isn't yet, then Vision speaking its replies, which voice, how fast.
 
 import * as devices from "../devices";
-import { isDesktop } from "../platform";
+import { device, isDesktop } from "../platform";
 import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
 import { refresh } from "./index";
@@ -161,7 +161,7 @@ function progress(body: HTMLElement, host: SettingsHost, first: Json) {
       return li;
     }));
     const secs = Math.max(0, Math.floor((Date.now() - since) / 1000));
-    note.textContent = restarting ? "It's in. Vision restarts once every reply has finished, and this window reconnects by itself."
+    note.textContent = restarting ? `It's in. Vision restarts once every reply has finished, and this ${isDesktop ? "window" : "page"} reconnects by itself.`
       : `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")} so far. Stopping keeps what it has downloaded.`;
     stop.hidden = restarting;
   };
@@ -273,7 +273,7 @@ function pickDevices(found: Found): HTMLElement[] {
     select.onchange = () => pick(select.value);
     return select;
   };
-  const box = section("On this computer");
+  const box = section(`On this ${device}`);
   if (found.mics.length) box.append(setRow("Microphone", "What dictation and voice mode listen through.", picker("pick-mic", found.mics, devices.micId(), devices.setMic)));
   if (found.speakers.length && devices.canPickSpeaker()) box.append(setRow("Speakers", "Where Vision's voice plays.", picker("pick-speaker", found.speakers, devices.speakerId(), devices.setSpeaker)));
   return box.children.length > 1 ? [box] : [];
@@ -283,7 +283,7 @@ function pickDevices(found: Found): HTMLElement[] {
 function soundCheck(host: SettingsHost): HTMLElement {
   const buttons = el("div", "sound-check");
   const row = setRow("Can you hear it?", "", buttons);
-  const hint = el("div", "dim small", "Vision says a line through this computer's speakers.");
+  const hint = el("div", "dim small", `Vision says a line through this ${device}'s speakers.`);
   row.querySelector(".set-text")!.append(hint);
   const play = el("button", "chip-btn bordered", "Play") as HTMLButtonElement;
   const button = (label: string, click: () => void) => { const b = el("button", "chip-btn bordered", label); b.onclick = click; return b; };
@@ -297,7 +297,7 @@ function soundCheck(host: SettingsHost): HTMLElement {
       hint.textContent = "Did you hear Vision?";
       buttons.replaceChildren(
         button("Yes", () => { justSetUp = false; hint.textContent = "Then you're set."; buttons.replaceChildren(play); }),
-        button("No", () => { hint.textContent = "Check the volume and which speakers this computer plays through, then play it again."; buttons.replaceChildren(play); }));
+        button("No", () => { hint.textContent = `Check the volume and which speakers this ${device} plays through, then play it again.`; buttons.replaceChildren(play); }));
     } catch (err) {
       hint.textContent = `It couldn't be played: ${err instanceof Error ? err.message : err}`;
     }

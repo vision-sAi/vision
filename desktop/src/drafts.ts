@@ -86,8 +86,23 @@ function load() {
   }
 }
 
+/** In a browser, other tabs write drafts too: take up theirs, so this one's next save doesn't put its old ones back.
+ *  The one in this tab's composer (`here`) stays as it is typed. */
+export function watch(here: () => string, changed: () => void) {
+  window.addEventListener("storage", (e) => {
+    if (e.key !== KEY) return;
+    const mine = (where: string, u?: Unsent) => where === here() || !!u?.files.some((f) => !f.path && !f.error);
+    for (const [where, u] of [...kept]) if (!mine(where, u)) kept.delete(where);
+    const own = new Map(kept);
+    load();
+    for (const [where, u] of own) kept.set(where, u);
+    written = "";
+    changed();
+  });
+}
+
 load();
-window.addEventListener("pagehide", flush);
+window.addEventListener("pagehide", () => { if (timer) flush(); });  // nothing new here: another tab may have written since
 window.addEventListener("vision-web-signout", () => {
   clearTimeout(timer);
   timer = 0;

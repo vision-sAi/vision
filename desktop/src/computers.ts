@@ -6,8 +6,8 @@ import { invoke } from "./platform";
 import { Json } from "./render";
 
 /** A saved computer. `name`: what this window calls it, if it does; `machine`: the install that answers there, "" until it
- *  has; `current`: the window talks to this one now; `unnamed`: its name only says where it is, and its own says more. */
-export interface Computer { url: string; name: string; machine: string; current: boolean; unnamed?: boolean }
+ *  has; `current`: the window talks to this one now. */
+export interface Computer { url: string; name: string; machine: string; current: boolean }
 
 const GREET_MS = 8000; // the longest a computer that may be off is waited for
 
@@ -40,7 +40,7 @@ export async function greet(url: string): Promise<Json> {
 }
 
 /** What a saved computer goes by: the name given it here, else its own. "" while it hasn't said that either. */
-export const nameOf = (c: Computer): string => (c.unnamed && says.get(c.url)) || c.name || says.get(c.url) || "";
+export const nameOf = (c: Computer): string => c.name || says.get(c.url) || "";
 
 /** Learn which install answers at the addresses that haven't said yet, and what it is called. Those that are off stay unknown. */
 export async function meet(): Promise<void> {

@@ -62,9 +62,14 @@ async function page(url) {
     await send("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
     await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
   };
+  /** Press a key as a keyboard does. `mods`: 2 Ctrl, 8 Shift. */
+  const key = async (key, code, mods = 0) => {
+    for (const type of ["rawKeyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code, modifiers: mods, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) });
+  };
+  const shot = async (name) => writeFileSync(join(out, name), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
   await send("Runtime.enable");
   await send("Page.enable");
-  return { send, evaluate, wait, click, errors };
+  return { send, evaluate, wait, click, key, shot, errors };
 }
 
 try {
@@ -80,9 +85,11 @@ try {
   const first = await page(targets.find((p) => p.type === "page").webSocketDebuggerUrl);
   inspected = first;
   await first.send("Page.navigate", { url: sites.url });
+  // Some browsers (Helium) load their open tab again by themselves a moment after their first start: let that pass.
+  for (let i = 0; i < 80 && await first.evaluate('performance.getEntriesByType("navigation")[0]?.type') !== "reload"; i++) await pause(50);
   await first.wait('document.querySelector("#web-key") && !document.querySelector("#web-login button").disabled');
   await first.evaluate('document.querySelector("#web-key").value = "wrong"; document.querySelector("#web-login").requestSubmit()');
-  await first.wait('!document.querySelector("#web-login-error").hidden');
+  await first.wait('document.querySelector("#web-login-error").textContent.includes("this website\'s access key")');
   await first.evaluate(`document.querySelector("#web-key").value = ${JSON.stringify(sites.key)}; document.querySelector("#web-login").requestSubmit()`);
   await first.wait('document.querySelector("#pair") && !document.querySelector("#pair").hidden');
   console.log("PASS sign-in and first pairing screen");
@@ -101,13 +108,14 @@ try {
   await first.evaluate(`document.querySelector(".set-add input").value = ${JSON.stringify(JSON.stringify({ url: sites.second, token: "second-key", name: "Second" }))}; [...document.querySelectorAll("#settings button")].find(b => b.textContent === "Connect").click()`);
   await first.wait('document.querySelector("#machine").textContent === "Second"');
   await first.evaluate('document.querySelector("#settings").hidden = true');
+  await first.wait('document.querySelector("#chat-title").textContent === "Chat on Second"');
   await message(first, "Hello second");
   await first.wait('document.querySelector("#transcript").textContent.includes("Second heard: Hello second")');
   assert.equal(await first.evaluate('document.querySelector("#transcript").textContent.includes("First heard:")'), false);
   console.log("PASS saved-machine switching and isolated histories");
 
-  const target = await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(sites.url)}`, { method: "PUT" })).json();
-  const second = await page(target.webSocketDebuggerUrl);
+  const open = async (url) => page((await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json()).webSocketDebuggerUrl);
+  const second = await open(sites.url);
   await second.wait('document.querySelector("#machine")?.textContent === "First"');
   await message(second, "Other tab");
   await second.wait('document.querySelector("#transcript").textContent.includes("First heard: Other tab")');
@@ -115,6 +123,181 @@ try {
   await first.send("Page.reload");
   await first.wait('document.querySelector("#machine")?.textContent === "Second"');
   console.log("PASS independent tabs and saved selection after reload");
+
+  // Typed after a switch, before the other computer's chats are here (held back to make sure): it waits for them.
+  const box = 'document.querySelector("#input").value';
+  const type = (text) => second.evaluate(`${box} = ${JSON.stringify(text)}; document.querySelector("#input").dispatchEvent(new Event("input", {bubbles:true}))`);
+  const switchTo = async (name) => {
+    await second.click("#computer");
+    await second.wait(`[...document.querySelectorAll("#popover .menu-item")].some(b => b.textContent.startsWith(${JSON.stringify(name)}))`);
+    await second.evaluate(`[...document.querySelectorAll("#popover .menu-item")].find(b => b.textContent.startsWith(${JSON.stringify(name)})).click()`);
+  };
+  await type("Unsent on First");
+  await second.evaluate(`window.held = []; window.WebSocket = class extends WebSocket {
+    set onmessage(fn) { super.onmessage = (e) => { if (window.held) window.held.push(() => fn(e)); else fn(e); }; }
+  }; void 0`);
+  await switchTo("Second");
+  await second.wait(`document.querySelector("#machine").textContent === "Second" && window.held.length && ${box} === ""`, "the first computer's message stays with it");
+  await message(second, "Typed early");
+  assert.equal(await second.evaluate(box), "Typed early", "a message that can't be sent yet stays in the box");
+  await second.evaluate("{ const late = window.held; window.held = null; for (const f of late) f(); }");
+  await second.wait(`document.querySelector("#chat-title").textContent === "Chat on Second" && ${box} === "Typed early"`);
+  await second.evaluate('document.querySelector("#composer").requestSubmit()');
+  await second.wait('document.querySelector("#transcript").textContent.includes("Second heard: Typed early")');
+  await switchTo("First");
+  await second.wait(`document.querySelector("#chat-title").textContent === "Chat on First" && ${box} === "Unsent on First"`);
+  await type("");
+  console.log("PASS words typed while a computer's chats load");
+
+  // The address says which computer and chat, so a refresh, the back button and another tab find it again.
+  const row = (title) => `[...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes(${JSON.stringify(title)}))`;
+  const titled = (title) => `document.title === ${JSON.stringify(title + " · Vision")}`;
+  const shown = (title) => `document.querySelector("#chat-title").textContent === ${JSON.stringify(title)} && ${titled(title)}`;
+  await first.wait(shown("Chat on Second"));
+  assert.match(await first.evaluate("location.hash"), /^#\/[\w-]+\/chat\/chat-1$/);
+  await first.evaluate(`${row("Older on Second")}.click()`);
+  await first.wait(`${shown("Older on Second")} && location.hash.endsWith("/chat/chat-2")`);
+  await first.send("Page.reload");
+  await first.wait(`document.querySelector("#chat-title")?.textContent && ${shown("Older on Second")}`, "the chat after a refresh");
+  const linked = await open(await first.evaluate("location.href"));
+  await linked.wait(`document.querySelector("#chat-title")?.textContent && ${shown("Older on Second")} && document.querySelector("#machine").textContent === "Second"`, "a chat's address in another tab");
+  await first.evaluate("history.back()");
+  await first.wait(shown("Chat on Second"), "Back to the chat before");
+  await first.evaluate('document.querySelector("[data-action=settings]").click()');
+  await first.wait('!document.querySelector("#settings").hidden');
+  await first.evaluate("history.back()");
+  await first.wait(`document.querySelector("#settings").hidden && ${shown("Chat on Second")}`, "Back closes Settings and stays in the chat");
+  await linked.send("Page.navigate", { url: `${sites.url}/#/nobody/chat/chat-1` });
+  await linked.wait('document.querySelector("#toast").textContent.includes("isn\'t saved here") && !location.hash.includes("nobody")', "an address of a computer that isn't saved");
+  console.log("PASS addresses, refresh, Back and the tab's title");
+
+  // The menu's keys, where there is no menu. Ctrl+N is the browser's own: New chat has another.
+  await first.key("O", "KeyO", 10);
+  await first.wait(`${titled("New chat")} && location.hash.endsWith("/new")`, "Ctrl+Shift+O");
+  await first.key("b", "KeyB", 2);
+  await first.wait('document.documentElement.classList.contains("collapsed")', "Ctrl+B");
+  await first.key("b", "KeyB", 2);
+  await first.key(",", "Comma", 2);
+  await first.wait('!document.querySelector("#settings").hidden', "Ctrl+,");
+  await first.wait('document.querySelector(".set-nav-item[data-page=shortcuts]")');
+  await first.evaluate('document.querySelector(".set-nav-item[data-page=computer]").click()');
+  await first.wait('document.querySelector(".set-body[data-page=computer]")?.textContent.includes("Another computer")');
+  assert.equal(await first.evaluate('/phone|Copy key/i.test(document.querySelector(".set-body").textContent)'), false, "no code for a phone, no keys");
+  assert.equal(await first.evaluate(`fetch("/web/computers").then((r) => r.json()).then((all) => fetch("/web/api/" + all.find((c) => c.name === "Second").id + "/pairing", { headers: { "X-Vision-Web": "1" } })).then((r) => r.status)`), 403);
+  await first.evaluate('document.querySelector(".set-nav-item[data-page=about]").click()');
+  await first.wait('document.querySelector(".set-body[data-page=about]")?.textContent.includes("Vision on Second")');
+  assert.equal(await first.evaluate('/this (app|website)/i.test(document.querySelector(".set-body").textContent)'), false);
+  await first.key("k", "KeyK", 2);
+  await first.wait('document.querySelector(".history-card")', "Ctrl+K");
+  await first.evaluate('document.querySelector("#settings").hidden = true');
+  console.log("PASS keys, and nothing of the app's or of a phone's pairing in Settings");
+
+  // A file dropped off the chat is never the browser's to open. Over plain http a copy still works.
+  const drop = (selector) => first.evaluate(`(() => { const data = new DataTransfer(); data.items.add(new File(["x"], "dropped.txt")); const e = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }); document.querySelector(${JSON.stringify(selector)}).dispatchEvent(e); return e.defaultPrevented; })()`);
+  await first.evaluate(`${row("Older on Second")}.click()`);
+  assert.equal(await drop("#settings"), true);
+  assert.equal(await first.evaluate('document.querySelector(".attachment") === null'), true);
+  assert.equal(await drop(".sidebar"), true);
+  await first.wait('document.querySelector(".attachment")?.dataset.name === "dropped.txt" && !document.querySelector(".attachment.uploading")', "a file dropped on the sidebar");
+  await first.evaluate('document.querySelector(".attachment .x").click()');
+  await first.evaluate(`${row("Chat on Second")}.click()`);
+  await first.wait('document.querySelector("#transcript .actions button")');
+  await first.evaluate('Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true }); document.addEventListener("copy", () => { window.copied = document.activeElement.value; }); [...document.querySelectorAll("#transcript .msg .actions")].at(-1).querySelector("button").click()');
+  await first.wait('(window.copied ?? "").includes("Second heard")', "copying over plain http");
+  console.log("PASS dropped files and copying without HTTPS");
+
+  // Two tabs, neither looked at: one notification. One of them looked at: none.
+  await linked.send("Page.navigate", { url: sites.url });
+  await linked.wait('document.querySelector("#machine")?.textContent === "Second" || document.querySelector("#machine")?.textContent === "First"');
+  await linked.evaluate(`document.querySelector("#computer").click()`);
+  await linked.wait('[...document.querySelectorAll("#popover button")].some((b) => b.textContent.includes("Second"))');
+  await linked.evaluate('[...document.querySelectorAll("#popover button")].find((b) => b.textContent.includes("Second")).click()');
+  await linked.wait('document.querySelector("#machine").textContent === "Second" && document.querySelector("#conn").classList.contains("online")');
+  const both = [first, linked];
+  const reply = () => fetch(sites.second + "/__reply", { method: "POST", headers: { Authorization: "Bearer second-key" } });
+  const told = async () => (await Promise.all(both.map((p) => p.evaluate("window.told")))).reduce((a, b) => a + b);
+  for (const p of both) {
+    await p.evaluate(`window.told = 0; window.Notification = class { static permission = "granted"; constructor() { window.told++; } }; document.hasFocus = () => false; void 0`);
+    await p.evaluate(`${row("Older on Second")}.click()`);
+  }
+  await reply();
+  await first.wait('document.title.startsWith("(1) ")', "the title counts what is new");
+  await until(async () => (await told()) === 1, "one notification out of two tabs");
+  await pause(1200);
+  assert.equal(await told(), 1);
+  await pause(10000);  // the same words again count as another reply by then
+  await linked.evaluate("document.hasFocus = () => true; void 0");
+  await reply();
+  await pause(1200);
+  assert.equal(await told(), 1);
+  await linked.evaluate(`${row("Chat on Second")}.click()`);
+  await first.wait('!document.title.startsWith("(")', "read in one tab is read in the other");
+  await first.evaluate(`document.hasFocus = () => true; ${row("Chat on Second")}.click()`);
+  console.log("PASS one notification, and unread chats shared between tabs");
+
+  // Updating the computer's Vision: it does it, the page says how it goes.
+  const tellSecond = (path) => fetch(sites.second + path, { method: "POST", headers: { Authorization: "Bearer second-key" } });
+  const notice = (text) => `!document.querySelector("#notice").hidden && document.querySelector("#notice").textContent.includes(${JSON.stringify(text)})`;
+  await tellSecond("/__outdate");
+  await first.wait(notice("A new version of Vision is out."));
+  await first.evaluate('[...document.querySelectorAll("#notice button")].find((b) => b.textContent === "Update").click()');
+  await first.wait(notice("Updating Vision… Getting it"));
+  await linked.wait(notice("Updating Vision… Getting it"), "the other tab says so too");
+  await tellSecond("/__updated");
+  await first.wait(notice("this page reconnects by itself"));
+  await tellSecond("/__close");
+  await first.wait('document.querySelector("#notice").hidden && document.querySelector("#conn").classList.contains("online")', "nothing left to say once it is back");
+  console.log("PASS updating Vision from the page");
+
+  // A phone.
+  const phone = linked;
+  await phone.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await phone.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await phone.send("Page.reload");
+  await phone.wait('document.querySelector("#machine")?.textContent === "Second" && document.querySelector("#conn").classList.contains("online")');
+  const drawer = 'getComputedStyle(document.querySelector(".sidebar")).visibility === "visible"';
+  const fits = async (what) => assert.equal(await phone.evaluate('document.scrollingElement.scrollWidth <= innerWidth && document.querySelector("#composer").getBoundingClientRect().right <= innerWidth'), true, what);
+  assert.equal(await phone.evaluate(drawer), false);
+  assert.equal(await phone.evaluate('document.querySelector("#main").getBoundingClientRect().width'), 390);
+  await fits("the chat fits a phone");
+  await phone.shot("web-phone.png");
+  await phone.evaluate('document.querySelector(".chat-head [data-action=toggle_sidebar]").click()');
+  await phone.wait(drawer, "the drawer comes out");
+  await phone.wait('document.getAnimations().every((a) => a.playState !== "running" || a.effect.getTiming().iterations === Infinity)');
+  await phone.shot("web-phone-drawer.png");
+  await phone.evaluate(`${row("Older on Second")}.click()`);
+  await phone.wait(`!(${drawer}) && ${shown("Older on Second")}`, "a chat chosen puts the drawer away");
+  assert.equal(await phone.evaluate('document.activeElement?.id === "input"'), false, "no keyboard over the chat just opened");
+  assert.equal(await phone.evaluate('parseFloat(getComputedStyle(document.querySelector("#input")).fontSize) >= 16 || "zooms"'), true);
+  await phone.evaluate('document.querySelector(".chat-head [data-action=toggle_sidebar]").click()');
+  await phone.evaluate('document.querySelector("#main").click()');
+  await phone.wait(`!(${drawer})`, "so does the chat beside it");
+  // An iPhone's keyboard covers the page and only says so in visualViewport.
+  const keyboard = (height) => phone.evaluate(`Object.defineProperty(visualViewport, "height", { configurable: true, get: () => ${height} }), visualViewport.dispatchEvent(new Event("resize")), void 0`);
+  const composerEnds = () => phone.evaluate('Math.round(document.querySelector("#composer").getBoundingClientRect().bottom)');
+  const restsAt = await composerEnds();
+  await keyboard(500);
+  await phone.wait('document.documentElement.classList.contains("typing") && document.querySelector("#composer").getBoundingClientRect().bottom <= 500', "the message box stays above the keyboard");
+  assert.ok(await composerEnds() > 440, "and right above it");
+  await keyboard(844);
+  await phone.wait('!document.documentElement.classList.contains("typing")');
+  assert.equal(await composerEnds(), restsAt, "and goes back down after");
+  await phone.evaluate('document.querySelector(".side-foot [data-action=settings]").click()');
+  await phone.wait('document.querySelector(".at-list .set-nav")');
+  assert.equal(await phone.evaluate('document.querySelector(".set-nav-item[data-page=shortcuts]") === null'), true, "no keys on a phone");
+  await phone.evaluate('document.querySelector(".set-nav-item[data-page=about]").click()');
+  await phone.wait('!document.querySelector(".at-list") && document.querySelector(".set-body[data-page=about]")');
+  await phone.evaluate("history.back()");
+  await phone.wait('document.querySelector(".at-list") && !document.querySelector("#settings").hidden', "Back goes from a page to the list");
+  await phone.evaluate("history.back()");
+  await phone.wait('document.querySelector("#settings").hidden');
+  const install = await phone.send("Page.getInstallabilityErrors");
+  assert.deepEqual((install.installabilityErrors ?? []).map((e) => e.errorId).filter((e) => e !== "in-incognito"), [], "can be installed");
+  await phone.send("Emulation.clearDeviceMetricsOverride");
+  await phone.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  assert.deepEqual(linked.errors, []);
+  await phone.send("Page.close");
+  console.log("PASS a phone's width, and installing");
 
   await first.evaluate('(() => { const data = new DataTransfer(); data.items.add(new File(["browser upload"], "browser-note.txt", {type:"text/plain"})); const input=document.querySelector("#file"); input.files=data.files; input.dispatchEvent(new Event("change", {bubbles:true})); })()');
   await until(async () => (await (await fetch(sites.second + "/__state", { headers: { Authorization: "Bearer second-key" } })).json()).uploads.some((f) => f.name === "browser-note.txt"), "file upload");
@@ -157,8 +340,7 @@ try {
   await first.wait(`${settings(".link-pick input:not(:disabled)")}.length === 2`, "both computers say they can take it");
   await first.evaluate(`${settings(".link-pick")}.find((l) => l.textContent.startsWith("First")).querySelector("input").click()`);
   await first.wait(`${settings("button.primary")}.some((b) => b.textContent === "Link Second" && !b.disabled)`);
-  const ready = await first.send("Page.captureScreenshot", { format: "png" });
-  writeFileSync(join(out, "web-link.png"), Buffer.from(ready.data, "base64"));
+  await first.shot("web-link.png");
   await first.evaluate(`${settings("button.primary")}[0].click()`);
   await first.wait('document.querySelector("#settings-card .link-set").textContent.includes("Conductor on First works on Second now")');
   assert.match(await first.evaluate('document.querySelector("#settings-card .link-set").textContent'), /12 projects and 3 decisions from Second joined it/);
@@ -166,14 +348,13 @@ try {
   console.log("PASS one Conductor for both computers");
 
   // Forgotten in one tab, a computer isn't quietly swapped for another in the tab still showing it.
-  const row = (await first.evaluate('fetch("/web/computers").then((r) => r.json())')).find((c) => c.name === "First");
-  await first.evaluate(`fetch("/web/computers/${row.id}", { method: "DELETE", headers: { "X-Vision-Web": "1" } })`);
+  const gone = (await first.evaluate('fetch("/web/computers").then((r) => r.json())')).find((c) => c.name === "First");
+  await first.evaluate(`fetch("/web/computers/${gone.id}", { method: "DELETE", headers: { "X-Vision-Web": "1" } })`);
   await second.wait('!document.querySelector("#pair").hidden && document.querySelector("#pair-error").textContent.includes("removed")');
   assert.equal(await second.evaluate('document.querySelector("#machine").textContent'), "First");
   console.log("PASS removing a computer another tab is using");
 
-  const image = await first.send("Page.captureScreenshot", { format: "png" });
-  writeFileSync(join(out, "web-chat.png"), Buffer.from(image.data, "base64"));
+  await first.shot("web-chat.png");
   assert.deepEqual(first.errors, []);
   assert.deepEqual(second.errors, []);
   assert.equal(await first.evaluate('JSON.stringify(localStorage).includes("second-key") || document.cookie.includes("vision_web_session")'), false);
@@ -186,6 +367,21 @@ try {
   await second.wait('document.querySelector("#web-key")');
   assert.equal(await first.evaluate('localStorage.getItem("unsent")'), null);
   console.log("PASS HttpOnly session, logout, and no unhandled browser errors");
+
+  // The website a computer serves itself: that computer goes by its own name. (localhost: cookies don't tell ports apart)
+  const own = await open(sites.own.replace("127.0.0.1", "localhost"));
+  inspected = own;
+  await own.wait('document.querySelector("#web-key") && !document.querySelector("#web-login button").disabled');
+  await own.evaluate('document.querySelector("#web-key").value = "attic-key"; document.querySelector("#web-login").requestSubmit()');
+  await own.wait('document.querySelector("#machine")?.textContent === "Attic" && document.querySelector("#conn").classList.contains("online")', "its name beside the dot");
+  await own.evaluate('document.querySelector("[data-action=settings]").click()');
+  await own.evaluate('document.querySelector(".set-nav-item[data-page=about]").click()');
+  await own.wait('document.querySelector(".set-body[data-page=about]")?.textContent.includes("Vision on Attic")', "About says whose Vision it is");
+  await own.shot("web-about.png");
+  await own.evaluate('document.querySelector(".set-nav-item[data-page=computer]").click()');
+  await own.wait('document.querySelector(".set-name")?.value === "Attic"', "and so does Computers");
+  assert.deepEqual(own.errors, []);
+  console.log("PASS the website's own computer goes by its name");
 } catch (error) {
   if (inspected) {
     console.error("Browser errors:", inspected.errors);

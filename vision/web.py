@@ -29,6 +29,7 @@ COOKIE = "vision_web_session"
 SESSION_SECONDS = 30 * 24 * 3600
 ANSWER_S, MERGE_S = 300, 31 * 60  # a merge may wait for a big repository or its hooks (MERGE_WAIT in lib.rs)
 ASSETS = Path(__file__).with_name("web_assets")
+TOP_FILES = ("vision.png", "icon-192.png", "icon-512.png", "icon-maskable.png", "icon-apple.png", "manifest.webmanifest")
 SECURITY = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -109,6 +110,9 @@ def api_path(path: str) -> str:
         raise HTTPException(400, "Invalid API path.")
     if parts[0] in {"web", "assets", "ws"} or ":" in parts[0]:
         raise HTTPException(400, "That isn't a Vision API route.")
+    if parts[0] == "pairing":
+        # A phone's pairing code carries the computer's own key, which a browser's session must not turn into.
+        raise HTTPException(403, "A browser can't show a pairing code. Run vision pair on that computer.")
     return path
 
 
@@ -145,11 +149,12 @@ async def small_body(request: Request) -> dict:
 
 
 class Gateway:
-    def __init__(self, key, *, state: Path | None = None, local: bool = False, assets: Path | None = None):
+    def __init__(self, key, *, state: Path | None = None, local: bool = False, name: str = "", assets: Path | None = None):
         self.key = key  # a function: rotating the host's pairing key invalidates existing sessions
         # Each keeps what it read in memory, so `vision serve` and `vision web` on one machine need a file each.
         self.path = state or CONFIG_DIR / ("serve_web.json" if local else "web.json")
         self.local = local
+        self.name = name  # what the computer calls itself: `localhost` looks the same on every one of them
         self.assets = assets or ASSETS
         self._data: dict | None = None
         self.failures: dict[str, deque] = {}
@@ -168,6 +173,14 @@ class Gateway:
         now = time.time()
         self.data["sessions"] = {k: v for k, v in self.data["sessions"].items() if v["expires"] > now}
         write_private(self.path, json.dumps(self.data, indent=2) + "\n")
+
+    def wrong_key(self) -> str:
+        """Why a key was refused, naming the one that isn't: every computer has its own."""
+        if not self.local:
+            return "That isn't this website's access key. A computer's own key, from vision pair, is for adding it once you're signed in."
+        if not self.name:
+            return "That isn't this computer's key. Use the one from vision pair on the computer hosting this website."
+        return f"This is {self.name}'s Vision, and that isn't its key. Use the one from vision pair on {self.name}."
 
     def session(self, request: Request | WebSocket) -> str | None:
         cookie = request.cookies.get(COOKIE, "")
@@ -200,7 +213,7 @@ class Gateway:
             # Never a browser-supplied Host or forwarded header.
             host, port = request.scope.get("server") or ("127.0.0.1", 8765)
             host = f"[{host}]" if ":" in host else host
-            return {"id": "local", "url": f"http://{host}:{port}", "name": "This Vision", "token": self.key()}
+            return {"id": "local", "url": f"http://{host}:{port}", "name": self.name, "token": self.key()}
         for computer in self.data["computers"]:
             if computer["id"] == ident:
                 return computer
@@ -209,7 +222,7 @@ class Gateway:
     def computers(self) -> list[dict]:
         rows = [{k: row[k] for k in ("id", "url", "name")} for row in self.data["computers"]]
         if self.local:
-            rows.insert(0, {"id": "local", "url": "", "name": "This Vision"})  # at the page's own address
+            rows.insert(0, {"id": "local", "url": "", "name": self.name})  # at the page's own address
         return rows
 
     async def disconnect(self, session: str | None = None) -> None:
@@ -231,7 +244,8 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
 
     @app.get("/web/session")
     async def session(request: Request):
-        return {"authenticated": bool(gateway.session(request)), "local": gateway.local, "version": __version__}
+        return {"authenticated": bool(gateway.session(request)), "local": gateway.local, "name": gateway.name,
+                "version": __version__}
 
     @app.post("/web/login")
     async def login(request: Request):
@@ -248,7 +262,7 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
         token = str(body.get("key", "")).strip() if isinstance(body, dict) else ""
         if not gateway.key() or not secrets.compare_digest(token.encode(), gateway.key().encode()):
             attempts.append(now)
-            raise HTTPException(401, "That access key wasn't accepted.")
+            raise HTTPException(401, gateway.wrong_key())
         attempts.clear()
         cookie = secrets.token_urlsafe(32)
         gateway.data["sessions"][digest(cookie)] = {"owner": digest(gateway.key()), "expires": time.time() + SESSION_SECONDS,
@@ -358,7 +372,7 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
         urls = reachable([other["url"], pairing.get("url"), pairing.get("local")])
         if not urls:
             raise HTTPException(502, "That computer can't be reached from another one.", headers={"X-Vision-Unreached": "address"})
-        name = other["name"] if other["id"] != "local" else ""  # "This Vision" is no name for it there
+        name = other["name"]
         return await ask(home, "home", "POST", "conductor/computers", {"urls": urls, "token": other["token"], **({"name": name} if name else {})})
 
     @app.api_route("/web/api/{ident}/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
@@ -487,9 +501,16 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
             raise HTTPException(404)
         return FileResponse(file)
 
-    @app.get("/vision.png")
-    async def logo():
-        return FileResponse(gateway.assets / "vision.png")
+    # What a browser asks for at the top of the site: the icons, and how to install it as an app. By name, not by whatever is asked.
+    kinds = {".png": "image/png", ".webmanifest": "application/manifest+json"}
+
+    def top(name: str) -> None:
+        @app.get(f"/{name}")
+        async def file():
+            return FileResponse(gateway.assets / name, media_type=kinds[Path(name).suffix])
+
+    for name in TOP_FILES:
+        top(name)
 
 
 def create_app(*, key: str, state: Path | None = None, assets: Path | None = None) -> FastAPI:

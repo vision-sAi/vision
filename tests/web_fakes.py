@@ -19,6 +19,7 @@ def peer(name: str, token: str) -> FastAPI:
     app.state.uploads = []
     app.state.links = []  # what it was asked to link, as it was asked
     app.state.refuses = ""  # why it won't
+    app.state.update = None  # how an update it was told to do goes; "" state once there is one to do
     app.state.address = "http://test.invalid"  # where its pairing code says it is
 
     def conductor():
@@ -30,9 +31,16 @@ def peer(name: str, token: str) -> FastAPI:
     def hello():
         return {"type": "hello", "name": name, "machine": name, "version": "0.2.0", "protocol": 1,
                 "workdir": "/tmp/vision-web-test", "projects": [], "chats": [{"chat": "chat-1", "title": f"Chat on {name}",
-                "model": "test", "provider": "test", "mode": "auto", "workdir": "/tmp/vision-web-test", "busy": False}],
+                "model": "test", "provider": "test", "mode": "auto", "workdir": "/tmp/vision-web-test", "busy": False, "updated": 2},
+                {"chat": "chat-2", "title": f"Older on {name}", "model": "test", "provider": "test", "mode": "auto",
+                 "workdir": "/tmp/vision-web-test", "busy": False, "updated": 1}],
+                "update": "vision upgrade" if app.state.update else None, "server_update": app.state.update or {"state": "", "detail": "", "error": ""},
                 "voice_on": True, "transcribe": True, "read_aloud": True, "looking": True, "shell": True, "compact": True,
                 "conductor": conductor()}
+
+    async def tell(frame: dict):
+        for client in list(app.state.clients):
+            await client.send_json(frame)
 
     @app.websocket("/ws")
     async def ws(client: WebSocket):
@@ -70,7 +78,25 @@ def peer(name: str, token: str) -> FastAPI:
             for client in list(app.state.clients):
                 await client.close(code=1012)
             return {"ok": True}
-        if path == "history": return app.state.history
+        if path == "__reply":  # a reply to something nobody at a browser sent
+            for event in [{"type": "start", "text": "From elsewhere"}, {"type": "delta", "text": "Done."}, {"type": "done", "text": "Done.", "duration_ms": 15},
+                          {"type": "chat", "title": f"Chat on {name}", "busy": False, "updated": 3}]:
+                await tell({**event, "chat": "chat-1"})
+            return {"ok": True}
+        if path == "__outdate":
+            app.state.update = {"state": "", "detail": "", "error": ""}
+            for client in list(app.state.clients):
+                await client.close(code=1012)
+            return {"ok": True}
+        if path == "update":
+            app.state.update = {"state": "installing", "detail": "Getting it", "error": ""}
+            await tell({"type": "server_update", **app.state.update})
+            return app.state.update
+        if path == "__updated":
+            await tell({"type": "server_update", "state": "restarting", "detail": "", "error": ""})
+            app.state.update = None
+            return {"ok": True}
+        if path == "history": return app.state.history if request.query_params.get("chat") != "chat-2" else []
         if path == "models": return {"models": [{"id": "test", "label": "Test model", "provider": "test"}], "current": "test", "effort": "high", "mode": "auto"}
         if path == "defaults": return {"model": "test", "effort": "high", "workdir": "/tmp/vision-web-test", "mode": "auto", "accounts": {}}
         if path == "folders": return {"path": "/tmp", "label": "/tmp", "folders": [], "recent": []}
