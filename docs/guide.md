@@ -656,7 +656,7 @@ lists saved before Vision had Grok.
 One chat is always there, at the top of the list: Conductor (`vision/conductor.py`). Ask it for anything in any of your
 projects. It answers small things itself and hands the rest to agents (above), each in the project it is about, so it is
 free for the next thing you say while they work. When one is done it checks the result against what you asked, sends it
-back if something is missing, and only then tells you. In between it says nothing.
+back if something is missing, and only then tells you. In between the chat keeps you posted by itself (below).
 
 `vision serve` makes the chat at its first start, without running a model. It is an ordinary chat otherwise: it runs on
 your default model until you pick another with `/model`, with the same permissions, and its agents run on its model. It
@@ -670,6 +670,7 @@ vision conductor place add <folder> [--name "Website"] [--about "one line"] [--a
 vision conductor place forget <name>
 vision conductor decide "Dates are written day first" [--place Website]
 vision conductor forget <id>
+vision conductor updates [everything | points | end] [--job <id>]   # how much you hear while a job is at work
 vision conductor chats | read <chat> | message <chat> "…"
 vision conductor computers             # where it lives, and the other computers it works on
 vision conductor link <address> | unlink <computer>
@@ -686,6 +687,19 @@ each message, or a line when nothing in it has changed since the last one, so "w
 restart, or once the conversation has been compacted. It finds the projects in the folders you have had chats in, takes
 the line about each from its README, and looks beside those folders for a name it doesn't know. When the conversation
 grows long it is compacted by itself, while nothing is going on.
+
+**Keeping you posted.** The reply that starts a job has a card under it that shows what the job is on right now and for how
+long, that Conductor is checking the result or has sent it back, and at the end how it went. At a turning point the agent
+says so itself, and that appears in the chat as it happens: "Found the cause: the login expires a minute too early", "The
+fix is in, now the tests", "2 tests failed". When a job has said nothing for ten minutes, Vision says what it is on and how
+long it has been at it, and then less often. None of this makes your phone buzz, and none of it is a turn of Conductor's: no
+model runs for it, and it stays free to talk to you (`vision/posted.py`).
+
+How much of it you hear is **Updates on jobs** in the settings of the apps, `vision conductor updates`, or `updates` under
+`[conductor]` in config.toml: everything (each new step as well), turning points (as it is from the start), or only the end.
+For one job, tell Conductor: "keep me posted on this one", "quiet until it's done". The card is there either way. An agent
+on a provider whose words Vision can't follow while it works has no turning points to tell; its card and the word after ten
+minutes are there all the same. One on a linked computer needs a Vision there that can do this too.
 
 **Merging is yours.** What an agent of Conductor's made in a git repository waits on its branch until you press **Merge**
 or tell Conductor to merge it. In a turn you didn't start (a report coming in, a scheduled prompt) Vision refuses it the
@@ -704,8 +718,9 @@ chat. Typed messages work the same way while the router is on (`[router] mode = 
 itself.
 
 **Notifications.** One when something is done, one when it is stuck and one when it asks you something, a switch of its
-own among the kinds a phone can turn off. Work that ends together is told together. If the checking itself fails (the
-plan's usage ran out, say), the plain line goes out instead: which agent, and how it ended.
+own among the kinds a phone can turn off. What a job says on the way never makes one. Work that ends together is told
+together. If the checking itself fails (the plan's usage ran out, say), the plain line goes out instead: which agent,
+and how it ended.
 
 **What is going on.** `vision conductor status`, and Activity in the apps, show it at any time: what needs you, what is at
 work and what is done, along with other chats that are replying or wait for you, their agents, and your watches,
@@ -1338,6 +1353,7 @@ vision/delegation.py    structured task/result contracts and the silent worker p
 vision/crew.py     a chat's agents: work that outlives the reply it was started from, on a branch of its own, and comes back as a report
 vision/worklog.py      what an agent said and did, read from the session file its provider keeps, for the apps to show
 vision/computers.py    One Conductor for several computers: the link between two Visions, the jobs on another one, its chat in the apps connected there
+vision/posted.py       Keeping you posted: what Conductor's jobs say on the way, in its chat
 vision/conductor.py    Conductor, the one chat that runs the rest: its notebook, the overview of everything going on, what its model is told
 vision/chatagents.py    `vision agent` where there is no `vision serve` behind the chat: the run, its row in the chat and its report
 vision/weather.py  Apple WeatherKit client: signed tokens, geocoding, the spoken report the voice loop prefetches

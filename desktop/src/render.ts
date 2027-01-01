@@ -35,6 +35,7 @@ export interface Msg {
   tools: Tool[];
   agents: Agent[];
   cards?: Json[];           // Conductor's: the jobs and questions this reply was about (conductor.ts)
+  updates?: Json[];         // a note that says how its jobs go: each {agent, chat, place, title, text, at, kind}
   agentsAside?: boolean;    // its turn still runs, so its agents show in the working card (working.ts) and not here
   from?: number;            // the part of a running reply after a message sent into it: how many characters came before
   images?: string[];
@@ -52,6 +53,7 @@ export interface MsgActions {
   editable?: (m: Msg) => boolean;          // a sent message that can be edited and sent again…
   resend?: (m: Msg, text: string) => void; // …as a new chat branched from it
   card?: (item: Json) => HTMLElement;      // one of Conductor's cards, under the reply it belongs to
+  updates?: (list: Json[]) => HTMLElement; // how its jobs go, as they said themselves
 }
 
 export const el = (tag: string, cls = "", text = "") => {
@@ -603,7 +605,7 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
     return box;
   }
   if (m.role === "note") {
-    box.append(el("div", "note-text", m.text));
+    box.append(m.updates && actions.updates ? actions.updates(m.updates) : el("div", "note-text", m.text));
     return box;
   }
   // A turn that failed before saying anything (a usage limit) arrives with its error as its text too:

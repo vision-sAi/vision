@@ -410,8 +410,19 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
     from vision import scheduled
     from vision.projects import unwrap_turn
 
+    from vision import posted
+
+    def cut_short(turn: dict) -> None:
+        history.extend(_interrupted(turn))
+        for update in turn["posted"]:
+            posted.add(history, update)
+
     for record in records[1:]:
         kind = record.get("event")
+        if kind == "posted":  # how a job of Conductor's went: what came during a reply stands after it (server.Chat.posted)
+            if isinstance(record.get("update"), dict):
+                active["posted"].append(record["update"]) if active else posted.add(history, record["update"])
+            continue
         if kind != "title":  # a rename doesn't move the chat up the list
             updated = record.get("at") or updated
         if active and kind in _TURN_EVENTS:
@@ -440,7 +451,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
                 active["steers"].append((len(active["partial"]), text, len(active["agents"])))
         elif kind == "start":
             if active:
-                history.extend(_interrupted(active))
+                cut_short(active)
             text = record.get("text") or ""
             limited = None
             if record.get("carried"):  # it takes up what the chat was waiting to send: this ends the wait
@@ -449,7 +460,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
             else:
                 carried, push_title = None, take_pending(text)
             # `voice` is None in journals from before a reply that was cut off was taken up again: those are left alone.
-            active = {"text": text, "partial": "", "agents": {}, "tools": {}, "steers": [], "push_title": push_title,
+            active = {"text": text, "partial": "", "agents": {}, "tools": {}, "steers": [], "posted": [], "push_title": push_title,
                       "voice": record.get("voice"), "at": updated, "stopped": False}
             cut_at, replied = None, False
             if unwrap_turn(text)[0] != "note" or scheduled.unwrap(text) is not None:  # (what they scheduled is their word too)
@@ -485,6 +496,8 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
                 if record.get("cards") and (row := next((r for r in reversed(rows) if r["role"] == "assistant"), None)):
                     row["cards"] = record["cards"]  # what a reply of Conductor's reported on, shown under it
                 history.extend(rows)
+                for update in active["posted"]:
+                    posted.add(history, update)
                 active = None
         elif kind == "model":
             from vision.models import provider_for
@@ -506,7 +519,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
                 steer_attempts.clear()  # each is in the queue below, or went in
                 if active:  # the reply Vision stopped under: taken up again since, or given up on
                     cut_at = len(history)
-                    history.extend(_interrupted(active))
+                    cut_short(active)
                     active = None
             carry, limited = record.get("carry"), None
             if carry is None:
@@ -534,7 +547,7 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
                 history.append(record["row"])
     recovery_start = len(history) if cut_at is None else cut_at
     if active:
-        history.extend(_interrupted(active))
+        cut_short(active)
     pending = [text for text, _ in pending_turns]
     for text in steer_attempts:
         if text and text not in pending:

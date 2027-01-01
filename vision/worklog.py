@@ -255,13 +255,14 @@ class _Session:
                                output=str(item.get("aggregated_output") or ""), diff=diff, input=tool_input(name, args)), at)
 
     def _words(self, role: str, text: str, at: float) -> None:
+        from vision.posted import plain
         from vision.runs import CARRIED_ON, _result_words, _task_words
 
         if role == "user" and text.lstrip().startswith("<"):  # the CLI's own notes to the model
             return
         if role == "user" and (words := _task_words(text)) == CARRIED_ON:
             return self.say("note", "Vision restarted here, and it picked up where it was.", at)
-        self.say(role, words if role == "user" else _result_words(text), at)
+        self.say(role, words if role == "user" else plain(_result_words(text)), at)
 
 
 def _epoch(stamp) -> float:

@@ -1414,6 +1414,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         for turn in turns:
             if turn["role"] == "user":
                 screen.add(user_grid(turn["text"]), gap_before=True)
+            elif turn.get("updates"):  # how a job of Conductor's went
+                note(escape(turn["text"]))
             else:
                 marks = past_marks(turn)
                 if marks:
@@ -2146,7 +2148,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             enqueue_turn(text, follow=True)
 
         def on_note(text: str, kind: str):
-            note(f"[err]{text}[/err]" if kind == "error" else text)
+            note(f"[err]{text}[/err]" if kind == "error" else escape(text))
 
         def closed(reason: str):
             if state["guest"] != info["chat"] or reason != CLOSED_ON_PHONE:
@@ -5651,6 +5653,22 @@ def conductor_answered(ref: str = typer.Argument(..., help="The question's id.")
     """Settle a question the user answered in the conversation."""
     q = _conductor_call(f"/questions/{ref}/answered", {"text": " ".join(answer or [])})
     print(f"settled {q['id']}" + (f". Job {q['job']} waits for it: vision agent --continue {q['job']} \"<the answer>\"" if q.get("job") else ""))
+
+
+@conductor_app.command("updates")
+def conductor_updates(level: list[str] = typer.Argument(None, help="everything, points (its turning points) or end (only how it ended)."),
+                      job: str = typer.Option("", "--job", "-j", help="For this one job alone; `usual` takes that back.")):
+    """How much you hear in Conductor's chat while a job is at work. Without a word: how it is now."""
+    from vision.posted import SAYS, level_of
+
+    said = " ".join(level or [])
+    if not said:
+        if job:
+            raise SystemExit("how much of that job: everything, points, end, or usual (as for every other)")
+        print(SAYS[level_of(_conductor_call().get("updates"), "points")])
+        return
+    got = _conductor_call("/updates", {"level": "" if job and said == "usual" else said, "job": job})
+    print((f"{got['title']}: " if job else "") + SAYS[got["level"]])
 
 
 @conductor_app.command("chats")

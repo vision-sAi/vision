@@ -1420,7 +1420,7 @@ final class VisionClient: ObservableObject {
             guard activeChatID == chat, searchNavigation == generation else { return }
             let existing = transcripts[chat] ?? []
             let history = context.rows.map { item in
-                Message.fromServer(role: item.role == "user" ? .user : item.role == "note" ? .note : .assistant, text: item.text)
+                item.news ?? Message.fromServer(role: item.role == "user" ? .user : item.role == "note" ? .note : .assistant, text: item.text)
             }
             let target = history[context.target]
             let existingTarget = existing.last(where: { $0.sameTurn(as: target) })
@@ -1759,6 +1759,7 @@ final class VisionClient: ObservableObject {
                 list.append(turn)   // the turn was started from another client
             }
             list.append(Self.liveReply(since: Date()))
+            Message.joinNews(&list)   // the bubble that went up before the turn may have stood between two
             transcripts[chat] = list
             loadImages(chat: chat)
         case "delta":
@@ -1783,9 +1784,12 @@ final class VisionClient: ObservableObject {
             user.queued = false
             let waiting = list.filter(\.queued)     // still queued: they stay at the bottom
             list.removeAll(where: \.queued)
+            // What jobs said meanwhile stands after the reply, all of it: as the machine has it once it is over.
+            let news = list[min(idx + 1, list.endIndex)...].filter { !$0.updates.isEmpty }
+            list.removeAll { row in news.contains { $0.id == row.id } }
             list.append(user)
             list.append(Self.liveReply(since: Date()))
-            transcripts[chat] = list + waiting
+            transcripts[chat] = list + news + waiting
             splitAt[chat] = streamed[chat] ?? 0
             loadImages(chat: chat)
         case "status":
@@ -1870,7 +1874,12 @@ final class VisionClient: ObservableObject {
             }
             if !stillBusy { Task { await fetchHistory(chat: chat) } }
         case "note":
-            if let text = ev["text"] as? String {
+            if let update = JobUpdate.from(ev["update"]) {
+                // How a job of Conductor's goes: quiet lines at the end of its chat.
+                var list = transcripts[chat] ?? []
+                Message.add([update], to: &list)
+                transcripts[chat] = list
+            } else if let text = ev["text"] as? String {
                 var note = Message(role: .note, text: text)
                 // A scout's thread showing its work so far: the picture is drawn under the line.
                 if let picture = ev["picture"] as? String, !picture.isEmpty { note.picture = picture }
@@ -2671,8 +2680,10 @@ final class VisionClient: ObservableObject {
         } else {
             tailStart = current.endIndex - current.reversed().prefix(while: { $0.role == .note }).count
         }
-        let tail = Array(current[tailStart...])
-        var fresh = items.map { item -> Message in
+        var tail = Array(current[tailStart...])
+        // What jobs said during the reply under way: it stands after that reply, which isn't among the rows yet.
+        let late = items.filter { $0.late ?? false }.flatMap { $0.updates ?? [] }
+        var fresh = items.filter { !($0.late ?? false) }.map { item -> Message in
             // "note": a project's threads reporting back, a line rather than anyone's bubble.
             if item.role == "shell" {
                 var row = Message(role: .shell, text: item.text)
@@ -2681,6 +2692,7 @@ final class VisionClient: ObservableObject {
                 row.shellRunning = item.running ?? false
                 return row
             }
+            if let news = item.news { return news }
             var m = Message.fromServer(role: item.role == "user" ? .user : item.role == "note" ? .note : .assistant, text: item.text)
             if item.role == "note", let picture = item.picture, !picture.isEmpty { m.picture = picture }
             if let error = item.error, !error.isEmpty {
@@ -2747,6 +2759,10 @@ final class VisionClient: ObservableObject {
                 updated.insert(row, at: at)
                 have.insert(picture)
             }
+            Message.takeNews(from: fresh, into: &updated)
+            let heard = Set(updated.flatMap(\.updates).map(\.key))   // (the reply it came during may have ended just now)
+            let unheard = late.filter { !heard.contains($0.key) }
+            if !unheard.isEmpty { Message.add(unheard, to: &updated) }
             Message.oneCardEach(&updated)
             if updated != current { transcripts[id] = updated }
             loadedHistory[id] = wanted
@@ -2756,7 +2772,24 @@ final class VisionClient: ObservableObject {
         let fetched = Set(fresh.compactMap(\.picture))
         let retained = searchHistory[id].flatMap { $0.historyID == wanted ? $0.messages.map { $0.message } : nil } ?? []
         let older = retained.filter { row in !fresh.contains(where: { $0.sameTurn(as: row) }) && !tail.contains(where: { $0.sameTurn(as: row) }) }
-        transcripts[id] = older + fresh + tail.filter { $0.picture.map { !fetched.contains($0) } ?? true }
+        // Of what jobs said, the machine's rows hold all but what came since they were read. A message keeps its id, and so
+        // its place on screen.
+        let told = Set(fresh.flatMap(\.updates).map(\.key))
+        var ids: Set<UUID> = []
+        for i in fresh.indices where !fresh[i].updates.isEmpty {
+            guard let here = current.first(where: { !ids.contains($0.id) && $0.shares(fresh[i].updates) }) else { continue }
+            ids.insert(here.id)
+            fresh[i] = Message(news: fresh[i].updates, id: here.id)
+        }
+        tail = tail.compactMap { row in
+            guard !row.updates.isEmpty else { return row }
+            let since = row.updates.filter { !told.contains($0.key) }
+            return since.isEmpty ? nil : Message(news: since, id: ids.contains(row.id) ? UUID() : row.id)
+        }
+        if !late.isEmpty { Message.add(late, to: &tail) }
+        var all = older + fresh + tail.filter { $0.picture.map { !fetched.contains($0) } ?? true }
+        Message.joinNews(&all)
+        transcripts[id] = all
         loadedHistory[id] = wanted
         loadImages(chat: id)
     }
@@ -3901,12 +3934,15 @@ extension VisionClient {
             return
         }
         let back = conductor.state?.unreachable != nil && new.unreachable == nil
-        let ended = conductor.apply(new)
+        let (ended, over) = conductor.apply(new)
         if let asked = answering, new.item(asked.id)?.state != .question { answering = nil }   // answered elsewhere
         // Settled or closed, here or on another device: its card's last words come with the history.
-        let unsettled = transcripts[new.chat]?.contains { $0.cards.contains { ended.contains($0.id) && !$0.isSettled } } ?? false
+        // So do those of a job that has stopped, for the card under the reply that started it.
+        let unsettled = transcripts[new.chat]?.contains { $0.cards.contains {
+            !$0.isSettled && (ended.contains($0.id) || ($0.started > 0 && over.contains($0.id)))
+        } } ?? false
         // And all of it may have to wait for the computer it lives on.
-        if back || (!ended.isEmpty && unsettled) { Task { await fetchHistory(chat: new.chat) } }
+        if back || unsettled { Task { await fetchHistory(chat: new.chat) } }
     }
 
     /// Conductor's chat is another one from now on: the computer in use was linked to another's, or let go. Whoever was
@@ -4039,6 +4075,19 @@ extension VisionClient {
                 conductor.putOff(item.id, !on)
                 conductor.refuse(item.id, ConductorWords.explain(error))
             }
+        }
+    }
+
+    /// How much its jobs say in the chat on the way. Shown at once, and back with the reason when the computer won't have it.
+    func setUpdates(_ level: UpdatesLevel) async -> String? {
+        guard let was = conductor.state?.updates, was != level else { return nil }
+        conductor.hear(level)
+        do {
+            _ = try await perform(request("conductor/updates", method: "POST", json: ["level": level.rawValue]))
+            return nil
+        } catch {
+            conductor.hear(was)
+            return ConductorWords.explain(error)
         }
     }
 
