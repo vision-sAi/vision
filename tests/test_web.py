@@ -220,6 +220,10 @@ class WebTests(unittest.TestCase):
         root = self.client.get("/")
         self.assertIn(root.status_code, (200, 503))
         self.assertIn("frame-ancestors 'none'", root.headers["content-security-policy"])
+        # The one frame the page may hold is a chat's live preview: another port of the website's own host (preview.py).
+        self.assertTrue(root.headers["content-security-policy"].endswith("; frame-src http://testserver:*"))
+        self.assertNotIn("frame-src", self.client.get("/web/session").headers["content-security-policy"])
+        self.assertEqual(self.client.post("/web/preview/local/abc123").status_code, 401)
         self.assertEqual(self.client.get("/assets/%2e%2e/web.py").status_code, 404)
         self.assertEqual(self.client.get("/remote_token").status_code, 404)
 

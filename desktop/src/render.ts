@@ -38,6 +38,7 @@ export interface Msg {
   agentsAside?: boolean;    // its turn still runs, so its agents show in the working card (working.ts) and not here
   from?: number;            // the part of a running reply after a message sent into it: how many characters came before
   images?: string[];
+  picked?: string[];        // what the user pointed at in the live preview, as its chips name it (preview.ts)
   shellRunning?: boolean;   // a `!` command: still running,
   shellOutput?: string;     // what it printed (the end of it),
   shellCode?: number | null; // and how it exited (null: stopped)
@@ -227,15 +228,20 @@ export function markdown(text: string): HTMLElement {
 const ATTACHED = /^\[Attached (image|file|video): (.+)\]$/;
 const ATTACH_NOISE = /^(\[(Video length|Frame |Video audio)[^\]]*\]|(Look at|Watch|Read) the attached .+\.)$/;
 
-/** A sent message's own words, and the files it carried. */
-export function splitAttachments(text: string): { text: string; images: string[] } {
-  const images: string[] = [];
+/** What the window appends for what the user pointed at in the live preview, or for what the page reported (preview.ts). */
+const PICKED = /^\[(Picked|Errors) in the live preview[^:]*: (.+)\]$/;
+
+/** A sent message's own words, the files it carried and what was picked in the live preview for it. */
+export function splitAttachments(text: string): { text: string; images: string[]; picked: string[] } {
+  const images: string[] = [], picked: string[] = [];
   const kept = text.split("\n").filter((line) => {
     const m = line.trim().match(ATTACHED);
     if (m) { images.push(m[2]); return false; }
+    const p = line.trim().match(PICKED);
+    if (p) { picked.push(p[1] === "Errors" ? "Page errors" : p[2].split(" | ")[0]); return false; }
     return !ATTACH_NOISE.test(line.trim());
   });
-  return { text: kept.join("\n").trim(), images };
+  return { text: kept.join("\n").trim(), images, picked };
 }
 
 const PICTURE_TYPES = /\.(png|jpe?g|gif|webp|heic|bmp)$/i;
@@ -582,6 +588,16 @@ export function drawMsg(m: Msg, actions: MsgActions = {}): HTMLElement {
           chip.append(icon("Paperclip", 13), document.createTextNode(p.split(/[\\/]/).pop()?.replace(/^\d{8}-\d{6}-[0-9a-f]{6}-/, "") ?? p));
           files.append(chip);
         }
+      }
+      box.append(files);
+    }
+    if (m.picked?.length) {
+      const files = el("div", "sent-files");
+      for (const label of m.picked) {
+        const chip = el("span", "file-chip pick-chip");
+        chip.title = label;
+        chip.append(icon(label === "Page errors" ? "CircleAlert" : "MousePointerClick", 13), document.createTextNode(label.length > 64 ? label.slice(0, 63) + "…" : label));
+        files.append(chip);
       }
       box.append(files);
     }

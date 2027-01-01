@@ -28,6 +28,7 @@ vision doctor --fix   # ...and mend what it can (install, update or log in to a 
 vision voice check    # can you hear it, can it hear you, does its name wake it
 vision onboard        # the first-run setup again: providers, your name, auto or plan mode, voice, phone
 vision pair           # the pairing code for the Vision Remote app, again
+vision preview 5173   # in a chat's shell: show the site on that port beside the chat (see Live preview)
 vision service install  # keep `vision serve` running in the background (status, remove)
 vision sessions       # earlier conversations (list, grep <words>, export <id>)
 vision sessions grep tailscale funnel   # every conversation where both words were said, with the lines
@@ -1099,6 +1100,44 @@ copy of the conversation; joining gives you the same one. The apps can do the jo
 terminal button on a chat (the phone's, or the desktop app's title bar and **Chat › Open in Terminal**,
 Ctrl+Shift+T) opens it in a terminal window on the computer with `vision --join` (`open_terminal`).
 
+### Live preview
+
+When a chat builds or changes a website, its model shows it beside the chat, from its shell:
+
+```bash
+vision preview http://localhost:5173   # a dev server on this computer (or just its port: vision preview 5173)
+vision preview ./site                  # a folder of plain files, or one .html file: served as they are
+vision preview                         # what this chat shows
+vision preview --close
+```
+
+The desktop app and the browser show the site in a pane next to the conversation, with an address bar, back, forward,
+reload, three screen sizes and **Select**. Select, then a click on the page, picks an element (Shift-click picks
+several); it waits as a chip in the composer and goes with your next message, so "make this bigger" says what "this"
+is. The model gets the element's tag, text, a selector that finds it, its classes and styles, and, where the page's
+framework says so in development (React, Vue, Svelte, Astro, Angular), the component and source file. What the page
+reports going wrong (script errors, failed loads, `console.error`) is counted in the bar; a click hands that to the
+chat too. A dev server with hot reload refreshes by itself; a folder of plain files reloads when a file changes (a
+stylesheet is swapped in without a reload); a server with neither is loaded again when a reply has changed files.
+
+A preview has an address of its own: a port on the computer running Vision that answers exactly as the site does
+(`vision/preview.py`). Same paths, so a page's absolute addresses, its service worker and its hot-reload socket work as
+written. Three things differ from the site at its own address, and nothing else: it may be shown in Vision's frame
+(`X-Frame-Options` and `frame-ancestors` are dropped), the one script that lets you point may run under the page's
+Content-Security-Policy, and a request the page makes to another port of that computer (its API on `localhost:3001`) is
+sent there through the preview, under the site's own address, with the browser's same rule about what the page may
+read of the answer. Only sites on that computer are shown (loopback addresses), over plain HTTP.
+
+The port answers only to Vision's frame. The desktop app asks for it under a private host name nobody else knows
+(`<name>.localhost`); a browser trades a one-use ticket from the API for a cookie. A window on another computer reaches
+it through Vision's API (`/previews/{id}/tunnel`), so it works over whatever already carries Vision: a LAN, Tailscale, a
+tunnel. In a browser the preview needs the website open over plain HTTP (on your network or Tailscale): a page opened
+over HTTPS can't hold a plain-HTTP frame, and says so.
+
+Where the app's window isn't a website itself (macOS and Linux), a browser engine refuses a framed site its cookies,
+so the preview keeps the site's cookies and gives the page its `document.cookie` from them: a login sticks there as it
+does on Windows and in a browser, where the browser keeps them itself.
+
 ### Reminders and scheduled prompts
 
 Ask in a chat ("remind me at six", "every morning at 7, tell me what broke overnight") and its model sets it from
@@ -1344,6 +1383,7 @@ vision/weather.py  Apple WeatherKit client: signed tokens, geocoding, the spoken
 vision/models.py   shared model catalogue, provider routing, effort capabilities
 vision/link.py     terminal chats announce themselves so `vision serve` lists and drives them from the phone
 vision/remote.py   a terminal joins a chat `vision serve` runs (the phone's): one conversation, read from both
+vision/preview.py  `vision preview`: the site a chat works on, on a port of its own that answers as the site does; preview_agent.js is the script that lets the user point at it
 vision/tts.py      Speaker: Qwen3-TTS engine (streamed frames, cloned/designed voices, WSOLA rate) and the
                    Orpheus engine (llama-server + SNAC); markdown→speech cleanup, streaming sentence player
 vision/talker.py   CUDA-graph decode loop for the Qwen3-TTS talker (static caches, Gumbel-max sampling)

@@ -69,6 +69,12 @@ a phone → machine frame without one goes to the most recently active chat.
                    server_update {state, detail, error} while an app's Update runs (selfupdate.Upgrade)
                    scheduled (the task list changed or a task ran: refetch GET /scheduled)
                    phone_action {id, action, args} (to one phone: do this, then POST /phone/result {id, ok, text})
+                   preview {chat, preview: {id, kind, target, title, path, name, port, go?} | None} (the site a chat shows
+                     beside it opened, moved or closed: preview.py; a chat's summary has the same under `preview`)
+POST /previews {chat, target} is `vision preview`: a dev server on this computer or a folder of files, shown beside that
+chat on a port of its own (preview.py); GET /previews?chat= and DELETE /previews?chat= read and close it,
+POST /previews/{id}/ticket lets a browser in once, POST /previews/{id}/path {path} keeps where the user is in it, and the
+WebSocket /previews/{id}/tunnel carries one connection to its port for a window on another computer.
 POST /speak {text, spoken?} is `text` as a WAV in the voice; POST /speak/pieces {text} cuts a finished reply into
 the pieces the phone's read-aloud button asks /speak for one by one (or says itself when the voice is off).
 POST /update installs a newer Vision, as `vision upgrade` does, and restarts once every reply has finished; hello's
@@ -154,6 +160,7 @@ from vision.brain import agent_frame, context_figure, tool_frame, warm_soon
 from vision.config import CONFIG_DIR, MODES, STATE_DIR, TOKEN_FILE, Config, machine_id, save_brain_defaults, save_config_value, saved_brain_defaults
 from vision.sessions import claude_history
 from vision.planvoice import plan_answer, plan_question, plan_summary
+from vision.preview import PreviewError, Previews, tunnel
 from vision.procs import WINDOWS, hidden
 from vision.voicemodel import VoiceModels
 from vision.voicesetup import VoiceSetup
@@ -1205,6 +1212,7 @@ class Chat:
             "scheduled": self.hub.scheduled_view(self.id) if getattr(self.hub, "schedule", None) else [],  # the prompts that run here by the clock
             "tools": list(self.tools.values()) if busy else [],
             "project": self.project,
+            "preview": self.hub.previews.view_of(self.id) if getattr(self.hub, "previews", None) else None,  # the site shown beside it
             "pinned": self.hub.is_pinned(self.id),
             **({"conductor": True, "asked": self._asked} if conductor_of(self) else {}),  # (when: for the phones of another computer, Hub.asks_to_push)
             "created": self.created,
@@ -3164,6 +3172,9 @@ class Hub:
         from vision.phoneactions import PhoneActions
 
         self.phone_actions = PhoneActions()  # `vision phone …`: what a chat does on the phone
+        # `vision preview …`: the site a chat works on, shown beside it (preview.py). `serve` says where it listens.
+        self.previews = Previews(state=STATE_DIR / "previews.json", log=log,
+                                 changed=lambda chat, view: self.post({"type": "preview", "chat": chat, "preview": view}))
         from vision.scheduled import Schedule
 
         self.schedule = Schedule()
@@ -3453,6 +3464,8 @@ class Hub:
         if isinstance(chat, Chat):
             self.crews.disband(chat)
         self.chats.pop(chat.id, None)
+        if self.loop and self.previews.of(chat.id) is not None:
+            asyncio.run_coroutine_threadsafe(self.previews.close(chat.id), self.loop)  # its port goes with it
         if chat.id in self.pinned:
             self.pin(chat.id, False, announce=False)  # a closed chat is gone from every list: its pin goes with it
         # No replacement: the phone shows an empty screen and opens a chat with its next message.
@@ -4394,6 +4407,7 @@ class Hub:
             "read_aloud": True,  # POST /speak/pieces: the app puts a read-aloud button under a reply only then
             "widgets": True,  # GET /widgets: the Home Screen widgets have something to ask
             "phone_actions": True,  # takes `phone_can` frames: an app says what it can be asked to do only then
+            "preview": True,  # /previews: a chat's summary has `preview`, and an app shows the site beside the chat
             "goal": True,  # a message `/goal …` sets a goal the chat works toward (vision/goal.py)
             "looking": True,  # takes `looking` frames: an app sends one only then (an older Vision calls it unknown)
             "compact": True,  # takes `compact` frames: an app offers Compact only then
@@ -6026,10 +6040,12 @@ def create_app(hub: Hub) -> FastAPI:
         hub._resume.clear()
         hub.restore_threads()
         hub.crews.restore()
+        await hub.previews.restore(set(hub.chats))
         if (conductor := getattr(hub, "conductor", None)) is not None:
             conductor.computers.start()
         hub.warm_up()
         yield
+        await hub.previews.close_all()
         if conductor is not None:
             conductor.computers.stop()
         # The voice transport stays alive between requests; reap it when the server stops.
@@ -7161,6 +7177,69 @@ def create_app(hub: Hub) -> FastAPI:
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=422, detail=f"could not read that picture: {e}")
         return Response(content=data, media_type="image/jpeg")
+
+    @app.get("/previews", dependencies=[Depends(bearer)])
+    async def previews(chat: str = "") -> dict:
+        """The site shown beside a chat (`preview`: None when there is none)."""
+        return {"preview": hub.previews.view_of(chat)}
+
+    @app.post("/previews", dependencies=[Depends(bearer)])
+    async def preview_open(body: dict) -> dict:
+        """`vision preview <address, port or folder>`: {chat, target}, shown beside that chat (preview.py). `up` says
+        whether the site answers yet; the apps show it as soon as it does."""
+        chat = hub.chat(str(body.get("chat") or "")) if body.get("chat") else None
+        if chat is None:
+            raise HTTPException(status_code=404, detail="The live preview opens beside a chat: run this in a Vision chat's shell.")
+        try:
+            p = await hub.previews.open(chat.id, str(body.get("target") or ""), workdir=getattr(chat, "workdir", "") or "")
+        except PreviewError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        up = p.kind == "folder" or await p.site._find(p.target) is not None
+        hub.log(f"preview: {p.target} beside {chat.id}")
+        return {**p.view(), "up": up, "seen": bool(hub.phones)}
+
+    @app.delete("/previews", dependencies=[Depends(bearer)])
+    async def preview_close(chat: str = "") -> dict:
+        return {"closed": await hub.previews.close(chat)}
+
+    def preview_of(pid: str):
+        p = hub.previews.get(pid)
+        if p is None:
+            raise HTTPException(status_code=404, detail="That preview has closed.")
+        return p
+
+    @app.post("/previews/{pid}/ticket", dependencies=[Depends(bearer)])
+    async def preview_ticket(pid: str) -> dict:
+        """A browser's way in to the preview's own address: good once, for a minute (preview.py `enter`)."""
+        return {"ticket": hub.previews.ticket(preview_of(pid))}
+
+    @app.post("/previews/{pid}/path", dependencies=[Depends(bearer)])
+    async def preview_path(pid: str, body: dict) -> dict:
+        """Where in the site the user went: it opens there next time."""
+        hub.previews.moved(preview_of(pid), str(body.get("path") or ""))
+        return {"ok": True}
+
+    @app.websocket("/previews/{pid}/tunnel")
+    async def preview_tunnel(websocket: WebSocket, pid: str) -> None:
+        """One connection to a preview's port for a window on another computer: its bytes, both ways, as binary frames."""
+        token = bearer_token(websocket.headers)
+        await websocket.accept()
+        p = hub.previews.get(pid) if hub.authorized(token) else None
+        if p is None:
+            await websocket.close(code=4404 if hub.authorized(token) else 4401)
+            return
+
+        async def heard() -> bytes | None:
+            while True:
+                m = await websocket.receive()
+                if m["type"] != "websocket.receive":
+                    return None
+                if m.get("bytes"):
+                    return m["bytes"]
+
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError, OSError):
+            await tunnel(hub.previews, p, heard, websocket.send_bytes)
+            await websocket.close()
 
     @app.post("/phone/action", dependencies=[Depends(bearer)])
     async def phone_action(body: dict) -> dict:
@@ -8472,6 +8551,7 @@ def serve(cfg: Config, brain, info: dict, log=print, follow_defaults: bool = Tru
         os.execv(sys.executable, restart_argv(sys.argv))
 
     hub.exec_restart = exec_restart
+    hub.previews.host, hub.previews._own_ports = info["host"], (info["port"],)
     try:
         write_serve_descriptor(info["host"], info["port"])
     except OSError as e:

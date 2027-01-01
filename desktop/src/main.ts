@@ -8,6 +8,7 @@ import {
 import { computerAt } from "./browser";
 import * as tab from "./tab";
 import * as activity from "./activity";
+import * as preview from "./preview";
 import * as agents from "./agents";
 import * as computers from "./computers";
 import type { Computer } from "./computers";
@@ -102,9 +103,9 @@ function row(r: Json): Msg {
     return { ...blank("shell", r.text ?? ""), shellRunning: !!r.running, shellOutput: r.output ?? "", shellCode: r.running ? undefined : r.code ?? null };
   }
   const role = r.role === "checkin" ? "assistant" : r.role === "user" || r.role === "assistant" ? r.role : "note";  // (checkin: an older server's)
-  const sent = role === "user" ? splitAttachments(r.text ?? "") : { text: r.text ?? "", images: [] };
+  const sent = role === "user" ? splitAttachments(r.text ?? "") : { text: r.text ?? "", images: [], picked: [] };
   return {
-    role, text: sent.text, images: sent.images, durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
+    role, text: sent.text, images: sent.images, picked: sent.picked, durationMs: r.duration_ms, error: r.error || undefined, login: r.login || undefined,
     tools: Array.isArray(r.tools) ? r.tools.map(toolOf) : [],
     agents: Array.isArray(r.agents) ? r.agents.map(agentOf) : [],
     cards: Array.isArray(r.cards) && r.cards.length ? r.cards : undefined,
@@ -322,9 +323,15 @@ function handle(ev: Json) {
       if (ev.opened && wantNew) { wantNew = false; opened(ev.chat); return; }
       if (ev.opened && resuming) { resuming = false; select(ev.chat); return; }
       drawSidebar();
-      if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); }
+      if (ev.chat === active) { drawHeader(); drawQueued(); drawQuestion(); drawDock(); preview.place(); }
       if (!ev.busy && streamingMsg(ev.chat)) loadHistory(ev.chat); // it ended without a word here: the server's transcript has how
       crewChanged(ev.chat);
+      return;
+    }
+    case "preview": { // the site a chat shows beside it opened, moved or closed (vision/preview.py)
+      const c = chats.get(ev.chat);
+      if (c) c.preview = ev.preview ?? null;
+      preview.changed(ev.chat, ev.preview ?? null);
       return;
     }
     case "crew": { // one of a chat's own agents, started, a step further or stopped (vision/crew.py)
@@ -345,6 +352,7 @@ function handle(ev: Json) {
       return;
     }
     case "chat_closed":
+      preview.closed(ev.chat);
       chats.delete(ev.chat); transcripts.delete(ev.chat); fetched.delete(ev.chat); liveStart.delete(ev.chat); ranAgents.delete(ev.chat); questions.delete(ev.chat);
       if (ev.moved_to && chats.has(ev.moved_to)) carryUnsent(placeOf(ev.chat), placeOf(ev.moved_to));
       // The chat on screen: closed here, the newest takes its place; moved (its conversation opened in a
@@ -434,7 +442,7 @@ function handle(ev: Json) {
           ? sameTurn(last.text, sent.text)
           : (last.images?.length ?? 0) === sent.images.length);
         if (same) from = list.indexOf(last!);
-        else list.push({ ...blank("user", sent.text), images: sent.images });
+        else list.push({ ...blank("user", sent.text), images: sent.images, picked: sent.picked });
       }
       liveStart.set(chat, from);
       list.push({ ...blank("assistant"), streaming: true, status: "Thinking…" });
@@ -447,7 +455,7 @@ function handle(ev: Json) {
       settle(m);
       m.streaming = m.resting = false; m.status = "";
       const taken = splitAttachments(ev.text ?? "");
-      list.push({ ...blank("user", taken.text), images: taken.images });
+      list.push({ ...blank("user", taken.text), images: taken.images, picked: taken.picked });
       list.push({ ...blank("assistant"), streaming: true, status: "Working…", from: (m.from ?? 0) + Array.from(m.text).length });
       // It sits in the reply now, so its queued bubble goes (an older server doesn't resend the queue).
       const c = chats.get(chat);
@@ -482,6 +490,7 @@ function handle(ev: Json) {
       if (!m) break;
       const t = holding(chat, (x) => x.tools.some((y) => y.id === ev.id))?.tools.find((x) => x.id === ev.id);
       if (t) updateTool(t, ev); else m.tools.push(placed(toolOf(ev), m));
+      if (chat) preview.worked(chat, String(ev.name ?? ""));
       break;
     }
     case "agent": {
@@ -529,6 +538,7 @@ function handle(ev: Json) {
       }
       // The server's transcript is the one to keep (it times each part). Conductor also replies to what the phone or a worker said.
       if (!ev.busy) loadHistory(chat, { still: conductor.is(chat) });
+      if (chat && !ev.busy) preview.turnEnded(chat);  // a page that doesn't follow its files shows what the reply changed
       // What the reply said of its limits moves the ring at once; one that said nothing has them read again.
       if (!usage.seen(ev.usage) && !ev.busy && chat === active) usage.refreshRing();
       drawSidebar();
@@ -717,7 +727,8 @@ function opened(chat: string) {
   pendingSend = null;
   if (first) {
     if (first.mode !== (chats.get(chat)?.mode ?? "auto")) send({ type: "mode", chat, mode: first.mode });
-    transcripts.get(chat)!.push({ ...blank("user", first.text), images: first.images });
+    const shown = splitAttachments(first.text);
+    transcripts.get(chat)!.push({ ...blank("user", shown.text), images: first.images, picked: shown.picked });
     send({ type: "message", chat, text: first.text, images: first.images.length ? first.images : undefined, ...spokenFlags(chat, first.spoken) });
   }
   drawAll();
@@ -1211,6 +1222,7 @@ function drawView() {
   $("main").classList.toggle("is-scheduled", coming);
   if (coming) schedules.draw($("scheduled"));
   activity.place();
+  preview.place();
 }
 
 let asked = false; // the system was asked for permission once (Settings › Notifications can ask again)
@@ -1448,7 +1460,7 @@ function drawQueued() {
   const sent: string[] = [...((active && chats.get(active)?.sent) || [])];
   for (const text of queued) {
     const m = el("div", "msg user queued");
-    m.append(el("div", "bubble", text));
+    m.append(el("div", "bubble", splitAttachments(text).text || text));  // (what was picked in the live preview rides along unseen)
     const i = sent.indexOf(text);
     if (i >= 0) {
       // Already in Claude's hands (it takes it at its next step): there is no taking it back.
@@ -1655,8 +1667,26 @@ function openPlus() {
  * card with their name and kind, each with a round ✕ on its corner. */
 function drawAttachments() {
   const box = $("attachments");
-  box.hidden = !unsent.files.length;
+  const picks = draft ? [] : preview.picked(active);
+  box.hidden = !unsent.files.length && !picks.length;
   box.replaceChildren();
+  // What was pointed at in the live preview: it goes with the message, and says what "this" is.
+  for (const p of picks) {
+    const tile = el("div", "attachment file pick" + (p.errors ? " failed" : ""));
+    const ic = el("span", "file-ic");
+    ic.append(icon(p.errors ? "CircleAlert" : "MousePointerClick", 17));
+    const text = el("span", "file-text");
+    text.append(el("span", "file-name", p.label), el("span", "file-kind", p.text || "In the live preview"));
+    tile.append(ic, text);
+    tile.title = p.line;
+    const x = el("button", "x");
+    (x as HTMLButtonElement).type = "button";
+    x.title = "Remove";
+    x.append(icon("X", 11));
+    x.onclick = () => preview.unpick(active!, p.key);
+    tile.append(x);
+    box.append(tile);
+  }
   for (const a of unsent.files) {
     const video = VIDEO_TYPES.test(a.name);
     const picture = !!a.preview || PICTURE.test(a.name) || (video && !!a.path);
@@ -2500,6 +2530,7 @@ async function forgetComputer(url?: string) {
 function forgetAll() {
   usage.forget();
   activity.forget(); conductor.forget(); hello = null;
+  preview.reset();
   chats.clear(); transcripts.clear(); questions.clear(); active = null; draft = null; machine = ""; install = ""; lastDefaults = { modelLabel: "" }; startAccounts = {};
   if (unsentAt !== EARLY) { // what's typed before the next one's chats are here is for that one: the last one keeps its own
     mic.leave();
@@ -2655,6 +2686,7 @@ function act(action: string) {
 
 /** Close what lies over the chat, the topmost first (Escape; Back in a browser). False when nothing does. */
 function closeTop(): boolean {
+  if (preview.escape()) return true;  // pointing at something in the live preview: Escape stops that first
   if (!$("viewer").hidden) closeViewer();
   else if (!$("pair").hidden && paired) hidePairing();  // over Settings when adding a computer: it goes first
   else if (!$("settings").hidden && $("popover").hidden) { if (!settings.toList()) $("settings").hidden = true; }
@@ -2768,7 +2800,8 @@ function sendText(text: string, images: string[], spoken = false) {
   if (!active) return;
   const c = chats.get(active);
   if (!c?.busy && !c?.waiting && !c?.deciding) { // (while how to go on with a used-up plan is being settled, it queues)
-    transcripts.get(active)?.push({ ...blank("user", text), images });
+    const shown = splitAttachments(text);  // without the lines for what was picked in the live preview
+    transcripts.get(active)?.push({ ...blank("user", shown.text), images, picked: shown.picked });
     drawTranscript(true);
   }
   send({ type: "message", chat: active, text, images: images.length ? images : undefined, ...spokenFlags(active, spoken) });
@@ -2797,7 +2830,7 @@ function submit() {
   if (!text && !images.length) return;
   if (!active && !draft) { toast("Still connecting. Your message stays here until then."); return; }
   if (conductor.is(active) && conductor.homeAway()) { toast(conductor.homeAwayText()); return; } // it stays in the box
-  sendText(text, images);
+  sendText(text ? text + preview.take(draft ? null : active) : text, images);
   input.value = "";
   unsent.files = [];
   grow(input);
@@ -2985,6 +3018,12 @@ window.addEventListener("DOMContentLoaded", async () => {
     onOther: elsewhere, httpAt,
     more: () => computers.others([install, ...conductor.computers().map((c) => c.machine)]).map((c) => computers.nameOf(c) || placeName(c.url).replace(/^This/, "this")),
     openLinking: () => settings.openLinking(),
+  });
+  preview.init({
+    http, toast,
+    current: () => (view === "chat" && !draft && active && !conductor.is(active) ? { chat: active, preview: chats.get(active)?.preview ?? null } : null),
+    local: () => isLocal(paired?.url),
+    changed: (type) => { drawAttachments(); if (type) focusInput(); },
   });
   $("conductor-row").onclick = (e) => { if (!ownTab(e, conductor.chat())) openConductor(); };
   $("conductor-row").onauxclick = (e) => ownTab(e, conductor.chat());

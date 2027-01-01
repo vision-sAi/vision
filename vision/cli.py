@@ -5490,6 +5490,38 @@ def _span(seconds: int) -> str:
 
 
 @app.command()
+def preview(
+    target: list[str] = typer.Argument(None, help="The site's address or port (http://localhost:5173, 5173), or a folder or .html file of plain files."),
+    close: bool = typer.Option(False, "--close", help="Put this chat's preview away."),
+):
+    """Show a website beside the chat that is working on it, live: a dev server on this computer, or a folder of
+    plain files (served as they are, reloading as they change). The user can click an element there, and what they
+    picked comes with their next message. Run from a Vision chat's shell; with nothing, says what is shown."""
+    from urllib.parse import quote
+
+    chat = os.environ.get("VISION_CHAT", "")
+    if not chat or os.environ.get("VISION_FAR"):
+        raise SystemExit("The live preview opens beside a chat in the Vision app: run this from that chat's shell.")
+    why = "the preview is shown through it"
+    if close:
+        closed = _serve_call(f"/previews?chat={quote(chat)}", method="DELETE", why=why)["closed"]
+        print("Preview closed." if closed else "No preview was open.")
+        return
+    what = " ".join(target or []).strip()
+    if not what:
+        shown = _serve_call(f"/previews?chat={quote(chat)}", why=why)["preview"]
+        print(f"Showing {shown['target']} beside the chat." if shown else "No preview is open for this chat.")
+        return
+    shown = _serve_call("/previews", {"chat": chat, "target": what}, why=why)
+    print(f"Live preview of {shown['target']} is open beside the chat.")
+    if not shown.get("up"):
+        print("Nothing answers there yet: it shows as soon as the server is up. Check the port if it stays empty.")
+    elif shown["kind"] == "folder":
+        print("It reloads by itself when a file in the folder changes.")
+    print("The user can click an element in it; what they picked comes with their next message.")
+
+
+@app.command()
 def watches(cancel: str = typer.Option("", "--cancel", help="Remove the watch with this id.")):
     """Every watch with its id, how often it checks and what it last saw; --cancel removes one."""
     from datetime import datetime
