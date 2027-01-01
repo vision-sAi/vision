@@ -796,10 +796,9 @@
       { wait: 300, click: "#model" },
       { wait: 500, run: () => document.querySelectorAll("#popover .provider-tab")[2].click() },
       { wait: 80, run: () => document.querySelectorAll("#popover .provider-tab")[1].click() },
-      { check: "a tab clicked mid-ease heads for its own list's height", fn: () => {
-        const box = document.querySelector("#popover .model-menu"), to = parseFloat(box.style.height);
-        const wants = [...box.children].reduce((h, c) => h + (c.classList.contains("model-lists") ? c.querySelector(".model-list:not([hidden])").offsetHeight : c.offsetHeight), 0);
-        return Math.abs(to - wants) < 12;
+      { check: "tabs clicked in a hurry leave the menu the one height it opened with", fn: () => {
+        const box = document.querySelector("#popover .model-menu"), set = parseFloat(box.style.height);
+        return set >= 380 && Math.abs(box.offsetHeight - set) < 2;
       } },
       { wait: 600, run: () => document.querySelectorAll("#popover .provider-tab")[2].click() },
       { wait: 600, check: "the tabs stay put while the models scroll", fn: () => {

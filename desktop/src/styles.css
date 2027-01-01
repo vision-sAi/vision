@@ -623,8 +623,7 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 /* The model menu: one provider at a time under tabs whose marker slides between them. Only the models scroll,
    between the tabs and the effort slider, and the menu's own height eases (main.ts's ease). */
 .popover:has(> .model-menu):not([hidden]) { display: flex; flex-direction: column; overflow: hidden; }
-.model-menu { min-height: 0; }
-.model-menu.easing { transition: height 0.32s cubic-bezier(0.3, 1.1, 0.6, 1); }
+.model-menu { min-height: 0; flex: 0 1 auto; }
 .provider-tabs {
   position: relative; flex: none; display: flex; height: 38px; padding: 4px; margin: 0 0 6px; border-radius: 19px;
   background: var(--group); overflow-x: auto; scrollbar-width: none;
@@ -640,7 +639,9 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .tab-marker.ready { transition: left 0.34s cubic-bezier(0.34, 1.25, 0.64, 1), width 0.34s cubic-bezier(0.34, 1.25, 0.64, 1); }
 .model-lists, .login-picker { flex: 1 1 auto; min-height: 0; margin: 0 -8px; padding: 0 8px; overflow: hidden auto; }
 .model-lists { padding-bottom: 4px; }
-.model-menu.easing > .model-lists, .model-menu.easing > .login-picker { overflow: hidden; }
+.model-lists, .login-picker { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent; }
+.model-menu > .efforts { flex: none; margin-top: auto; }
+.login-picker > .login-back { position: sticky; top: 0; z-index: 2; flex: none; background: var(--raised); }
 .model-list { display: flex; flex-direction: column; gap: 1px; }
 .model-list[hidden] { display: none; }
 .model-list.from-right { animation: slide-right 0.3s cubic-bezier(0.3, 1.1, 0.6, 1); }

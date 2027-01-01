@@ -1518,23 +1518,9 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   const box = el("div", "menu");
   const efforts = el("div", "efforts");
   const apply = () => pick(model, effort, modelLabel({ ...data, efforts: lastEfforts }, model, effort));
-  // Every change of height goes through here: the menu eases from the height it has on screen (mid-ease too,
-  // when tabs are clicked quickly) to the one its new content wants, and only the last change ends the ease.
-  let eased = 0;
-  const ease = (change: () => void) => {
-    const from = box.offsetHeight;
-    clearTimeout(eased);
-    box.classList.remove("easing");
-    box.style.height = "";
-    change();
-    const to = box.offsetHeight;
-    if (reducedMotion() || Math.abs(to - from) <= 1) return;
-    box.style.height = `${from}px`;
-    void box.offsetHeight;
-    box.classList.add("easing");
-    box.style.height = `${to}px`;
-    eased = window.setTimeout(() => { box.classList.remove("easing"); box.style.height = ""; }, 340);
-  };
+  // The menu keeps one height from the moment it opens (set below, once it is on screen): changing tab, opening
+  // the logins or what to do when usage runs out swaps what is inside, and a list too long for it scrolls.
+  const ease = (change: () => void) => change();
   // A slider over the levels this model offers, weakest first as the server lists them: the selected
   // level's name shows above it as it moves, and letting go picks it.
   const drawEfforts = (all: Json[]) => {
@@ -1700,7 +1686,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     ease(() => box.replaceChildren(picker));
   };
   // One provider at a time, as on the phone: tabs on top with a marker that slides between them, the shown
-  // provider's models under them, and the popup easing to each list's height. Picking a tab picks no model.
+  // provider's models under them, and the popup one height for all of them. Picking a tab picks no model.
   // Only the models scroll: the tabs and the effort slider stay put above and below them.
   const tabs: Json[] = (data.tabs ?? []).filter((t: Json) => t.models?.length);
   const lists = el("div", "model-lists");
@@ -1797,7 +1783,18 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   box.append(efforts);
   drawEfforts(lastEfforts);
   box.classList.add("model-menu");
-  popover(anchor, box, 360, anchor.id === "model" ? "right" : "left");
+  const side = anchor.id === "model" ? "right" : "left";
+  popover(anchor, box, 360, side);
+  // The height of its tallest tab, and room enough for the lists that open in its place; then it is placed again,
+  // at the size it keeps.
+  let tall = 380;
+  listOf.forEach((_, i) => {
+    listOf.forEach((l, j) => { l.hidden = j !== i; });
+    tall = Math.max(tall, box.offsetHeight);
+  });
+  listOf.forEach((l, j) => { l.hidden = j !== shown; });
+  box.style.height = `${tall}px`;
+  popover(anchor, box, 360, side);
   placeMarker();
   void marker.offsetWidth;
   marker.classList.add("ready");
