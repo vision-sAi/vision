@@ -345,8 +345,8 @@ class ProtocolTests(unittest.TestCase):
         swift = REPO / "ios/VisionRemote/VisionRemote/VisionClient.swift"
         if not swift.exists():
             self.skipTest("no ios/ in this checkout")
-        app = re.search(r"static let protocolVersion = (\d+)", swift.read_text())
-        fake_n = re.search(r"^PROTOCOL = (\d+)", (REPO / "ios/fake_server.py").read_text(), re.M)
+        app = re.search(r"static let protocolVersion = (\d+)", swift.read_text(encoding="utf-8"))
+        fake_n = re.search(r"^PROTOCOL = (\d+)", (REPO / "ios/fake_server.py").read_text(encoding="utf-8"), re.M)
         self.assertEqual(int(app.group(1)), server.PROTOCOL, "VisionClient.protocolVersion")
         self.assertEqual(int(fake_n.group(1)), server.PROTOCOL, "ios/fake_server.py PROTOCOL")
         kotlin = (REPO / "android/app/src/main/java/com/vision/remote/core/Chat.kt").read_text(encoding="utf-8")

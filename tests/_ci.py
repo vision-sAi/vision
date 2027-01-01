@@ -4,7 +4,7 @@ import faulthandler
 import sys
 import unittest
 
-HANG_S = 600  # the whole suite takes about two minutes
+HANG_S = 780  # the whole suite takes about three minutes, on Windows up to ten
 
 if sys.platform == "win32":  # as vision/__main__.py does: a pipe gets the code page otherwise, and "✓" fails to print
     for stream in (sys.stdout, sys.stderr):

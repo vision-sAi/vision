@@ -4,8 +4,12 @@ back over a restart, and their report as a turn in the chat; what the apps and `
 from __future__ import annotations
 
 import asyncio
+import atexit
+import functools
 import json
 import os
+import shutil
+import tempfile
 import threading
 import time
 import unittest
@@ -53,14 +57,24 @@ def git(folder, *args):
     return out.stdout.strip()
 
 
-def make_repo(folder: Path) -> Path:
-    folder.mkdir(parents=True, exist_ok=True)
-    git(folder, "init", "-q", "-b", "main")
+@functools.cache
+def _a_repo() -> Path:
+    """One repository every test copies: making one takes six runs of git, which are slow to start on Windows."""
+    made = tempfile.TemporaryDirectory(prefix="vision-repo-", ignore_cleanup_errors=True)
+    atexit.register(made.cleanup)
+    folder = Path(made.name) / "repo"
+    folder.mkdir()
+    git(folder, "init", "-q", "-b", "main", "--template=")
     git(folder, "config", "user.name", "t")
     git(folder, "config", "user.email", "t@t")
     (folder / "a.txt").write_text("one\n", encoding="utf-8")
     git(folder, "add", "-A")
     git(folder, "commit", "-qm", "first")
+    return folder
+
+
+def make_repo(folder: Path) -> Path:
+    shutil.copytree(_a_repo(), folder, dirs_exist_ok=True)
     return folder
 
 
@@ -100,9 +114,11 @@ class _Agents(unittest.TestCase):
 
     @staticmethod
     def _join():
-        for t in threading.enumerate():
-            if t.name.startswith("thread-") and t is not threading.current_thread():
-                t.join(5)
+        """Until what Vision does in the background is done: Windows deletes no folder that a git is still running in."""
+        for _ in range(3):  # (one can start another)
+            for t in threading.enumerate():
+                if t.name.startswith(("thread-", "crew-", "conductor-")) and t is not threading.current_thread():
+                    t.join(5)
 
     def _make(self, cfg, workdir, model, effort, denied, note=""):
         w = at_work(self.workers.pop(0) if self.workers else FakeWorker(), workdir)

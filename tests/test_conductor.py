@@ -10,14 +10,14 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import _nopush  # noqa: F401  (keeps the suite off the real phones)
 from test_carry import LIMIT, _Brain, _Turn
 from test_conversation import FakeModel
-from test_crew import _Serve, git, make_repo
+from test_crew import _Agents, _Serve, git, make_repo
 from test_runs import ASKS, DONE, LOOKED, FakeWorker
 from typer.testing import CliRunner
 
@@ -224,6 +224,7 @@ class _Mind(_Brain):
     the reply it gives); "ok" when there is none."""
 
     made: list = []
+    workdir = gettempdir()  # one that is there on Windows too, or the chat says it has gone
 
     def __init__(self, cfg, session_id=None):
         super().__init__(cfg, session_id)
@@ -262,6 +263,7 @@ class _Conducts(_Serve):
         for target, new in (("vision.conductor.FOLDER", self.tmp / "conductor"), ("vision.brain.create_brain", lambda cfg, **kw: _Mind(cfg, kw.get("session_id"))),
                             ("vision.conductor.passed_over", lambda folder: False), ("vision.conductor.POST_S", 0.02)):
             s.enter_context(patch(target, new))
+        s.callback(_Agents._join)
 
     def hub(self, on=True, **brain):
         cfg = Config()
@@ -1216,6 +1218,7 @@ class JobTests(_Conducts):
             hub = self.hub()
             t = self.job(hub, self.site, "Menu")
             await self.turns(hub, 1)
+            await asyncio.to_thread(_Agents._join)
             os.rename(self.site, self.tmp / "elsewhere")
             hub = await self.up_again(hub)
             self.assertEqual([r["agent"] for r in hub.conductor.overview()["needs"]], [t["id"]])
