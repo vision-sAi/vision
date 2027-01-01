@@ -1,13 +1,13 @@
 // The computers this window is paired with, whichever one it talks to: asked by their address (the keys stay on the native
-// side, lib.rs), and told apart by the install each one says it is, for one computer may be saved under two addresses.
+// side, lib.rs, or with the website), and told apart by the install each one says it is, for one computer may be saved under two addresses.
 
-import { invoke } from "@tauri-apps/api/core";
 import { errorOf } from "./http";
+import { invoke } from "./platform";
 import { Json } from "./render";
 
 /** A saved computer. `name`: what this window calls it, if it does; `machine`: the install that answers there, "" until it
- *  has; `current`: the window talks to this one now. */
-export interface Computer { url: string; name: string; machine: string; current: boolean }
+ *  has; `current`: the window talks to this one now; `unnamed`: its name only says where it is, and its own says more. */
+export interface Computer { url: string; name: string; machine: string; current: boolean; unnamed?: boolean }
 
 const GREET_MS = 8000; // the longest a computer that may be off is waited for
 
@@ -40,7 +40,7 @@ export async function greet(url: string): Promise<Json> {
 }
 
 /** What a saved computer goes by: the name given it here, else its own. "" while it hasn't said that either. */
-export const nameOf = (c: Computer): string => c.name || says.get(c.url) || "";
+export const nameOf = (c: Computer): string => (c.unnamed && says.get(c.url)) || c.name || says.get(c.url) || "";
 
 /** Learn which install answers at the addresses that haven't said yet, and what it is called. Those that are off stay unknown. */
 export async function meet(): Promise<void> {

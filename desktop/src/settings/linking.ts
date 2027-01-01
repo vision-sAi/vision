@@ -4,7 +4,7 @@
 //
 // What is open and how far it got is kept here rather than in the page, which is drawn afresh whenever a computer is added.
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../platform";
 import { offerNoMore } from "../activity";
 import * as computers from "../computers";
 import type { Computer } from "../computers";

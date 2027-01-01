@@ -74,7 +74,8 @@ addresses, and the website uses the one that answers.
 
 Chat, history, model and effort selection, approvals, agents, schedules, settings, file uploads,
 images, audio playback, dictation and voice mode use the same interface and protocol as the desktop
-app. File links download from the selected computer; that computer needs a Vision version with the
+app. So does having one Conductor for all your computers: **Settings > Computers** links two saved ones, and the
+website passes the key of the one to the other. File links download from the selected computer; that computer needs a Vision version with the
 `/file` endpoint. Voice recognition and speech synthesis require voice support on that computer.
 
 Browsers ask for microphone and notification permission. Notifications work while the tab is open;

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 import uvicorn
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 
 def peer(name: str, token: str) -> FastAPI:
@@ -17,12 +17,22 @@ def peer(name: str, token: str) -> FastAPI:
     app.state.clients = set()
     app.state.history = []
     app.state.uploads = []
+    app.state.links = []  # what it was asked to link, as it was asked
+    app.state.refuses = ""  # why it won't
+    app.state.address = "http://test.invalid"  # where its pairing code says it is
+
+    def conductor():
+        works_on = [{"machine": each["name"], "name": each["name"], "home": False, "online": True, "trouble": "", "places": 12} for each in app.state.links]
+        own = {"machine": name, "name": name, "home": True, "online": True, "trouble": "", "places": 1}
+        return {"type": "conductor", "chat": "conductor", "counts": {"needs": 0, "working": 0}, "needs": [], "working": [], "background": [], "done": [],
+                "home": {"machine": name, "name": name, "here": True, "online": True}, "computers": [own, *works_on] if works_on else []}
 
     def hello():
         return {"type": "hello", "name": name, "machine": name, "version": "0.2.0", "protocol": 1,
                 "workdir": "/tmp/vision-web-test", "projects": [], "chats": [{"chat": "chat-1", "title": f"Chat on {name}",
                 "model": "test", "provider": "test", "mode": "auto", "workdir": "/tmp/vision-web-test", "busy": False}],
-                "voice_on": True, "transcribe": True, "read_aloud": True, "looking": True, "shell": True, "compact": True}
+                "voice_on": True, "transcribe": True, "read_aloud": True, "looking": True, "shell": True, "compact": True,
+                "conductor": conductor()}
 
     @app.websocket("/ws")
     async def ws(client: WebSocket):
@@ -68,7 +78,13 @@ def peer(name: str, token: str) -> FastAPI:
         if path == "voice/setup": return {"state": "ready"}
         if path in {"voice/model", "voice/rate", "voice/power"}: return {}
         if path == "voice": return {"voices": [], "current": ""}
-        if path == "pairing": return {"url": "http://test.invalid", "name": name, "qr": [], "payload": "{}"}
+        if path == "conductor": return conductor()
+        if path == "conductor/computers":
+            if app.state.refuses: return JSONResponse({"detail": app.state.refuses}, status_code=409)
+            body = await request.json()
+            app.state.links.append({"name": "", **body})
+            return {"computers": conductor()["computers"], "added": {"name": body.get("name", ""), "places": 12, "decisions": 3}}
+        if path == "pairing": return {"url": app.state.address, "name": name, "qr": [], "payload": "{}"}
         if path == "upload":
             async with request.form() as form:
                 file = form["file"]
