@@ -617,8 +617,8 @@ class ClaudeConversation:
     def _payload(self, packet):
         if self._previous is None:
             return packet
-        payload = {k: v for k, v in packet.items() if k not in ("history", "coding_context", "memory")}
-        for key in ("coding_context", "memory"):
+        payload = {k: v for k, v in packet.items() if k not in ("history", "coding_context", "memory", "project")}
+        for key in ("coding_context", "memory", "project"):
             if packet.get(key) != self._previous.get(key):
                 payload[key] = packet.get(key, "")
         # A second response in this spoken turn needs only the new worker results. The CLI
@@ -807,7 +807,8 @@ class VoiceConversation:
         self.pending_override: Override | None = None  # a /command with no request of its own: applies to the next message
         self.next_channel = "voice"  # what the next ask() is unless it says: "voice" or "text"
         self.last_route: routing.Route | None = None  # the router's decision for the last request (the audit line)
-        # The chat's project for this turn (server.Hub.voice_project), None for an ordinary chat: {id, title,
+        # The chat's project for this turn (server.Hub.voice_project, or conductor.Conductor.on_a_call, where `jobs` says that a
+        # task can name the folder, model and effort it is for), None for an ordinary chat: {id, title,
         # goal, status, threads, start(task, title) → thread, tell(id, text) → thread, close(id) → thread}.
         # Its tasks become threads that outlive the turn instead of agents the turn waits for.
         self.project: dict | None = None
@@ -1050,7 +1051,8 @@ class VoiceConversation:
         if act:
             packet["front_end"] = {"route": route.kind, "explicit": route.explicit,
                                    "delegation": "forbidden" if route.kind in (SEARCH, WEATHER) or (route.kind == LOCAL and route.explicit)
-                                   else "the application launches the agent" if route.kind in (DELEGATE, ANSWER) else "allowed"}
+                                   else "the application launches the agent" if route.kind == ANSWER or (route.kind == DELEGATE and self.project is None)
+                                   else "allowed"}
         if weather is not None:
             weather.join(weather.timeout)
             if timing:
@@ -1489,6 +1491,8 @@ class VoiceConversation:
         why one didn't go through (a name that fits no thread or several, a refusal)."""
         p = self.project or {}
         known = p.get("threads") or []
+        route = self.last_route  # "/agent opus …" names one too
+        named = (routing.agent_model(self.cfg.router, route.agent), route.effort) if route is not None and route.explicit and route.kind == DELEGATE else (None, None)
         out: list[dict] = []
         for task, name in zip(tasks, list(names) + [None] * (len(tasks) - len(names))):
             brief = task["objective"].strip()
@@ -1496,12 +1500,18 @@ class VoiceConversation:
             extra += [f"Constraint: {c}" for c in task.get("constraints") or []]
             extra += [f"Done when: {c}" for c in task.get("success_criteria") or []]
             body = "\n\n".join([brief, "\n".join(x for x in extra if x)]).strip()
+            more: dict = {}
+            if p.get("jobs"):
+                more = {k: v or n for k, v, n in zip(("model", "effort"), worker_choice(task), named) if v or n}
             try:
                 if name:
                     t, why = find_thread(known, name)
                     if t is None:
                         out.append({"error": why, "task": task_label(task)})
                         continue
+                    if t.get("folder"):  # one of the user's projects, to start it in, and no thread to tell
+                        more["folder"], name = t["folder"], None
+                if name:
                     if on_status:
                         on_status(f"telling {t['title']}…")
                     told = p["tell"](t["id"], body)
@@ -1512,7 +1522,7 @@ class VoiceConversation:
                 else:
                     if on_status:
                         on_status("starting a thread…")
-                    t = p["start"](body, task_label(task)[:60])
+                    t = p["start"](body, task_label(task)[:60], **more)
                     out.append({"started": t["title"], "thread": t["id"], "queued": bool(t.get("queued"))})
             except Exception as e:  # noqa: BLE001  (a refusal is the model's to explain)
                 out.append({"error": str(e), "task": task_label(task)})

@@ -65,12 +65,13 @@ class PushError(Exception):
 
 # -- the phone's choices
 # What each notification is about; a phone turns kinds off in its Settings. "test" always goes.
-KINDS = ("reminder", "scheduled", "ask", "watch", "scout", "reply")
+KINDS = ("reminder", "scheduled", "ask", "watch", "scout", "conductor", "reply")
 # Off unless the phone turns it on: a reply finishing tells you while the app is shut (it hides it while open).
 OFF_BY_DEFAULT = ("reply",)
 # With the words hidden, what a notification of each kind says instead.
 HIDDEN = {"reminder": "A reminder", "scheduled": "A scheduled task finished", "ask": "A chat is waiting on you",
-          "watch": "Something you're watching changed or ended", "scout": "A scout has news", "reply": "A reply is in"}
+          "watch": "Something you're watching changed or ended", "scout": "A scout has news",
+          "conductor": "Conductor has something for you", "reply": "A reply is in"}
 
 
 def _clock(value, fallback: str) -> str:

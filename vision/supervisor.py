@@ -567,6 +567,8 @@ def progress_label(agent: str, call) -> str:
         what = "delegating to a subagent"
     elif name == "AskUserQuestion":
         what = "asking a question"
+    elif name == "StructuredOutput":  # how it hands in its result
+        what = "writing its report"
     else:
         what = f"using {name}" if name else "working"
     return f"{agent} is {what}…"

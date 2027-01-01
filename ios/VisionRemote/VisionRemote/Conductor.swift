@@ -1,0 +1,597 @@
+import SwiftUI
+import UIKit
+
+/// Conductor is the one chat that runs the rest: it hands work to workers, keeps track of it and asks when something
+/// needs the user (vision/conductor.py). This file is what the computer says about it and what a tap is doing about
+/// it; the screens are in ConductorViews.swift and the requests at the end of VisionClient.swift.
+
+/// One thing going on, as the computer keeps it: a worker's job, a question, another chat, a watch, a reminder or a
+/// scheduled prompt. A row of Activity and a card under a reply are the same shape.
+struct ConductorItem: Identifiable, Equatable, Decodable {
+    enum Kind: String { case job, question, chat, watch, reminder, prompt, other }
+    enum Stand: String {
+        case merge, question, failed, asking                 // needs you
+        case working, queued, usage                          // at work, waiting its turn, or out of usage
+        case watching, scheduled                             // in the background
+        case done, merged, stopped
+        case other                                           // from a newer Vision: its own line says what it is
+    }
+
+    struct Files: Equatable, Decodable {
+        var n = 0
+        var added = 0
+        var removed = 0
+
+        enum CodingKeys: String, CodingKey { case n, added, removed }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            n = c.lenient(.n, 0)
+            added = c.lenient(.added, 0)
+            removed = c.lenient(.removed, 0)
+        }
+    }
+
+    struct Option: Equatable, Decodable {
+        let label: String
+        var detail = ""
+
+        enum CodingKeys: String, CodingKey { case label, detail }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            label = try c.decode(String.self, forKey: .label)
+            detail = c.lenient(.detail, "")
+        }
+    }
+
+    let id: String
+    var kind: Kind
+    /// The project it is about ("" when none).
+    var place: String
+    var title: String
+    var state: Stand
+    /// One short line in plain words, ready to show.
+    var line: String
+    var chat: String
+    var chatTitle: String
+    var agent: String
+    /// Conductor's own; false for another chat's worker, or another chat replying or waiting on the user.
+    var mine: Bool
+    var began: Double
+    var at: Double
+    /// When it runs or goes on (0: nothing set).
+    var next: Double
+    var model: String
+    var files: Files?
+    /// A question's words.
+    var text: String
+    var options: [Option]
+    /// The user said Not yet: still open, no longer counted.
+    var later: Bool
+    /// On a card: how it ended ("Merged", "Answered: Follow the phone"); "" while it is open. "Merging" is no ending yet.
+    var settled: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, place, title, state, line, chat, agent, mine, began, at, next, model, files, text, options, later, settled
+        case chatTitle = "chat_title"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id, "")
+        kind = Kind(rawValue: c.lenient(.kind, "")) ?? .other
+        place = c.lenient(.place, "")
+        title = c.lenient(.title, "")
+        state = Stand(rawValue: c.lenient(.state, "")) ?? .other
+        line = c.lenient(.line, "")
+        chat = c.lenient(.chat, "")
+        chatTitle = c.lenient(.chatTitle, "")
+        agent = c.lenient(.agent, "")
+        mine = c.lenient(.mine, true)
+        began = c.lenient(.began, 0)
+        at = c.lenient(.at, 0)
+        next = c.lenient(.next, 0)
+        model = c.lenient(.model, "")
+        files = c.lenient(.files)
+        text = c.lenient(.text, "")
+        options = c.lenient(.options, [])
+        later = c.lenient(.later, false)
+        settled = c.lenient(.settled, "")
+    }
+
+    /// "Website: Login bug".
+    var headline: String {
+        if place.isEmpty { return title.isEmpty ? chatTitle : title }
+        return title.isEmpty || title == place ? place : "\(place): \(title)"
+    }
+
+    /// The same on its open card. A question about no job has its own first words for a title, and they are right under it
+    /// there: it goes by its place alone.
+    var cardTitle: String {
+        guard kind == .question, agent.isEmpty, !title.isEmpty else { return headline }
+        let words = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard words.hasPrefix(title.hasSuffix("…") ? String(title.dropLast()) : title) else { return headline }
+        return place.isEmpty ? "A question for you" : place
+    }
+
+    var needsYou: Bool { [.merge, .question, .failed, .asking].contains(state) }
+
+    /// Its work is on its way in. The computer has it among what is at work meanwhile; refused, it needs the user again.
+    var isMerging: Bool { settled.isEmpty ? state == .working && line == "Merging" : settled == "Merging" }
+
+    /// On a card: over, and staying as it is.
+    var isSettled: Bool { !settled.isEmpty && settled != "Merging" }
+
+    /// The computer's line on a merge it couldn't do says why; "" on anything else.
+    var whyNotMerged: String { state == .merge && line.hasPrefix("Couldn't be merged") ? ConductorWords.sentence(line) : "" }
+
+    /// How it ended, once it has; nil while it is open or under way.
+    var ending: String? {
+        if isSettled { return settled }
+        switch state {
+        case .merged: return "Merged"
+        case .stopped: return "Stopped"
+        case .done: return "Done"
+        default: return nil
+        }
+    }
+
+    /// The worker it is about, whichever chat started it: what Merge and See the changes act on.
+    var worker: ConductorJobRef? {
+        agent.isEmpty || chat.isEmpty ? nil : ConductorJobRef(chat: chat, agent: agent, place: place, title: kind == .job ? title : "")
+    }
+
+    /// The same for a job of Conductor's own, which opens to its page; another chat's opens that chat.
+    var job: ConductorJobRef? { kind == .job && mine ? worker : nil }
+
+    /// A watch's or a scheduled task's own id, without the prefix that says which it is.
+    var ownID: String { id.split(separator: ":", maxSplits: 1).last.map(String.init) ?? id }
+}
+
+/// Everything going on (`hello.conductor`, `GET /conductor` and the `conductor` frame).
+struct ConductorState: Equatable, Decodable {
+    var chat: String
+    var needs: [ConductorItem]
+    var working: [ConductorItem]
+    var background: [ConductorItem]
+    /// Today's and yesterday's, newest first.
+    var done: [ConductorItem]
+    var needsCount: Int
+    var workingCount: Int
+
+    private struct Counts: Decodable {
+        let needs: Int?
+        let working: Int?
+    }
+
+    enum CodingKeys: String, CodingKey { case chat, needs, working, background, done, counts }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        chat = try c.decode(String.self, forKey: .chat)
+        func list(_ key: CodingKeys) -> [ConductorItem] { c.lenient(key, []).filter { !$0.id.isEmpty } }
+        needs = list(.needs)
+        working = list(.working)
+        background = list(.background)
+        done = list(.done)
+        let counts: Counts? = c.lenient(.counts)
+        needsCount = counts?.needs ?? needs.filter { !$0.later }.count
+        workingCount = counts?.working ?? working.count
+    }
+
+    /// From a frame's own object; nil when there is no Conductor in it.
+    static func from(_ raw: Any?) -> ConductorState? {
+        guard let dict = raw as? [String: Any], dict["chat"] is String,
+              let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
+        return try? JSONDecoder().decode(ConductorState.self, from: data)
+    }
+
+    func item(_ id: String) -> ConductorItem? {
+        for list in [needs, working, background, done] {
+            if let found = list.first(where: { $0.id == id }) { return found }
+        }
+        return nil
+    }
+
+    var isEmpty: Bool { needs.isEmpty && working.isEmpty && background.isEmpty && done.isEmpty }
+
+    /// Everything at work has run out of usage: when it goes on (0: not known). Nil while anything still runs.
+    var pausedUntil: Double? {
+        guard !working.isEmpty, working.allSatisfy({ $0.state == .usage }) else { return nil }
+        return working.map(\.next).filter { $0 > 0 }.min() ?? 0
+    }
+}
+
+/// A worker's job by where it is, with what to call its page until it has loaded.
+struct ConductorJobRef: Hashable {
+    let chat: String
+    let agent: String
+    var place = ""
+    var title = ""
+
+    /// Its id in the computer's lists.
+    var item: String { "job:\(chat)/\(agent)" }
+}
+
+/// The pages of the Activity sheet above its list.
+enum ConductorPage: Hashable {
+    case job(ConductorJobRef)
+    case changes(ConductorJobRef)
+    case file(ConductorJobRef, WorkDiff.File)
+}
+
+/// A worker in full (GET /chats/{chat}/agents/{agent}): its brief, its steps and what it came back with.
+struct ConductorJob: Equatable, Decodable {
+    struct Report: Equatable, Decodable {
+        var summary: String
+        var changes: [String]
+        var checks: [String]
+        var findings: [String]
+        var decisions: [String]
+        var artifacts: [String]
+
+        enum CodingKeys: String, CodingKey { case summary, changes, checks, findings, decisions, artifacts }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            summary = c.lenient(.summary, "")
+            changes = c.lenient(.changes, [])
+            checks = c.lenient(.checks, [])
+            findings = c.lenient(.findings, [])
+            decisions = c.lenient(.decisions, [])
+            artifacts = c.lenient(.artifacts, [])
+        }
+    }
+
+    var id: String
+    var title: String
+    /// "working", "review" (work waiting to be merged), "finished", "failed" or "stopped".
+    var state: String
+    var queued: Bool
+    var model: String
+    var effort: String
+    var task: String
+    var activity: String
+    var steps: [String]
+    var beganAt: Double
+    var workedS: Double
+    var retryAt: Double
+    var branch: String
+    var folder: String
+    var merged: Bool
+    /// Its work is on its way in ("working" meanwhile).
+    var merging: Bool
+    var toMerge: Bool
+    /// Closed without merging.
+    var gone: Bool
+    var error: String
+    var note: String
+    /// It stopped with this to ask ("" when it asks nothing).
+    var question: String
+    var report: Report?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, state, queued, model, effort, task, activity, steps, branch, folder, merged, merging, gone, error, note, question
+        case beganAt = "began_at", workedS = "worked_s", retryAt = "retry_at", toMerge = "to_merge", report = "result"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = c.lenient(.title, "")
+        state = c.lenient(.state, "working")
+        queued = c.lenient(.queued, false)
+        model = c.lenient(.model, "")
+        effort = c.lenient(.effort, "")
+        task = c.lenient(.task, "")
+        activity = c.lenient(.activity, "")
+        steps = c.lenient(.steps, [])
+        beganAt = c.lenient(.beganAt, 0)
+        workedS = c.lenient(.workedS, 0)
+        retryAt = c.lenient(.retryAt, 0)
+        branch = c.lenient(.branch, "")
+        folder = c.lenient(.folder, "")
+        merged = c.lenient(.merged, false)
+        merging = c.lenient(.merging, false)
+        toMerge = c.lenient(.toMerge, false)
+        gone = c.lenient(.gone, false)
+        error = c.lenient(.error, "")
+        note = c.lenient(.note, "")
+        question = c.lenient(.question, "")
+        report = c.lenient(.report)
+    }
+
+    var isWorking: Bool { state == "working" }
+
+    /// Out of usage: it goes on by itself then.
+    func isPaused(now: Date = .now) -> Bool { isWorking && retryAt > now.timeIntervalSince1970 }
+}
+
+/// What merging a worker's copy would bring in (GET …/diff): its files, and with a path asked for that file's patch.
+struct WorkDiff: Equatable, Decodable {
+    struct File: Hashable, Decodable, Identifiable {
+        var path: String
+        /// Lines added and removed; -1 for a binary file.
+        var added: Int
+        var removed: Int
+        var id: String { path }
+    }
+
+    var files: [File]
+    /// Files left out past the computer's cap.
+    var more: Int
+    var patch: String
+    /// The patch was cut short.
+    var cut: Bool
+
+    enum CodingKeys: String, CodingKey { case files, more, patch, cut }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        files = c.lenient(.files, [])
+        more = c.lenient(.more, 0)
+        patch = c.lenient(.patch, "")
+        cut = c.lenient(.cut, false)
+    }
+
+    struct Line: Identifiable, Equatable {
+        enum Kind { case added, removed, context, hunk }
+        let id: Int
+        let kind: Kind
+        let text: String
+    }
+
+    /// The patch line by line, git's own headers left out; a hunk's becomes "Line N".
+    var lines: [Line] {
+        var out: [Line] = []
+        var inHunk = false
+        for raw in patch.components(separatedBy: "\n") {
+            if raw.hasPrefix("diff --git") {
+                inHunk = false
+            } else if raw.hasPrefix("@@") {
+                inHunk = true
+                let start = raw.split(separator: "+").dropFirst().first?.split(whereSeparator: { $0 == "," || $0 == " " }).first
+                out.append(Line(id: out.count, kind: .hunk, text: start.map { "Line \($0)" } ?? ""))
+            } else if !inHunk || raw.hasPrefix("\\") {
+                continue   // index, ---, +++, "\ No newline at end of file"
+            } else if let first = raw.first {
+                let kind: Line.Kind = first == "+" ? .added : first == "-" ? .removed : .context
+                out.append(Line(id: out.count, kind: kind, text: String(raw.dropFirst())))
+            }
+        }
+        return out
+    }
+}
+
+/// A folder Conductor knows (GET /conductor/places): the empty chat names one in its examples.
+struct ConductorPlace: Decodable {
+    let name: String
+}
+
+/// A worker's steps as they come. The computer keeps the last twenty, so a page left open stitches what it is sent into
+/// one list, each step keeping its row as the next ones arrive.
+struct StepLog: Equatable {
+    struct Step: Identifiable, Equatable {
+        let id: Int
+        let text: String
+    }
+
+    private(set) var steps: [Step] = []
+    private var next = 0
+
+    mutating func take(_ fresh: [String]) {
+        let had = steps.map(\.text)
+        var shared = min(had.count, fresh.count)
+        while shared > 0, had.suffix(shared) != fresh.prefix(shared) { shared -= 1 }
+        if shared == 0 { steps = [] }   // another go at it, or too many while the phone was away
+        for text in fresh.dropFirst(shared) {
+            steps.append(Step(id: next, text: text))
+            next += 1
+        }
+    }
+}
+
+// MARK: - what a tap is doing
+
+/// Everything the Conductor views draw from, on an object of its own: the computer says how things stand as often as
+/// once a second, and on the client each of those would redraw the whole chat screen and the drawer. A card in the chat
+/// and the same thing in Activity share what their buttons are doing.
+@MainActor final class ConductorModel: ObservableObject {
+    @Published private(set) var state: ConductorState?
+    /// What a tapped button is doing ("Merging…"), by the item's id.
+    @Published private(set) var doing: [String: String] = [:]
+    /// Why the last tap didn't work, by the item's id, until the next one or until the thing moves on.
+    @Published private(set) var refused: [String: String] = [:]
+    /// Settled from here a moment ago, before the computer's own list says so.
+    @Published private(set) var settled: [String: Mark] = [:]
+    /// The Activity sheet, up while this is set.
+    @Published var sheet: ConductorSheet?
+
+    struct Mark: Equatable {
+        let words: String
+        /// The item's last change when it was tapped: a later one means it has come back.
+        let at: Double
+    }
+
+    /// Take the computer's list. Returns the ids that needed the user and are now in none of its sections (answered or
+    /// closed, here or elsewhere): the cards about them have an ending to fetch.
+    @discardableResult
+    func apply(_ new: ConductorState) -> Set<String> {
+        guard new != state else { return [] }
+        let old = state
+        state = new
+        let marks = settled.filter { id, mark in
+            guard let now = new.item(id) else { return true }
+            return now.needsYou && now.at <= mark.at
+        }
+        if marks != settled { settled = marks }
+        let still = refused.filter { id, _ in
+            guard let now = new.item(id), let was = old?.item(id) else { return false }
+            // A merge that was refused comes back from being merged to where it stood: that is why, not a thing gone by.
+            return now.state == was.state || (was.isMerging && now.state == .merge)
+        }
+        if still != refused { refused = still }
+        return Set((old?.needs ?? []).map(\.id)).filter { new.item($0) == nil }
+    }
+
+    func reset() {
+        state = nil
+        doing = [:]
+        refused = [:]
+        settled = [:]
+        sheet = nil
+    }
+
+    /// A button was tapped. False while the last one is still at it.
+    func begin(_ id: String, _ words: String) -> Bool {
+        guard doing[id] == nil else { return false }
+        doing[id] = words
+        refused[id] = nil
+        return true
+    }
+
+    func finish(_ id: String, settled words: String?) {
+        doing[id] = nil
+        let item = state?.item(id)
+        // The computer's list can be there first, and then it has the last word.
+        guard let words, item.map({ $0.needsYou || $0.isMerging }) ?? true else { return }
+        settled[id] = Mark(words: words, at: item?.at ?? 0)
+    }
+
+    func refuse(_ id: String, _ why: String) {
+        doing[id] = nil
+        refused[id] = why
+    }
+
+    /// Not yet, or back again: shown at once, as the computer will have it in its next list.
+    func putOff(_ id: String, _ on: Bool) {
+        refused[id] = nil
+        guard var new = state, let i = new.needs.firstIndex(where: { $0.id == id }), new.needs[i].later != on else { return }
+        new.needs[i].later = on
+        let item = new.needs.remove(at: i)
+        if on { new.needs.append(item) } else { new.needs.insert(item, at: 0) }
+        new.needsCount = new.needs.filter { !$0.later }.count
+        state = new
+    }
+
+    /// What to draw for a card under a reply: the thing as it stands now, or as the reply had it once it has left the
+    /// lists. A card read while its work was being merged is still open: it goes on to how that ends.
+    func current(_ card: ConductorItem) -> ConductorItem {
+        guard !card.isSettled else { return card }
+        let live = state?.item(card.id)
+        var item = live ?? card
+        if let mark = settled[card.id] {
+            item.settled = mark.words
+        } else if live == nil, state != nil, card.needsYou {
+            item.settled = "Settled"   // elsewhere: its words come with the chat's history in a moment
+        } else if item.isMerging, doing[card.id] != nil || refused[card.id] != nil {
+            // Merge was tapped here: the card stays where it is, with its button at work, and then with why it couldn't be
+            // merged, which the computer's list says up to a second later.
+            item.state = .merge
+            item.line = card.isMerging ? "" : card.line
+            item.settled = ""
+        }
+        return item
+    }
+
+    /// What still waits for the user, as Activity lists it: what was just settled here has left it.
+    var waiting: [ConductorItem] { (state?.needs ?? []).filter { !$0.later && settled[$0.id] == nil } }
+    /// What was put off, at the end of them.
+    var forLater: [ConductorItem] { (state?.needs ?? []).filter { $0.later && settled[$0.id] == nil } }
+
+    func openActivity(_ path: [ConductorPage] = []) { sheet = ConductorSheet(path: path) }
+}
+
+/// The Activity sheet, opened on its list or straight on a job's page or its changes (from a card).
+struct ConductorSheet: Identifiable {
+    let id = UUID()
+    var path: [ConductorPage] = []
+}
+
+// MARK: - words
+
+enum ConductorWords {
+    static func needs(_ n: Int) -> String { n == 1 ? "1 needs you" : "\(n) need you" }
+
+    /// The quiet line under its name in the drawer.
+    static func glance(_ state: ConductorState?) -> String {
+        guard let state else { return "" }
+        if let until = state.pausedUntil { return until > 0 ? "Paused until \(when(until))" : "Paused" }
+        if state.workingCount > 0 { return "\(state.workingCount) working" }
+        if state.needsCount > 0, let first = state.needs.first { return first.headline }
+        return state.isEmpty ? "Ask it for anything" : "All caught up"
+    }
+
+    /// "now", "6m", "1h 5m", "2d": how long something has been going.
+    static func clock(_ seconds: Double) -> String {
+        let minutes = Int(max(0, seconds) / 60)
+        if minutes < 1 { return "now" }
+        if minutes < 60 { return "\(minutes)m" }
+        let hours = minutes / 60
+        if hours < 24 { return minutes % 60 == 0 ? "\(hours)h" : "\(hours)h \(minutes % 60)m" }
+        return "\(hours / 24)d"
+    }
+
+    /// The same, said out loud.
+    static func spoken(_ seconds: Double) -> String {
+        Duration.seconds(max(60, seconds)).formatted(.units(allowed: [.days, .hours, .minutes], width: .wide, maximumUnitCount: 2))
+    }
+
+    /// When something runs: the time today, "Tomorrow", the day this week, then the date.
+    static func when(_ ts: Double, now: Date = .now, calendar: Calendar = .current) -> String {
+        let date = Date(timeIntervalSince1970: ts)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        if days <= 0 { return time(ts) }
+        if days == 1 { return "tomorrow" }
+        if days < 7 { return date.formatted(.dateTime.weekday(.wide)) }
+        return date.formatted(.dateTime.day().month(.abbreviated))
+    }
+
+    /// "at 3:40 PM", "tomorrow", "on Friday": the same inside a sentence.
+    static func goesOn(_ ts: Double, now: Date = .now, calendar: Calendar = .current) -> String {
+        let words = when(ts, now: now, calendar: calendar)
+        if words == "tomorrow" { return words }
+        return (words == time(ts) ? "at " : "on ") + words
+    }
+
+    static func time(_ ts: Double) -> String {
+        Date(timeIntervalSince1970: ts).formatted(date: .omitted, time: .shortened)
+    }
+
+    /// "2 files", which the lines added and removed follow in their own colours.
+    static func files(_ f: ConductorItem.Files) -> String { "\(f.n) file\(f.n == 1 ? "" : "s")" }
+
+    /// The computer's words as a sentence: they come lower-case and without a full stop as often as not.
+    static func sentence(_ text: String) -> String {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = text.first, let last = text.last else { return "" }
+        return first.uppercased() + text.dropFirst() + (".!?…".contains(last) ? "" : ".")
+    }
+
+    /// A step as the computer has it ("editing form.py"), as a line of its own.
+    static func step(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+
+    /// Why a tap didn't work, plainly: the computer's own sentence when it gave one.
+    static func explain(_ error: Error) -> String {
+        if case ClientError.http(let code, let detail) = error {
+            if code == 404 { return "That's gone from the computer." }
+            if code != 401, !detail.isEmpty { return sentence(detail) }
+        }
+        if error is URLError { return "Couldn't reach the computer. Try again in a moment." }
+        return SettingsView.explain(error)
+    }
+}
+
+extension Message {
+    /// Each thing has one open card, under the newest reply about it: an older copy still open goes, and one that says
+    /// how it ended stays as the line it is.
+    static func oneCardEach(_ list: inout [Message]) {
+        var seen: Set<String> = []
+        for i in list.indices.reversed() where !list[i].cards.isEmpty {
+            let kept = list[i].cards.filter { !seen.contains($0.id) || $0.isSettled }
+            seen.formUnion(list[i].cards.map(\.id))
+            if kept.count != list[i].cards.count { list[i].cards = kept }
+        }
+    }
+}

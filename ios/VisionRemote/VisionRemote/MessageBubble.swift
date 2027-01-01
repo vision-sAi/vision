@@ -11,7 +11,14 @@ struct MessageBubble: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        content.imagePreview($preview)
+        VStack(alignment: .leading, spacing: 12) {
+            content
+            // Conductor's cards go under its reply, as wide as the chat: the reply's own column leaves room at the right.
+            if !message.cards.isEmpty {
+                ConductorCards(cards: message.cards, conductor: client.conductor, client: client)
+            }
+        }
+        .imagePreview($preview)
     }
 
     @ViewBuilder
@@ -1812,7 +1819,8 @@ struct BubbleSlot: View {
     }
 
     var body: some View {
-        if !near, let known = BubbleHeights.known(message, typeSize: typeSize) {
+        // (One with a card still open draws at once: the card is as tall as its thing stands now, not as it was measured.)
+        if !near, message.cards.allSatisfy({ $0.isSettled }), let known = BubbleHeights.known(message, typeSize: typeSize) {
             Color.clear
                 .frame(maxWidth: .infinity)
                 .frame(height: known.height)
@@ -1871,6 +1879,7 @@ struct BubbleSlot: View {
 
     private static func key(_ m: Message, _ typeSize: DynamicTypeSize) -> String {
         [m.role.rawValue, m.text, m.picture ?? "", m.imagePaths.joined(separator: ","), m.files.joined(separator: ","), m.shellOutput,
+         m.cards.map { "\($0.id) \($0.headline) \($0.settled)" }.joined(separator: ","),
          "\(m.durationMs ?? -1)", "\(m.tools.count)", "\(m.agents.count)", "\(m.answered.count)", "\(m.isError)", "\(m.held)",
          "\(typeSize)"].joined(separator: "\u{1F}")
     }

@@ -87,7 +87,7 @@ STOPPED = {"hand": "stopped by hand", "coordinator": "stopped by its scout"}
 DIFF_FILES = 200
 PATCH_CHARS = 60_000
 # A thread never stops to ask the user: one that asks anyway is sent on with this, at most UNASKED times a go,
-# and then stops with what it has (_record).
+# and then stops with what it has (_record). One started with `may_ask` (Conductor's agents) stops with its question.
 UNASKED = 2
 NOBODY_MESSAGE = ("Nobody is there to answer. If it's a choice, make the sensible one and note it in `decisions`. If it's something you "
                   "may not run, skip it and list it in `findings`. Finish everything else and return your result; if the task "
@@ -497,6 +497,12 @@ class ThreadStore:
             for t in threads:
                 self._threads[t["id"]] = dict(t)
             self._save()
+
+    def drop(self, ids: list[str]) -> None:
+        """Forget threads that are over."""
+        with self._lock:
+            if [tid for tid in ids if self._threads.pop(tid, None) is not None]:
+                self._save()
 
     def update(self, tid: str, **changes) -> dict:
         with self._lock:
@@ -1104,7 +1110,7 @@ class ProjectThreads:
             for _ in range(UNASKED):
                 with self._lock:
                     halted = self._suspended or tid in self._held or tid in self._stopping
-                if halted or run.state != "waiting_for_user" or run.output_tokens > self.supervisor.cfg.router.max_output_tokens:
+                if halted or run.state != "waiting_for_user" or thread.get("may_ask") or run.output_tokens > self.supervisor.cfg.router.max_output_tokens:
                     break
                 run = self.supervisor.answer(run.id, NOBODY_MESSAGE, yes="", **self._hooks(thread))
         except Exception as e:  # noqa: BLE001  (a thread that can't start says why)
@@ -1211,7 +1217,10 @@ class ProjectThreads:
         if on_purpose and state == "idle":
             error = self._stopped_by.pop(tid, "") or error  # who stopped it, not just "cancelled"
         status, question = run.state, run.question or ""
-        if run.state == "waiting_for_user" and state != "resolved":
+        if run.state == "waiting_for_user" and state != "resolved" and prev.get("may_ask"):
+            question = question or r.get("summary") or "It needs to know how to go on."
+            r, state, error, status = {**r, "status": "needs_input", "question": question}, "idle", "", "needs_input"
+        elif run.state == "waiting_for_user" and state != "resolved":
             # It still asks, with nobody to answer: what it made is there to review, else it couldn't finish.
             made = bool(r.get("changes")) or bool(commits_ahead(prev.get("worktree") or "", prev.get("branch") or ""))
             r = left_open(r, question, made)
@@ -1313,7 +1322,7 @@ class ProjectThreads:
                            **self._again(thread))
             self._changed(self.store.update(thread["id"], followed_by=t["id"]))
             return t
-        kind = "continue"
+        kind = "answer" if thread.get("question") and thread.get("session_id") else "continue"
         changes: dict = {}
         if not os.path.isdir(thread["workdir"]):
             # Its worktree went: a fresh session in a new one (a session can't move folders), handed what it did.

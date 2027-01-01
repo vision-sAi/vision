@@ -21,11 +21,22 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "permissions": {allow, ask, deny, builtin, scouts, claude} (GET/POST /permissions),
                 "vision_memory": {topic ("" = the core): {about, facts: [line…]}} (GET/POST /memory…),
                 "name": "what the computer calls itself", "machine": "its machine id",
-                "continue": bool (hello's "continue": POST /chats/continue and /chats/{id}/note answer)}
+                "continue": bool (hello's "continue": POST /chats/continue and /chats/{id}/note answer),
+                "conductor": {"chat": id, "needs": [item…], "working": […], "background": […], "done": […]} (hello's
+                "conductor" and its frame; an item needs an id, and what a test looks at; None: a Vision from before it),
+                "agents": {"<chat>/<agent>": agent (task, steps, result, question: vision/crew.py agent_full)} (its chat's crew too),
+                "places": [{"name": …}] (GET /conductor/places),
+                "refuse": {action: "why not"} (the next answer, dismiss, later, cancel, merge, tell, stop or close: a 409, once)}
                                                                      reset: what the next hello and /health carry
+An agent's changes are in "diffs" under its key, as a thread's are under its id. What the app asks of Conductor lands in
+/_frames as "_conductor_…" and "_agent_…" frames and moves the item as the real server would: a merge says "Merging" first,
+and the `conductor` frame comes a moment after the answer, once a second at most. A question's title and line are the
+server's (its job's title, or its own first words), whatever the test called it. A card is worked out each time the history
+is read; one whose thing is on no list stays as the test gave it.
 Two of these on two ports stand for two paired computers (the app's light links, Continue on…). HTTP calls the
 app makes that a test checks (push/register, chats/continue, chats/{id}/note) land in /_frames as "_http" frames.
-  POST /_push  {frame}                                               send a frame to every connected app
+  POST /_push  {frame}                                               send a frame to every connected app (a `conductor` one is the list from then on)
+  POST /_merged {"agent": "<chat>/<agent>", "why": "…"}              end a merge the scene began with (an agent that is `merging`): refused, or done without a why
   POST /_history {"chat": id, "rows": [item…]}                       add rows to a chat's history, telling no app
   GET  /_frames                                                      every frame the app sent, oldest first
 Everything else answers the way the app expects enough of for the screen to draw (history, uploads).
@@ -34,7 +45,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import copy
 import io
+import time
 
 import uvicorn
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -42,9 +55,14 @@ from fastapi.responses import JSONResponse, Response
 
 app = FastAPI()
 PROTOCOL = 1  # the app's VisionClient.protocolVersion: a scene that says nothing fits the app
-scene: dict = {"chats": [], "history": {}, "status": None}
+scene: dict = {"chats": [], "history": {}, "status": None, "agents": {}, "ended": {}, "refuse": {}}
 frames: list[dict] = []
 sockets: set[WebSocket] = set()
+
+
+def not_found() -> JSONResponse:
+    """What the real server answers for anything it doesn't have, whatever was missing."""
+    return JSONResponse({"detail": "not found"}, status_code=404)
 
 
 def _jpeg() -> bytes:
@@ -103,6 +121,18 @@ async def set_scene(request: Request) -> dict:
     scene["usage_down"] = body.get("usage_down") or []  # providers whose GET /usage fails
     scene["scheduled"] = body.get("scheduled") or []  # GET /scheduled's tasks
     scene["permissions"] = body.get("permissions")  # GET /permissions' rules; None: a Vision from before them
+    scene["agents"] = {key: _agent(key, a) for key, a in (body.get("agents") or {}).items()}  # before the list, which names them
+    scene["ended"] = {}  # question id → how it ended, for the cards about it
+    board = body.get("conductor")  # None: a Vision from before Conductor, or one with it turned off
+    scene["conductor"] = None if board is None else {"chat": board["chat"], **{
+        part: [_item(board["chat"], i) for i in board.get(part) or []] for part in PARTS}}
+    posting.update(at=0.0, last=None)
+    for rows in scene["history"].values() if board else ():
+        for row in rows:
+            if row.get("cards"):
+                row["cards"] = [_item(board["chat"], c) for c in row["cards"]]
+    scene["places"] = body.get("places") or []  # GET /conductor/places
+    scene["refuse"] = body.get("refuse") or {}  # what the next of these is refused with
     new_chat.update({"model": "opus", "effort": "high", "workdir": "", "mode": "auto"})
     frames.clear()
     return {"ok": True}
@@ -117,6 +147,51 @@ def _thread(pid: str, given: dict) -> dict:
               "error": None, "note": None, "tokens_out": 0, "runs": [], "context": None}
     thread.update(given)
     return thread
+
+
+PARTS = ("needs", "working", "background", "done")  # of Conductor's list, as the app shows them
+ENDS = {"merged": "Merged", "stopped": "Closed", "done": "Done"}  # vision/conductor.py SETTLED: how a job ended
+PASSING_ON = "Conductor is passing your answer on"  # its line on a job, from the answer until the agent has it
+
+
+def _line(text: str, chars: int) -> str:
+    """vision/conductor.py _line: on one line, cut at a word."""
+    text = " ".join(text.split())
+    return text if len(text) <= chars else text[:chars - 1].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
+
+
+def _item(chat: str, given: dict) -> dict:
+    """An item of Conductor's list or a card under its reply, filled out from the few fields a test names. A job's chat
+    and agent come from its id, and its kind from the id's first word."""
+    kind, _, rest = given["id"].partition(":")
+    owner, _, agent = rest.partition("/") if kind == "job" else (chat, "", "")
+    if kind == "chat":
+        owner = rest
+    item = {"id": given["id"], "kind": "prompt" if kind == "scheduled" else kind, "place": "", "title": "", "state": "",
+            "line": "", "chat": owner, "chat_title": "Conductor" if owner == chat else "", "agent": agent, "mine": owner == chat,
+            "began": 0.0, "at": 0.0, "next": 0.0, "model": "Opus", "files": None, "text": "", "options": [], "later": False,
+            "settled": ""}
+    item.update(given)
+    if item["kind"] == "question":
+        about = scene["agents"].get(f"{chat}/{item['agent']}")
+        item.update(title=about["title"] if about else _line(item["text"], 60), agent=about["id"] if about else "",
+                    line=_line(item["text"], 160) if about else "Has a question for you")
+    elif item["kind"] == "job" and item["state"] == "question":
+        words = item["text"] or (scene["agents"].get(f"{owner}/{agent}") or {}).get("question", "")
+        item.update(text=words, line=f"Asks: {_line(words, 160)}")
+    if item["kind"] == "job" and item["state"] in ENDS:
+        item["settled"] = ENDS[item["state"]]
+    return item
+
+
+def _agent(key: str, given: dict) -> dict:
+    """An agent as vision/crew.py's agent_full answers with one."""
+    agent = {"id": key.partition("/")[2], "title": "", "state": "working", "queued": False, "model": "Opus", "effort": "high",
+             "task": "", "activity": "", "steps": [], "tools": 0, "tokens_in": 0, "tokens_out": 0, "created": 0.0, "began_at": 0.0,
+             "worked_s": 0.0, "updated": 0.0, "retry_at": 0.0, "folder": "~/code/website", "branch": "", "merged": False,
+             "merging": False, "to_merge": False, "summary": "", "error": "", "note": "", "question": "", "result": None}
+    agent.update(given)
+    return agent
 
 
 def _threads(pid: str) -> list[dict]:
@@ -212,7 +287,7 @@ async def set_server_update(request: Request) -> dict:
 
 @app.get("/voice/setup")
 async def voice_setup() -> JSONResponse:
-    return JSONResponse(scene["voice_setup"]) if scene.get("voice_setup") else JSONResponse({"detail": "not in the fake"}, status_code=404)
+    return JSONResponse(scene["voice_setup"]) if scene.get("voice_setup") else not_found()
 
 
 @app.post("/voice/setup")
@@ -251,13 +326,28 @@ async def add_history(request: Request) -> dict:
     """Rows the machine gained while the app wasn't listening (a thread's preview): in /history, in no frame."""
     body = await request.json()
     rows = scene["history"].setdefault(body.get("chat", ""), [])
-    rows.extend(body.get("rows") or [])
+    for row in body.get("rows") or []:
+        if row.get("cards") and scene.get("conductor"):
+            row["cards"] = [_item(scene["conductor"]["chat"], c) for c in row["cards"]]
+        rows.append(row)
     return {"rows": len(rows)}
 
 
 @app.post("/_push")
 async def push(request: Request) -> dict:
-    await _send_all(await request.json())
+    frame = await request.json()
+    if frame.get("cards") and scene.get("conductor"):
+        frame["cards"] = [_item(scene["conductor"]["chat"], c) for c in frame["cards"]]
+    if frame.get("type") == "conductor" and scene.get("conductor"):
+        chat = scene["conductor"]["chat"]
+        scene["conductor"].update({part: [_item(chat, i) for i in frame.get(part) or []] for part in PARTS})
+        frame = posting["last"] = copy.deepcopy(_board())
+    agent = scene["agents"].get(f"{frame.get('chat')}/{(frame.get('agent') or {}).get('id')}") if frame.get("type") == "crew" else None
+    if agent is not None:  # one the scene has: that is how it stands from now on
+        agent.update(frame["agent"])
+        await _crew(frame["chat"], agent)
+    else:
+        await _send_all(frame)
     return {"sent": len(sockets)}
 
 
@@ -305,7 +395,7 @@ async def push_test() -> dict:
 async def continue_chat(request: Request) -> JSONResponse:
     """vision/server.py Hub.continue_chat over the scene: a new chat showing the rows sent."""
     if not scene.get("continue"):
-        return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return not_found()
     body = await request.json()
     frames.append({"type": "_http", "path": "chats/continue", **body})
     new = {"type": "chat", "chat": f"c{len(scene['chats']) + 1:03d}", "title": body.get("title", ""),
@@ -348,7 +438,7 @@ async def chat_close(cid: str) -> dict:
 
 @app.get("/history")
 async def history(chat: str = "", limit: int = 60) -> list[dict]:
-    rows = scene["history"].get(chat, [])
+    rows = [{**row, "cards": [_card(c) for c in row["cards"]]} if row.get("cards") else row for row in scene["history"].get(chat, [])]
     frames.append({"type": "_history_read", "chat": chat, "rows": len(rows)})
     return rows[-limit:] if scene.get("history_limit") else rows
 
@@ -363,7 +453,7 @@ async def search_context(request: Request):
     rows = saved.get("rows", []) if saved else scene["history"].get(body.get("chat"), [])
     index = next((i for i in range(len(rows) - 1, -1, -1) if row_ref(rows[i]) == body.get("ref")), None)
     if index is None or scene.get("search_context_failure"):
-        return JSONResponse(status_code=404, content={"detail": "message unavailable"})
+        return not_found()
     start = max(0, index - 20)
     return {"rows": rows[start:index + 21], "target": index - start, "start": start}
 
@@ -429,7 +519,7 @@ async def sessions() -> list[dict]:
 @app.get("/folders")
 async def folders(path: str = "") -> JSONResponse:
     listing = (scene.get("folders") or {}).get(path)
-    return JSONResponse(listing) if listing is not None else JSONResponse({"detail": "no such folder"}, status_code=404)
+    return JSONResponse(listing) if listing is not None else not_found()
 
 
 MODELS = {"tabs": [{"tab": "Claude", "models": [{"id": "opus", "label": "Opus 5.5", "description": "Most capable"},
@@ -463,7 +553,7 @@ def _accounts() -> dict:
 
 @app.get("/accounts")
 async def get_accounts() -> JSONResponse:
-    return JSONResponse(_accounts()) if scene.get("accounts") else JSONResponse({"detail": "not in the fake"}, status_code=404)
+    return JSONResponse(_accounts()) if scene.get("accounts") else not_found()
 
 
 @app.post("/accounts/{what}")
@@ -531,24 +621,24 @@ async def set_defaults(request: Request) -> dict:
 
 @app.get("/voice/rate")
 async def voice_rate() -> JSONResponse:
-    return JSONResponse({"rate": 1.0}) if scene.get("voices") else JSONResponse({"detail": "not in the fake"}, status_code=404)
+    return JSONResponse({"rate": 1.0}) if scene.get("voices") else not_found()
 
 
 @app.get("/voice")
 async def voice() -> JSONResponse:
-    return JSONResponse(scene["voices"]) if scene.get("voices") else JSONResponse({"detail": "not in the fake"}, status_code=404)
+    return JSONResponse(scene["voices"]) if scene.get("voices") else not_found()
 
 
 @app.get("/permissions")
 async def permissions() -> JSONResponse:
-    return JSONResponse(scene["permissions"]) if scene.get("permissions") else JSONResponse({"detail": "not in the fake"}, status_code=404)
+    return JSONResponse(scene["permissions"]) if scene.get("permissions") else not_found()
 
 
 @app.post("/permissions")
 async def permissions_save(request: Request) -> JSONResponse:
     """The lists given replace the scene's, and scouts' defaults are set (or "default" taken off), unchecked."""
     if not scene.get("permissions"):
-        return JSONResponse({"detail": "not in the fake"}, status_code=404)
+        return not_found()
     body = await request.json()
     held = scene["permissions"]
     for kind in ("allow", "ask", "deny"):
@@ -575,7 +665,7 @@ def _silence(seconds: float) -> bytes:
 async def voice_sample(voice: str = "") -> Response:
     """Three seconds of silence as that voice's sample; /voice then says which was asked for last ("sampled")."""
     if not scene.get("voices"):
-        return JSONResponse({"detail": "not in the fake"}, status_code=404)
+        return not_found()
     scene["voices"]["sampled"] = voice
     return Response(_silence(3), media_type="audio/wav")
 
@@ -583,11 +673,10 @@ async def voice_sample(voice: str = "") -> Response:
 @app.get("/widgets")
 async def widgets() -> JSONResponse:
     """The Home Screen widgets' answer, filled out from the scene's `widgets`; 404 as a Vision from before them."""
-    import time
 
     given = scene.get("widgets")
     if given is None:
-        return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return not_found()
     frames.append({"type": "_widgets"})
     threads = {"working": 0, "needsYou": 0, "ready": 0, "rows": [], "projects": 0, **(given.get("threads") or {})}
     upcoming = given.get("upcoming") or ([given["next"]] if given.get("next") else [])
@@ -642,7 +731,7 @@ async def transcribe(request: Request) -> JSONResponse:
 @app.post("/voice")
 async def set_voice(request: Request) -> JSONResponse:
     if not scene.get("voices"):
-        return JSONResponse({"detail": "not in the fake"}, status_code=404)
+        return not_found()
     scene["voices"]["voice"] = (await request.json()).get("voice")
     return JSONResponse(scene["voices"])
 
@@ -668,8 +757,6 @@ async def reply_image(path: str) -> Response:
 @app.get("/usage")
 async def usage(provider: str = "all", chat: str = "", account: str = ""):
     """The scene's `usage` rows (vision/usage.py usage_data's shape), recorded as `_usage`."""
-    import time
-
     frames.append({"type": "_usage", "provider": provider, "chat": chat, "account": account})
     if provider in (scene.get("usage_down") or []):
         return JSONResponse({"detail": "timed out"}, status_code=504)
@@ -701,7 +788,6 @@ async def scheduled_list() -> list[dict]:
 async def scheduled_save(request: Request) -> dict:
     """Add a task or change one (`id` set), roughly as vision/scheduled.py's clean() fills one out; sends `scheduled`."""
     import secrets
-    import time
 
     body = await request.json()
     frames.append({"type": "_scheduled_save", **body})
@@ -721,19 +807,25 @@ async def scheduled_save(request: Request) -> dict:
 @app.delete("/scheduled/{tid}")
 async def scheduled_delete(tid: str) -> JSONResponse:
     before = len(_scheduled())
+    if refused := _refusal("cancel"):
+        return refused
     scene["scheduled"] = [t for t in _scheduled() if t["id"] != tid]
-    if len(scene["scheduled"]) == before:
-        return JSONResponse({"detail": "no such task"}, status_code=404)
+    listed = _take(f"scheduled:{tid}")
+    if len(scene["scheduled"]) == before and listed is None:
+        return not_found()
     frames.append({"type": "_scheduled_delete", "id": tid})
     await _send_all({"type": "scheduled"})
+    if listed is not None:
+        _touch()
     return JSONResponse({"ok": True})
 
 
 @app.post("/scheduled/{tid}/run")
 async def scheduled_run(tid: str) -> JSONResponse:
     """Recorded as `_scheduled_run`; opens no chat."""
-    if not any(t["id"] == tid for t in _scheduled()):
-        return JSONResponse({"detail": "no such task"}, status_code=404)
+    listed = any(i["id"] == f"scheduled:{tid}" for i in (scene.get("conductor") or {}).get("background", []))
+    if not listed and not any(t["id"] == tid for t in _scheduled()):
+        return not_found()
     frames.append({"type": "_scheduled_run", "id": tid})
     return JSONResponse({})
 
@@ -757,7 +849,7 @@ async def projects_save(request: Request) -> dict:
     if body.get("id"):
         project = _project(body["id"])
         if project is None:
-            return JSONResponse({"detail": "no such project"}, status_code=404)
+            return not_found()
         project.update({k: v for k, v in body.items() if k in ("goal", "title", "instructions")})
         if body.get("scout"):
             project["scout"] = {**(project.get("scout") or {}), **body["scout"]}
@@ -832,7 +924,7 @@ async def needs() -> list[dict]:
 async def checkin_now(pid: str) -> JSONResponse:
     project = _project(pid)
     if project is None:
-        return JSONResponse({"detail": "no such project"}, status_code=404)
+        return not_found()
     frames.append({"type": "_checkin", "project": pid})
     return JSONResponse({"chat": project.get("chat") or ""})
 
@@ -842,7 +934,7 @@ async def checkins_set(pid: str, request: Request) -> JSONResponse:
     body = await request.json()
     project = _project(pid)
     if project is None:
-        return JSONResponse({"detail": "no such project"}, status_code=404)
+        return not_found()
     frames.append({"type": "_checkins", "project": pid, **body})
     checkin = project.setdefault("checkin", {"schedule": None, "last": None, "running": None})
     checkin["schedule"] = None if body.get("repeat") == "off" else {"id": "k1", "enabled": True, "next_run": None, **body}
@@ -860,7 +952,7 @@ async def projects_archive(pid: str) -> JSONResponse:
     """Retires it: gone from the list, and among `all` until it is brought back or deleted."""
     project = next((p for p in _live() if p["id"] == pid), None)
     if project is None:
-        return JSONResponse({"detail": "no such project"}, status_code=404)
+        return not_found()
     project["status"] = "archived"
     frames.append({"type": "_delete_project", "project": pid})
     return JSONResponse(_counted(project))
@@ -874,7 +966,7 @@ async def threads_list(pid: str) -> list[dict]:
 @app.get("/projects/{pid}/threads/{tid}")
 async def threads_one(pid: str, tid: str) -> JSONResponse:
     thread = next((t for t in _threads(pid) if t["id"] == tid), None)
-    return JSONResponse(thread) if thread else JSONResponse({"detail": "no such thread"}, status_code=404)
+    return JSONResponse(thread) if thread else not_found()
 
 
 @app.post("/projects/{pid}/threads")
@@ -915,9 +1007,9 @@ async def threads_act(pid: str, tid: str, action: str, request: Request) -> JSON
     as it is now, or a 409 saying why not."""
     thread = next((t for t in _threads(pid) if t["id"] == tid), None)
     if thread is None:
-        return JSONResponse({"detail": "no such thread"}, status_code=404)
+        return not_found()
     if action not in ("tell", "message", "stop", "resolve", "land"):
-        return JSONResponse({"detail": "not in the fake"}, status_code=404)
+        return not_found()
     body = await request.json()
     frames.append({"type": f"_thread_{action}", "project": pid, "thread": tid, **body})
     if action in ("tell", "message") and thread["state"] == "resolved":
@@ -947,6 +1039,247 @@ async def threads_act(pid: str, tid: str, action: str, request: Request) -> JSON
     return JSONResponse(thread)
 
 
+# Conductor (vision/conductor.py): its list, its questions, and the agents its jobs are.
+
+def _board() -> dict | None:
+    """What hello, GET /conductor and the `conductor` frame carry."""
+    board = scene.get("conductor")
+    if board is None:
+        return None
+    return {"type": "conductor", "chat": board["chat"], **{part: board[part] for part in PARTS},
+            "counts": {"needs": sum(not i["later"] for i in board["needs"]), "working": len(board["working"])}}
+
+
+posting: dict = {"at": 0.0, "last": None, "due": False}  # the `conductor` frame: when the last one went out, what it said, one is due
+running: set[asyncio.Task] = set()
+
+
+def _touch() -> None:
+    """Something on Conductor's list changed. As vision/conductor.py's touch, the frame goes out a moment later and at most
+    once a second: it comes after the answer to the request that changed it, not before."""
+    if not posting["due"]:
+        posting["due"] = True
+        task = asyncio.ensure_future(_post())
+        running.add(task)
+        task.add_done_callback(running.discard)
+
+
+async def _post() -> None:
+    await asyncio.sleep(max(0.1, posting["at"] + 1.0 - time.monotonic()))
+    posting["due"] = False
+    posting["at"] = time.monotonic()
+    board = _board()
+    if board is not None and board != posting["last"]:
+        posting["last"] = copy.deepcopy(board)
+        await _send_all(board)
+
+
+def _find(iid: str) -> tuple[str, dict] | tuple[None, None]:
+    """The part of the list an item is in, and the item."""
+    board = scene.get("conductor") or {}
+    return next(((part, item) for part in PARTS for item in board.get(part) or [] if item["id"] == iid), (None, None))
+
+
+def _take(iid: str, part: str = "") -> dict | None:
+    """The item, out of whichever part of the list it is in (or only out of `part`)."""
+    where, item = _find(iid)
+    if item is None or (part and where != part):
+        return None
+    scene["conductor"][where].remove(item)
+    return item
+
+
+def _put(part: str, item: dict) -> None:
+    """Into a part of the list, in the server's order: what needs the user oldest first and what waits for later last, the
+    newest first of what is done."""
+    rows = scene["conductor"][part]
+    rows.insert(0, item) if part == "done" else rows.append(item)
+    if part == "needs":
+        rows.sort(key=lambda i: (i["later"], i["at"]))
+
+
+def _card(card: dict) -> dict:
+    """A card as the history has it when it is read (vision/conductor.py _settle_card): how the thing stands now, or how it
+    ended."""
+    if card["id"] in scene["ended"]:
+        return {**card, "settled": scene["ended"][card["id"]]}
+    part, now = _find(card["id"])
+    if now is None or card.get("settled", "") not in ("", "Merging"):
+        return card
+    if part == "working" and card["kind"] == "job":
+        if now["line"] == "Merging":
+            return {**card, **now, "settled": "Merging"}
+        if now["line"] == PASSING_ON:
+            return {**card, **now, "settled": "Answered"}
+        asks = (scene["agents"].get(card["id"].partition(":")[2]) or {}).get("question")  # Conductor is looking at that first
+        return {**card, "settled": "" if asks else "Went back to work"}
+    return {**card, **now}
+
+
+async def _crew(cid: str, agent: dict) -> None:
+    """An agent's own frame, which goes out at once."""
+    await _send_all({"type": "crew", "chat": cid, "agent": {k: v for k, v in agent.items() if k not in ("folder", "result")}})
+
+
+def _move(key: str, part: str, **change) -> None:
+    """The agent's item to a part of the list, as it stands there now."""
+    if scene.get("conductor") is None:
+        return
+    agent = scene["agents"][key]
+    old = _take(f"job:{key}") or {"title": agent["title"]}
+    _put(part, _item(scene["conductor"]["chat"], {
+        **old, "id": f"job:{key}", "agent": agent["id"], "text": "", "options": [], "later": False, "settled": "", **change, "at": time.time()}))
+    _touch()
+
+
+def _refusal(action: str) -> JSONResponse | None:
+    why = (scene.get("refuse") or {}).pop(action, None)
+    return JSONResponse({"detail": why}, status_code=409) if why else None
+
+
+@app.get("/conductor")
+async def conductor() -> JSONResponse:
+    board = _board()
+    return not_found() if board is None else JSONResponse(board)
+
+
+@app.get("/conductor/places")
+async def conductor_places() -> list[dict]:
+    return scene.get("places") or []
+
+
+@app.post("/conductor/questions/{qid}/{action}")
+async def conductor_question(qid: str, action: str, request: Request) -> JSONResponse:
+    """answer and dismiss. A job it was about goes back among those at work: Conductor has the answer to pass on to it."""
+    text = str((await request.json()).get("text") or "")
+    frames.append({"type": f"_conductor_{action}", "id": qid, "text": text})
+    if refused := _refusal(action):
+        return refused
+    iid = f"question:{qid}"
+    if (ended := scene["ended"].get(iid)) is not None:
+        return JSONResponse({"detail": f"That question is already settled: {ended.removeprefix('Answered: ')}."}, status_code=409)
+    asked = _take(iid)
+    if asked is None:
+        return not_found()
+    scene["ended"][iid] = f"Answered: {_line(text, 80)}" if action == "answer" else "Put aside"
+    key = f"{asked['chat']}/{asked['agent']}"
+    if action == "answer" and key in scene["agents"]:
+        _move(key, "working", state="working", place=asked["place"], line=PASSING_ON, began=time.time())
+    _touch()
+    return JSONResponse({"ok": True})
+
+
+@app.post("/conductor/later")
+async def conductor_later(request: Request) -> JSONResponse:
+    body = await request.json()
+    frames.append({"type": "_conductor_later", **body})
+    if refused := _refusal("later"):
+        return refused
+    item = _take(body["id"], "needs")
+    if item is None:
+        return not_found()
+    item["later"] = bool(body.get("on", True))
+    _put("needs", item)
+    _touch()
+    return JSONResponse({"id": item["id"], "later": item["later"]})
+
+
+@app.delete("/watches/{wid}")
+async def watch_delete(wid: str) -> JSONResponse:
+    frames.append({"type": "_watch_delete", "id": wid})
+    if refused := _refusal("cancel"):
+        return refused
+    if _take(f"watch:{wid}") is None:
+        return not_found()
+    await _send_all({"type": "watches"})
+    _touch()
+    return JSONResponse({"ok": True})
+
+
+@app.get("/chats/{cid}/agents/{aid}")
+async def agent_one(cid: str, aid: str) -> JSONResponse:
+    agent = scene.get("agents", {}).get(f"{cid}/{aid}")
+    return not_found() if agent is None else JSONResponse(agent)
+
+
+@app.get("/chats/{cid}/agents/{aid}/diff")
+async def agent_diff(cid: str, aid: str, path: str = "") -> JSONResponse:
+    diff = (scene.get("diffs") or {}).get(f"{cid}/{aid}")
+    if diff is None:
+        return JSONResponse({"detail": "it worked in the folder itself, so there's no branch to compare"}, status_code=409)
+    out = {"base": "main", "commits": diff.get("commits", 1), "files": diff.get("files", []), "more": diff.get("more", 0)}
+    if path:
+        out["patch"], out["cut"] = (diff.get("patches") or {}).get(path, ""), False
+    return JSONResponse(out)
+
+
+HOLD = 1.6  # how long an agent's request takes: a test looks once a second, and has to see the button at work
+
+
+@app.post("/chats/{cid}/agents/{aid}/{action}")
+async def agent_act(cid: str, aid: str, action: str, request: Request) -> JSONResponse:
+    """tell, stop, merge and close: the agent moves, its item with it, and both are sent. Told once its work is merged, or
+    it was closed, a new agent carries it on and is what comes back."""
+    key, agents = f"{cid}/{aid}", scene["agents"]
+    agent = agents.get(key)
+    if agent is None or action not in ("tell", "stop", "merge", "close"):
+        return not_found()
+    frames.append({"type": f"_agent_{action}", "chat": cid, "agent": aid, **(await request.json())})
+    if agent["merging"] and action != "stop":
+        busy = {"tell": "it's being landed: try again in a moment", "merge": "it's already landing",
+                "close": "it's being merged: try again in a moment"}
+        return JSONResponse({"detail": busy[action]}, status_code=409)
+    if action == "merge":
+        if not agent["to_merge"]:
+            return JSONResponse({"detail": "it has no finished branch to land"}, status_code=409)
+        why = scene["refuse"].pop("merge", "")
+        agent.update(state="working", merging=True, activity="merging", note="")
+        await _crew(cid, agent)
+        _move(key, "working", state="working", line="Merging")
+        await asyncio.sleep(HOLD)
+        if scene["agents"] is agents and agent["merging"]:  # not another test's scene by now
+            await _merge_ends(key, why)
+        return JSONResponse({"detail": agent["note"]}, status_code=409) if why else JSONResponse(agent)
+    if refused := _refusal(action):
+        return refused
+    await asyncio.sleep(HOLD)
+    if scene["agents"] is not agents:
+        return not_found()
+    if action == "tell" and agent["state"] != "working":
+        if agent["merged"] or agent.get("gone"):
+            key = f"{cid}/{aid}b"
+            agent = agents[key] = _agent(key, {"title": agent["title"], "task": agent["task"], "folder": agent["folder"]})
+        agent.update(state="working", steps=[], error="", question="", note="", result=None, to_merge=False, began_at=time.time())
+        _move(key, "working", state="working", line="Getting started", files=None, began=time.time())
+    elif action == "stop" and agent["state"] == "working" and not agent["merging"]:
+        agent.update(state="stopped", activity="")
+        _move(key, "done", state="stopped", line="Stopped")
+    elif action == "close":
+        agent.update(state="stopped", activity="", gone=True, to_merge=False)
+        _move(key, "done", state="stopped", line="Closed")
+    await _crew(cid, agent)
+    return JSONResponse(agent)
+
+
+async def _merge_ends(key: str, why: str = "") -> None:
+    """Merged, or back for the user to merge with why it couldn't be."""
+    agent = scene["agents"][key]
+    if why:
+        agent.update(state="review", merging=False, activity="", note=f"not merged: {why}")
+        _move(key, "needs", state="merge", line="Couldn't be merged: " + _line(why, 160))
+    else:
+        agent.update(state="finished", merging=False, activity="", merged=True, to_merge=False, note="")
+        _move(key, "done", state="merged", line="Merged")
+    await _crew(key.partition("/")[0], agent)
+
+
+@app.post("/_merged")
+async def merged(request: Request) -> dict:
+    body = await request.json()
+    await _merge_ends(body["agent"], body.get("why") or "")
+    return {"ok": True}
+
+
 def _project(pid: str) -> dict | None:
     return next((p for p in scene.get("projects", []) if p["id"] == pid), None)
 
@@ -969,7 +1302,7 @@ async def memory_add(pid: str, request: Request) -> dict:
 async def memory_forget(pid: str, number: int) -> JSONResponse:
     facts = scene.setdefault("memory", {}).setdefault(pid, [])
     if not 1 <= number <= len(facts):
-        return JSONResponse({"detail": f"there's no fact {number}"}, status_code=404)
+        return not_found()
     gone = facts.pop(number - 1)
     frames.append({"type": "_forget", "project": pid, "fact": gone})
     return JSONResponse({"forgot": gone, "facts": facts})
@@ -1012,7 +1345,7 @@ async def vision_forget(action: str, request: Request) -> JSONResponse:
     frames.append({"type": f"_vision_{action}", **body})
     facts = _memory_file(body.get("topic") or "")["facts"]
     if body.get("line") not in facts or action not in ("forget", "edit"):
-        return JSONResponse({"detail": "no such fact"}, status_code=404)
+        return not_found()
     at = facts.index(body["line"])
     if action == "forget":
         facts.pop(at)
@@ -1032,7 +1365,7 @@ async def projects_pause(pid: str, action: str) -> JSONResponse:
         frames.append({"type": "_project_delete", "project": pid})
         return JSONResponse({"deleted": pid, "kept": []})
     if project is None or action not in ("pause", "resume"):
-        return JSONResponse({"detail": "not in the fake"}, status_code=404)
+        return not_found()
     project["status"] = "paused" if action == "pause" else "active"
     frames.append({"type": f"_project_{action}", "project": pid})
     await _send_all({"type": "project", "project": _counted(project)})
@@ -1055,7 +1388,7 @@ async def library_remove(path: str, project: str = "") -> JSONResponse:
     """One item out of a project's Library, recorded as `_library_remove`."""
     items = (scene.get("library") or {}).get(project, [])
     if not any(i["path"] == path for i in items):
-        return JSONResponse({"detail": "not in the project's library"}, status_code=404)
+        return not_found()
     frames.append({"type": "_library_remove", "project": project, "path": path})
     items[:] = [i for i in items if i["path"] != path]
     return JSONResponse({"ok": True})
@@ -1078,7 +1411,7 @@ async def library_file(path: str, project: str = "") -> Response:
     listed = (scene.get("library") or {}).get(project, [])
     item = next((i for i in listed if i.get("path") == path), None)
     if item is None or path not in (scene.get("files") or {}):
-        return JSONResponse({"detail": "no such file in the Library"}, status_code=404)
+        return not_found()
     name = item.get("name") or path.rsplit("/", 1)[-1]
     return Response(scene["files"][path].encode(), media_type="application/octet-stream",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -1086,7 +1419,7 @@ async def library_file(path: str, project: str = "") -> Response:
 
 @app.api_route("/{path:path}", methods=["GET", "POST", "DELETE"])
 async def anything_else(path: str) -> JSONResponse:
-    return JSONResponse({"detail": "not in the fake"}, status_code=404)
+    return not_found()
 
 
 async def _rename(msg: dict) -> None:
@@ -1125,7 +1458,10 @@ async def ws(websocket: WebSocket) -> None:
     await websocket.accept()
     sockets.add(websocket)
     try:
-        hello = {"type": "hello", "chats": scene["chats"], "update": scene.get("update"), "server_update": scene.get("server_update"),
+        crews = scene.get("agents") or {}
+        chats_now = [{**c, "crew": [a for key, a in crews.items() if key.startswith(f"{c.get('chat')}/") and not a.get("gone")]} if crews else c
+                     for c in scene["chats"]]
+        hello = {"type": "hello", "chats": chats_now, "update": scene.get("update"), "server_update": scene.get("server_update"),
                  "projects": [_counted(p) for p in _live()]}
         if scene.get("shell"):
             hello["shell"] = True
@@ -1149,6 +1485,8 @@ async def ws(websocket: WebSocket) -> None:
             hello["transcribe"] = scene["transcribe"]
         if scene.get("protocol", PROTOCOL) is not None:
             hello["protocol"] = scene.get("protocol", PROTOCOL)
+        if scene.get("conductor") is not None:
+            hello["conductor"] = _board()
         for key in ("name", "machine", "continue"):
             if scene.get(key):
                 hello[key] = scene[key]

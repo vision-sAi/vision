@@ -14,6 +14,7 @@ import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import ClassVar
 
 from vision.models import THINKING_OFF, provider_for
 from vision.providers import PROVIDER_NAMES, REGISTRY, load_plugins, register_endpoints
@@ -467,6 +468,13 @@ new_chat_mode = ""
 # false = a chat keeps its first message as its title. A title you give a chat yourself always stays.
 titles = true
 
+[conductor]
+# Conductor: the one chat at the top of every app's list that is always there. Ask it for anything in any of your
+# projects: it hands the work to agents in the right folder, keeps track, checks what comes back and tells you when
+# something is done, stuck or needs you. `vision serve` opens it by itself. false = it is gone from the apps; what it
+# keeps (~/.local/share/vision/conductor) stays, and it is all there again when you turn it back on.
+enabled = true
+
 [weather]
 # Live weather. When a spoken request is about the weather, Vision fetches the report while the voice
 # model starts thinking and hands it over as data, so nothing is web-searched. `vision weather [place]`
@@ -590,6 +598,8 @@ class BrainConfig:
     account: str = ""
     # Session-only provider speed tier. /fast toggles it; it is deliberately not saved with defaults.
     fast: bool = False
+    # What one chat's brain is told besides, set on that chat's own copy (Conductor: vision/conductor.py). Not a setting.
+    chat_note: ClassVar[str] = ""
     allowed_tools: list[str] = field(
         default_factory=lambda: ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"]
     )
@@ -772,6 +782,11 @@ class PushConfig:
 
 
 @dataclass
+class ConductorConfig:
+    enabled: bool = True
+
+
+@dataclass
 class WeatherConfig:
     enabled: bool = True
     team_id: str = ""
@@ -807,6 +822,7 @@ class Config:
     conversation: ConversationConfig = field(default_factory=ConversationConfig)
     weather: WeatherConfig = field(default_factory=WeatherConfig)
     push: PushConfig = field(default_factory=PushConfig)
+    conductor: ConductorConfig = field(default_factory=ConductorConfig)
     router: RouterConfig = field(default_factory=RouterConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
 
@@ -840,7 +856,7 @@ def load_config() -> Config:
     cfg = Config()
     providers_raw = raw.get("providers", {}) if isinstance(raw.get("providers"), dict) else {}
     cfg.providers.notes = load_plugins() + register_endpoints({k: v for k, v in providers_raw.items() if isinstance(v, dict)})
-    for section, target in (("brain", cfg.brain), ("providers", cfg.providers), ("codex", cfg.codex), ("grok", cfg.grok), ("local", cfg.local), ("conversation", cfg.conversation), ("voice", cfg.voice), ("listen", cfg.listen), ("wake", cfg.wake), ("buddy", cfg.buddy), ("chat", cfg.chat), ("remote", cfg.remote), ("weather", cfg.weather), ("push", cfg.push), ("memory", cfg.memory)):
+    for section, target in (("brain", cfg.brain), ("providers", cfg.providers), ("codex", cfg.codex), ("grok", cfg.grok), ("local", cfg.local), ("conversation", cfg.conversation), ("voice", cfg.voice), ("listen", cfg.listen), ("wake", cfg.wake), ("buddy", cfg.buddy), ("chat", cfg.chat), ("remote", cfg.remote), ("weather", cfg.weather), ("push", cfg.push), ("memory", cfg.memory), ("conductor", cfg.conductor)):
         for k, v in raw.get(section, {}).items():
             if hasattr(target, k):
                 if section == "brain" and k == "model" and not v:

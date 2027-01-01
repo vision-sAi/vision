@@ -115,7 +115,7 @@ svg.icon { width: 16px; height: 16px; stroke-width: 1.8; flex: none; }
 :root.collapsed .app { grid-template-columns: 0 1fr; }
 /* Showing and hiding the sidebar, as the phone's drawer: the sidebar holds still underneath at its full width and the
    chat card slides over it the whole way, keeping its rounded card shape; no fade, no reflow inside the sidebar. */
-.app { transition: grid-template-columns 0.38s cubic-bezier(0.32, 0.72, 0, 1), padding-left 0.38s cubic-bezier(0.32, 0.72, 0, 1); }
+.app { transition: grid-template-columns 0.38s cubic-bezier(0.32, 0.72, 0, 1), padding-left 0.38s cubic-bezier(0.32, 0.72, 0, 1), padding-right 0.38s cubic-bezier(0.32, 0.72, 0, 1); }
 .app { overflow: hidden; }
 .main { position: relative; z-index: 1; }  /* over the sidebar as it slides */
 .sidebar { width: var(--side-w); transition: visibility 0s; }
@@ -1274,8 +1274,10 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .steps.open > .steps-list, .card.open > .card-body { animation: fade-in 0.14s ease-out; }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes rise-in { from { opacity: 0; transform: translateY(6px); } }
+/* No transition at all, rather than a very short one: that would still keep what appears hidden for the moment it is
+   given the focus, which then goes nowhere. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition: none !important; }
 }
 
 /* ---------------------------------------------------------------- Coming up (schedules.ts) */
@@ -1486,3 +1488,256 @@ button.set-row.acct-add:disabled { font-weight: 400; }
 .acct-key-row .primary:disabled { opacity: 0.5; }
 .menu-item.login-row > svg.icon:last-child:not(:first-child) { visibility: visible; color: var(--dim); }
 .acct-wait .set-buttons { align-items: center; }
+
+/* ---------------------------------------------------------------- Conductor: its row over the sidebar (conductor.ts) */
+.unseen { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }  /* said aloud, not shown */
+.conductor-row {
+  display: flex; align-items: center; gap: 11px; flex: none; margin: 2px 8px 8px; padding: 8px 11px 8px 9px; border: 0; border-radius: 12px;
+  background: color-mix(in srgb, var(--side-text) 5%, transparent); text-align: left;
+}
+.conductor-row:hover { background: color-mix(in srgb, var(--side-text) 9%, transparent); }
+.conductor-row.active { background: var(--selected); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.cond-tile {
+  flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px; color: var(--accent-ink);
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+}
+.cond-tile.big { width: 58px; height: 58px; border-radius: 17px; }
+.cond-tile svg.icon { width: 17px; height: 17px; }
+.cond-tile.big svg.icon { width: 30px; height: 30px; stroke-width: 1.6; }
+.cond-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+.cond-row-name { display: flex; align-items: center; gap: 7px; font-weight: 600; }
+.cond-row-name .unread-dot { top: 0; }
+.cond-row-sub { font-size: 11.5px; color: var(--side-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cond-row-needs { flex: none; font-size: 11.5px; font-weight: 600; color: var(--warn); }
+.head-mark { display: grid; place-items: center; flex: none; margin: 0 2px 0 4px; }
+/* Its line goes whole when there is no room for it, rather than either being cut short. */
+.head-mark:not([hidden]) + .title-wrap { flex-wrap: wrap; align-content: flex-start; height: 21px; overflow: hidden; }
+.head-mark:not([hidden]) + .title-wrap h1 { flex: none; line-height: 21px; }
+.head-mark svg.icon { width: 17px; height: 17px; }
+
+/* ---------------------------------------------------------------- …the cards under its replies */
+.tone-ready { --tone: var(--ok); }
+.tone-ask { --tone: var(--warn); }
+.tone-busy { --tone: var(--accent); }
+.tone-idle { --tone: var(--dim); }
+.cond-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); }
+.tone-ready .cond-dot, .tone-ask .cond-dot, .tone-busy .cond-dot { box-shadow: 0 0 6px color-mix(in srgb, var(--tone) 70%, transparent); }
+.cond-ring {
+  flex: none; display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor; animation: spin 0.8s linear infinite;
+}
+.cond-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; font-size: 13.5px; line-height: 1.5; }
+.cond-card { outline: none; }
+.cond-card.open { padding: 13px 15px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.cond-head { display: flex; align-items: flex-start; gap: 9px; line-height: 21px; }
+.cond-head > .cond-dot { margin-top: 6.5px; }
+.cond-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.cond-head .cond-name { flex: 1; font-size: 14px; }
+.cond-files { flex: none; display: inline-flex; gap: 6px; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.cond-files .add { color: var(--ok); }
+.cond-files .del { color: var(--danger); }
+.cond-text { margin-top: 5px; font-size: 14px; line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; }
+.cond-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cond-card .cond-acts { margin-top: 11px; }
+.cond-acts:empty { display: none; }
+.cond-acts.stacked { flex-direction: column; align-items: stretch; gap: 6px; }
+.cond-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 30px; padding: 4px 13px; border: 0; border-radius: 9px;
+  background: var(--group); color: var(--text); font-size: 13px; font-weight: 600; line-height: 1.35; text-align: center;
+}
+.cond-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 7%, var(--group)); }
+.cond-btn.go { background: var(--ok); color: var(--bg); }
+.cond-btn.lead { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--accent-ink); }
+.cond-btn.go:hover:not(:disabled), .cond-btn.lead:hover:not(:disabled) { filter: brightness(1.07); }
+.cond-btn.go:hover:not(:disabled) { background: var(--ok); }
+.cond-btn.lead:hover:not(:disabled) { background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+.cond-btn.quiet { background: none; color: var(--dim); font-weight: 500; }
+.cond-btn.quiet:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.cond-btn.danger:hover:not(:disabled) { color: var(--danger); }
+/* With no button that has a ground, the words line up with those above. */
+:is(.cond-card, .act-asks) .cond-acts:not(:has(> .cond-btn:not(.quiet))) { margin-left: -13px; }
+.cond-btn.flat { justify-self: start; min-height: 0; margin: 2px 0 0 -6px; padding: 2px 6px; font-size: 12px; }
+.cond-btn.small { min-height: 24px; padding: 2px 10px; border-radius: 7px; font-size: 12px; }
+.cond-btn:disabled { opacity: 0.45; }
+.cond-btn.going:disabled { opacity: 1; }  /* the one at work says so; the rest step back */
+.cond-btn.option { flex-direction: column; align-items: flex-start; gap: 1px; padding: 8px 13px; text-align: left; border: 1px solid var(--line); background: var(--raised); }
+.cond-btn.option.going { flex-direction: row; align-items: center; justify-content: flex-start; }
+.cond-btn.option:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 7%, var(--raised)); }
+.cond-detail { color: var(--dim); font-size: 12.5px; font-weight: 400; }
+.cond-btn:focus-visible, .cond-line:focus-visible, .act-open:focus-visible, .conductor-row:focus-visible, .activity-btn:focus-visible, .cond-try:focus-visible, .act-back:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 65%, transparent); outline-offset: 1px;
+}
+.cond-own, .act-tell {
+  display: flex; align-items: flex-end; gap: 6px; padding: 4px 4px 4px 12px; border: 1px solid var(--line-strong); border-radius: 13px; background: var(--bg);
+}
+.cond-card .cond-own { margin-top: 9px; }
+.cond-own:focus-within, .act-tell:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, transparent); box-shadow: var(--glow); }
+.cond-own textarea, .act-tell textarea {
+  flex: 1; min-width: 0; padding: 4px 0; border: 0; outline: none; background: none; resize: none; font-size: 13.5px; line-height: 20px; scrollbar-width: thin;
+}
+.cond-btn.send, .act-send { flex: none; width: 28px; height: 28px; min-height: 28px; padding: 0; border-radius: 50%; }
+.cond-no { display: flex; align-items: flex-start; gap: 7px; margin-top: 9px; color: var(--danger); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.cond-no svg.icon { margin-top: 2px; width: 14px; height: 14px; }
+/* Settled: one quiet line. */
+.cond-card:not(.open) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.cond-line {
+  flex: 0 1 auto; min-width: 0; max-width: 100%; display: flex; align-items: center; gap: 8px; margin-left: -8px; padding: 3px 8px; border: 0; border-radius: 8px; background: none;
+  color: var(--dim); font-size: 12.5px; text-align: left; outline: none;
+}
+button.cond-line:hover { background: var(--hover); color: var(--text); }
+.cond-line svg.icon { flex: none; width: 13px; height: 13px; }
+.cond-line .cond-name { flex: 0 1 auto; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cond-line .cond-how { flex: 0 2 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.85; }
+.cond-card:not(.open) .cond-no { width: 100%; margin-top: 2px; }
+.cond-card.settling { animation: fade-in 0.25s ease-out; }
+
+/* ---------------------------------------------------------------- …its first open */
+.cond-hello { display: flex; flex-direction: column; align-items: center; padding-top: calc(11 * var(--vh)) !important; text-align: center; }
+.cond-hello h2 { margin: 18px 0 6px; font-size: 24px; font-weight: 650; letter-spacing: -0.02em; }
+.cond-hello p { margin: 0 0 24px; max-width: 420px; color: var(--dim); font-size: 14px; line-height: 1.55; text-wrap: balance; }
+.cond-tries { width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 8px; }
+.cond-try {
+  display: flex; align-items: center; gap: 12px; padding: 10px 13px 10px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+  font-size: 13.5px; text-align: left;
+}
+.cond-try span { flex: 1; min-width: 0; }
+.cond-try svg.icon { color: var(--dim); transform: rotate(180deg); }  /* down, into the message box */
+.cond-try:hover { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.cond-try:hover svg.icon { color: var(--accent); }
+
+/* ---------------------------------------------------------------- Activity, the panel beside its chat (activity.ts)
+   A pane of its own at the window's right edge, always as wide as it will be: the chat makes room for it as it slides in.
+   Where there's no room for both it comes over the chat instead. */
+:root { --act-w: clamp(300px, calc(25 * var(--vw)), 350px); }
+.app { position: relative; }
+:root.activity-beside .app { padding-right: calc(var(--act-w) + 16px); }
+.activity {
+  position: absolute; z-index: 2; top: 8px; right: 8px; bottom: 8px; width: var(--act-w); display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--pane-edge); border-radius: 16px; background: var(--bg); box-shadow: var(--shadow); font-size: 13px;
+  visibility: hidden; transform: translateX(calc(100% + 8px)); transition: transform 0.38s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s 0.38s;
+}
+:root.activity-beside .activity, :root.activity-over .activity { visibility: visible; transform: none; transition-delay: 0s; }
+:root.activity-over .activity { z-index: 9; width: min(350px, calc(100% - 56px)); border-color: var(--line-strong); box-shadow: 0 0 60px rgba(10, 5, 30, 0.35), var(--shadow); }
+:root.activity-still .app, :root.activity-still .activity { transition: none; }
+.activity-btn {
+  flex: none; display: flex; align-items: center; gap: 8px; height: 30px; margin-right: -6px; padding: 0 8px 0 11px; border: 0; border-radius: 8px;
+  background: none; color: var(--dim); font-size: 12.5px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.activity-btn:hover { background: var(--hover); color: var(--text); }
+.activity-btn.ask { color: var(--warn); font-weight: 600; }
+.activity-btn svg.icon { color: var(--dim); }
+.act-head { flex: none; height: var(--top-h); display: flex; align-items: center; gap: 9px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--line); }
+.act-head h2 { margin: 0; font-size: 14px; font-weight: 600; outline: none; }
+.act-sum { flex: 1; min-width: 0; color: var(--dim); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.act-hide { margin-left: auto; flex: none; }
+.act-back { display: flex; align-items: center; gap: 4px; height: 30px; margin-left: -9px; padding: 0 10px 0 5px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 13px; font-weight: 500; }
+.act-back:hover { background: var(--hover); color: var(--text); }
+.act-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.act-list { display: flex; flex-direction: column; gap: 16px; min-height: 100%; padding: 13px 12px 18px; }
+.act-section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0 4px 6px; }
+.act-section-head h3, .act-sub { margin: 0; color: var(--dim); font-size: 11.5px; font-weight: 600; }
+.act-section-head .link-btn { font-size: 11.5px; color: var(--dim); }
+.act-section-head .link-btn:hover { color: var(--text); }
+.act-rows { display: flex; flex-direction: column; gap: 7px; }
+.of-background .act-rows, .of-today .act-rows, .of-yesterday .act-rows { gap: 0; margin: 0 -2px; }
+.act-row { position: relative; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.act-row:hover { border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.act-row.off { background: none; }
+.act-row.off .cond-dot { background: none; box-shadow: inset 0 0 0 2px var(--tone); }
+.act-open { width: 100%; border: 0; background: none; text-align: left; }
+.act-row .act-open { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: baseline; column-gap: 10px; row-gap: 2px; padding: 9px 12px 10px; border-radius: 12px; }
+.act-row .act-open > .cond-dot, .act-row .act-open > svg.icon { align-self: start; margin-top: 5px; }
+.act-row .act-open > svg.icon { justify-self: center; margin-top: 3px; width: 13px; height: 13px; color: var(--tone); }
+.act-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.act-name b { font-weight: 600; }
+.act-row .act-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.4; overflow-wrap: anywhere; }
+.act-row .act-name span { color: var(--dim); margin-left: 3px; }
+.act-when { color: var(--dim); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.act-when:empty { display: none; }
+.act-line { grid-column: 2 / 4; color: var(--dim); font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.of-working .act-line { -webkit-line-clamp: 1; }
+.act-row > .cond-btn { position: absolute; top: 7px; right: 8px; min-height: 23px; padding: 1px 10px; }
+.act-row:has(> .cond-btn) .act-open { row-gap: 5px; }  /* its line runs under the button */
+.act-row:has(> .cond-btn) .act-name { margin-right: 62px; }
+.act-row:has(> .cond-btn.going) .act-name { margin-right: 98px; }
+.act-row > .cond-no { margin: -3px 12px 10px 30px; font-size: 12px; }
+.act-slim .act-open { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 9px; }
+.act-slim .act-open:hover { background: var(--hover); }
+.act-slim .act-name { flex: 1; font-size: 12.5px; }
+.act-slim svg.icon { flex: none; width: 14px; height: 14px; color: var(--dim); }
+.act-none { margin: 0 6px; color: var(--dim); font-size: 12px; line-height: 1.45; }
+.act-empty .link-btn { margin-top: 10px; }
+.act-more { align-self: flex-start; margin: -8px 0 0 30px; font-size: 12px; }
+.act-note { display: flex; gap: 9px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; font-size: 12.5px; line-height: 1.45; }
+.act-note svg.icon { margin-top: 1px; color: var(--warn); }
+.act-note.usage { border-color: color-mix(in srgb, var(--warn) 32%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.act-note .link-btn { white-space: nowrap; }
+.activity .sleep-banner { margin: 0; padding: 10px 8px 10px 12px; font-size: 12.5px; line-height: 1.45; gap: 9px; }
+.activity .sleep-banner .icon-btn { width: 22px; height: 22px; margin: -2px 0; }
+.act-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 0 26px 12vh; color: var(--dim); text-align: center; }
+.act-empty svg.icon { width: 26px; height: 26px; margin-bottom: 8px; stroke-width: 1.5; }
+.act-empty b { color: var(--text); font-weight: 600; font-size: 13.5px; }
+.act-empty p { margin: 0; font-size: 12.5px; line-height: 1.5; text-wrap: balance; }
+
+/* A row's page: a job, a question, something that waits. */
+.act-page { display: flex; flex-direction: column; gap: 16px; padding: 14px 16px 20px; animation: fade-in 0.16s ease-out; }
+.act-page > [hidden] { display: none; }
+.act-title { display: flex; flex-direction: column; }
+.act-place { color: var(--dim); font-size: 12px; font-weight: 600; }
+.act-title h2 { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.35; letter-spacing: -0.01em; overflow-wrap: anywhere; outline: none; }
+.act-status { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; margin-top: 6px; color: var(--dim); font-size: 12.5px; }
+.act-status b { color: var(--tone); font-weight: 600; }
+.act-status.tone-idle b { color: var(--text); }
+.act-status svg.icon { width: 14px; height: 14px; }
+.act-sub { margin-bottom: 6px; }
+.act-box { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.act-box.code { font-family: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono", Menlo, monospace; font-size: 11.5px; }
+.act-clip { max-height: 9.3em; overflow: hidden; }
+.act-box .link-btn { margin-top: 5px; font-size: 12px; }
+.act-box .md p, .act-report .md p { margin: 0 0 7px; }
+.act-box .md > :last-child, .act-report .md > :last-child { margin-bottom: 0; }
+.act-report { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.act-report p { margin: 0; }
+.act-report b { font-weight: 600; }
+.act-report .md ul, .act-report .md ol { margin: 3px 0 0; padding-left: 18px; }
+.act-report .md li { margin: 2px 0; }
+.act-report .cond-files { align-self: flex-start; }
+.act-report .cond-no { margin: 0; }
+.act-bad { color: var(--warn); }
+.act-dim { color: var(--dim); }
+.act-step { display: flex; align-items: flex-start; gap: 10px; padding: 4px 2px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.act-step > svg.icon { width: 14px; height: 14px; margin-top: 2px; color: var(--ok); }
+.act-step > .cond-ring { width: 14px; height: 14px; margin-top: 2px; color: var(--accent); }
+.act-step > span:not(.cond-ring) { flex: 1; min-width: 0; }
+.act-step small { flex: none; color: var(--dim); font-size: 12px; line-height: 19px; }
+.act-steps details > :not(summary) { opacity: 0.85; }
+.act-steps summary { display: flex; align-items: center; gap: 4px; margin-left: -2px; cursor: default; list-style: none; }
+.act-steps summary::-webkit-details-marker { display: none; }
+.act-steps summary:hover { color: var(--text); }
+.act-steps summary svg.icon { width: 13px; height: 13px; transition: transform 0.15s; }
+.act-steps details[open] summary svg.icon { transform: rotate(90deg); }
+.act-said { margin-top: 6px; padding: 8px 12px; border-radius: 12px 12px 4px 12px; background: var(--group); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.act-said small { display: block; margin-top: 2px; color: var(--dim); font-size: 11.5px; }
+.act-question { margin: 0 0 11px; font-size: 14px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.act-asks { display: flex; flex-direction: column; gap: 9px; }
+.act-asks .act-question { margin: 0; }
+.act-asks .cond-no { margin: 0; }
+.act-facts { display: flex; flex-direction: column; gap: 6px; }
+.act-fact { margin: 0; color: var(--dim); font-size: 12.5px; }
+.act-facts .act-box { margin-bottom: 6px; }
+.act-foot { flex: none; padding: 11px 12px 12px; border-top: 1px solid var(--line); }
+.act-page-foot { display: flex; flex-direction: column; gap: 10px; }
+.act-acts .cond-acts { gap: 6px; }
+.act-acts .cond-btn { padding: 4px 11px; }
+.act-tell { border-radius: 16px; }
+.act-send { border: 0; display: grid; place-items: center; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--accent-ink); }
+.act-send:disabled { background: var(--group); color: var(--dim); }
+.act-page-foot .cond-no { margin: 0 2px 8px; }
+
+/* What a job changed, over the chat (activity.ts openChanges). */
+.changes-page .thread-body { display: flex; flex-direction: column; gap: 8px; padding-top: 20px; }
+.changes-page .thread-body > * { flex: none; }
+.act-changes-sub { color: var(--dim); font-size: 12.5px; }
+.act-changes-sub .cond-files { font-size: 12.5px; }
+.changes-no:not(:empty) { padding: 0 22px 12px; border-bottom: 1px solid var(--line); }
+@media (prefers-reduced-motion: reduce) { .cond-ring { animation: none; border-top-color: currentColor; } }

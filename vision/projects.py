@@ -1130,9 +1130,12 @@ def recap(transcript: list[dict]) -> str:
 
 
 def strip_status(text: str) -> str:
-    """A turn as the user sent it: the status block a project chat's turn carries taken off."""
-    if text.startswith(STATUS_OPEN) and STATUS_CLOSE in text:
-        return text.split(STATUS_CLOSE, 1)[1].lstrip()
+    """A turn as the user sent it: the status block a project chat's turn carries taken off, or Conductor's."""
+    from vision.conductor import CLOSE, OPEN
+
+    for opens, closes in ((STATUS_OPEN, STATUS_CLOSE), (OPEN, CLOSE)):
+        if text.startswith(opens) and closes in text:
+            return text.split(closes, 1)[1].lstrip()
     return text
 
 

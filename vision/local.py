@@ -197,6 +197,7 @@ class LocalBrain:
         self._ep = _endpoint(self.provider, cfg)
         self.voice_mode = voice_mode
         self.task_mode = False
+        self.aside = False  # Conductor's: `vision -c` goes on with the last conversation somebody had, not with this one
         self.unattended = False  # a scout working with the user away: a call that asks first is skipped (toolrules.gate)
         self.session_id = session_id
         self.workdir = os.path.abspath(os.path.expanduser(cfg.workdir)) if cfg.workdir else os.getcwd()
@@ -245,7 +246,8 @@ class LocalBrain:
         SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
         (SESSIONS_DIR / f"{self.session_id}.json").write_text(
             json.dumps({"model": self.cfg.model, "at": time.time(), "messages": self._messages}, ensure_ascii=False), encoding="utf-8")
-        LAST_SESSION_FILE.write_text(json.dumps({"id": self.session_id, "model": self.cfg.model, "at": time.time()}), encoding="utf-8")
+        if not self.aside:
+            LAST_SESSION_FILE.write_text(json.dumps({"id": self.session_id, "model": self.cfg.model, "at": time.time()}), encoding="utf-8")
 
     def new_session(self) -> None:
         self.session_id = None

@@ -131,12 +131,13 @@ def closed(records: list[dict]) -> bool:
     return any(r.get("event") == "close" for r in records)
 
 
-def saved_chats(directory: Path | None = None) -> list[tuple[str, list[dict]]]:
+def saved_chats(directory: Path | None = None, only: str = "") -> list[tuple[str, list[dict]]]:
+    """The chats that weren't closed, with their records. `only`: that one, without reading the others."""
     root = directory or JOURNAL_DIR
     if not root.exists():
         return []
     chats = []
-    for path in root.glob("*.jsonl"):
+    for path in [root / f"{only}.jsonl"] if only else root.glob("*.jsonl"):
         # Scheduled runs create a new chat every time. Keep their journals on disk,
         # but stop opening old completed runs at every server startup.
         try:
@@ -476,10 +477,13 @@ def recover(records: list[dict], requeue: bool = False) -> dict:
                 limited = {"text": active["text"], "push_title": active["push_title"], "error": record["error"], "at": updated,
                            "begun": bool(active["partial"] or active["tools"] or active["agents"])}
             if active:
-                history.extend(turn_entries(active["text"], record.get("text") or active["partial"],
-                                            record.get("error") or "", active["partial"],
-                                            list(active["agents"].values()), active["steers"],
-                                            list(active["tools"].values())))
+                rows = turn_entries(active["text"], record.get("text") or active["partial"],
+                                    record.get("error") or "", active["partial"],
+                                    list(active["agents"].values()), active["steers"],
+                                    list(active["tools"].values()))
+                if record.get("cards") and (row := next((r for r in reversed(rows) if r["role"] == "assistant"), None)):
+                    row["cards"] = record["cards"]  # what a reply of Conductor's reported on, shown under it
+                history.extend(rows)
                 active = None
         elif kind == "model":
             from vision.models import provider_for

@@ -2,6 +2,7 @@
 // when this computer slept; and an agent's own page, opened from its chat. main.ts owns the connection and
 // hands frames in (onCrew, onScheduled, onSlept); this module keeps what it is told and draws it.
 
+import { mergeAgent } from "./http";
 import { icon } from "./icons";
 import { Json, el, markdown } from "./render";
 
@@ -91,7 +92,7 @@ export function whenAt(ts: number): string {
   return days <= 0 ? clock(ts) : `${then.toLocaleDateString([], days < 7 ? { weekday: "short" } : { month: "short", day: "numeric" })} ${clock(ts)}`;
 }
 
-function span(seconds: number): string {
+export function span(seconds: number): string {
   const m = Math.round(seconds / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min` : ""}`.trim();
 }
@@ -146,19 +147,22 @@ export function draw(box: HTMLElement) {
   lanes.append(scheduledSection());
 }
 
-/** A sleep that ended in the last twelve hours: say that work paused, so a stalled agent doesn't look stuck. */
-function sleepBanner(): HTMLElement | null {
+/** A sleep that ended in the last twelve hours: say that work paused, so a stalled agent doesn't look stuck. `brief` is
+ *  the panel beside Conductor's (activity.ts), about the computer it calls `who`. */
+export function sleepBanner(brief = false, who = "This computer", dismissed = redraw): HTMLElement | null {
   const now = Date.now() / 1000;
   const last = [...asleep].reverse().find((g) => g.to > now - 12 * 3600 && g.to - g.from > 300);
   if (!last || localStorage.getItem("sleep-seen") === String(last.to)) return null;
   const b = el("div", "sleep-banner");
   const text = el("div", "sleep-text");
-  text.append(el("b", "", `This computer was asleep from ${clock(last.from)} to ${clock(last.to)} (${span(last.to - last.from)}).`),
-    el("span", "", " Agents and scheduled tasks paused then and carried on when it woke. To keep them going around the clock, run Vision on a computer that stays on."));
+  text.append(el("b", "", `${who} was asleep from ${clock(last.from)} to ${clock(last.to)}${brief ? "" : ` (${span(last.to - last.from)})`}.`),
+    el("span", "", brief ? " Work paused then, and carried on when it woke."
+      : " Agents and scheduled tasks paused then and carried on when it woke. To keep them going around the clock, run Vision on a computer that stays on."));
   const x = el("button", "icon-btn");
   x.append(icon("X", 14));
   x.title = "Dismiss";
-  x.onclick = () => { localStorage.setItem("sleep-seen", String(last.to)); redraw(); };
+  x.setAttribute("aria-label", "Dismiss");
+  x.onclick = () => { localStorage.setItem("sleep-seen", String(last.to)); dismissed(); };
   b.append(icon("Moon", 16), text, x);
   return b;
 }
@@ -267,7 +271,8 @@ export async function finishAgent(chat: string, a: Json, what: "merge" | "close"
   host.changed();
   let ok = true;
   try {
-    await host.http("POST", `chats/${chat}/agents/${a.id}/${what}`, undefined, {});
+    const base = `chats/${chat}/agents/${a.id}`;
+    await (what === "merge" ? mergeAgent(host.http, base) : host.http("POST", `${base}/close`, undefined, {}));
     host.toast(`${what === "merge" ? "Merged" : "Closed"} “${a.title || "Agent"}”`);
   } catch (e) {
     ok = false;
@@ -368,13 +373,23 @@ export function onCrew() {
   page?.refresh();
 }
 
+/** The files a branch changes, each opening to its lines. */
 async function drawChanges(pane: HTMLElement, base: string) {
   const loading = el("div", "dim small pad", "Loading…");
   pane.append(loading);
-  const d = await host.http("GET", base + "/diff").catch(e => ({ error: String(e) }));
+  const d = await host.http("GET", base + "/diff").catch((e) => ({ error: noChanges(e) }));
   loading.remove();
-  if (d.files) pane.querySelector("summary")!.textContent = d.files.length + (d.files.length === 1 ? " file changed" : " files changed");
-  if (d.error) { pane.append(el("div", "dim small pad", /409|branch/.test(d.error) ? "It works in the folder itself, so there's no branch to compare." : d.error)); return; }
+  const sum = pane.querySelector("summary");
+  if (d.files && sum) sum.textContent = d.files.length + (d.files.length === 1 ? " file changed" : " files changed");
+  if (d.error) pane.append(el("div", "dim small pad", d.error)); else fillChanges(pane, base, d);
+}
+
+/** Why there are none to show. */
+export const noChanges = (e: unknown, say = String as (e: unknown) => string): string =>
+  (/^HTTP 409|no branch (to compare|of its own)/.test(String(e)) ? "It works in the folder itself, so there's no branch to compare." : say(e));
+
+/** `open`: with no more files than this, they start open. */
+export function fillChanges(pane: HTMLElement, base: string, d: Json, open = 0, say = String as (e: unknown) => string) {
   pane.append(el("div", "dim small pad", `${d.commits} commit${d.commits === 1 ? "" : "s"} on top of ${d.base || "the folder's branch"}`));
   for (const f of d.files ?? []) {
     const file = el("details", "change-file") as HTMLDetailsElement;
@@ -397,9 +412,10 @@ async function drawChanges(pane: HTMLElement, base: string) {
           pre.append(row);
         }
         file.append(pre);
-      } catch (e) { host.toast(String(e)); }
+      } catch (e) { host.toast(say(e)); }
     });
     pane.append(file);
+    file.open = d.files.length <= open;
   }
   if (d.more) pane.append(el("div", "dim small pad", `and ${d.more} more file${d.more === 1 ? "" : "s"}`));
 }
