@@ -301,6 +301,7 @@ try {
 
   await first.evaluate('(() => { const data = new DataTransfer(); data.items.add(new File(["browser upload"], "browser-note.txt", {type:"text/plain"})); const input=document.querySelector("#file"); input.files=data.files; input.dispatchEvent(new Event("change", {bubbles:true})); })()');
   await until(async () => (await (await fetch(sites.second + "/__state", { headers: { Authorization: "Bearer second-key" } })).json()).uploads.some((f) => f.name === "browser-note.txt"), "file upload");
+  await first.wait('document.querySelector("#attachments .attachment") && !document.querySelector("#attachments .uploading")', "the page has heard that it arrived");  // a message waits for its files
   await message(first, "With a file");
   await first.wait('document.querySelector("#transcript").textContent.includes("Second heard: With a file")');
   const state = await (await fetch(sites.second + "/__state", { headers: { Authorization: "Bearer second-key" } })).json();
