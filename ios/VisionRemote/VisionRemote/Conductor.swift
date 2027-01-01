@@ -71,9 +71,15 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
     var later: Bool
     /// On a card: how it ended ("Merged", "Answered: Follow the phone"); "" while it is open. "Merging" is no ending yet.
     var settled: String
+    /// Whose it is, the machine and the name to show; "" both while Conductor knows only the computer it lives on.
+    var machine: String
+    var computer: String
+    /// Its computer can't be reached now: nothing of it can be merged, stopped or looked at until it is back.
+    var away: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, kind, place, title, state, line, chat, agent, mine, began, at, next, model, files, text, options, later, settled
+        case machine, computer, away
         case chatTitle = "chat_title"
     }
 
@@ -98,12 +104,19 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
         options = c.lenient(.options, [])
         later = c.lenient(.later, false)
         settled = c.lenient(.settled, "")
+        machine = c.lenient(.machine, "")
+        computer = c.lenient(.computer, "")
+        away = c.lenient(.away, false)
     }
 
-    /// "Website: Login bug".
+    /// "Website: Login bug", and with several computers whose it is: "Website · Mac mini: Login bug".
     var headline: String {
-        if place.isEmpty { return title.isEmpty ? chatTitle : title }
-        return title.isEmpty || title == place ? place : "\(place): \(title)"
+        let whose = computer.isEmpty ? "" : " · \(computer)"
+        if place.isEmpty {
+            // A question or a reminder about no project is of no computer in particular.
+            return (title.isEmpty ? chatTitle : title) + (kind == .job || kind == .chat ? whose : "")
+        }
+        return title.isEmpty || title == place ? place + whose : "\(place)\(whose): \(title)"
     }
 
     /// The same on its open card. A question about no job has its own first words for a title, and they are right under it
@@ -112,7 +125,7 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
         guard kind == .question, agent.isEmpty, !title.isEmpty else { return headline }
         let words = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         guard words.hasPrefix(title.hasSuffix("…") ? String(title.dropLast()) : title) else { return headline }
-        return place.isEmpty ? "A question for you" : place
+        return place.isEmpty ? "A question for you" : computer.isEmpty ? place : "\(place) · \(computer)"
     }
 
     var needsYou: Bool { [.merge, .question, .failed, .asking].contains(state) }
@@ -139,7 +152,8 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
 
     /// The worker it is about, whichever chat started it: what Merge and See the changes act on.
     var worker: ConductorJobRef? {
-        agent.isEmpty || chat.isEmpty ? nil : ConductorJobRef(chat: chat, agent: agent, place: place, title: kind == .job ? title : "")
+        agent.isEmpty || chat.isEmpty ? nil : ConductorJobRef(chat: chat, agent: agent, place: place, title: kind == .job ? title : "",
+                                                                     machine: machine, computer: computer)
     }
 
     /// The same for a job of Conductor's own, which opens to its page; another chat's opens that chat.
@@ -151,6 +165,55 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
 
 /// Everything going on (`hello.conductor`, `GET /conductor` and the `conductor` frame).
 struct ConductorState: Equatable, Decodable {
+    /// The computer Conductor lives on: one for all the user's computers, whichever of them the app is connected to.
+    struct Home: Equatable, Decodable {
+        var machine: String
+        var name: String
+        /// It is the one the app is connected to.
+        var here: Bool
+        /// False while the connected computer can't reach it: everything else here is then as it was last known.
+        var online: Bool
+
+        enum CodingKeys: String, CodingKey { case machine, name, here, online }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            machine = c.lenient(.machine, "")
+            name = c.lenient(.name, "")
+            here = c.lenient(.here, true)
+            online = c.lenient(.online, true)
+        }
+    }
+
+    /// One of the computers it works on.
+    struct Computer: Equatable, Decodable, Identifiable {
+        var machine: String
+        var name: String
+        var home: Bool
+        var online: Bool
+        /// Why it can't be used right now, a sentence ready to show; "" when all is well.
+        var trouble: String
+        /// How many projects it has there.
+        var places: Int
+        var id: String { machine }
+
+        enum CodingKeys: String, CodingKey { case machine, name, home, online, trouble, places }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            machine = c.lenient(.machine, "")
+            name = c.lenient(.name, "")
+            home = c.lenient(.home, false)
+            online = c.lenient(.online, true)
+            trouble = c.lenient(.trouble, "")
+            places = c.lenient(.places, 0)
+        }
+    }
+
+    /// Nil from a Vision too old to share its Conductor: each computer has its own then, and nothing offers to link them.
+    var home: Home?
+    /// Every computer it works on, the one it lives on first; empty while that is the only one.
+    var computers: [Computer]
     var chat: String
     var needs: [ConductorItem]
     var working: [ConductorItem]
@@ -165,10 +228,12 @@ struct ConductorState: Equatable, Decodable {
         let working: Int?
     }
 
-    enum CodingKeys: String, CodingKey { case chat, needs, working, background, done, counts }
+    enum CodingKeys: String, CodingKey { case home, computers, chat, needs, working, background, done, counts }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        home = c.lenient(.home)
+        computers = c.lenient(.computers, []).filter { !$0.machine.isEmpty }
         chat = try c.decode(String.self, forKey: .chat)
         func list(_ key: CodingKeys) -> [ConductorItem] { c.lenient(key, []).filter { !$0.id.isEmpty } }
         needs = list(.needs)
@@ -196,6 +261,21 @@ struct ConductorState: Equatable, Decodable {
 
     var isEmpty: Bool { needs.isEmpty && working.isEmpty && background.isEmpty && done.isEmpty }
 
+    /// One Conductor for several computers.
+    var isShared: Bool { !computers.isEmpty }
+
+    /// The same Conductor is there on that computer too.
+    func works(on machine: String?) -> Bool {
+        guard let machine, !machine.isEmpty else { return false }
+        return computers.contains { $0.machine == machine }
+    }
+
+    /// The name of the computer it lives on while that one can't be reached; nil when all is well.
+    var unreachable: String? {
+        guard let home, !home.online else { return nil }
+        return home.name.isEmpty ? "The other computer" : home.name
+    }
+
     /// Everything at work has run out of usage: when it goes on (0: not known). Nil while anything still runs.
     var pausedUntil: Double? {
         guard !working.isEmpty, working.allSatisfy({ $0.state == .usage }) else { return nil }
@@ -209,6 +289,12 @@ struct ConductorJobRef: Hashable {
     let agent: String
     var place = ""
     var title = ""
+    /// The computer it runs on, as an item has it: "" both while there is only one.
+    var machine = ""
+    var computer = ""
+
+    /// "Website · Mac mini", or as much of it as there is.
+    var whereabouts: String { [place, computer].filter { !$0.isEmpty }.joined(separator: " · ") }
 
     /// Its id in the computer's lists.
     var item: String { "job:\(chat)/\(agent)" }
@@ -219,6 +305,8 @@ enum ConductorPage: Hashable {
     case job(ConductorJobRef)
     case changes(ConductorJobRef)
     case file(ConductorJobRef, WorkDiff.File)
+    /// Which computers Conductor works on.
+    case computers
 }
 
 /// A worker in full (GET /chats/{chat}/agents/{agent}): its brief, its steps and what it came back with.
@@ -407,6 +495,8 @@ struct StepLog: Equatable {
     @Published private(set) var settled: [String: Mark] = [:]
     /// The Activity sheet, up while this is set.
     @Published var sheet: ConductorSheet?
+    /// Linking or unlinking a computer, and how the last try ended. Kept here so leaving its page doesn't lose it.
+    @Published var linking: ConductorLinking?
 
     struct Mark: Equatable {
         let words: String
@@ -441,6 +531,38 @@ struct StepLog: Equatable {
         refused = [:]
         settled = [:]
         sheet = nil
+    }
+
+    /// The app goes to another computer this same Conductor works on: what it shows stays, until that one says hello.
+    func move(to machine: String?) {
+        guard var new = state, var home = new.home else { return }
+        home.here = home.machine == machine
+        home.online = home.here || home.online
+        new.home = home
+        if new != state { state = new }
+    }
+
+    /// The computers as linking or unlinking one left them, ahead of the list that says so. `machine`: the one in use.
+    func take(computers: [ConductorState.Computer], on machine: String?) {
+        guard var new = state else { return }
+        // None: the one in use was let go, and has its own Conductor again.
+        let lives = computers.first(where: \.home) ?? new.computers.first { $0.machine == machine }
+        if let lives, var home = new.home {
+            home.machine = lives.machine
+            home.name = lives.name
+            home.here = lives.machine == machine
+            home.online = home.here || lives.online
+            new.home = home
+        }
+        new.computers = computers
+        if new != state { state = new }
+    }
+
+    /// The job's computer can't be reached now.
+    func isAway(_ job: ConductorJobRef) -> Bool { state?.item(job.item)?.away ?? isAway(job.machine) }
+
+    private func isAway(_ machine: String) -> Bool {
+        state?.computers.first { $0.machine == machine }.map { !$0.online } ?? false
     }
 
     /// A button was tapped. False while the last one is still at it.
@@ -481,6 +603,7 @@ struct StepLog: Equatable {
         guard !card.isSettled else { return card }
         let live = state?.item(card.id)
         var item = live ?? card
+        if live == nil { item.away = isAway(card.machine) }   // the card has it as it was when the reply was written
         if let mark = settled[card.id] {
             item.settled = mark.words
         } else if live == nil, state != nil, card.needsYou {
@@ -509,14 +632,58 @@ struct ConductorSheet: Identifiable {
     var path: [ConductorPage] = []
 }
 
+/// Linking one of the user's computers, or letting it go.
+enum ConductorLinking: Equatable {
+    /// At it, with the words beside the spinner.
+    case working(String)
+    /// Done: what came along, a line for each computer.
+    case done([String])
+    /// A sentence to show as it is. `again`: it was a link, which can be tried again.
+    case failed(String, again: Bool)
+
+    var isWorking: Bool { if case .working = self { true } else { false } }
+}
+
+/// What came along with a computer that was linked.
+struct ConductorAdded: Equatable, Decodable {
+    var name: String
+    var places: Int
+    var decisions: Int
+    var jobs: Int
+    var questions: Int
+
+    enum CodingKeys: String, CodingKey { case name, places, decisions, jobs, questions }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = c.lenient(.name, "")
+        places = c.lenient(.places, 0)
+        decisions = c.lenient(.decisions, 0)
+        jobs = c.lenient(.jobs, 0)
+        questions = c.lenient(.questions, 0)
+    }
+
+    /// "12 projects and 3 decisions from Mac mini".
+    func words(name fallback: String) -> String {
+        let name = name.isEmpty ? fallback : name
+        let parts = [(places, "project"), (decisions, "decision"), (jobs, "job"), (questions, "question")]
+            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+        return parts.isEmpty ? "\(name) has joined" : "\(parts.formatted(.list(type: .and))) from \(name)"
+    }
+}
+
 // MARK: - words
 
 enum ConductorWords {
     static func needs(_ n: Int) -> String { n == 1 ? "1 needs you" : "\(n) need you" }
 
+    /// Said where nothing can be asked of it, as the computer says it to a message that can't be passed on.
+    static func away(_ name: String) -> String { "\(name) can't be reached right now, and Conductor is there." }
+
     /// The quiet line under its name in the drawer.
     static func glance(_ state: ConductorState?) -> String {
         guard let state else { return "" }
+        if let name = state.unreachable { return "\(name) can't be reached" }
         if let until = state.pausedUntil { return until > 0 ? "Paused until \(when(until))" : "Paused" }
         if state.workingCount > 0 { return "\(state.workingCount) working" }
         if state.needsCount > 0, let first = state.needs.first { return first.headline }
@@ -576,6 +743,7 @@ enum ConductorWords {
     static func explain(_ error: Error) -> String {
         if case ClientError.http(let code, let detail) = error {
             if code == 404 { return "That's gone from the computer." }
+            if code == 503, detail.hasSuffix(".") { return detail }   // a computer's name opens it, written as its user does
             if code != 401, !detail.isEmpty { return sentence(detail) }
         }
         if error is URLError { return "Couldn't reach the computer. Try again in a moment." }

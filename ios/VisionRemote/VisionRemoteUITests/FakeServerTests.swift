@@ -3574,6 +3574,319 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(rows.count, 1, "the PC's isn't listed from here either")
     }
 
+    /// The Mac mini paired beside the computer in use, and no other an earlier test may have left (`<5b5d>` is an empty list).
+    private func alsoPaired(_ mac: URL) -> [String] {
+        ["-savedConnections", "<5b5d>", "--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"]
+    }
+
+    private let pc: [String: Any] = ["machine": "aaaa1111", "computer": "PC"]
+    private let mini: [String: Any] = ["machine": "bbbb2222", "computer": "Mac mini"]
+
+    /// The two fakes as computers of one Conductor, which lives on the PC: the scene of the PC, or of the Mac mini.
+    private func sharedScene(onMac: Bool = false, pcOnline: Bool = true, macOnline: Bool = true, _ changes: [String: Any] = [:],
+                             board: [String: Any] = [:], cards: [[String: Any]]? = nil) -> [String: Any] {
+        let home: [String: Any] = ["machine": "aaaa1111", "name": "PC", "here": !onMac, "online": pcOnline]
+        let computers: [[String: Any]] = [
+            ["machine": "aaaa1111", "name": "PC", "home": true, "online": pcOnline, "trouble": pcOnline ? "" : "PC can't be reached right now.", "places": 2],
+            ["machine": "bbbb2222", "name": "Mac mini", "home": false, "online": macOnline,
+             "trouble": macOnline ? "" : "Mac mini can't be reached right now.", "places": 1],
+        ]
+        let named: [String: Any] = ["name": onMac ? "Mac mini" : "PC", "machine": onMac ? "bbbb2222" : "aaaa1111"]
+        let shared: [String: Any] = ["home": home, "computers": computers]
+        return conductorScene(named.merging(changes) { $1 }, board: shared.merging(board) { $1 }, cards: cards)
+    }
+
+    /// A Conductor that works on its own computer only and could be linked to others.
+    private func aloneScene(_ name: String, _ machine: String, _ changes: [String: Any] = [:]) -> [String: Any] {
+        let home: [String: Any] = ["machine": machine, "name": name, "here": true, "online": true]
+        let named: [String: Any] = ["name": name, "machine": machine]
+        return conductorScene(named.merging(changes) { $1 }, board: ["home": home, "computers": []])
+    }
+
+    private func openAddresses(_ app: XCUIApplication) {
+        onScreen(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'PC'")), timeout: 10).tap()
+        XCTAssertTrue(app.navigationBars["Addresses"].waitForExistence(timeout: 5))
+    }
+
+    /// One Conductor for two computers: its row belongs to neither, its lists say whose a thing is, and the chat of a job on
+    /// the other computer opens there, where the same Conductor is. A computer the app isn't paired with is named.
+    func testOneConductorNamesTheComputersAndOpensTheirChats() throws {
+        let mac = try secondComputer()
+        let now = Date().timeIntervalSince1970
+        let merge: [String: Any] = ["id": "job:k0/a1", "place": "Website", "title": "Login bug", "state": "merge", "at": now - 60,
+                                    "line": "The form was sent twice."]
+        let watering: [String: Any] = ["id": "job:m1/b1", "place": "Garden", "title": "Watering plan", "state": "working", "began": now - 60,
+                                       "line": "Reading the notes", "chat_title": "Garden plan"]
+        let sorting: [String: Any] = ["id": "job:s1/c1", "place": "Photos", "title": "Sort by year", "state": "working", "began": now - 90,
+                                      "line": "Reading the folders", "chat_title": "Photo library", "machine": "cccc3333", "computer": "Studio"]
+        let board: [String: Any] = ["needs": [merge.merging(pc) { $1 }], "working": [watering.merging(mini) { $1 }, sorting], "background": [], "done": []]
+        try call("_scene", sharedScene(board: board, cards: [merge.merging(pc) { $1 }]))
+        let garden: [String: Any] = [
+            "chats": [["chat": "k0", "title": "Conductor", "conductor": true, "pinned": true, "busy": false, "history_id": "h0"],
+                      ["chat": "m1", "title": "Garden plan", "busy": false, "history_id": "m1", "updated": 3]],
+            "history": ["k0": [["role": "user", "text": "How is the garden?"], ["role": "assistant", "text": "The watering plan is on its way."]],
+                        "m1": [["role": "user", "text": "Plan it"], ["role": "assistant", "text": "Beans at the back."]]],
+            "agents": [:],
+        ]
+        try call("_scene", sharedScene(onMac: true, garden, board: board), on: mac)
+        let app = launch(["--no-push", "-activeChatID", "k0"] + alsoPaired(mac))
+        XCTAssertTrue(conductorCard(app, "Website · PC: Login bug").waitForExistence(timeout: 10), "a card says whose it is")
+        let strip = app.buttons["conductor-strip"]
+        XCTAssertTrue(waitUntilHittable(strip))
+        strip.tap()
+        let there = inSight(app, containing: "Watering plan")
+        XCTAssertTrue(there.label.contains("Garden · Mac mini"), "so does a row: \(there.label)")
+        XCTAssertFalse(app.descendants(matching: .any)["conductor-offer"].exists, "they are linked already")
+        shoot(app, "conductor-two-computers")
+
+        inSight(app, containing: "Sort by year").tap()
+        XCTAssertTrue(text(app, containing: "That chat is on Studio. Add Studio in Settings to open it here.").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Activity"].waitForNonExistence(timeout: 5))
+
+        XCTAssertTrue(waitUntilHittable(strip))
+        strip.tap()
+        inSight(app, containing: "Watering plan").tap()
+        XCTAssertTrue(text(app, containing: "Beans at the back.").waitForExistence(timeout: 15), "on the Mac, with that chat open")
+        app.buttons["Chats"].tap()
+        let row = app.buttons["conductor-row"]
+        XCTAssertTrue(waitUntilHittable(row))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'")).count, 1, "the same one, not a second")
+        XCTAssertFalse(row.label.contains("Mac mini") || row.label.contains("PC"), "which is no computer's own: \(row.label)")
+        row.tap()
+        XCTAssertTrue(text(app, containing: "The watering plan is on its way.").waitForExistence(timeout: 10), "its chat, read from the Mac")
+    }
+
+    /// The app goes to the other computer with Conductor on screen: it stays there. Let go, that computer has a Conductor of
+    /// its own again, which takes its place on screen.
+    func testConductorStaysOnScreenAsTheAppChangesComputers() throws {
+        let mac = try secondComputer()
+        try call("_scene", sharedScene())
+        try call("_scene", sharedScene(onMac: true), on: mac)
+        let app = launch(["--no-push", "-activeChatID", "k0", "--open", "settings"] + alsoPaired(mac))
+        openAddresses(app)
+        inSight(app, containing: "Mac mini").tap()
+        XCTAssertTrue(button(app, containing: "PC").waitForExistence(timeout: 5), "the Mac is in use, and the PC can be picked")
+        app.navigationBars["Addresses"].buttons.firstMatch.tap()
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]), "still on Conductor")
+        XCTAssertTrue(text(app, containing: "The login bug is fixed and ready.").exists)
+
+        // As the real one does it: the list names another chat first, then everything is told anew.
+        let own: [String: Any] = ["type": "conductor", "chat": "k9", "home": ["machine": "bbbb2222", "name": "Mac mini", "here": true, "online": true],
+                                  "computers": [], "needs": [], "working": [], "background": [], "done": []]
+        try call("_push", own, on: mac)
+        let changes: [String: Any] = ["chats": [["chat": "k9", "title": "Conductor", "conductor": true, "pinned": true, "busy": false, "history_id": "m9"]],
+                                      "history": ["k9": [["role": "user", "text": "Hello again"], ["role": "assistant", "text": "Back on the Mac alone."]]], "agents": [:]]
+        var alone = aloneScene("Mac mini", "bbbb2222", changes)
+        alone["conductor"] = own
+        try call("_scene", alone, on: mac)
+        try call("_push", ["type": "hello"], on: mac)
+        XCTAssertTrue(text(app, containing: "Back on the Mac alone.").waitForExistence(timeout: 10), "its own Conductor, where the other was")
+        app.buttons["Chats"].tap()
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-row"]))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'")).count, 1)
+    }
+
+    /// From the offer in Activity: what it means is said before anything is sent, a computer that is too old or won't yet
+    /// says so and can be tried again, and then what joined is named.
+    func testComputersAreLinkedFromTheOfferInActivity() throws {
+        let mac = try secondComputer()
+        let why = "Mac mini runs a job for Conductor. Let it finish first."
+        try call("_scene", aloneScene("PC", "aaaa1111", ["joins": ["machine": "bbbb2222", "places": 12, "decisions": 3], "refuse": ["link": why]]))
+        try call("_scene", conductorScene(["name": "Mac mini", "machine": "bbbb2222"]), on: mac)   // a Vision from before this
+        let app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        app.buttons["conductor-strip"].tap()
+        XCTAssertTrue(text(app, containing: "Let Conductor work on Mac mini too").waitForExistence(timeout: 5))
+        shoot(app, "conductor-offer")
+        app.buttons["Set it up"].tap()
+
+        let agreed = app.staticTexts["conductor-agreement"]
+        XCTAssertTrue(agreed.waitForExistence(timeout: 5))
+        XCTAssertTrue(agreed.label.hasPrefix("Conductor on PC can then start work, run commands and read files on Mac mini"), agreed.label)
+        let link = app.buttons["conductor-link"]
+        XCTAssertEqual(link.label, "Link Mac mini")
+        shoot(app, "conductor-link")
+        XCTAssertTrue(try sent("_conductor_link").isEmpty, "nothing before the user says so")
+        link.tap()
+        XCTAssertTrue(anything(app, containing: "Update Vision on Mac mini first.").waitForExistence(timeout: 10))
+        XCTAssertTrue(try sent("_conductor_link").isEmpty)
+
+        try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
+        XCTAssertEqual(link.label, "Try again")
+        link.tap()
+        XCTAssertTrue(anything(app, containing: why).waitForExistence(timeout: 10), "the computer's own words")
+        shoot(app, "conductor-link-refused")
+        link.tap()
+        XCTAssertTrue(anything(app, containing: "12 projects and 3 decisions from Mac mini").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Unlink Mac mini"].waitForExistence(timeout: 5), "and it is one of its computers")
+        shoot(app, "conductor-linked")
+        let asked = try sent("_conductor_link")
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(asked.last?["token"] as? String, "fake")
+        XCTAssertEqual(asked.last?["name"] as? String, "Mac mini")
+        XCTAssertEqual(asked.last?["urls"] as? [String], ["https://mac-mini.example", "http://192.0.2.7:8787"], "none that only works on the Mac itself")
+
+        app.navigationBars["Computers"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Let Conductor work on Mac mini too"].exists, "nothing left to offer")
+    }
+
+    /// From Settings, with Conductor to live on the other computer: that one is asked, with the key of the one in use.
+    func testComputersAreLinkedFromSettingsOnTheOtherOne() throws {
+        let mac = try secondComputer()
+        try call("_scene", aloneScene("PC", "aaaa1111"))
+        try call("_scene", aloneScene("Mac mini", "bbbb2222", ["joins": ["machine": "aaaa1111", "places": 2]]), on: mac)
+        let app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
+        openAddresses(app)
+        let row = app.buttons["conductor-computers"]
+        XCTAssertTrue(waitUntilHittable(row))
+        row.tap()
+        XCTAssertTrue(text(app, containing: "Where should Conductor live?").waitForExistence(timeout: 5))
+        XCTAssertTrue(onScreen(app.buttons.matching(NSPredicate(format: "label == 'PC'"))).isSelected, "the one in use, unless another is picked")
+        onScreen(app.buttons.matching(NSPredicate(format: "label == 'Mac mini'"))).tap()
+        let agreed = app.staticTexts["conductor-agreement"]
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'Conductor on Mac mini can then start work, run commands and read files on PC'"), evaluatedWith: agreed)
+        waitForExpectations(timeout: 5)
+        shoot(app, "conductor-settings")
+        app.buttons["conductor-link"].tap()
+        XCTAssertTrue(anything(app, containing: "2 projects from PC").waitForExistence(timeout: 10))
+        let asked = (try call("_frames", on: mac) as? [[String: Any]] ?? []).first { $0["type"] as? String == "_conductor_link" }
+        XCTAssertEqual(asked?["name"] as? String, "PC")
+        XCTAssertEqual(asked?["token"] as? String, "fake")
+        XCTAssertTrue(try sent("_conductor_link").isEmpty, "not asked of the one in use")
+    }
+
+    /// A computer is let go: asked once, a refusal says why, and then each has its own again.
+    func testAComputerIsUnlinked() throws {
+        let mac = try secondComputer()
+        try call("_scene", sharedScene(["refuse": ["unlink": "Mac mini is just merging something. Try again when it is done."]]))
+        try call("_scene", sharedScene(onMac: true), on: mac)
+        let app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
+        openAddresses(app)
+        let row = app.buttons["conductor-computers"]
+        XCTAssertTrue(waitUntilHittable(row))
+        XCTAssertTrue(row.label.contains("Works on PC and Mac mini"), row.label)
+        row.tap()
+        func unlink() {
+            app.buttons["Unlink Mac mini"].tap()
+            let asks = app.alerts["Unlink Mac mini?"]
+            XCTAssertTrue(asks.waitForExistence(timeout: 5))
+            asks.buttons["Unlink"].tap()
+        }
+        XCTAssertTrue(app.buttons["Unlink Mac mini"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Unlink PC"].exists, "Conductor lives there")
+        shoot(app, "conductor-computers")
+        unlink()
+        XCTAssertTrue(anything(app, containing: "Mac mini is just merging something. Try again when it is done.").waitForExistence(timeout: 10))
+        unlink()
+        XCTAssertTrue(text(app, containing: "Where should Conductor live?").waitForExistence(timeout: 10))
+        XCTAssertEqual(try sent("_conductor_unlink").compactMap { $0["machine"] as? String }, ["bbbb2222", "bbbb2222"])
+    }
+
+    /// What is on a computer that is off: its buttons are off too and it says why. A job that hasn't begun there can be closed.
+    func testAJobOnAComputerThatIsOffWaitsForIt() throws {
+        let now = Date().timeIntervalSince1970
+        let away: [String: Any] = mini.merging(["away": true]) { $1 }
+        let merge: [String: Any] = ["id": "job:k0/a1", "place": "Website", "title": "Login bug", "state": "merge", "at": now - 60,
+                                    "line": "Ready to merge once Mac mini is back", "files": ["n": 2, "added": 18, "removed": 4]].merging(away) { $1 }
+        let waits: [String: Any] = ["id": "job:k0/a2", "place": "Notes", "title": "Faster search", "state": "queued", "began": now - 60,
+                                    "line": "Waits for Mac mini to be back"].merging(away) { $1 }
+        let agents: [String: Any] = ["k0/a2": ["title": "Faster search", "state": "working", "queued": true, "task": "Make search answer as you type."]]
+        try call("_scene", sharedScene(macOnline: false, ["agents": agents], board: ["needs": [merge], "working": [waits], "background": [], "done": []], cards: [merge]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = conductorCard(app, "Website · Mac mini: Login bug")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertFalse(card.buttons["Merge"].isEnabled)
+        XCTAssertFalse(card.buttons["See the changes"].isEnabled)
+        XCTAssertTrue(card.buttons["Not yet"].isEnabled, "that is between the user and Conductor")
+        XCTAssertTrue(anything(app, containing: "Ready to merge once Mac mini is back").exists)
+        shoot(app, "conductor-away-card")
+
+        app.buttons["conductor-strip"].tap()
+        let row = inSight(app, containing: "Faster search")
+        XCTAssertTrue(row.label.contains("Waits for Mac mini to be back"), row.label)
+        shoot(app, "conductor-away-activity")
+        row.tap()
+        let close = app.buttons["Close the job"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Stop"].exists && app.buttons["Stop"].isHittable, "it isn't at work, so there is nothing to stop")
+        XCTAssertFalse(app.descendants(matching: .any)["conductor-tell"].firstMatch.isEnabled, "nobody there to tell")
+        shoot(app, "conductor-away-job")
+        close.tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_agent_close" }?["agent"] as? String, "a2")
+    }
+
+    /// Conductor lives on a computer the one in use can't reach: the row and the chat say so, and a message stays in the
+    /// composer. Once it is back, so is the chat.
+    func testConductorSaysThatItsComputerCannotBeReached() throws {
+        let words = "Mac mini can't be reached right now, and Conductor is there."
+        func home(_ online: Bool) -> [String: Any] {
+            let it: [String: Any] = ["machine": "bbbb2222", "name": "Mac mini", "here": false, "online": online]
+            let computers: [[String: Any]] = [["machine": "bbbb2222", "name": "Mac mini", "home": true, "online": online, "trouble": "", "places": 1],
+                                              ["machine": "aaaa1111", "name": "PC", "home": false, "online": true, "trouble": "", "places": 2]]
+            return ["home": it, "computers": computers]
+        }
+        try call("_scene", conductorScene(["name": "PC", "machine": "aaaa1111"], board: home(false)))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(app.descendants(matching: .any)["conductor-away-bar"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(anything(app, containing: words).exists)
+        let input = app.textViews["messageInput"]
+        input.tap()
+        input.typeText("How far are you?")
+        app.buttons["Send"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(input.value as? String, "How far are you?", "kept for when it can be sent")
+        XCTAssertNil(try frame(timeout: 1) { ($0["text"] as? String)?.contains("How far") ?? false })
+        input.clearText()
+        shoot(app, "conductor-unreachable")
+        app.buttons["Chats"].tap()
+        let row = app.buttons["conductor-row"]
+        XCTAssertTrue(waitUntilHittable(row))
+        XCTAssertTrue(row.label.contains("Mac mini can't be reached") && !row.label.contains("need"), row.label)
+        shoot(app, "conductor-unreachable-row")
+        row.tap()
+
+        var back = home(true)
+        back["type"] = "conductor"
+        try call("_push", back)
+        XCTAssertTrue(app.descendants(matching: .any)["conductor-away-bar"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(text(app, containing: "The login bug is fixed and ready.").waitForExistence(timeout: 10), "read as soon as it can be")
+    }
+
+    /// The offer is put away once and for all. A Vision from before this is never offered anything, in Activity or Settings.
+    func testTheOfferToLinkIsPutAwayAndAnOlderVisionHasNone() throws {
+        let mac = try secondComputer()
+        func activity(_ app: XCUIApplication) {
+            XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+            app.buttons["conductor-strip"].tap()
+            XCTAssertTrue(app.staticTexts["Working"].waitForExistence(timeout: 5))
+        }
+        let offer = "Let Conductor work on Mac mini too"
+        try call("_scene", aloneScene("PC", "aaaa1111"))
+        try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
+        var app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
+        activity(app)
+        XCTAssertTrue(text(app, containing: offer).waitForExistence(timeout: 5))
+        app.buttons["Don't offer this again"].tap()
+        XCTAssertTrue(text(app, containing: offer).waitForNonExistence(timeout: 5))
+        app.terminate()
+        app = launch(["--no-push", "-activeChatID", "k0"] + alsoPaired(mac))
+        activity(app)
+        XCTAssertFalse(text(app, containing: offer).exists, "for good")
+        app.terminate()
+
+        try call("_scene", conductorScene(["name": "PC", "machine": "aaaa1111"]))
+        app = launch(["--no-push", "-activeChatID", "k0", "--offer-linking"] + alsoPaired(mac))
+        activity(app)
+        XCTAssertFalse(text(app, containing: offer).exists)
+        app.terminate()
+        app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
+        openAddresses(app)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(app.buttons["conductor-computers"].exists)
+    }
+
     /// A Vision from before Conductor: no row, no strip, no switch, and everything else as it was.
     func testAVisionWithoutConductorShowsNoneOfIt() throws {
         try call("_scene", ["chats": [["chat": "c2", "title": "Footer ideas", "busy": false, "history_id": "h2"]],
