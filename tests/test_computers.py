@@ -532,14 +532,18 @@ class JobTests(_Two):
             await self.until(lambda: self.there(home).places)
             await self.cut(home, far)
             t = await self.start(home, f"studio:{self.shop}", "Shelf", "Build the shelf")
+            works = threading.Event()
+            self.workers = [FakeWorker(works, DONE)]  # at it until it has been told: nothing reaches one that is just stopping
             entered, gate = self.held("_start_it", after=True)
             self.wire.up = True
             self.there(home).try_now()
             await self.until(entered.is_set)
             more = asyncio.create_task(self.do(home.crews.tell, home.conductor.chat, t["id"], "In oak"))
+            await self.until(lambda: self.built and self.built[0].prompts)
             await asyncio.sleep(0.1)
             gate.set()
             await more
+            works.set()
             await self.until(lambda: "In oak" in json.dumps([w.prompts for w in self.built]), "it never heard of it")
             self.assertEqual(len(far.crews.agents(far.conductor.chat)), 1)
         self.run_async(go())

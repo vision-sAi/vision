@@ -79,7 +79,10 @@ def _path_matches(path: str, spec: str, workdir: str) -> bool:
         return False
     full = os.path.abspath(os.path.join(workdir or os.getcwd(), os.path.expanduser(path)))
     candidates = {path, full, os.path.basename(full)}
-    rel = os.path.relpath(full, workdir or os.getcwd())
+    try:
+        rel = os.path.relpath(full, workdir or os.getcwd())
+    except ValueError:  # another drive, on Windows
+        rel = ".."
     if not rel.startswith(".."):
         candidates.update({rel, "./" + rel})
     spec = spec[2:] if spec.startswith("./") else spec
