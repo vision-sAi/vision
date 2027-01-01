@@ -686,13 +686,13 @@
       } },
       { check: "a login can be added where the provider takes several, and only there", fn: () => document.querySelectorAll(".set-body .acct-add").length === 2 },
       { click: ".set-nav-item[data-page=chats]" },
-      { wait: 250, click: ".set-body .set-row .chip-btn" },
-      { wait: 250, click: "#popover .model-list:not([hidden]) .login-row" },
-      { wait: 150, check: "New chats picks the account with the model: the menu's login row opens the provider's accounts", fn: () => document.querySelectorAll("#popover .login-picker .login-item").length >= 2
-        && document.querySelector("#popover .login-back").textContent.includes("for new chats") },
-      { run: () => document.querySelectorAll("#popover .login-picker .login-item")[1].click() },
+      { wait: 250, check: "New chats has an Account row under Model: the model's provider's accounts, emails starred", fn: () => {
+        const rows = [...document.querySelectorAll(".set-body .set-row")], pick = document.querySelector(".set-body .acct-start");
+        return rows[1].textContent.startsWith("Account") && !!rows[1].querySelector(".order-mark.logo") && pick.value === "main" && pick.options.length === 3
+          && pick.options[0].textContent === "do********* · Max" && !document.querySelector(".set-body").textContent.includes("@");
+      } },
+      { run: () => { const pick = document.querySelector(".set-body .acct-start"); pick.value = "w1"; pick.dispatchEvent(new Event("change")); } },
       { wait: 200, check: "picking one makes it the one new chats start on", fn: () => window.__http.find((r) => r.method === "POST" && r.path === "accounts/default")?.body.account === "w1" },
-      { run: () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) },
       { click: ".set-nav-item[data-page=accounts]" },
       { wait: 250, run: () => {} },
       { click: ".set-body .acct-add" },
