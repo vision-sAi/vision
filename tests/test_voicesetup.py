@@ -189,6 +189,32 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(restarts, [1])
         save.assert_called_once_with(True)
 
+    def test_an_app_updates_vision_and_a_restart_waits_for_it(self):
+        from fastapi.testclient import TestClient
+
+        from vision import selfupdate
+        from vision.server import create_app
+
+        hub, restarts = self.hub(), []
+        hub.exec_restart = lambda: restarts.append(1)
+        client, auth = TestClient(create_app(hub)), {"Authorization": "Bearer token"}
+        self.assertEqual(client.post("/update").status_code, 401)
+        with patch.object(selfupdate, "installed", return_value=False):
+            self.assertIsNone(hub.hello()["server_update"])
+            self.assertEqual(client.post("/update", headers=auth).status_code, 409)
+        with patch.object(selfupdate, "installed", return_value=True), patch.object(hub.upgrade, "_run"), \
+                patch("vision.server.write_restart_marker"):
+            hub.voice_setup.state = "installing"
+            self.assertEqual(client.post("/update", headers=auth).status_code, 409)
+            hub.voice_setup.state = ""
+            self.assertEqual(client.post("/update", headers=auth).json()["state"], "installing")
+            self.assertEqual(hub.hello()["server_update"]["state"], "installing")
+            hub.request_restart("vision restart")
+            self.assertEqual(restarts, [])
+            hub.upgrade.state = "restarting"
+            hub.upgrade_done()
+        self.assertEqual(restarts, [1])
+
     def test_a_failed_setup_restarts_nothing_by_itself(self):
         hub, restarts = self.hub(), []
         hub.exec_restart = lambda: restarts.append(1)

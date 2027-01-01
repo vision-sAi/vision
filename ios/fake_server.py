@@ -10,6 +10,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "diffs": {thread: {commits, files: [{path, added, removed}…], patches: {path: text}}},
                 "activity": {project: [event…]} (a project may carry scout, mood, leash, checkin; status "archived": a retired one),
                 "protocol": n or null, "update": "what to run", "shell": bool, "voice_on": bool, "read_aloud": bool,
+                "server_update": {state, detail, error} (hello's; POST /update begins one; None: can't be updated from an app),
                 "voice_setup": {state, …} (GET/POST /voice/setup; None: a Vision from before it),
                 "transcribe": bool, "heard": "the words POST /transcribe answers",
                 "compact": bool (hello's "compact": a `compact` frame plays a compaction out, as the server shows one),
@@ -97,6 +98,7 @@ async def set_scene(request: Request) -> dict:
     scene["thread_history"] = body.get("thread_history") or {}  # thread id → its conversation [{role, text}]
     scene["protocol"] = body.get("protocol", PROTOCOL)  # None: a Vision from before the number
     scene["update"] = body.get("update")  # what to run on the computer when a newer Vision is out
+    scene["server_update"] = body.get("server_update")  # None: it can't be updated from an app
     scene["name"] = body.get("name", "")  # hello's "name": what the app lists this computer under
     scene["machine"] = body.get("machine", "")  # hello's "machine": its id, which notifications name
     scene["continue"] = body.get("continue", False)  # hello's "continue": takes a chat from another computer
@@ -258,6 +260,29 @@ async def voice_warm(request: Request) -> dict:
     scene["voice_warm"] = bool(body.get("on"))
     await _send_all({"type": "voice_warm", "on": scene["voice_warm"]})
     return {"on": scene["voice_warm"]}
+
+
+@app.post("/update")
+async def update_start() -> dict:
+    """Begins it; the test moves it on with /_server_update."""
+    frames.append({"type": "_update"})
+    return await set_server_update(_Body({"state": "installing", "detail": "", "error": ""}))
+
+
+@app.post("/_server_update")
+async def set_server_update(request: Request) -> dict:
+    """The update's state from now on, sent to the apps. `restart`: every app is cut off instead, and finds the
+    new state, and no update waiting, when it reconnects."""
+    body = await request.json()
+    cut = body.pop("restart", False)
+    scene["server_update"] = body
+    if cut:
+        scene["update"] = None
+        for ws in list(sockets):
+            await ws.close()
+    else:
+        await _send_all({"type": "server_update", **body})
+    return body
 
 
 @app.get("/voice/setup")
@@ -1436,7 +1461,7 @@ async def ws(websocket: WebSocket) -> None:
         crews = scene.get("agents") or {}
         chats_now = [{**c, "crew": [a for key, a in crews.items() if key.startswith(f"{c.get('chat')}/") and not a.get("gone")]} if crews else c
                      for c in scene["chats"]]
-        hello = {"type": "hello", "chats": chats_now, "update": scene.get("update"),
+        hello = {"type": "hello", "chats": chats_now, "update": scene.get("update"), "server_update": scene.get("server_update"),
                  "projects": [_counted(p) for p in _live()]}
         if scene.get("shell"):
             hello["shell"] = True

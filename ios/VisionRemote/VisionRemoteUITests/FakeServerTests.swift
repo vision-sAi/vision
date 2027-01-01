@@ -2477,6 +2477,38 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["An update is ready for your computer"].waitForNonExistence(timeout: 10))
     }
 
+    /// A computer that can update itself gets a button in place of the command; the row follows it through the
+    /// restart, and goes once the computer is back on the new version.
+    func testTheComputerIsUpdatedFromSettings() throws {
+        try call("_scene", ["chats": [], "update": "vision upgrade", "server_update": ["state": "", "detail": "", "error": ""]])
+        let app = launch(["--open", "settings"])
+        XCTAssertTrue(app.buttons["updateServer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(text(app, containing: "vision upgrade").exists)
+        shoot(app, "server-update-offered")
+        app.buttons["updateServer"].tap()
+        XCTAssertNotNil(try frame { $0["type"] as? String == "_update" })
+        XCTAssertTrue(app.staticTexts["Updating Vision"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["updateServer"].exists)
+        shoot(app, "server-update-installing")
+
+        try call("_server_update", ["state": "restarting", "detail": "", "error": ""])
+        XCTAssertTrue(app.staticTexts["Restarting Vision"].waitForExistence(timeout: 5))
+        shoot(app, "server-update-restarting")
+        try call("_server_update", ["state": "", "detail": "", "error": "", "restart": true])
+        XCTAssertTrue(app.staticTexts["Restarting Vision"].waitForNonExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["updateServer"].exists)
+    }
+
+    func testAFailedUpdateSaysWhyAndCanBeTriedAgain() throws {
+        // The code may already be the new one, so no update waits any more: the failure still shows.
+        try call("_scene", ["chats": [], "server_update": ["state": "failed", "detail": "", "error": "Setup failed. The disk is full."]])
+        let app = launch(["--open", "settings"])
+        XCTAssertTrue(text(app, containing: "The disk is full").waitForExistence(timeout: 10))
+        shoot(app, "server-update-failed")
+        app.buttons["Try again"].tap()
+        XCTAssertTrue(app.staticTexts["Updating Vision"].waitForExistence(timeout: 5))
+    }
+
     /// Settings shows what the Vision runs for speech in the server's own words, problems included.
     func testSettingsShowsTheServersSpeechStatus() throws {
         try call("_scene", ["chats": [], "status": [

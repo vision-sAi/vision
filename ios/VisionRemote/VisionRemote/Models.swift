@@ -1234,6 +1234,12 @@ enum Staleness: Equatable {
         }
     }
 
+    /// `detail` where the computer's Vision can be updated from here.
+    var updatable: String {
+        let restarts = "Vision restarts once every reply has finished."
+        return breaks ? "This app is newer than it, so some things here won't work. \(restarts)" : restarts
+    }
+
     /// As markdown, so each command reads as one. `how` is the whole command, restart included; a
     /// Vision too old to say how gets both ways.
     private static func steps(_ how: String?) -> String {
@@ -1252,6 +1258,24 @@ enum Staleness: Equatable {
         case .update: "An update is ready for your computer. Settings says how to get it."
         }
     }
+}
+
+/// How an update of the computer's Vision, started from an app, is going (hello's "server_update" and the frames of
+/// that name; vision/selfupdate.py, Upgrade). `state`: "" (none), installing, restarting or failed.
+struct ServerUpdate: Equatable {
+    var state: String
+    var detail: String
+    var error: String
+
+    /// nil from a Vision that can't be updated from here: an older one, or a working checkout.
+    init?(_ any: Any?) {
+        guard let d = any as? [String: Any], let state = d["state"] as? String else { return nil }
+        self.state = state
+        detail = d["detail"] as? String ?? ""
+        error = d["error"] as? String ?? ""
+    }
+
+    var underway: Bool { state == "installing" || state == "restarting" }
 }
 
 struct Hello: Decodable {

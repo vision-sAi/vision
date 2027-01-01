@@ -33,21 +33,7 @@ struct SettingsView: View {
                     }
                 }
 
-                if client.connection == .online, let drift = client.staleness {
-                    Section {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(drift.title)
-                                Text(.init(drift.detail))   // as markdown, so the command reads as one
-                                    .themeFont(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: drift.breaks ? "exclamationmark.triangle" : "arrow.down.circle")
-                                .foregroundStyle(drift.breaks ? Color.orange : Color.blue)
-                        }
-                    }
-                }
+                UpdateSection()
 
                 Section {
                     NavigationLink {
@@ -239,6 +225,70 @@ struct SettingsView: View {
         default:
             return error.localizedDescription
         }
+    }
+}
+
+/// What is out of date, and the way to put it right: a button where the computer's Vision can update itself, else
+/// what to run there. An update under way stays through the restart, while the phone is cut off from it.
+private struct UpdateSection: View {
+    @EnvironmentObject private var client: VisionClient
+    @State private var asking = false
+
+    var body: some View {
+        let update = client.serverUpdate
+        if let update, update.underway {
+            Section {
+                row(update.state == "restarting" ? "Restarting Vision" : "Updating Vision",
+                    update.state == "restarting"
+                    ? "The update is in. Vision restarts once every reply has finished, and this phone reconnects by itself."
+                    : "You can close the app: the computer carries on.") { ProgressView() }
+            }
+        } else if client.connection == .online {
+            if let update, update.state == "failed" {
+                Section {
+                    row("The update didn't finish", verbatim: update.error) {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                    button("Try again")
+                }
+            } else if let drift = client.staleness {
+                Section {
+                    row(drift.title, update != nil && drift != .app ? drift.updatable : drift.detail) {
+                        Image(systemName: drift.breaks ? "exclamationmark.triangle" : "arrow.down.circle")
+                            .foregroundStyle(drift.breaks ? Color.orange : Color.blue)
+                    }
+                    if update != nil, drift != .app { button("Update") }
+                }
+            }
+        }
+    }
+
+    /// `detail` is markdown, so a command in it reads as one; `verbatim` is the computer's own words.
+    private func row(_ title: String, _ detail: String = "", verbatim: String? = nil, @ViewBuilder icon: () -> some View) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                (verbatim.map { Text(verbatim: $0) } ?? Text(.init(detail)))
+                    .themeFont(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } icon: { icon() }
+    }
+
+    private func button(_ title: String) -> some View {
+        Button {
+            asking = true
+            Task {
+                defer { asking = false }
+                do { try await client.updateServer() } catch ClientError.http(409, let why) { client.toast = why } catch {
+                    client.toast = SettingsView.explain(error)
+                }
+            }
+        } label: {
+            Text(title).fontWeight(.semibold).frame(maxWidth: .infinity)
+        }
+        .disabled(asking)
+        .accessibilityIdentifier("updateServer")
     }
 }
 

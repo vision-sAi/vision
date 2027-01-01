@@ -2,6 +2,7 @@
 to turn a missing dependency into an install hint before anything heavy has imported."""
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -23,6 +24,14 @@ def _path(p: Path) -> str:
         return shlex.quote(str(p))
     quoted = shlex.quote(str(rel))
     return f"~/{rel}" if quoted == str(rel) else shlex.quote(str(p))
+
+
+def installer_env() -> dict:
+    """The environment for an installer `vision serve` runs for an app. A service starts with a bare PATH: uv's
+    folder, and Homebrew's on a Mac, are added."""
+    extra = [str(Path.home() / ".local" / "bin")] + ([] if WINDOWS else ["/opt/homebrew/bin", "/usr/local/bin"])
+    return {**os.environ, "PATH": os.pathsep.join([os.environ.get("PATH", ""), *extra]),
+            "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1", "COLUMNS": "200"}
 
 
 def voice_backend() -> str | None:

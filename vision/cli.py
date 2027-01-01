@@ -5231,7 +5231,7 @@ def service_status():
 
 
 @app.command()
-def upgrade():
+def upgrade(then_restart: bool = typer.Option(True, "--restart/--no-restart", hidden=True)):
     """Update Vision from where it was installed, then restart `vision serve` on the new code."""
     from vision import selfupdate
     from vision.remote import running_server
@@ -5257,6 +5257,9 @@ def upgrade():
         console.print("[err]The installer failed[/err]; the running Vision is unchanged.")
         raise typer.Exit(done.returncode)
     selfupdate.forget()
+    if not then_restart:  # `vision serve` runs this for an app, and restarts itself
+        console.print("Updated.")
+        return
     if running_server() is None:
         console.print("Updated. `vision serve` isn't running, so there is nothing to restart.")
         return
