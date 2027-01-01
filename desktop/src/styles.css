@@ -1560,9 +1560,6 @@ svg.icon.leaving { position: absolute; opacity: 0; pointer-events: none; }
 .secret [role=button], .secret-text[role=button] { cursor: pointer; }
 .secret:not(.shown) .secret-text[role=button]:hover { filter: blur(3px); }
 .secret [role=button]:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 1px; }
-.secret-eye { display: grid; place-items: center; flex: none; width: 20px; height: 20px; margin: -2px 0; border-radius: 6px; color: var(--dim); }
-.secret-eye:hover { background: var(--line-strong); color: var(--text); }
-.menu-item .secret-eye svg.icon { visibility: visible; width: 13px; height: 13px; color: inherit; }
 .chip-btn.start-btn { max-width: 400px; gap: 7px; }
 .start-btn .secret:not(.shown) { max-width: 96px; }
 .start-btn .order-mark { flex: none; width: 16px; height: 16px; border-radius: 5px; font-size: 10px; }

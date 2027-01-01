@@ -1877,7 +1877,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     const ic = el("span", "login-ic");
     ic.append(icon(a.kind === "key" ? "KeyRound" : "User", 14));
     const text = el("span", "menu-text");
-    text.append(accountName(String(a.label ?? a.id), "", true));
+    text.append(accountName(String(a.label ?? a.id)));
     if (a.plan) text.append(el("span", "menu-sub", a.plan));
     row.append(ic, text);
     if (open) {
@@ -1961,7 +1961,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
       const ic = el("span", "login-ic");
       ic.append(icon(a.kind === "key" ? "KeyRound" : "User", 14));
       const text = el("span", "menu-text");
-      text.append(accountName(String(a.label ?? a.id), "", true));
+      text.append(accountName(String(a.label ?? a.id)));
       const sub = [a.plan, a.default ? "default" : ""].filter(Boolean).join(" · ");
       if (sub) text.append(el("span", "menu-sub", sub));
       b.append(ic, text, icon("Check", 16));

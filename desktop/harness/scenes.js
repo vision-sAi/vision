@@ -950,9 +950,9 @@
       { wait: 250, click: "#popover .model-list:not([hidden]) .login-row" },
       { wait: 150, check: "its menu's login row opens the accounts, emails blurred there too", fn: () => document.querySelectorAll("#popover .login-picker .login-item").length === 4
         && document.querySelector("#popover .login-back").textContent.includes("for new chats") && document.querySelectorAll("#popover .secret").length === 2 && !document.querySelector("#popover .secret.shown") },
-      { run: () => document.querySelectorAll("#popover .secret-eye")[1].click() },
-      { wait: 50, check: "the eye shows that one email and picks nothing", fn: () => document.querySelectorAll("#popover .secret.shown").length === 1 && !window.__http.some((r) => r.path === "accounts/default") },
-      { run: () => document.querySelectorAll("#popover .secret-eye")[1].click() },
+      { run: () => document.querySelectorAll("#popover .secret-text")[1].click() },
+      { wait: 50, check: "a click on an email there shows it and picks nothing", fn: () => document.querySelectorAll("#popover .secret.shown").length === 1 && !window.__http.some((r) => r.path === "accounts/default") },
+      { run: () => document.querySelectorAll("#popover .secret-text")[1].click() },
       { run: () => document.querySelectorAll("#popover .login-picker .login-item")[1].click() },
       { wait: 200, check: "picking one makes it the one new chats start on, and the button names it", fn: () => window.__http.find((r) => r.method === "POST" && r.path === "accounts/default")?.body.account === "w1"
         && document.querySelector(".start-plan").textContent === "· Pro" },
