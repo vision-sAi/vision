@@ -1608,7 +1608,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     const text = el("span", "menu-text");
     const next = can && mode === "default" ? whenout.nextPlan(o.view.rows ?? [], o.provider, o.account) : undefined;
     text.append(el("span", "", "When usage runs out"),
-      next ? whenout.nextLine(next, "Switch to ")
+      next ? whenout.nextLine(next, "Switch to ", o.view.plans ?? [])
         : el("span", "menu-sub", !can ? whenout.NO_PLAN : mode === "custom" ? "Switch, in my own order" : whenout.WORDS[mode]));
     row.append(ic, text);
     if (can) {
@@ -1634,7 +1634,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
         const text = el("span", "menu-text");
         text.append(el("span", "", whenout.WORDS[m]));
         const next = m === "default" ? whenout.nextPlan(o.view.rows ?? [], o.provider, o.account) : undefined;
-        if (next) text.append(whenout.nextLine(next, "next: "));
+        if (next) text.append(whenout.nextLine(next, "next: ", o.view.plans ?? []));
         b.append(text, icon("Check", 16));
         b.onclick = (ev) => {
           ev.stopPropagation();

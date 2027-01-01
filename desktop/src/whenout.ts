@@ -47,11 +47,21 @@ export function marked(provider: string, label: string): [HTMLElement, string] {
   return [mark, cut >= 0 ? label.slice(cut + 3) : label];
 }
 
+/** What a plan is called on screen: its kind ("Pro", "Max"), never the login's email, which a shared or streamed
+ * screen would give away. Two plans of one kind at one maker are told apart by the start of the login alone. */
+export function planName(plan: Json, plans: Json[]): string {
+  const who = marked(plan.provider, String(plan.label ?? plan.provider))[1];
+  if (plan.bills) return who;
+  const short = who.includes("@") ? who.slice(0, 2) + "…" : who;
+  if (!plan.plan) return short;
+  const twins = plans.filter((p) => p.provider === plan.provider && !p.bills && (p.plan || "") === plan.plan).length > 1;
+  return twins ? `${plan.plan} · ${short}` : plan.plan;
+}
+
 /** "next" and the plan it is, as one quiet line: mark, then login. */
-export function nextLine(plan: Json, lead: string): HTMLElement {
+export function nextLine(plan: Json, lead: string, plans: Json[]): HTMLElement {
   const line = el("span", "menu-sub out-next");
-  const [mark, who] = marked(plan.provider, String(plan.label ?? plan.provider));
-  line.append(lead, mark, who);
+  line.append(lead, marked(plan.provider, String(plan.label ?? plan.provider))[0], planName(plan, plans));
   return line;
 }
 
@@ -93,11 +103,9 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
       const name = el("div", "order-name");
       // The provider is its maker's own mark; the words beside it are the login.
       const full = String(plan.label ?? r.provider);
-      const [mark, who] = marked(r.provider, full);
-      const label = el("span", "order-label", who);
-      label.title = full;
+      const mark = marked(r.provider, full)[0];
+      const label = el("span", "order-label", planName(plan, view.plans ?? []));
       name.append(el("span", "order-n", String(i + 1)), mark, label);
-      if (plan.plan) name.append(el("span", "acct-tag", plan.plan));
       if (plan.bills) {
         const bills = el("span", "acct-tag bills", "Bills you");
         bills.title = "An API key is paid for by the token, on top of any plan";
