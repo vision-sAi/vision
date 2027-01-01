@@ -602,7 +602,13 @@
 
     // Settings › Accounts: each provider's logins and keys, the one new chats start on ticked, and the box any key goes in.
     // When usage runs out: one switch in Settings with the order of plans under it, and a chat's own choice in its model menu.
-    "when-out": { ...base, http: { "GET accounts": { signing_in: [], providers: [] }, ...ORDER_HTTP() }, steps: [
+    "when-out": { ...base, http: { "GET accounts": { signing_in: [], providers: [
+      { provider: "claude", label: "Claude", can_add: { login: true, key: true }, accounts: [
+        { id: "main", provider: "claude", kind: "login", label: "dom@example.com", plan: "Max", default: true, usage: null },
+        { id: "w1", provider: "claude", kind: "login", label: "dom@work.example", plan: "Pro", default: false, usage: null },
+        { id: "k1", provider: "claude", kind: "key", label: "API key ····4f2a", plan: "Pay per use", default: false, usage: null }] },
+      { provider: "codex", label: "Codex", can_add: { login: true, key: false }, accounts: [
+        { id: "main", provider: "codex", kind: "login", label: "dom@example.com", plan: "Plus", default: true, usage: null }] }] }, ...ORDER_HTTP() }, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=accounts]" },
       { wait: 250, check: "off, it is one switch and nothing more", fn: () => { const box = document.querySelector(".when-out"); return !!box && box.querySelector(".when-out-switch").textContent.startsWith("Use another account when usage runs out") && !box.querySelector(".toggle").classList.contains("on") && !box.querySelector(".order-list"); } },
