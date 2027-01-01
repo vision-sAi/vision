@@ -5,6 +5,7 @@
 import { mergeAgent } from "./http";
 import { icon } from "./icons";
 import { Json, el, markdown } from "./render";
+import { SessionPage, follow, sessionPage, talkView, wholeSession } from "./session";
 
 export interface AgentsHost {
   origin: () => [string, string | null];
@@ -284,8 +285,8 @@ export async function finishAgent(chat: string, a: Json, what: "merge" | "close"
   return ok;
 }
 
-/** A chat's agent in full: what it was asked, its steps, its result and the files it changed. What to do next is said
- *  to the chat, so there's no message box here. */
+/** A chat's agent in full: what it was asked, its session while it works, its result and the files it changed, with all of
+ *  its session a click away then. What to do next is said to the chat, so there's no message box here. */
 export function openAgent(chat: string, id: string) {
   page?.close();
   const first = crewOf(chat, id);
@@ -298,8 +299,8 @@ export function openAgent(chat: string, id: string) {
   const titles = el("div", "thread-titles"), status = el("div", "dim small"), actions = el("div", "thread-actions");
   titles.append(el("h2", "", first.title || "Agent"), status);
   head.append(back, titles, actions);
-  const body = el("div", "thread-body"), asked = el("div", "thread-history"), progress = el("div", "thread-progress"), result = el("div", "thread-result");
-  body.append(asked, progress, result);
+  const body = el("div", "thread-body"), asked = el("div", "thread-history"), progress = el("div", "thread-progress"), result = el("div", "thread-result"), whole = wholeSession(() => openWhole());
+  body.append(asked, progress, result, whole);
   box.append(head, body);
   document.getElementById("main")!.append(box);
   const task = el("div", "thread-request");
@@ -308,8 +309,20 @@ export function openAgent(chat: string, id: string) {
   // The card has the start of what it was asked; here is all of it.
   host.http("GET", `chats/${chat}/agents/${id}`).then((full) => { if (full?.task && box.isConnected) task.replaceChildren(markdown(full.task)); }).catch(() => {});
 
+  const base = `chats/${chat}/agents/${id}`, say = () => "It can't be loaded right now. It shows here once it can.";
+  const talk = follow({ http: host.http, base, on: () => box.isConnected && !deep, offline: () => offline, changed: onNews }), view = talkView(talk, body, { asked: "", say });
+  let deep: SessionPage | undefined;  // all of it, over this page
+  function onNews() { if (box.isConnected) refresh(); }  // (an answer may come once the page is closed)
+  const atIt = (a?: Json) => a?.state === "working" && !crewWaits(a) && !offline;
+  function openWhole() {
+    deep = sessionPage({ http: host.http, base, title: [first!.title || "Agent"], label: `Session: ${first!.title || "Agent"}`, asked: "What it was asked for", say, offline: () => offline, changed: onNews,
+      stand: () => { const a = crewOf(chat, id); return { atIt: atIt(a), key: a?.state ?? "", sub: status.textContent ?? "", status: offline ? "Reconnecting…" : atIt(a) ? "Working…" : a ? crewWaits(a) : "" }; },
+      closed: () => { deep = undefined; whole.focus(); } });
+    deep.refresh();
+  }
+
   const timer = window.setInterval(() => showStatus(crewOf(chat, id)), 1000);
-  const close = () => { clearInterval(timer); box.remove(); page = undefined; };
+  const close = () => { deep?.close(); clearInterval(timer); view.end(); box.remove(); page = undefined; };
   back.onclick = close;
   box.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   function showStatus(a?: Json) {
@@ -330,8 +343,16 @@ export function openAgent(chat: string, id: string) {
     const a = crewOf(chat, id);
     if (!a) { close(); return; } // put away, or the next message took it off the card
     showStatus(a);
+    deep?.refresh();
+    talk.sync(atIt(a), a.state);
+    const working = a.state === "working", plain = talk.can === false || (!talk.can && (!!talk.error || offline));  // a Vision that can't tell what happens in there
+    whole.hidden = working || !talk.can || !talk.rows.length;
+    if (working && !plain) {
+      if (!view.box.isConnected) progress.replaceChildren(view.box);
+      view.draw(offline ? "Reconnecting…" : atIt(a) ? "Working…" : crewWaits(a), atIt(a));
+    }
     const busy = crewBusy(chat, a), no = crewRefused(chat, a);
-    const sig = JSON.stringify([a.state, a.steps, a.summary, a.error, a.note, a.merged, a.to_merge, busy, no]);
+    const sig = JSON.stringify([a.state, plain && a.steps, a.summary, a.error, a.note, a.merged, a.to_merge, busy, no]);
     if (sig === previous) return;
     previous = sig;
     actions.replaceChildren();
@@ -342,11 +363,12 @@ export function openAgent(chat: string, id: string) {
       put.onclick = () => finishAgent(chat, a, "close");
       actions.append(put, merge);
     }
-    progress.replaceChildren();
-    if (a.state === "working") for (const s of a.steps ?? []) progress.append(el("div", "dim", String(s)[0].toUpperCase() + String(s).slice(1)));
+    if (!working && view.box.isConnected) body.scrollTop = 0;  // it is done: on to what it reports
+    if (!working || plain) progress.replaceChildren();
+    if (working && plain) for (const s of a.steps ?? []) progress.append(el("div", "dim", String(s)[0].toUpperCase() + String(s).slice(1)));
     const open = result.querySelector("details")?.open;
     result.replaceChildren();
-    if (a.state === "working") return;
+    if (working) return;
     if (no) result.append(el("div", "reply-error", no));
     if (a.error) result.append(el("div", a.state === "stopped" ? "dim" : "reply-error", a.error));
     if (a.summary && a.summary !== a.error) result.append(markdown(a.summary));
@@ -356,7 +378,7 @@ export function openAgent(chat: string, id: string) {
     if (mergeable(a)) {
       const files = document.createElement("details");
       files.append(el("summary", "dim", "File changes"));
-      files.ontoggle = () => { if (files.open && files.childElementCount === 1) drawChanges(files, `chats/${chat}/agents/${id}`); };
+      files.ontoggle = () => { if (files.open && files.childElementCount === 1) drawChanges(files, base); };
       files.open = !!open;
       result.append(files);
     }

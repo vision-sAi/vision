@@ -2804,7 +2804,7 @@ private struct FoundFlash: View {
 
 /// A view of no size inside the transcript's content, which can picture the scroll view it sits in as it last drew
 /// on screen: what a chat switch fades out from.
-private struct TranscriptShotter: UIViewRepresentable {
+struct TranscriptShotter: UIViewRepresentable {
     final class Box {
         /// Every transcript's marker, held weakly: across a switch the old chat's and the new one's are both alive
         /// for a moment and either may report in last, so the one on screen is picked when a picture is wanted.

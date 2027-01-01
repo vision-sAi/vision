@@ -30,6 +30,8 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "joins": {machine, name, places, decisions, jobs, questions} (the computer POST /conductor/computers links next),
                 "pairing": {url, local, name} (GET /pairing; some made-up addresses unless given),
                 "agents": {"<chat>/<agent>": agent (task, steps, result, question: vision/crew.py agent_full)} (its chat's crew too),
+                "worklogs": {"<chat>/<agent>": {"rows": [{role, text, tools}…], "older": "its computer's name"}} (GET …/session, as
+                vision/worklog.py answers it; an agent without one: a Vision from before it, 405),
                 "places": [{"name": …}] (GET /conductor/places),
                 "refuse": {action: "why not"} (the next answer, dismiss, later, cancel, merge, tell, stop, close, link or unlink: a
                 409, once)}
@@ -45,6 +47,7 @@ app makes that a test checks (push/register, chats/continue, chats/{id}/note) la
                                                                      then on; of a `hello` the type is enough)
   POST /_merged {"agent": "<chat>/<agent>", "why": "…"}              end a merge the scene began with (an agent that is `merging`): refused, or done without a why
   POST /_history {"chat": id, "rows": [item…]}                       add rows to a chat's history, telling no app
+  POST /_worklog {"agent": "<chat>/<agent>", "rows": [row…], "last": row}   its worker says and does more: rows added, or the last one as it is now
   GET  /_frames                                                      every frame the app sent, oldest first
 Everything else answers the way the app expects enough of for the screen to draw (history, uploads).
 """
@@ -130,6 +133,7 @@ async def set_scene(request: Request) -> dict:
     scene["scheduled"] = body.get("scheduled") or []  # GET /scheduled's tasks
     scene["permissions"] = body.get("permissions")  # GET /permissions' rules; None: a Vision from before them
     scene["agents"] = {key: _agent(key, a) for key, a in (body.get("agents") or {}).items()}  # before the list, which names them
+    scene["worklogs"] = {key: _worklog(log) for key, log in (body.get("worklogs") or {}).items()}
     scene["ended"] = {}  # question id → how it ended, for the cards about it
     board = body.get("conductor")  # None: a Vision from before Conductor, or one with it turned off
     scene["home"] = (board or {}).get("home")  # before the items, which say whose they are with it; None: a Vision from before that
@@ -1291,6 +1295,40 @@ async def watch_delete(wid: str) -> JSONResponse:
 async def agent_one(cid: str, aid: str) -> JSONResponse:
     agent = scene.get("agents", {}).get(f"{cid}/{aid}")
     return not_found() if agent is None else JSONResponse(agent)
+
+
+def _worklog(log: dict) -> dict:
+    """A scene's session, its rows numbered and each changed once."""
+    return {"session": "s1", "older": "", **log, "rows": [_work_row(n, n + 1, row) for n, row in enumerate(log.get("rows") or [])]}
+
+
+def _work_row(n: int, rev: int, row: dict) -> dict:
+    calls = [{"type": "tool", "id": f"w{n}-{i}", "name": "Bash", "detail": "", "done": True, "is_error": False, "output": "", "at": 0, **call}
+             for i, call in enumerate(row.get("tools") or [])]
+    return {"role": "assistant", "text": "", "at": 0, **row, "n": n, "rev": rev, "tools": calls}
+
+
+@app.post("/_worklog")
+async def more_work(request: Request) -> dict:
+    body = await request.json()
+    rows = scene["worklogs"][body["agent"]]["rows"]
+    rev = max((r["rev"] for r in rows), default=0) + 1
+    if last := body.get("last"):
+        rows[-1] = _work_row(len(rows) - 1, rev, last)
+    for row in body.get("rows") or []:
+        rows.append(_work_row(len(rows), rev, row))
+    return {"ok": True}
+
+
+@app.get("/chats/{cid}/agents/{aid}/session")
+async def agent_session(cid: str, aid: str, limit: int = 30, since: int | None = None, before: int | None = None) -> JSONResponse:
+    log = scene.get("worklogs", {}).get(f"{cid}/{aid}")
+    if log is None:
+        return JSONResponse({"detail": "Method Not Allowed"}, status_code=405)  # what a path that only takes a POST answers
+    rows = log["rows"]
+    picked = [r for r in rows if r["rev"] > since] if since is not None else rows if before is None else rows[:before]
+    return JSONResponse({"rows": picked[-limit:], "total": len(rows), "rev": max((r["rev"] for r in rows), default=0), "session": log["session"],
+                         "working": (scene["agents"].get(f"{cid}/{aid}") or {}).get("state") == "working", **({"older": log["older"]} if log["older"] else {})})
 
 
 @app.get("/chats/{cid}/agents/{aid}/diff")

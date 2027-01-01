@@ -3204,6 +3204,111 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Changes"].waitForNonExistence(timeout: 8), "back where it was opened from")
     }
 
+    /// What the worker on "Faster search" has said and done so far.
+    private let searchWork: [[String: Any]] = [
+        ["role": "user", "text": "Make search answer as you type."],
+        ["text": "I'll look at how search works **today** first.",
+         "tools": [["name": "Read", "detail": "web/search.py"], ["name": "Read", "detail": "web/index.py"], ["name": "Grep", "detail": "def rank"]]],
+        ["text": "Each letter starts a whole new search. I'm making it wait until you pause.",
+         "tools": [["name": "Edit", "detail": "web/search.py", "diff": [["old": 12, "new": 12, "lines": ["-    search(text)", "+    later(search, text)"]]]],
+                   ["name": "Bash", "detail": "Run the search tests", "output": "12 passed in 0.8s"],
+                   ["name": "Bash", "detail": "Time a search over 5,000 notes", "done": false]]],
+    ]
+
+    /// A job's page says what its worker is doing in its own words, with what it runs under them, and follows it. The whole
+    /// session is a tap away: each call opens to what came back, it goes on live, and it takes a word to the worker too.
+    func testAConductorJobsSessionIsReadAsItWorks() throws {
+        try call("_scene", conductorScene(["worklogs": ["k0/a2": ["rows": searchWork]]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        app.buttons["conductor-strip"].tap()
+        inSight(app, containing: "Faster search").tap()
+        let steps = app.descendants(matching: .any)["conductor-steps"].firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: 8))
+        XCTAssertTrue(anything(app, containing: "I'll look at how search works today first.").exists, "its own words")
+        XCTAssertTrue(anything(app, containing: "I'm making it wait until you pause.").exists)
+        XCTAssertTrue(anything(app, containing: "Timing a search over 5,000 notes").exists, "what it runs now")
+        shoot(app, "conductor-doing")
+
+        var now = searchWork[2]
+        var calls = now["tools"] as? [[String: Any]] ?? []
+        calls[2]["done"] = true
+        now["tools"] = calls
+        try call("_worklog", ["agent": "k0/a2", "last": now, "rows": [["text": "Fast enough. Last, the empty list.", "tools": [["name": "Read", "detail": "web/empty.html", "done": false]]]]])
+        XCTAssertTrue(anything(app, containing: "Fast enough. Last, the empty list.").waitForExistence(timeout: 6), "as it goes on")
+
+        named(app, "See the whole session").tap()
+        XCTAssertTrue(app.navigationBars["Faster search"].waitForExistence(timeout: 5))
+        XCTAssertTrue(anything(app, containing: "What Conductor asked for").waitForExistence(timeout: 5))
+        XCTAssertTrue(anything(app, containing: "Edited search.py").exists, "what it changed (its lines are in the picture)")
+        shoot(app, "conductor-session")
+        try call("_worklog", ["agent": "k0/a2", "rows": [["text": "All of it works now."]]])
+        XCTAssertTrue(anything(app, containing: "All of it works now.").waitForExistence(timeout: 6))
+
+        let tell = app.descendants(matching: .any)["conductor-tell"].firstMatch
+        tell.tap()
+        tell.typeText("Leave the old index alone")
+        onScreen(app.buttons.matching(NSPredicate(format: "label == 'Send'"))).tap()
+        XCTAssertEqual(try frame { $0["type"] as? String == "_agent_tell" }?["text"] as? String, "Leave the old index alone")
+        XCTAssertTrue(anything(app, containing: "It takes this in at its next step").waitForExistence(timeout: 5))
+        try call("_worklog", ["agent": "k0/a2", "rows": [["role": "user", "text": "Leave the old index alone"], ["text": "The old index stays."]]])
+        XCTAssertTrue(anything(app, containing: "The old index stays.").waitForExistence(timeout: 6))
+        XCTAssertFalse(anything(app, containing: "It takes this in at its next step").exists, "it has")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'Leave the old index alone'")).count, 1)
+    }
+
+    /// A long session opens at its end. What came before it is fetched as one scrolls up to it, and nothing that comes in
+    /// pulls one away from what one is reading.
+    func testAConductorSessionGoesBackToItsStart() throws {
+        let rows: [[String: Any]] = [["role": "user", "text": "Make search answer as you type."]] + (1...69).map {
+            ["text": "Part \($0) of the work.", "tools": [["name": "Bash", "detail": "Check note \($0)", "output": "fine"]]]
+        }
+        try call("_scene", conductorScene(["worklogs": ["k0/a2": ["rows": rows]]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        app.buttons["conductor-strip"].tap()
+        inSight(app, containing: "Faster search").tap()
+        named(app, "See the whole session").tap()
+        XCTAssertTrue(waitUntilHittable(anything(app, containing: "Part 69 of the work.")), "its end first")
+        XCTAssertFalse(app.buttons["To the end"].exists, "it is there")
+        app.swipeDown()
+        XCTAssertTrue(waitUntilHittable(app.buttons["To the end"]))
+        let reading = (40...69).reversed().map { anything(app, containing: "Part \($0) of the work.") }.first { $0.isHittable }!
+        let was = reading.frame.minY
+        try call("_worklog", ["agent": "k0/a2", "rows": [["text": "Part 70 of the work."]]])
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertEqual(reading.frame.minY, was, accuracy: 2, "what is being read stays put")
+        // A swipe brings in the rows before, and the ones being read stay there: none is skipped on the way up.
+        let fortieth = anything(app, containing: "Part 40 of the work."), thirtyninth = anything(app, containing: "Part 39 of the work.")
+        for _ in 0..<12 where !fortieth.isHittable { app.swipeDown() }
+        XCTAssertTrue(fortieth.isHittable, "the first row it had")
+        for _ in 0..<2 where !(thirtyninth.exists && thirtyninth.isHittable) { app.swipeDown(velocity: .slow) }
+        XCTAssertTrue(thirtyninth.exists && thirtyninth.isHittable, "and the one before it")
+        let first = anything(app, containing: "What Conductor asked for")
+        for _ in 0..<30 where !(first.exists && first.isHittable) { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(first.exists && first.isHittable, "back to where it began")
+        shoot(app, "conductor-session-start")
+        app.buttons["To the end"].tap()
+        XCTAssertTrue(waitUntilHittable(anything(app, containing: "Part 70 of the work.")))
+    }
+
+    /// One that is over tells what it did; and where its computer's Vision only knows the words, the page says what to update.
+    func testAConductorJobThatIsOverTellsWhatItDid() throws {
+        let rows: [[String: Any]] = [["role": "user", "text": "Find out why the login form fails and fix it."],
+                                     ["text": "The button sends the form, and so does the page.", "tools": [["name": "Edit", "detail": "web/form.py"], ["name": "Bash", "detail": "Run the form tests"]]],
+                                     ["text": "The form was sent twice, so the second one failed. It is sent once now."]]
+        try call("_scene", conductorScene(["worklogs": ["k0/a1": ["rows": rows, "older": "Mac mini"]]]))
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = button(app, containing: "Website: Login bug")
+        XCTAssertTrue(waitUntilHittable(card))
+        card.tap()
+        XCTAssertTrue(anything(app, containing: "What it did").waitForExistence(timeout: 8))
+        XCTAssertTrue(anything(app, containing: "The button sends the form, and so does the page.").exists)
+        XCTAssertTrue(anything(app, containing: "Update Vision on Mac mini to see each step.").exists)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'the second one failed'")).count, 1, "its report, once")
+        shoot(app, "conductor-did")
+    }
+
     /// A card's words open the job's page straight away, with its report on it.
     func testAConductorCardOpensItsJob() throws {
         try call("_scene", conductorScene())

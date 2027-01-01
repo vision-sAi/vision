@@ -1,5 +1,5 @@
 // Activity, the panel beside Conductor's chat: what needs the user, what's at work, what waits in the background and what's
-// done, and behind each row its page: a job's brief, steps, report and a box to tell it something; a question's answers;
+// done, and behind each row its page: a job's brief, what it is doing, its report and a box to tell it something; a question's answers;
 // a reminder's or a watch's times. It folds away where the chat would get too narrow, and opens over it then. How things
 // stand comes from conductor.ts; an agent's steps and report from its chat's `crew` (vision/crew.py), as everywhere.
 
@@ -7,8 +7,9 @@ import { clock, fillChanges, noChanges, sleepBanner, span, whenAt } from "./agen
 import * as conductor from "./conductor";
 import { isFinal, isGone } from "./http";
 import { icon } from "./icons";
-import { Json, el, markdown } from "./render";
+import { Json, el, markdown, setNodes as set } from "./render";
 import { nextText, repeatText } from "./schedules";
+import { Session, Told, follow, lately, olderNote, sessionPage, takeIn, wholeSession } from "./session";
 
 export interface ActivityHost {
   http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
@@ -58,9 +59,9 @@ let from: { id: string; at: number } | null = null; // the row a page was opened
 let moreDone = false;
 let unreachable = false; // offline for more than a moment
 let offlineTimer = 0;
-let changesPage: { close: () => void; refresh: () => void } | null = null;
+let overPage: { close: () => void; refresh: () => void; job?: string; talk?: Session } | null = null; // over the chat: a job's changes, or the whole session of `job`
 const rows = new Map<string, { box: HTMLElement; sig: string }>();
-const told = new Map<string, { text: string; state: "sending" | "told" }[]>(); // job → what was said to it in this window
+const told = new Map<string, Told[]>();                                        // job → what was said to it in this window
 const tells = new Map<string, string>();                                       // job → what is being typed to it
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -101,7 +102,7 @@ export function init(h: ActivityHost) {
 export function place() {
   const was = shown, before = here, room = roomy();
   here = conductor.on() && host.onScreen();
-  if (!here) { visit = false; page = null; changesPage?.close(); }
+  if (!here) { visit = false; page = null; overPage?.close(); }
   // A Conductor nobody has said anything to has nothing to show beside it yet: it comes with the first message.
   const empty = here && host.blank() && nothing(), still = before !== here || (empty && !bare);
   bare = empty;
@@ -160,7 +161,7 @@ function focusTitle() { $("activity").querySelector<HTMLElement>("h2")?.focus({ 
 export function forget() {
   page = null; from = null; visit = false; moreDone = false;
   rows.clear(); told.clear(); tells.clear(); heard = null;
-  changesPage?.close();
+  overPage?.close();
 }
 
 export function setOffline(value: boolean) {
@@ -178,7 +179,7 @@ let waitingSince = 0;
 export function changed() {
   announce();
   place();
-  if (!shown) { changesPage?.refresh(); return; }
+  if (!shown) { overPage?.refresh(); return; }
   if (!page && Date.now() - aimed < 500 && Date.now() - (waitingSince || Date.now()) < 2500) {
     waitingSince ||= Date.now();
     clearTimeout(waiting);
@@ -200,7 +201,7 @@ function announce() {
 
 /** Something was done here: that shows at once. */
 export function refresh() {
-  changesPage?.refresh();
+  overPage?.refresh();
   if (shown) draw();
 }
 
@@ -222,12 +223,6 @@ function draw() {
   conductor.restoreFocus(held);
   // What was pressed has gone, and nothing stands in its place: on the page still, where Escape is the panel's.
   if (inside && (!document.activeElement || document.activeElement === document.body)) focusTitle();
-}
-
-/** Put `nodes` in `box`, touching nothing already in its place: a moved row loses its hover and its focus. */
-function set(box: HTMLElement, nodes: Node[]) {
-  nodes.forEach((n, i) => { if (box.childNodes[i] !== n) box.insertBefore(n, box.childNodes[i] ?? null); });
-  while (box.childNodes.length > nodes.length) box.lastChild!.remove();
 }
 
 let headSig = "";
@@ -554,10 +549,14 @@ function jobPage(id: string, stub: Json): Page {
   const { chat, agent } = stub, base = `chats/${chat}/agents/${agent}`;
   let full: Json | null = null, asOf = "", lastDone = "";
   const box = el("div", "act-page"), foot = el("div", "act-page-foot");
-  const top = titles(stub), asks = part("act-asks"), report = part("act-report"), brief = part("act-brief"), steps = part("act-steps"), said = part("act-told"), drop = part("act-drop"), acts = part("act-acts");
-  const tell = tellBox(id, stub, (text) => send(text));
-  acts.box.dataset.id = drop.box.dataset.id = id;
-  box.append(top.box, asks.box, report.box, brief.box, steps.box, said.box, drop.box);
+  const top = titles(stub), asks = part("act-asks"), report = part("act-report"), brief = part("act-brief"), steps = part("act-steps"), all = part("act-all"), said = part("act-told"), drop = part("act-drop"), acts = part("act-acts");
+  const tell = tellBox(id, stub, async (text) => {
+    const a = await tellIt(stub, text);
+    if (a?.id && a.id !== agent) { if (page?.id === id) { const next = heir(stub, a); open(next.id, next); } } else if (a?.id) full = a;
+    refresh();
+  });
+  acts.box.dataset.id = drop.box.dataset.id = all.box.dataset.id = id;
+  box.append(top.box, asks.box, report.box, brief.box, steps.box, all.box, said.box, drop.box);
   foot.append(acts.box, tell.box);
 
   /** The agent as it is known: its chat's own word on it, or what was fetched when that is the newer. */
@@ -567,28 +566,8 @@ function jobPage(id: string, stub: Json): Page {
   };
   const its = fetching<Json>(() => host.http("GET", base), (a) => { full = a; }, () => page === self);
 
-  async function send(text: string) {
-    const list = told.get(id) ?? [], mine = { text, state: "sending" as const } as { text: string; state: "sending" | "told" };
-    told.set(id, [...list, mine]);
-    refresh();
-    try {
-      const a = await host.http("POST", `${base}/tell`, undefined, { text });
-      mine.state = "told";
-      if (a?.id && a.id !== agent) {  // that one had been put away: another takes its work up
-        const next = `job:${chat}/${a.id}`;
-        told.set(next, [mine]);
-        if (page?.id === id) open(next, { ...stub, id: next, agent: a.id, title: a.title ?? stub.title, state: stateOf(a) });
-        return true;
-      }
-      if (a?.id) full = a;
-    } catch (e) {
-      told.set(id, (told.get(id) ?? []).filter((m) => m !== mine));
-      refresh();
-      throw e;
-    }
-    refresh();
-    return true;
-  }
+  // Its session, looked at while this page is: not where all of it is open beside this, which asks for itself.
+  const own = follow({ http: host.http, base, brief: true, offline: () => cutOff(id), on: () => shown && page === self && overPage?.job !== id, changed: refresh });
 
   function redraw(): boolean {
     const live = conductor.live(id), a = agentNow(), here = conductor.settledAs(live ?? stub);
@@ -640,22 +619,34 @@ function jobPage(id: string, stub: Json): Page {
     const task = a.task ?? "";
     brief.draw([task, i.mine], () => (task ? [heading(i.mine ? "What Conductor asked for" : "What it was asked for"), folded(task)] : []));
 
-    const did = runs(a.steps ?? []);
-    const atIt = state === "working" && !rests && !away;
-    steps.draw([did, busy, atIt, !!trouble], () => {
-      if (!did.length) return atIt && !trouble ? [heading("Steps"), stepRow("Getting started", 1, true)] : [];
-      const list = did.map((s, n) => stepRow(s.text, s.times, atIt && n === did.length - 1));
-      if (busy) return [heading("Steps"), ...list];
-      const fold = el("details"), sum = el("summary", "act-sub");
-      sum.append(icon("ChevronRight", 13), "Its last steps");
-      fold.append(sum, ...list);
-      return [fold];
+    const atIt = state === "working" && !rests && !away, over = overPage?.job === id ? overPage.talk : undefined;
+    own.sync(atIt, [state, a.state].join());
+    const s = over?.can ? over : own, did = runs(a.steps ?? []);
+    // A Vision that can't tell what happens in there, or one that can't be reached, leaves the steps the worker reported.
+    const plain = !s.can && (s.can === false || !!s.error || cutOff(id)), none = !!s.can && !s.rows.length;
+    steps.draw([plain || none ? did : [s === own, s.version], plain, none, busy, atIt, !!trouble, lost], () => {
+      if (!s.can && !plain) return [];  // it is being asked for
+      if (none && atIt) return [heading("What it's doing"), el("p", "act-dim", "Nothing yet. It is just starting.")];
+      if (plain || (none && did.length)) {
+        if (!did.length) return atIt && !trouble ? [heading("Steps"), stepRow("Getting started", 1, true)] : [];
+        const list = did.map((s, n) => stepRow(s.text, s.times, atIt && n === did.length - 1));
+        return busy ? [heading("Steps"), ...list] : [fold("Its last steps", list)];
+      }
+      if (none) return busy || lost ? [] : [el("p", "act-dim", "Its session isn't kept any more.")];
+      const list = lately(s.rows.slice(-12), atIt);
+      if (s.older) list.push(olderNote(s.older));
+      return !list.length ? [] : busy ? [heading(atIt ? "What it's doing" : "What it did so far"), ...list] : [fold("What it did", list)];
+    });
+    all.draw([!!s.can && !none], () => {
+      if (!s.can || none) return [];
+      return [wholeSession(() => openSession({ ...stub, ...conductor.live(id) }))];
     });
 
     const words = told.get(id) ?? [];
+    takeIn(words, s.rows);
     said.draw([words, state], () => (words.length ? [heading("What you told it"), ...words.map((w) => {
       const m = el("div", "act-said", w.text);
-      m.append(el("small", "", w.state === "sending" ? "Sending…" : busy ? "Told. It takes this in at its next step" : "Told"));
+      m.append(el("small", "", w.state === "sending" ? "Sending…" : w.taken ? "It has this" : busy ? "Told. It takes this in at its next step" : "Told"));
       return m;
     })] : []));
 
@@ -679,7 +670,7 @@ function jobPage(id: string, stub: Json): Page {
       }
       return line.childElementCount ? [line] : [];
     });
-    tell.sync(busy ? "Tell this worker something" : "Give this worker more to do", state === "question" || lost || away || (!a.id && !trouble));  // (a question has a box of its own, above)
+    tell.sync(busy ? "Tell this worker something" : "Give this worker more to do", state === "question" || lost || away || (!a.id && !trouble) || !!over);  // (a question has a box of its own, above, and so has the session, beside this)
     return true;
   }
   const self: Page = { id, box, foot, refresh: redraw };
@@ -688,6 +679,38 @@ function jobPage(id: string, stub: Json): Page {
 
 const { sentence } = conductor;
 const wrap = (...nodes: Node[]) => { const d = el("div"); d.append(...nodes); return d; };
+
+/** Folded away under its name. */
+function fold(name: string, list: Node[]): HTMLElement {
+  const box = el("details"), sum = el("summary", "act-sub");
+  sum.append(icon("ChevronRight", 13), name);
+  box.append(sum, ...list);
+  return box;
+}
+
+/** Nothing can be asked of a job's worker right now: no connection, or its computer can't be reached. */
+const cutOff = (id: string): boolean => conductor.isOffline() || !!conductor.live(id)?.away;
+
+/** Say something to a job's worker. Back comes the agent that has it now: another one, where that had been put away. */
+async function tellIt(i: Json, text: string): Promise<Json | null> {
+  const mine: Told = { text, state: "sending", at: Date.now() / 1000 };
+  told.set(i.id, [...(told.get(i.id) ?? []), mine]);
+  refresh();
+  try {
+    const a = await host.http("POST", `chats/${i.chat}/agents/${i.agent}/tell`, undefined, { text });
+    mine.state = "told";
+    if (a?.id && a.id !== i.agent) told.set(heir(i, a).id, [mine]);
+    refresh();
+    return a;
+  } catch (e) {
+    told.set(i.id, (told.get(i.id) ?? []).filter((m) => m !== mine));
+    refresh();
+    throw e;
+  }
+}
+
+/** The job of the agent that takes up the work of `i`'s. */
+const heir = (i: Json, a: Json): Json => ({ ...i, id: `job:${i.chat}/${a.id}`, agent: a.id, title: a.title ?? i.title, state: stateOf(a) });
 
 /** A worker's steps in words, the same one again and again counted. */
 function runs(list: string[]): { text: string; times: number }[] {
@@ -759,6 +782,7 @@ function tellBox(id: string, i: Json, send: (text: string) => Promise<unknown>) 
     box.placeholder = hint;
     box.setAttribute("aria-label", `${hint}: ${conductor.nameOf(i)}`);
     off = disabled;
+    if (form.hidden && !disabled && box.value !== (tells.get(id) ?? "")) { box.value = tells.get(id) ?? ""; requestAnimationFrame(grow); }  // typed on beside the session
     form.hidden = disabled;
     go.disabled = !box.value.trim() || off || conductor.isOffline();
   } };
@@ -857,11 +881,48 @@ function watchPage(id: string, stub: Json): Page {
   });
 }
 
-// ---------------------------------------------------------------- the changes, over the chat where there's room to read them
+// ---------------------------------------------------------------- over the chat, where there's room to read: its changes, its session
+
+/** Make way for a page over the chat: the panel goes, where it lies over the chat itself. What comes back puts all of it as it was. */
+function makeWay(): () => void {
+  overPage?.close();
+  const opener = document.activeElement as HTMLElement | null, over = shown && !roomy(), at = page;
+  if (over) { visit = false; place(); }
+  return () => {
+    overPage = null;
+    if (over && here) { visit = true; page = at; place(); }
+    if (opener?.isConnected) opener.focus({ preventScroll: true }); else if (here) $("input").focus();
+  };
+}
+
+/** The whole session of a job: what was asked, all it said and did, and the box to tell it something. */
+export function openSession(i: Json) {
+  if (overPage?.job === i.id) return;
+  const back = makeWay(), { chat, agent } = i;
+  const tell = tellBox(i.id, i, async (text) => {
+    const a = await tellIt(i, text);
+    if (!a?.id || a.id === agent || overPage !== self) return;
+    const next = heir(i, a);  // the work goes on in a session of its own, and this goes along
+    self.close();
+    if (page?.id === i.id) open(next.id, next);
+    openSession(next);
+  });
+  const stand = () => {
+    const live = conductor.live(i.id), a = host.crew(chat, agent), now: Json = { ...i, ...live, state: live?.state || (a && stateOf(a)) || i.state };
+    const state: string = now.state = conductor.settledAs(now) === "Merged" ? "merged" : now.state, away = !!now.away, rests = state === "working" && !!a && a.state !== "working";
+    const atIt = state === "working" && !rests && !away, lost = conductor.isOffline(), word = rests ? sentence(now.line) : conductor.stateWord(now);
+    tell.sync(["working", "queued", "usage"].includes(state) ? "Tell this worker something" : "Give this worker more to do", state === "question" || away);
+    return { atIt: atIt && !lost, key: [state, a?.state].join(), sub: [word, a?.model || now.model].filter(Boolean).join(" · "),
+      status: conductor.homeAway() ? conductor.homeAwayText() : lost ? "Not connected. What is new shows here once it is back." : away ? conductor.awayText(now) : atIt ? "Working…" : rests || ["queued", "usage"].includes(state) ? word : "" };
+  };
+  const view = sessionPage({ http: host.http, base: `chats/${chat}/agents/${agent}`, title: conductor.nameParts(i), label: `Session: ${conductor.nameOf(i)}`,
+    asked: i.mine ? "What Conductor asked for" : "What it was asked for", told: () => told.get(i.id) ?? [], say: conductor.notHere, offline: () => cutOff(i.id), stand, foot: tell.box, changed: refresh, closed: () => { back(); refresh(); } });
+  const self = (overPage = { close: view.close, refresh: view.refresh, job: i.id, talk: view.talk });
+  refresh();
+}
 
 export function openChanges(i: Json) {
-  changesPage?.close();
-  const opener = document.activeElement as HTMLElement | null, over = shown && !roomy(), at = page;
+  const back = makeWay();
   const box = el("section", "thread-page changes-page"), top = el("header", "thread-heading"), titles = el("div", "thread-titles"), sub = el("div", "act-changes-sub");
   const b = el("button", "icon-btn thread-back"), acts = el("div", "thread-actions"), list = el("div", "thread-body"), no = el("div", "changes-no");
   box.setAttribute("aria-label", `Changes: ${conductor.nameOf(i)}`);
@@ -874,17 +935,11 @@ export function openChanges(i: Json) {
   sub.append(conductor.files(i.files) ?? "What it changed");
   top.append(b, titles, acts);
   box.append(top, no, list);
-  if (over) { visit = false; place(); }
   $("main").append(box);
-  const close = () => {
-    box.remove();
-    changesPage = null;
-    if (over && here) { visit = true; page = at; place(); }
-    if (opener?.isConnected) opener.focus({ preventScroll: true }); else if (here) $("input").focus();
-  };
+  const close = () => { box.remove(); back(); };
   const base = `chats/${i.chat}/agents/${i.agent}`;
   let diff: Json | null = null, sig = "", drawn: unknown;
-  const its = fetching<Json>(() => host.http("GET", `${base}/diff`), (d) => { diff = d; }, () => changesPage === self);
+  const its = fetching<Json>(() => host.http("GET", `${base}/diff`), (d) => { diff = d; }, () => overPage === self);
   const drawList = () => {
     const d = diff ?? (its.error() ? noChanges(its.error(), conductor.notHere) : "Loading…");
     if (d === drawn) return;
@@ -905,7 +960,7 @@ export function openChanges(i: Json) {
     sig = s;
     const inside = acts.contains(document.activeElement);
     acts.replaceChildren(...(open ? [conductor.button(now, "merge", conductor.refusal(i.id, "merge") ? "Try again" : "Merge", async () => {
-      if (await conductor.merge(now) && changesPage === self) close();
+      if (await conductor.merge(now) && overPage === self) close();
     }, { cls: "go", going: "Merging…", title: "Bring its work into the folder" })] : []));
     no.replaceChildren(...(why ? [conductor.refusalLine(i.id, why)] : []));
     // The button is another one now. Whoever was on it stays on the page, where Escape leaves it and stops no reply.
@@ -913,7 +968,7 @@ export function openChanges(i: Json) {
   };
   b.onclick = close;
   box.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
-  const self = (changesPage = { close, refresh });
+  const self = (overPage = { close, refresh });
   box.tabIndex = -1;
   void its.load();
   refresh();

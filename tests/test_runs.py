@@ -46,7 +46,7 @@ class FakeWorker:
         self.cfg = SimpleNamespace(model="opus", effort="medium", denied_tools=[])
         self.cancelled = threading.Event()
 
-    def ask(self, prompt, on_question=None, on_tool=None):
+    def ask(self, prompt, on_question=None, on_tool=None, on_text=None):
         self.prompts.append(json.loads(prompt))
         step = self.script.pop(0) if self.script else DONE
         if isinstance(step, threading.Event):
@@ -460,6 +460,33 @@ class ThreadRunTest(ThreadsTestBase):
         self.assertEqual(pt.find(a["id"])["state"], "ready_for_review")
         self.assertEqual(pt.find(a["id"])["tools"], 1)
 
+    def test_what_it_does_is_kept_as_it_says_it(self):
+        gate = threading.Event()
+
+        class Telling(FakeWorker):
+            def ask(self, prompt, on_question=None, on_tool=None, on_text=None):
+                call = SimpleNamespace(id="c1", name="Bash", detail="", input=[], done=False)
+                on_text("Looking at "), on_text("the strap.")
+                on_tool(call)  # as it starts, before what it is called with is known
+                call.detail, call.input = "cd /shop && pytest -q", [["command", "cd /shop && pytest -q"]]
+                for _ in range(3):  # (it prints)
+                    on_tool(call)
+                call.done = True
+                on_tool(call)
+                on_tool(SimpleNamespace(id="c2", name="Read", detail="/shop/strap.py", input=[], done=False))
+                gate.wait(5)
+                return super().ask(prompt)
+
+        self.workers = [Telling(DONE)]
+        pt = self.threads()
+        t = pt.start("Fit the strap")
+        wait_for(lambda: pt.find(t["id"])["tools"] == 2)
+        now = pt.find(t["id"])
+        self.assertEqual(now["calls"], [{"id": "c1", "name": "Bash", "detail": "pytest -q", "done": True}, {"id": "c2", "name": "Read", "detail": "/shop/strap.py", "done": False}])
+        self.assertEqual((now["said"], now["activity"]), ("Looking at the strap.", "inspecting the workspace"))
+        gate.set()
+        wait_for(lambda: pt.find(t["id"])["state"] == "ready_for_review")
+
     def test_a_follow_up_goes_into_the_same_session(self):
         w = FakeWorker(DONE, LOOKED)
         self.workers = [w]
@@ -510,7 +537,7 @@ class ThreadRunTest(ThreadsTestBase):
 
     def test_a_busy_go_runs_on_and_only_a_silent_one_is_stopped(self):
         class Busy(FakeWorker):
-            def ask(self, prompt, on_question=None, on_tool=None):
+            def ask(self, prompt, on_question=None, on_tool=None, on_text=None):
                 self.prompts.append(json.loads(prompt))
                 self.session_id = self.session
                 for _ in range(8):  # twice the quiet limit in all, never silent for that long

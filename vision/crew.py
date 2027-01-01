@@ -27,7 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from vision.config import DATA_DIR
-from vision.runs import (CUT_OFF, FRESH_CONTEXT, GIT_LONG_S, ProjectThreads, _cut, _git, branch_diff, branch_tip, commits_ahead, count_ahead, git_root,
+from vision.runs import (CUT_OFF, FRESH_CONTEXT, GIT_LONG_S, ProjectThreads, _cut, _git, branch_diff, branch_tip, commits_ahead, count_ahead, followed, git_root,
                          make_worker, remove_worktree, thread_history)
 
 CREW_DIR = DATA_DIR / "chat-agents"
@@ -282,6 +282,7 @@ class Crew(ProjectThreads):
         lines.append("Your result: `summary` says in two or three short sentences what's different now or what you found, in plain words. "
                      "`changes` and `checks`: one short line each. `decisions` holds what the chat must know to go on (a choice you made, an "
                      "approach you ruled out and why). `artifacts` lists the absolute paths of files made for the user to look at.")
+        lines += followed(thread)
         return "AGENT\n" + "\n".join(lines)
 
     def _factory(self, thread: dict) -> Callable:
@@ -980,6 +981,13 @@ class Crews:
     def history(self, chat, ref: str) -> list[dict]:
         t = self.find(chat, ref)
         return self.hands(chat, t).history(t["id"]) if t.get("machine") else thread_history(t)
+
+    def session(self, chat, ref: str, **which) -> dict:
+        """What it has been doing, call by call (worklog.view)."""
+        from vision import worklog
+
+        t = self.find(chat, ref)
+        return self.hands(chat, t).session(t["id"], **which) if t.get("machine") else worklog.view(t, **which)
 
     def usage_back(self, provider: str, account: str, model: str = "") -> None:
         """A login has usage again, whatever an agent was told: a banked reset, more bought, or a chat's own reply went through

@@ -4070,6 +4070,17 @@ extension VisionClient {
         try JSONDecoder().decode(ConductorJob.self, from: await perform(request("chats/\(job.chat)/agents/\(job.agent)")))
     }
 
+    /// What its worker said and did: the newest rows, those `before` one, or what is new `since` a state of it.
+    func session(_ job: ConductorJobRef, since: Int? = nil, before: Int? = nil, limit: Int, brief: Bool) async throws -> WorkLog.Page {
+        var query = ["limit": "\(limit)"]
+        if let since { query["since"] = "\(since)" }
+        if let before { query["before"] = "\(before)" }
+        if brief { query["brief"] = "1" }
+        let data = try await perform(request("chats/\(job.chat)/agents/\(job.agent)/session", query: query))
+        guard let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ClientError.badResponse }
+        return WorkLog.Page(raw)
+    }
+
     /// Tell a worker something: one at work takes it in, one that has stopped goes on with it. Answers with the worker
     /// that has it now, which is a new one when the old one's work was already merged.
     func tell(_ job: ConductorJobRef, _ text: String) async throws -> ConductorJob {

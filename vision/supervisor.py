@@ -187,7 +187,7 @@ class Supervisor:
 
     def launch(self, task: dict, *, agent: str | None = None, model: str | None = None, effort: str = "", key: str = "",
                allowlist: bool = True, row: AgentRun | None = None, on_agent=None, on_question=None, on_tool=None,
-               on_status=None, channel: str = "voice", approval: bool = False, factory: Callable | None = None,
+               on_status=None, on_text=None, channel: str = "voice", approval: bool = False, factory: Callable | None = None,
                session_id: str | None = None, run_id: str = "", opening: dict | None = None) -> Run:
         """Start an agent on a task and run it to its first stop (a result, a question, a failure, the
         timeout). `allowlist=False` is the legacy path: the session's own brain, whatever it is, as the
@@ -237,10 +237,10 @@ class Supervisor:
         prompt = json.dumps(opening if session_id and opening else
                             {"type": "vision_task_resume", "message": RESUME_MESSAGE} if session_id else
                             {"type": "vision_task", "task": worker_task(task)})
-        self._execute(run, prompt, on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status)
+        self._execute(run, prompt, on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status, on_text=on_text)
         return run
 
-    def continue_run(self, run_id: str, message: str, *, yes: str | None = None, on_agent=None, on_question=None, on_tool=None, on_status=None) -> Run:
+    def continue_run(self, run_id: str, message: str, *, yes: str | None = None, on_agent=None, on_question=None, on_tool=None, on_status=None, on_text=None) -> Run:
         """More work for a run that has stopped (finished, failed, timed out or cancelled), sent into the
         same worker session so it carries on from what it knows: how a project thread takes a follow-up.
         A run waiting for an answer gets `message` as its answer instead (`yes`: as for `answer`). Each continuation
@@ -250,7 +250,7 @@ class Supervisor:
             raise SupervisorError(f"no run {run_id}")
         if run.state == "waiting_for_user":
             run.rounds = run.output_tokens = run.input_tokens = 0
-            return self.answer(run_id, message, yes=yes, on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status)
+            return self.answer(run_id, message, yes=yes, on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status, on_text=on_text)
         if not run.final:
             raise SupervisorError(f"the {run.agent or 'worker'} run is still {run.state.replace('_', ' ')}")
         if run.worker is None:
@@ -260,10 +260,10 @@ class Supervisor:
         run.started, run.finished = time.monotonic(), 0.0
         self.log("continue", run=run)
         self._execute(run, json.dumps({"type": "vision_task_continue", "message": message}),
-                      on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status)
+                      on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status, on_text=on_text)
         return run
 
-    def answer(self, run_id: str, text: str, *, yes: str | None = None, on_agent=None, on_question=None, on_tool=None, on_status=None) -> Run:
+    def answer(self, run_id: str, text: str, *, yes: str | None = None, on_agent=None, on_question=None, on_tool=None, on_status=None, on_text=None) -> Run:
         """The answer to a waiting run, sent back into the same worker session. A `yes` to a question about an
         approval-only command lifts that rule for the rest of the run; only this method, fed by the user's own
         words, ever grants one. `yes`: which of the words are the user's, when `text` isn't all theirs ("" for none)."""
@@ -298,7 +298,7 @@ class Supervisor:
         prompt = json.dumps({"type": "vision_task_answer", "run_id": run.id, "answer": text,
                              "granted": granted, "still_denied": run.denied})
         self.log("answer", run=run)
-        self._execute(run, prompt, on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status)
+        self._execute(run, prompt, on_agent=on_agent, on_question=on_question, on_tool=on_tool, on_status=on_status, on_text=on_text)
         return run
 
     def grants(self, run: Run, text: str) -> list[str]:
@@ -309,7 +309,7 @@ class Supervisor:
         return [rule for rule in run.denied if _names(run.question, _prefix(rule))]
 
     # -- running -------------------------------------------------------------------------
-    def _execute(self, run: Run, prompt: str, *, on_agent, on_question, on_tool, on_status) -> None:
+    def _execute(self, run: Run, prompt: str, *, on_agent, on_question, on_tool, on_status, on_text=None) -> None:
         from vision.models import model_label
 
         worker = run.worker
@@ -331,7 +331,8 @@ class Supervisor:
 
         def go() -> None:
             try:
-                box["turn"] = worker.ask(prompt, on_question=on_question, on_tool=tool if self.quiet_s else on_tool)
+                box["turn"] = worker.ask(prompt, on_question=on_question, on_tool=tool if self.quiet_s else on_tool,
+                                         **({"on_text": on_text} if on_text else {}))
             except BaseException as e:  # noqa: BLE001  (a worker bug must still finish the run)
                 box["exc"] = e
 

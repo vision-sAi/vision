@@ -428,6 +428,14 @@ struct ToolRow: Identifiable, Hashable {
         return what.isEmpty ? doing : "\(doing) \(what)"
     }
 
+    /// The call on a line of its own, whichever way it is: `Reading ChatView.swift`, `Ran git status`, `Render frame 120`.
+    var line: String {
+        let what = subject
+        if !done { return live }
+        if name == "Bash", what.first?.isUppercase == true { return what }
+        return what.isEmpty ? did : "\(did) \(what)"
+    }
+
     /// `Run` → `Running`, `Make` → `Making`, `List` → `Listing`, keeping the capital.
     private static func gerund(_ verb: String) -> String {
         let w = verb.lowercased()

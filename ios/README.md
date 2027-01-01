@@ -193,8 +193,10 @@ Every computer needs a Vision new enough for this. With an older one nothing is 
   it): its row says how much is at work and how much needs you. In its chat a job to merge, a question or work that
   got stuck is a card with its buttons, under the reply it belongs to; settled, it is one quiet line. The strip at
   the top opens **Activity**: what needs you, what is at work, what waits in the background and what is done. A job
-  opens to what was asked, its steps as they come, what it came back with and its changes, with a field to tell it
-  something (or to answer what it asks) and Stop. Settings › Notifications has a switch for what it sends.
+  opens to what its agent says it is doing and the commands and files under that, what was asked, what it came back with
+  and its changes, with a field to tell it something (or to answer what it asks) and Stop. **See the whole session** is
+  all it said and did, read like a chat and followed live: it opens at the end, earlier parts come as you scroll up, and a
+  tap on a call shows what it ran and what came back. Settings › Notifications has a switch for what it sends.
 - The app wears Panes, the desktop app's look: violet on a soft glow, the chat floating beside the drawer as a
   card. It follows the phone's light and dark; there is no other theme to pick.
 - Scouts are a section of the drawer, with no screen of their own: each is a row by its task with its name and what
