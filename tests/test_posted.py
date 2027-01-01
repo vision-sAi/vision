@@ -80,16 +80,17 @@ class _Says(FakeWorker):
         return super().ask(prompt, on_question, on_tool, on_text)
 
 
-class PostedTests(_Conducts):
+class _Posts(_Conducts):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch("vision.posted.STEP_GAP_S", 0.0))
+        self.taken: dict[str, int] = {}  # agent → how many of its calls have been looked at, and what was due for them posted
+        saw = posted.Posted.saw
 
-    def rows(self, hub):
-        return [(u["kind"], u["text"]) for r in hub.conductor.chat.history(200) for u in r.get("updates") or []]
-
-    def told_as(self, hub):
-        return [e for e in hub.events_seen if e["type"] == "note" and e.get("update")]
+        def seen(own, t):
+            saw(own, t)
+            self.taken[t["id"]] = len(t.get("calls") or [])
+        self.stack.enter_context(patch.object(posted.Posted, "saw", seen))
 
     async def begin(self, hub, *words, result=DONE, title="Menu", reply="On it."):
         """The user asks, and Conductor starts a job on the website whose agent says `words`."""
@@ -108,7 +109,15 @@ class PostedTests(_Conducts):
         """Its next words are out, and have been taken in."""
         n = worker.said
         worker.go.release()
-        await self.until(lambda: worker.said > n and len(hub.crews.find(hub.conductor.chat, worker.job["id"]).get("calls") or []) >= worker.said)
+        await self.until(lambda: worker.said > n and self.taken.get(worker.job["id"], 0) >= worker.said)
+
+
+class PostedTests(_Posts):
+    def rows(self, hub):
+        return [(u["kind"], u["text"]) for r in hub.conductor.chat.history(200) for u in r.get("updates") or []]
+
+    def told_as(self, hub):
+        return [e for e in hub.events_seen if e["type"] == "note" and e.get("update")]
 
     def test_a_turning_point_is_a_row_in_the_chat_and_no_notification(self):
         async def go():
@@ -154,7 +163,7 @@ class PostedTests(_Conducts):
             hub = self.hub()
             w, chat = await self.begin(hub, "Update: One.", "Update: Two."), hub.conductor.chat
             during = []
-            chat.brain.does = [lambda text: (w.go.release(), _wait(lambda: w.said), time.sleep(0.05), during.extend(chat.history(200)), "Lima.")[-1]]
+            chat.brain.does = [lambda text: (w.go.release(), _wait(lambda: self.taken.get(w.job["id"])), during.extend(chat.history(200)), "Lima.")[-1]]
             chat.queue("What's the capital of Peru?", False, False)
             await self.turns(hub, 2)
             self.assertEqual([(r["text"], r.get("late")) for r in during][2:], [("Website, Menu: One.", True)])  # its own turn isn't there yet
@@ -246,9 +255,7 @@ class PostedTests(_Conducts):
         self.assertIn("vision conductor updates", NOTE)
 
 
-class StartedCardTests(_Conducts):
-    begin, says = PostedTests.begin, PostedTests.says
-
+class StartedCardTests(_Posts):
     def card(self, hub, n=0):
         """The nth card of a job where it was started, as an app gets it."""
         return [c for r in hub.conductor.chat.history(200) for c in r.get("cards") or [] if c.get("started")][n]
