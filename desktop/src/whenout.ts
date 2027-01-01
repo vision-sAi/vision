@@ -9,8 +9,8 @@ export type Mode = "wait" | "default" | "custom";
 
 export const WORDS: Record<Mode, string> = {
   wait: "Wait for the reset",
-  default: "Switch to my next plan",
-  custom: "Switch, in a different order…",
+  default: "Continue on another account",
+  custom: "Continue, in a different order…",
 };
 export const NO_PLAN = "Needs another login or provider";
 
@@ -144,12 +144,12 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
     });
     const rest: Json[] = (view.plans ?? []).filter((p: Json) => !list.some((r) => same(p, r)));
     if (rest.length) {
-      const add = select([["", "+ Add a plan"], ...rest.map((p, i): [string, string] => [String(i), [marked(p.provider, String(p.label ?? p.provider))[0].title, starred(p), p.plan].filter(Boolean).join(" · ")])], "", (v) => {
+      const add = select([["", "+ Add an account"], ...rest.map((p, i): [string, string] => [String(i), [marked(p.provider, String(p.label ?? p.provider))[0].title, starred(p), p.plan].filter(Boolean).join(" · ")])], "", (v) => {
         if (v === "") return;
         const p = rest[+v];
         list.push({ provider: p.provider, account: p.account, model: p.model ?? "", effort: p.effort ?? "" });
         out(); draw();
-      }, "Add a plan to the order");
+      }, "Add an account to the order");
       add.classList.add("order-add");
       box.append(add);
     }

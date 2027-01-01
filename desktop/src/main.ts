@@ -1594,8 +1594,8 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     const text = el("span", "menu-text");
     const next = can && mode === "default" ? whenout.nextPlan(o.view.rows ?? [], o.provider, o.account) : undefined;
     text.append(el("span", "", "When usage runs out"),
-      next ? whenout.nextLine(next, "Switch to ", o.view.plans ?? [])
-        : el("span", "menu-sub", !can ? whenout.NO_PLAN : mode === "custom" ? "Switch, in my own order" : whenout.WORDS[mode]));
+      next ? whenout.nextLine(next, "Continue on ", o.view.plans ?? [])
+        : el("span", "menu-sub", !can ? whenout.NO_PLAN : mode === "custom" ? "Continue, in my own order" : whenout.WORDS[mode]));
     row.append(ic, text);
     if (can) {
       row.append(icon("ChevronRight", 14));

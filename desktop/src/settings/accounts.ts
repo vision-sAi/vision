@@ -162,7 +162,7 @@ function whenOut(host: SettingsHost, view: Json): HTMLElement {
   const draw = () => {
     box.replaceChildren(el("h3", "", "When usage runs out"));
     const flip = toggle(!!view.on && !!view.can, (on) => { void set({ on }, true); });
-    const hint = view.can ? "A chat carries on with your next plan and doesn't wait for the reset. Its agents do the same." : `${NO_PLAN}. Add one above.`;
+    const hint = view.can ? "When one runs out, chats and their agents carry on with the next one below. They don't wait for the reset." : `${NO_PLAN}. Add one above.`;
     const row = setRow(WORDS.default, hint, flip);
     row.classList.add("when-out-switch");
     if (!view.can) { row.classList.add("off"); (flip as HTMLButtonElement).disabled = true; }

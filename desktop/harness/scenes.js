@@ -605,7 +605,7 @@
     "when-out": { ...base, http: { "GET accounts": { signing_in: [], providers: [] }, ...ORDER_HTTP() }, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=accounts]" },
-      { wait: 250, check: "off, it is one switch and nothing more", fn: () => { const box = document.querySelector(".when-out"); return !!box && box.querySelector(".set-row").textContent.startsWith("Switch to my next plan") && !box.querySelector(".toggle").classList.contains("on") && !box.querySelector(".order-list"); } },
+      { wait: 250, check: "off, it is one switch and nothing more", fn: () => { const box = document.querySelector(".when-out"); return !!box && box.querySelector(".set-row").textContent.startsWith("Continue on another account") && !box.querySelector(".toggle").classList.contains("on") && !box.querySelector(".order-list"); } },
       { run: () => document.querySelector(".when-out .toggle").click() },
       { wait: 200, check: "on, the plans are listed in the order worked out, none of them one that bills", fn: () => { const rows = [...document.querySelectorAll(".when-out .order-row")]; return rows.length === 3 && rows[0].querySelector(".order-mark").title === "Claude" && !rows[0].textContent.includes("@") && rows[0].textContent.includes("Max") && rows[2].querySelector(".order-mark").title === "GPT" && !rows.some((r) => r.textContent.includes("Pay per use")) && window.__http.some((r) => r.method === "POST" && r.path === "usage_order" && r.body?.on === true); } },
       { run: () => { const add = document.querySelector(".when-out .order-add"); add.value = "0"; add.dispatchEvent(new Event("change")); } },
@@ -623,9 +623,9 @@
     "when-out-chat": { ...base, chats: [{ ...CHATS[0], provider: "claude", account: { id: "main", kind: "login" }, when_out: { mode: "", rows: [] } }, ...CHATS.slice(1)],
       http: { ...LOGIN_MODELS, ...ORDER_HTTP(3, true) }, steps: [
       { wait: 300, click: "#model" },
-      { wait: 250, check: "the model menu says what this chat does, under its login", fn: () => { const row = document.querySelector("#popover .out-row"); return !!row && row.textContent.startsWith("When usage runs out") && row.textContent.includes("Switch to Pro") && row.querySelector(".out-next .order-mark").title === "Claude"; } },
+      { wait: 250, check: "the model menu says what this chat does, under its login", fn: () => { const row = document.querySelector("#popover .out-row"); return !!row && row.textContent.startsWith("When usage runs out") && row.textContent.includes("Continue on Pro") && row.querySelector(".out-next .order-mark").title === "Claude"; } },
       { run: () => document.querySelector("#popover .out-row").click() },
-      { wait: 150, check: "three choices in plain words, the one in force ticked", fn: () => { const items = [...document.querySelectorAll("#popover .out-picker .login-item")]; return items.map((b) => b.querySelector(".menu-text span").textContent).join("|") === "Wait for the reset|Switch to my next plan|Switch, in a different order…" && items[1].classList.contains("on"); } },
+      { wait: 150, check: "three choices in plain words, the one in force ticked", fn: () => { const items = [...document.querySelectorAll("#popover .out-picker .login-item")]; return items.map((b) => b.querySelector(".menu-text span").textContent).join("|") === "Wait for the reset|Continue on another account|Continue, in a different order…" && items[1].classList.contains("on"); } },
       { run: () => document.querySelectorAll("#popover .out-picker .login-item")[0].click() },
       { wait: 150, check: "Wait is this chat's alone", fn: () => sentOf("when_out").at(-1)?.mode === "wait" && sentOf("when_out").at(-1)?.chat === "c1" && document.querySelector("#popover .out-row").textContent.includes("Wait for the reset") },
       { run: () => document.querySelector("#popover .out-row").click() },
