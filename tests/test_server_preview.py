@@ -127,8 +127,10 @@ class PreviewRouteTests(unittest.TestCase):
             shown = tc.post("/previews", json={"chat": self.chat.id, "target": str(self.site)}, headers=AUTH).json()
             self.assertEqual(self.page(shown).status_code, 200)
             self.hub.close_chat(self.chat)
-            for _ in range(60):
-                if self.hub.previews.of(self.chat.id) is None:
+            for _ in range(100):  # a moment later: the hub closes it on its own loop, and its server lets go of the port
+                try:
+                    self.page(shown)
+                except httpx.ConnectError:
                     break
                 time.sleep(0.05)
             self.assertIsNone(self.hub.previews.of(self.chat.id))

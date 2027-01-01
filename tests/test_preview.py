@@ -367,6 +367,17 @@ class Sites(Case):
         self.assertEqual((await c.get(f"{preview.PREFIX}/port/8765/health")).status_code, 404)  # never Vision itself
         self.assertEqual((await c.get(f"{preview.PREFIX}/port/{p.port}/")).status_code, 404)
 
+    async def test_the_port_answers_as_soon_as_the_preview_is_announced(self):
+        """Whoever hears of a preview may ask for it at once: it is listening, and its server up, before `open` returns
+        (a port that is only bound refuses on Linux)."""
+        port = await self.serve()
+        p = await self.previews.open("c1", f"http://localhost:{port}")
+        self.assertTrue(p.server.started)
+        reader, writer = await asyncio.open_connection("127.0.0.1", p.port)  # no turn of the loop in between
+        writer.write(f"GET /echo HTTP/1.1\r\nHost: {p.name}.tauri.localhost\r\nConnection: close\r\n\r\n".encode())
+        self.assertTrue((await asyncio.wait_for(reader.read(), 5)).startswith(b"HTTP/1.1 200"))
+        writer.close()
+
     async def test_one_for_a_chat_and_it_is_told(self):
         port = await self.serve()
         p = await self.previews.open("c1", f"http://localhost:{port}")

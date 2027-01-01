@@ -968,6 +968,9 @@ class Previews:
         except OSError:
             sock.close()
             raise PreviewError("The preview couldn't get a port on this computer.") from None
+        # Listening from here on: whoever is told of the preview may ask for it at once, before its server has taken its
+        # first turn on the loop. (Linux refuses a connection to a port that is only bound; Windows lets it wait.)
+        sock.listen(128)
         sock.setblocking(False)
         preview.port = sock.getsockname()[1]
         preview.site = Site(preview, self)
@@ -975,6 +978,13 @@ class Previews:
                                 date_header=False, ws_max_size=64 * 1024 * 1024, timeout_keep_alive=30)
         preview.server = Server(config)
         preview.task = asyncio.create_task(preview.server.serve(sockets=[sock]))
+        for _ in range(300):  # …and answering, by the time it is announced
+            if preview.server.started or preview.task.done():
+                break
+            await asyncio.sleep(0.01)
+        if preview.task.done():
+            preview.server = preview.task = preview.site = None
+            raise PreviewError("The preview's own server didn't start.")
         self.log(f"preview of {preview.target} on port {preview.port}")
 
     async def _stop(self, preview: Preview) -> None:
