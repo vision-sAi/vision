@@ -108,6 +108,74 @@ def asked(questions: list[dict]) -> str:
     return (" ".join(first.split())[:170] or "It's waiting on you.") + (f" (+{len(questions) - 1} more)" if len(questions) > 1 else "")
 
 
+RUN_MAX = 80  # a command longer than this (or of several lines) isn't shown as it is, so it gets no Allow there: that is for the app
+BUTTON_MAX = 24  # letters on a button: two of them share the width of the card
+
+
+def _button(label: str, path: str, **body: str) -> dict:
+    return {"label": label, "path": path, "body": body}
+
+
+def _choices(options, multiple: bool = False) -> list[str]:
+    """The answers of a question that fit on buttons, [] when they don't: one or two short ones, of which one is picked."""
+    labels = [str(o.get("label") or "").strip() for o in options or [] if isinstance(o, dict)]
+    return labels if not multiple and 0 < len(labels) <= 2 and all(0 < len(x) <= BUTTON_MAX for x in labels) else []
+
+
+def ask_card(chat) -> dict:
+    """What a chat's open form asks, for the card and the widgets: {text, run?: it is a command that wants a yes, buttons?:
+    [{label, path, body}]}, a button being a POST to this computer. They answer this asking only (Hub.answer_ask). A
+    form with more to it, a plan among them, has none: it is for the app."""
+    from vision.planvoice import plan_question
+    from vision.toolrules import ask_call, is_ask_question
+
+    questions = list(getattr(chat, "_questions", None) or [])
+    out: dict = {"text": asked(questions)}
+    since = float(getattr(chat, "_asked", 0.0) or 0.0)
+    if not since or len(questions) != 1 or not isinstance(questions[0], dict) or plan_question(questions):
+        return out
+    q, path, token = questions[0], f"chats/{chat.id}/answer", f"{since:.3f}"
+    if is_ask_question(q):
+        if ask_call(q):
+            out["run"] = True
+            if len(ask_call(q)) > RUN_MAX or "\n" in ask_call(q):
+                return out
+        out["buttons"] = [_button("Allow", path, asked=token, decision="allow"), _button("Deny", path, asked=token, decision="deny")]
+    elif labels := _choices(q.get("options"), bool(q.get("multiSelect"))):
+        out["buttons"] = [_button(label, path, asked=token, choice=label) for label in labels]
+    return out
+
+
+def widget_rows(over: dict) -> dict:
+    """Conductor's overview as the Vision widget lists it: {needs, working, done}, each [{id, title, place, state, text, chat,
+    since, at, machine?, run?, buttons?}], in the states of the card's rows. What the user put off isn't asked again."""
+    home = over.get("home") or {}
+
+    def row(r: dict, state: str, text: str) -> dict:
+        # A row of Conductor's own is in its chat, which is on its home; another chat's is on the computer that chat is on.
+        machine = r.get("machine") if not r.get("mine") else "" if home.get("here", True) else home.get("machine")
+        return {"id": r["id"], "title": r["title"], "place": r.get("place") or "", "state": state, "text": text[:TEXT_MAX],
+                "chat": r["chat"], "since": r.get("began") or 0, "at": r.get("at") or 0, **({"machine": machine} if machine else {})}
+
+    needs = []
+    for r in over.get("needs") or []:
+        if r.get("later"):
+            continue
+        what, buttons = r["state"], []
+        if what == "asking":
+            needs.append({**row(r, "waiting_on_you", r["line"]), **(r.get("card") or {})})
+            continue
+        if what == "merge" and not r.get("away"):
+            buttons = [_button("Merge", f"chats/{r['chat']}/agents/{r['agent']}/merge"), _button("Not yet", "conductor/later", id=r["id"])]
+        elif what == "question" and r["id"].startswith("question:"):
+            path = f"conductor/questions/{r['id'].partition(':')[2]}/answer"
+            buttons = [_button(label, path, text=label) for label in _choices(r.get("options"))]
+        state = {"merge": "ready_for_review", "failed": "failed"}.get(what, "waiting_on_you")
+        needs.append({**row(r, state, r.get("text") or r["line"] if what == "question" else r["line"]), **({"buttons": buttons} if buttons else {})})
+    return {"needs": needs, "working": [row(r, "working", r["line"]) for r in over.get("working") or []],
+            "done": [row(r, "done", r["line"]) for r in over.get("done") or []]}
+
+
 class Board:
     """What the card shows, worked out from the chats `hub` has open. `heard` takes the frames that say how a reply
     ended (from any thread); `look` the rest, as it stands."""
@@ -158,9 +226,9 @@ class Board:
 
     def look(self, now: float | None = None) -> tuple[dict | None, float | None]:
         """(the card as it should be, when to look again though nothing happens). The card: {"rows": [{title, state,
-        chat, since?, agents?, text?, more?}], "working", "needsYou", "ready", "open", "until"?}, the keys of the app's
+        chat, since?, agents?, text?, more?, run?, buttons?}], "working", "needsYou", "ready", "open", "until"?}, the keys of the app's
         VisionThreadsAttributes.ContentState; None while there is none. A row's `state`: "waiting_on_you" (`text` is
-        what it asks), "working" (`since`), "done" (`text` is the reply, `more`: not all of it) or "failed". `open`
+        what it asks, `run` and `buttons` as in ask_card), "working" (`since`; a button that stops it while it replies), "done" (`text` is the reply, `more`: not all of it) or "failed". `open`
         False: the last look at a card that ends now, off the Lock Screen by `until`."""
         now = time.time() if now is None else now
         chats, again = dict(self.hub.chats), []
@@ -186,11 +254,8 @@ class Board:
                 continue
             self._shown.add(cid)
             self._done.pop(cid, None)
-            row = {"title": self._title(chat), "state": "working", "chat": cid, "since": int(began)}
-            if questions := list(getattr(chat, "_questions", None) or []):
-                needs.append({**row, "state": "waiting_on_you", "text": asked(questions)})
-            else:
-                working.append({**row, **({"agents": agents} if agents else {})})
+            row = self._row(chat, agents, began)
+            (needs if row["state"] == "waiting_on_you" else working).append(row)
         for cid in [c for c, d in self._done.items() if now - d["at"] >= LINGER_S]:
             self._forget(cid)
         over = sorted(self._done.items(), key=lambda kv: -kv[1]["at"])
@@ -212,6 +277,25 @@ class Board:
             self._shown.clear()
             again = [t for t in again if t > now and self._began]
         return (state if opened or was_up else None), min(again, default=None)
+
+    def _row(self, chat, agents: int, began: float) -> dict:
+        """The row of a chat at work."""
+        row = {"title": self._title(chat), "state": "working", "chat": chat.id, "since": int(began)}
+        if getattr(chat, "_questions", None):
+            return {**row, "state": "waiting_on_you", **ask_card(chat)}
+        return {**row, **({"agents": agents} if agents else {}),
+                **({"buttons": [_button("Stop", f"chats/{chat.id}/stop")]} if chat.busy else {})}
+
+    def now(self) -> dict:
+        """The chats at work as the Vision widget lists them (widget_rows), for a Vision without Conductor."""
+        out: dict = {"needs": [], "working": [], "done": []}
+        for cid, chat in list(self.hub.chats.items()):
+            agents, _ = self._agents(chat)
+            if self._at_work(chat, agents):
+                r = self._row(chat, agents, self._began.get(cid) or time.time())
+                text = r.get("text") or (f"{agents} agent{'s' * (agents != 1)} at work" if agents else "Replying")
+                out["needs" if r["state"] == "waiting_on_you" else "working"].append({**r, "id": f"chat:{cid}", "place": "", "text": text, "at": r["since"]})
+        return out
 
     def _finish(self, cid: str, now: float) -> None:
         began, said = self._began.pop(cid), self._said.pop(cid, None)
@@ -321,8 +405,8 @@ def sealed(state: dict, key: str = "") -> dict:
 
 def hidden(state: dict) -> dict:
     """The card for a phone that shows no words on its Lock Screen (Settings › Notifications): how things stand, not
-    what they are about."""
-    return {**state, "rows": [{**{k: v for k, v in r.items() if k not in ("text", "more")}, "title": "A chat"} for r in state["rows"]]}
+    what they are about, and no button to say yes to something unseen."""
+    return {**state, "rows": [{**{k: v for k, v in r.items() if k not in ("text", "more", "run", "buttons")}, "title": "A chat"} for r in state["rows"]]}
 
 
 def payload(event: str, state: dict, now: float | None = None, key: str = "") -> dict:

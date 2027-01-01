@@ -8,19 +8,19 @@ struct VisionActivityBundle: WidgetBundle {
     var body: some Widget {
         VisionCallLiveActivity()
         VisionThreadsLiveActivity()
-        ProjectsWidget()
+        VisionWidget()
         UsageWidget()
         NextUpWidget()
-        RecentChatsWidget()
         ComputerWidget()
         MessageWidget()
+        TalkWidget()
         MessageControl()
     }
 }
 
 /// The chats at work, and what came of them. One chat has the card to itself: its name, how long it has been at it, what it
-/// asks, and its reply when it is done. Several are a line each. In the Dynamic Island, Vision's scout and the time or the
-/// count (orange when something needs you), the rest when held.
+/// asks, with the buttons that answer it, and its reply when it is done. Several are a line each. In the Dynamic Island,
+/// Vision's scout and the time or the count (orange when something needs you), the rest when held.
 struct VisionThreadsLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: VisionThreadsAttributes.self) { context in
@@ -50,9 +50,20 @@ struct VisionThreadsLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     Group {
                         if let row = rows.first, rows.count == 1 {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(row.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                ChatWords(row: row, lines: 3)
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(row.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                        if let command = row.command {   // no room for the sentence over it
+                                            GlanceCommand(command: command, onDark: true, bare: true)
+                                        } else {
+                                            ChatWords(row: row, lines: row.acts ? 2 : 3)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    StopChat(row: row, machine: context.attributes.machine)
+                                }
+                                ChatActions(row: row, machine: context.attributes.machine)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
@@ -85,15 +96,17 @@ private struct LockScreenChats: View {
 
     var body: some View {
         let rows = state.shownRows
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             if let row = rows.first, rows.count == 1 {
                 HStack(spacing: 10) {
                     ChatsFace(state: state, rows: rows, width: 28)
                     Text(row.title).font(.headline).foregroundStyle(.white).lineLimit(1)
                     Spacer(minLength: 8)
                     ChatStatus(row: row).font(.subheadline.weight(.medium)).lineLimit(1).layoutPriority(1)
+                    StopChat(row: row, machine: machine)
                 }
-                ChatWords(row: row, lines: 4)
+                ChatWords(row: row, lines: row.acts ? 3 : 4)
+                ChatActions(row: row, machine: machine)
             } else {
                 HStack(spacing: 10) {
                     ChatsFace(state: state, rows: rows, width: 28)
@@ -108,7 +121,7 @@ private struct LockScreenChats: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
         .widgetURL(chatLink(rows, machine))
     }
 }
@@ -191,13 +204,65 @@ private extension LabelStyle where Self == TightLabelStyle {
     static var tight: TightLabelStyle { .init() }
 }
 
+private extension VisionThreadsAttributes.Row {
+    /// The command it wants a yes for.
+    var command: String? { run == true ? text.map { $0.hasPrefix("Run ") ? String($0.dropFirst(4)) : $0 } : nil }
+    /// There are buttons under its words, which take the room of a line or two.
+    var acts: Bool { state == "waiting_on_you" ? !(buttons ?? []).isEmpty : state == "done" && chat != nil && !(text ?? "").isEmpty }
+}
+
+/// Under a chat's words: the answers to what it asks, or what to do with its reply (which opens the app: nothing can be
+/// typed on a card).
+private struct ChatActions: View {
+    var row: VisionThreadsAttributes.Row
+    var machine: String?
+
+    var body: some View {
+        if row.acts, let chat = row.chat {
+            if row.state == "waiting_on_you" {
+                GlanceButtons(buttons: row.buttons ?? [], by: machine, chat: chat, onDark: true)
+            } else {
+                HStack(spacing: 8) {
+                    link("Reply", "arrowshape.turn.up.left", GlanceLink.chat(chat, machine: machine, then: .reply))
+                    link("Read aloud", "speaker.wave.2", GlanceLink.chat(chat, machine: machine, then: .read))
+                }
+            }
+        }
+    }
+
+    private func link(_ words: String, _ symbol: String, _ to: URL) -> some View {
+        Link(destination: to) {
+            Label(words, systemImage: symbol).labelStyle(.tight).padding(.horizontal, 13).modifier(GlancePill(primary: false, height: 29, onDark: true))
+        }
+    }
+}
+
+/// Stops the chat at work, beside its clock.
+private struct StopChat: View {
+    var row: VisionThreadsAttributes.Row
+    var machine: String?
+
+    var body: some View {
+        if row.state == "working", let button = row.buttons?.first, let chat = row.chat {
+            Button(intent: PressIntent(button, machine: machine, chat: chat)) {
+                Image(systemName: "stop.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 32, height: 32).background(.white.opacity(0.15), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop")
+        }
+    }
+}
+
 /// Under a chat's name: its reply or its question in up to `lines`, or what it is doing.
 private struct ChatWords: View {
     var row: VisionThreadsAttributes.Row
     var lines: Int
 
     var body: some View {
-        if let text = row.text, !text.isEmpty {
+        if let command = row.command {
+            GlanceCommand(command: command, onDark: true)
+        } else if let text = row.text, !text.isEmpty {
             FittedReply(text: text, more: row.more ?? false, lines: lines)
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.86))
@@ -251,11 +316,22 @@ private struct ChatRows: View {
                         HStack(spacing: 8) {
                             Circle().fill(Self.color(row.state)).frame(width: 7, height: 7)
                             Text(row.title).foregroundStyle(.white).lineLimit(1)
+                            if let command = row.command, command.count <= 24 {
+                                Text(command).font(.system(size: 12, design: .monospaced)).foregroundStyle(.white.opacity(0.7)).lineLimit(1).layoutPriority(1)
+                            }
                             Spacer(minLength: 8)
-                            ChatStatus(row: row).lineLimit(1).layoutPriority(1)
+                            // A yes from here only to a command that can be read here.
+                            if let command = row.command, command.count <= 24, let allow = row.buttons?.first, let chat = row.chat {
+                                Button(intent: PressIntent(allow, machine: machine, chat: chat)) {
+                                    Text(allow.label).padding(.horizontal, 12).modifier(GlancePill(primary: true, height: 24, onDark: true))
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                ChatStatus(row: row).lineLimit(1).layoutPriority(1)
+                            }
                         }
                         .font(.subheadline)
-                        if rows.count <= 2, let text = row.text, !text.isEmpty {
+                        if rows.count <= 2, (row.command?.count ?? 99) > 24, let text = row.text, !text.isEmpty {
                             Text(text).font(.footnote).foregroundStyle(.white.opacity(0.7)).lineLimit(1).padding(.leading, 15)
                         }
                     }

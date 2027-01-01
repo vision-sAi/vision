@@ -353,6 +353,31 @@ class Schedule:
         with self._lock:
             return next((dict(t) for t in self._tasks if t["id"] == tid), None)
 
+    def put_off(self, tid: str, minutes: int, now: float | None = None) -> dict | None:
+        """This time only, `minutes` later than it is due (from now, when that has gone by); None: nothing is coming up."""
+        now = time.time() if now is None else now
+        with self._lock:
+            for t in self._tasks:
+                if t["id"] == tid and t.get("enabled") and t.get("next_run"):
+                    t["next_run"] = max(now, t["next_run"]) + minutes * 60
+                    if t.get("repeat") == "once":  # its day and time are what the apps show and edit
+                        at = dt.datetime.fromtimestamp(t["next_run"])
+                        t.update(date=at.date().isoformat(), time=f"{at:%H:%M}")
+                    self._save()
+                    return dict(t)
+        return None
+
+    def skip(self, tid: str) -> dict | None:
+        """Done ahead of its time: the next run is passed over, which for one that doesn't repeat is all of it."""
+        with self._lock:
+            for t in self._tasks:
+                if t["id"] == tid and t.get("enabled") and t.get("next_run"):
+                    t["next_run"] = next_run(t, t["next_run"])
+                    t["enabled"] = t["next_run"] is not None
+                    self._save()
+                    return dict(t)
+        return None
+
     def due(self, now: float | None = None) -> list[dict]:
         """Tasks to run now. Each is moved on to its next time (and saved) before it is handed back, so a
         crash mid-run never fires it twice. Catch up at most once per task, even after a long sleep."""

@@ -78,6 +78,18 @@ class AskPushTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             hub.answer_ask("c1", "5.500", "deny")
 
+    def test_a_button_answers_a_question_with_one_of_its_options(self):
+        q = {"question": "Dark mode?", "options": [{"label": "Follow the phone"}, {"label": "Own switch"}]}
+        chat = Mock(id="c1", title="t", _questions=[q], _asked=5.5)
+        hub = hub_with(chat)
+        for token, choice in (("4.000", "Own switch"), ("5.500", "Neither")):
+            with self.assertRaises(ValueError):
+                hub.answer_ask("c1", token, "", choice)
+        with self.assertRaises(ValueError):
+            hub.answer_ask("c1", "5.500", "allow")  # it isn't a Run this?
+        self.assertEqual(hub.answer_ask("c1", "5.500", "", "Own switch"), "Own switch")
+        chat.answer.assert_called_once_with({"Dark mode?": "Own switch"})
+
 
 class RouteTest(unittest.TestCase):
     def test_answer_route(self):

@@ -91,6 +91,10 @@ struct VisionThreadsAttributes: ActivityAttributes {
         /// What it asks, its reply, or why it failed, as plain words; `more`: there is more of it in the app.
         var text: String?
         var more: Bool?
+        /// `text` is a command it wants to run ("Run git push").
+        var run: Bool?
+        /// What answers it, or stops it; none from an older Vision, or when it takes more than a button.
+        var buttons: [RemoteButton]?
 
         var finished: Bool { state == "done" || state == "failed" }
         var started: Date? { since.map(Date.init(timeIntervalSince1970:)) }
@@ -143,4 +147,26 @@ struct VisionThreadsAttributes: ActivityAttributes {
 
     /// The computer whose chats these are (its machine id), for a phone paired with several; nil from an older Vision.
     var machine: String?
+}
+
+extension VisionThreadsAttributes {
+    /// A button on the card was carried out: the row says so at once, and the computer's word on it follows.
+    static func pressed(_ path: String, chat: String) async {
+        for card in Activity<VisionThreadsAttributes>.activities {
+            var state = card.content.state
+            var rows = state.shownRows
+            guard let i = rows.firstIndex(where: { $0.chat == chat && ($0.buttons ?? []).contains { $0.path == path } }) else { continue }
+            if rows[i].state == "waiting_on_you" {
+                rows[i].state = "working"
+                rows[i].text = nil
+                rows[i].run = nil
+                state.needsYou = max(0, state.needsYou - 1)
+                state.working += 1
+            }
+            rows[i].buttons = nil
+            state.rows = rows
+            state.enc = nil
+            await card.update(ActivityContent(state: state, staleDate: nil))
+        }
+    }
 }

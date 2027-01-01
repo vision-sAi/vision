@@ -78,13 +78,14 @@ stops that. The server restarts itself when it is in.
 GET /widgets is what the phone's Home Screen widgets show: {name, at, threads {working, needsYou, ready, rows, projects},
 usage [{provider, label, windows}], usage_at, next {id, title, kind, at, repeat} | None, upcoming [next…] (three),
 chats [{chat, title, busy, last, updated}] (the three last spoken in), computer {name, cpu, memory, disk, uptime,
-voice_on, update}}.
+voice_on, update}, board {needs, working, done, needs_count, working_count} (liveactivity.widget_rows), machine}.
 GET /folders?path= lists a folder's subfolders for the phone's new-chat picker (no path: the default
 folder, with the recent ones); a chat's summary says where it works (`workdir`, and `folder` with ~).
 GET /history rows are {role, text, error?, agents?, tools?, duration_ms?}: a reply finished while this
 process has been up keeps how long its turn took (the phone's footer, like the terminal's).
-POST /chats/{chat}/answer {asked, decision: allow|turn|deny} answers a chat's Run this? form from a notification's
-buttons (`asked` is the push's `approval`: that asking only; 409 once it has gone). A form left waiting push.ask_after
+POST /chats/{chat}/answer {asked, decision: allow|turn|deny} answers a chat's Run this? form from a notification's, a
+widget's or the Lock Screen card's buttons (`asked` is the push's `approval`: that asking only; 409 once it has gone), and
+{asked, choice} a question with a few options. POST /chats/{chat}/stop is the `cancel` frame. A form left waiting push.ask_after
 seconds is pushed, with those buttons on a Run this?.
 GET /watches, POST /watches {title, cmd | url, every, when, pattern?, then?, keep?}, DELETE /watches/{id}: checks run
 on a timer with no model (watchers.py); a `watches` frame says the list changed.
@@ -3769,23 +3770,39 @@ class Hub:
             except Exception as e:  # noqa: BLE001
                 self.log(f"waiting chats not pushed: {e}")
 
-    def answer_ask(self, cid: str, token: str, decision: str) -> str:
-        """A button's answer to a chat's Yes / No form: `decision` allow | turn | deny. Returns the answer given.
+    def answer_ask(self, cid: str, token: str, decision: str, choice: str = "") -> str:
+        """A button's answer to a chat's Yes / No form: `decision` allow | turn | deny; or to a question of its own, one of
+        whose options is `choice`. Returns the answer given.
         KeyError: no such chat; ValueError: that form isn't open any more (answered, or another asked since)."""
         from vision.toolrules import ASK_DECISIONS, is_ask_question
 
         chat = self.chats.get(cid)
         if chat is None:
             raise KeyError(cid)
+        questions = list(getattr(chat, "_questions", None) or [])
+        if choice:
+            if not token or token != self.ask_token(chat) or len(questions) != 1:
+                raise ValueError("that was answered already")
+            if choice not in [o.get("label") for o in questions[0].get("options") or [] if isinstance(o, dict)]:
+                raise ValueError("that isn't one of its answers")
+            chat.answer({questions[0]["question"]: choice})
+            self.log(f"chat {cid[:4]}: {choice!r} from a button")
+            return choice
         if decision not in ASK_DECISIONS:
             raise ValueError(f"decision must be one of {', '.join(ASK_DECISIONS)}")
-        questions = list(getattr(chat, "_questions", None) or [])
         if not token or token != self.ask_token(chat) or len(questions) != 1 or not is_ask_question(questions[0]):
             raise ValueError("that was answered already")
         choice = ASK_DECISIONS[decision]
         chat.answer({questions[0]["question"]: choice})
         self.log(f"chat {cid[:4]}: {choice!r} from a notification")
         return choice
+
+    @staticmethod
+    async def stop_chat(chat) -> None:
+        """The user's Stop, from an app or from the Lock Screen card."""
+        if isinstance(chat, Chat) and not chat.closed and chat._out_of_the_way():
+            chat.leave()  # here, not in the thread: it moves the queue
+        await asyncio.to_thread(chat.cancel)
 
     # -- watchers (watchers.py): checks on a timer with no model, told to the user when they turn
     WATCH_POLL = 5.0
@@ -4342,6 +4359,7 @@ class Hub:
         upcoming = [{"id": t["id"], "title": t.get("title") or t["prompt"][:60], "kind": t.get("kind") or "task",
                      "at": t["next_run"], "repeat": t.get("repeat") or "once"}
                     for t in self.schedule.list() if t.get("enabled") and t.get("next_run")][:3]
+        chats = self._glance_chats()
         return {
             "name": machine_name(),
             "at": now,
@@ -4352,10 +4370,30 @@ class Hub:
             "usage_at": cached[0],
             "next": upcoming[0] if upcoming else None,
             "upcoming": upcoming,
-            "chats": self._glance_chats(),
+            "chats": chats,
             "computer": self._glance_computer(),
             "scouts": self._glance_scouts(),
+            "board": self._glance_board(chats),
+            "machine": machine_id(),
         }
+
+    BOARD_ROWS = 4  # of each kind: the large widget has no room for more
+    BOARD_DONE_S = 24 * 3600  # a reply older than this is no news
+
+    def _glance_board(self, chats: list[dict]) -> dict:
+        """The Vision widget: what needs the user, with the buttons that answer it, what is at work, and the latest results.
+        Conductor's overview of everything where there is one, else this Vision's own chats."""
+        from vision.liveactivity import Board, widget_rows
+
+        over = self.conductor.shown() if self.conductor is not None else None
+        rows = widget_rows(over) if over else ((self.live and self.live.board) or Board(self)).now()
+        going = {r["chat"] for r in rows["needs"] + rows["working"] if r["id"].startswith("chat:")}
+        replies = [{"id": f"chat:{c['chat']}", "title": c["title"], "place": "", "state": "done", "text": c["last"], "chat": c["chat"],
+                    "since": 0, "at": c["updated"]} for c in chats if c["last"] and c["chat"] not in going]
+        recent = [r for r in rows["done"] + replies if time.time() - r["at"] < self.BOARD_DONE_S]
+        return {"needs_count": len(rows["needs"]), "working_count": len(rows["working"]),
+                "needs": rows["needs"][:self.BOARD_ROWS], "working": rows["working"][:self.BOARD_ROWS],
+                "done": sorted(recent, key=lambda r: -r["at"])[:self.BOARD_ROWS]}
 
     def _glance_scouts(self) -> list[dict]:
         """The Scouts widget: each scout's buddy (name, hue, trait, mood), how much work there is to review, and one
@@ -4419,7 +4457,8 @@ class Hub:
         except OSError:
             disk_pct = None
         return {"name": machine_name(), "cpu": load, "memory": memory, "disk": disk_pct, "uptime": uptime,
-                "voice_on": self.cfg.voice.enabled, "update": self.update_how}
+                "voice_on": self.cfg.voice.enabled, "update": self.update_how,
+                "working": sum(bool(c.busy) for c in list(self.chats.values()))}
 
     def view_project(self, project: dict) -> dict:
         """A project as the apps show it; `brief` is its goal with its schedule in words, to edit as one sentence."""
@@ -5386,9 +5425,7 @@ class Hub:
             if isinstance(chat, Chat):
                 chat.carry_on() if msg.get("now") else chat.leave()
         elif kind == "cancel":
-            if isinstance(chat, Chat) and not chat.closed and chat._out_of_the_way():
-                chat.leave()  # here, not in the thread: it moves the queue
-            await asyncio.to_thread(chat.cancel)
+            await self.stop_chat(chat)
         elif kind == "stop_agent":
             ref = str(msg.get("id") or "")
             stop = getattr(getattr(chat, "_driver", None), "stop_agent", None)
@@ -5978,9 +6015,9 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/chats/{cid}/answer", dependencies=[Depends(bearer)])
     async def chat_answer(cid: str, body: dict) -> dict:
         """A notification's button on a chat's Run this? form: {asked (the push's `approval`), decision:
-        allow | turn | deny}. 409 once that form has gone (answered here or anywhere else, or another asked since)."""
+        allow | turn | deny}, or on a question with a few options: {asked, choice: its label}. 409 once that form has gone (answered here or anywhere else, or another asked since)."""
         try:
-            return {"answer": hub.answer_ask(cid, str(body.get("asked") or ""), str(body.get("decision") or ""))}
+            return {"answer": hub.answer_ask(cid, str(body.get("asked") or ""), str(body.get("decision") or ""), str(body.get("choice") or ""))}
         except KeyError:
             raise HTTPException(status_code=404, detail="that chat has closed")
         except ValueError as e:
@@ -6302,6 +6339,11 @@ def create_app(hub: Hub) -> FastAPI:
             hub.post(c.summary())
             raise HTTPException(status_code=409, detail=CANT_UNPIN)
         hub.pin(c.id, bool(body.get("pinned", True)))
+        return {"ok": True}
+
+    @app.post("/chats/{chat_id}/stop", dependencies=[Depends(bearer)])
+    async def chat_stop(chat_id: str) -> dict:
+        await hub.stop_chat(chat_or_404(chat_id))
         return {"ok": True}
 
     @app.post("/chats/{chat_id}/close", dependencies=[Depends(bearer)])
@@ -7033,6 +7075,21 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(status_code=404, detail="no such task")
         chat = await hub.run_task_off_loop(task, why="now")
         return {"chat": chat.id} if chat is not None else {}
+
+    @app.post("/scheduled/{tid}/{what}", dependencies=[Depends(bearer)])
+    async def scheduled_move(tid: str, what: str, body: dict | None = None) -> dict:
+        """later {minutes?: 60}: the next run only, that much later. done: seen to already, so the next run is passed over."""
+        if what not in ("later", "done"):
+            raise HTTPException(status_code=404, detail="not something a task takes")
+        try:
+            minutes = max(1, min(int((body or {}).get("minutes") or 60), 7 * 24 * 60))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="minutes must be a number") from None
+        task = hub.schedule.put_off(tid, minutes) if what == "later" else hub.schedule.skip(tid)
+        if task is None:
+            raise HTTPException(status_code=404, detail="that isn't coming up any more")
+        hub.scheduled_changed(task)
+        return task
 
     # -- watchers (watchers.py)
     @app.get("/watches", dependencies=[Depends(bearer)])
