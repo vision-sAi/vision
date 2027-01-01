@@ -96,6 +96,8 @@ final class VisionClient: ObservableObject {
     static let protocolVersion = 1
     /// Whether the app and the Vision it is connected to have drifted apart (Settings shows it).
     @Published private(set) var staleness: Staleness?
+    /// Updating the computer's Vision from here; nil where it can't be (then Settings shows the command instead).
+    @Published private(set) var serverUpdate: ServerUpdate?
     private var serverProtocol: Int?   // hello's "protocol"; nil from a Vision before the number
     /// The computer's Vision runs shell-mode commands (hello's "shell"): the composer offers `!` only then.
     @Published var canShell = false
@@ -508,6 +510,7 @@ final class VisionClient: ObservableObject {
         canCompact = false
         voiceLoading = nil
         usage = nil
+        serverUpdate = nil
         voiceSetup = nil
         voiceSetupSince = nil
         voiceJustSetUp = false
@@ -1613,6 +1616,9 @@ final class VisionClient: ObservableObject {
             // The machine's look at its git remote changed its answer while we were connected.
             applyUpdate(ev["update"] as? String)
             return
+        case "server_update":
+            serverUpdate = ServerUpdate(ev)
+            return
         case "pong":
             return
         case "scheduled":
@@ -1875,6 +1881,11 @@ final class VisionClient: ObservableObject {
         // A setup we were following may have ended, and the computer restarted, while we were away.
         if voiceSetup != nil { Task { await fetchVoiceSetup() } }
         applyUpdate(ev["update"] as? String)
+        let updating = ServerUpdate(ev["server_update"])
+        if serverUpdate?.state == "restarting", updating?.underway != true, staleness == nil {
+            toast = "Vision on your computer is up to date."   // it came back from the restart
+        }
+        serverUpdate = updating
         if ev["phone_actions"] as? Bool ?? false { sendFrame(["type": "phone_can", "can": PhoneRemote.can]) }
         if let state = Self.threadsCard(ev["threads_live"]) { ThreadsLiveActivity.shared.apply(state) }
         let snapshots = ev["chats"] as? [[String: Any]] ?? []
@@ -2803,6 +2814,14 @@ final class VisionClient: ObservableObject {
     /// Stop it; a `voice_setup` frame follows once it has ended.
     func stopVoiceSetup() async throws {
         _ = try await perform(request("voice/setup/stop", method: "POST"))
+    }
+
+    /// Update the computer's Vision, as `vision upgrade` does there. It restarts by itself; `server_update` frames
+    /// say how it goes, and the hello after the restart that it is done.
+    func updateServer() async throws {
+        let data = try await perform(request("update", method: "POST"))
+        // A frame may have said more by now: this answer only stands in until the first.
+        if serverUpdate?.underway != true { serverUpdate = ServerUpdate(try JSONSerialization.jsonObject(with: data)) }
     }
 
     /// The voice Vision speaks in ([voice] voice on the machine) and the ones made there to choose from.

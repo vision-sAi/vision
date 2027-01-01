@@ -66,10 +66,13 @@ a phone → machine frame without one goes to the most recently active chat.
                    question {questions} · done {text, error, session_id, duration_ms} · note {text}
                    error {text} · toast {text} (to the asker only; a scheduled run toasts everyone) · pong
                    voice_setup {state, step, detail, elapsed_s, fetched, error} while an app's Set up voice runs (voicesetup.py)
+                   server_update {state, detail, error} while an app's Update runs (selfupdate.Upgrade)
                    scheduled (the task list changed or a task ran: refetch GET /scheduled)
                    phone_action {id, action, args} (to one phone: do this, then POST /phone/result {id, ok, text})
 POST /speak {text, spoken?} is `text` as a WAV in the voice; POST /speak/pieces {text} cuts a finished reply into
 the pieces the phone's read-aloud button asks /speak for one by one (or says itself when the voice is off).
+POST /update installs a newer Vision, as `vision upgrade` does, and restarts once every reply has finished; hello's
+"server_update" is how that is going, null where an app can't start one (a working checkout).
 GET /voice/setup says whether the voice is set up here or could be; POST starts setting it up, POST /voice/setup/stop
 stops that. The server restarts itself when it is in.
 GET /widgets is what the phone's Home Screen widgets show: {name, at, threads {working, needsYou, ready, rows, projects},
@@ -2960,6 +2963,8 @@ class Hub:
     # What to run on the computer when a newer Vision is out (selfupdate.how), else None: hello's
     # "update". Only `vision serve` looks (watch_updates); a hub made anywhere else never reaches for the network.
     update_how: str | None = None
+    # An app's Update button (selfupdate.Upgrade), made in __init__; None on a hub made without it.
+    upgrade = None
     # The threads' Lock Screen card (liveactivity.Feed), made in __init__; None on a hub made without it.
     live = None
 
@@ -2990,6 +2995,7 @@ class Hub:
         self.links: dict[int, LinkedChat] = {}  # terminal chats by pid (see link.py)
         self.voice_models = VoiceModels(cfg.voice, self.post, self.log, self.voice_model_changed)
         self.voice_setup = VoiceSetup(self.post, self.log, self.voice_setup_done, self.voice_setup_begins)
+        self.upgrade = selfupdate.Upgrade(self.post, self.log, self.upgrade_done)
         self._voice_before_setup = False  # the voice was on when a setup took it off; put back if that fails
         self.restart_wanted = ""  # who asked for a graceful restart (see request_restart); "" = none
         self.restarting = False  # every chat went quiet and the new process is on its way
@@ -3248,7 +3254,7 @@ class Hub:
         held (Chat.queue) and journalled, and the next process runs it (restore_chats)."""
         if not self.restart_wanted or self.restarting or self.busy_chats():
             return
-        if self.voice_setup.running:  # it would be cut off; voice_setup_done asks again
+        if self.voice_setup.running or (self.upgrade and self.upgrade.running):  # it would be cut off; its done asks again
             return
         if self.exec_restart is None:
             return
@@ -4138,6 +4144,7 @@ class Hub:
             "version": selfupdate.version(),
             "protocol": PROTOCOL,
             "update": self.update_how,
+            "server_update": self.upgrade.status() if self.upgrade else None,  # POST /update: an app offers Update only when not None
             "threads_live": self.live and self.live.last,  # the Lock Screen card as it stands; None before any thread changed
             "name": machine_name(),
             "machine": machine_id(),  # this install's id: a phone paired with several computers tells them apart by it
@@ -4969,6 +4976,20 @@ class Hub:
         known = fresh.available is not None
         return {"update": self.update_how, "known": known, "why": "" if known else selfupdate.blocked()}
 
+    def upgrade_done(self) -> None:
+        """An app's update ended (selfupdate.Upgrade's thread): restart onto it once the replies finish. After a
+        failed one, only a restart that was waiting on it goes ahead."""
+        def after():
+            if self.upgrade.state == "restarting":
+                self.request_restart("an update was installed")
+            else:
+                self.maybe_restart()
+
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(after)
+        else:
+            after()
+
     REPLY_PUSH_MS = 20_000  # a reply that took this long is one worth telling a phone about
 
     def reply_worth_telling(self, ev: dict) -> bool:
@@ -5726,6 +5747,17 @@ def create_app(hub: Hub) -> FastAPI:
     async def update_check() -> dict:
         """Whether a newer Vision is out, asked of the remote now (Hub.check_update_now)."""
         return await asyncio.to_thread(hub.check_update_now)
+
+    @app.post("/update", dependencies=[Depends(bearer)])
+    async def update_start() -> dict:
+        """Install the newer Vision and restart onto it (selfupdate.Upgrade); `server_update` frames say how it
+        goes. 409 where this Vision can't update itself, or while the voice is being set up in the same Python."""
+        if hub.voice_setup.running:
+            raise HTTPException(status_code=409, detail="The voice is being set up. Update once that has finished.")
+        try:
+            return hub.upgrade.start()
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
 
     @app.get("/clis", dependencies=[Depends(bearer)])
     async def clis_list() -> dict:

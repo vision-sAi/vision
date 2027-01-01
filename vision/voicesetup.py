@@ -173,18 +173,12 @@ class VoiceSetup:
     def _tell(self) -> None:
         self._post({"type": "voice_setup", **self.progress()})
 
-    def _env(self) -> dict:
-        # A service starts with a bare PATH: uv's folder, and Homebrew's on a Mac, are added.
-        extra = [str(Path.home() / ".local" / "bin")] + ([] if WINDOWS else ["/opt/homebrew/bin", "/usr/local/bin"])
-        return {**os.environ, "PATH": os.pathsep.join([os.environ.get("PATH", ""), *extra]),
-                "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1", "COLUMNS": "200"}
-
     def _run(self, cmd: list[str]) -> None:
         lines: list[str] = []
         code = -1
         try:
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, encoding="utf-8", errors="replace", env=self._env(), **group_kwargs())
+                                    text=True, encoding="utf-8", errors="replace", env=install.installer_env(), **group_kwargs())
             with self._lock:
                 self._proc = proc
                 stopped = self._stopped
