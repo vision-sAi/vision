@@ -10,7 +10,7 @@
 // the web view's echo canceller's to remove; where it says it has none, the call is half duplex: nothing is
 // heard while Vision talks, so there is no cutting in (Esc still stops the reply).
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./platform";
 import * as devices from "./devices";
 import * as mic from "./mic";
 import { swapIcon } from "./motion";

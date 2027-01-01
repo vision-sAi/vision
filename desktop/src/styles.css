@@ -83,6 +83,7 @@
   --lights: 0px; /* room the macOS window buttons take at the top left */
 }
 :root[data-os="macos"] { font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; --top-h: 52px; --lights: 70px; }
+:root[data-platform="web"] { --lights: 0px; }
 
 * { box-sizing: border-box; }
 body { margin: 0; height: calc(100 * var(--vh)); overflow: hidden; background: var(--backdrop); }

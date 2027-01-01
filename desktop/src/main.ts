@@ -1,12 +1,10 @@
-// Vision's desktop window: a client for `vision serve`, like the phone app. The socket and HTTP calls
-// live in the Rust side (src-tauri/src/lib.rs); this page keeps the chats and draws them (render.ts).
+// The desktop and browser interface: platform.ts supplies the connection to `vision serve`;
+// this page keeps the chats and draws them (render.ts).
 
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { isPermissionGranted, onAction, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { relaunch } from "@tauri-apps/plugin-process";
-import { Update, check } from "@tauri-apps/plugin-updater";
+import {
+  invoke, isDesktop, preparePlatform, listen, isPermissionGranted, onAction, requestPermission,
+  sendNotification, openUrl, relaunch, check, type Update,
+} from "./platform";
 import * as activity from "./activity";
 import * as agents from "./agents";
 import * as conductor from "./conductor";
@@ -929,7 +927,7 @@ function hostOf(url?: string): string {
 }
 
 function isLocal(url?: string): boolean {
-  return ["127.0.0.1", "localhost", "::1", "[::1]"].includes(hostOf(url));
+  return isDesktop && ["127.0.0.1", "localhost", "::1", "[::1]"].includes(hostOf(url));
 }
 
 /** A line over the chat when Vision and this app don't match, or a newer Vision is out. */
@@ -2153,7 +2151,7 @@ function showPairing(error = "") {
 
 function hidePairing() {
   $("pair").hidden = true;
-  if (!paired) firstRun(); // the first run's "connect elsewhere", backed out of
+  if (!paired) { if (isDesktop) firstRun(); else showPairing(); }
 }
 
 async function connect(url: string, token: string, name: string) {
@@ -2167,8 +2165,10 @@ async function connect(url: string, token: string, name: string) {
 /** Pair and start over on it; a pasted `vision pair` code in `url` brings its own key and name. Throws. */
 async function pairWith(url: string, token: string, name = "") {
   const pasted = url.trim().startsWith("{") ? safeJson(url) : null;
-  if (pasted) { url = pasted.url ?? ""; token = pasted.token ?? ""; name = pasted.name ?? ""; }
-  await invoke("pair", { url, token, name });
+  let local = "";
+  if (pasted) { url = pasted.url ?? ""; token = pasted.token ?? ""; name = pasted.name ?? ""; local = pasted.local ?? ""; }
+  if (!isDesktop) { call.end(); mic.leave(); }
+  await invoke("pair", isDesktop ? { url, token, name } : { url, local, token, name });
   await cameOnline();
 }
 
@@ -2179,6 +2179,7 @@ interface Computer { url: string; name: string; current: boolean }
 async function switchComputer(url: string) {
   if (url === paired?.url) return;
   try {
+    if (!isDesktop) { call.end(); mic.leave(); }
     await invoke("switch_computer", { url });
     await cameOnline();
   } catch (e) {
@@ -2220,6 +2221,7 @@ async function cameOnline() {
   showApp();
   drawComputers();
   settings.refresh("computer");  // Settings stays open over a switch, an add or a removal: show the list as it is now
+  if (!isDesktop) await invoke("resume");
 }
 
 /** The sidebar's footer names the computer; with several saved, a little chevron says it switches. */
@@ -2263,7 +2265,7 @@ async function start() {
   if (paired && (await invoke<boolean>("resume"))) { showApp(); drawComputers(); return; }
   const local = await invoke<Json | null>("local_vision");
   if (local) { await connect(local.url, local.token, ""); return; }
-  firstRun();
+  if (isDesktop) firstRun(); else showPairing();
 }
 
 /** The key was refused. A Vision on this computer may have a new one: take it once, quietly. */
@@ -2578,10 +2580,11 @@ history.setHost({
 let hasTray = false;
 
 window.addEventListener("DOMContentLoaded", async () => {
+  await preparePlatform();
   placeIcons();
   applyAppearance(await invoke<Json>("appearance"));
   hasTray = await invoke<boolean>("set_keep_in_tray", { on: localStorage.getItem("keep-in-tray") !== "off" }).catch(() => false);
-  await setupInit({
+  if (isDesktop) await setupInit({
     connectLocal: async () => {
       const local = await invoke<Json | null>("local_vision");
       if (!local) return false;

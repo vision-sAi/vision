@@ -65,3 +65,4 @@ function load() {
 }
 
 load();
+window.addEventListener("vision-web-signout", () => marks.clear());

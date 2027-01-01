@@ -29,6 +29,9 @@ The address and key are kept in the app's config folder (`~/.config/com.vision.d
 
 ## Building
 
+The same interface is available in a browser through `vision serve` or `vision web`. See the
+[browser guide](../docs/browser.md) for sign-in, saved machines, Docker/NPM hosting and `npm run build:web`.
+
 Needs Node 22 and Rust (`rustup`); on a Mac, also Xcode's command line tools. On Windows, Visual Studio's
 C++ build tools (the "Desktop development with C++" workload, which brings the Windows SDK) and WebView2,
 which Windows 10 and 11 already have; the bundler fetches WiX and NSIS itself. On Linux, the WebKitGTK

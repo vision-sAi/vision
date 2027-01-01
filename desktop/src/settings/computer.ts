@@ -2,6 +2,7 @@
 // and the code that pairs a phone with the current one.
 
 import { el } from "../render";
+import { isDesktop } from "../platform";
 import type { Page, SettingsHost } from "./index";
 import { section, setRow } from "./ui";
 
@@ -92,12 +93,13 @@ async function addRows(host: SettingsHost, saved: { url: string }[], fold: () =>
 /** One saved computer: its name, editable where it stands (click, type, Enter; Escape puts it back), where it
  *  is, and Use (or "Connected"), its key, and Remove. The name is what this window calls it, as the phone lets you
  *  name each one; kept in this window only, and clearing it goes back to the name the computer gives itself. */
-function computerRow(host: SettingsHost, c: { url: string; name: string; current: boolean }): HTMLElement {
+function computerRow(host: SettingsHost, c: { url: string; name: string; current: boolean; id?: string }): HTMLElement {
   const own = () => (c.current ? host.ownName() : "") || host.placeName(c.url);
   const input = el("input", "set-name") as HTMLInputElement;
   let saved = c.name || own();
   input.value = saved;
   input.title = "Click to rename";
+  input.disabled = !isDesktop && c.id === "local";
   input.maxLength = 60;
   input.spellcheck = false;
   input.setAttribute("aria-label", "Computer name");
@@ -137,7 +139,8 @@ function computerRow(host: SettingsHost, c: { url: string; name: string; current
     await host.forgetComputer(c.url);
     if (!c.current) row.remove();
   };
-  buttons.append(keyBtn, remove);
+  if (isDesktop) buttons.append(keyBtn);
+  if (isDesktop || c.id !== "local") buttons.append(remove);
 
   const row = setRow("", host.placeName(c.url) === "This computer" ? "This computer" : c.url, buttons);
   row.querySelector(".set-text > div")!.replaceWith(input);

@@ -2,7 +2,7 @@
 // starts on, and adding another: a sign-in in the browser, or a pasted key. Then the plans' usage and the
 // subscriptions' own install and sign-in.
 
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "../platform";
 import { icon } from "../icons";
 import { Json, el } from "../render";
 import { subscriptions } from "../setup";
