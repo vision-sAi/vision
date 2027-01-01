@@ -706,7 +706,10 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .card-head:hover > svg.lucide-chevron-right, .steps-head:hover > svg.lucide-chevron-right,
 .card.open > .card-head > svg.lucide-chevron-right, .steps.open > .steps-head > svg.lucide-chevron-right { opacity: 0.8; }
 .card.open > .card-head > svg.lucide-chevron-right, .steps.open > .steps-head > svg.lucide-chevron-right { transform: rotate(90deg); }
-.card-head .state.ok, .steps-head .state.ok { display: none; }
+.card-head .state.ok:not(.closing), .steps-head .state.ok:not(.closing) { display: none; }
+/* Seen finishing, a step's check is drawn, held a moment, and then makes room again. */
+.card-head .state.ok.closing, .steps-head .state.ok.closing { animation: mark-leave 0.24s ease-in calc(1s + var(--ran)) both; }
+@keyframes mark-leave { to { opacity: 0; width: 0; margin-left: -7px; } }
 .card-verb { color: inherit; font-weight: 500; flex: none; }
 .card-detail { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, "SF Mono", "JetBrains Mono", "Noto Sans Mono", monospace; font-size: 12px; }
 .steps { margin-left: -8px; }
@@ -724,8 +727,31 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .state.failed { color: var(--danger); }
 .state.running::after {
   content: ""; width: 11px; height: 11px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-top-color: var(--accent); animation: spin 0.8s linear infinite;
+  border-top-color: var(--accent); animation: spin 0.8s linear var(--spun, 0s) infinite;
 }
+/* The ring closes on itself, fills, and draws its own check (motion.ts ring). `--ran`: how far along a redraw takes it up. */
+.state > * { grid-area: 1 / 1; }
+.ring circle, .ring path { transform-origin: 8px 8px; fill: none; }
+.ring .disc { fill: var(--ok); }
+.ring .tick { stroke: var(--bg); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ring .arc { stroke: currentColor; stroke-width: 2; opacity: 0; }
+.closing .arc { animation: ring-close 0.3s cubic-bezier(0.5, 0, 0.3, 1) var(--ran) both, ring-gone 0.16s linear calc(0.3s + var(--ran)) forwards; }
+.closing .disc { animation: disc-in 0.34s cubic-bezier(0.34, 1.7, 0.64, 1) calc(0.24s + var(--ran)) both; }
+.closing .tick { stroke-dasharray: 100; animation: tick-draw 0.26s cubic-bezier(0.5, 0, 0.2, 1) calc(0.4s + var(--ran)) both; }
+.state.closing > svg.icon { animation: disc-in 0.34s cubic-bezier(0.34, 1.7, 0.64, 1) calc(0.28s + var(--ran)) both; }
+@keyframes ring-close {
+  from { opacity: 1; stroke: var(--accent); stroke-dasharray: 25 75; transform: rotate(calc(var(--from, 0deg) - 135deg)); }
+  to { opacity: 1; stroke-dasharray: 100 0; transform: rotate(calc(var(--from, 0deg) + 90deg)); }
+}
+@keyframes ring-gone { from { opacity: 1; } to { opacity: 0; } }
+@keyframes disc-in { from { opacity: 0; transform: scale(0.7); } }
+@keyframes tick-draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+/* Words and numbers on the move (motion.ts say): a span a letter, and the ones leaving drawn from their attribute. */
+.moving { position: relative; white-space: nowrap; }
+.moving > span { display: inline-block; white-space: pre; }
+.moving > .was { position: absolute; top: 0; opacity: 0; pointer-events: none; }
+.moving > .was::before { content: attr(data-was); }
+svg.icon.leaving { position: absolute; opacity: 0; pointer-events: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .card-body { display: none; margin: 3px 0 6px 8px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--code); }
 .card.open .card-body { display: block; }
@@ -915,11 +941,18 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .chip-btn.bordered { border: 1px solid var(--line-strong); color: var(--text); flex: none; }
 .chip-btn.bordered:hover { background: var(--hover); }
 .chip-btn.danger { color: var(--danger); }
-/* The phone's switch: green when on, the knob springing across. */
+/* The phone's switch: green when on. The knob's two ends travel apart, the front one first, so it stretches on
+   the way, and the back one lands with a bounce, squashing it against the wall. */
 .toggle { width: 44px; height: 26px; border-radius: 13px; border: 0; background: var(--line-strong); position: relative; flex: none; transition: background 0.2s; }
-.toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); transition: transform 0.3s cubic-bezier(0.34, 1.5, 0.64, 1); }
+.toggle::after {
+  content: ""; position: absolute; top: 2px; bottom: 2px; left: 2px; right: 20px; border-radius: 11px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transition: left 0.16s cubic-bezier(0.3, 0, 0.2, 1), right 0.38s cubic-bezier(0.34, 1.7, 0.5, 1) 0.03s;
+}
+.toggle:active::after { right: 16px; }
 .toggle.on { background: var(--ok); }
-.toggle.on::after { transform: translateX(18px); }
+.toggle.on::after { left: 20px; right: 2px; transition: right 0.16s cubic-bezier(0.3, 0, 0.2, 1), left 0.38s cubic-bezier(0.34, 1.7, 0.5, 1) 0.03s; }
+.toggle.on:active::after { left: 16px; }
+@media (prefers-reduced-motion: reduce) { .toggle::after, .toggle.on::after { transition: none; } }
 .set-buttons.quiet-span { align-items: center; gap: 8px; }
 .select:disabled { opacity: 0.5; }
 /* Settings › Voice: setting it up, step by step, and the line to hear at the end. */

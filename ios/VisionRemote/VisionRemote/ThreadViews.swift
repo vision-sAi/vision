@@ -43,7 +43,7 @@ struct ThreadStrip: View {
         }
     }
 
-    /// The project's name with a status mark, as the inline subagents draw theirs (a pulsing sparkle while
+    /// The project's name with a status mark, as the inline subagents draw theirs (a turning ring while
     /// threads work, the accent when one needs you, a green tick when work waits for review), and under it,
     /// smaller, how many are open and what stands out. No capsule: it reads as the chat's title.
     private func pill(_ project: ProjectInfo, counts: [String: Int], open: Int, action: @escaping () -> Void) -> some View {
@@ -68,7 +68,7 @@ struct ThreadStrip: View {
             VStack(spacing: 1) {
                 HStack(spacing: 5) {
                     if project.scout.name.isEmpty {
-                        mark(needs: needs, busy: busy, review: review, paused: project.isPaused)
+                        mark(project.id, needs: needs, busy: busy, review: review, paused: project.isPaused)
                             .font(.system(size: 12, weight: .semibold))
                     } else {
                         ScoutBuddy(project: project, size: 22)
@@ -101,17 +101,13 @@ struct ThreadStrip: View {
         .accessibilityHint("Opens \(project.task)")
     }
 
-    @ViewBuilder private func mark(needs: Int, busy: Bool, review: Int, paused: Bool) -> some View {
+    @ViewBuilder private func mark(_ id: String, needs: Int, busy: Bool, review: Int, paused: Bool) -> some View {
         if needs > 0 {
             Image(systemName: "questionmark.circle.fill").foregroundStyle(theme.accent ?? Color.accentColor)
         } else if paused {
             Image(systemName: "pause.circle.fill").foregroundStyle(.secondary)
-        } else if busy {
-            Image(systemName: "sparkle")
-                .foregroundStyle(Color.cyan)
-                .symbolEffect(.pulse, options: .repeating)
-        } else if review > 0 {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.green)
+        } else if busy || review > 0 {
+            RingCheck(mark: busy ? .working : .done, id: id)
         }
     }
 }

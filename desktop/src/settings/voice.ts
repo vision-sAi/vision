@@ -182,7 +182,7 @@ async function ready(body: HTMLElement, host: SettingsHost) {
     host.setVoiceOn(on);  // first, so the voice_power frame this sends back finds nothing changed
     try { host.setVoiceOn((await host.http("POST", "voice/power", undefined, { on })).on); } catch (err) { host.toast(String(err)); }
     refresh("voice");  // the rows under it come and go with it
-  });
+  }, "voice-power");
   const voice = section("Voice", setRow("Vision's voice", "Speaks replies and reads them aloud. It runs on the computer's GPU.", power));
   if (!host.voiceOn()) { body.append(voice); return; }
   const [voices, rate, model] = await Promise.all([

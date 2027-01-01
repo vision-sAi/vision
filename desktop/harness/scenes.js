@@ -862,6 +862,40 @@
       { check: "the queued message waits at the bottom", fn: () => !!document.querySelector(".queued-wrap .bubble") },
     ] },
 
+    // What moves when something changes (motion.ts). Headless Chrome doesn't run the movements themselves on its
+    // virtual clock, so these look at what is there while one is under way, and that it is all cleared up after.
+    motion: { ...base, size: "1700,900", steps: [
+      { wait: 200, frame: { type: "chat", ...CHATS[0], busy: true } },
+      { frame: { type: "start", chat: "c1", text: "ok, run the full suite" } },
+      { frame: { type: "tool", chat: "c1", id: "m1", name: "Bash", detail: "pytest -q", done: false, at: 0 } },
+      { wait: 100, check: "a step at work says so, with a ring", fn: () => document.querySelector(".msg.streaming .card-verb").textContent === "Running" && !!document.querySelector(".msg.streaming .state.running") },
+      { frame: { type: "tool", chat: "c1", id: "m1", name: "Bash", detail: "pytest -q", done: true, output: "ok" } },
+      { wait: 60, check: "done, its ring closes into a check", fn: () => !!document.querySelector(".msg.streaming .state.ok.closing .tick") },
+      { check: "and its verb moves on, reading right on the way", fn: () => document.querySelector(".msg.streaming .card-verb").textContent === "Ran" },
+      { frame: { type: "delta", chat: "c1", text: "All green." } },
+      { wait: 60, check: "a redraw in the middle takes the ring up where it was", fn: () => parseInt(document.querySelector(".msg.streaming .closing")?.style.getPropertyValue("--ran")) < -40 },
+      { wait: 1500, check: "then the step is a plain line again", fn: () => !document.querySelector(".msg .closing") && !document.querySelector(".msg .moving") && document.querySelector(".msg.streaming .card-verb").innerHTML === "Ran" },
+      { frame: { type: "tool", chat: "c1", id: "m2", name: "Edit", detail: "server.py", done: false } },
+      { frame: { type: "tool", chat: "c1", id: "m2", name: "Edit", detail: "server.py", done: true, is_error: true } },
+      { wait: 100, check: "one that failed isn't said to have happened", fn: () => [...document.querySelectorAll(".msg.streaming .card-verb")].pop().textContent === "Edit" },
+    ] },
+    motionagents: { ...base, size: "1700,900", steps: [
+      { wait: 200, frame: { type: "chat", ...CHATS[0], busy: true } },
+      { frame: { type: "start", chat: "c1", text: "ok, run the full suite" } },
+      { frame: { type: "delta", chat: "c1", text: "On it." } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "n1", label: "Check the docs", done: false, started: now - 20 } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "n2", label: "Read the logs", done: false, started: now - 20 } },
+      { frame: { type: "agent", chat: "c1", at: 0, id: "n3", label: "Look at CI", done: false, started: now - 20 } },
+      { wait: 200, frame: { type: "agent", chat: "c1", at: 0, id: "n2", label: "Read the logs", done: true, duration_ms: 20000 } },
+      { wait: 100, check: "an agent that ends keeps its place while its check is drawn", fn: () => workRows().length === 3 && !!workRows()[1].querySelector(".state.ok.closing") && pillText() === "2 working" },
+      { wait: 1300, check: "and then folds away, the others where they were", fn: () => workRows().map((r) => r.querySelector(".work-name").textContent).join() === "Check the docs,Look at CI" },
+      { frame: { type: "chat", ...CHATS[0], busy: true, context: { tokens: 118_000, window: 200_000 } } },
+      { wait: 60, check: "the context's number is right while it rolls", fn: () => document.querySelector("#context-text").textContent === "59%" },
+      { run: () => document.querySelector(".copy").click() },
+      { wait: 60, check: "Copy becomes Copied, its icon a check", fn: () => document.querySelector(".copy").textContent === "Copied" && !!document.querySelector(".copy > svg:not(.leaving) > path[d=\"M20 6 9 17l-5-5\"]") },
+      { wait: 1600, check: "and goes back, leaving nothing behind", fn: () => document.querySelector(".copy").textContent === "Copy" && document.querySelectorAll(".copy > svg").length === 1 },
+    ] },
+
     // The chat summary held here is from the turn's start (no text, no steps): a reload of the history
     // mid-reply (clicking the chat again) must keep what streamed since, as the phone does.
     "streaming-reload": { ...base, steps: (() => {
@@ -918,6 +952,10 @@
       { check: "a sent file shows as a chip without its stamp", fn: () => document.querySelector(".file-chip")?.textContent === "sales.csv" },
       { check: "the attachment lines leave the bubble", fn: () => document.querySelector(".msg.user .bubble")?.textContent === "what's wrong with this chart?" },
       { check: "a reply's local picture loads and draws", fn: () => { const img = document.querySelector(".md .picture"); return img?.src.startsWith("blob:") && img.complete && img.naturalWidth > 0; } },
+      { run: () => document.querySelector(".sent-picture").click() },
+      { wait: 200, real: 3000, check: "a picture opens out of its thumbnail", fn: () => !document.querySelector("#viewer").hidden && document.querySelector(".sent-picture").style.visibility === "hidden" },
+      { run: () => { document.querySelector("#viewer").click(); document.querySelector("#viewer").click(); } },
+      { wait: 100, check: "and a second click closes it at once, the thumbnail back", fn: () => document.querySelector("#viewer").hidden && !document.querySelector(".sent-picture").style.visibility && !document.querySelector("#viewer").childElementCount },
     ] },
 
     // Links to files on the Vision computer: a sound plays under its line, the rest is opened by the native side.
@@ -2433,6 +2471,7 @@
       { wait: 150, check: "Cancel takes it off the computer and the list", fn: () => window.__http.some((r) => r.method === "DELETE" && r.path === "scheduled/s9") && !document.querySelector(".sched-item[data-id=s9]") },
       { run: () => document.querySelector(".sched-item[data-id=s3] .toggle").click() },
       { wait: 100, check: "the switch resumes a paused one", fn: () => window.__http.some((r) => r.method === "POST" && r.path === "scheduled" && r.body?.id === "s3" && r.body?.enabled === true) },
+      { check: "its row is drawn again, and the new switch's knob goes on moving", fn: () => document.querySelector(".sched-item[data-id=s3] .toggle.on").getAnimations({ subtree: true }).some((m) => m.effect.pseudoElement === "::after") },
       { check: "a reminder can't be added with no words", fn: () => document.querySelector(".sched-add").disabled },
       { type: [".sched-words", "Take the bins out"] },
       { run: () => { const r = document.querySelector(".sched-repeat"); r.value = "weekly"; r.dispatchEvent(new Event("change")); const d = document.querySelector(".sched-day"); d.value = "2"; document.querySelector(".sched-time").value = "20:30"; } },
