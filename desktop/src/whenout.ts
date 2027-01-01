@@ -9,8 +9,8 @@ export type Mode = "wait" | "default" | "custom";
 
 export const WORDS: Record<Mode, string> = {
   wait: "Wait for the reset",
-  default: "Continue on another account",
-  custom: "Continue, in a different order…",
+  default: "Use another account",
+  custom: "Use another, in my own order…",
 };
 export const NO_PLAN = "Needs another login or provider";
 

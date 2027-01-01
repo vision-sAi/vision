@@ -9,7 +9,7 @@ import { subscriptions } from "../setup";
 import * as usage from "../usage";
 import type { Page, SettingsHost } from "./index";
 import { closeSettings, refresh } from "./index";
-import { NO_PLAN, WORDS, orderList } from "../whenout";
+import { NO_PLAN, orderList } from "../whenout";
 import { section, setRow, toggle } from "./ui";
 
 /** Whose key a pasted one is, by its prefix, as the computer will file it (vision/accounts.py KEY_SHAPES). */
@@ -151,19 +151,20 @@ function keySection(host: SettingsHost): HTMLElement {
   return box;
 }
 
-/** When usage runs out: one switch, and under it, once it is on, the plans to carry on with in the order to try them. */
-function whenOut(host: SettingsHost, view: Json): HTMLElement {
-  const box = section("When usage runs out");
+/** Usage: how much is used, and one switch that says what happens when it runs out, in one sentence of its own,
+ * with the accounts to carry on with under it, once it is on, in the order to try them. */
+function whenOut(host: SettingsHost, view: Json, first: HTMLElement): HTMLElement {
+  const box = section("Usage");
   box.classList.add("when-out");
   const set = async (body: Json, redraw = false) => {
     try { view = await host.http("POST", "usage_order", undefined, body); } catch (e) { host.toast(String(e)); }
     if (redraw) draw();
   };
   const draw = () => {
-    box.replaceChildren(el("h3", "", "When usage runs out"));
+    box.replaceChildren(el("h3", "", "Usage"), first);
     const flip = toggle(!!view.on && !!view.can, (on) => { void set({ on }, true); });
-    const hint = view.can ? "When one runs out, chats and their agents carry on with the next one below. They don't wait for the reset." : `${NO_PLAN}. Add one above.`;
-    const row = setRow(WORDS.default, hint, flip);
+    const hint = view.can ? "Chats and their agents carry on with the next one below. They don't wait for the reset." : `${NO_PLAN}. Add one above.`;
+    const row = setRow("Use another account when usage runs out", hint, flip);
     row.classList.add("when-out-switch");
     if (!view.can) { row.classList.add("off"); (flip as HTMLButtonElement).disabled = true; }
     box.append(row);
@@ -200,14 +201,14 @@ export const page: Page = {
         body.append(el("div", "set-note", "New chats start on the ticked one. A chat's own is picked in its model menu."));
       }
       body.append(keySection(host));
-      // (A computer whose Vision is older has no order to give: the section isn't there.)
-      const order: Json | null = await host.http("GET", "usage_order").catch(() => null);
-      if (order) body.append(whenOut(host, order));
     }
 
     const showUsage = el("button", "chip-btn bordered", "Show…");
     showUsage.onclick = () => usage.open();
-    body.append(section("Usage", setRow("Subscription usage", "How much of each plan's session and week is used, and when they reset.", showUsage)));
+    const used = setRow("Subscription usage", "How much of each plan's session and week is used, and when they reset.", showUsage);
+    // (A computer whose Vision is older has no order to give: the section is then the one row.)
+    const order: Json | null = data ? await host.http("GET", "usage_order").catch(() => null) : null;
+    body.append(order ? whenOut(host, order, used) : section("Usage", used));
     if (host.local()) {
       const manage = el("button", "chip-btn bordered", "Manage…");
       manage.onclick = () => { closeSettings(); subscriptions(false); };
