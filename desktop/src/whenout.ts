@@ -58,13 +58,11 @@ export function planName(plan: Json, plans: Json[]): string {
   return twins ? `${plan.plan} · ${short}` : plan.plan;
 }
 
-/** A login as a row shows it: an email is starred out (a shared or streamed screen would give it away), and of
- * two plans of one kind at one maker each keeps its first two letters, to tell them apart. */
-export function starred(plan: Json, plans: Json[]): string {
+/** A login as a row shows it: an email keeps its first two letters and the rest is starred out, the same length
+ * for every one (a shared or streamed screen would give the address away). */
+export function starred(plan: Json): string {
   const who = marked(plan.provider, String(plan.label ?? plan.provider))[1];
-  if (plan.bills || !who.includes("@")) return who;
-  const twins = plans.filter((p) => p.provider === plan.provider && !p.bills && (p.plan || "") === (plan.plan || "")).length > 1;
-  return twins ? who.slice(0, 2) + "*********" : "***********";
+  return plan.bills || !who.includes("@") ? who : who.slice(0, 2) + "*********";
 }
 
 /** "next" and the plan it is, as one quiet line: mark, then login. */
@@ -113,7 +111,7 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
       // The provider is its maker's own mark; the words beside it are the login.
       const full = String(plan.label ?? r.provider);
       const mark = marked(r.provider, full)[0];
-      const label = el("span", "order-label", starred(plan, view.plans ?? []));
+      const label = el("span", "order-label", starred(plan));
       name.append(el("span", "order-n", String(i + 1)), mark, label);
       if (plan.plan) name.append(el("span", "acct-tag", plan.plan));
       if (plan.bills) {
