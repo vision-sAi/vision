@@ -133,7 +133,8 @@ try {
 
   const open = async (url) => page((await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json()).webSocketDebuggerUrl);
   const second = await open(sites.url);
-  await second.wait('document.querySelector("#machine")?.textContent === "First"');
+  // The chat as well as the computer's name: until it is here a message only stays in the box.
+  await second.wait('document.querySelector("#machine")?.textContent === "First" && document.querySelector("#chat-title").textContent.includes("First")');
   await message(second, "Other tab");
   await second.wait('document.querySelector("#transcript").textContent.includes("First heard: Other tab")');
   assert.equal(await first.evaluate('document.querySelector("#machine").textContent'), "Second");
