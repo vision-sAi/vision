@@ -1786,6 +1786,7 @@ class Conductor:
         from types import SimpleNamespace
 
         from vision.carry import when
+        from vision.liveactivity import ask_card
         from vision.supervisor import progress_label
 
         asking = c._question is not None and not c._question.done() if hasattr(c, "_question") else bool(getattr(c, "waiting", False))
@@ -1798,7 +1799,7 @@ class Conductor:
         if asking:
             q = next(iter(getattr(c, "_questions", None) or []), {})
             asked = _line(q.get("question") or q.get("header") if isinstance(q, dict) else "", 160)
-            return {**row, "state": "asking", "line": asked or "Waits for your answer", "text": asked,
+            return {**row, "state": "asking", "line": asked or "Waits for your answer", "text": asked, "card": ask_card(c),
                     "at": round(getattr(c, "_asked", 0) or c.updated, 1)}
         if not c.busy or getattr(c, "_over", False):
             if carry is None:

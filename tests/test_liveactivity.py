@@ -102,7 +102,8 @@ class BoardTests(unittest.TestCase):
         self.a.busy = True
         self.board.look(100)
         state, again = self.board.look(120)
-        self.assertEqual(state, {"rows": [{"title": "Fix the login", "state": "working", "chat": "a", "since": 100}],
+        self.assertEqual(state, {"rows": [{"title": "Fix the login", "state": "working", "chat": "a", "since": 100,
+                                           "buttons": [{"label": "Stop", "path": "chats/a/stop", "body": {}}]}],
                                  "working": 1, "needsYou": 0, "ready": 0, "open": True})
         self.assertIsNone(again)
         state = self.done(self.a, "**Fixed** it.", at=150)
@@ -122,6 +123,63 @@ class BoardTests(unittest.TestCase):
         self.assertEqual([(r["title"], r["state"], r.get("text")) for r in state["rows"]],
                          [("Trip to Lisbon", "waiting_on_you", "Which hotel?"), ("Fix the login", "working", None)])
         self.assertEqual((state["working"], state["needsYou"]), (1, 1))
+
+    def test_a_question_brings_its_answers_as_buttons(self):
+        from vision.toolrules import ask_question
+
+        self.a._asked = 5.5
+        self.a._questions = [ask_question("Bash", {"command": "alembic upgrade head"}, "Bash(alembic:*)")]
+        row = la.ask_card(self.a)
+        self.assertEqual((row["text"], row["run"]), ("Run alembic upgrade head", True))
+        self.assertEqual(row["buttons"], [
+            {"label": "Allow", "path": "chats/a/answer", "body": {"asked": "5.500", "decision": "allow"}},
+            {"label": "Deny", "path": "chats/a/answer", "body": {"asked": "5.500", "decision": "deny"}}])
+        self.a._questions = [ask_question("Bash", {"command": "echo ok; " + "x" * 80 + "; rm -rf ~"}, None)]
+        self.assertNotIn("buttons", la.ask_card(self.a), "no yes to a command that isn't shown whole")
+        self.a._questions = [ask_question("Bash", {"command": "echo ok\nrm x"}, None)]
+        self.assertNotIn("buttons", la.ask_card(self.a), "nor to several run into one line")
+        two = {"question": "Dark mode?", "options": [{"label": "Follow the phone"}, {"label": "Own switch"}]}
+        self.a._questions = [two]
+        self.assertEqual(la.ask_card(self.a)["buttons"][1],
+                         {"label": "Own switch", "path": "chats/a/answer", "body": {"asked": "5.500", "choice": "Own switch"}})
+        for form in ([{**two, "multiSelect": True}], [two, two], [{**two, "options": [*two["options"], {"label": "Both"}]}],
+                     [{**two, "header": "Plan"}], [{"question": "Why?", "options": [{"label": "x" * 40}]}], [{"question": "Why?"}]):
+            self.a._questions = form
+            self.assertNotIn("buttons", la.ask_card(self.a), "more than two buttons can say: it is for the app")
+
+    def test_a_phone_that_hides_the_words_gets_no_buttons(self):
+        self.a._asked, self.a._questions = 5.5, [{"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}]}]
+        self.board.look(100)
+        state, _ = self.board.look(130)
+        self.assertTrue(state["rows"][0]["buttons"])
+        self.assertEqual(la.hidden(state)["rows"], [{"title": "A chat", "state": "waiting_on_you", "chat": "a", "since": 100}])
+
+    def test_the_widgets_rows_without_conductor(self):
+        self.a.busy = True
+        self.b._asked, self.b._questions = 5.5, [{"question": "Which hotel?"}]
+        rows = self.board.now()
+        self.assertEqual([(r["id"], r["text"]) for r in rows["needs"] + rows["working"]], [("chat:b", "Which hotel?"), ("chat:a", "Replying")])
+
+    def test_the_widgets_rows_from_conductors_overview(self):
+        from vision.conductor import item
+
+        home = {"machine": "m1", "here": True}
+        needs = [item("job:c/a1", "job", place="Marquee", title="Login bug", state="merge", line="Ready to merge.", chat="c", agent="a1", machine="m2"),
+                 item("question:q1", "question", title="Dark mode", state="question", line="…", text="Follow the phone?", chat="c",
+                      options=[{"label": "Yes", "detail": "d"}, {"label": "No"}]),
+                 item("chat:b", "chat", mine=False, title="Trip", state="asking", line="Run this?", chat="b", machine="m2",
+                      card={"text": "Run ls", "run": True, "buttons": [{"label": "Allow", "path": "chats/b/answer", "body": {}}]}),
+                 item("job:c/a2", "job", title="Old", state="merge", line="…", chat="c", agent="a2", later=True)]
+        rows = la.widget_rows({"home": home, "needs": needs, "working": [], "done": []})["needs"]
+        self.assertEqual([(r["title"], r["state"], r["text"], r.get("machine")) for r in rows], [
+            ("Login bug", "ready_for_review", "Ready to merge.", None),  # Conductor's own job: its chat is here
+            ("Dark mode", "waiting_on_you", "Follow the phone?", None), ("Trip", "waiting_on_you", "Run ls", "m2")])
+        self.assertEqual([(b["label"], b["path"], b["body"]) for r in rows for b in r["buttons"]], [
+            ("Merge", "chats/c/agents/a1/merge", {}), ("Not yet", "conductor/later", {"id": "job:c/a1"}),
+            ("Yes", "conductor/questions/q1/answer", {"text": "Yes"}), ("No", "conductor/questions/q1/answer", {"text": "No"}),
+            ("Allow", "chats/b/answer", {})])
+        needs[0]["away"] = True
+        self.assertNotIn("buttons", la.widget_rows({"home": home, "needs": needs[:1]})["needs"][0], "its computer can't be reached")
 
     def test_a_chats_agents_keep_it_at_work_until_they_have_reported(self):
         self.a.busy = True

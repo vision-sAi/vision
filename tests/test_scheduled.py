@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import AsyncMock, patch
 
 import _nopush  # noqa: F401  (keeps the suite off the real phones)
 from pathlib import Path
@@ -53,6 +54,22 @@ class ScheduleTest(unittest.TestCase):
 
     def tearDown(self):
         self.dir.cleanup()
+
+    def test_one_run_put_off_or_passed_over(self):
+        s, now = Schedule(self.path), time.time()
+        daily = s.upsert({"prompt": "bins", "kind": "reminder", "repeat": "daily", "time": "08:00"})
+        later = s.put_off(daily["id"], 60)
+        self.assertEqual((later["next_run"], later["time"]), (daily["next_run"] + 3600, "08:00"), "its own time stays for the days after")
+        self.assertEqual(s.skip(daily["id"])["next_run"], next_run(daily, daily["next_run"] + 3600))
+        day = dt.datetime.fromtimestamp(now) + dt.timedelta(days=1)
+        once = s.upsert({"prompt": "dentist", "kind": "reminder", "repeat": "once", "date": day.date().isoformat(), "time": "14:00"})
+        later = s.put_off(once["id"], 60)
+        self.assertEqual((later["time"], later["next_run"]), ("15:00", once["next_run"] + 3600))
+        self.assertEqual(s.put_off(once["id"], 10, now=later["next_run"] + 50)["next_run"], later["next_run"] + 650, "from now, once it has gone by")
+        done = s.skip(once["id"])
+        self.assertEqual((done["enabled"], done["next_run"]), (False, None))
+        self.assertIsNone(s.skip(once["id"]))
+        self.assertFalse(Schedule(self.path).get(once["id"])["enabled"])
 
     def test_due_moves_on_and_persists(self):
         s = Schedule(self.path)
@@ -536,6 +553,12 @@ class InAChatTest(_Chats):
             tc.post("/scheduled", json={"id": made["id"], "enabled": False})
             self.assertEqual([e for e in hub.events_seen if e.get("type") == "chat"][-1]["scheduled"], [])
             tc.post("/scheduled", json={"id": made["id"], "enabled": True})
+            self.assertEqual(tc.post(f"/scheduled/{made['id']}/later", json={"minutes": "x"}).status_code, 400)
+            self.assertEqual(tc.post(f"/scheduled/{made['id']}/later", json={"minutes": 30}).json()["id"], made["id"])
+            self.assertEqual(tc.post(f"/scheduled/{made['id']}/sooner", json={}).status_code, 404)
+            with patch.object(hub, "run_task_off_loop", AsyncMock(return_value=None)) as run:
+                self.assertEqual(tc.post(f"/scheduled/{made['id']}/run").json(), {}, "run is its own route")
+            run.assert_awaited_once()
             self.assertEqual(tc.delete(f"/scheduled/{made['id']}").status_code, 200)
             self.assertEqual([e for e in hub.events_seen if e.get("type") == "chat"][-1]["scheduled"], [])
             past = {"prompt": "x", "repeat": "once", "date": "2000-01-01", "time": "08:00"}

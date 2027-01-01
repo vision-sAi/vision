@@ -15,7 +15,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "transcribe": bool, "heard": "the words POST /transcribe answers",
                 "compact": bool (hello's "compact": a `compact` frame plays a compaction out, as the server shows one),
                 "phone_actions": bool (hello's "phone_actions": the app says what it can do, and answers `phone_action` frames),
-                "widgets": {threads, usage, next} (what GET /widgets answers; None: a Vision from before it, 404),
+                "widgets": {threads, usage, next, board: {needs, working, done}, old: true (from before the board)} (what GET /widgets answers; None: a Vision from before it, 404),
                 "sessions": [earlier conversation…] (GET /sessions), "sessions_down": seconds (it fails, after that long),
                 "usage": [provider row…] (GET /usage), "usage_down": [provider…] (whose read fails), "accounts": {model tab: [account row…]} (vision/accounts.py listing), "scheduled": [task…] (GET /scheduled),
                 "permissions": {allow, ask, deny, builtin, scouts, claude} (GET/POST /permissions),
@@ -703,10 +703,27 @@ async def widgets() -> JSONResponse:
         return not_found()
     frames.append({"type": "_widgets"})
     threads = {"working": 0, "needsYou": 0, "ready": 0, "rows": [], "projects": 0, **(given.get("threads") or {})}
+    board = {"needs": [], "working": [], "done": [], **(given.get("board") or {})}
+    board = {"needs_count": len(board["needs"]), "working_count": len(board["working"]), **{
+        part: [{"id": item.get("chat", "c1"), "title": "", "place": "", "text": "", "chat": "c1", "since": 0, "at": 0, "state": state, **item}
+               for item in board[part]] for part, state in (("needs", "waiting_on_you"), ("working", "working"), ("done", "done"))}}
     upcoming = given.get("upcoming") or ([given["next"]] if given.get("next") else [])
     return JSONResponse({"name": "fake", "at": time.time(), "usage_at": time.time(), "usage": given.get("usage") or [],
                          "next": given.get("next"), "upcoming": upcoming, "threads": threads,
-                         "chats": given.get("chats") or [], "computer": given.get("computer"), "scouts": given.get("scouts") or []})
+                         "chats": given.get("chats") or [], "computer": given.get("computer"), "scouts": given.get("scouts") or [],
+                         "board": None if given.get("old") else board, "machine": scene.get("machine") or "fake"})
+
+
+@app.post("/chats/{cid}/{what}")
+async def press(cid: str, what: str, request: Request) -> JSONResponse:
+    """A widget's or the card's button (answer, stop); recorded as `_http`. An answer is over with its asking, as in the real one."""
+    if what not in ("answer", "stop"):
+        return not_found()
+    body = await request.json()
+    frames.append({"type": "_http", "path": f"chats/{cid}/{what}", **body})
+    board = (scene.get("widgets") or {}).get("board") or {}
+    board["needs"] = [i for i in board.get("needs") or [] if i.get("chat") != cid]
+    return JSONResponse({"ok": True})
 
 
 @app.post("/speak/pieces")
@@ -852,6 +869,13 @@ async def scheduled_run(tid: str) -> JSONResponse:
         return not_found()
     frames.append({"type": "_scheduled_run", "id": tid})
     return JSONResponse({})
+
+
+@app.post("/scheduled/{tid}/{what}")
+async def move_scheduled(tid: str, what: str, request: Request) -> JSONResponse:
+    """Next Up's buttons (later, done); recorded as `_http`."""
+    frames.append({"type": "_http", "path": f"scheduled/{tid}/{what}", **(await request.json())})
+    return JSONResponse({"id": tid})
 
 
 def _live() -> list[dict]:

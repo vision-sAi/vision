@@ -2,118 +2,127 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-/// The Home Screen and Lock Screen widgets: Projects, Usage and Next up ask the computer (GET /widgets, through
-/// the pairing the app shares) about every quarter of an hour, and again whenever the app has been used (it
-/// reloads them). Couldn't reach it, they show the last answer with "as of". Message Vision is a button.
+/// The Home Screen and Lock Screen widgets. They ask the paired computers (GET /widgets, through the pairings the app
+/// shares) about every quarter of an hour, when a notification arrives, when one of their buttons was pressed, and
+/// whenever the app has been used (it reloads them). A computer that can't be reached shows as it last was, with "as
+/// of". Message Vision is a button.
 struct GlanceEntry: TimelineEntry {
     let date: Date
-    let glance: Glance?
-    let problem: GlanceProblem?
+    let machines: [MachineGlance]
+    /// What was chosen in the widget's settings: a subscription, or a computer.
+    var picked: String?
+
+    /// The computer in use, which is the first.
+    var glance: Glance? { machines.first?.glance }
+    var problem: GlanceProblem? { machines.isEmpty ? .notPaired : machines.first?.problem }
+
+    static let every: TimeInterval = 15 * 60
+
+    static func now(previewing: Bool = false, picked: String? = nil) async -> GlanceEntry {
+        GlanceEntry(date: .now, machines: previewing ? Glance.sample : await GlanceFetch.all(), picked: picked)
+    }
+
+    /// The same answer every few minutes until the next one, for what counts down in words.
+    var timeline: Timeline<GlanceEntry> {
+        let steps = stride(from: 0, to: Self.every, by: 180).map { GlanceEntry(date: date.addingTimeInterval($0), machines: machines, picked: picked) }
+        return Timeline(entries: steps, policy: .after(date.addingTimeInterval(Self.every)))
+    }
 }
 
 struct GlanceProvider: TimelineProvider {
-    static let every: TimeInterval = 15 * 60
-    private static let lastKey = "glance.last"   // the extension's own defaults: the last answer, for when it can't ask
-
-    func placeholder(in context: Context) -> GlanceEntry {
-        GlanceEntry(date: .now, glance: Self.sample, problem: nil)
-    }
+    func placeholder(in context: Context) -> GlanceEntry { GlanceEntry(date: .now, machines: Glance.sample) }
 
     func getSnapshot(in context: Context, completion: @escaping (GlanceEntry) -> Void) {
-        if context.isPreview {
-            completion(GlanceEntry(date: .now, glance: Self.sample, problem: nil))
-            return
-        }
-        Task { completion(await Self.entry()) }
+        let preview = context.isPreview
+        Task { completion(await .now(previewing: preview)) }
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<GlanceEntry>) -> Void) {
         Task {
-            let entry = await Self.entry()
-            completion(Timeline(entries: [entry], policy: .after(.now.addingTimeInterval(Self.every))))
+            let entry = await GlanceEntry.now()
+            completion(Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(GlanceEntry.every))))
         }
     }
-
-    static func entry() async -> GlanceEntry {
-        let last = UserDefaults.standard.data(forKey: lastKey).flatMap { try? Glance.decode($0) }
-        do {
-            let glance = try await GlanceFetch.fetch(SharedPairing.load())
-            UserDefaults.standard.set(glance.encoded(), forKey: lastKey)
-            return GlanceEntry(date: .now, glance: glance, problem: nil)
-        } catch GlanceError.notPaired {
-            return GlanceEntry(date: .now, glance: nil, problem: .notPaired)
-        } catch GlanceError.outdated {
-            return GlanceEntry(date: .now, glance: nil, problem: .outdated)
-        } catch {
-            return GlanceEntry(date: .now, glance: last, problem: .offline)
-        }
-    }
-
-    /// The widget gallery's preview: made-up threads and usage, so it looks like something.
-    static let sample = Glance(
-        name: "computer", at: Date().timeIntervalSince1970,
-        threads: .init(working: 2, needsYou: 1, ready: 0, rows: [
-            .init(title: "Pick a database for sync", state: "waiting_on_you", project: "", projectTitle: "Sync"),
-            .init(title: "Fix the flaky server test", state: "working", project: "", projectTitle: "Vision"),
-            .init(title: "Write the setup guide", state: "working", project: "", projectTitle: "Vision"),
-        ], projects: 2),
-        usage: [.init(provider: "claude", label: "Claude", windows: [
-            .init(label: "Current session", usedPercent: 24, resetsAt: Date().addingTimeInterval(3 * 3600).timeIntervalSince1970),
-            .init(label: "Current week", usedPercent: 41, resetsAt: Date().addingTimeInterval(4 * 86400).timeIntervalSince1970),
-        ])],
-        next: .init(id: "", title: "Call the dentist", kind: "remind", at: Date().addingTimeInterval(2 * 3600).timeIntervalSince1970),
-        upcoming: [.init(id: "1", title: "Call the dentist", kind: "remind", at: Date().addingTimeInterval(2 * 3600).timeIntervalSince1970),
-                   .init(id: "2", title: "Check the nightly build", kind: "task", at: Date().addingTimeInterval(14 * 3600).timeIntervalSince1970)],
-        chats: [.init(chat: "", title: "Loop bug", busy: false, last: "The return was inside the loop. Moved it out.", updated: 0),
-                .init(chat: "", title: "Trip plan", busy: true, last: "", updated: 0)],
-        computer: .init(name: "computer", cpu: 12, memory: 48, disk: 63, uptime: 3 * 86400, voiceOn: true, update: nil),
-        scouts: [.init(id: "", name: "Atlas", hue: 205, trait: "antenna", mood: "proud", needs: 2, line: "2 to review", title: "Desktop app"),
-                 .init(id: "", name: "Juniper", hue: 32, trait: "sprout", mood: "focused", needs: 0, line: "working", title: "Homelab"),
-                 .init(id: "", name: "Wren", hue: 268, trait: "ears", mood: "asleep", needs: 0, line: "resting", title: "Inbox"),
-                 .init(id: "", name: "Moss", hue: 140, trait: "curl", mood: "proud", needs: 0, line: "resting", title: "Cameras")])
 }
 
-struct ProjectsWidget: Widget {
+// MARK: the widgets you choose something for
+
+struct SubscriptionChoices: DynamicOptionsProvider {
+    func results() async throws -> [String] { GlanceFetch.kept().first?.usage.map(\.label) ?? [] }
+}
+
+struct ComputerChoices: DynamicOptionsProvider {
+    func results() async throws -> [String] { GlanceFetch.kept().compactMap { $0.computer?.name } }
+}
+
+struct PickSubscription: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Usage"
+    static let description = IntentDescription("The subscription the small widget and the Lock Screen's ring show.")
+    @Parameter(title: "Subscription", optionsProvider: SubscriptionChoices()) var subscription: String?
+}
+
+struct PickComputer: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Computer"
+    static let description = IntentDescription("The computer the small widget shows.")
+    @Parameter(title: "Computer", optionsProvider: ComputerChoices()) var computer: String?
+}
+
+protocol GlancePick: WidgetConfigurationIntent { var picked: String? { get } }
+extension PickSubscription: GlancePick { var picked: String? { subscription } }
+extension PickComputer: GlancePick { var picked: String? { computer } }
+
+struct PickedProvider<Pick: GlancePick>: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> GlanceEntry { GlanceEntry(date: .now, machines: Glance.sample) }
+    func snapshot(for pick: Pick, in context: Context) async -> GlanceEntry { await .now(previewing: context.isPreview, picked: pick.picked) }
+    func timeline(for pick: Pick, in context: Context) async -> Timeline<GlanceEntry> { await GlanceEntry.now(picked: pick.picked).timeline }
+}
+
+extension GlanceSize {
+    init(_ family: WidgetFamily) {
+        switch family {
+        case .systemSmall: self = .small
+        case .systemLarge: self = .large
+        case .accessoryRectangular: self = .lockScreen
+        case .accessoryInline: self = .inline
+        case .accessoryCircular: self = .round
+        default: self = .medium
+        }
+    }
+}
+
+// MARK: the widgets
+
+/// (Its kind is what it was when it showed projects, so one already on a Home Screen becomes this.)
+struct VisionWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "VisionProjects", provider: GlanceProvider()) { entry in
-            ProjectsWidgetView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
+            VisionWidgetView(entry: entry).containerBackground(for: .widget) { GlanceBackdrop() }
         }
-        .configurationDisplayName("Scouts")
-        .description("Your scouts: what they're doing, and what's ready to review.")
-        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline])
+        .configurationDisplayName("Vision")
+        .description("What needs you, what Vision is working on, and what's done. Answer it right here.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryInline])
     }
 }
 
-/// Small, a tap opens the project most in need of a look; medium lists threads by name, each a link to its project.
-private struct ProjectsWidgetView: View {
+private struct VisionWidgetView: View {
     let entry: GlanceEntry
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
-        ProjectsGlanceView(glance: entry.glance, problem: entry.problem, size: size)
-            .widgetURL(family == .systemMedium ? GlanceLink.projects : ProjectsGlanceView.link(entry.glance))
-    }
-
-    private var size: GlanceSize {
-        switch family {
-        case .systemSmall: return .small
-        case .accessoryRectangular: return .lockScreen
-        case .accessoryInline: return .inline
-        default: return .medium
-        }
+        let board = GlanceBoard(entry.machines)
+        VisionGlanceView(board: board, size: GlanceSize(family)).widgetURL(VisionGlanceView.link(board))
     }
 }
 
 struct UsageWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "VisionUsage", provider: GlanceProvider()) { entry in
+        AppIntentConfiguration(kind: "VisionUsage", intent: PickSubscription.self, provider: PickedProvider<PickSubscription>()) { entry in
             UsageWidgetView(entry: entry)
                 .widgetURL(GlanceLink.usage)
-                .containerBackground(.fill.tertiary, for: .widget)
+                .containerBackground(for: .widget) { GlanceBackdrop() }
         }
         .configurationDisplayName("Usage")
-        .description("How much of your Claude, Codex and Grok limits you've used.")
+        .description("How much of your Claude, Codex and Grok limits you've used, and when they reset.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular])
     }
 }
@@ -123,8 +132,7 @@ private struct UsageWidgetView: View {
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
-        UsageGlanceView(glance: entry.glance, problem: entry.problem,
-                        size: family == .systemSmall ? .small : family == .accessoryCircular ? .round : .medium)
+        UsageGlanceView(glance: entry.glance, problem: entry.problem, size: GlanceSize(family), picked: entry.picked, now: entry.date)
     }
 }
 
@@ -133,10 +141,10 @@ struct NextUpWidget: Widget {
         StaticConfiguration(kind: "VisionNextUp", provider: GlanceProvider()) { entry in
             NextUpWidgetView(entry: entry)
                 .widgetURL(GlanceLink.scheduled)
-                .containerBackground(.fill.tertiary, for: .widget)
+                .containerBackground(for: .widget) { GlanceBackdrop() }
         }
         .configurationDisplayName("Next Up")
-        .description("Your next reminders and scheduled tasks.")
+        .description("Your next reminders and scheduled prompts. Tick a reminder off, or put it an hour off.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
     }
 }
@@ -145,44 +153,25 @@ private struct NextUpWidgetView: View {
     let entry: GlanceEntry
     @Environment(\.widgetFamily) private var family
 
-    var body: some View {
-        NextUpGlanceView(glance: entry.glance, problem: entry.problem,
-                         size: family == .accessoryRectangular ? .lockScreen : family == .systemMedium ? .medium : .small)
-    }
-}
-
-struct RecentChatsWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "VisionChats", provider: GlanceProvider()) { entry in
-            RecentChatsWidgetView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
-        }
-        .configurationDisplayName("Recent Chats")
-        .description("Your latest chats and how each last replied.")
-        .supportedFamilies([.systemSmall, .systemMedium])
-    }
-}
-
-private struct RecentChatsWidgetView: View {
-    let entry: GlanceEntry
-    @Environment(\.widgetFamily) private var family
-
-    var body: some View {
-        RecentChatsGlanceView(glance: entry.glance, problem: entry.problem, size: family == .systemSmall ? .small : .medium)
-            .widgetURL(family == .systemSmall ? RecentChatsGlanceView.link(entry.glance) : GlanceLink.chats)
-    }
+    var body: some View { NextUpGlanceView(board: GlanceBoard(entry.machines), size: GlanceSize(family)) }
 }
 
 struct ComputerWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "VisionComputer", provider: GlanceProvider()) { entry in
-            ComputerGlanceView(glance: entry.glance, problem: entry.problem, size: .small)
-                .containerBackground(.fill.tertiary, for: .widget)
+        AppIntentConfiguration(kind: "VisionComputer", intent: PickComputer.self, provider: PickedProvider<PickComputer>()) { entry in
+            ComputerWidgetView(entry: entry).containerBackground(for: .widget) { GlanceBackdrop() }
         }
-        .configurationDisplayName("Computer")
-        .description("Whether Vision's computer is reachable, and how busy it is.")
-        .supportedFamilies([.systemSmall])
+        .configurationDisplayName("Computers")
+        .description("Whether your computers can be reached, and how busy they are.")
+        .supportedFamilies([.systemSmall, .systemMedium])
     }
+}
+
+private struct ComputerWidgetView: View {
+    let entry: GlanceEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View { ComputersGlanceView(machines: entry.machines, size: GlanceSize(family), picked: entry.picked) }
 }
 
 /// Message Vision on the Lock Screen: a round button that opens the app with the keyboard up.
@@ -203,7 +192,25 @@ struct MessageWidget: Widget {
     }
 }
 
-/// The button has nothing to refresh.
+/// Talk to Vision on the Lock Screen: a round button that opens the app listening.
+struct TalkWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "VisionTalk", provider: MessageProvider()) { _ in
+            ZStack {
+                AccessoryWidgetBackground()
+                Image(systemName: "waveform").font(.title3.weight(.semibold))
+            }
+            .widgetURL(GlanceLink.talk)
+            .containerBackground(.clear, for: .widget)
+            .accessibilityLabel("Talk to Vision")
+        }
+        .configurationDisplayName("Talk to Vision")
+        .description("Open Vision in a voice chat.")
+        .supportedFamilies([.accessoryCircular])
+    }
+}
+
+/// A button has nothing to refresh.
 struct MessageProvider: TimelineProvider {
     func placeholder(in context: Context) -> SimpleEntry { SimpleEntry(date: .now) }
     func getSnapshot(in context: Context, completion: @escaping (SimpleEntry) -> Void) { completion(SimpleEntry(date: .now)) }
@@ -224,5 +231,37 @@ struct MessageControl: ControlWidget {
         }
         .displayName("Message Vision")
         .description("Open Vision ready to type.")
+    }
+}
+
+extension Glance {
+    /// The widget gallery's preview: made-up chats and usage, so it looks like something.
+    static var sample: [MachineGlance] {
+        let now = Date().timeIntervalSince1970, hour = 3600.0
+        func item(_ id: String, _ place: String, _ title: String, _ state: String, _ text: String, since: Double) -> Item {
+            Item(id: id, title: title, place: place, state: state, text: text, chat: "", since: now - since, at: now - since)
+        }
+        func usage(_ name: String, _ session: Double, _ week: Double, _ hours: Double) -> Provider {
+            Provider(provider: name.lowercased(), label: name, windows: [
+                .init(label: "Current session", usedPercent: session, resetsAt: now + hours * hour),
+                .init(label: "Current week", usedPercent: week, resetsAt: now + 96 * hour)])
+        }
+        func machine(_ name: String, _ cpu: Int, _ working: Int, _ board: Board?, _ upcoming: [Next]) -> MachineGlance {
+            MachineGlance(id: name, glance: Glance(
+                name: name, at: now, threads: .init(working: 0, needsYou: 0, ready: 0, rows: [], projects: 0),
+                usage: [usage("Claude", 24, 41, 3.2), usage("Codex", 82, 37, 0.8), usage("Grok", 9, 15, 1.5)],
+                next: upcoming.first, upcoming: upcoming, chats: [],
+                computer: .init(name: name, cpu: cpu, memory: 48, disk: 63, uptime: 3 * 86400, voiceOn: true, update: nil, working: working),
+                board: board, machine: name))
+        }
+        var asks = item("1", "Website", "Dark mode", "waiting_on_you", "Should it follow the phone, or have its own switch?", since: 90)
+        asks.buttons = [.init(label: "Follow", path: "", body: [:]), .init(label: "Switch", path: "", body: [:])]
+        let board = Board(needsCount: 1, workingCount: 2, needs: [asks], working: [
+            item("2", "Recipes", "Import from a photo", "working", "Running the tests", since: 372),
+            item("3", "Garden", "Watering plan", "working", "Reading the code", since: 160),
+        ], done: [item("4", "Budget", "Monthly chart", "done", "The chart shows each month now.", since: 1500)])
+        return [machine("desktop", 12, 2, board, [.init(id: "1", title: "Call the dentist", kind: "reminder", at: now + 2 * hour),
+                                                   .init(id: "2", title: "Take the bins out", kind: "reminder", at: now + 7 * hour)]),
+                machine("laptop", 34, 0, nil, [])]
     }
 }

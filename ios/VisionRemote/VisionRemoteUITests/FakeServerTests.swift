@@ -919,50 +919,65 @@ final class FakeServerTests: XCTestCase {
         try call("_scene", scene)
     }
 
-    /// The Home Screen widgets' faces show what the computer's GET /widgets says: threads by state and name,
-    /// each provider's usage, the next reminder.
-    func testTheWidgetsShowWhatTheComputerSays() throws {
-        let inTwoHours = Date().addingTimeInterval(2 * 3600).timeIntervalSince1970
-        try widgetScene([
-            "threads": ["working": 2, "needsYou": 1, "ready": 0, "projects": 2, "rows": [
-                ["title": "Pick a database", "state": "waiting_on_you", "project": "p2", "project_title": "Sync"],
-                ["title": "Fix the flaky test", "state": "working", "project": "p1", "project_title": "Vision"]]],
-            "usage": [["provider": "claude", "label": "Claude", "windows": [
-                ["label": "Current session", "used_percent": 24.0, "resets_at": inTwoHours],
-                ["label": "Current week", "used_percent": 41.0, "resets_at": inTwoHours + 86400 * 3]]]],
-            "next": ["id": "t1", "title": "Call the dentist", "kind": "remind", "at": inTwoHours],
-            "upcoming": [["id": "t1", "title": "Call the dentist", "kind": "remind", "at": inTwoHours],
+    /// What the widgets have to show on a busy day: one chat asking to run a command, two at work, one done.
+    private func busyWidgets() -> [String: Any] {
+        let now = Date().timeIntervalSince1970, inTwoHours = now + 2 * 3600
+        func usage(_ id: String, _ label: String, _ session: Double, _ week: Double) -> [String: Any] {
+            ["provider": id, "label": label, "windows": [["label": "Current session", "used_percent": session, "resets_at": inTwoHours],
+                                                         ["label": "Current week", "used_percent": week, "resets_at": inTwoHours + 86400 * 3]]]
+        }
+        return [
+            "threads": ["working": 2, "needsYou": 1, "ready": 0, "projects": 2],
+            "board": [
+                "needs": [["chat": "c2", "title": "Login bug", "place": "Shop", "text": "Run git push origin login-fix", "run": true, "since": now - 90, "at": now - 90,
+                           "buttons": [["label": "Allow", "path": "chats/c2/answer", "body": ["token": "t1", "decision": "allow"]],
+                                       ["label": "Deny", "path": "chats/c2/answer", "body": ["token": "t1", "decision": "deny"]]]]],
+                "working": [["chat": "c3", "title": "Import from a photo", "place": "Recipes", "text": "", "since": now - 372, "at": now - 20],
+                            ["chat": "c4", "title": "Watering plan", "place": "Garden", "text": "", "since": now - 160, "at": now - 5]],
+                "done": [["chat": "c1", "title": "Monthly chart", "place": "Budget", "text": "The chart shows each month now.", "at": now - 1500]]],
+            "usage": [usage("claude", "Claude", 24, 41), usage("codex", "Codex", 82, 37)],
+            "next": ["id": "t1", "title": "Call the dentist", "kind": "reminder", "at": inTwoHours],
+            "upcoming": [["id": "t1", "title": "Call the dentist", "kind": "reminder", "at": inTwoHours],
                          ["id": "t2", "title": "Check the nightly build", "kind": "task", "at": inTwoHours + 3600]],
-            "chats": [["chat": "c2", "title": "Trip plan", "busy": true, "last": "", "updated": 2],
-                      ["chat": "c1", "title": "Loop bug", "busy": false, "last": "The return was inside the loop.", "updated": 1]],
-            "computer": ["name": "spike", "cpu": 12, "memory": 48, "disk": 63, "uptime": 3 * 86400.0,
-                         "voice_on": false, "update": "vision upgrade"],
-        ])
+            "computer": ["name": "desktop", "cpu": 12, "memory": 48, "disk": 63, "uptime": 3 * 86400.0,
+                         "voice_on": false, "working": 2, "update": "vision upgrade"],
+        ]
+    }
+
+    /// The widgets' faces show what the computer's GET /widgets says: what needs you with its buttons, what is at work
+    /// and done, each subscription's usage, what is coming up and the computer.
+    func testTheWidgetsShowWhatTheComputerSays() throws {
+        try widgetScene(busyWidgets())
         let app = launch(["--open", "widgets"])
-        XCTAssertTrue(text(app, containing: "Pick a database").waitForExistence(timeout: 10))
-        XCTAssertTrue(text(app, containing: "need you").exists)
-        XCTAssertTrue(text(app, containing: "Sync").exists, "each thread says its project")
-        XCTAssertTrue(text(app, containing: "Claude").exists)
-        XCTAssertTrue(text(app, containing: "24%").exists)
-        XCTAssertTrue(text(app, containing: "Session").exists, "\"Current session\" shortened to fit")
-        XCTAssertTrue(text(app, containing: "Call the dentist").exists)
-        XCTAssertTrue(text(app, containing: "Today").exists || text(app, containing: "Tomorrow").exists)
-        XCTAssertTrue(text(app, containing: "Check the nightly build").exists, "the medium Next Up lists what's after it")
-        XCTAssertTrue(text(app, containing: "Loop bug").exists)
-        XCTAssertTrue(text(app, containing: "The return was inside the loop.").exists)
-        XCTAssertTrue(text(app, containing: "Replying").exists, "a chat still replying says so")
-        XCTAssertTrue(text(app, containing: "spike").exists)
-        XCTAssertTrue(text(app, containing: "63%").exists, "disk in use")
-        XCTAssertTrue(text(app, containing: "Update available").exists)
-        XCTAssertTrue(text(app, containing: "1 needs you · 2 working").exists, "the Lock Screen line")
+        XCTAssertTrue(text(app, containing: "Shop").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, containing: "git push origin login-fix").exists, "the command it wants to run")
+        XCTAssertTrue(app.buttons["Allow"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Deny"].firstMatch.exists)
         shoot(app, "widgets")
+        for words in ["Recipes", "Monthly chart", "Claude", "24%", "82%", "Call the dentist", "Check the nightly build", "desktop"] {
+            XCTAssertTrue(text(app, containing: words).exists, words)
+        }
         app.swipeUp()
         shoot(app, "widgets-more")
+        app.swipeUp()
+        shoot(app, "widgets-last")
+    }
+
+    /// Allow on the widget answers the chat on the computer, with no screen of the app in between.
+    func testAWidgetsButtonAnswersTheChat() throws {
+        try widgetScene(busyWidgets())
+        let app = launch(["--open", "widgets"])
+        let allow = app.buttons["Allow"].firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        allow.tap()
+        let sent = try frame { $0["type"] as? String == "_http" && $0["path"] as? String == "chats/c2/answer" }
+        XCTAssertEqual(sent?["decision"] as? String, "allow")
+        XCTAssertEqual(sent?["token"] as? String, "t1")
     }
 
     /// A Vision from before the widgets: they say to update it, not that the computer can't be reached.
     func testTheWidgetsAskForAnUpdateFromAnOldVision() throws {
-        try widgetScene(nil)
+        try widgetScene(nil)   // no /widgets at all
         let app = launch(["--open", "widgets"])
         XCTAssertTrue(text(app, containing: "run vision upgrade").waitForExistence(timeout: 10))
     }
@@ -1151,6 +1166,11 @@ final class FakeServerTests: XCTestCase {
         app.buttons["Close"].firstMatch.tap()
         app.open(URL(string: "vision://compose")!)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.terminate()
+        let again = launch()   // Reply on the Lock Screen card, with the app shut until then
+        again.open(URL(string: "vision://chat/c1?then=reply")!)
+        XCTAssertTrue(again.keyboards.firstMatch.waitForExistence(timeout: 12), "Reply opens the chat with the keyboard up")
+        XCTAssertTrue(text(again, containing: "Hello.").exists)
     }
 
     /// Pull down inside the drawer, starting on its list rather than the chat card beside it.
@@ -2885,7 +2905,13 @@ final class FakeServerTests: XCTestCase {
             try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
         }
         let since = Date.now.timeIntervalSince1970 - 134
-        let login: [String: Any] = ["title": "Fix the login loop", "state": "working", "chat": "l1", "since": since, "agents": 2]
+        func button(_ label: String, _ path: String, _ body: [String: String] = [:]) -> [String: Any] { ["label": label, "path": path, "body": body] }
+        let login: [String: Any] = ["title": "Fix the login loop", "state": "working", "chat": "l1", "since": since, "agents": 2,
+                                    "buttons": [button("Stop", "chats/l1/stop")]]
+        let asks: [String: Any] = ["title": "Fix the login loop", "state": "waiting_on_you", "chat": "l1", "since": since,
+                                   "text": "Run git push origin login-fix", "run": true,
+                                   "buttons": [button("Allow", "chats/l1/answer", ["token": "t1", "decision": "allow"]),
+                                               button("Deny", "chats/l1/answer", ["token": "t1", "decision": "deny"])]]
         let reply = "The login loop is fixed. The session cookie was being written before the redirect, so every sign-in came back signed "
             + "out. I moved it after the redirect and added a test that signs in twice. All 212 tests pass. Nothing is committed yet: say the "
             + "word and I'll open a pull request with the change and a short note on how it happened."
@@ -2893,11 +2919,22 @@ final class FakeServerTests: XCTestCase {
         try card([login], working: 1, shot: "working") {
             XCTAssertTrue(says("Fix the login loop").waitForExistence(timeout: 10), "the card names the chat")
             XCTAssertTrue(says("2 agents are at work").exists)
+            XCTAssertTrue(springboard.buttons["Stop"].firstMatch.exists, "it can be stopped from here")
+            // iOS asks once, under the first card, whether Vision may show them: its Allow isn't the card's.
+            if springboard.buttons["Don’t Allow"].firstMatch.exists { springboard.buttons["Allow"].firstMatch.tap() }
         }
-        try card([login.merging(["state": "waiting_on_you", "text": "Should the old sessions be signed out as well?"]) { $1 }],
+        try card([login.merging(["state": "waiting_on_you", "text": "Should the old sessions be signed out as well?",
+                                 "buttons": [button("Sign them out", "chats/l1/answer"), button("Leave them", "chats/l1/answer")]]) { $1 }],
                  needsYou: 1, shot: "needs-you") {
             XCTAssertTrue(says("Needs you").waitForExistence(timeout: 10))
             XCTAssertTrue(says("Should the old sessions be signed out").exists)
+            XCTAssertTrue(springboard.buttons["Leave them"].firstMatch.exists, "its answers are buttons")
+        }
+        try card([asks], needsYou: 1, shot: "command") {
+            XCTAssertTrue(says("git push origin login-fix").waitForExistence(timeout: 10), "the whole command, over the yes to it")
+            springboard.buttons["Allow"].firstMatch.tap()
+            let sent = try? frame { $0["type"] as? String == "_http" && $0["path"] as? String == "chats/l1/answer" }
+            XCTAssertEqual(sent?["decision"] as? String, "allow", "Allow on the card answers the chat")
         }
         try card([login,
                   ["title": "Weekend in Lisbon", "state": "done", "chat": "l2", "text": "Two good options, both near Alfama and under budget.", "more": true]],
@@ -2905,17 +2942,19 @@ final class FakeServerTests: XCTestCase {
             XCTAssertTrue(says("1 working").waitForExistence(timeout: 10))
             XCTAssertTrue(says("Two good options").exists)
         }
-        try card([login.merging(["state": "waiting_on_you", "text": "Should the old sessions be signed out as well?"]) { $1 },
+        try card([asks.merging(["text": "Run npm run deploy"]) { $1 },
                   ["title": "Back up the photo library", "state": "working", "chat": "l3", "since": since - 4000],
                   ["title": "Weekend in Lisbon", "state": "done", "chat": "l2", "text": "Two good options.", "more": false],
                   ["title": "Check the router's logs", "state": "failed", "chat": "l4", "text": "Out of usage until 3 PM.", "more": false]],
                  working: 1, needsYou: 1, shot: "several") {
             XCTAssertTrue(says("1 needs you · 1 working").waitForExistence(timeout: 10))
+            XCTAssertTrue(says("npm run deploy").exists && springboard.buttons["Allow"].firstMatch.exists, "a short command can be allowed from its line")
         }
         try card([["title": "Fix the login loop", "state": "done", "chat": "l1", "text": reply, "more": false]], shot: "done") {
             XCTAssertTrue(says("The login loop is fixed.").waitForExistence(timeout: 10), "the reply is on the card")
             let shown = says("The login loop is fixed.").label
             XCTAssertTrue(shown.hasSuffix(". …") || shown == reply, "cut where a sentence ends, not inside one: \(shown)")
+            XCTAssertTrue(springboard.links["Reply"].firstMatch.exists || springboard.buttons["Reply"].firstMatch.exists)
         }
         // Over: the card ends with the reply on it, and stays on the Lock Screen for a while.
         try card([["title": "Fix the login loop", "state": "done", "chat": "l1", "text": "It was the cookie.", "more": false]], open: false, shot: "over") {

@@ -29,11 +29,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // A button on a scout's notification, or on a chat's Run this?: done from here, the app stays where
             // it is. If it couldn't be done, a notification says so (a tap on it opens the scout or the chat).
             if let problem = await ScoutActions.perform(response.actionIdentifier, info: info) {
-                let note = UNMutableNotificationContent()
-                note.title = response.actionIdentifier == ScoutActions.landIt ? "Couldn't merge it" : "Couldn't pass that on"
-                note.body = problem
-                note.userInfo = info.filter { ["project", "thread", "chat", "machine"].contains($0.key as? String ?? "") }
-                try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: note, trigger: nil))
+                await ScoutActions.complain(problem, title: response.actionIdentifier == ScoutActions.landIt ? "Couldn't merge it" : "Couldn't pass that on",
+                                            info: info.filter { ["project", "thread", "chat", "machine"].contains($0.key as? String ?? "") })
             }
             return
         }

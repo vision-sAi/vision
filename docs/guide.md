@@ -991,25 +991,28 @@ phone's notification extension applies it, since the relay rebuilds what Apple c
 
 A chat that has been at work for 20 seconds puts a **card** on the iPhone's Lock Screen and in its Dynamic Island (a
 Live Activity): its name and how long it has been at it, how many agents it has at work, "Needs you" with the question
-when it asks one, and the reply when it is done, cut at the end of a sentence where not all of it fits. A tap opens the
-chat; several at once are a line each. Finished, it stays in the Dynamic Island for three minutes and on the Lock Screen
+when it asks one, and the reply when it is done, cut at the end of a sentence where not all of it fits. Its buttons work
+in place, after Face ID on a locked phone: a command it wants to run has Allow and Deny (one too long to show whole has
+none: read it in the app), a question with a few short answers has those, and a chat at work has Stop. A finished one has
+Reply and Read aloud, which open the app. A tap elsewhere opens the chat; several at once are a line each. Finished, it stays in the Dynamic Island for three minutes and on the Lock Screen
 for fifteen. It follows every chat on the computer, a terminal's and Conductor's too, with the app shut as well where
 notifications are set up; scheduled prompts aren't on it, as they have a notification of their own. The names and the
 words travel sealed, like a notification's. With **Show what it says** off in Settings › Notifications it says only how things
 stand, and **Chats on the Lock Screen** there turns it off.
 
-The app has Home Screen and Lock Screen widgets. **Projects** shows how many project threads are working
-or ready to review, and (medium size) the first few by name, each a tap away from its project; on the Lock Screen
-it is a strip or the line over the clock ("1 ready · 2 working"). **Usage** shows each subscription's session
-and week, as the Usage screen does, and on the Lock Screen a ring for the session. **Next Up** shows the next
-reminder or scheduled task (the medium size, the next three; on the Lock Screen too). **Recent Chats** shows the
-chats last spoken in with the opening of each latest reply, a dot on one still replying, each a tap away.
-**Computer** shows whether Vision's computer can be reached, its CPU, memory and disk in use, how long it has been
-up, and the voice switch or an update that is out. **Message Vision**, on the Lock Screen or in Control Center,
-opens the app with the keyboard up. The
-widgets ask the computer themselves (`GET /widgets`, one small answer, usage read again at most every five
-minutes) about every quarter of an hour and whenever the app has been used, through the pairing the app shares
-with them in its keychain group; when the computer can't be reached they keep the last answer, marked "as of".
+The app has Home Screen and Lock Screen widgets. **Vision** shows what needs you first, with the same buttons as the card
+(Allow, Deny, a question's answers), then what is at work and what was done in the last day, over every computer the phone
+is paired with. The large size lists them all, with voice and a new message a tap away and what is coming up at the foot;
+the Lock Screen has a strip and the line over the clock ("1 needs you · 2 working"). **Usage** is a ring for each
+subscription's session with its week inside (the small one shows the one you pick; on the Lock Screen a ring for the
+session). **Next Up** shows the next reminders and scheduled tasks, where a reminder can be ticked off or put an hour later.
+**Computers** shows each paired computer, how many chats it has at work and its CPU; the small one shows the computer you pick
+with its memory and disk too. **Message Vision** and **Talk to Vision**, on the Lock Screen, open the app with the keyboard
+up or a voice call started; Message Vision is a Control Center button as well. They follow light and dark, and the
+tinted and clear Home Screens. The widgets ask the computers themselves (`GET /widgets`, one small answer, usage read again
+at most every five minutes) about every quarter of an hour, whenever a notification comes, a button on them is pressed or the app
+has been used, through the pairing the app shares with them in its keychain group; when a computer can't be reached they
+keep its last answer, marked "as of".
 
 The desktop app has the same two pages. **Usage** (View › Usage, Settings › Usage, or a click on the composer's
 context ring) is a sheet with a bar per subscription window and when it resets beneath, amber from 75% and red

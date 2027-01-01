@@ -719,6 +719,9 @@ struct ChatView: View {
         guard url.scheme == "vision" else { return }
         switch url.host() {
         case "compose": inputFocused = true
+        case "talk": whenReady { client.connection == .online } then: { startVoice() }
+        case "conductor":
+            if client.conductorChat != nil { client.openConductor() } else { showChats = true }
         case "usage": showUsage = true
         case "scheduled": showScheduled = true
         case "project":
@@ -733,9 +736,33 @@ struct ChatView: View {
                 let machine = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "machine" }?.value
                 client.open(notifiedChat: id, machine: machine)
                 ThreadsLiveActivity.shared.read(chat: id)   // it may have been the Lock Screen card that was tapped
+                switch GlanceLink.Then(rawValue: URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "then" }?.value ?? "") {
+                case .reply: whenReady { client.activeChatID == id && client.connection == .online } then: { inputFocused = true }
+                case .read:
+                    whenReady { client.activeChatID == id && client.connection == .online && lastReply != nil } then: {
+                        if let text = lastReply, client.readAloud.reading != text { client.readAloud.toggle(text) }
+                    }
+                case nil: break
+                }
             }
         case "chats": showChats = true
         default: break
+        }
+    }
+
+    /// The latest finished reply of the chat on screen.
+    private var lastReply: String? {
+        guard let last = client.messages.last(where: { $0.role == .assistant }), !last.streaming, !last.text.isEmpty else { return nil }
+        return last.text
+    }
+
+    /// What a link asks for once the app is there: it may have been shut, or on another computer, when it was tapped.
+    private func whenReady(_ ready: @escaping () -> Bool, then act: @escaping () -> Void) {
+        Task {
+            for _ in 0..<60 {
+                if ready() { act(); return }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
         }
     }
 
@@ -2745,48 +2772,53 @@ extension View {
 /// the widgets fetch it, so the UI tests (and screenshots) can check them; Siri-free, WidgetKit-free.
 private struct GlancesPreview: View {
     @EnvironmentObject private var client: VisionClient
-    @State private var glance: Glance?
-    @State private var problem: GlanceProblem?
+    @State private var machines: [MachineGlance]?
+    /// `--tinted`: as a Home Screen of one colour draws them.
+    private let tinted = CommandLine.arguments.contains("--tinted")
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                HStack(spacing: 16) {
-                    tile { ProjectsGlanceView(glance: glance, problem: problem, size: .small) }
-                    tile { UsageGlanceView(glance: glance, problem: problem, size: .small) }
+            if let machines {
+                let board = GlanceBoard(machines), first = machines.first
+                VStack(spacing: 14) {
+                    tile(.medium) { VisionGlanceView(board: board, size: .medium) }
+                    HStack(spacing: 14) {
+                        tile(.small) { VisionGlanceView(board: board, size: .small) }
+                        tile(.small) { NextUpGlanceView(board: board, size: .small) }
+                    }
+                    tile(.large) { VisionGlanceView(board: board, size: .large) }
+                    tile(.medium) { UsageGlanceView(glance: first?.glance, problem: first?.problem, size: .medium) }
+                    HStack(spacing: 14) {
+                        tile(.small) { UsageGlanceView(glance: first?.glance, problem: first?.problem, size: .small) }
+                        tile(.small) { ComputersGlanceView(machines: machines, size: .small) }
+                    }
+                    tile(.medium) { ComputersGlanceView(machines: machines, size: .medium) }
+                    tile(.medium) { NextUpGlanceView(board: board, size: .medium) }
+                    HStack(spacing: 14) {   // the Lock Screen's
+                        UsageGlanceView(glance: first?.glance, problem: first?.problem, size: .round).frame(width: 72, height: 72)
+                        strip { VisionGlanceView(board: board, size: .lockScreen) }
+                    }
+                    strip { NextUpGlanceView(board: board, size: .lockScreen) }
+                    VisionGlanceView(board: board, size: .inline)
                 }
-                tile(wide: true) { ProjectsGlanceView(glance: glance, problem: problem, size: .medium) }
-                tile(wide: true) { UsageGlanceView(glance: glance, problem: problem, size: .medium) }
-                HStack(spacing: 16) {
-                    tile { NextUpGlanceView(glance: glance, problem: problem, size: .small) }
-                    NextUpGlanceView(glance: glance, problem: problem, size: .lockScreen)
-                        .padding(8).frame(width: 160, height: 72).background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
-                }
-                tile(wide: true) { NextUpGlanceView(glance: glance, problem: problem, size: .medium) }
-                tile(wide: true) { RecentChatsGlanceView(glance: glance, problem: problem, size: .medium) }
-                HStack(spacing: 16) {
-                    tile { RecentChatsGlanceView(glance: glance, problem: problem, size: .small) }
-                    tile { ComputerGlanceView(glance: glance, problem: problem, size: .small) }
-                }
-                HStack(spacing: 16) {   // the Lock Screen's
-                    UsageGlanceView(glance: glance, problem: problem, size: .round).frame(width: 72, height: 72)
-                    ProjectsGlanceView(glance: glance, problem: problem, size: .lockScreen)
-                        .padding(8).frame(width: 170, height: 72).background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
-                }
-                ProjectsGlanceView(glance: glance, problem: problem, size: .inline)
+                .padding(.vertical)
+                .frame(maxWidth: .infinity)
+                .environment(\.widgetRenderingMode, tinted ? .accented : .fullColor)
             }
-            .padding()
         }
-        .task {
-            do { glance = try await GlanceFetch.fetch(SharedPairing.load() ?? client.glancePairing) } catch GlanceError.notPaired {
-                problem = .notPaired
-            } catch GlanceError.outdated { problem = .outdated } catch { problem = .offline }
-        }
+        .defaultScrollAnchor(CommandLine.arguments.contains("--lower") ? .bottom : .top)
+        .accessibilityIdentifier("glances")
+        .task { machines = await GlanceFetch.ask(["current": SharedPairing.load() ?? client.glancePairing], inUse: "current") }
     }
 
-    private func tile<V: View>(wide: Bool = false, @ViewBuilder _ content: () -> V) -> some View {
-        content().padding(16).frame(width: wide ? 338 : 161, height: 161)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 22))
+    private func tile<V: View>(_ size: GlanceSize, @ViewBuilder _ content: () -> V) -> some View {
+        content().padding(16).frame(width: size == .small ? 170 : 354, height: size == .large ? 372 : 170)
+            .background { if tinted { Color.gray.opacity(0.35) } else { GlanceBackdrop() } }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private func strip<V: View>(@ViewBuilder _ content: () -> V) -> some View {
+        content().padding(8).frame(width: 180, height: 76).background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
     }
 }
 #endif
@@ -2876,18 +2908,19 @@ enum ComposerMotion {
 }
 
 /// The top bar's usage ring: the percent used inside a ring that fills to it, green under 60, yellow under 85, red past
-/// that (the widgets' colours). A dash until the computer's usage has been read.
+/// that. A dash until the computer's usage has been read.
 private struct UsageRing: View {
     let percent: Double?
 
     private var fraction: Double { min(1, max(0, (percent ?? 0) / 100)) }
+    private var colour: Color { fraction < 0.6 ? .green : fraction < 0.85 ? .yellow : .red }
 
     var body: some View {
         ZStack {
             Circle().stroke(Color.primary.opacity(0.14), lineWidth: 2)
             Circle()
                 .trim(from: 0, to: fraction)
-                .stroke(UsageGlanceView.colour(percent ?? 0), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .stroke(colour, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             // Big and heavy enough to read at a glance; only "100" is allowed to shrink a touch to fit.
             Text(percent.map { "\(Int($0.rounded()))" } ?? "–")

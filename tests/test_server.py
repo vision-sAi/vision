@@ -651,6 +651,18 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(rows[0]["last"], "", "a reply still coming has nothing to show yet")
         self.assertEqual(rows[1]["last"], "Fixed. The return was inside the loop. (code)", "plain words, code left out")
 
+    def test_the_board_lists_the_latest_replies(self):
+        from types import SimpleNamespace
+
+        now = time.time()
+        chat = lambda cid, at: SimpleNamespace(id=cid, title=cid.upper(), updated=at, busy=False,  # noqa: E731
+                                               history=lambda n: [{"role": "assistant", "text": "All done."}])
+        hub = self.hub()
+        hub.chats = {"old": chat("old", now - 2 * hub.BOARD_DONE_S), "a": chat("a", now - 60), "b": chat("b", now - 5)}
+        board = hub.glance()["board"]
+        self.assertEqual([(r["id"], r["text"]) for r in board["done"]], [("chat:b", "All done."), ("chat:a", "All done.")])
+        self.assertEqual((board["needs_count"], board["working_count"], board["needs"]), (0, 0, []))
+
     def test_how_the_computer_is(self):
         hub = self.hub()
         hub.cfg.voice.enabled = False

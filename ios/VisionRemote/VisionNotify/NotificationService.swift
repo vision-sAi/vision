@@ -1,6 +1,7 @@
 import ImageIO
 import UniformTypeIdentifiers
 import UserNotifications
+import WidgetKit
 
 /// Runs when a push arrives, before it is shown: unseals the machine's words (PushKey) and puts them
 /// in place of the stand-in text the machine sends in the clear. If it cannot (no key, a phone since re-paired), the stand-in
@@ -19,6 +20,7 @@ final class NotificationService: UNNotificationServiceExtension {
             contentHandler(request.content)
             return
         }
+        WidgetCenter.shared.reloadAllTimelines()   // what it tells of is on the widgets too
         lock.lock()
         deliver = contentHandler
         self.content = content
