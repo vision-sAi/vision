@@ -26,7 +26,7 @@ struct NotificationPrefs: Codable, Equatable {
     var quietEnd = "07:00"
     var quietHold = false
     var quietAsks = true
-    /// The threads' card on the Lock Screen and in the Dynamic Island.
+    /// The chats' card on the Lock Screen and in the Dynamic Island.
     var liveCard = true
     /// Computers (SavedConnection ids) whose notifications this phone doesn't want.
     var muted: Set<UUID> = []
@@ -93,10 +93,10 @@ struct NotificationsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await readStatus() }
         .onChange(of: phase) { _, now in if now == .active { Task { await readStatus() } } }   // back from iOS Settings
-        .onChange(of: prefs) { _, value in
+        .onChange(of: prefs) { old, value in
             NotificationPrefs.current = value
             client.sendNotificationPrefs()
-            if !value.liveCard { ThreadsLiveActivity.shared.endAll() }
+            if old.liveCard != value.liveCard { client.liveCardChanged(value.liveCard) }
         }
     }
 
@@ -199,8 +199,8 @@ struct NotificationsView: View {
         Section {
             Toggle(isOn: $prefs.liveCard) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Threads on the Lock Screen")
-                    Text("A live card while a scout's threads are working").font(.footnote).foregroundStyle(.secondary)
+                    Text("Chats on the Lock Screen")
+                    Text("A live card while a chat works, then its reply").font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }

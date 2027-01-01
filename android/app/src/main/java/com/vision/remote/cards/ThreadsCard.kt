@@ -15,7 +15,7 @@ import com.vision.remote.ui.Icons
 import com.vision.remote.widget.Refresh
 
 /**
- * The projects' threads while any is working or waiting on you. The computer tells the open app of every change; with
+ * The chats at work, while any is working or waiting on you. The computer tells the open app of every change; with
  * the app shut the card asks along with the widgets, so it can be a quarter of an hour behind, and its time says since when.
  */
 object ThreadsCard {

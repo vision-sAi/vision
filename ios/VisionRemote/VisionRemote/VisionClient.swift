@@ -331,7 +331,7 @@ final class VisionClient: ObservableObject {
             for key in ["conductorOfferDone", "conductorOfferSeen"] { UserDefaults.standard.removeObject(forKey: key) }
         }
         #endif
-        ThreadsLiveActivity.shared.watch { [weak self] kind, token in self?.registerActivity(kind: kind, token: token) }
+        ThreadsLiveActivity.shared.watch { [weak self] kind, token, machine in self?.registerActivity(kind: kind, token: token, machine: machine) }
         CallRemote.stopSpeaking = { [weak self] in   // the spoken reply's stop, in the Dynamic Island
             if let stopCallSpeech = self?.stopCallSpeech { stopCallSpeech() }
             else if self?.readAloud.isReading == true { self?.player.stop() }   // a reply read back: no turn to cancel
@@ -1618,7 +1618,7 @@ final class VisionClient: ObservableObject {
             }
             fetchProviders()
             enablePush()
-            ThreadsLiveActivity.shared.reregister { [weak self] kind, token in self?.registerActivity(kind: kind, token: token) }
+            ThreadsLiveActivity.shared.reregister { [weak self] kind, token, machine in self?.registerActivity(kind: kind, token: token, machine: machine) }
             return
         case "chat":
             applyChat(ev)
@@ -1719,7 +1719,7 @@ final class VisionClient: ObservableObject {
         case "activity":
             return
         case "threads_live":
-            if let state = Self.threadsCard(ev["state"]) { ThreadsLiveActivity.shared.apply(state) }
+            applyCard(ev["state"])
             return
         case "thread":
             if var snapshot = ev["thread"] as? [String: Any] {
@@ -1966,7 +1966,7 @@ final class VisionClient: ObservableObject {
         }
         serverUpdate = updating
         if ev["phone_actions"] as? Bool ?? false { sendFrame(["type": "phone_can", "can": PhoneRemote.can]) }
-        if let state = Self.threadsCard(ev["threads_live"]) { ThreadsLiveActivity.shared.apply(state) }
+        applyCard(ev["threads_live"])
         // (By the chat itself: a list naming another one can come ahead of this.)
         let conductorWas = active?.conductor ?? false ? activeChatID : nil
         take(conductor: ConductorState.from(ev["conductor"]))
@@ -3329,17 +3329,27 @@ final class VisionClient: ObservableObject {
         Task { _ = try? await perform(req) }
     }
 
-    /// The threads' Lock Screen card as the machine sends it (vision/liveactivity.py summary); nil when absent.
-    static func threadsCard(_ value: Any?) -> VisionThreadsAttributes.ContentState? {
-        guard let dict = value as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
-        return try? JSONDecoder().decode(VisionThreadsAttributes.ContentState.self, from: data)
+    /// The chats' Lock Screen card as the machine in use sends it (vision/liveactivity.py); nothing when absent.
+    private func applyCard(_ value: Any?) {
+        guard let dict = value as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: dict),
+              let state = try? JSONDecoder().decode(VisionThreadsAttributes.ContentState.self, from: data) else { return }
+        ThreadsLiveActivity.shared.apply(state, machine: currentConnection?.machine,
+                                         onScreen: UIApplication.shared.applicationState == .active ? activeChatID : nil)
     }
 
-    /// Hand the machine a token for the threads' card: "start" lets it start one, "card" changes and ends one.
-    /// The push key rides along, so the names on the card come sealed for this phone.
-    func registerActivity(kind: String, token: String) {
+    /// Hand the machine a token for the chats' card: "start" lets it start one, "card" changes and ends one.
+    /// The push key rides along, so the words on the card come sealed for this phone. A card goes to the computer
+    /// that started it (`machine`), which needn't be the one in use.
+    func registerActivity(kind: String, token: String, machine: String? = nil) {
         // The card turned off in Settings › Notifications: the computer gets no token to start one with.
         guard isConfigured, kind != "start" || NotificationPrefs.current.liveCard else { return }
+        var bases: [URL?] = [nil]
+        var bearer: String?
+        if let machine, machine != currentConnection?.machine {
+            guard let saved = savedConnections.first(where: { $0.machine == machine }),
+                  let key = Keychain.get("token.\(saved.id)"), !key.isEmpty else { return }
+            (bases, bearer) = (saved.bases, key)
+        }
         var body: [String: Any] = ["kind": kind, "token": token, "key": PushKey.base64(PushKey.loadOrCreate())]
         #if DEBUG
         body["sandbox"] = true
@@ -3348,8 +3358,20 @@ final class VisionClient: ObservableObject {
         Task {
             var sent = known
             if let relay = await PushRelay.shared.grant(kind: kind, token: token) { sent["relay"] = relay }
-            if let req = try? request("push/activity", method: "POST", json: sent) { _ = try? await perform(req) }
+            for base in bases {   // its main address, then its Wi-Fi one
+                guard let req = try? request("push/activity", method: "POST", json: sent, base: base, bearer: bearer) else { continue }
+                if (try? await perform(req)) != nil { break }
+            }
         }
+    }
+
+    /// Settings › Notifications turned the card on or off: the computer in use gets the token to start one, or forgets it.
+    func liveCardChanged(_ on: Bool) {
+        if !on { ThreadsLiveActivity.shared.endAll() }
+        guard let token = ThreadsLiveActivity.shared.startToken else { return }
+        if on { registerActivity(kind: "start", token: token); return }
+        guard let req = try? request("push/activity/\(token)", method: "DELETE") else { return }
+        Task { _ = try? await perform(req) }
     }
 
     /// A tapped notification names the chat it came from, and (a newer Vision) the computer: one that isn't in use is

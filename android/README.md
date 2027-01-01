@@ -70,8 +70,8 @@ what it shows. They ask the computer about every quarter of an hour and whenever
 reached they keep the last answer and say what time it is from.
 
 Two silent cards sit among the notifications while something goes on: a call (or a reply being read aloud), and the
-projects' threads that are working or need you. The threads' card follows along while the app is open, and with the
-widgets after that. Swiped away, it stays away until those threads are done. Android asks before it shows either.
+chats that have been at work for a while or need you. That card follows along while the app is open, and with the
+widgets after that. Swiped away, it stays away until those chats are done. Android asks before it shows either.
 
 ## Pair
 

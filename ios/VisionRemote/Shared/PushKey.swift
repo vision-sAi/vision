@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-/// The key the machine seals notifications and the threads' card with (vision/push.py,
+/// The key the machine seals notifications and the chats' card with (vision/push.py,
 /// vision/liveactivity.py). The app makes it once, hands it to `vision serve` over the paired connection,
 /// and keeps it in a keychain group the notification extension shares, so a push can be unsealed while the
 /// app is shut. A Live Activity is drawn where there is no keychain at all, so the app also leaves a copy in

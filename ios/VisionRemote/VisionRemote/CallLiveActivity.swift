@@ -46,82 +46,113 @@ final class CallLiveActivity {
     }
 }
 
-/// The app's side of the project threads' card (VisionThreadsAttributes, drawn by the VisionActivity
+/// The app's side of the chats' card (VisionThreadsAttributes, drawn by the VisionActivity
 /// extension). From launch on it hands the machine the tokens Apple needs to start and change the card
 /// with the app shut; while the app is open it starts, changes and ends the card itself as the machine says.
 @MainActor
 final class ThreadsLiveActivity {
+    typealias Card = Activity<VisionThreadsAttributes>
+    /// Takes (kind, token, machine): "start" for the token that lets the machine start a card, "card" for each
+    /// card's own, which changes and ends it, with the computer whose card it is.
+    typealias Register = (String, String, String?) -> Void
+
     static let shared = ThreadsLiveActivity()
     private var watching = false
     private var followed: Set<String> = []
-    /// After the last thread stops, the "all done" card stays this long (the machine's LINGER_S).
+    /// After the last chat is done, the card stays this long where the machine doesn't say (its LINGER_S).
     static let linger: TimeInterval = 15 * 60
 
-    /// Take the threads' card off the Lock Screen now (Settings › Notifications turned it off).
+    /// Take the card off the Lock Screen now (Settings › Notifications turned it off).
     func endAll() {
-        for activity in Activity<VisionThreadsAttributes>.activities {
-            Task { await activity.end(nil, dismissalPolicy: .immediate) }
-        }
+        for card in Card.activities { dismiss(card) }
     }
 
-    /// `register(kind, token)`: "start" for the token that lets the machine start a card, "card" for each
-    /// card's own, which changes and ends it.
-    func watch(register: @escaping (String, String) -> Void) {
+    /// The token a machine starts a card with, if Apple has given one.
+    var startToken: String? { Card.pushToStartToken.map(Self.hex) }
+
+    func watch(register: @escaping Register) {
         guard !watching else { return }
         watching = true
         Task {
-            for await token in Activity<VisionThreadsAttributes>.pushToStartTokenUpdates {
-                register("start", Self.hex(token))
+            for await token in Card.pushToStartTokenUpdates {
+                register("start", Self.hex(token), nil)
             }
         }
         Task {
-            for await activity in Activity<VisionThreadsAttributes>.activityUpdates {
-                follow(activity, register)
+            for await card in Card.activityUpdates {
+                follow(card, register)
             }
         }
-        for activity in Activity<VisionThreadsAttributes>.activities {
-            follow(activity, register)
+        for card in Card.activities {
+            follow(card, register)
         }
     }
 
     /// The tokens Apple has already given, handed over again: Apple only sends a token anew when it changes, so
     /// on every connect, a machine that missed one (or restarted, or wants this phone's key with it) has them.
-    func reregister(_ register: (String, String) -> Void) {
-        if let token = Activity<VisionThreadsAttributes>.pushToStartToken { register("start", Self.hex(token)) }
+    func reregister(_ register: Register) {
+        if let startToken { register("start", startToken, nil) }
         // Only a card still up: an ended one lingers in the list, and its token would pass for a live card.
-        for activity in Activity<VisionThreadsAttributes>.activities where [.active, .stale].contains(activity.activityState) {
-            if let token = activity.pushToken { register("card", Self.hex(token)) }
+        for card in Card.activities where up(card) {
+            if let token = card.pushToken { register("card", Self.hex(token), card.attributes.machine) }
         }
     }
 
-    private func follow(_ activity: Activity<VisionThreadsAttributes>, _ register: @escaping (String, String) -> Void) {
-        guard followed.insert(activity.id).inserted else { return }
+    private func follow(_ card: Card, _ register: @escaping Register) {
+        guard followed.insert(card.id).inserted else { return }
+        // One started by a computer that hasn't heard yet that this phone wants none.
+        guard NotificationPrefs.current.liveCard else { dismiss(card); return }
+        // The open app and a push can both have started one for the same computer: the newer stays.
+        for other in Card.activities where other.id != card.id && up(other) && other.attributes.machine == card.attributes.machine {
+            dismiss(other)
+        }
         Task {
-            for await token in activity.pushTokenUpdates {
-                register("card", Self.hex(token))
+            for await token in card.pushTokenUpdates {
+                register("card", Self.hex(token), card.attributes.machine)
             }
         }
     }
 
-    /// What the machine says the card shows (hello, or a "threads_live" frame).
-    func apply(_ state: VisionThreadsAttributes.ContentState) {
-        guard NotificationPrefs.current.liveCard else { endAll(); return }   // turned off in Settings › Notifications
-        let current = Activity<VisionThreadsAttributes>.activities.first { $0.activityState == .active }
+    /// What the machine in use says the card shows (hello, or a "threads_live" frame). `onScreen`: the chat being read in
+    /// the app right now, whose reply needs no card.
+    func apply(_ said: VisionThreadsAttributes.ContentState, machine: String?, onScreen: String?) {
+        let prefs = NotificationPrefs.current
+        guard prefs.liveCard else { endAll(); return }   // turned off in Settings › Notifications
+        let state = prefs.preview ? said : said.wordless
+        let current = Card.activities.first { up($0) && ($0.attributes.machine == machine || $0.attributes.machine == nil) }
         let content = ActivityContent(state: state, staleDate: nil)
-        if state.active {
+        if !state.busy, let onScreen, state.rows.allSatisfy({ $0.chat == onScreen }) {
+            if let current { dismiss(current) }
+        } else if state.active {
             if let current {
                 Task { await current.update(content) }
-            } else if ActivityAuthorizationInfo().areActivitiesEnabled {
+            } else if state.busy, ActivityAuthorizationInfo().areActivitiesEnabled {
+                let attributes = VisionThreadsAttributes(machine: machine)
                 do {
-                    _ = try Activity.request(attributes: VisionThreadsAttributes(), content: content, pushType: .token)
+                    _ = try Card.request(attributes: attributes, content: content, pushType: .token)
                 } catch {
                     // No push here (a simulator without it, say): the card still runs while the app is open.
-                    _ = try? Activity.request(attributes: VisionThreadsAttributes(), content: content, pushType: nil)
+                    _ = try? Card.request(attributes: attributes, content: content, pushType: nil)
                 }
             }
         } else if let current {
-            Task { await current.end(content, dismissalPolicy: .after(.now.addingTimeInterval(Self.linger))) }
+            let until = state.until.map(Date.init(timeIntervalSince1970:)) ?? .now.addingTimeInterval(Self.linger)
+            Task { await current.end(content, dismissalPolicy: until > .now ? .after(until) : .immediate) }
         }
+    }
+
+    /// `chat` was opened from its card: a card that only says it is done has been read.
+    func read(chat: String) {
+        for card in Card.activities where !card.content.state.busy {
+            let rows = card.content.state.shownRows
+            if rows.allSatisfy({ $0.chat == chat }) { dismiss(card) }
+        }
+    }
+
+    private func up(_ card: Card) -> Bool { [.active, .stale].contains(card.activityState) }
+
+    private func dismiss(_ card: Card) {
+        Task { await card.end(nil, dismissalPolicy: .immediate) }
     }
 
     private static func hex(_ data: Data) -> String {
