@@ -1475,9 +1475,9 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .order-n::after { content: "."; }
 .order-mark { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; font-size: 12px; font-weight: 700; line-height: 1;
   color: #fff; background: var(--accent); }
-.order-mark[data-provider="claude"] { background: #c96f4f; }
-.order-mark[data-provider="codex"] { background: #1f9d7c; }
-.order-mark[data-provider="grok"] { background: #6b7280; }
+.order-mark.logo { background: none; border-radius: 0; color: var(--text); }
+.order-mark.logo svg { display: block; width: 18px; height: 18px; }
+.order-box .order-mark.logo svg { width: 20px; height: 20px; }
 .order-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .order-name .acct-tag { flex: none; padding: 0; border: 0; background: none; color: var(--dim); font-size: 13px; font-weight: inherit; }
 .order-name .acct-tag::before { content: "· "; color: var(--dim); }
