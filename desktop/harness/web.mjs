@@ -77,7 +77,7 @@ try {
   if (fixture.exitCode !== null) throw new Error(fixtureErrors);
   const sites = JSON.parse(fixtureOutput.trim().split("\n")[0]);
   const profile = join(scratch, "profile");
-  chrome = spawn(browser, ["--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--disable-gpu",
+  chrome = spawn(browser, ["--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--disable-extensions", "--disable-gpu",
     "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--window-size=1280,900", "about:blank"], { stdio: "ignore" });
   await until(() => existsSync(join(profile, "DevToolsActivePort")), "browser startup");
   const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
