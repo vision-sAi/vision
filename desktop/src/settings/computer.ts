@@ -1,8 +1,8 @@
 // Computers: every Vision this window is paired with (renamed, switched to, keys shown, removed), adding another,
-// and the code that pairs a phone with the current one.
+// and the code that pairs a phone with the current one (not in a browser, which is never given a key or a code).
 
 import { el } from "../render";
-import { isDesktop } from "../platform";
+import { copyText, isDesktop } from "../platform";
 import type { Page, SettingsHost } from "./index";
 import * as linking from "./linking";
 import { section, setRow } from "./ui";
@@ -31,6 +31,7 @@ export const page: Page = {
     add.onclick = () => (form.length ? fold() : unfold());
     if (addNext) { addNext = false; unfold(); }
     body.append(linking.build(host, all, () => { if (!form.length) unfold(); addRow.scrollIntoView({ block: "nearest" }); }));
+    if (!isDesktop) return;
     const current = all.find((c) => c.current);
     const name = host.machine() || (current ? host.placeName(current.url) : "");
     body.append(phoneSection(host, name || "this computer"));
@@ -133,7 +134,7 @@ function computerRow(host: SettingsHost, c: { url: string; name: string; current
   keyBtn.onclick = async () => {
     const k = await host.computerKey(c.url).catch(() => null);
     if (!k) { host.toast("There's no key saved here."); return; }
-    await navigator.clipboard.writeText(k);
+    await copyText(k);
     host.toast("Key copied.");
   };
   const remove = el("button", "chip-btn bordered danger", "Remove");

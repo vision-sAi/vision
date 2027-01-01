@@ -2,11 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <link rel="icon" href="/vision.png" />
+    <!-- For a browser that installs the website as an app (docs/browser.md). -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-apple.png" />
+    <meta name="theme-color" content="#17151f" />
     <title>Vision</title>
-    <script type="module" crossorigin src="/assets/index-CRG3vOpm.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-BGom2Rt7.css">
+    <script type="module" crossorigin src="/assets/index-BM307C04.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-NfjIA_3M.css">
   </head>
   <body>
     <div id="app" class="app" hidden>
@@ -140,7 +144,7 @@
         <button type="button" id="pair-close" class="icon-btn pair-close" data-icon="X" title="Cancel" hidden></button>
         <img src="/vision.png" alt="" class="pair-mark" />
         <h2>Connect to a computer</h2>
-        <p class="dim">Vision runs on a computer with <code>vision serve</code>; this app is a window onto it.</p>
+        <p class="dim">Vision runs on a computer with <code>vision serve</code>; this is a window onto it.</p>
         <button type="button" id="pair-local" class="choice" hidden>
           <span data-icon="Monitor"></span>
           <span><b>This computer</b><span class="dim small" id="pair-local-url"></span></span>

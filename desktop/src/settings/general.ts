@@ -15,7 +15,7 @@ export const page: Page = {
       leave.onclick = () => signOut().catch((err) => host.toast(String(err)));
       body.append(section("Browser session", setRow("Signed in to Vision", "Sign out when you finish on a shared computer.", leave)));
     }
-    body.append(section("Appearance", setRow("Theme", "System follows your desktop's light or dark setting.",
+    body.append(section("Appearance", setRow("Theme", `System follows your ${isDesktop ? "desktop" : "device"}'s light or dark setting.`,
       segmented([["system", "System"], ["light", "Light"], ["dark", "Dark"]], localStorage.getItem("appearance") ?? "system", (v) => {
         if (v === "system") localStorage.removeItem("appearance"); else localStorage.setItem("appearance", v);
         host.applyAppearance();

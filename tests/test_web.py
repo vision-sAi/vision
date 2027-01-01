@@ -41,6 +41,18 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_the_website_can_be_installed_as_an_app(self):
+        manifest = self.client.get("/manifest.webmanifest")
+        self.assertEqual(manifest.headers["content-type"], "application/manifest+json")
+        page = self.client.get("/").text
+        for path in [i["src"] for i in manifest.json()["icons"]] + ["/icon-apple.png", "/vision.png"]:
+            icon = self.client.get(path)
+            self.assertEqual((icon.status_code, icon.headers["content-type"]), (200, "image/png"), path)
+        for named in ("/manifest.webmanifest", "/icon-apple.png", "/vision.png"):
+            self.assertIn(f'href="{named}"', page)
+        # A file is the one the path names, whatever is asked beside it.
+        self.assertEqual(self.client.get("/vision.png?file=/etc/passwd&name=/etc/passwd").content, self.client.get("/vision.png").content)
+
     def test_no_api_access_without_a_session(self):
         for path in ("/web/computers", "/web/api/local/health", "/web/api/nope/history"):
             self.assertEqual(self.client.get(path).status_code, 401)
@@ -99,6 +111,23 @@ class WebTests(unittest.TestCase):
             self.assertEqual(asked, ["studio.tail.test", "192.168.1.20"])
             failed = self.client.post("/web/computers", headers=ORIGIN, json={**code, "local": ""})
             self.assertEqual(failed.status_code, 502)
+
+    def test_a_wrong_key_is_told_whose_it_should_be(self):
+        """Each computer has its own key, and `localhost` in the address bar doesn't say which one this is."""
+        def refused(**options):
+            app = FastAPI()
+            web.mount(app, web.Gateway(lambda: KEY, state=self.state, **options))
+            with TestClient(app) as client:
+                name = client.get("/web/session").json()["name"]
+                answer = client.post("/web/login", json={"key": "another-computers-key"}, headers=ORIGIN)
+                self.assertEqual(answer.status_code, 401)
+                return name, answer.json()["detail"]
+        name, said = refused(local=True, name="studio")
+        self.assertEqual(name, "studio")
+        self.assertIn("This is studio's Vision", said)
+        self.assertIn("vision pair on studio", said)
+        self.assertIn("the computer hosting this website", refused(local=True)[1])
+        self.assertIn("this website's access key", refused()[1])
 
     def test_login_rate_limit_and_bounded_json_body(self):
         self.assertEqual(self.client.post("/web/login", content="[", headers=ORIGIN).status_code, 400)
@@ -178,6 +207,15 @@ class WebTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(HTTPException): web.api_path(path)
         self.assertEqual(web.api_path("chats/a/agents/b/history"), "chats/a/agents/b/history")
 
+    def test_a_browser_is_not_given_a_computers_pairing_code(self):
+        """It carries the computer's own key, which outlives the session."""
+        self.login()
+        peer = self.save_peer()["id"]
+        for path in ("pairing", "pairing/tailscale", "%70airing", "%2570airing"):
+            for answer in (self.client.get(f"/web/api/{peer}/{path}"), self.client.post(f"/web/api/{peer}/{path}", headers=ORIGIN, json={})):
+                self.assertEqual(answer.status_code, 403, path)
+                self.assertIn("vision pair", answer.json()["detail"])
+
     def test_static_files_do_not_expose_credentials(self):
         root = self.client.get("/")
         self.assertIn(root.status_code, (200, 503))
@@ -232,15 +270,16 @@ class WebTests(unittest.TestCase):
         async def conductor(body: dict):
             asked.append(body)
             return {"computers": [], "added": {}}
-        web.mount(app, web.Gateway(lambda: KEY, state=self.state, local=True))
+        web.mount(app, web.Gateway(lambda: KEY, state=self.state, local=True, name="Attic"))
         other = peer("Second", "second-key")
         with TestClient(app) as client, running(other) as url:
             client.post("/web/login", json={"key": KEY}, headers=ORIGIN)
             ident = client.post("/web/computers", headers=ORIGIN, json={"url": url, "token": "second-key"}).json()["id"]
+            self.assertEqual(client.get("/web/computers").json()[0]["name"], "Attic")
             for home, far in (("local", ident), (ident, "local")):
                 self.assertEqual(client.post("/web/link", headers=ORIGIN, json={"home": home, "other": far}).status_code, 200)
         self.assertEqual(asked, [{"urls": ["http://test.invalid"], "token": "second-key"}])
-        self.assertEqual((other.state.links[0]["urls"][-1], other.state.links[0]["token"], other.state.links[0]["name"]), ("http://192.168.1.20:8765", KEY, ""))
+        self.assertEqual((other.state.links[0]["urls"][-1], other.state.links[0]["token"], other.state.links[0]["name"]), ("http://192.168.1.20:8765", KEY, "Attic"))
 
     def test_only_addresses_another_computer_can_reach_are_passed_on(self):
         given = ["http://127.0.0.1:8765", "http://localhost:8765", "http://[::1]:8765", "http://127.1.2.3", "http://0.0.0.0:8765", "http://app.localhost",

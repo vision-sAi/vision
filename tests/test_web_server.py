@@ -31,6 +31,7 @@ class EmbeddedWebTests(unittest.TestCase):
             with patch.object(server.selfupdate, "nudge"), running(app) as url, httpx.Client(base_url=url) as browser:
                 headers = {"Origin": url, "X-Vision-Web": "1"}
                 self.assertEqual(browser.get("/").status_code, 200)
+                self.assertEqual(browser.get("/web/session").json()["name"], server.machine_name())
                 response = browser.post("/web/login", json={"key": KEY}, headers=headers)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(browser.get("/health").status_code, 401)
@@ -41,6 +42,15 @@ class EmbeddedWebTests(unittest.TestCase):
                 self.assertEqual(downloaded.text, "An embedded file.")
                 self.assertIn("attachment", downloaded.headers["content-disposition"])
                 self.assertEqual(browser.get("/web/api/local/file", params={"path": "/etc/passwd"}).status_code, 404)
+                # Vision's own folder holds the key itself, and a link to it is no way around that.
+                secret, link = Path(folder) / "config" / "remote_token", Path(folder) / "notes.txt"
+                secret.parent.mkdir()
+                secret.write_text(KEY)
+                if sys.platform != "win32":  # (making one needs a privilege there)
+                    link.symlink_to(secret)
+                with patch.object(server, "CONFIG_DIR", secret.parent):
+                    for path in (secret, link, file.parent / "config" / ".." / "config" / "remote_token"):
+                        self.assertEqual(browser.get("/web/api/local/file", params={"path": str(path)}).status_code, 404, path)
                 cookie = browser.cookies.get(web.COOKIE)
                 with connect(url.replace("http:", "ws:") + "/web/ws/local", origin=url,
                              additional_headers={"Cookie": f"{web.COOKIE}={cookie}"}, proxy=None) as ws:

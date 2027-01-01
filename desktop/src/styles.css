@@ -83,7 +83,6 @@
   --lights: 0px; /* room the macOS window buttons take at the top left */
 }
 :root[data-os="macos"] { font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; --top-h: 52px; --lights: 70px; }
-:root[data-platform="web"] { --lights: 0px; }
 
 * { box-sizing: border-box; }
 body { margin: 0; height: calc(100 * var(--vh)); overflow: hidden; background: var(--backdrop); }
@@ -1279,7 +1278,7 @@ svg.icon.leaving { position: absolute; opacity: 0; pointer-events: none; }
 .perm-intro { margin: 12px 0 0; line-height: 1.45; }
 .perm-hint { margin: -2px 0 4px; line-height: 1.4; }
 .perm-empty { padding: 8px 0 4px; }
-.perm-row { padding: 8px 0; }
+.perm-row { padding: 8px 12px 8px 18px; }
 .perm-label { font-size: 13px; line-height: 1.35; }
 .perm-label code, .perm-preview code, .perm-hint code { font-size: 12px; padding: 0 3px; border-radius: 4px; background: var(--hover); }
 .perm-rule { display: block; margin-top: 2px; font-size: 11.5px; color: var(--dim); overflow-wrap: anywhere; }
