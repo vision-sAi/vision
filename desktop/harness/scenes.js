@@ -623,7 +623,7 @@
     "when-out-chat": { ...base, chats: [{ ...CHATS[0], provider: "claude", account: { id: "main", kind: "login" }, when_out: { mode: "", rows: [] } }, ...CHATS.slice(1)],
       http: { ...LOGIN_MODELS, ...ORDER_HTTP(3, true) }, steps: [
       { wait: 300, click: "#model" },
-      { wait: 250, check: "the model menu says what this chat does, under its login", fn: () => { const row = document.querySelector("#popover .out-row"); return !!row && row.textContent.startsWith("When usage runs out") && row.textContent.includes("Switch to my next plan · Claude · dom@work.example"); } },
+      { wait: 250, check: "the model menu says what this chat does, under its login", fn: () => { const row = document.querySelector("#popover .out-row"); return !!row && row.textContent.startsWith("When usage runs out") && row.textContent.includes("Switch to dom@work.example") && row.querySelector(".out-next .order-mark").title === "Claude"; } },
       { run: () => document.querySelector("#popover .out-row").click() },
       { wait: 150, check: "three choices in plain words, the one in force ticked", fn: () => { const items = [...document.querySelectorAll("#popover .out-picker .login-item")]; return items.map((b) => b.querySelector(".menu-text span").textContent).join("|") === "Wait for the reset|Switch to my next plan|Switch, in a different order…" && items[1].classList.contains("on"); } },
       { run: () => document.querySelectorAll("#popover .out-picker .login-item")[0].click() },

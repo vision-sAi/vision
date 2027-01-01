@@ -27,10 +27,32 @@ const LOGOS: Record<string, [string, string]> = {
 
 const same = (a: Json, b: Json) => a.provider === b.provider && (a.account || "") === (b.account || "");
 
-/** The plan a chat on `provider` and `account` would go to first, "" when there is none. */
-export function nextLabel(rows: Json[], provider: string, account: string): string {
+/** The plan a chat on `provider` and `account` would go to first, if there is one. */
+export function nextPlan(rows: Json[], provider: string, account: string): Json | undefined {
   // Its provider's other plans come first when the order was worked out, as the computer does it.
-  return rows.find((r) => !(r.provider === provider && (r.account || "main") === (account || "main")))?.label ?? "";
+  return rows.find((r) => !(r.provider === provider && (r.account || "main") === (account || "main")));
+}
+
+/** A plan as its maker's mark and its login: [mark, the words beside it]. Every mark is drawn the same size. */
+export function marked(provider: string, label: string): [HTMLElement, string] {
+  const cut = label.indexOf(" · ");
+  const maker = cut >= 0 ? label.slice(0, cut) : label;
+  const logo = LOGOS[provider];
+  const mark = el("span", "order-mark", logo ? "" : maker.slice(0, 1).toUpperCase());
+  if (logo) {
+    mark.classList.add("logo");
+    mark.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="${logo[0]}" fill-rule="evenodd" d="${logo[1]}"/></svg>`;
+  }
+  mark.title = maker;
+  return [mark, cut >= 0 ? label.slice(cut + 3) : label];
+}
+
+/** "next" and the plan it is, as one quiet line: mark, then login. */
+export function nextLine(plan: Json, lead: string): HTMLElement {
+  const line = el("span", "menu-sub out-next");
+  const [mark, who] = marked(plan.provider, String(plan.label ?? plan.provider));
+  line.append(lead, mark, who);
+  return line;
 }
 
 function select(options: [string, string][], value: string, pick: (v: string) => void, title: string): HTMLSelectElement {
@@ -69,17 +91,10 @@ export function orderList(view: Json, rows: Json[], change: (rows: Json[]) => vo
       const grip = el("span", "order-grip", "⋮⋮");
       grip.title = "Drag to change the order";
       const name = el("div", "order-name");
-      // The provider is its maker's own mark, every one drawn the same size; the words beside it are the login.
-      const full = String(plan.label ?? r.provider), cut = full.indexOf(" · ");
-      const maker = cut >= 0 ? full.slice(0, cut) : full;
-      const logo = LOGOS[r.provider];
-      const mark = el("span", "order-mark", logo ? "" : maker.slice(0, 1).toUpperCase());
-      if (logo) {
-        mark.classList.add("logo");
-        mark.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="${logo[0]}" fill-rule="evenodd" d="${logo[1]}"/></svg>`;
-      }
-      mark.title = maker;
-      const label = el("span", "order-label", cut >= 0 ? full.slice(cut + 3) : full);
+      // The provider is its maker's own mark; the words beside it are the login.
+      const full = String(plan.label ?? r.provider);
+      const [mark, who] = marked(r.provider, full);
+      const label = el("span", "order-label", who);
       label.title = full;
       name.append(el("span", "order-n", String(i + 1)), mark, label);
       if (plan.plan) name.append(el("span", "acct-tag", plan.plan));

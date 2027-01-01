@@ -1475,6 +1475,9 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .order-n::after { content: "."; }
 .order-mark { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; font-size: 12px; font-weight: 700; line-height: 1;
   color: #fff; background: var(--accent); }
+.out-next { display: flex; align-items: center; gap: 5px; }
+.out-next .order-mark { width: 14px; height: 14px; border-radius: 4px; font-size: 9px; }
+.out-next .order-mark.logo svg { width: 13px; height: 13px; }
 .order-mark.logo { background: none; border-radius: 0; color: var(--text); }
 .order-mark.logo svg { display: block; width: 18px; height: 18px; }
 .order-box .order-mark.logo svg { width: 20px; height: 20px; }
