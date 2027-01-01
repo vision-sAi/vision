@@ -81,6 +81,24 @@ def normalize(address: str) -> str:
         raise HTTPException(400, "Use a computer's http:// or https:// address, without a path or credentials.") from None
 
 
+def reachable(addresses) -> list[str]:
+    """Those another computer can use: none that mean "this very computer", and each once (as `reachable` in lib.rs)."""
+    out: list[str] = []
+    for address in addresses:
+        try:
+            url = normalize(str(address or ""))
+        except HTTPException:
+            continue
+        host = urlsplit(url).hostname or ""
+        try:
+            itself = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            itself = host == "localhost" or host.endswith(".localhost")
+        if not itself and url not in out:
+            out.append(url)
+    return out
+
+
 def api_path(path: str) -> str:
     """Never let an API path change the target host or recurse into another browser gateway."""
     decoded = path
@@ -315,6 +333,33 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
                 if ws.path_params.get("ident") == ident:
                     await hang_up(ws, 4404, "Computer forgotten")
         return {"ok": True}
+
+    async def ask(computer: dict, who: str, method: str, path: str, body: dict | None = None) -> dict:
+        """What a computer answers. Its no is passed on; where none came, the error says from whom (`who`)."""
+        try:
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(ANSWER_S, connect=10),
+                                         transport=httpx.ASGITransport(app=app) if computer["id"] == "local" else None) as client:
+                answer = await client.request(method, f"{computer['url']}/{path}", json=body, headers={"Authorization": f"Bearer {computer['token']}"})
+                said = answer.json() if answer.content else {}
+        except (httpx.HTTPError, OSError, ValueError):
+            raise HTTPException(502, "Couldn't reach that computer. Check its connection and try again.", headers={"X-Vision-Unreached": who}) from None
+        if not answer.is_success:
+            raise HTTPException(answer.status_code, said.get("detail") if isinstance(said, dict) and said.get("detail") else f"HTTP {answer.status_code}")
+        return said if isinstance(said, dict) else {}
+
+    @app.post("/web/link")
+    async def link(request: Request):
+        """Let the Conductor of one saved computer (`home`) work on another (`other`) too: what the first answers. The key of the
+        other goes from here to there and never to the page (as `link_computers` in lib.rs)."""
+        gateway.change(request)
+        body = await small_body(request)
+        home, other = (gateway.computer(request, str(body.get(k) or "")) for k in ("home", "other"))
+        pairing = await ask(other, "other", "GET", "pairing")
+        urls = reachable([other["url"], pairing.get("url"), pairing.get("local")])
+        if not urls:
+            raise HTTPException(502, "That computer can't be reached from another one.", headers={"X-Vision-Unreached": "address"})
+        name = other["name"] if other["id"] != "local" else ""  # "This Vision" is no name for it there
+        return await ask(home, "home", "POST", "conductor/computers", {"urls": urls, "token": other["token"], **({"name": name} if name else {})})
 
     @app.api_route("/web/api/{ident}/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
     async def proxy(ident: str, path: str, request: Request):

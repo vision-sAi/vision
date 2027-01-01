@@ -197,6 +197,56 @@ class WebTests(unittest.TestCase):
             self.assertEqual(client.get("/web/computers").json()[0]["id"], "local")
             self.assertEqual(client.get("/web/api/local/health").json(), {"type": "health"})
 
+    def test_linking_hands_one_computers_key_to_the_other_and_never_to_the_page(self):
+        self.login()
+        a, b = peer("First", "first-key"), peer("Second", "second-key")
+        def link(home, other, headers=ORIGIN):
+            return self.client.post("/web/link", headers=headers, json={"home": home, "other": other})
+        with running(a) as a_url:
+            with running(b) as b_url:
+                first, second = (self.client.post("/web/computers", headers=ORIGIN, json={"url": url, "token": key, "name": name}).json()["id"]
+                                 for url, key, name in ((a_url, "first-key", ""), (b_url, "second-key", "Studio")))
+                self.assertEqual(link(first, second, {"Origin": "http://evil.test", "X-Vision-Web": "1"}).status_code, 403)
+                self.assertEqual(link(first, "nope").status_code, 404)
+                done = link(first, second)
+                self.assertEqual((done.status_code, done.json()["added"]["places"]), (200, 12), done.text)
+                self.assertNotIn("second-key", done.text)
+                # Not the address this website uses: 127.0.0.1 is the first computer itself to the first computer.
+                self.assertEqual(a.state.links, [{"name": "Studio", "urls": ["http://test.invalid"], "token": "second-key"}])
+                a.state.refuses = "Update Vision on Studio first."
+                no = link(first, second)
+                self.assertEqual((no.status_code, no.json()["detail"], no.headers.get("x-vision-unreached")), (409, a.state.refuses, None))
+                b.state.address = "http://127.0.0.1:8765"  # it listens to its own computer only
+                self.assertEqual(link(first, second).headers["x-vision-unreached"], "address")
+                b.state.address = "http://test.invalid"
+            self.assertEqual(link(first, second).headers["x-vision-unreached"], "other")
+            self.assertEqual(link(second, first).headers["x-vision-unreached"], "home")
+
+    def test_the_websites_own_computer_is_linked_by_its_own_name(self):
+        app, asked = FastAPI(), []
+        @app.get("/pairing")
+        async def pairing(request: web.Request):
+            self.assertEqual(request.headers.get("authorization"), "Bearer " + KEY)
+            return {"url": "http://127.0.0.1:8765", "local": "http://192.168.1.20:8765"}
+        @app.post("/conductor/computers")
+        async def conductor(body: dict):
+            asked.append(body)
+            return {"computers": [], "added": {}}
+        web.mount(app, web.Gateway(lambda: KEY, state=self.state, local=True))
+        other = peer("Second", "second-key")
+        with TestClient(app) as client, running(other) as url:
+            client.post("/web/login", json={"key": KEY}, headers=ORIGIN)
+            ident = client.post("/web/computers", headers=ORIGIN, json={"url": url, "token": "second-key"}).json()["id"]
+            for home, far in (("local", ident), (ident, "local")):
+                self.assertEqual(client.post("/web/link", headers=ORIGIN, json={"home": home, "other": far}).status_code, 200)
+        self.assertEqual(asked, [{"urls": ["http://test.invalid"], "token": "second-key"}])
+        self.assertEqual((other.state.links[0]["urls"][-1], other.state.links[0]["token"], other.state.links[0]["name"]), ("http://192.168.1.20:8765", KEY, ""))
+
+    def test_only_addresses_another_computer_can_reach_are_passed_on(self):
+        given = ["http://127.0.0.1:8765", "http://localhost:8765", "http://[::1]:8765", "http://127.1.2.3", "http://0.0.0.0:8765", "http://app.localhost",
+                 "", None, "http://192.168.1.20:8765/", "https://studio.example.ts.net", "http://192.168.1.20:8765"]
+        self.assertEqual(web.reachable(given), ["http://192.168.1.20:8765", "https://studio.example.ts.net"])
+
     def test_two_real_peers_route_http_uploads_voice_and_websockets(self):
         self.login()
         a, b = peer("First", "first-key"), peer("Second", "second-key")

@@ -79,7 +79,7 @@ struct ChatsView: View, Equatable {
         let projectChats = Set(client.projects.map(\.chat))
         // Conductor's is a row of its own on top. The other paired computers' chats join in (light links), each labelled
         // with its computer.
-        return (client.chats.filter { !closed.contains($0.id) && !projectChats.contains($0.id) && $0.id != client.conductorChat }
+        return (client.chats.filter { !closed.contains($0.id) && !projectChats.contains($0.id) && !$0.conductor && $0.id != client.conductorChat }
                 + client.otherChats)
             .sorted { ($0.busy ? 1 : 0, $0.updated) > ($1.busy ? 1 : 0, $1.updated) }
     }
@@ -328,7 +328,7 @@ struct ChatsView: View, Equatable {
     }
 
     /// Conductor's chat, above everything. It is always there, so it has none of a chat's menu: nothing to close, rename
-    /// or unpin. With several computers it is that of the one in use, and says which.
+    /// or unpin. With several computers that each have their own it is that of the one in use, and says which.
     private var conductorRow: some View {
         Button {
             flash("conductor") {

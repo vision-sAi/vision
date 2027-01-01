@@ -661,6 +661,10 @@ vision conductor place forget <name>
 vision conductor decide "Dates are written day first" [--place Website]
 vision conductor forget <id>
 vision conductor chats | read <chat> | message <chat> "…"
+vision conductor computers             # where it lives, and the other computers it works on
+vision conductor link <address> | unlink <computer>
+vision conductor run <computer> [--dir <folder>] "<command>"
+vision conductor copy <computer>:<file>      # and `copy <file> <computer>` the other way
 ```
 
 None of these runs a model (a message to another chat is answered there, of course). They are mostly for Conductor
@@ -697,6 +701,31 @@ plan's usage ran out, say), the plain line goes out instead: which agent, and ho
 work and what is done, along with other chats that are replying or wait for you, their agents, and your watches,
 reminders and scheduled prompts. In the desktop app Ctrl/Cmd-J opens Conductor and Ctrl/Cmd-Shift-A shows or hides
 Activity beside it; on the iPhone it opens from the strip under the chat's title.
+
+**Several computers, one Conductor.** With Vision on more than one computer, link them: Conductor then lives on one of them
+and works on all. Pick the one that is usually on. In the iPhone app that is **Conductor** in Settings, at the bottom of the page
+with the computers' addresses, in the desktop app Settings › Computers, and both offer it once in Activity. In a terminal it
+is `vision conductor link <address>` on the computer Conductor is to live on, with the address and the token `vision pair` shows on the other one. From then
+on:
+
+- It is the same chat whichever computer an app is connected to. The other computer's Vision passes it on, so nothing has
+  to be switched, and there is one list of what needs you and what is at work.
+- It knows the projects of all of them, and a job runs where its project is, with that computer's own logins and rules, on
+  its own models where the one Conductor runs on isn't set up there. Its report, its questions and **Merge** come back to
+  the one chat. A project that is on two computers is listed with both: Conductor takes the one you worked in last and says
+  which, or you say "on studio".
+- A computer that is off is no error. Conductor says so, and what you ask for there begins when it is back. What was already
+  at work there goes on without the connection, and is reported afterwards.
+- What the other Conductor had decided and was still asking joins it. That one steps back with its conversation and notebook
+  as they are, and **Unlink** brings it back, on either computer and also while the other is off. Jobs on that computer are
+  its own again; one that was still waiting to begin there is listed as never started.
+
+You approve the link once, and only you can: no chat can link a computer. What it means is that Conductor can start
+agents, run commands (`vision conductor run`) and fetch files on the other computer. The rules for what is asked first
+or never done are those of both, for a file the ones about reading it, and merging stays yours. The computer where
+Conductor lives connects to the other one with a key made for this alone, which ends with the link; your pairing token
+is used once and not kept. They have to reach each other, over the same network or Tailscale, and both need a Vision
+that can do this.
 
 To do without it, set `enabled = false` under `[conductor]` in config.toml and restart Vision. The chat goes from the
 list; its conversation and notebook stay on disk, and are there again when you turn it back on.
@@ -1275,6 +1304,7 @@ vision/grok.py     Grok CLI headless driver (streaming-json, sessions, usage)
 vision/conversation.py  tool-free Claude voice conversation and delegation loop
 vision/delegation.py    structured task/result contracts and the silent worker prompt
 vision/crew.py     a chat's agents: work that outlives the reply it was started from, on a branch of its own, and comes back as a report
+vision/computers.py    One Conductor for several computers: the link between two Visions, the jobs on another one, its chat in the apps connected there
 vision/conductor.py    Conductor, the one chat that runs the rest: its notebook, the overview of everything going on, what its model is told
 vision/chatagents.py    `vision agent` where there is no `vision serve` behind the chat: the run, its row in the chat and its report
 vision/weather.py  Apple WeatherKit client: signed tokens, geocoding, the spoken report the voice loop prefetches

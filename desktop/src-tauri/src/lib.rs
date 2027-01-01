@@ -30,6 +30,9 @@ struct Pairing {
     token: String,
     #[serde(default)]
     name: String,
+    /// Which install it is, in its own words (`machine` in its hello): the same whichever address it is reached at.
+    #[serde(default)]
+    machine: String,
 }
 
 struct Link {
@@ -147,6 +150,20 @@ fn save_computers(app: &AppHandle, all: &Computers) -> Result<(), String> {
     Ok(())
 }
 
+/// Keep which install answers at a saved address, once it has said so (`hello` is its greeting, or its `GET /health`).
+/// On the main thread, where the commands that change the list run.
+fn learn_machine(app: &AppHandle, url: &str, hello: &Value) {
+    let Some(machine) = hello.get("machine").and_then(Value::as_str).filter(|m| !m.is_empty()) else { return };
+    let (app, url, machine) = (app.clone(), url.to_string(), machine.to_string());
+    let _ = app.clone().run_on_main_thread(move || {
+        let mut all = load_computers(&app);
+        if let Some(known) = all.find_mut(&url).filter(|p| p.machine != machine) {
+            known.machine = machine;
+            let _ = save_computers(&app, &all);
+        }
+    });
+}
+
 /// The computer this window talks to now.
 fn load_pairing(app: &AppHandle) -> Option<Pairing> {
     load_computers(app).current().cloned()
@@ -207,6 +224,7 @@ async fn run_socket(app: AppHandle, pairing: Pairing, generation: u64, mut outbo
                             if frame.get("type").and_then(Value::as_str) == Some("hello") {
                                 wait = 1;
                                 status(&app, "online", "");
+                                learn_machine(&app, &pairing.url, &frame);
                             }
                             let _ = app.emit("frame", frame);
                         }
@@ -255,7 +273,7 @@ fn saved(app: AppHandle) -> Option<Value> {
 #[tauri::command]
 fn computers(app: AppHandle) -> Value {
     let all = load_computers(&app);
-    json!(all.list.iter().map(|p| json!({"url": p.url, "name": p.name, "current": p.url == all.current})).collect::<Vec<_>>())
+    json!(all.list.iter().map(|p| json!({"url": p.url, "name": p.name, "machine": p.machine, "current": p.url == all.current})).collect::<Vec<_>>())
 }
 
 /// Talk to another saved computer instead.
@@ -340,7 +358,7 @@ fn pair(app: AppHandle, url: String, token: String, name: Option<String>) -> Res
             known.clone()
         }
         None => {
-            let p = Pairing { url: url.clone(), token, name: name.unwrap_or_default() };
+            let p = Pairing { url: url.clone(), token, name: name.unwrap_or_default(), machine: String::new() };
             all.list.push(p.clone());
             p
         }
@@ -383,10 +401,84 @@ async fn http(
     body: Option<Value>,
 ) -> Result<Value, Value> {
     let pairing = link.pairing.lock().unwrap().clone().ok_or("Not paired.")?;
+    call(&link.http, &pairing, &method, &path, query, body).await
+}
+
+/// `http` to a saved computer by its address, whichever one the window talks to.
+#[tauri::command]
+async fn computer_http(
+    app: AppHandle,
+    link: State<'_, Link>,
+    url: String,
+    method: String,
+    path: String,
+    query: Option<HashMap<String, String>>,
+    body: Option<Value>,
+) -> Result<Value, Value> {
+    let pairing = saved_computer(&app, &url)?;
+    let answer = call(&link.http, &pairing, &method, &path, query, body).await?;
+    if path == "health" {
+        learn_machine(&app, &url, &answer);
+    }
+    Ok(answer)
+}
+
+/// Let the Conductor of one saved computer (`home`) work on another (`other`) too: what the first answers, as from `http`.
+/// The other's key goes from here to there and never to the page.
+#[tauri::command]
+async fn link_computer(app: AppHandle, link: State<'_, Link>, home: String, other: String) -> Result<Value, Value> {
+    link_computers(&link.http, &saved_computer(&app, &home)?, &saved_computer(&app, &other)?).await
+}
+
+fn saved_computer(app: &AppHandle, url: &str) -> Result<Pairing, String> {
+    load_computers(app).list.into_iter().find(|p| p.url == url).ok_or("That computer isn't saved here.".into())
+}
+
+/// Ask `other` where it can be reached, then `home` to link it there. When either gives no answer the error says which
+/// (`silent`), for the page has the names.
+async fn link_computers(client: &reqwest::Client, home: &Pairing, other: &Pairing) -> Result<Value, Value> {
+    let silent = |who: &'static str| move |e: Value| if e.is_object() { e } else { json!({ "silent": who, "detail": e }) };
+    let pairing = call(client, other, "GET", "pairing", None, None).await.map_err(silent("other"))?;
+    let own = |key: &str| pairing.get(key).and_then(Value::as_str).unwrap_or_default();
+    let urls = reachable([other.url.as_str(), own("url"), own("local")]);
+    if urls.is_empty() {
+        return Err(json!({ "silent": "address" }));
+    }
+    let mut body = json!({ "urls": urls, "token": other.token });
+    if !other.name.is_empty() {
+        body["name"] = json!(other.name);
+    }
+    call(client, home, "POST", "conductor/computers", None, Some(body)).await.map_err(silent("home"))
+}
+
+/// The addresses another computer can reach: none that mean "this very computer", and each once.
+fn reachable<'a>(addresses: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for address in addresses {
+        let Some(url) = normalize(address) else { continue };
+        let Some(host) = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_lowercase())) else { continue };
+        let itself = host.parse::<std::net::IpAddr>().map_or(host == "localhost" || host.ends_with(".localhost"), |ip| {
+            ip.is_loopback() || ip.is_unspecified()
+        });
+        if !itself && !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out
+}
+
+/// One HTTP call to a Vision with its key: the JSON it answers, its no (`refused`), or a string when no answer came.
+async fn call(
+    client: &reqwest::Client,
+    pairing: &Pairing,
+    method: &str,
+    path: &str,
+    query: Option<HashMap<String, String>>,
+    body: Option<Value>,
+) -> Result<Value, Value> {
     let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes()).map_err(|e| e.to_string())?;
-    let wait = answer_wait(&method, &path);
-    let mut req = link
-        .http
+    let wait = answer_wait(&method, path);
+    let mut req = client
         .request(method, format!("{}/{}", pairing.url, path.trim_start_matches('/')))
         .bearer_auth(&pairing.token)
         .timeout(wait);
@@ -1198,7 +1290,7 @@ pub fn run() {
             let _ = app.notification().on_action(move |_| show_window(&handle));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, appearance, upload, upload_path, paste_files, speak, fetch_bytes, open_file, set_tray_status, set_conductor, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe, dictation::voice_open, dictation::voice_key])
+        .invoke_handler(tauri::generate_handler![saved, title_bar, computers, switch_computer, rename_computer, saved_key, resume, local_vision, pair, forget, send, http, computer_http, link_computer, appearance, upload, upload_path, paste_files, speak, fetch_bytes, open_file, set_tray_status, set_conductor, set_keep_in_tray, vision_here, provider_status, setup_run, setup_cancel, install_kind, mic::transcribe, dictation::voice_open, dictation::voice_key])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -1388,6 +1480,90 @@ mod tests {
             assert_eq!(answer_wait(&post, path), Duration::from_secs(60), "{path}");
         }
         assert_eq!(answer_wait(&reqwest::Method::GET, "chats/co/agents/a1/merge"), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_saved_list_from_an_older_version_still_loads() {
+        let all: Computers = serde_json::from_str(r#"{"current": "https://studio.example", "list": [{"url": "https://studio.example", "token": "k", "name": "Studio"}]}"#).unwrap();
+        assert_eq!(all.current().unwrap().machine, "", "which install it is comes with its next greeting");
+        let kept = serde_json::to_string(&Computers { list: vec![Pairing { machine: "m1".into(), ..all.list[0].clone() }], ..all }).unwrap();
+        assert_eq!(serde_json::from_str::<Computers>(&kept).unwrap().list[0].machine, "m1");
+    }
+
+    #[test]
+    fn only_addresses_another_computer_can_reach_are_passed_on() {
+        let given = [
+            "http://127.0.0.1:8765", "http://localhost:8765", "http://[::1]:8765", "http://127.1.2.3", "http://0.0.0.0:8765", "http://app.localhost",
+            "", "http://192.168.1.20:8765/", "https://tank.example.ts.net", "http://192.168.1.20:8765", "localhost.example.com",
+        ];
+        assert_eq!(reachable(given), ["http://192.168.1.20:8765", "https://tank.example.ts.net", "https://localhost.example.com"]);
+        assert!(reachable(["http://127.0.0.1:8765", ""]).is_empty());
+    }
+
+    /// A Vision that gives these answers, one per connection and in this order, and keeps what it was asked.
+    fn vision(answers: Vec<(u16, Value)>) -> (Pairing, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            answers
+                .into_iter()
+                .map(|(code, answer)| {
+                    let (mut socket, _) = server.accept().unwrap();
+                    let (mut got, mut buf) = (Vec::new(), [0; 4096]);
+                    loop {
+                        let n = socket.read(&mut buf).unwrap();
+                        got.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&got);
+                        let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                        let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()));
+                        if n == 0 || body.len() >= length.unwrap_or(0) {
+                            break;
+                        }
+                    }
+                    let answer = answer.to_string();
+                    write!(socket, "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+                    String::from_utf8(got).unwrap()
+                })
+                .collect()
+        });
+        (Pairing { url, token: "key".into(), name: String::new(), machine: String::new() }, asked)
+    }
+
+    fn linked(home: &Pairing, other: &Pairing) -> Result<Value, Value> {
+        tauri::async_runtime::block_on(link_computers(&reqwest::Client::new(), home, other))
+    }
+
+    #[test]
+    fn linking_asks_one_computer_where_it_is_and_tells_the_other() {
+        let (home, home_asked) = vision(vec![(200, json!({ "computers": [], "added": { "name": "tank", "places": 12 } }))]);
+        let (mut other, other_asked) = vision(vec![(200, json!({ "url": "https://tank.example.ts.net", "local": "http://192.168.1.20:8765" }))]);
+        other.token = "its key".into();
+        other.name = "tank".into();
+        assert_eq!(linked(&home, &other).unwrap()["added"]["places"], 12);
+        let asked = &other_asked.join().unwrap()[0];
+        assert!(asked.starts_with("GET /pairing ") && asked.contains("Bearer its key"), "{asked}");
+        let asked = &home_asked.join().unwrap()[0];
+        let (head, body) = asked.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /conductor/computers ") && head.contains("Bearer key"), "{head}");
+        let body: Value = serde_json::from_str(body).unwrap();
+        // Not the address it was asked at: 127.0.0.1 is the first computer itself to the first computer.
+        assert_eq!(body, json!({ "urls": ["https://tank.example.ts.net", "http://192.168.1.20:8765"], "token": "its key", "name": "tank" }));
+    }
+
+    #[test]
+    fn linking_passes_a_no_on_and_says_who_gave_no_answer() {
+        let here = json!({ "url": "https://tank.example.ts.net", "local": "" });
+        let (home, home_asked) = vision(vec![(409, json!({ "detail": "Update Vision on tank first." }))]);
+        let (other, _) = vision(vec![(200, here.clone())]);
+        assert_eq!(linked(&home, &other).unwrap_err(), json!({ "status": 409, "detail": "Update Vision on tank first." }));
+        home_asked.join().unwrap(); // and its door is closed from here on
+        let (other, _) = vision(vec![(200, here)]);
+        assert_eq!(linked(&home, &other).unwrap_err()["silent"], "home");
+        assert_eq!(linked(&other, &home).unwrap_err()["silent"], "other");
+        // It listens to its own computer only.
+        let (other, _) = vision(vec![(200, json!({ "url": "http://127.0.0.1:8765", "local": "" }))]);
+        assert_eq!(linked(&home, &other).unwrap_err()["silent"], "address");
     }
 
     #[test]

@@ -14,6 +14,7 @@ let attempts = 0;
 let connected = false;
 let heardAt = 0;
 let serverVersion = "";
+const machines = new Map<string, string>(); // a saved computer's id → which install it said it is
 const CURRENT = "vision-web-computer";
 const SIGNED_OUT = "vision-web-signed-out";
 
@@ -50,8 +51,9 @@ async function request(path: string, options: RequestInit = {}): Promise<Respons
       if (!status.authenticated) signedOut();
     }
     if (typeof detail !== "string") detail = "That request wasn't accepted.";
-    // The gateway's own word that the computer didn't answer isn't the computer's no.
-    throw response.headers.has("x-vision-unreached") ? new Error(detail) : new Refused(response.status, detail);
+    // The gateway's own word that the computer didn't answer isn't the computer's no. (Of two, it says which: `silent`.)
+    const silent = response.headers.get("x-vision-unreached");
+    throw silent ? Object.assign(new Error(detail), { silent }) : new Refused(response.status, detail);
   }
   return response;
 }
@@ -60,10 +62,25 @@ const json = async (path: string, method = "GET", body?: Json) => (await request
   method, ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
 })).json();
 
-function endpoint(path: string, query?: Json): string {
-  if (!current) throw new Error("Connect to a computer first.");
+function endpoint(path: string, query?: Json, computer = current): string {
+  if (!computer) throw new Error("Connect to a computer first.");
   const search = new URLSearchParams(query ?? {}).toString();
-  return `/web/api/${encodeURIComponent(current.id)}/${path.replace(/^\/+/, "")}${search ? "?" + search : ""}`;
+  return `/web/api/${encodeURIComponent(computer.id)}/${path.replace(/^\/+/, "")}${search ? "?" + search : ""}`;
+}
+
+/** One HTTP call to a computer. It fails as the native side has it: a no with its code (`errorOf`), or words for none having
+ *  come (`unreached`). */
+async function call(values: Json, computer = current): Promise<any> {
+  const response = await request(endpoint(values.path, values.query, computer), { method: values.method,
+    ...(values.body == null ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(values.body) }) })
+    .catch((e) => { throw e instanceof Refused ? { status: e.status, detail: e.message } : `error sending request: ${e?.message ?? e}`; });
+  return response.status === 204 ? null : response.json().catch(() => null);
+}
+
+function savedAt(url: string): Computer {
+  const found = computers.find((c) => c.url === url);
+  if (!found) throw new Error("That computer isn't saved here.");
+  return found;
 }
 
 async function refresh(): Promise<void> {
@@ -102,6 +119,7 @@ function connect() {
     try { frame = JSON.parse(event.data); } catch { return; }
     heardAt = Date.now();
     if (frame.type === "hello") {
+      if (frame.machine) machines.set(id, frame.machine);
       connected = true;
       attempts = 0;
       emit("connection", { state: "online", detail: "" });
@@ -237,7 +255,8 @@ export async function invoke(command: string, args?: InvokeArgs, options?: Invok
     case "saved_key": return null;
     case "computers":
       await refresh();
-      return computers.map((c) => ({ ...c, current: c.id === current?.id }));
+      // (The website's own computer goes by "This Vision" until something asks what it calls itself.)
+      return computers.map((c) => ({ ...c, machine: machines.get(c.id) ?? "", current: c.id === current?.id, unnamed: c.id === "local" }));
     case "resume": if (!current) return false; connect(); return true;
     case "pair": {
       const added: Computer = await json("/web/computers", "POST", values);
@@ -248,8 +267,7 @@ export async function invoke(command: string, args?: InvokeArgs, options?: Invok
       return null;
     }
     case "switch_computer": {
-      const next = computers.find((c) => c.url === values.url);
-      if (!next) throw new Error("That computer isn't saved here.");
+      const next = savedAt(values.url);
       disconnect();
       current = next;
       sessionStorage.setItem(CURRENT, next.id);
@@ -267,13 +285,15 @@ export async function invoke(command: string, args?: InvokeArgs, options?: Invok
       if (!connected || socket?.readyState !== WebSocket.OPEN) throw new Error("Not connected. Wait for Vision to reconnect.");
       socket.send(JSON.stringify(values.frame));
       return null;
-    case "http": {
-      const response = await request(endpoint(values.path, values.query), { method: values.method,
-        ...(values.body == null ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(values.body) }) })
-        // As the native side has it: a no with its code (`errorOf`), or words for none having come (`unreached`).
-        .catch((e) => { throw e instanceof Refused ? { status: e.status, detail: e.message } : `error sending request: ${e?.message ?? e}`; });
-      return response.status === 204 ? null : response.json().catch(() => null);
+    case "http": return call(values);
+    case "computer_http": {
+      const computer = savedAt(values.url);
+      const answer = await call(values, computer);
+      if (values.path === "health" && answer?.machine) machines.set(computer.id, answer.machine);
+      return answer;
     }
+    // The website passes the key of the one to the other: this page never has it.
+    case "link_computer": return json("/web/link", "POST", { home: savedAt(values.home).id, other: savedAt(values.other).id });
     case "fetch_bytes": return (await request(endpoint(values.path, values.query))).arrayBuffer();
     case "speak": return (await request(endpoint("speak"), { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: values.text, spoken: true }) })).arrayBuffer();

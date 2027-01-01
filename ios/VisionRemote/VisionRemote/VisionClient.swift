@@ -226,7 +226,7 @@ final class VisionClient: ObservableObject {
     var active: ChatInfo? { draft != nil ? nil : chats.first { $0.id == activeChatID } ?? lastChat }
     /// The chat to show when none was picked. Never Conductor's: it is always open, so it would come up each time the
     /// last of the others is closed.
-    private var lastChat: ChatInfo? { chats.last { $0.id != conductorChat } }
+    private var lastChat: ChatInfo? { chats.last { $0.id != conductorChat && !$0.conductor } }
     /// Conductor's chat is the one on screen.
     var onConductor: Bool { conductorChat != nil && active?.id == conductorChat }
     /// Where the chat the next message opens will work, with no chat on screen: the draft's folder, else the
@@ -323,6 +323,8 @@ final class VisionClient: ObservableObject {
                 rename(saved, to: name)
             }
         }
+        // `--offer-linking`: Conductor's offer to work on another computer too is made again after it was put away (UI tests).
+        if CommandLine.arguments.contains("--offer-linking") { UserDefaults.standard.removeObject(forKey: "conductorOfferDone") }
         #endif
         ThreadsLiveActivity.shared.watch { [weak self] kind, token in self?.registerActivity(kind: kind, token: token) }
         CallRemote.stopSpeaking = { [weak self] in   // the spoken reply's stop, in the Dynamic Island
@@ -421,6 +423,9 @@ final class VisionClient: ObservableObject {
             if connection != .online { connect() }
             return
         }
+        // One Conductor for both computers: its chat is there too, so it stays as it is, as over a dropped connection.
+        let next = savedConnections.first { Self.sameServer($0.url, url) }
+        let shared = otherServer && next.map(sharesConductor(with:)) ?? false
         // The computer left keeps this phone on its notifications (every paired one does) and its chats stay
         // listed, as another computer's, until the next look at it.
         if otherServer, let left = currentConnection {
@@ -429,7 +434,7 @@ final class VisionClient: ObservableObject {
         }
         if otherServer, let left = currentConnection {
             heldDrafts[left.id] = (nextModel, nextEffort, nextAccounts, machineFolder)
-            if let state = conductor.state, let chat = chats.first(where: { $0.id == state.chat }) { heldConductors[left.id] = (state, chat) }
+            if !shared, let state = conductor.state, let chat = chats.first(where: { $0.id == state.chat }) { heldConductors[left.id] = (state, chat) }
             shelved[left.id] = transcripts.filter { id, list in
                 !list.isEmpty && !phoneRecords.contains { $0.id == id }
             }.mapValues { list in
@@ -441,8 +446,10 @@ final class VisionClient: ObservableObject {
         serverURL = url
         token = newToken
         if otherServer {
-            clearServerState()
+            clearServerState(keepingConductor: shared)
+            // (Conductor's chat is read again too: it may have gone on while the phone was between the two.)
             loadedHistory = loadedHistory.filter { id, _ in phoneRecords.contains { $0.id == id } }
+            if shared { conductor.move(to: next?.machine) }
         }
         rememberCurrent(name: name)
         if otherServer, let now = currentConnection, let kept = shelved.removeValue(forKey: now.id) {
@@ -454,7 +461,7 @@ final class VisionClient: ObservableObject {
             nextAccounts = held.accounts
             machineFolder = held.folder
         }
-        if otherServer, let now = currentConnection, let held = heldConductors.removeValue(forKey: now.id) {
+        if otherServer, let now = currentConnection, let held = heldConductors.removeValue(forKey: now.id), !shared {
             chats.append(held.chat)
             take(conductor: held.state)
         }
@@ -510,15 +517,26 @@ final class VisionClient: ObservableObject {
         unreachableMachines.remove(saved.id)
     }
 
-    /// Everything that belongs to the Vision in use, dropped when the app points somewhere else.
-    private func clearServerState() {
-        chats.removeAll { $0.source != "phone" }
-        transcripts = transcripts.filter { id, _ in phoneRecords.contains { $0.id == id } }
-        activeChatID = nil
+    /// The Conductor on screen is that computer's too. (One not reached since computers had ids goes by its name.)
+    private func sharesConductor(with saved: SavedConnection) -> Bool {
+        guard let state = conductor.state else { return false }
+        return saved.machine.map { state.works(on: $0) } ?? state.computers.contains { $0.name == saved.name }
+    }
+
+    /// Everything that belongs to the Vision in use, dropped when the app points somewhere else. `keepingConductor`: the
+    /// next computer has the same one, so its chat stays, and stays on screen.
+    private func clearServerState(keepingConductor: Bool = false) {
+        let kept = keepingConductor ? conductorChat : nil
+        let onScreen = kept != nil && onConductor
+        chats.removeAll { $0.source != "phone" && $0.id != kept }
+        transcripts = transcripts.filter { id, _ in id == kept || phoneRecords.contains { $0.id == id } }
         draft = nil
+        if !onScreen {
+            activeChatID = nil
+            pendingQuestions = nil
+        }
         machineFolder = nil
-        questionsByChat.removeAll()
-        pendingQuestions = nil
+        questionsByChat = questionsByChat.filter { $0.key == kept }
         nextModel = nil
         nextEffort = nil
         nextAccounts = [:]
@@ -544,9 +562,9 @@ final class VisionClient: ObservableObject {
         usageRefreshing = false
         usageError = nil
         usageFailed = [:]
-        liveAgents = [:]
-        crewAgents = [:]
-        take(conductor: nil)
+        liveAgents = liveAgents.filter { $0.key == kept }
+        crewAgents = crewAgents.filter { $0.key == kept }
+        if kept == nil { take(conductor: nil) }
         providers = []
         for cache in [uploadCache, replyImageCache, thumbCache] { cache.removeAllObjects() }
         replyImageSizes.removeAll()
@@ -1599,11 +1617,15 @@ final class VisionClient: ObservableObject {
             applyChat(ev)
             return
         case "conductor":
+            let old = conductorChat
             take(conductor: ConductorState.from(ev))
+            if let old, old != conductorChat { Task { await followConductor(from: old) } }
             return
         case "chat_closed":
+            // Conductor's own is never closed, only put aside for another computer's: its list says which comes instead.
+            guard let id = ev["chat"] as? String, id != conductorChat else { return }
             // `moved_to`: the machine closed a duplicate of a conversation a terminal has open; follow it there.
-            if let id = ev["chat"] as? String { remove(chat: id, movedTo: ev["moved_to"] as? String) }
+            remove(chat: id, movedTo: ev["moved_to"] as? String)
             return
         case "error":
             pendingSearch = nil
@@ -1938,6 +1960,8 @@ final class VisionClient: ObservableObject {
         serverUpdate = updating
         if ev["phone_actions"] as? Bool ?? false { sendFrame(["type": "phone_can", "can": PhoneRemote.can]) }
         if let state = Self.threadsCard(ev["threads_live"]) { ThreadsLiveActivity.shared.apply(state) }
+        // (By the chat itself: a list naming another one can come ahead of this.)
+        let conductorWas = active?.conductor ?? false ? activeChatID : nil
         take(conductor: ConductorState.from(ev["conductor"]))
         let snapshots = ev["chats"] as? [[String: Any]] ?? []
         let list = snapshots.compactMap(ChatInfo.init) + chats.filter { $0.source == "phone" }
@@ -1953,6 +1977,7 @@ final class VisionClient: ObservableObject {
         threadsLoaded = []
         threads = threads.filter { id, _ in projects.contains { $0.id == id } }
         let ids = Set(list.map(\.id))
+        closedChats.subtract(ids)   // open again: Conductor's own, once this computer was unlinked
         transcripts = transcripts.filter { ids.contains($0.key) }
         crewAgents = crewAgents.filter { ids.contains($0.key) }
         // A form answered elsewhere (the machine, another phone) while we were away is gone.
@@ -1967,6 +1992,9 @@ final class VisionClient: ObservableObject {
             } else if landing == want {
                 landing = nil   // closed over there since it was listed
             }
+        }
+        if let conductorWas, activeChatID == conductorWas, !ids.contains(conductorWas), let now = conductorChat, ids.contains(now) {
+            activeChatID = now   // this computer was linked to another's, or let go
         }
         if activeChatID.map({ !ids.contains($0) }) ?? true {
             activeChatID = lastChat?.id
@@ -1986,7 +2014,7 @@ final class VisionClient: ObservableObject {
 
     /// A chat's snapshot from the machine: new, changed, or the reply to our own new/resume.
     private func applyChat(_ ev: [String: Any]) {
-        guard let info = ChatInfo(ev), !closedChats.contains(info.id) else { return }
+        guard let info = ChatInfo(ev), info.conductor || !closedChats.contains(info.id) else { return }
         if let idx = chats.firstIndex(where: { $0.id == info.id }) {
             chats[idx] = info
         } else {
@@ -3322,7 +3350,7 @@ final class VisionClient: ObservableObject {
     /// machine still lists it.
     func open(notifiedChat id: String, machine: String? = nil) {
         conductor.sheet = nil   // Activity would be left over the chat
-        if let machine, switchFor(machine: machine) {
+        if let machine, !hasConductor(id, of: machine), switchFor(machine: machine) {
             activeChatID = id
             pendingHistory = id
             return
@@ -3646,7 +3674,7 @@ extension VisionClient {
             guard saved.id != currentConnection?.id, savedConnections.contains(where: { $0.id == saved.id }) else { continue }
             let named = savedConnections.first { $0.id == saved.id } ?? saved
             otherChats = otherChats.filter { $0.machine != saved.id }
-                // (Each computer has a Conductor of its own: only the one in use is shown, on top of the drawer.)
+                // (Conductor is never among them: that of the computer in use is on top of the drawer.)
                 + found.chats.filter { $0.source != "phone" && $0.project.isEmpty && !$0.conductor }.map { $0.elsewhere(on: named) }
             if let machine = found.machine, let i = savedConnections.firstIndex(where: { $0.id == saved.id }),
                savedConnections[i].machine != machine {
@@ -3719,12 +3747,34 @@ extension VisionClient {
     /// Open another computer's row: that computer comes into use, then the chat once it has said hello.
     func open(elsewhere row: ChatInfo) {
         guard let id = row.machine, let saved = savedConnections.first(where: { $0.id == id }) else { return }
+        open(chat: row.machineChat, on: saved)
+    }
+
+    private func open(chat: String, on saved: SavedConnection) {
         willSwitchChat?()   // the chat on screen fades into this one, as between two chats of one computer
         player.stop()
         switchTo(saved)
-        activeChatID = row.machineChat
-        pendingHistory = row.machineChat
-        landing = row.machineChat
+        activeChatID = chat
+        pendingHistory = chat
+        landing = chat
+    }
+
+    /// Ask a paired computer itself, over each of its addresses until one answers.
+    private func ask(_ saved: SavedConnection, _ path: String, method: String = "GET", patience: TimeInterval = 8) async throws -> (data: Data, base: URL) {
+        let bearer = Keychain.get("token.\(saved.id)") ?? ""
+        var last: Error = ClientError.notConfigured
+        for base in saved.bases {
+            do {
+                var req = try request(path, method: method, base: base, bearer: bearer)
+                req.timeoutInterval = patience
+                return (try await perform(req), base)
+            } catch ClientError.http(let code, let detail) {
+                throw ClientError.http(code, detail)   // it answered: the next address would say the same
+            } catch {
+                last = error
+            }
+        }
+        throw last
     }
 
     /// Switch to the paired computer with this machine id, when it isn't the one in use. False: nothing to switch
@@ -3797,9 +3847,10 @@ extension VisionClient {
 
 // MARK: - Conductor
 
-/// Conductor on the computer in use: what it says about itself, and what its views ask of it. What a button is doing
-/// and why it couldn't land on the thing it is about (ConductorModel), so a card in the chat and the same thing in
-/// Activity say the same.
+/// Conductor as the computer in use has it: what it says about itself, and what its views ask of it. It can be one for
+/// several computers: everything is asked of the one in use all the same, which passes it on. What a button is doing and
+/// why it couldn't land on the thing it is about (ConductorModel), so a card in the chat and the same thing in Activity
+/// say the same.
 extension VisionClient {
     /// The computer's list, from its hello or its `conductor` frame; nil where there is none.
     private func take(conductor new: ConductorState?) {
@@ -3809,12 +3860,36 @@ extension VisionClient {
             if answering != nil { answering = nil }
             return
         }
+        let back = conductor.state?.unreachable != nil && new.unreachable == nil
         let ended = conductor.apply(new)
         if let asked = answering, new.item(asked.id)?.state != .question { answering = nil }   // answered elsewhere
         // Settled or closed, here or on another device: its card's last words come with the history.
-        if !ended.isEmpty, transcripts[new.chat]?.contains(where: { $0.cards.contains { ended.contains($0.id) && !$0.isSettled } }) ?? false {
-            Task { await fetchHistory(chat: new.chat) }
+        let unsettled = transcripts[new.chat]?.contains { $0.cards.contains { ended.contains($0.id) && !$0.isSettled } } ?? false
+        // And all of it may have to wait for the computer it lives on.
+        if back || (!ended.isEmpty && unsettled) { Task { await fetchHistory(chat: new.chat) } }
+    }
+
+    /// Conductor's chat is another one from now on: the computer in use was linked to another's, or let go. Whoever was
+    /// reading it goes on reading it there.
+    private func followConductor(from old: String) async {
+        guard let now = conductorChat else { return }
+        if !chats.contains(where: { $0.id == now }), let req = try? request("chats"), let data = try? await perform(req),
+           let rows = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
+           let row = rows.first(where: { $0["chat"] as? String == now }) {
+            applyChat(row)
         }
+        guard conductorChat == now, chats.contains(where: { $0.id == now }) else { return }
+        if activeChatID == old {
+            activeChatID = now
+            pendingQuestions = questionsByChat[now]
+        }
+        remove(chat: old)
+    }
+
+    /// That chat is Conductor's, which the computer in use has as well as the one named, and can reach.
+    private func hasConductor(_ chat: String, of machine: String) -> Bool {
+        guard chat == conductorChat, let state = conductor.state else { return false }
+        return state.works(on: machine) && state.works(on: currentConnection?.machine) && state.unreachable == nil && trouble == nil
     }
 
     private static func cards(_ raw: Any?) -> [ConductorItem]? {
@@ -3836,13 +3911,30 @@ extension VisionClient {
         select(chat: id)
     }
 
-    /// The chat something of another chat's is about, on screen in place of Activity.
+    /// The chat something of another chat's is about, on screen in place of Activity. One of another computer's brings
+    /// that computer into use first.
     func openChat(of item: ConductorItem) {
+        if !item.machine.isEmpty, item.chat != conductorChat, item.machine != currentConnection?.machine {
+            guard let saved = paired(item.machine, name: item.computer) else {
+                let name = item.computer.isEmpty ? "another computer" : item.computer
+                conductor.sheet = nil   // the words are said over the chat
+                toast = "That chat is on \(name). Add \(name) in Settings to open it here."
+                return
+            }
+            conductor.sheet = nil
+            open(chat: item.chat, on: saved)
+            return
+        }
         guard chats.contains(where: { $0.id == item.chat }) else {
             toast = "That chat is closed."
             return
         }
         open(notifiedChat: item.chat)
+    }
+
+    /// The paired computer with this machine id. (One this phone hasn't reached since computers had ids goes by its name.)
+    func paired(_ machine: String, name: String) -> SavedConnection? {
+        savedConnections.first { $0.machine == machine } ?? savedConnections.first { $0.machine == nil && $0.name == name }
     }
 
     /// One of its buttons: `doing` stands in for the buttons meanwhile, `settled` for the card once it's done.
@@ -3982,5 +4074,118 @@ extension VisionClient {
     func fetchPlaces() async -> [ConductorPlace] {
         guard let req = try? request("conductor/places"), let data = try? await perform(req) else { return [] }
         return (try? JSONDecoder().decode([ConductorPlace].self, from: data)) ?? []
+    }
+
+    // One for several computers.
+
+    /// Have the Conductor on `lives` work on `others` too. Each is asked first whether it can: what stands in the way is
+    /// said before anything has changed. The linking itself is the business of the computer Conductor is to live on, which
+    /// need not be the one in use, with the key this phone has for the other.
+    func linkConductor(on lives: SavedConnection, to others: [SavedConnection]) async {
+        guard !others.isEmpty, conductor.linking?.isWorking != true else { return }
+        let names = others.map(\.name).formatted(.list(type: .and))
+        conductor.linking = .working("Linking \(names)…")
+        var joined: [String] = []
+        do {
+            let base = try await readyForConductor(lives)
+            for other in others {
+                // One the phone can't reach may still be in reach of the other computer, which tries for itself.
+                do { _ = try await readyForConductor(other, asHelper: true) } catch is URLError {}
+                var body: [String: Any] = ["token": Keychain.get("token.\(other.id)") ?? ""]
+                let said = (try? await ask(other, "pairing")).flatMap { (try? JSONSerialization.jsonObject(with: $0.data)) as? [String: Any] }
+                let known = other.bases.map(\.absoluteString) + [said?["url"], said?["local"]].compactMap { ($0 as? String).flatMap(Self.normalize) }
+                body["urls"] = known.filter { !Self.isLoopback($0) }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                // Named as it is here, unless that is only its bare address.
+                let bare = other.name == URL(string: other.url)?.host() || other.name == other.url
+                if let name = bare ? said?["name"] as? String : other.name { body["name"] = name }
+                var req = try request("conductor/computers", method: "POST", json: body, base: base, bearer: Keychain.get("token.\(lives.id)"))
+                req.timeoutInterval = 75   // the computer tries each address in turn, and then waits for the other to join
+                let reply = try JSONDecoder().decode(ConductorLinked.self, from: await perform(req))
+                joined.append(reply.added?.words(name: other.name) ?? "\(other.name) has joined")
+                take(computers: reply.computers)
+            }
+            conductor.linking = .done(joined)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            conductor.linking = .failed(Self.whyNotLinked(error, lives.name), again: true)
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+
+    /// Let a computer go: it has its own Conductor back. The one in use sees to it, or when Conductor can't be reached from
+    /// there the computer itself.
+    func unlinkConductor(_ computer: ConductorState.Computer) async {
+        guard conductor.linking?.isWorking != true else { return }
+        conductor.linking = .working("Unlinking \(computer.name)…")
+        let path = "conductor/computers/\(computer.machine)"
+        do {
+            let data = try await perform(request(path, method: "DELETE"))
+            take(computers: try JSONDecoder().decode(ConductorLinked.self, from: data).computers)
+        } catch {
+            // A refusal is an answer, and says why: only silence from Conductor's computer leaves it to the other one.
+            var refused = false
+            if case ClientError.http(let code, _) = error { refused = code != 503 }
+            guard !refused, let saved = paired(computer.machine, name: computer.name), saved.id != currentConnection?.id,
+                  (try? await ask(saved, path, method: "DELETE", patience: 20)) != nil else {
+                conductor.linking = .failed(Self.whyNotLinked(error, currentConnection?.name ?? "The computer"), again: false)
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                return
+            }
+            let left = (conductor.state?.computers ?? []).filter { $0.machine != computer.machine }
+            take(computers: left.count > 1 ? left : [])
+        }
+        conductor.linking = nil
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    private struct ConductorLinked: Decodable {
+        let computers: [ConductorState.Computer]
+        let added: ConductorAdded?
+    }
+
+    /// What linking left, where it is about the computer in use; its own list follows.
+    private func take(computers: [ConductorState.Computer]) {
+        let machine = currentConnection?.machine
+        guard computers.isEmpty || computers.contains(where: { $0.machine == machine }) else { return }
+        conductor.take(computers: computers, on: machine)
+    }
+
+    /// A sentence of the app's own about why a computer can't be linked.
+    private struct NotLinked: Error { let why: String }
+
+    /// Whether a computer's Vision can share its Conductor, and the address it said so at. Throws why not.
+    @discardableResult
+    private func readyForConductor(_ saved: SavedConnection, asHelper: Bool = false) async throws -> URL {
+        let found: (data: Data, base: URL)
+        do {
+            found = try await ask(saved, "conductor")
+        } catch ClientError.http(404, let detail) {
+            if detail.localizedCaseInsensitiveContains("turned off") { throw NotLinked(why: "Conductor is turned off on \(saved.name). Turn it on there first.") }
+            if detail.isEmpty || detail.lowercased() == "not found" { throw NotLinked(why: "Update Vision on \(saved.name) first.") }
+            throw NotLinked(why: ConductorWords.sentence(detail))
+        } catch ClientError.http(401, _) {
+            throw NotLinked(why: "\(saved.name) didn't take this phone's key. Pair with it again first.")
+        }
+        guard let state = try? JSONDecoder().decode(ConductorState.self, from: found.data), let home = state.home else {
+            throw NotLinked(why: "Update Vision on \(saved.name) first.")
+        }
+        // Asked of it, the linking goes to the computer its Conductor lives on: not what was agreed to, unless that is the one on show.
+        let known = conductor.state?.isShared == true && conductor.state?.home?.machine == home.machine
+        if !asHelper, !home.here, !known { throw NotLinked(why: "\(saved.name) shares the Conductor on \(home.name) already. Unlink it there first.") }
+        return found.base
+    }
+
+    private static func whyNotLinked(_ error: Error, _ name: String) -> String {
+        if let error = error as? NotLinked { return error.why }
+        if case ClientError.http(409, let detail) = error, !detail.isEmpty { return detail }   // a sentence already, for the user
+        if (error as? URLError)?.code == .timedOut { return "\(name) didn't answer in time. Try again in a moment." }
+        if error is URLError { return "\(name) can't be reached right now." }
+        return ConductorWords.explain(error)
+    }
+
+    /// An address that only ever means the computer it is used on.
+    private static func isLoopback(_ address: String) -> Bool {
+        guard let host = URL(string: address)?.host()?.lowercased() else { return true }
+        return host == "localhost" || host == "::1" || host == "0.0.0.0" || host.hasPrefix("127.")
     }
 }

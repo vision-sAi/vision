@@ -538,7 +538,7 @@ class ContinueTests(unittest.TestCase):
                     patch.object(grok, "remember_session_id", lambda sid: None):
                 theirs, own = cls(BrainConfig()), cls(BrainConfig())
                 theirs.resume(ids[0])
-                conductor.Conductor.dress(None, own)  # as every brain its chat is given (Chat.brain)
+                conductor.Conductor.dress(SimpleNamespace(computers=()), own)  # as every brain its chat is given (Chat.brain)
                 own.resume(ids[1])  # a check nobody asked for ends the same way
                 self.assertEqual(cls.last_session_id(), ids[0])
 
@@ -785,7 +785,7 @@ class JobTests(_Conducts):
     def test_what_else_asks_for_reports_doesnt_bring_one_that_goes_back_to_commit(self):
         async def go():
             hub = self.hub()
-            c, chat, look, seen = hub.conductor, hub.conductor.chat, hub.conductor._uncommitted, []
+            c, chat, look, seen = hub.conductor, hub.conductor.chat, hub.conductor.uncommitted, []
 
             def looks(t):
                 """Git takes its time, and meanwhile a turn ends somewhere, which asks for what is to be reported."""
@@ -795,7 +795,7 @@ class JobTests(_Conducts):
                     seen.append(len(chat.brain.asked))
                     return ["a.txt"] if len(seen) == 1 else []
                 return look(t)
-            with patch.object(c, "_uncommitted", looks):
+            with patch.object(c, "uncommitted", looks):
                 worker = FakeWorker(LOOKED, LOOKED)
                 self.workers = [worker]
                 self.job(hub, self.site, "Menu", "Fix the menu")
@@ -1246,7 +1246,7 @@ class JobTests(_Conducts):
             self.assertEqual([r["agent"] for r in hub.conductor.overview()["needs"]], [t["id"]])
             await self.quiet(hub, 0.2)
             self.assertNotIn(str(self.site) + " (", hub.conductor.block().split("Projects")[-1])
-            self.assertTrue(conductor.view_places(hub.conductor.book, "website")[0]["gone"])
+            self.assertTrue(hub.conductor.view_places("website")[0]["gone"])
             self.assertEqual([x for x in self.logs if "failed" in x], [])
         self.run_async(go())
 
@@ -1756,10 +1756,10 @@ class EverythingTests(_Conducts):
             await asyncio.sleep(0.15)
             self.assertEqual(len(frames()), 2)
             self.assertEqual(frames()[-1], hub.hello()["conductor"])
-            self.assertEqual(set(frames()[-1]), {"type", "chat", "counts", "needs", "working", "background", "done"})
+            self.assertEqual(set(frames()[-1]), {"type", "chat", "counts", "needs", "working", "background", "done", "home", "computers"})
             self.assertEqual(set(frames()[-1]["needs"][0]), {
                 "id", "kind", "place", "title", "state", "line", "chat", "chat_title", "agent", "mine", "began", "at", "next", "model", "files", "text", "options",
-                "later", "settled"})
+                "later", "settled", "machine", "computer", "away"})
         self.run_async(go())
 
     def test_the_projects_the_chats_work_in_are_known(self):

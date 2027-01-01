@@ -114,12 +114,29 @@ time, with everything (projects, usage, voice, settings) coming from it, but eve
   and a scout's Land button and a chat's Allow and Deny answer that computer.
 - lists its open chats in the drawer, beside the one in use. Each row says which computer it is on; a
   computer that isn't answering keeps its rows, dimmed. Tapping another computer's row switches to it.
-  (Each has a Conductor of its own: the row on top is that of the one in use, and says which.)
+  (Conductor is never among them: see below.)
 - can take a chat over: long-press a chat, then **Continue on ▸** another computer, and pick the folder
   it should work in there. The conversation goes across as text (the other computer's model starts a
   fresh session knowing what was said and that the files stayed behind), the new chat opens on that
   computer, and the old one keeps a "Continued on …" note. Both computers need a Vision new enough to
   offer it.
+
+Each computer comes with a Conductor of its own, and the row on top of the drawer is that of the one in use and says
+which. They can also share one, which works on all of them and is the same whichever of them the app is on: Activity
+offers it once, and **Conductor** under Settings, at the bottom of the page with your computers' addresses, is where it is
+set up and undone.
+
+- Pick the computer it should live on, best the one that is usually on, and the others it works on. The page says what you
+  agree to before anything is done, and then what came along ("12 projects and 3 decisions from Mac mini"). The computers
+  talk to each other directly, so each must be able to reach the other; the phone only hands over the address and the key it
+  already has.
+- Its cards and lists then say which computer a thing is on. Tapping another computer's chat switches to that computer; one
+  this phone isn't paired with is named, so you can add it.
+- While a computer is off, the buttons of its jobs are off too and say so. If it is the one Conductor lives on, the row
+  says that it can't be reached, and what you type stays in the composer.
+- **Unlink** gives a computer its own Conductor back. To have it live on another one, unlink them and link them again.
+
+Every computer needs a Vision new enough for this. With an older one nothing is offered, and each keeps its own.
 
 ## Using it
 

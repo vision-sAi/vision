@@ -28,7 +28,7 @@
   window.__sent = [];
   window.__notified = [];
   // Every scene shares one browser profile: Settings choices one scene makes mustn't reach the next.
-  for (const key of ["notifications", "dictation-keys", "dictation-engine", "mic-device", "speaker-device", "unsent", "unread", "working-card", "activity-panel", "sleep-seen"]) localStorage.removeItem(key);
+  for (const key of ["notifications", "dictation-keys", "dictation-engine", "mic-device", "speaker-device", "unsent", "unread", "working-card", "activity-panel", "conductor-offer", "sleep-seen"]) localStorage.removeItem(key);
   for (const [key, value] of Object.entries(scene.stored ?? {})) localStorage.setItem(key, value);  // kept from an earlier run
   window.Notification = function (title, options) { window.__notified.push({ title, body: options?.body, sound: options?.sound, extra: options?.extra }); };
   window.Notification.permission = scene.notifyPermission ?? "granted";  // "default": not asked yet
@@ -134,7 +134,7 @@
         const c = computers.find((c) => c.url === currentUrl) ?? computers[0];
         return c ? { url: c.url, name: c.name } : null;
       }
-      case "computers": return computers.map((c) => ({ url: c.url, name: c.name, current: c.url === currentUrl }));
+      case "computers": return computers.map((c) => ({ url: c.url, name: c.name, machine: c.met === false ? "" : c.machine ?? "", current: c.url === currentUrl }));
       case "switch_computer": currentUrl = args.url; (window.__switched ??= []).push(args.url); setTimeout(connectNow, 30); return null;
       case "resume":
         if (scene.unpaired) return false;
@@ -164,7 +164,11 @@
         }, 40 * (lines.length + 2));
         return run;
       }
-      case "pair": paired = true; setTimeout(connectNow, 30); return null;
+      case "pair":
+        paired = true;
+        if (args.url !== currentUrl && scene.pairs?.[args.url]) { computers.push({ url: args.url, name: args.name ?? "", ...scene.pairs[args.url] }); currentUrl = args.url; }
+        setTimeout(connectNow, 30);
+        return null;
       case "forget": {
         const url = args.url ?? currentUrl;
         computers = computers.filter((c) => c.url !== url);
@@ -173,6 +177,19 @@
       }
       case "send": window.__sent.push(args.frame); scene.onSend?.(args.frame, emitFrame); return null;
       case "http": return http(args);
+      // A saved computer by its address: `greets` says how each answers GET /health (a string: it gives no answer), and
+      // `there` the rest it is asked. With `met: false` the window hasn't heard yet which install it is. Linking two is the
+      // scene's own doing (`link`, given their addresses).
+      case "computer_http": {
+        (window.__asked ??= []).push({ url: args.url, method: args.method, path: args.path, body: args.body });
+        if (!computers.some((c) => c.url === args.url)) throw "That computer isn't saved here.";
+        const answer = args.path === "health" ? scene.greets?.[args.url] : scene.there?.[args.url]?.[`${args.method} ${args.path}`];
+        const said = typeof answer === "function" ? await answer(args) : answer ?? (args.path === "health" ? helloOf(args.url) : `error sending request for url (${args.url}/${args.path})`);
+        if (typeof said === "string") throw said;
+        if (args.path === "health") computers.find((c) => c.url === args.url).met = true;
+        return JSON.parse(JSON.stringify(said));
+      }
+      case "link_computer": (window.__links ??= []).push([args.home, args.other]); return scene.link(args);
       case "upload": return "/home/me/.local/share/vision/uploads/20261024-120000-abc123-file.png";
       case "fetch_bytes":
         (window.__fetched ??= []).push(args.path + (args.query?.h264 ? "?h264" : ""));
@@ -230,7 +247,7 @@
   }
 
   // The saved computers: this one, plus any the scene lists.
-  let computers = [{ url: "http://127.0.0.1:8765", name: "" }, ...(scene.computers ?? [])];
+  let computers = [{ url: "http://127.0.0.1:8765", name: "", machine: scene.machine }, ...(scene.computers ?? [])];
   let currentUrl = computers[0].url;
 
   // A copy each time, as what comes over the socket is: what the page does to it stays the page's.
@@ -240,7 +257,13 @@
   /** The socket comes up and the server says hello. */
   function connectNow() {
     emit("connection", { state: "online", detail: "" });
-    emitFrame({ type: "hello", name: "studio", read_aloud: true, shell: true, goal: true, compact: scene.compact ?? true, voice_on: !!scene.voiceOn, voice_warm: scene.voiceWarm ?? true, voice_mode: scene.voiceMode ?? true, voice_idle_s: scene.voiceIdle, end_silence_ms: scene.endSilence, transcribe: !!scene.transcribe, version: "0.9.3", asleep: scene.asleep ?? [], update: scene.update ?? null, protocol: scene.protocol ?? 1, conductor: (scene.conductors?.[currentUrl] ?? scene.conductor) ?? null, chats: scene.chats ?? [], projects: scene.projects ?? [] });
+    emitFrame(helloOf(currentUrl));
+  }
+
+  /** How the computer at this address greets a window. */
+  function helloOf(url) {
+    const { machine, says = "studio" } = computers.find((c) => c.url === url) ?? {};
+    return { type: "hello", name: says, machine, read_aloud: true, shell: true, goal: true, compact: scene.compact ?? true, voice_on: !!scene.voiceOn, voice_warm: scene.voiceWarm ?? true, voice_mode: scene.voiceMode ?? true, voice_idle_s: scene.voiceIdle, end_silence_ms: scene.endSilence, transcribe: !!scene.transcribe, version: "0.9.3", asleep: scene.asleep ?? [], update: scene.update ?? null, protocol: scene.protocol ?? 1, conductor: (scene.conductors?.[url] ?? scene.conductor) ?? null, chats: scene.chatsOn?.[url] ?? scene.chats ?? [], projects: scene.projects ?? [] };
   }
 
   /** Run the scene's steps in order (once: after connecting, or from the start on a first run). */

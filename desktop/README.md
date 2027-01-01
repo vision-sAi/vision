@@ -26,6 +26,8 @@ The address and key are kept in the app's config folder (`~/.config/com.vision.d
 - With Conductor on (the chat above the others, which runs the rest): Ctrl/Cmd-J opens it, and Ctrl/Cmd-Shift-A shows
   or hides Activity beside it, where All activity used to be. In a narrow window Activity opens over the chat, and Esc
   puts it away.
+- Paired with more than one computer, one Conductor can work on all of them: Settings › Computers › Conductor sets it
+  up, lists the computers it works on and unlinks them. Every app then shows the same Conductor.
 
 ## Building
 

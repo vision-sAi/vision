@@ -147,6 +147,24 @@ try {
   assert.match(readFileSync(join(scratch, "report.txt"), "utf8"), /Second/);
   console.log("PASS linked file download");
 
+  // One Conductor for both, set up from a page that has the key of neither.
+  const settings = (find) => `[...document.querySelectorAll("#settings-card .link-set ${find}")]`;
+  await first.evaluate('document.querySelector("[data-action=settings]").click()');
+  await first.wait('document.querySelector(".set-nav-item[data-page=computer]")');
+  await first.evaluate('document.querySelector(".set-nav-item[data-page=computer]").click()');
+  await first.wait(`${settings("button")}.some((b) => b.textContent.startsWith("Set it up"))`);
+  await first.evaluate(`${settings("button")}.find((b) => b.textContent.startsWith("Set it up")).click()`);
+  await first.wait(`${settings(".link-pick input:not(:disabled)")}.length === 2`, "both computers say they can take it");
+  await first.evaluate(`${settings(".link-pick")}.find((l) => l.textContent.startsWith("First")).querySelector("input").click()`);
+  await first.wait(`${settings("button.primary")}.some((b) => b.textContent === "Link Second" && !b.disabled)`);
+  const ready = await first.send("Page.captureScreenshot", { format: "png" });
+  writeFileSync(join(out, "web-link.png"), Buffer.from(ready.data, "base64"));
+  await first.evaluate(`${settings("button.primary")}[0].click()`);
+  await first.wait('document.querySelector("#settings-card .link-set").textContent.includes("Conductor on First works on Second now")');
+  assert.match(await first.evaluate('document.querySelector("#settings-card .link-set").textContent'), /12 projects and 3 decisions from Second joined it/);
+  await first.evaluate('document.querySelector("#settings").hidden = true');
+  console.log("PASS one Conductor for both computers");
+
   // Forgotten in one tab, a computer isn't quietly swapped for another in the tab still showing it.
   const row = (await first.evaluate('fetch("/web/computers").then((r) => r.json())')).find((c) => c.name === "First");
   await first.evaluate(`fetch("/web/computers/${row.id}", { method: "DELETE", headers: { "X-Vision-Web": "1" } })`);

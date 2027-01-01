@@ -7,6 +7,8 @@ import {
 } from "./platform";
 import * as activity from "./activity";
 import * as agents from "./agents";
+import * as computers from "./computers";
+import type { Computer } from "./computers";
 import * as conductor from "./conductor";
 import { forget, say, still } from "./motion";
 import { drawWorking, initWorking } from "./working";
@@ -25,7 +27,7 @@ import * as mic from "./mic";
 import * as call from "./call";
 import * as devices from "./devices";
 import { visionFace } from "./buddy";
-import { errorOf } from "./http";
+import { Refused, errorOf } from "./http";
 import { IconName, icon, placeIcons } from "./icons";
 import { closeSetup, firstRun, setupInit, step } from "./setup";
 import { initFind, openFind, refreshFind } from "./find";
@@ -51,6 +53,7 @@ let view: "chat" | "agents" | "scheduled" = "chat"; // "scheduled": Coming up
 let active: string | null = null;
 let draft: Draft | null = null;
 let machine = "";
+let install = "";                               // hello.machine: which install it is, the same under every address
 let readAloudOn = false;                        // hello.read_aloud: POST /speak/pieces is there
 let shellOn = false;                            // hello.shell: the computer runs `!` commands
 let goalOn = false;                             // hello.goal: a message `/goal …` keeps a chat working
@@ -70,6 +73,7 @@ let wantNew = false;                            // a `new` went out: switch to t
 let resuming = false;                            // a `resume` went out (History): switch to the chat it opens
 let pendingSend: { text: string; images: string[]; mode: string; spoken?: boolean } | null = null; // the draft's first message
 let paired: { url: string; name: string } | null = null; // the computer this window talks to
+let opening: { machine: string; chat: string } | null = null; // a chat to open once the window talks to that computer
 let repairedLocal = false;                      // the local key was refreshed once after a refusal
 const EARLY = "early";                           // where typing goes until the first chat is on screen
 let unsentAt = EARLY;                           // whose unsent message the composer holds (drafts.ts `place`)
@@ -157,6 +161,13 @@ async function loadHistory(chat: string, { rejoined = false, still = false } = {
     else if (!same) warm(chat); // a search hit stays wanted until the fresh history is drawn
   } catch (e) {
     if (chat === active) findInChat = "";
+    // Conductor lives on a computer that can't be reached from the connected one: the chat and the panel say that.
+    const home = conductor.is(chat) ? conductor.home() : null;
+    if (home && !home.here && (!home.online || (e instanceof Refused && e.status === 503))) {
+      // (Not said yet, or back by now: a moment later that is known.)
+      if (home.online) setTimeout(() => { if (active === chat && conductor.is(chat) && !transcripts.has(chat) && !conductor.homeAway()) loadHistory(chat); }, 3000);
+      return;
+    }
     toast(`Couldn't load that chat: ${e}`);
   }
 }
@@ -248,6 +259,7 @@ function handle(ev: Json) {
   switch (kind) {
     case "hello": {
       machine = ev.name ?? "";
+      install = ev.machine ?? "";
       readAloudOn = !!ev.read_aloud;
       shellOn = !!ev.shell;
       goalOn = !!ev.goal;
@@ -278,12 +290,19 @@ function handle(ev: Json) {
       agents.setAsleep(ev.asleep ?? []);
       agents.loadAll();
       takeConductor(ev.conductor ?? null);
+      if (opening) { // a row of Conductor's for a chat that is here
+        const { chat: wanted, machine: on } = opening;
+        opening = null;
+        if (on === install && chats.has(wanted)) { active = wanted; draft = null; view = "chat"; }
+        else if (on === install) toast("That chat is closed. It is in History.");
+      }
       if (active && !chats.has(active)) { const was = placeOf(active); active = null; startDraft(was); } // gone while away: never another chat in its place
       if (!active && !draft) { active = conductor.on() && chats.has(conductor.chat()) ? conductor.chat() : newestChat(); if (!active) startDraft(); }
       if (active) loadHistory(active, { rejoined: true });
       drawAll();
       prefetchRecent();
       usage.refreshRing();
+      if (conductor.home() && computers.several()) void computers.meet().then(activity.refresh);  // which of them it could work on too
       return;
     }
     case "chat": {
@@ -309,8 +328,9 @@ function handle(ev: Json) {
       return;
     }
     case "conductor": {
-      const had = conductor.on();
+      const had = conductor.on(), was = conductor.chat();
       takeConductor(ev);
+      if (was && conductor.on() && !conductor.is(was)) { followConductor(was); return; }
       if (had !== conductor.on()) drawAll();  // turned on or off meanwhile: the list and the pages change with it
       return;
     }
@@ -865,13 +885,35 @@ let hadConductor: boolean | null = null; // what the menu and the tray were last
 
 /** Conductor's word on how everything stands, or that there is none here. */
 function takeConductor(next: Json | null) {
+  const away = conductor.homeAway(), where = () => JSON.stringify([conductor.home(), conductor.computers().map((c) => c.name)]), was = where();
   conductor.take(next);
+  if (was !== where()) homeMoved(!!away && !conductor.homeAway());
   if (conductor.on() && view === "agents") view = "chat";  // the panel shows that now
   if (hadConductor !== conductor.on()) {
     hadConductor = conductor.on();
     invoke("set_conductor", { on: hadConductor }).catch(() => {});
   }
   conductorChanged();
+}
+
+/** Where it lives or works changed, or whether that can be reached. `back`: it can again, so its chat is fetched. */
+function homeMoved(back: boolean) {
+  const id = conductor.chat();
+  if (back && (active === id || !transcripts.has(id))) loadHistory(id, { rejoined: true });
+  else if (active === id && !transcripts.has(id)) drawTranscript(true);
+  drawHeader();
+  drawDock();
+}
+
+/** This computer was linked to another, or unlinked: its Conductor is another chat now. Whoever had the old one open goes on
+ *  in the new, which comes with a fresh greeting when it isn't in the list yet. */
+function followConductor(was: string) {
+  const id = conductor.chat();
+  carryUnsent(placeOf(was), placeOf(id));
+  chats.delete(was); transcripts.delete(was); fetched.delete(was);
+  if (active === was) active = id;
+  if (chats.has(id)) { if (active === id) loadHistory(id); } else invoke("resume").catch((e) => toast(String(e)));
+  drawAll();
 }
 
 /** …and everything that shows it. */
@@ -881,7 +923,31 @@ function conductorChanged() {
   conductor.refreshCards();
   back();
   activity.changed();
+  settings.conductorChanged();
   drawBadge();
+}
+
+/** A chat a row of Conductor's stands for. On another computer, the window talks to that one first. */
+async function openChat(chat: string, i?: Json) {
+  if (!i || !elsewhere(i)) { if (chats.has(chat)) select(chat); else toast("That chat is closed. It is in History."); return; }
+  const name = i.computer || "another computer";
+  if (i.away) { toast(`That chat is on ${name}, and ${name} can't be reached right now.`); return; }
+  const there = await computers.find(i.machine, name).catch(() => undefined);
+  if (!there) { toast(`That chat is on ${name}. Add ${name} in Settings to open it here.`); return; }
+  opening = { machine: i.machine, chat };
+  await switchComputer(there.url);
+}
+
+/** An item of Conductor's is another computer's than the one this window talks to. */
+const elsewhere = (i: Json): boolean => !!i.machine && !!install && i.machine !== install;
+
+/** A request about such an item, asked of its computer. */
+async function httpAt(i: Json, method: string, path: string, query?: Json, body?: Json) {
+  const name = i.computer || "another computer", there = await computers.find(i.machine, name);
+  if (!there) throw new Refused(409, `This is on ${name}. Add ${name} in Settings to see more of it here.`);
+  try { return await computers.http(there.url, method, path, query, body); } catch (e) {
+    throw e instanceof Refused ? e : new Refused(503, `${name} can't be reached right now.`);
+  }
 }
 
 /** Its chat, with the panel when that was asked for. */
@@ -929,6 +995,9 @@ function hostOf(url?: string): string {
 function isLocal(url?: string): boolean {
   return isDesktop && ["127.0.0.1", "localhost", "::1", "[::1]"].includes(hostOf(url));
 }
+
+/** …"" when that is this very one. */
+const connectedName = (): string => (isLocal(paired?.url) ? "" : computerName());
 
 /** A line over the chat when Vision and this app don't match, or a newer Vision is out. */
 function drawNotice() {
@@ -1055,7 +1124,7 @@ function crewChanged(chat: string, all = true) {
 const crewAtWork = (c: Json): number => (c.crew ?? []).filter((a: Json) => a.state === "working").length;
 
 function drawBadge() {
-  invoke("set_tray_status", { text: conductor.on() ? conductor.summary() : agents.summary() }).catch(() => {});
+  invoke("set_tray_status", { text: conductor.homeAway() ? `${conductor.homeAway()} can't be reached` : conductor.on() ? conductor.summary() : agents.summary() }).catch(() => {});
   const c = agents.counts();
   const badge = $("agents-badge");
   const n = c.review || c.working;
@@ -1103,7 +1172,11 @@ function drawHeader() {
   head.replaceChildren();
   if (conducting) {
     $("chat-title").textContent = "Conductor";
-    head.textContent = isLocal(paired?.url) ? "Everything Vision is doing for you" : `Everything Vision is doing on ${computerName()}`;
+    const on: string[] = conductor.computers().map((c) => c.name);
+    head.textContent = conductor.homeAway() ? conductor.homeAwayText().replace(/\.$/, "")
+      : on.length > 3 ? `Everything Vision is doing on your ${on.length} computers`
+      : on.length ? `Everything Vision is doing on ${conductor.listed(on)}`
+      : isLocal(paired?.url) ? "Everything Vision is doing for you" : `Everything Vision is doing on ${computerName()}`;
   } else if (c?.folder) {
     head.classList.add("head-folder");
     head.title = c.folder;
@@ -1226,6 +1299,7 @@ function drawTranscript(jump: boolean) {
   });
   const greets = !!active && conductor.is(active) && transcripts.has(active) && !list.length;
   if (greets) box.append(helloFor(active!));
+  else if (active && conductor.is(active) && conductor.homeAway() && !transcripts.has(active)) box.append(conductor.unreachable());
   if (conductor.on()) { conductor.refreshCards(); activity.place(); }
   drawQueued();
   drawWorking();
@@ -1389,7 +1463,7 @@ function drawDock() {
   const working = replying(c);
   $("stop").hidden = !working;
   $("composer").classList.toggle("busy", working);
-  $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : working ? "Queue a message" : conductor.is(active) ? "Message Conductor" : "Message Vision";
+  $<HTMLTextAreaElement>("input").placeholder = draft ? "What should Vision work on?" : working ? "Queue a message" : conductor.is(active) ? (conductor.homeAway() ? `${conductor.homeAway()} can't be reached right now` : "Message Conductor") : "Message Vision";
   // A new chat's folder is a chip in the composer's bar ("Home" for ~, else the folder's own name; the full path
   // on hover); an open chat's shows in the header and the + menu.
   $("folder-text").textContent = draft ? folderChip(draft.folder) : "";
@@ -2172,9 +2246,6 @@ async function pairWith(url: string, token: string, name = "") {
   await cameOnline();
 }
 
-/** Saved computers, without keys; `current` is the one this window talks to. */
-interface Computer { url: string; name: string; current: boolean }
-
 /** Talk to another saved computer: its chats and settings take the window's place. */
 async function switchComputer(url: string) {
   if (url === paired?.url) return;
@@ -2183,6 +2254,7 @@ async function switchComputer(url: string) {
     await invoke("switch_computer", { url });
     await cameOnline();
   } catch (e) {
+    opening = null;
     toast(`Couldn't switch: ${e}`);
   }
 }
@@ -2196,7 +2268,7 @@ async function forgetComputer(url?: string) {
   if (gone) { drafts.dropComputer(gone); unread.dropComputer(gone); }
   if (wasCurrent) unsentAt = ""; // what the composer holds went with it
   if (!wasCurrent) { drawComputers(); return; }
-  const next = (await invoke<Computer[]>("computers"))[0];
+  const next = (await computers.read())[0];
   if (next) { await invoke("switch_computer", { url: next.url }); await cameOnline(); return; }
   forgetAll();
   paired = null;
@@ -2209,7 +2281,7 @@ async function forgetComputer(url?: string) {
 function forgetAll() {
   usage.forget();
   activity.forget(); conductor.forget(); hello = null;
-  chats.clear(); transcripts.clear(); questions.clear(); active = null; draft = null; machine = ""; lastDefaults = { modelLabel: "" }; startAccounts = {};
+  chats.clear(); transcripts.clear(); questions.clear(); active = null; draft = null; machine = ""; install = ""; lastDefaults = { modelLabel: "" }; startAccounts = {};
 }
 
 /** Just connected (paired, switched or forgotten into another): start the window over on it. */
@@ -2226,13 +2298,13 @@ async function cameOnline() {
 
 /** The sidebar's footer names the computer; with several saved, a little chevron says it switches. */
 async function drawComputers() {
-  const all = await invoke<Computer[]>("computers").catch(() => [] as Computer[]);
-  $("computer").classList.toggle("several", all.length > 1);
+  await computers.read().catch(() => {});
+  $("computer").classList.toggle("several", computers.several());
 }
 
 /** The footer's menu: every saved computer to switch to, then add another or manage them. */
 async function computerMenu(anchor: HTMLElement) {
-  const all = await invoke<Computer[]>("computers").catch(() => [] as Computer[]);
+  const all = await computers.read().catch(() => [] as Computer[]);
   const box = el("div", "menu");
   box.append(el("div", "menu-label", "Computers"));
   for (const c of all) {
@@ -2375,7 +2447,7 @@ settings.setHost({
     drawHeader();
   },
   computerKey: (url) => invoke<string | null>("saved_key", { url }),
-  computers: () => invoke<Computer[]>("computers"),
+  computers: computers.read,
   switchComputer,
   forgetComputer: (url) => forgetComputer(url),
   pairComputer: (url: string, token: string) => pairWith(url, token),
@@ -2390,6 +2462,7 @@ settings.setHost({
   setVoiceWarm: (on) => { voiceWarm = on; },
   hasTray: () => hasTray,
   conductor: () => conductor.on(),
+  readConductor: async () => { const c = await http("GET", "conductor"); if (c?.chat) handle({ ...c, type: "conductor" }); },
   defaultsChanged: () => { if (draft && !$<HTMLTextAreaElement>("input").value.trim()) { draft.workdir = ""; startDraft(); } },
   folderMenu: (anchor, current, pick) => folderMenu(anchor, current, pick),
   serverUpdate: () => updateHow ?? (serverProtocol === null || serverProtocol < PROTOCOL ? "vision upgrade" : null),
@@ -2473,6 +2546,7 @@ function submit() {
   if (unsent.files.some((a) => !a.path && !a.error)) { toast("Still uploading…"); return; }
   const images = unsent.files.filter((a) => a.path).map((a) => a.path!);
   if (!text && !images.length) return;
+  if (conductor.is(active) && conductor.homeAway()) { toast(conductor.homeAwayText()); return; } // it stays in the box
   sendText(text, images);
   input.value = "";
   unsent.files = [];
@@ -2551,8 +2625,7 @@ schedules.setHost({
 });
 
 conductor.setHost({
-  http, openChat: (chat) => { if (chats.has(chat)) select(chat); else toast("That chat is closed. It is in History."); },
-  elsewhere: () => (isLocal(paired?.url) ? "" : computerName()),
+  http, openChat, connected: connectedName,
   write: (text) => {
     const input = $<HTMLTextAreaElement>("input");
     input.value = text;
@@ -2614,9 +2687,13 @@ window.addEventListener("DOMContentLoaded", async () => {
     blank: () => transcripts.get(conductor.chat())?.length === 0,
     crew: (chat, agent) => (chats.get(chat)?.crew ?? []).find((a: Json) => a.id === agent),
     chatTitle: (chat) => chats.get(chat)?.title ?? "",
-    openChat: (chat) => { if (chats.has(chat)) select(chat); else toast("That chat is closed. It is in History."); },
+    openChat,
     openComing: () => act("scheduled"),
     openUsage: () => usage.open(),
+    connected: connectedName,
+    onOther: elsewhere, httpAt,
+    more: () => computers.others([install, ...conductor.computers().map((c) => c.machine)]).map((c) => computers.nameOf(c) || placeName(c.url).replace(/^This/, "this")),
+    openLinking: () => settings.openLinking(),
   });
   $("conductor-row").onclick = () => openConductor();
   $("head-back").onclick = () => openConductor();
@@ -2749,7 +2826,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const a = (e.target as HTMLElement).closest?.("a[href]") as HTMLAnchorElement | null;
     if (!a) return;
     e.preventDefault();
-    files.follow(a, { toast, here: () => isLocal(paired?.url), computer: computerName, folder: () => chats.get(active ?? "")?.workdir ?? draft?.workdir ?? "" });
+    files.follow(a, { toast, here: () => isLocal(paired?.url) && !(conductor.is(active) && conductor.home()?.here === false), computer: () => (conductor.is(active) && conductor.elsewhere()) || computerName(), folder: () => chats.get(active ?? "")?.workdir ?? draft?.workdir ?? "" });
   });
   // Clicking the button of the menu that's open closes it, rather than opening it again (caught before the
   // button's own handler runs).

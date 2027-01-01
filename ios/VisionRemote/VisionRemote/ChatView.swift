@@ -591,6 +591,9 @@ struct ChatView: View {
             inputFocused = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if modelsExpanded { modelSheetShown = true } }
         }
+        // Under the top bar, so put on before it: over the whole page it lay on the clock, which the drawer leaves no safe
+        // area for (see SideDrawer).
+        .overlay(alignment: .top) { toastView }
         // The buttons are a top bar of the chat's own (`chatBar`), not the navigation bar's, which under the drawer's
         // shrink laid itself out lower and snapped back as the chat landed.
         // Conductor's chat has how things stand on a strip under them.
@@ -642,7 +645,6 @@ struct ChatView: View {
             QuestionSheet(form: form) { client.answer($0) }
                 .interactiveDismissDisabled()
         }
-        .overlay(alignment: .top) { toastView }
         // A project's chat coming on screen (or the socket coming back to it) fetches its threads; frames keep them live.
         .task(id: threadsKey) {
             if let project = client.activeProject?.id, client.connection == .online {
@@ -1322,6 +1324,7 @@ struct ChatView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if client.onConductor, !client.inCall { ConductorAwayBar(conductor: client.conductor) }
             Group {
                 if let attach, attach != .menu, !overKeyboard {
                     // One full-width card in the composer's slot: the camera or the recent-photos grid.
@@ -2192,15 +2195,17 @@ struct ChatView: View {
         note(client.toast, edge: .top) { client.toast = nil }
     }
 
-    /// A capsule that slides in from `edge` and clears itself after three seconds.
+    /// A few words that slide in from `edge` and clear themselves after three seconds.
     private func note(_ text: String?, edge: Edge, clear: @escaping () -> Void) -> some View {
         Group {
             if let text {
                 Text(text)
                     .themeFont(.footnote)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .padding(.horizontal, 16)
                     .padding(edge == .top ? .top : .bottom, 8)
                     .transition(.move(edge: edge).combined(with: .opacity))
                     .task(id: text) {
@@ -2216,6 +2221,10 @@ struct ChatView: View {
 
     private func sendDraft(now: Bool = false) {
         guard !uploading, client.canTalk else { return }
+        if client.onConductor, client.conductor.state?.unreachable != nil {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)   // the bar above says why, and the words stay
+            return
+        }
         if client.onPhone && !attachments.isEmpty {
             client.toast = "Photos and files go to the computer. The iPhone's models read text only."
             return
