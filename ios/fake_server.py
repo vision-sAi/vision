@@ -16,7 +16,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "compact": bool (hello's "compact": a `compact` frame plays a compaction out, as the server shows one),
                 "phone_actions": bool (hello's "phone_actions": the app says what it can do, and answers `phone_action` frames),
                 "widgets": {threads, usage, next} (what GET /widgets answers; None: a Vision from before it, 404),
-                "sessions": [earlier conversation…] (GET /sessions),
+                "sessions": [earlier conversation…] (GET /sessions), "sessions_down": seconds (it fails, after that long),
                 "usage": [provider row…] (GET /usage), "usage_down": [provider…] (whose read fails), "accounts": {model tab: [account row…]} (vision/accounts.py listing), "scheduled": [task…] (GET /scheduled),
                 "permissions": {allow, ask, deny, builtin, scouts, claude} (GET/POST /permissions),
                 "vision_memory": {topic ("" = the core): {about, facts: [line…]}} (GET/POST /memory…),
@@ -116,6 +116,7 @@ async def set_scene(request: Request) -> dict:
     scene["phone_actions"] = body.get("phone_actions", False)
     scene["widgets"] = body.get("widgets")  # what GET /widgets answers; None: a Vision from before the widgets
     scene["sessions"] = body.get("sessions") or []  # GET /sessions's earlier conversations, newest first
+    scene["sessions_down"] = body.get("sessions_down")  # GET /sessions fails, after this many seconds
     scene["usage"] = body.get("usage") or []  # GET /usage's provider rows
     scene["accounts"] = body.get("accounts") or {}  # {model tab: [account row…]}; none: a Vision from before accounts
     scene["usage_down"] = body.get("usage_down") or []  # providers whose GET /usage fails
@@ -512,7 +513,10 @@ async def providers() -> dict:
 
 
 @app.get("/sessions")
-async def sessions() -> list[dict]:
+async def sessions():
+    if scene.get("sessions_down") is not None:
+        await asyncio.sleep(float(scene["sessions_down"]))
+        return JSONResponse({"detail": "timed out"}, status_code=504)
     return scene.get("sessions") or []
 
 

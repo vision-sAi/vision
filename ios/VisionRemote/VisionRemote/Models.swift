@@ -1547,6 +1547,8 @@ struct SessionRow: Decodable, Identifiable {
     let updated: Double?       // epoch seconds; absent from older machines
     var model: String? = nil   // "Opus 5.5", when the machine knows what it last ran on
     var effort: String? = nil
+    var historyMachine: UUID? = nil
+    var historyMachineName: String? = nil
     var stableID: String { "\(provider):\(id)" }
 
     /// "Opus 5.5 medium", else the provider's name.

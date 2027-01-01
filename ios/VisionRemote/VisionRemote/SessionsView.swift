@@ -10,11 +10,30 @@ struct SessionsView: View {
     @State private var error: String?
     @State private var filter = ""          // "" = every provider
     @State private var query = ""
+    @State private var machineFilter: UUID?
+    @State private var unavailable: [SavedConnection] = []   // computers that didn't answer
+    @State private var waiting: Set<UUID> = []               // computers still being asked
 
-    private var providers: [String] { ProviderStyle.sorted((rows ?? []).map(\.provider)) }
+    /// The conversations on the picked computer, or on all of them: what the provider chips count.
+    private var onMachine: [SessionRow] {
+        (rows ?? []).filter { machineFilter == nil || $0.historyMachine == machineFilter }
+    }
+
+    /// The picked provider keeps its chip on a computer that has none of it, so it can still be switched off.
+    private var providers: [String] {
+        ProviderStyle.sorted(onMachine.map(\.provider) + (filter.isEmpty ? [] : [filter]))
+    }
+
+    /// The picked computer hasn't answered yet, and there is nothing of it to show meanwhile.
+    private var asking: Bool { onMachine.isEmpty && machineFilter.map(waiting.contains) == true }
+
+    /// The picked computer, when it didn't answer and there is nothing of it to show.
+    private var unreached: SavedConnection? {
+        onMachine.isEmpty && !asking ? unavailable.first { $0.id == machineFilter } : nil
+    }
 
     private var shown: [SessionRow] {
-        var list = (rows ?? []).filter { filter.isEmpty || $0.provider == filter }
+        var list = onMachine.filter { filter.isEmpty || $0.provider == filter }
         let q = query.trimmingCharacters(in: .whitespaces)
         if !q.isEmpty { list = list.filter { $0.displayTitle.localizedCaseInsensitiveContains(q) } }
         // Newest first across every provider; a machine that sends no timestamps is sorted by its age text.
@@ -40,11 +59,11 @@ struct SessionsView: View {
                 }
         }
         .presentationBackground(Color(.secondarySystemBackground))   // the model sheet's colour
-        .task { await load() }
+        .task(id: client.savedConnections.map(\.id)) { await load() }
     }
 
     @ViewBuilder private var content: some View {
-        if let rows, rows.isEmpty {
+        if let rows, rows.isEmpty, client.savedConnections.count <= 1, unavailable.isEmpty {
             ContentUnavailableView("No earlier conversations", systemImage: "bubble.left.and.bubble.right",
                                    description: Text("Chats you have with Vision, here or on the computer, show up in this list."))
         } else if rows == nil, let error {
@@ -59,12 +78,30 @@ struct SessionsView: View {
             // Laid out like Usage: a solid backdrop, each date's conversations on one rounded card.
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    if rows != nil, client.savedConnections.count > 1 {
+                        machineChips.padding(.bottom, 6)
+                    }
+                    if machineFilter == nil, !unavailable.isEmpty {
+                        Text("Could not load: " + unavailable.map(\.name).joined(separator: ", "))
+                            .themeFont(.caption).foregroundStyle(.secondary)
+                            .padding(.horizontal, 20).padding(.bottom, 6)
+                    }
                     if rows != nil, providers.count > 1 {
                         filterChips.padding(.bottom, 6)
                     }
                     if rows == nil {
                         groupCard(title: "Today", rows: (0..<7).map { _ in nil })
                             .redacted(reason: .placeholder)
+                    } else if let unreached {
+                        // In the list, not over it: an overlay that takes taps would cover the chips.
+                        ContentUnavailableView {
+                            Label("Couldn't reach \(unreached.name)", systemImage: "wifi.exclamationmark")
+                        } description: {
+                            Text("It may be asleep or offline.")
+                        } actions: {
+                            Button("Try again") { Task { await load() } }.buttonStyle(.bordered)
+                        }
+                        .padding(.top, 60)
                     } else {
                         ForEach(groups, id: \.title) { group in
                             groupCard(title: group.title, rows: group.rows)
@@ -77,11 +114,14 @@ struct SessionsView: View {
             }
             .background(Color(.secondarySystemBackground))
             .overlay {
-                if rows != nil, shown.isEmpty {
-                    if query.isEmpty {
+                if rows != nil, shown.isEmpty, unreached == nil {
+                    if asking {
+                        ProgressView().accessibilityLabel("Loading conversations").allowsHitTesting(false)
+                    } else if query.isEmpty {
                         ContentUnavailableView("Nothing here yet", systemImage: ProviderStyle.icon(filter))
+                            .allowsHitTesting(false)
                     } else {
-                        ContentUnavailableView.search(text: query)
+                        ContentUnavailableView.search(text: query).allowsHitTesting(false)
                     }
                 }
             }
@@ -90,22 +130,93 @@ struct SessionsView: View {
     }
 
     private func load() async {
-        do {
-            rows = try await client.fetchSessions()
-            error = nil
-        } catch {
-            if rows == nil { self.error = error.localizedDescription }
+        let connections = client.savedConnections
+        let current = client.currentConnection?.id
+        guard !connections.isEmpty else {
+            do { rows = try await client.fetchSessions(); error = nil }
+            catch { if rows == nil { self.error = error.localizedDescription } }
+            return
         }
+        waiting = Set(connections.map(\.id))
+        defer { if !Task.isCancelled { waiting = [] } }   // a cancelled load has another after it, with its own
+        var collected: [SessionRow] = []
+        var failed: [SavedConnection] = []
+        await withTaskGroup(of: (SavedConnection, [SessionRow]?).self) { group in
+            for machine in connections {
+                group.addTask { @MainActor in
+                    let sessions = try? await client.fetchSessions(on: machine)
+                    return (machine, sessions)
+                }
+            }
+            for await (machine, result) in group {
+                guard !Task.isCancelled, current == client.currentConnection?.id,
+                      connections.map(\.id) == client.savedConnections.map(\.id) else { return }
+                waiting.remove(machine.id)
+                guard let result else {
+                    failed.append(machine)
+                    unavailable = Self.byName(failed)
+                    continue
+                }
+                collected += result.map { row in
+                    var tagged = row
+                    tagged.historyMachine = machine.id
+                    tagged.historyMachineName = machine.name
+                    return tagged
+                }
+                rows = collected
+                error = nil
+                unavailable = Self.byName(failed)
+            }
+        }
+        // Ignore a refresh started before a machine switch or a pairing change.
+        guard !Task.isCancelled, current == client.currentConnection?.id, connections.map(\.id) == client.savedConnections.map(\.id) else { return }
+        if failed.count == connections.count {
+            if rows == nil { error = "Couldn't reach any paired computers." }
+        } else {
+            rows = collected
+            error = nil
+        }
+        unavailable = Self.byName(failed)
+    }
+
+    private static func byName(_ machines: [SavedConnection]) -> [SavedConnection] {
+        machines.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     // MARK: - filter
 
+    private var machineChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                machineChip(id: nil, label: "All machines")
+                ForEach(client.savedConnections) { machine in
+                    machineChip(id: machine.id, label: machine.name)
+                }
+            }.padding(.horizontal, 20)
+        }
+        .scrollClipDisabled()
+    }
+
+    private func machineChip(id: UUID?, label: String) -> some View {
+        let selected = machineFilter == id
+        return Button { withAnimation(.snappy(duration: 0.25)) { machineFilter = id } } label: {
+            Label(label, systemImage: "desktopcomputer")
+                .themeFont(.footnote, weight: .semibold)
+                .padding(.horizontal, 12).frame(height: 32)
+                .foregroundStyle(selected ? AnyShapeStyle(Color(.systemBackground)) : AnyShapeStyle(.primary))
+                .background(selected ? AnyShapeStyle(Color(.label)) : AnyShapeStyle(Color(.tertiarySystemBackground)), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id.map { "history-machine-\($0.uuidString)" } ?? "history-all-machines")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var filterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                chip(id: "", label: "All", count: rows?.count ?? 0)
+                chip(id: "", label: "All", count: onMachine.count)
                 ForEach(providers, id: \.self) { p in
-                    chip(id: p, label: ProviderStyle.title(p), count: (rows ?? []).filter { $0.provider == p }.count)
+                    chip(id: p, label: ProviderStyle.title(p), count: onMachine.filter { $0.provider == p }.count)
                 }
             }
             .padding(.horizontal, 20)
@@ -211,7 +322,7 @@ struct SessionsView: View {
 
     private func row(_ s: SessionRow) -> some View {
         Button {
-            client.resume(sessionID: s.id, provider: s.provider)
+            client.resume(sessionID: s.id, provider: s.provider, on: s.historyMachine)
             dismiss()
         } label: {
             HStack(spacing: 10) {
@@ -235,6 +346,9 @@ struct SessionsView: View {
                             .foregroundStyle(ProviderStyle.tint(s.provider))
                             .accessibilityHidden(true)
                         Text(s.modelLabel)
+                        if let machine = s.historyMachineName, client.savedConnections.count > 1 {
+                            Text("· \(machine)")
+                        }
                         Spacer(minLength: 6)
                         // Already open as a chat: a green dot by its time.
                         if s.current {

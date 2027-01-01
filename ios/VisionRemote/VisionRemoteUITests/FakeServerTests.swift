@@ -1242,6 +1242,82 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(waitUntilHittable(text(app, containing: "The orchrad lantern is blue")))
     }
 
+    func testChatHistoryFiltersAndOpensOnAnotherComputer() throws {
+        let mac = try secondComputer()
+        try call("_scene", ["chats": [["chat": "c1", "title": "Home", "busy": false, "history_id": "h1"]],
+                            "sessions": [["id": "same", "title": "PC saved chat", "provider": "codex", "age": "just now", "current": false]],
+                            "name": "PC", "machine": "aaaa1111"])
+        try call("_scene", ["chats": [["chat": "m1", "title": "Mac", "busy": false, "history_id": "m1"]],
+                            "sessions": [["id": "same", "title": "Mac saved chat", "provider": "claude", "age": "just now", "current": false]],
+                            "name": "Mac mini", "machine": "bbbb2222"], on: mac)
+        let app = launch(["--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        app.buttons["Chat history"].tap()
+        XCTAssertTrue(text(app, containing: "PC saved chat").waitForExistence(timeout: 15))
+        XCTAssertTrue(text(app, containing: "Mac saved chat").exists)
+        app.buttons["Mac mini"].tap()
+        XCTAssertTrue(text(app, containing: "Mac saved chat").exists)
+        XCTAssertFalse(text(app, containing: "PC saved chat").exists)
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mac saved chat")).firstMatch.tap()
+        let deadline = Date().addingTimeInterval(10)
+        var resumed = false
+        repeat {
+            resumed = (try call("_frames", on: mac) as? [[String: Any]] ?? []).contains {
+                $0["type"] as? String == "resume" && $0["session_id"] as? String == "same"
+            }
+            if !resumed { Thread.sleep(forTimeInterval: 0.3) }
+        } while !resumed && Date() < deadline
+        XCTAssertTrue(resumed, "the session resumes on the Mac")
+    }
+
+    func testChatHistoryCountsFollowTheComputerAndOneThatIsOffSaysSo() throws {
+        func saved(_ id: String, _ title: String, _ provider: String) -> [String: Any] {
+            ["id": id, "title": title, "provider": provider, "age": "just now", "current": false]
+        }
+        let mac = try secondComputer()
+        let macChats: [[String: Any]] = [["chat": "m1", "title": "Mac", "busy": false, "history_id": "m1"]]
+        let macSaved = [saved("m1", "Mac saved chat", "claude")]
+        try call("_scene", ["chats": [["chat": "c1", "title": "Home", "busy": false, "history_id": "h1"]],
+                            "sessions": [saved("a", "First PC chat", "codex"), saved("b", "Second PC chat", "codex"),
+                                         saved("c", "Third PC chat", "claude")],
+                            "name": "PC", "machine": "aaaa1111"])
+        try call("_scene", ["chats": macChats, "sessions": macSaved, "name": "Mac mini", "machine": "bbbb2222"], on: mac)
+        let app = launch(["--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
+        func chip(_ provider: String, _ count: Int) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", provider, " \(count)")).firstMatch
+        }
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        app.buttons["Chat history"].tap()
+        XCTAssertTrue(chip("All", 4).waitForExistence(timeout: 15), "both computers' chats")
+        XCTAssertTrue(chip("Claude", 2).exists)
+        app.buttons["PC"].tap()
+        XCTAssertTrue(chip("All", 3).waitForExistence(timeout: 5), "the PC's alone")
+        XCTAssertTrue(chip("Claude", 1).exists)
+        chip("Codex", 2).tap()
+        app.buttons["Mac mini"].tap()
+        XCTAssertTrue(chip("Codex", 0).waitForExistence(timeout: 5), "the picked provider stays, to be switched off")
+        chip("All", 1).tap()
+        XCTAssertTrue(text(app, containing: "Mac saved chat").waitForExistence(timeout: 5))
+        app.buttons["Close"].tap()
+
+        // The Mac has gone to sleep: asked for a while, then named, and there again once it wakes.
+        try call("_scene", ["chats": macChats, "sessions_down": 5, "name": "Mac mini", "machine": "bbbb2222"], on: mac)
+        app.buttons["Chat history"].tap()
+        XCTAssertTrue(chip("All", 3).waitForExistence(timeout: 15))
+        app.buttons["Mac mini"].tap()
+        XCTAssertTrue(app.activityIndicators["Loading conversations"].waitForExistence(timeout: 3), "still being asked")
+        XCTAssertFalse(text(app, containing: "Nothing here yet").exists)
+        XCTAssertTrue(text(app, containing: "Couldn't reach Mac mini").waitForExistence(timeout: 10))
+        app.buttons["All machines"].tap()
+        XCTAssertTrue(text(app, containing: "Could not load: Mac mini").waitForExistence(timeout: 5))
+        app.buttons["Mac mini"].tap()
+        try call("_scene", ["chats": macChats, "sessions": macSaved, "name": "Mac mini", "machine": "bbbb2222"], on: mac)
+        app.buttons["Try again"].tap()
+        XCTAssertTrue(text(app, containing: "Mac saved chat").waitForExistence(timeout: 10))
+    }
+
     func testSearchSwitchesComputer() throws {
         let mac = try secondComputer()
         try call("_scene", ["chats": [["chat": "c1", "title": "PC chat", "busy": false, "history_id": "h1", "updated": 1]],
