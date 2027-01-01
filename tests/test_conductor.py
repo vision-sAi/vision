@@ -782,6 +782,28 @@ class JobTests(_Conducts):
                 self.assertEqual((len(chat.brain.asked), len(self.told())), (asked + 1, 1))
         self.run_async(go())
 
+    def test_what_else_asks_for_reports_doesnt_bring_one_that_goes_back_to_commit(self):
+        async def go():
+            hub = self.hub()
+            c, chat, look, seen = hub.conductor, hub.conductor.chat, hub.conductor._uncommitted, []
+
+            def looks(t):
+                """Git takes its time, and meanwhile a turn ends somewhere, which asks for what is to be reported."""
+                if threading.current_thread().name.startswith("thread-"):
+                    hub.loop.call_soon_threadsafe(hub.crews.report, chat)
+                    time.sleep(0.15)
+                    seen.append(len(chat.brain.asked))
+                    return ["a.txt"] if len(seen) == 1 else []
+                return look(t)
+            with patch.object(c, "_uncommitted", looks):
+                worker = FakeWorker(LOOKED, LOOKED)
+                self.workers = [worker]
+                self.job(hub, self.site, "Menu", "Fix the menu")
+                await self.turns(hub, 1)
+                await self.quiet(hub, 0.5)
+            self.assertEqual((len(worker.prompts), seen, len(chat.brain.asked), len(self.told())), (2, [0, 0], 1, 1))
+        self.run_async(go())
+
     def test_a_line_without_its_markdown_keeps_what_isnt_markdown(self):
         for text, plain in (("**Done:** `store.py` keeps *all* of them", "Done: store.py keeps all of them"), ("returns amount * factor", "returns amount * factor"),
                             ("2*3*4 and *.py, *.md", "2*3*4 and *.py, *.md"), ("- one\n## Two\n[a page](http://x.test/a_b)", "one\nTwo\na page"),

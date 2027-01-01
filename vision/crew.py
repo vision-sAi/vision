@@ -113,6 +113,7 @@ class Crew(ProjectThreads):
                  limits: SameLogin | None = None, title: Callable[[], str] = str):
         project = {"id": f"chat-{chat}", "title": "agents", "goal": "", "workdirs": [workdir], "status": "active",
                    "settings": {"isolation": "worktree", "max_threads": AT_ONCE}}
+        self.handing: dict[str, float] = {}  # agent id → its go that has just stopped, while that is looked at (_record)
         super().__init__(cfg, project, folder=CREW_DIR / chat, base=base, on_change=on_change, on_stop=on_stop)
         self.chat, self.title = chat, title
         self.limits = limits or SameLogin()
@@ -525,6 +526,15 @@ class Crew(ProjectThreads):
                 over.append(t)
         return [agent_view(t) for t in sorted(out + over[-SHOWN:], key=lambda t: t.get("created") or 0)]
 
+    def _record(self, tid: str, run, kind: str, began: float) -> None:
+        # Stopped, as its record says from here on, and not yet to be reported: Conductor may send it back first (Crews.stopped).
+        self.handing[tid] = began
+        try:
+            super()._record(tid, run, kind, began)
+        finally:
+            if self.handing.get(tid) == began:  # (sent back, it may have stopped again by now)
+                self.handing.pop(tid, None)
+
     def busy(self) -> int:
         """How many are at work or waiting to be."""
         return sum(1 for t in self.store.list() if t["state"] == "working")
@@ -914,6 +924,8 @@ class Crews:
         crew = self.of(chat)
         if (conductor := self._conductor(chat)) and conductor.not_done(t):
             return
+        if crew is not None:
+            crew.handing.pop(t["id"], None)
         soon = state_of(t) == "failed" or t.get("question") or crew is None or not crew.busy()
         self.report_soon(chat, self.SOON_S if soon else self.BATCH_S)
 
@@ -957,7 +969,7 @@ class Crews:
         if crew is None or not self._free(chat):
             return
         now = time.time()
-        due = [t for t in crew.unreported() if now - self._heard.get(t["id"], 0) > self.HEARD_S]
+        due = [t for t in crew.unreported() if now - self._heard.get(t["id"], 0) > self.HEARD_S and t["id"] not in crew.handing]
         if conductor and chat.goal is None and (merged := [t["id"] for t in due if t.get("landed")]):
             crew.mark_reported(merged)  # the user has merged it already: there is nothing left to check, and its model knows (merge)
             due = [t for t in due if t["id"] not in merged]
