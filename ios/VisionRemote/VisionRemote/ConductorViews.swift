@@ -159,10 +159,19 @@ private extension View {
             .overlay { shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1) }
     }
 
+    /// A button whose computer can't be reached now: off, and looks it.
+    func off(_ away: Bool) -> some View { disabled(away).opacity(away ? 0.4 : 1) }
+
     /// A dot beside a line of text, on the middle of its letters rather than on the line they stand on.
     func dotOnText() -> some View {
         alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
     }
+}
+
+/// What a thing is headed with, the computer it is on kept quiet beside its project.
+private func heading(_ words: String, on computer: String) -> Text {
+    guard !computer.isEmpty, let whose = words.range(of: " · \(computer)") else { return Text(words) }
+    return Text(words[..<whose.lowerBound]) + Text(words[whose]).fontWeight(.regular).foregroundStyle(.secondary) + Text(words[whose.upperBound...])
 }
 
 // MARK: - the drawer
@@ -171,13 +180,15 @@ private extension View {
 /// so the computer's list, as often as once a second, redraws this and not the drawer.
 struct ConductorRow: View {
     @ObservedObject var conductor: ConductorModel
-    /// The computer it is on, when several are paired: each has a Conductor of its own.
+    /// The computer it is on, when several are paired and each has a Conductor of its own.
     let machine: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let needs = conductor.state?.needsCount ?? 0
-        let glance = [machine ?? "", ConductorWords.glance(conductor.state)].filter { !$0.isEmpty }.joined(separator: " · ")
+        let state = conductor.state
+        let needs = state?.unreachable == nil ? state?.needsCount ?? 0 : 0   // not reached, its counts are old news
+        let whose = state?.isShared == true ? "" : machine ?? ""             // one for all of them is nobody's in particular
+        let glance = [whose, ConductorWords.glance(state)].filter { !$0.isEmpty }.joined(separator: " · ")
         let large = typeSize.isAccessibilitySize
         HStack(spacing: 14) {
             ConductorMark()
@@ -271,7 +282,7 @@ struct ConductorStrip: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 30)
                 .padding(.horizontal, 4)
-                .opacity(online ? 1 : 0.55)
+                .opacity(online && state.unreachable == nil ? 1 : 0.55)
                 .contentShape(Capsule())
             }
             .modifier(StripGlass())
@@ -378,7 +389,7 @@ struct ConductorCard: View {
     var body: some View {
         Group {
             if !item.needsYou || item.isSettled {
-                ConductorLine(item: item, open: opener)
+                ConductorLine(item: item, open: closed ? nil : opener)
             } else if item.later, inWords == nil {
                 laterLine
             } else {
@@ -390,7 +401,12 @@ struct ConductorCard: View {
     }
 
     /// What its look depends on, so a change of it moves and a new line of text doesn't.
-    private var shape: String { "\(item.state)|\(item.later)|\(item.settled)|\(doing ?? "")|\(refused ?? "")" }
+    private var shape: String { "\(item.state)|\(item.later)|\(item.settled)|\(item.away)|\(doing ?? "")|\(refused ?? "")" }
+
+    /// Its computer can't be reached, and its page has nothing to show without it: another chat's own screen is there.
+    private var closed: Bool { item.away && item.job == nil }
+    /// A worker's question is answered by that worker, one of Conductor's own by Conductor.
+    private var deaf: Bool { item.away && item.kind == .job }
 
     /// What a tap on it opens: a worker's page, or the chat it is about.
     private var opener: (() -> Void)? {
@@ -405,7 +421,7 @@ struct ConductorCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     if inWords == nil { PanesDot(color: ConductorTone.of(item.state)).dotOnText() }
-                    Text(inWords == nil ? item.cardTitle : words)
+                    (inWords == nil ? heading(item.cardTitle, on: item.computer) : Text(words))
                         .themeFont(.callout, weight: inWords == nil ? .semibold : .medium)
                         .foregroundStyle(.primary)
                         .lineLimit(inWords == nil ? 3 : nil)
@@ -419,12 +435,13 @@ struct ConductorCard: View {
                         .lineSpacing(2)
                 }
                 if let files = item.files, files.n > 0 { FileCount(files: files) }
+                if item.away, words != item.line, !item.line.isEmpty { WaitsFor(line: item.line) }
             }
             .contentShape(Rectangle())
-            .onTapGesture { opener?() }
+            .onTapGesture { if !closed { opener?() } }
             .accessibilityElement(children: item.state == .question ? .contain : .combine)
-            .accessibilityAddTraits(opener == nil ? [] : .isButton)
-            .accessibilityAction { opener?() }
+            .accessibilityAddTraits(opener == nil || closed ? [] : .isButton)
+            .accessibilityAction { if !closed { opener?() } }
             if let doing {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -459,29 +476,30 @@ struct ConductorCard: View {
 
     @ViewBuilder private var buttons: some View {
         switch item.state {
-        case .question: answers
+        case .question: answers.off(deaf)
         case .merge:
             PillRow {
                 if let work = item.worker {
-                    Button("Merge") { Task { await client.merge(work) } }.buttonStyle(ConductorPill(look: .merge))
+                    Button("Merge") { Task { await client.merge(work) } }.buttonStyle(ConductorPill(look: .merge)).off(item.away)
                     Button("See the changes") {
                         show(item.job.map { [.job($0), .changes($0)] } ?? [.changes(work)])
                     }
                     .buttonStyle(ConductorPill())
+                    .off(item.away)
                 }
                 notYet
             }
         case .failed:
             PillRow {
                 if let work = item.worker {
-                    Button("Try again") { Task { await client.tryAgain(work) } }.buttonStyle(ConductorPill(look: .accent))
+                    Button("Try again") { Task { await client.tryAgain(work) } }.buttonStyle(ConductorPill(look: .accent)).off(item.away)
                 }
-                if let opener { Button(item.job == nil ? "Open the chat" : "What happened", action: opener).buttonStyle(ConductorPill()) }
+                if let opener { Button(item.job == nil ? "Open the chat" : "What happened", action: opener).buttonStyle(ConductorPill()).off(closed) }
                 notYet
             }
         default:
             PillRow {
-                if let opener { Button("Open the chat", action: opener).buttonStyle(ConductorPill(look: .accent)) }
+                if let opener { Button("Open the chat", action: opener).buttonStyle(ConductorPill(look: .accent)).off(closed) }
                 notYet
             }
         }
@@ -589,6 +607,22 @@ struct ConductorCard: View {
     }
 }
 
+/// Why a card's buttons are off, where its own words say something else: "Waits for Mac mini to be back".
+private struct WaitsFor: View {
+    let line: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "moon.zzz").font(.system(size: 12, weight: .medium)).accessibilityHidden(true)
+            Text(line)
+        }
+        .themeFont(.footnote)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("conductor-away")
+    }
+}
+
 /// "2 files +18 −4".
 private struct FileCount: View {
     let files: ConductorItem.Files
@@ -683,6 +717,30 @@ struct AnsweringBar: View {
         .padding(.trailing, 6)
         .background(.regularMaterial, in: Capsule())
         .accessibilityIdentifier("answering-bar")
+    }
+}
+
+/// Over the composer while the computer Conductor lives on can't be reached from the one in use: nothing sent would arrive.
+/// A view of its own, so the computer's list redraws this and not the chat.
+struct ConductorAwayBar: View {
+    @ObservedObject var conductor: ConductorModel
+
+    var body: some View {
+        if let name = conductor.state?.unreachable {
+            HStack(spacing: 8) {
+                Image(systemName: "wifi.slash").foregroundStyle(ConductorTone.amber).accessibilityHidden(true)
+                Text(ConductorWords.away(name))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .themeFont(.footnote, weight: .medium)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("conductor-away-bar")
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 }
 
@@ -797,6 +855,8 @@ struct ActivityView: View {
     @State private var allDone = false
     /// The computer has been out of reach for a moment, not just for the blink of a reconnect.
     @State private var away = false
+    /// The offer to link the other computers was put away, for good.
+    @AppStorage("conductorOfferDone") private var offerDone = false
 
     init(conductor: ConductorModel, path: [ConductorPage] = []) {
         self.conductor = conductor
@@ -817,6 +877,8 @@ struct ActivityView: View {
                         ChangesPage(job: job, conductor: conductor)
                     case .file(let job, let file):
                         FilePage(job: job, file: file).modifier(ActivityPage(title: (file.path as NSString).lastPathComponent, conductor: conductor))
+                    case .computers:
+                        ConductorComputers(conductor: conductor).modifier(ActivityPage(title: "Computers", conductor: conductor))
                     }
                 }
         }
@@ -835,11 +897,13 @@ struct ActivityView: View {
                             .padding(.bottom, 10)
                     }
                 }
+                offer
                 if let working = conductor.state?.working, !working.isEmpty {
                     title("Working")
                     ForEach(working, id: \.[row: "working"]) { item in
                         Button { open(item) } label: { WorkingRow(item: item) }
                             .buttonStyle(PressScaleStyle())
+                            .disabled(item.away && item.job == nil)   // its chat is on a computer that is off
                             .accessibilityHint(item.job == nil ? "Opens its chat" : "Opens the job")
                             .padding(.bottom, 10)
                     }
@@ -852,7 +916,9 @@ struct ActivityView: View {
                 ForEach(days, id: \.title) { day in
                     title(day.title)
                     ForEach(day.items, id: \.[row: day.title]) { item in
-                        Button { open(item) } label: { DoneRow(item: item) }.buttonStyle(.plain)
+                        Button { open(item) } label: { DoneRow(item: item) }
+                            .buttonStyle(.plain)
+                            .disabled(item.away && item.job == nil)
                     }
                 }
                 if let done = conductor.state?.done, done.count > 6 { more($allDone, count: done.count) }
@@ -889,9 +955,23 @@ struct ActivityView: View {
     @ViewBuilder private var notice: some View {
         if away {
             Notice(icon: "wifi.slash", text: "Can't reach the computer, so this is how things stood. If it is asleep, work goes on when it wakes.")
+        } else if let name = conductor.state?.unreachable {
+            Notice(icon: "wifi.slash", text: "\(ConductorWords.away(name)) This is how things stood.")
         } else if let until = conductor.state?.pausedUntil {
             Notice(icon: "hourglass", text: until > 0 ? "Out of usage. Work goes on by itself, \(ConductorWords.goesOn(until))."
                                                       : "Out of usage. Work goes on by itself once there is more.")
+        }
+    }
+
+    /// Conductor knows one computer and the app has more: once, until it is taken up or put away.
+    @ViewBuilder private var offer: some View {
+        let others = client.otherMachines
+        if !offerDone, !others.isEmpty, let state = conductor.state, state.home != nil, !state.isShared {
+            LinkOffer(others: others.map(\.name)) { path.append(.computers) } putAway: {
+                withAnimation(still ? nil : .snappy(duration: 0.28)) { offerDone = true }
+            }
+            .padding(.top, 18)
+            .padding(.bottom, 10)
         }
     }
 
@@ -942,13 +1022,16 @@ struct ActivityView: View {
     private func backgroundRow(_ item: ConductorItem) -> some View {
         Menu {
             Section(item.line.isEmpty ? item.headline : item.line) {
-                if item.kind == .prompt { Button("Run it now", systemImage: "play") { Task { await client.runNow(item) } } }
-                if !item.chat.isEmpty, item.chat != client.conductorChat {
-                    Button("Open its chat", systemImage: "bubble.left") { client.openChat(of: item) }
+                Group {
+                    if item.kind == .prompt { Button("Run it now", systemImage: "play") { Task { await client.runNow(item) } } }
+                    if !item.chat.isEmpty, item.chat != client.conductorChat {
+                        Button("Open its chat", systemImage: "bubble.left") { client.openChat(of: item) }
+                    }
+                    Button(item.kind == .watch ? "Stop watching" : "Cancel it", systemImage: "trash", role: .destructive) {
+                        Task { await client.cancel(item) }
+                    }
                 }
-                Button(item.kind == .watch ? "Stop watching" : "Cancel it", systemImage: "trash", role: .destructive) {
-                    Task { await client.cancel(item) }
-                }
+                .disabled(item.away)
             }
         } label: {
             BackgroundRow(item: item, doing: conductor.doing[item.id], refused: conductor.refused[item.id])
@@ -1055,10 +1138,15 @@ private struct WorkingRow: View {
     private var name: Text {
         let title = item.title.isEmpty ? item.chatTitle : item.title
         guard !item.place.isEmpty, title != item.place else {
-            return Text(title.isEmpty ? item.place : title).font(theme.font(.callout, weight: .semibold)).foregroundStyle(.primary)
+            return Text(title.isEmpty ? item.place : title).font(theme.font(.callout, weight: .semibold)).foregroundStyle(.primary) + whose
         }
-        return Text(item.place).font(theme.font(.callout, weight: .semibold)).foregroundStyle(.primary)
+        return Text(item.place).font(theme.font(.callout, weight: .semibold)).foregroundStyle(.primary) + whose
             + Text("  " + title).font(theme.font(.callout)).foregroundStyle(.secondary)
+    }
+
+    /// The computer it is on, with several.
+    private var whose: Text {
+        Text(item.computer.isEmpty ? "" : " · \(item.computer)").font(theme.font(.callout)).foregroundStyle(.secondary)
     }
 
     /// Another chat's worker says whose it is.
@@ -1082,7 +1170,7 @@ private struct BackgroundRow: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 22)
                     .accessibilityHidden(true)
-                Text(item.headline)
+                heading(item.headline, on: item.computer)
                     .themeFont(.callout)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
@@ -1120,7 +1208,7 @@ private struct DoneRow: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 22)
                 .accessibilityLabel(item.ending ?? "Done")
-            Text(item.headline)
+            heading(item.headline, on: item.computer)
                 .themeFont(.callout)
                 .foregroundStyle(.primary)
                 .lineLimit(2)
@@ -1188,7 +1276,12 @@ struct JobPage: View {
     }
 
     /// Read again when it moves on, or the computer is back.
-    private var loadKey: String { "\(live?.state ?? item?.state.rawValue ?? "")|\(live?.queued ?? false)|\(client.connection == .online)" }
+    private var loadKey: String { "\(live?.state ?? item?.state.rawValue ?? "")|\(live?.queued ?? false)|\(away)|\(client.connection == .online)" }
+
+    /// Its computer can't be reached: what is known of it stays to be read, and nothing can be asked of it.
+    private var away: Bool { conductor.isAway(job) }
+    /// Nobody there to take a word: a question of Conductor's own is still answered here.
+    private var deaf: Bool { away && (question == nil || question?.kind == .job) }
 
     var body: some View {
         ScrollView {
@@ -1246,8 +1339,8 @@ struct JobPage: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if !job.place.isEmpty {
-                Text(job.place)
+            if !job.whereabouts.isEmpty {
+                heading(job.whereabouts, on: job.place.isEmpty ? "" : job.computer)
                     .themeFont(.subheadline, weight: .semibold)
                     .foregroundStyle(.secondary)
             }
@@ -1283,6 +1376,7 @@ struct JobPage: View {
     private var isPaused: Bool { working && (live?.retryAt ?? full?.retryAt ?? 0) > Date.now.timeIntervalSince1970 }
 
     private var standing: (words: String, tone: Color) {
+        if away, working, let line = item?.line, !line.isEmpty { return (line, ConductorTone.idle) }   // "Waits for Mac mini to be back"
         if merging || (toMerge && conductor.doing[job.item] != nil) { return ("Merging", ConductorTone.green) }
         if question != nil, !working { return ("Has a question for you", ConductorTone.amber) }
         if state == "stopped", full?.gone != true, !(live?.question ?? full?.question ?? "").isEmpty {
@@ -1410,16 +1504,20 @@ struct JobPage: View {
                 } else {
                     PillRow {
                         if toMerge {
-                            Button("Merge") { Task { await client.merge(job) } }.buttonStyle(ConductorPill(look: .merge))
+                            Button("Merge") { Task { await client.merge(job) } }.buttonStyle(ConductorPill(look: .merge)).off(away)
                         }
                         if changes {
-                            NavigationLink("See the changes", value: ConductorPage.changes(job)).buttonStyle(ConductorPill())
+                            NavigationLink("See the changes", value: ConductorPage.changes(job)).buttonStyle(ConductorPill()).off(away)
                         }
-                        if working {
-                            Button(stopping ? "Stopping…" : "Stop", action: stop).buttonStyle(ConductorPill()).disabled(stopping)
+                        if working, away, let item, item.state == .queued {
+                            // It hasn't begun there, so there is nothing to stop: it needn't begin at all.
+                            Button("Close the job") { Task { await client.dismiss(item) } }.buttonStyle(ConductorPill())
+                        } else if working {
+                            Button(stopping ? "Stopping…" : "Stop", action: stop).buttonStyle(ConductorPill()).disabled(stopping).off(away)
                         }
                     }
                 }
+                if away, !working, let line = item?.line, !line.isEmpty { WaitsFor(line: line) }
                 if let why {
                     Text(why)
                         .themeFont(.footnote)
@@ -1520,6 +1618,7 @@ struct JobPage: View {
     // MARK: talking to it
 
     private var prompt: String {
+        if deaf { return "Not until \(job.computer.isEmpty ? "its computer" : job.computer) is back" }
         if question != nil { return "Your answer" }
         if working { return "Tell this worker something" }
         return toMerge || merging ? "Ask for changes" : "Ask it to carry on"
@@ -1566,6 +1665,7 @@ struct JobPage: View {
             }
             .padding(.horizontal, 8)
             .themeSurface(theme.composer, radius: 22)
+            .off(deaf)
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
@@ -1594,7 +1694,8 @@ struct JobPage: View {
                 } else {
                     draft = ""
                     typing = false
-                    carriedOn(ConductorJobRef(chat: job.chat, agent: now.id, place: job.place, title: now.title))
+                    carriedOn(ConductorJobRef(chat: job.chat, agent: now.id, place: job.place, title: now.title,
+                                              machine: job.machine, computer: job.computer))
                 }
             } catch {
                 refused = ConductorWords.explain(error)
@@ -1728,7 +1829,7 @@ struct ChangesPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(job.place.isEmpty || job.title.isEmpty ? job.place + job.title : "\(job.place): \(job.title)")
+                    heading([job.whereabouts, job.title].filter { !$0.isEmpty }.joined(separator: ": "), on: job.computer)
                         .themeFont(.headline)
                     HStack(spacing: 6) {
                         let count = diff.files.count + diff.more
@@ -1815,6 +1916,7 @@ struct ChangesPage: View {
             }
             .buttonStyle(ConductorPill(look: .merge))
             .disabled(doing != nil)
+            .off(conductor.isAway(job))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -1908,6 +2010,253 @@ private struct FilePage: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 1.5)
             .background((tone ?? .clear).opacity(tone == nil ? 0 : 0.12))
+        }
+    }
+}
+
+// MARK: - its computers
+
+/// In Activity, while Conductor works on one of the app's computers only: an offer, once, with a way to put it away.
+private struct LinkOffer: View {
+    let others: [String]
+    let open: () -> Void
+    let putAway: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Let Conductor work on \(others.formatted(.list(type: .and))) too")
+                        .themeFont(.callout, weight: .semibold)
+                        .foregroundStyle(.primary)
+                    Text("One Conductor for all your computers, the same whichever of them the app is on.")
+                        .themeFont(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                Button(action: putAway) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 20)
+                        .contentShape(Rectangle().inset(by: -12))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Don't offer this again")
+            }
+            Button("Set it up", action: open).buttonStyle(ConductorPill(look: .accent))
+        }
+        .padding(16)
+        .conductorCard(theme)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("conductor-offer")
+    }
+}
+
+/// Which computers Conductor works on. Until they are linked: which one it is to live on, which others it works on, and
+/// what the user agrees to, said before anything is done. After that, how each of them is, and a way to let one go.
+struct ConductorComputers: View {
+    @EnvironmentObject private var client: VisionClient
+    @ObservedObject var conductor: ConductorModel
+    @Environment(\.theme) private var theme
+    /// The computer picked for it to live on (nil: the one in use), and those it isn't to work on.
+    @State private var picked: UUID?
+    @State private var without: Set<UUID> = []
+    @State private var leaving: ConductorState.Computer?
+
+    private var computers: [ConductorState.Computer] { conductor.state?.computers ?? [] }
+    private var working: Bool { conductor.linking?.isWorking ?? false }
+
+    /// The computer to ask: the one it lives on, or is to live on. One this phone isn't paired with is asked through the one in use.
+    private var lives: SavedConnection? {
+        if let home = conductor.state?.home, !computers.isEmpty { return client.paired(home.machine, name: home.name) ?? client.currentConnection }
+        return client.savedConnections.first { $0.id == picked } ?? client.currentConnection
+    }
+    private var livesName: String {
+        if let home = conductor.state?.home, !computers.isEmpty { return home.name }
+        return lives?.name ?? "this computer"
+    }
+
+    /// The app's computers it doesn't work on yet.
+    private var apart: [SavedConnection] {
+        client.savedConnections.filter { saved in
+            guard saved.id != lives?.id else { return false }
+            guard let machine = saved.machine else { return !computers.contains { $0.name == saved.name } }
+            return machine != lives?.machine && !computers.contains { $0.machine == machine }
+        }
+    }
+    private var others: [SavedConnection] { apart.filter { !without.contains($0.id) } }
+    private var names: String { others.map(\.name).formatted(.list(type: .and)) }
+
+    var body: some View {
+        Form {
+            if case .done(let joined) = conductor.linking {
+                Section { ForEach(joined, id: \.self) { said($0, icon: "checkmark.circle.fill", tone: .green) } }
+            }
+            if conductor.state?.home == nil {
+                Section { Text("Update Vision on \(client.currentConnection?.name ?? "the computer") first.").foregroundStyle(.secondary) }
+            } else {
+                if computers.isEmpty { whereItLives } else { list }
+                if !apart.isEmpty { linking }
+                if apart.isEmpty || !showsAgain, case .failed(let why, _) = conductor.linking {
+                    Section { said(why, icon: "exclamationmark.triangle.fill", tone: .orange) }
+                }
+            }
+        }
+        .animation(.snappy(duration: 0.28), value: computers.map(\.machine))
+        .onDisappear { if !working { conductor.linking = nil } }   // read by now
+        .alert("Unlink \(leaving?.name ?? "it")?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
+               presenting: leaving) { computer in
+            Button("Cancel", role: .cancel) {}
+            Button("Unlink", role: .destructive) { Task { await client.unlinkConductor(computer) } }
+        } message: { computer in
+            Text("Conductor on \(livesName) stops working there, and \(computer.name) has its own Conductor back as it was.")
+        }
+    }
+
+    private var showsAgain: Bool { if case .failed(_, again: true) = conductor.linking { true } else { false } }
+
+    private var whereItLives: some View {
+        Section {
+            ForEach(client.savedConnections) { saved in
+                let chosen = saved.id == lives?.id
+                Button {
+                    picked = saved.id
+                    conductor.linking = nil
+                } label: {
+                    HStack {
+                        Text(saved.name)
+                        Spacer(minLength: 12)
+                        if chosen {
+                            Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(theme.accent ?? Color.accentColor).accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .foregroundStyle(.primary)
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+            }
+            .disabled(working)
+        } header: {
+            Text("Where should Conductor live?")
+        } footer: {
+            Text("Pick the one that is usually on. What the others have going joins it there.")
+        }
+    }
+
+    private var list: some View {
+        Section {
+            ForEach(computers) { computer in
+                HStack(spacing: 10) {
+                    Circle().fill(computer.online ? Color.green : .orange).frame(width: 9, height: 9).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(computer.name)
+                        Text(standing(computer)).themeFont(.footnote).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    if !computer.home {
+                        Button("Unlink") { leaving = computer }
+                            .buttonStyle(.borderless)
+                            .disabled(working || client.connection != .online)
+                            .accessibilityLabel("Unlink \(computer.name)")
+                    }
+                }
+            }
+            if apart.isEmpty, case .working(let words) = conductor.linking { spinner(words) }
+        } header: {
+            Text("Works on")
+        } footer: {
+            Text("It is the same Conductor whichever of them the app is on. Work runs on the computer its project is on.")
+        }
+    }
+
+    private func standing(_ computer: ConductorState.Computer) -> String {
+        if !computer.trouble.isEmpty { return computer.trouble }
+        if !computer.online { return "Can't be reached right now." }
+        let places = computer.places == 0 ? "No projects yet" : "\(computer.places) project\(computer.places == 1 ? "" : "s")"
+        return computer.home ? "Conductor lives here · \(places)" : places
+    }
+
+    @ViewBuilder private var linking: some View {
+        if apart.count > 1 {
+            Section {
+                ForEach(apart) { saved in
+                    Toggle(saved.name, isOn: Binding(get: { !without.contains(saved.id) },
+                                                     set: { if $0 { without.remove(saved.id) } else { without.insert(saved.id) } }))
+                }
+                .disabled(working)
+            } header: {
+                Text(computers.isEmpty ? "Works on these too" : "Not linked yet")
+            }
+        }
+        if !others.isEmpty {
+            Section {
+                Text("""
+                    Conductor on \(livesName) can then start work, run commands and read files on \(names), and ask you before it \
+                    merges, pushes or deletes, as it does now. Apps connected to \(names) show the same Conductor.
+                    """)
+                    .themeFont(.subheadline)
+                    .accessibilityIdentifier("conductor-agreement")
+                if case .working(let words) = conductor.linking {
+                    spinner(words)
+                } else {
+                    if case .failed(let why, again: true) = conductor.linking { said(why, icon: "exclamationmark.triangle.fill", tone: .orange) }
+                    Button {
+                        guard let lives else { return }
+                        Task { await client.linkConductor(on: lives, to: others) }
+                    } label: {
+                        Text(showsAgain ? "Try again" : "Link \(names)").fontWeight(.semibold).frame(maxWidth: .infinity)
+                    }
+                    .accessibilityIdentifier("conductor-link")
+                }
+            } header: {
+                Text("What that means")
+            }
+        }
+    }
+
+    private func spinner(_ words: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            Text(words).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func said(_ words: String, icon: String, tone: Color) -> some View {
+        Label {
+            Text(words).themeFont(.subheadline)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(tone)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("conductor-link-said")
+    }
+}
+
+/// The way there from where the app's computers are managed. Nothing with a single computer, or a Vision from before this.
+struct ConductorComputersSection: View {
+    @EnvironmentObject private var client: VisionClient
+    @ObservedObject var conductor: ConductorModel
+
+    var body: some View {
+        if let state = conductor.state, state.home != nil, state.isShared || client.hasOtherMachines {
+            Section {
+                NavigationLink {
+                    ConductorComputers(conductor: conductor)
+                        .navigationTitle("Conductor")
+                        .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    SettingsLabel("Conductor", subtitle: state.isShared ? "Works on \(state.computers.map(\.name).formatted(.list(type: .and)))" : "One for each computer",
+                                  systemImage: "point.3.connected.trianglepath.dotted", tint: .purple)
+                }
+                .accessibilityIdentifier("conductor-computers")
+            } footer: {
+                if !state.isShared { Text("Link your computers and they share one Conductor, which can work on all of them.") }
+            }
         }
     }
 }

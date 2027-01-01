@@ -348,6 +348,8 @@ private struct ConnectionsView: View {
             } header: {
                 Text(client.savedConnections.isEmpty ? "Add a Vision" : "Add another")
             }
+
+            ConductorComputersSection(conductor: client.conductor)
         }
         .navigationTitle("Addresses")
         .navigationBarTitleDisplayMode(.inline)

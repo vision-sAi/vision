@@ -1322,6 +1322,7 @@ struct ChatView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if client.onConductor, !client.inCall { ConductorAwayBar(conductor: client.conductor) }
             Group {
                 if let attach, attach != .menu, !overKeyboard {
                     // One full-width card in the composer's slot: the camera or the recent-photos grid.
@@ -2216,6 +2217,10 @@ struct ChatView: View {
 
     private func sendDraft(now: Bool = false) {
         guard !uploading, client.canTalk else { return }
+        if client.onConductor, let name = client.conductor.state?.unreachable {
+            client.toast = ConductorWords.away(name)   // and the words stay where they are
+            return
+        }
         if client.onPhone && !attachments.isEmpty {
             client.toast = "Photos and files go to the computer. The iPhone's models read text only."
             return

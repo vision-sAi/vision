@@ -23,10 +23,16 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "name": "what the computer calls itself", "machine": "its machine id",
                 "continue": bool (hello's "continue": POST /chats/continue and /chats/{id}/note answer),
                 "conductor": {"chat": id, "needs": [item…], "working": […], "background": […], "done": […]} (hello's
-                "conductor" and its frame; an item needs an id, and what a test looks at; None: a Vision from before it),
+                "conductor" and its frame; an item needs an id, and what a test looks at; None: a Vision from before it).
+                One for several computers: "home": {machine, name, here, online} and "computers": [{machine, name, home, online,
+                trouble, places}…] beside them (no "home": a Vision from before that, which each have their own), and an item's
+                "machine", "computer" and "away". With a home that isn't "online" nothing about Conductor is answered (503),
+                "joins": {machine, name, places, decisions, jobs, questions} (the computer POST /conductor/computers links next),
+                "pairing": {url, local, name} (GET /pairing; some made-up addresses unless given),
                 "agents": {"<chat>/<agent>": agent (task, steps, result, question: vision/crew.py agent_full)} (its chat's crew too),
                 "places": [{"name": …}] (GET /conductor/places),
-                "refuse": {action: "why not"} (the next answer, dismiss, later, cancel, merge, tell, stop or close: a 409, once)}
+                "refuse": {action: "why not"} (the next answer, dismiss, later, cancel, merge, tell, stop, close, link or unlink: a
+                409, once)}
                                                                      reset: what the next hello and /health carry
 An agent's changes are in "diffs" under its key, as a thread's are under its id. What the app asks of Conductor lands in
 /_frames as "_conductor_…" and "_agent_…" frames and moves the item as the real server would: a merge says "Merging" first,
@@ -35,7 +41,8 @@ server's (its job's title, or its own first words), whatever the test called it.
 is read; one whose thing is on no list stays as the test gave it.
 Two of these on two ports stand for two paired computers (the app's light links, Continue on…). HTTP calls the
 app makes that a test checks (push/register, chats/continue, chats/{id}/note) land in /_frames as "_http" frames.
-  POST /_push  {frame}                                               send a frame to every connected app (a `conductor` one is the list from then on)
+  POST /_push  {frame}                                               send a frame to every connected app (a `conductor` one is the list from
+                                                                     then on; of a `hello` the type is enough)
   POST /_merged {"agent": "<chat>/<agent>", "why": "…"}              end a merge the scene began with (an agent that is `merging`): refused, or done without a why
   POST /_history {"chat": id, "rows": [item…]}                       add rows to a chat's history, telling no app
   GET  /_frames                                                      every frame the app sent, oldest first
@@ -125,6 +132,10 @@ async def set_scene(request: Request) -> dict:
     scene["agents"] = {key: _agent(key, a) for key, a in (body.get("agents") or {}).items()}  # before the list, which names them
     scene["ended"] = {}  # question id → how it ended, for the cards about it
     board = body.get("conductor")  # None: a Vision from before Conductor, or one with it turned off
+    scene["home"] = (board or {}).get("home")  # before the items, which say whose they are with it; None: a Vision from before that
+    scene["computers"] = (board or {}).get("computers") or []
+    scene["joins"] = body.get("joins") or {}  # the computer the next POST /conductor/computers links
+    scene["pairing"] = body.get("pairing") or {}  # GET /pairing
     scene["conductor"] = None if board is None else {"chat": board["chat"], **{
         part: [_item(board["chat"], i) for i in board.get(part) or []] for part in PARTS}}
     posting.update(at=0.0, last=None)
@@ -172,6 +183,8 @@ def _item(chat: str, given: dict) -> dict:
             "line": "", "chat": owner, "chat_title": "Conductor" if owner == chat else "", "agent": agent, "mine": owner == chat,
             "began": 0.0, "at": 0.0, "next": 0.0, "model": "Opus", "files": None, "text": "", "options": [], "later": False,
             "settled": ""}
+    if scene.get("home"):
+        item.update(machine="", computer="", away=False)
     item.update(given)
     if item["kind"] == "question":
         about = scene["agents"].get(f"{chat}/{item['agent']}")
@@ -337,10 +350,13 @@ async def add_history(request: Request) -> dict:
 @app.post("/_push")
 async def push(request: Request) -> dict:
     frame = await request.json()
+    if frame.get("type") == "hello":  # everything anew, as when this computer is linked to another's Conductor, or let go
+        frame = _hello()
     if frame.get("cards") and scene.get("conductor"):
         frame["cards"] = [_item(scene["conductor"]["chat"], c) for c in frame["cards"]]
     if frame.get("type") == "conductor" and scene.get("conductor"):
-        chat = scene["conductor"]["chat"]
+        chat = scene["conductor"]["chat"] = frame.get("chat") or scene["conductor"]["chat"]  # another computer's, once linked to it
+        scene.update({key: frame[key] for key in ("home", "computers") if key in frame})
         scene["conductor"].update({part: [_item(chat, i) for i in frame.get(part) or []] for part in PARTS})
         frame = posting["last"] = copy.deepcopy(_board())
     agent = scene["agents"].get(f"{frame.get('chat')}/{(frame.get('agent') or {}).get('id')}") if frame.get("type") == "crew" else None
@@ -1050,7 +1066,8 @@ def _board() -> dict | None:
     board = scene.get("conductor")
     if board is None:
         return None
-    return {"type": "conductor", "chat": board["chat"], **{part: board[part] for part in PARTS},
+    return {"type": "conductor", **({"home": scene["home"], "computers": scene["computers"]} if scene.get("home") else {}),
+            "chat": board["chat"], **{part: board[part] for part in PARTS},
             "counts": {"needs": sum(not i["later"] for i in board["needs"]), "working": len(board["working"])}}
 
 
@@ -1139,6 +1156,76 @@ def _move(key: str, part: str, **change) -> None:
 def _refusal(action: str) -> JSONResponse | None:
     why = (scene.get("refuse") or {}).pop(action, None)
     return JSONResponse({"detail": why}, status_code=409) if why else None
+
+
+def _away() -> str:
+    """Why nothing can be asked of Conductor: it lives on another computer, which can't be reached. "" while it can."""
+    home = scene.get("home") or {}
+    return f"{home['name']} can't be reached right now, and Conductor is there." if scene.get("conductor") and not home.get("online", True) else ""
+
+
+@app.middleware("http")
+async def passed_on(request: Request, call_next):
+    """A computer that only shows the Conductor of another passes on what is asked about it, and says so when it can't. It can
+    still let go of that one by itself."""
+    path = request.url.path
+    if why := _away():
+        chat = scene["conductor"]["chat"]
+        about = path == "/conductor" or path.startswith(("/conductor/", f"/chats/{chat}/")) or (
+            path == "/history" and request.query_params.get("chat") == chat)
+        if about and (request.method, path) != ("DELETE", f"/conductor/computers/{scene['machine']}"):
+            return JSONResponse({"detail": why}, status_code=503)
+    return await call_next(request)
+
+
+@app.get("/pairing")
+async def pairing() -> dict:
+    """The pairing code's addresses. The ones a test reaches it at are this computer's own, which no other could use."""
+    name = scene.get("name") or "computer"
+    return {"url": f"https://{name.lower().replace(' ', '-')}.example", "local": "http://192.0.2.7:8787", "name": name, "port": 8787, **(scene.get("pairing") or {})}
+
+
+@app.get("/conductor/computers")
+async def conductor_computers() -> JSONResponse:
+    return JSONResponse({"home": scene["home"], "computers": scene["computers"]}) if scene.get("home") else not_found()
+
+
+@app.post("/conductor/computers")
+async def conductor_link(request: Request) -> JSONResponse:
+    """Another computer, which the scene calls "joins", under the name the app gives it."""
+    body = await request.json()
+    frames.append({"type": "_conductor_link", **body})
+    if not scene.get("home"):
+        return not_found()
+    await asyncio.sleep(HOLD)
+    if refused := _refusal("link"):
+        return refused
+    added = {"machine": "m-other", "name": "", "places": 0, "decisions": 0, "jobs": 0, "questions": 0, **scene["joins"]}
+    added["name"] = body.get("name") or added["name"]
+    here = {k: scene["home"][k] for k in ("machine", "name")}
+    scene["computers"] = [*(scene["computers"] or [{**here, "home": True, "online": True, "trouble": "", "places": len(scene["places"])}]),
+                          {"machine": added["machine"], "name": added["name"], "home": False, "online": True, "trouble": "", "places": added["places"]}]
+    _touch()
+    return JSONResponse({"computers": scene["computers"], "added": added})
+
+
+@app.delete("/conductor/computers/{machine}")
+async def conductor_unlink(machine: str) -> JSONResponse:
+    frames.append({"type": "_conductor_unlink", "machine": machine})
+    if refused := _refusal("unlink"):
+        return refused
+    left = [c for c in scene["computers"] if c["machine"] != machine]
+    if len(left) == len(scene["computers"]):
+        return not_found()
+    scene["computers"] = left if len(left) > 1 else []
+    if machine == scene["machine"] and not scene["home"].get("here"):  # let go by itself: its own again
+        scene["home"] = {"machine": machine, "name": scene["name"], "here": True, "online": True}
+        scene["computers"] = []
+    if not scene["computers"]:  # the only one again: nothing says whose it is
+        for item in (item for part in PARTS for item in scene["conductor"][part]):
+            item.update(machine="", computer="", away=False)
+    _touch()
+    return JSONResponse({"computers": scene["computers"]})
 
 
 @app.get("/conductor")
@@ -1457,48 +1544,56 @@ async def _branch(websocket: WebSocket, msg: dict) -> None:
     await _send_all({"type": "done", "chat": new["chat"], "text": reply, "error": "", "busy": False, "duration_ms": 900})
 
 
+def _hello() -> dict:
+    """What an app is told when it connects."""
+    crews = scene.get("agents") or {}
+    chats_now = [{**c, "crew": [a for key, a in crews.items() if key.startswith(f"{c.get('chat')}/") and not a.get("gone")]} if crews else c
+                 for c in scene["chats"]]
+    hello = {"type": "hello", "chats": chats_now, "update": scene.get("update"), "server_update": scene.get("server_update"),
+             "projects": [_counted(p) for p in _live()]}
+    if scene.get("shell"):
+        hello["shell"] = True
+    if scene.get("goal"):
+        hello["goal"] = True
+    if scene.get("read_aloud"):
+        hello["read_aloud"] = True
+    if scene.get("compact"):
+        hello["compact"] = True
+    if scene.get("phone_actions"):
+        hello["phone_actions"] = True
+    if scene.get("voice_on") is not None:
+        hello["voice_on"] = scene["voice_on"]
+    if scene.get("voice_warm") is not None:
+        hello["voice_warm"] = scene["voice_warm"]
+    if scene.get("voice_mode"):
+        hello["voice_mode"] = True
+    if scene.get("voice_setup"):
+        hello["voice_setup"] = True
+    if scene.get("transcribe") is not None:
+        hello["transcribe"] = scene["transcribe"]
+    if scene.get("protocol", PROTOCOL) is not None:
+        hello["protocol"] = scene.get("protocol", PROTOCOL)
+    if scene.get("conductor") is not None:
+        hello["conductor"] = _board()
+    for key in ("name", "machine", "continue"):
+        if scene.get(key):
+            hello[key] = scene[key]
+    return hello
+
+
 @app.websocket("/ws")
 async def ws(websocket: WebSocket) -> None:
     await websocket.accept()
     sockets.add(websocket)
     try:
-        crews = scene.get("agents") or {}
-        chats_now = [{**c, "crew": [a for key, a in crews.items() if key.startswith(f"{c.get('chat')}/") and not a.get("gone")]} if crews else c
-                     for c in scene["chats"]]
-        hello = {"type": "hello", "chats": chats_now, "update": scene.get("update"), "server_update": scene.get("server_update"),
-                 "projects": [_counted(p) for p in _live()]}
-        if scene.get("shell"):
-            hello["shell"] = True
-        if scene.get("goal"):
-            hello["goal"] = True
-        if scene.get("read_aloud"):
-            hello["read_aloud"] = True
-        if scene.get("compact"):
-            hello["compact"] = True
-        if scene.get("phone_actions"):
-            hello["phone_actions"] = True
-        if scene.get("voice_on") is not None:
-            hello["voice_on"] = scene["voice_on"]
-        if scene.get("voice_warm") is not None:
-            hello["voice_warm"] = scene["voice_warm"]
-        if scene.get("voice_mode"):
-            hello["voice_mode"] = True
-        if scene.get("voice_setup"):
-            hello["voice_setup"] = True
-        if scene.get("transcribe") is not None:
-            hello["transcribe"] = scene["transcribe"]
-        if scene.get("protocol", PROTOCOL) is not None:
-            hello["protocol"] = scene.get("protocol", PROTOCOL)
-        if scene.get("conductor") is not None:
-            hello["conductor"] = _board()
-        for key in ("name", "machine", "continue"):
-            if scene.get(key):
-                hello[key] = scene[key]
-        await websocket.send_json(hello)
+        await websocket.send_json(_hello())
         while True:
             msg = await websocket.receive_json()
             if msg.get("type") != "ping":
                 frames.append(msg)
+            if (why := _away()) and msg.get("chat") == scene["conductor"]["chat"]:
+                await websocket.send_json({"type": "error", "chat": msg["chat"], "text": why})
+                continue
             if msg.get("type") == "rename":
                 await _rename(msg)
             elif msg.get("type") == "branch":
