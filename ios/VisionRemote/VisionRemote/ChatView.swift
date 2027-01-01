@@ -729,7 +729,11 @@ struct ChatView: View {
             }
         case "projects": showScouts()
         case "chat":
-            if let id = url.pathComponents.dropFirst().first { client.open(notifiedChat: id) }
+            if let id = url.pathComponents.dropFirst().first {
+                let machine = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "machine" }?.value
+                client.open(notifiedChat: id, machine: machine)
+                ThreadsLiveActivity.shared.read(chat: id)   // it may have been the Lock Screen card that was tapped
+            }
         case "chats": showChats = true
         default: break
         }

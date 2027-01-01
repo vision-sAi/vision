@@ -186,6 +186,8 @@ Every computer needs a Vision new enough for this. With an older one nothing is 
   microphone active in the background so later turns can be spoken too, and shows Pip, a waveform
   while it hears you, a speaker while Vision talks, a call timer, and mute and hang-up.
   Force-quitting the app ends iOS background audio.
+- A chat that works for a while has a card of its own on the Lock Screen and in the Dynamic Island: its name and a
+  clock, "Needs you" with the question, and its reply when it is done. It comes and changes with the app shut too.
 - When Vision asks a question, a form appears; Skip lets it carry on without answers.
 - Menu: new conversation, earlier conversations (for the active provider), model + effort, settings.
 - **Conductor**, on top of the drawer, is the one chat that runs the rest (computers with a Vision new enough to have

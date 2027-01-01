@@ -18,112 +18,258 @@ struct VisionActivityBundle: WidgetBundle {
     }
 }
 
-/// The project threads at a glance: on the Lock Screen, the counts and the first few by name with where each
-/// stands; in the Dynamic Island, a mark and a count (orange when something needs you), the names when held.
+/// The chats at work, and what came of them. One chat has the card to itself: its name, how long it has been at it, what it
+/// asks, and its reply when it is done. Several are a line each. In the Dynamic Island, Vision's scout and the time or the
+/// count (orange when something needs you), the rest when held.
 struct VisionThreadsLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: VisionThreadsAttributes.self) { context in
-            LockScreenThreads(state: context.state)
+            LockScreenChats(state: context.state, machine: context.attributes.machine)
                 .activityBackgroundTint(VisionPalette.backdrop.opacity(0.92))
                 .activitySystemActionForegroundColor(VisionPalette.glow)
         } dynamicIsland: { context in
             let state = context.state
+            let rows = state.shownRows
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("Threads", systemImage: "square.stack.3d.up.fill")
-                        .font(.headline)
-                        .foregroundStyle(VisionPalette.glow)
-                        .padding(.leading, 4)
+                    HStack(spacing: 8) {
+                        ChatsFace(state: state, rows: rows, width: 30)
+                        Text("Vision").font(.headline)
+                    }
+                    .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(state.shortHeadline)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.trailing, 4)
+                    Group {
+                        if rows.count == 1 { ChatStatus(row: rows[0]) } else { Text(state.brief).foregroundStyle(.secondary) }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .padding(.top, 5)   // level with the name across from it
+                    .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    ThreadRows(rows: Array(state.shownRows.prefix(3)))
-                        .padding(.horizontal, 4)
+                    Group {
+                        if let row = rows.first, rows.count == 1 {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(row.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                ChatWords(row: row, lines: 3)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            ChatRows(rows: Array(rows.prefix(3)), machine: context.attributes.machine)
+                        }
+                    }
+                    .padding(.horizontal, 4)
                 }
             } compactLeading: {
-                Image(systemName: "square.stack.3d.up.fill")
-                    .foregroundStyle(state.needsYou > 0 ? Color.orange : VisionPalette.glow)
+                ChatsFace(state: state, rows: rows, width: 24)
             } compactTrailing: {
-                Text(state.needsYou > 0 ? "\(state.needsYou)!" : "\(state.working)")
-                    .font(.caption.weight(.bold))
-                    .monospacedDigit()
-                    .foregroundStyle(state.needsYou > 0 ? Color.orange : VisionPalette.glow)
+                ChatsMark(state: state, rows: rows, timer: true)
             } minimal: {
-                Image(systemName: "square.stack.3d.up.fill")
-                    .foregroundStyle(state.needsYou > 0 ? Color.orange : VisionPalette.glow)
+                ChatsMark(state: state, rows: rows, timer: false)
             }
             .keylineTint(VisionPalette.glow)
+            .widgetURL(chatLink(rows, context.attributes.machine))
         }
     }
 }
 
-private struct LockScreenThreads: View {
+/// Where a tap on the card goes: the first chat on it.
+private func chatLink(_ rows: [VisionThreadsAttributes.Row], _ machine: String?) -> URL {
+    rows.first?.chat.map { GlanceLink.chat($0, machine: machine) } ?? GlanceLink.chats
+}
+
+private struct LockScreenChats: View {
     var state: VisionThreadsAttributes.ContentState
+    var machine: String?
 
     var body: some View {
+        let rows = state.shownRows
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Threads", systemImage: "square.stack.3d.up.fill")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Spacer()
-                ViewThatFits(in: .horizontal) {
-                    Text(state.headline)
-                    Text(state.shortHeadline)
+            if let row = rows.first, rows.count == 1 {
+                HStack(spacing: 10) {
+                    ChatsFace(state: state, rows: rows, width: 28)
+                    Text(row.title).font(.headline).foregroundStyle(.white).lineLimit(1)
+                    Spacer(minLength: 8)
+                    ChatStatus(row: row).font(.subheadline.weight(.medium)).lineLimit(1).layoutPriority(1)
                 }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(state.needsYou > 0 ? Color.orange : VisionPalette.glow)
-                .lineLimit(1)
+                ChatWords(row: row, lines: 4)
+            } else {
+                HStack(spacing: 10) {
+                    ChatsFace(state: state, rows: rows, width: 28)
+                    Text("Vision").font(.headline).foregroundStyle(.white)
+                    Spacer(minLength: 8)
+                    Text(state.headline)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(state.needsYou > 0 ? Color.orange : VisionPalette.glow)
+                        .lineLimit(1)
+                }
+                ChatRows(rows: rows, machine: machine)
             }
-            ThreadRows(rows: state.shownRows)
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .widgetURL(chatLink(rows, machine))
     }
 }
 
-/// One line per thread: a dot in its state's colour, its name, and where it stands.
-private struct ThreadRows: View {
+/// Vision's scout as things stand: thinking, curious when it needs you, pleased when it is done.
+private struct ChatsFace: View {
+    var state: VisionThreadsAttributes.ContentState
     var rows: [VisionThreadsAttributes.Row]
+    var width: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 8) {
-                    Circle().fill(Self.color(row.state)).frame(width: 7, height: 7)
-                    Text(row.title)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Text(Self.label(row.state))
-                        .foregroundStyle(Self.color(row.state))
+        VisionFace(mood: mood, width: width, animated: false)
+    }
+
+    private var mood: VisionFaceMood {
+        if state.needsYou > 0 { return .listening }
+        if state.working > 0 { return .thinking }
+        return rows.first?.state == "failed" ? .error : .speaking
+    }
+}
+
+/// The island's other end: a mark when something needs you or is over, else the time (one chat) or how many.
+private struct ChatsMark: View {
+    var state: VisionThreadsAttributes.ContentState
+    var rows: [VisionThreadsAttributes.Row]
+    var timer: Bool
+
+    var body: some View {
+        Group {
+            if state.needsYou > 0 {
+                Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange)
+            } else if state.working > 0 {
+                if timer, state.working == 1, let started = rows.first(where: { !$0.finished })?.started {
+                    CallTimer(startedAt: started).minimumScaleFactor(0.6).frame(width: 40).foregroundStyle(VisionPalette.glow)
+                } else if state.working > 1 {
+                    Text("\(state.working)").monospacedDigit().foregroundStyle(VisionPalette.glow)
+                } else {
+                    Image(systemName: "ellipsis").foregroundStyle(VisionPalette.glow)
                 }
-                .font(.subheadline)
+            } else {
+                let failed = rows.first?.state == "failed"
+                Image(systemName: failed ? "exclamationmark.triangle.fill" : "checkmark").foregroundStyle(failed ? VisionPalette.trouble : .green)
+            }
+        }
+        .font(.caption.weight(.bold))
+    }
+}
+
+/// How a chat stands, in a word or a running clock.
+private struct ChatStatus: View {
+    var row: VisionThreadsAttributes.Row
+
+    var body: some View {
+        switch row.state {
+        case "done": Label("Done", systemImage: "checkmark").labelStyle(.tight).foregroundStyle(.green)
+        case "failed": Label("Stopped", systemImage: "exclamationmark.triangle.fill").labelStyle(.tight).foregroundStyle(VisionPalette.trouble)
+        case "waiting_on_you": Text("Needs you").foregroundStyle(.orange)
+        case "ready_for_review": Text("To review").foregroundStyle(.green)
+        case "landing": Text("Landing").foregroundStyle(VisionPalette.glow)
+        default:
+            if let started = row.started {
+                CallTimer(startedAt: started).frame(maxWidth: 64, alignment: .trailing).foregroundStyle(VisionPalette.glow)
+            } else {
+                Text("Working").foregroundStyle(VisionPalette.glow)
             }
         }
     }
+}
 
-    static func label(_ state: String) -> String {
-        switch state {
-        case "waiting_on_you": return "Needs you"
-        case "working": return "Working"
-        case "landing": return "Landing"
-        case "ready_for_review": return "To review"
-        default: return state
+private struct TightLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.imageScale(.small)
+            configuration.title
+        }
+    }
+}
+
+private extension LabelStyle where Self == TightLabelStyle {
+    static var tight: TightLabelStyle { .init() }
+}
+
+/// Under a chat's name: its reply or its question in up to `lines`, or what it is doing.
+private struct ChatWords: View {
+    var row: VisionThreadsAttributes.Row
+    var lines: Int
+
+    var body: some View {
+        if let text = row.text, !text.isEmpty {
+            FittedReply(text: text, more: row.more ?? false, lines: lines)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.86))
+        } else if !row.finished {
+            Text(doing).font(.subheadline).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+        }
+    }
+
+    private var doing: String {
+        if row.state == "waiting_on_you" { return "It's waiting on you" }
+        guard let agents = row.agents, agents > 0 else { return "Working on it" }
+        return agents == 1 ? "An agent is at work" : "\(agents) agents are at work"
+    }
+}
+
+/// A reply in the room there is: as many whole sentences as fit, so it stops where a sentence does and not in the middle of a
+/// word. One whose first sentence alone is too long is cut with an ellipsis.
+private struct FittedReply: View {
+    var text: String
+    var more: Bool
+    var lines: Int
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            ForEach(Self.beginnings(of: text, more: more), id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
+            Text(text).lineLimit(lines)
+        }
+        .frame(maxWidth: .infinity, maxHeight: CGFloat(lines) * 20.5, alignment: .topLeading)
+    }
+
+    /// The whole of it, then with a sentence less each time.
+    static func beginnings(of text: String, more: Bool) -> [String] {
+        var ends: [String.Index] = []
+        text.enumerateSubstrings(in: text.startIndex..., options: [.bySentences, .substringNotRequired]) { _, range, _, _ in ends.append(range.upperBound) }
+        let whole = text.trimmingCharacters(in: .whitespaces)
+        return ends.reversed().map { text[..<$0].trimmingCharacters(in: .whitespaces) }
+            .map { $0 == whole && !more || $0.hasSuffix("…") ? $0 : $0 + " …" }
+    }
+}
+
+/// One line per chat: a dot in its state's colour, its name, and where it stands; with two, what it says as well.
+private struct ChatRows: View {
+    var rows: [VisionThreadsAttributes.Row]
+    var machine: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: rows.count > 2 ? 4 : 6) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                Link(destination: row.chat.map { GlanceLink.chat($0, machine: machine) } ?? GlanceLink.chats) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 8) {
+                            Circle().fill(Self.color(row.state)).frame(width: 7, height: 7)
+                            Text(row.title).foregroundStyle(.white).lineLimit(1)
+                            Spacer(minLength: 8)
+                            ChatStatus(row: row).lineLimit(1).layoutPriority(1)
+                        }
+                        .font(.subheadline)
+                        if rows.count <= 2, let text = row.text, !text.isEmpty {
+                            Text(text).font(.footnote).foregroundStyle(.white.opacity(0.7)).lineLimit(1).padding(.leading, 15)
+                        }
+                    }
+                }
+            }
         }
     }
 
     static func color(_ state: String) -> Color {
         switch state {
         case "waiting_on_you": return .orange
-        case "working", "landing": return VisionPalette.glow
-        case "ready_for_review": return .green
-        default: return .secondary
+        case "done", "ready_for_review": return .green
+        case "failed": return VisionPalette.trouble
+        default: return VisionPalette.glow
         }
     }
 }

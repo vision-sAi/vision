@@ -56,7 +56,7 @@ object WidgetStore {
         return Glimpse(data, problem ?: if (data == null) Problem.Offline else null, System.currentTimeMillis())
     }
 
-    /** Ask the computer, and draw the widgets and the threads' card with what it says. */
+    /** Ask the computer, and draw the widgets and the chats' card with what it says. */
     suspend fun refresh(context: Context) {
         val pairing = Pairings(context).current
         val prefs = prefs(context)
@@ -79,7 +79,7 @@ object WidgetStore {
         val now = read(context)
         kept(context).value = now
         for (widget in WIDGETS) widget.updateAll(context)
-        if (problem == null && now.data != null) ThreadsCard.follow(context, now.data.threads)
+        if (problem == null && now.data != null) ThreadsCard.follow(context, now.data.card ?: now.data.threads)
         if (problem == Problem.NotPaired) ThreadsCard.show(context, null)
     }
 

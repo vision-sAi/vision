@@ -36,7 +36,7 @@ actor PushRelay {
     }
 
     /// The tokens Apple has given this phone, newest last: "device" (notifications), "start" and "card" (the
-    /// threads' Lock Screen card). The relay holds the whole list, replaced each time it changes.
+    /// chats' Lock Screen card). The relay holds the whole list, replaced each time it changes.
     private var held = (UserDefaults.standard.dictionary(forKey: Keys.held) as? [String: [String]]) ?? [:]
     private var accepted = UserDefaults.standard.stringArray(forKey: Keys.accepted) ?? []
     /// The last call in line: one at a time, so two tokens arriving together make one sign-up, and their

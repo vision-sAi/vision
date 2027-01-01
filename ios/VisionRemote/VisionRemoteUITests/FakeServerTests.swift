@@ -2841,44 +2841,86 @@ final class FakeServerTests: XCTestCase {
         }
     }
 
-    /// Threads working on the machine put a card on the Lock Screen: the counts, and each thread by name with where
-    /// it stands. Pulled down over the Home Screen, the card is there to read with the app in the background.
-    func testWorkingThreadsPutACardOnTheLockScreen() throws {
+    /// A chat at work puts a card on the Lock Screen: its name and clock, what it asks when it needs you, and its reply once
+    /// it is done, ending with a whole sentence. Pulled down over the Home Screen, the card is there to read with the app in
+    /// the background.
+    func testAChatAtWorkPutsACardOnTheLockScreenThatEndsWithItsReply() throws {
         try call("_scene", ["chats": []])
         let app = launch()
         XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 2)   // connected
-        try call("_push", ["type": "threads_live", "state": [
-            "rows": [["title": "Storage", "state": "waiting_on_you"], ["title": "Write the guide", "state": "working"],
-                     ["title": "Login page", "state": "ready_for_review"]],
-            "working": 1, "needsYou": 1, "ready": 1,
-        ]])
-        Thread.sleep(forTimeInterval: 2)
-        XCUIDevice.shared.press(.home)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.001))
-        top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)))
-        let card = springboard.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Storage'")).firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 10), "the card names the thread waiting on you")
-        XCTAssertTrue(springboard.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Needs you'")).firstMatch.exists)
-        XCTAssertTrue(springboard.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '1 working · 1 needs you'")).firstMatch.exists)
-        let png = XCUIScreen.main.screenshot().pngRepresentation
-        if let dir = ProcessInfo.processInfo.environment["SHOT_DIR"] {
-            try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("threads-card.png"))
+        func says(_ words: String) -> XCUIElement {
+            springboard.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
         }
+        /// The card as it is now, on the Lock Screen with the app away; back in the app after.
+        func card(_ rows: [[String: Any]], working: Int = 0, needsYou: Int = 0, open: Bool = true, shot name: String, _ check: () -> Void) throws {
+            try call("_push", ["type": "threads_live", "state": [
+                "rows": rows, "working": working, "needsYou": needsYou, "ready": 0, "open": open,
+            ]])
+            Thread.sleep(forTimeInterval: 2)
+            XCUIDevice.shared.press(.home)
+            if !app.wait(for: .runningBackground, timeout: 8) { XCUIDevice.shared.press(.home) }
+            Thread.sleep(forTimeInterval: 3)
+            save("island-" + name)
+            if open {   // held, the Dynamic Island opens up to the same words
+                springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).press(forDuration: 1.2)
+                Thread.sleep(forTimeInterval: 1)
+                save("held-" + name)
+                XCUIDevice.shared.press(.home)
+                Thread.sleep(forTimeInterval: 1)
+            }
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.001))
+                .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)))
+            Thread.sleep(forTimeInterval: 1.5)
+            check()
+            save("card-" + name)
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99))
+                .press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+            app.activate()
+            Thread.sleep(forTimeInterval: 2)
+        }
+        func save(_ name: String) {
+            guard let dir = ProcessInfo.processInfo.environment["SHOT_DIR"] else { return }
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+        }
+        let since = Date.now.timeIntervalSince1970 - 134
+        let login: [String: Any] = ["title": "Fix the login loop", "state": "working", "chat": "l1", "since": since, "agents": 2]
+        let reply = "The login loop is fixed. The session cookie was being written before the redirect, so every sign-in came back signed "
+            + "out. I moved it after the redirect and added a test that signs in twice. All 212 tests pass. Nothing is committed yet: say the "
+            + "word and I'll open a pull request with the change and a short note on how it happened."
 
-        // None left running: the card ends (it lingers as "All done" on the Lock Screen for a while).
-        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
-            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
-        app.activate()
-        Thread.sleep(forTimeInterval: 2)
-        try call("_push", ["type": "threads_live", "state": [
-            "rows": [["title": "Login page", "state": "ready_for_review"]], "working": 0, "needsYou": 0, "ready": 1,
-        ]])
-        Thread.sleep(forTimeInterval: 2)
-        XCUIDevice.shared.press(.home)
-        top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)))
-        XCTAssertTrue(springboard.staticTexts.matching(NSPredicate(format: "label CONTAINS 'All done'")).firstMatch.waitForExistence(timeout: 10))
+        try card([login], working: 1, shot: "working") {
+            XCTAssertTrue(says("Fix the login loop").waitForExistence(timeout: 10), "the card names the chat")
+            XCTAssertTrue(says("2 agents are at work").exists)
+        }
+        try card([login.merging(["state": "waiting_on_you", "text": "Should the old sessions be signed out as well?"]) { $1 }],
+                 needsYou: 1, shot: "needs-you") {
+            XCTAssertTrue(says("Needs you").waitForExistence(timeout: 10))
+            XCTAssertTrue(says("Should the old sessions be signed out").exists)
+        }
+        try card([login,
+                  ["title": "Weekend in Lisbon", "state": "done", "chat": "l2", "text": "Two good options, both near Alfama and under budget.", "more": true]],
+                 working: 1, shot: "two") {
+            XCTAssertTrue(says("1 working").waitForExistence(timeout: 10))
+            XCTAssertTrue(says("Two good options").exists)
+        }
+        try card([login.merging(["state": "waiting_on_you", "text": "Should the old sessions be signed out as well?"]) { $1 },
+                  ["title": "Back up the photo library", "state": "working", "chat": "l3", "since": since - 4000],
+                  ["title": "Weekend in Lisbon", "state": "done", "chat": "l2", "text": "Two good options.", "more": false],
+                  ["title": "Check the router's logs", "state": "failed", "chat": "l4", "text": "Out of usage until 3 PM.", "more": false]],
+                 working: 1, needsYou: 1, shot: "several") {
+            XCTAssertTrue(says("1 needs you · 1 working").waitForExistence(timeout: 10))
+        }
+        try card([["title": "Fix the login loop", "state": "done", "chat": "l1", "text": reply, "more": false]], shot: "done") {
+            XCTAssertTrue(says("The login loop is fixed.").waitForExistence(timeout: 10), "the reply is on the card")
+            let shown = says("The login loop is fixed.").label
+            XCTAssertTrue(shown.hasSuffix(". …") || shown == reply, "cut where a sentence ends, not inside one: \(shown)")
+        }
+        // Over: the card ends with the reply on it, and stays on the Lock Screen for a while.
+        try card([["title": "Fix the login loop", "state": "done", "chat": "l1", "text": "It was the cookie.", "more": false]], open: false, shot: "over") {
+            XCTAssertTrue(says("It was the cookie.").waitForExistence(timeout: 10))
+        }
     }
 
     /// Away while one reply ended and the next began: back in the app, each reply sits under its own message.

@@ -107,7 +107,10 @@ enum GlanceLink {
     static let projects = URL(string: "vision://projects")!
     static let chats = URL(string: "vision://chats")!
     static func project(_ id: String) -> URL { URL(string: "vision://project/\(id)") ?? projects }
-    static func chat(_ id: String) -> URL { URL(string: "vision://chat/\(id)") ?? chats }
+    /// `machine`: the computer it is on, switched to when it isn't the one in use.
+    static func chat(_ id: String, machine: String? = nil) -> URL {
+        URL(string: "vision://chat/\(id)" + (machine.map { "?machine=\($0)" } ?? "")) ?? chats
+    }
 }
 
 enum GlanceError: Error {
