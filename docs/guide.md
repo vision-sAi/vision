@@ -973,11 +973,20 @@ you, watchers and goals, scouts, Conductor, and long replies: one that took 20 s
 waiting chat waits before the phone is told (else `[push] ask_after`), whether those break through a Focus (Time
 Sensitive), whether the words show on the Lock Screen (hidden, the buttons go too), quiet hours (delivered silently,
 or held and sent when they end, reminders and watches too, waiting chats let through or not; held ones are kept in `push_held.json`
-beside the phones, so a restart in the night loses none, and any held over a day are dropped), the threads' Lock Screen card, and, with
+beside the phones, so a restart in the night loses none, and any held over a day are dropped), the chats' Lock Screen card, and, with
 several computers paired, which of them may notify. The choices travel with the phone's push registration to
 every computer it is paired with (`prefs` in `POST /push/register`, kept in `push_devices.json`), which sends
 accordingly; a computer on an older Vision ignores them. How loud a notification is travels sealed and the
 phone's notification extension applies it, since the relay rebuilds what Apple carries.
+
+A chat that has been at work for 20 seconds puts a **card** on the iPhone's Lock Screen and in its Dynamic Island (a
+Live Activity): its name and how long it has been at it, how many agents it has at work, "Needs you" with the question
+when it asks one, and the reply when it is done, cut at the end of a sentence where not all of it fits. A tap opens the
+chat; several at once are a line each. Finished, it stays in the Dynamic Island for three minutes and on the Lock Screen
+for fifteen. It follows every chat on the computer, a terminal's and Conductor's too, with the app shut as well where
+notifications are set up; scheduled prompts aren't on it, as they have a notification of their own. The names and the
+words travel sealed, like a notification's. With **Show what it says** off in Settings › Notifications it says only how things
+stand, and **Chats on the Lock Screen** there turns it off.
 
 The app has Home Screen and Lock Screen widgets. **Projects** shows how many project threads are working
 or ready to review, and (medium size) the first few by name, each a tap away from its project; on the Lock Screen

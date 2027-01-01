@@ -3012,7 +3012,7 @@ class Hub:
     update_how: str | None = None
     # An app's Update button (selfupdate.Upgrade), made in __init__; None on a hub made without it.
     upgrade = None
-    # The threads' Lock Screen card (liveactivity.Feed), made in __init__; None on a hub made without it.
+    # The chats' Lock Screen card (liveactivity.Feed), made in __init__; None on a hub made without it.
     live = None
     conductor = None  # the one chat that runs the rest (vision/conductor.py); None when it is turned off
 
@@ -3096,9 +3096,9 @@ class Hub:
         from vision.projects import set_default_rules
 
         set_default_rules(getattr(cfg.brain, "scout_rules", None))  # every scout's defaults, from Settings
-        from vision.liveactivity import Feed
+        from vision.liveactivity import Board, Feed
 
-        self.live = Feed(lambda: self.cfg.push, log=self.log)  # the threads' Lock Screen card
+        self.live = Feed(lambda: self.cfg.push, log=self.log, board=Board(self))  # the chats' Lock Screen card
         from vision.sleepwatch import SleepWatch
 
         self.sleep = SleepWatch()  # when this computer was suspended: agents and replies pause with it
@@ -4247,7 +4247,7 @@ class Hub:
             "protocol": PROTOCOL,
             "update": self.update_how,
             "server_update": self.upgrade.status() if self.upgrade else None,  # POST /update: an app offers Update only when not None
-            "threads_live": self.live and self.live.last,  # the Lock Screen card as it stands; None before any thread changed
+            "threads_live": self.live and self.live.last,  # the Lock Screen card as it stands; None before there was one
             "name": machine_name(),
             "machine": machine_id(),  # this install's id: a phone paired with several computers tells them apart by it
             "continue": True,  # POST /chats/continue and /chats/{id}/note: an app offers Continue on… only then
@@ -4312,8 +4312,8 @@ class Hub:
     GLANCE_USAGE_S = 300  # the widgets' usage is read again after this long (each read is a CLI call per provider)
 
     def glance(self) -> dict:
-        """What the phone's Home Screen widgets show (GET /widgets), in one small answer: the project threads
-        as the Lock Screen card counts them, each shown row with its project so a tap opens it; each provider's
+        """What the phone's Home Screen widgets show (GET /widgets), in one small answer: the project threads,
+        counted, each shown row with its project so a tap opens it; each provider's
         usage windows (providers that can't say are left out); and the next reminder or task to run. Called
         from the executor: the first usage read of a while runs the providers' CLIs."""
         from vision.liveactivity import ROWS, SHOWN, summary
@@ -4347,6 +4347,7 @@ class Hub:
             "at": now,
             "threads": {"working": counts["working"], "needsYou": counts["needsYou"], "ready": counts["ready"],
                         "rows": rows, "projects": len(self.projects.list())},
+            "card": self.live and self.live.last,  # the chats at work (liveactivity.py), for Android's card with the app shut
             "usage": cached[1],
             "usage_at": cached[0],
             "next": upcoming[0] if upcoming else None,
@@ -4736,10 +4737,6 @@ class Hub:
     def thread_changed(self, pid: str, thread: dict) -> None:
         self.post({"type": "thread", "project": pid, "thread": thread_view(thread, full=False)})
         self.refresh_mood(pid)
-        # The Lock Screen card (liveactivity.py): to the phones when what it shows changed, and to Apple.
-        state = self.live and self.live.changed([t for pt in list(self.threads.values()) for t in pt.list()])
-        if state is not None:
-            self.post({"type": "threads_live", "state": state})
 
     def thread_stopped(self, pid: str, thread: dict) -> None:
         """A thread stopped (called from its worker's thread): a push by the project's notify setting
@@ -5170,6 +5167,8 @@ class Hub:
             # turned on); the app hides it while it is open on the phone.
             chat = self.chats.get(ev["chat"])
             self.push(getattr(chat, "title", "") or "Vision", ev.get("text") or "Done.", ev["chat"], kind="reply")
+        if self.live is not None:
+            self.live.heard(ev)  # the Lock Screen card follows the chats (liveactivity.py)
         if self.loop and self.events:
             self.loop.call_soon_threadsafe(self.events.put_nowait, ev)
         if self.conductor is not None:
@@ -5853,6 +5852,8 @@ def create_app(hub: Hub) -> FastAPI:
         asyncio.create_task(hub._watch_moods())
         asyncio.create_task(hub._watch_voice_idle())
         asyncio.create_task(hub._watch_asks())
+        if hub.live is not None:
+            asyncio.create_task(hub.live.follow(lambda state: hub.post({"type": "threads_live", "state": state}), lambda: len(hub.clients)))
         asyncio.create_task(hub._watch_watches())
         asyncio.create_task(hub._watch_carries())
         for chat, turns in hub._resume:
@@ -7613,15 +7614,23 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.post("/push/activity", dependencies=[Depends(bearer)])
     async def push_activity(body: dict) -> dict:
-        """A Live Activity token from the app, for the threads' Lock Screen card (liveactivity.py):
+        """A Live Activity token from the app, for the chats' Lock Screen card (liveactivity.py):
         {kind: "start" | "card", token (hex), sandbox?, key?, relay? ({url, secret})}."""
         from vision import liveactivity
 
         try:
-            liveactivity.register(body)
+            new = liveactivity.register(body)
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e))
+        if new and body["kind"] == "card" and hub.live is not None:
+            threading.Thread(target=hub.live.greet, args=(str(body["token"]).strip().lower(),), daemon=True, name="live-activity").start()
         return {"ok": True}
+
+    @app.delete("/push/activity/{token}", dependencies=[Depends(bearer)])
+    async def push_activity_off(token: str) -> dict:
+        from vision import liveactivity
+
+        return {"ok": liveactivity.unregister(token)}
 
     @app.delete("/push/register/{token}", dependencies=[Depends(bearer)])
     async def push_unregister(token: str) -> dict:

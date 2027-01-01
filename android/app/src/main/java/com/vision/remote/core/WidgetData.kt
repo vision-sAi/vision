@@ -10,7 +10,7 @@ import java.util.Locale
 
 // What shows outside the app: the Home Screen widgets and the card that follows a project's threads.
 
-/** Where the projects' threads stand: the counts, and the first few by name. */
+/** Where the chats at work stand (or, for the Projects widget, the projects' threads): the counts, and the first few by name. */
 data class ThreadSummary(val rows: List<Row>, val working: Int, val needsYou: Int, val ready: Int, val projects: Int = 0) {
     data class Row(val title: String, val state: String, val project: String = "", val projectTitle: String = "") {
         val says: String
@@ -18,6 +18,8 @@ data class ThreadSummary(val rows: List<Row>, val working: Int, val needsYou: In
                 "waiting_on_you" -> "Needs you"
                 "ready_for_review" -> "To review"
                 "landing" -> "Landing"
+                "done" -> "Done"
+                "failed" -> "Stopped"
                 else -> "Working"
             }
     }
@@ -49,6 +51,7 @@ data class WidgetData(
     val at: Double, val threads: ThreadSummary, val usage: List<Usage>, val upcoming: List<Next>,
     val chats: List<Chat>?, val computer: Computer?,  // null from a Vision older than those widgets
     val scouts: List<Scout>,
+    val card: ThreadSummary? = null,  // the chats at work, for ThreadsCard; null while there are none, and from an older Vision
 ) {
     data class Usage(val label: String, val windows: List<UsageCard.Window>)
     data class Next(val title: String, val reminder: Boolean, val at: Double)
@@ -77,6 +80,7 @@ data class WidgetData(
             o.objects("scouts").mapNotNull { s ->
                 s.string("id")?.let { Scout(it, s.string("title")?.ifEmpty { null } ?: s.string("name").orEmpty(), Look.from(s), s.string("mood").orEmpty(), s.int("needs") ?: 0, s.string("line").orEmpty()) }
             },
+            o.obj("card")?.let(ThreadSummary::from),
         )
     }
 }

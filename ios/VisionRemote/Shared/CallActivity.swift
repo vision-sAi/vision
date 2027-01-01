@@ -71,16 +71,29 @@ struct EndCallIntent: LiveActivityIntent {
     }
 }
 
-/// The project threads' card on the Lock Screen and in the Dynamic Island: how many are working and how
-/// many need you, with the first few by name. The machine works out what it shows (vision/liveactivity.py)
-/// and starts, changes and ends it through Apple, so it follows the threads with the app shut; while the
-/// app is open it keeps the card in step itself (ThreadsLiveActivity). Through Apple the names come sealed
+/// The chats' card on the Lock Screen and in the Dynamic Island: each chat that has been at work a while, by name,
+/// what it asks when it needs you, and its reply once it is finished. The machine works out what it shows
+/// (vision/liveactivity.py) and starts, changes and ends it through Apple, so it follows the chats with the app shut;
+/// while the app is open it keeps the card in step itself (ThreadsLiveActivity). Through Apple the rows come sealed
 /// (`enc`, opened with PushKey as the card is drawn), so only the counts pass readable.
+/// (Called what it was when it showed project threads only: a push starts the card by this name.)
 struct VisionThreadsAttributes: ActivityAttributes {
     struct Row: Codable, Hashable {
         var title: String
-        /// "waiting_on_you", "working", "landing" or "ready_for_review".
+        /// "waiting_on_you", "working", "done" or "failed"; of a project's threads (an older Vision) also "landing" and "ready_for_review".
         var state: String
+        /// The chat a tap opens; nil from an older Vision, as all that follows.
+        var chat: String?
+        /// Since when it is at work (seconds since 1970), for the timer.
+        var since: Double?
+        /// How many agents of its own are at work.
+        var agents: Int?
+        /// What it asks, its reply, or why it failed, as plain words; `more`: there is more of it in the app.
+        var text: String?
+        var more: Bool?
+
+        var finished: Bool { state == "done" || state == "failed" }
+        var started: Date? { since.map(Date.init(timeIntervalSince1970:)) }
     }
 
     struct ContentState: Codable, Hashable {
@@ -91,6 +104,10 @@ struct VisionThreadsAttributes: ActivityAttributes {
         var ready: Int
         /// The rows sealed for this phone: from a push, which carries them through Apple.
         var enc: String?
+        /// Whether the card stays up (finished, it does for a while); nil from an older Vision.
+        var open: Bool?
+        /// When the card that ends now leaves the Lock Screen (seconds since 1970).
+        var until: Double?
 
         /// What the card lists: the rows, or the sealed ones opened; none when they can't be (a phone that
         /// has since re-paired, say), and the counts carry the card.
@@ -99,20 +116,31 @@ struct VisionThreadsAttributes: ActivityAttributes {
             return (try? JSONDecoder().decode([Row].self, from: plain)) ?? []
         }
 
-        /// Something is working or waiting on you, so a card is wanted.
-        var active: Bool { working > 0 || needsYou > 0 }
+        /// Something is working or waiting on you: what a card is started for.
+        var busy: Bool { working > 0 || needsYou > 0 }
+        var active: Bool { open ?? busy }
 
-        /// "2 working · 1 needs you", "All done · 1 to review".
-        var headline: String {
-            ready > 0 ? "\(shortHeadline) · \(ready) to review" : shortHeadline
+        /// "1 needs you · 2 working", "Done".
+        var headline: String { counts.isEmpty ? "Done" : counts.joined(separator: " · ") }
+
+        /// The first of it, for the Dynamic Island, which has no room for both: "1 needs you".
+        var brief: String { counts.first ?? "Done" }
+
+        private var counts: [String] {
+            var parts: [String] = []
+            if needsYou > 0 { parts.append("\(needsYou) need\(needsYou == 1 ? "s" : "") you") }
+            if working > 0 { parts.append("\(working) working") }
+            return parts
         }
 
-        /// The headline without what is ready to review, for where it doesn't fit (the rows say it anyway).
-        var shortHeadline: String {
-            var parts: [String] = []
-            if working > 0 { parts.append("\(working) working") }
-            if needsYou > 0 { parts.append("\(needsYou) need\(needsYou == 1 ? "s" : "") you") }
-            return parts.isEmpty ? "All done" : parts.joined(separator: " · ")
+        /// The card with no words on it, for a phone that hides them on its Lock Screen (the machine does the same: `hidden`).
+        var wordless: ContentState {
+            var out = self
+            out.rows = rows.map { Row(title: "A chat", state: $0.state, chat: $0.chat, since: $0.since, agents: $0.agents) }
+            return out
         }
     }
+
+    /// The computer whose chats these are (its machine id), for a phone paired with several; nil from an older Vision.
+    var machine: String?
 }
