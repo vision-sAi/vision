@@ -4,7 +4,9 @@
 import { icon } from "../icons";
 import { Json, el } from "../render";
 import type { Page } from "./index";
+import { open } from "./index";
 import { marked } from "../whenout";
+import { accountName } from "../secret";
 import { section, segmented, setRow } from "./ui";
 
 export const page: Page = {
@@ -12,9 +14,8 @@ export const page: Page = {
   label: "New chats",
   icon: "MessageSquare",
   build(body, host) {
-    const defaultsBtn = el("button", "chip-btn bordered", "…");
-    const modelRow = setRow("Model", "What a new chat starts on. Open chats keep their own.", defaultsBtn);
-    const box = section("New chats", modelRow);
+    const defaultsBtn = el("button", "chip-btn bordered start-btn", "…");
+    const box = section("New chats", setRow("Model & Account", "", defaultsBtn));
     body.append(box);
     const save = async (change: Json) => {
       try {
@@ -23,47 +24,58 @@ export const page: Page = {
         return data;
       } catch (err) { host.toast(String(err)); return null; }
     };
-    // The account the model runs on, a row of its own under it and a button like it: the maker's mark, the login
-    // (an email keeps its first two letters and no more) and its plan. It lists the accounts of the model's provider.
-    const accountBtn = el("label", "chip-btn bordered acct-start-btn");
-    const accountRow = setRow("Account", "The login or key a new chat runs on.", accountBtn);
-    let drawAccount = () => {};
+    // The model and the account it runs on are one pick: the button names both, and its menu's login row lists the accounts.
     host.http("GET", "defaults").then((data: Json) => {
-      drawAccount = () => {
-        const tab: Json | undefined = (data.tabs ?? []).find((t: Json) => (t.models ?? []).some((m: Json) => m.id === data.current));
-        const own: Json[] = ((tab?.accounts ?? (tab?.account ? [tab.account] : [])) as Json[]).filter((a) => a.kind !== "none");
-        // (No account to name, as on an older Vision: the row isn't there.)
-        if (!tab || !own.length) { accountRow.remove(); return; }
-        modelRow.after(accountRow);
-        const pick = el("select", "acct-start") as HTMLSelectElement;
-        const on = own.find((a) => a.default)?.id ?? tab.account?.id ?? own[0].id;
-        for (const a of own) {
-          const who = String(a.label ?? "").includes("@") ? String(a.label).slice(0, 2) + "*********" : String(a.label ?? a.id);
-          const o = el("option", "", [who, a.plan].filter(Boolean).join(" · ")) as HTMLOptionElement;
-          o.value = a.id;
-          o.selected = a.id === on;
-          pick.append(o);
+      const settle = () => {
+        for (const tab of data.tabs ?? []) {
+          tab.account = (tab.accounts ?? []).find((a: Json) => a.default) ?? tab.account;
         }
-        pick.disabled = own.length < 2;
-        pick.onchange = async () => {
-          try {
-            await host.http("POST", "accounts/default", undefined, { provider: tab.provider, account: pick.value });
-            for (const a of own) a.default = a.id === pick.value;
-            host.defaultsChanged();
-          } catch (err) { host.toast(String(err)); drawAccount(); }
-        };
-        accountBtn.replaceChildren(marked(tab.provider, String(tab.tab ?? tab.provider))[0], pick);
       };
-      drawAccount();
-      defaultsBtn.textContent = host.modelLabel(data, data.current, data.effort);
-      defaultsBtn.append(icon("ChevronDown", 14));
+      const draw = () => {
+        const tab: Json | undefined = (data.tabs ?? []).find((t: Json) => (t.models ?? []).some((m: Json) => m.id === data.current));
+        const a: Json | undefined = tab?.account;
+        defaultsBtn.replaceChildren(el("span", "", label));
+        // (No account to name, as on an older Vision: the model stands alone.)
+        if (tab && a && a.kind !== "none") {
+          defaultsBtn.prepend(marked(tab.provider, String(tab.tab ?? tab.provider))[0]);
+          const acct = el("span", "start-acct");
+          acct.append(accountName(String(a.label ?? a.id)));
+          if (a.plan) acct.append(el("span", "start-plan", `· ${a.plan}`));
+          defaultsBtn.append(acct);
+        }
+        defaultsBtn.append(icon("ChevronDown", 14));
+      };
+      settle();
+      let label = host.modelLabel(data, data.current, data.effort);
+      let saving: Promise<unknown> = Promise.resolve();  // an account on its way: a model it brings along is saved after it
+      draw();
       defaultsBtn.onclick = (e) => {
         e.stopPropagation();
-        host.modelMenu(defaultsBtn, data, (model) => host.http("GET", "models", { model }), async (model, effort, label) => {
+        host.modelMenu(defaultsBtn, data, (model) => host.http("GET", "models", { model }), async (model, effort, named) => {
+          await saving;
           if (!(await save({ model, effort }))) return;
-          defaultsBtn.replaceChildren(document.createTextNode(label), icon("ChevronDown", 14));
           data.current = model;
-          drawAccount();  // another provider's model: the row is that provider's accounts
+          data.effort = effort;
+          label = named;
+          draw();
+        }, {
+          can: () => true,
+          pick: (provider, account) => {
+            saving = host.http("POST", "accounts/default", undefined, { provider, account }).then(() => {
+              const tab = (data.tabs ?? []).find((t: Json) => t.provider === provider);
+              for (const a of tab?.accounts ?? []) a.default = a.id === account;
+              draw();
+              host.defaultsChanged();
+            }).catch(async (err) => {
+              host.toast(String(err));
+              // Not saved: back to what the computer has.
+              const kept = await host.http("GET", "defaults").catch(() => null);
+              if (kept) { Object.assign(data, kept); settle(); label = host.modelLabel(data, data.current, data.effort); draw(); }
+            });
+          },
+          moved: (_model, _effort, apply) => apply(),
+          manage: () => open("accounts"),
+          whose: "new chats",
         });
       };
       if (data.mode === undefined) return;  // an older Vision: only the model is kept

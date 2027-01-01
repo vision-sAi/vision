@@ -10,6 +10,7 @@ import { Update, check } from "@tauri-apps/plugin-updater";
 import * as agents from "./agents";
 import { drawWorking, initWorking } from "./working";
 import * as schedules from "./schedules";
+import { accountName } from "./secret";
 import * as usage from "./usage";
 import * as whenout from "./whenout";
 import * as history from "./history";
@@ -1507,7 +1508,7 @@ interface ModelLogins {
 
 /**
  * A model and effort menu by `anchor`: `data` is what /models or /defaults answers, `levels` the efforts a
- * model offers, and `pick` gets each choice (with its label) as it is made. Under the tabs each provider names
+ * model offers, and `pick` gets each choice (with its label) as it is made. Above its models each provider names
  * the login or key it runs on (a tab's `account`), always; with `logins` it opens the accounts to pick from.
  */
 function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => Promise<Json>, pick: (model: string, effort: string, label: string) => void,
@@ -1574,7 +1575,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     const ic = el("span", "login-ic");
     ic.append(icon(a.kind === "key" ? "KeyRound" : "User", 14));
     const text = el("span", "menu-text");
-    text.append(el("span", "", a.label));
+    text.append(accountName(String(a.label ?? a.id), "", true));
     if (a.plan) text.append(el("span", "menu-sub", a.plan));
     row.append(ic, text);
     if (open) {
@@ -1658,7 +1659,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
       const ic = el("span", "login-ic");
       ic.append(icon(a.kind === "key" ? "KeyRound" : "User", 14));
       const text = el("span", "menu-text");
-      text.append(el("span", "", a.label));
+      text.append(accountName(String(a.label ?? a.id), "", true));
       const sub = [a.plan, a.default ? "default" : ""].filter(Boolean).join(" · ");
       if (sub) text.append(el("span", "menu-sub", sub));
       b.append(ic, text, icon("Check", 16));
@@ -1685,9 +1686,8 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     box.classList.add("settled");
     ease(() => box.replaceChildren(picker));
   };
-  // One provider at a time, as on the phone: tabs on top with a marker that slides between them, the shown
-  // provider's models under them, and the popup one height for all of them. Picking a tab picks no model.
-  // Only the models scroll: the tabs and the effort slider stay put above and below them.
+  // One provider at a time: their marks down the left with a marker that slides between them, the shown provider's
+  // models beside them, and the popup one height for all. Picking a provider picks no model. Only the models scroll.
   const tabs: Json[] = (data.tabs ?? []).filter((t: Json) => t.models?.length);
   const lists = el("div", "model-lists");
   const listOf: HTMLElement[] = [];
@@ -1695,17 +1695,34 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   const bar = el("div", "provider-tabs");
   const marker = el("span", "tab-marker");
   bar.append(marker);
-  let shown = Math.max(0, tabs.findIndex((t) => t.models.some((m: Json) => m.id === model)));
+  const title = el("div", "provider-name");
+  const ownerOf = () => tabs.findIndex((t) => t.models.some((m: Json) => m.id === model));
+  let shown = Math.max(0, ownerOf());
+  // A provider's mark; one without a logo gets two letters, as several may start with the same one.
+  const markOf = (tab: Json) => {
+    const mark = whenout.marked(tab.provider ?? "", tab.tab)[0];
+    if (!mark.classList.contains("logo")) mark.textContent = String(tab.tab).slice(0, 2);
+    mark.removeAttribute("title");
+    return mark;
+  };
+  // The effort is the picked model's, so it shows only beside that model; a dot marks its provider meanwhile.
+  const sync = () => {
+    const owner = ownerOf();
+    efforts.hidden = owner >= 0 && owner !== shown;
+    tabBtns.forEach((b, i) => b.classList.toggle("has", i === owner));
+    title.textContent = tabs[shown]?.tab ?? "";
+    box.querySelectorAll<HTMLElement>(".model-item").forEach((x) => x.classList.toggle("on", x.dataset.model === model));
+  };
   const placeMarker = () => {
     const b = tabBtns[shown];
     if (!b) return;
-    marker.style.left = `${b.offsetLeft}px`;
-    marker.style.width = `${b.offsetWidth}px`;
+    marker.style.top = `${b.offsetTop}px`;
+    marker.style.height = `${b.offsetHeight}px`;
     b.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
   const show = (i: number) => {
     if (i === shown) return;
-    const dir = i > shown ? "from-right" : "from-left";
+    const dir = i > shown ? "from-below" : "from-above";
     const list = listOf[i];
     ease(() => {
       listOf[shown].hidden = true;
@@ -1714,8 +1731,9 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
       tabBtns[i].classList.add("on");
       list.hidden = false;
       lists.scrollTop = 0;
+      sync();
     });
-    list.classList.remove("from-right", "from-left");
+    list.classList.remove("from-below", "from-above");
     void list.offsetWidth;
     list.classList.add(dir);
     placeMarker();
@@ -1728,6 +1746,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     const moved = had && models.length > 0 && !models.some((m) => m.id === model);
     if (moved) model = models[0].id;
     fill(tab, listOf[tabs.indexOf(tab)]);
+    sync();
     if (!moved) return;
     const now = model;
     levels(now).then((next) => {
@@ -1741,50 +1760,59 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
     list.replaceChildren();
     if (tab.account) list.append(loginRow(tab));
     if (logins?.out && tab.provider === logins.out.provider) list.append(outRow());
-    for (const m of tab.models ?? []) {
-      const b = el("button", "menu-item model-item" + (m.id === model ? " on" : ""));
-      const text = el("span", "menu-text");
-      text.append(el("span", "", m.label));
-      if (m.description) text.append(el("span", "menu-sub", m.description));
-      b.append(text, icon("Check", 16));
-      b.onclick = async (ev) => {
-        ev.stopPropagation();
-        if (m.id === model) return;
-        model = m.id;
-        box.querySelectorAll(".model-item").forEach((x) => x.classList.remove("on"));
-        b.classList.add("on");
-        try {
-          const next = await levels(m.id);
-          if (model !== m.id) return;  // another was picked meanwhile: its own answer counts
-          lastEfforts = next.efforts ?? [];
-          if (!lastEfforts.some((e) => e.id === effort)) effort = next.effort ?? lastEfforts[0]?.id ?? effort;
-          ease(() => drawEfforts(lastEfforts));
-        } catch { if (model !== m.id) return; /* keep the old levels */ }
-        apply();
-      };
-      list.append(b);
-    }
+    for (const m of tab.models ?? []) list.append(modelRow(m));
+  };
+  const modelRow = (m: Json): HTMLElement => {
+    const b = el("button", "menu-item model-item" + (m.id === model ? " on" : ""));
+    b.dataset.model = m.id;
+    const text = el("span", "menu-text");
+    text.append(el("span", "", m.label));
+    if (m.description) text.append(el("span", "menu-sub", m.description));
+    b.append(text, icon("Check", 16));
+    b.onclick = (ev) => { ev.stopPropagation(); choose(m); };
+    return b;
+  };
+  const choose = async (m: Json) => {
+    if (m.id === model) return;
+    model = m.id;
+    sync();
+    try {
+      const next = await levels(m.id);
+      if (model !== m.id) return;  // another was picked meanwhile: its own answer counts
+      lastEfforts = next.efforts ?? [];
+      if (!lastEfforts.some((e) => e.id === effort)) effort = next.effort ?? lastEfforts[0]?.id ?? effort;
+      ease(() => drawEfforts(lastEfforts));
+    } catch { if (model !== m.id) return; /* keep the old levels */ }
+    apply();
   };
   tabs.forEach((tab, i) => {
-    const t = el("button", "provider-tab" + (i === shown ? " on" : ""), tab.tab);
+    const t = el("button", "provider-tab" + (i === shown ? " on" : ""));
+    t.title = tab.tab;
+    t.setAttribute("aria-label", tab.tab);
+    t.append(markOf(tab));
     t.onclick = (ev) => { ev.stopPropagation(); show(i); };
     bar.append(t);
     tabBtns.push(t);
     const list = el("div", "model-list");
     list.hidden = i !== shown;
     // Left on, the slide would play again whenever the list is put back (from the logins) or copied (closing).
-    list.onanimationend = (ev) => { if (ev.target === list) list.classList.remove("from-right", "from-left"); };
+    list.onanimationend = (ev) => { if (ev.target === list) list.classList.remove("from-below", "from-above"); };
     fill(tab, list);
     lists.append(list);
     listOf.push(list);
   });
-  if (tabs.length > 1) box.append(bar);
-  box.append(lists);
-  box.append(efforts);
+  const side = el("div", "model-side");
+  const body = el("div", "model-body");
+  if (tabs.length > 1) { body.append(bar); side.append(title); }
+  side.append(lists, efforts);
+  body.append(side);
+  box.append(body);
   drawEfforts(lastEfforts);
+  sync();
   box.classList.add("model-menu");
-  const side = anchor.id === "model" ? "right" : "left";
-  popover(anchor, box, 360, side);
+  const edge = anchor.id === "model" ? "right" : "left";
+  const wide = tabs.length > 1 ? 400 : 360;
+  popover(anchor, box, wide, edge);
   // The height of its tallest tab, and room enough for the lists that open in its place; then it is placed again,
   // at the size it keeps.
   let tall = 380;
@@ -1794,7 +1822,7 @@ function modelMenu(anchor: HTMLElement, data: Json, levels: (model: string) => P
   });
   listOf.forEach((l, j) => { l.hidden = j !== shown; });
   box.style.height = `${tall}px`;
-  popover(anchor, box, 360, side);
+  popover(anchor, box, wide, edge);
   placeMarker();
   void marker.offsetWidth;
   marker.classList.add("ready");

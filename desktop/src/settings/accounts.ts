@@ -5,6 +5,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { icon } from "../icons";
 import { Json, el } from "../render";
+import { accountName } from "../secret";
 import { subscriptions } from "../setup";
 import * as usage from "../usage";
 import type { Page, SettingsHost } from "./index";
@@ -40,7 +41,7 @@ function about(a: Json): string {
 
 function accountRow(host: SettingsHost, p: Json, a: Json): HTMLElement {
   const name = el("div", "acct-name");
-  name.append(el("span", "", a.label));
+  name.append(accountName(String(a.label ?? a.id)));
   if (a.plan) name.append(el("span", "acct-tag", a.plan));
   const hint = el("div", "dim small", about(a));
   const text = el("div", "set-text");

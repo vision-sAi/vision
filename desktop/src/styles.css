@@ -620,34 +620,40 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 /* The tick lands with a little spring on the new model and slips off the old one. */
 .menu-item.model-item > svg.icon:last-child { visibility: visible; opacity: 0; transform: scale(0.4); transition: transform 0.15s ease-out, opacity 0.15s; }
 .menu-item.model-item.on > svg.icon:last-child { opacity: 1; transform: none; transition: transform 0.38s cubic-bezier(0.34, 1.9, 0.64, 1), opacity 0.2s; }
-/* The model menu: one provider at a time under tabs whose marker slides between them. Only the models scroll,
-   between the tabs and the effort slider, and the menu's own height eases (main.ts's ease). */
+/* The model menu: the providers' marks down the left with a marker that slides between them,
+   and one provider's models beside it. Only the models scroll, between its name and the effort slider (main.ts). */
 .popover:has(> .model-menu):not([hidden]) { display: flex; flex-direction: column; overflow: hidden; }
 .model-menu { min-height: 0; flex: 0 1 auto; }
+.model-body { flex: 1 1 auto; min-height: 0; display: flex; gap: 8px; }
+.model-side { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .provider-tabs {
-  position: relative; flex: none; display: flex; height: 38px; padding: 4px; margin: 0 0 6px; border-radius: 19px;
-  background: var(--group); overflow-x: auto; scrollbar-width: none;
+  position: relative; flex: none; display: flex; flex-direction: column; gap: 2px; width: 46px; padding: 4px; border-radius: 15px;
+  background: var(--group); overflow: hidden auto; scrollbar-width: none;
 }
 .provider-tabs::-webkit-scrollbar { display: none; }
-.provider-tab {
-  position: relative; z-index: 1; flex: 1 0 auto; border: 0; background: none; border-radius: 15px; padding: 0 12px;
-  color: var(--dim); font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: color 0.25s;
-}
-.provider-tab:hover { color: var(--text); }
-.provider-tab.on { color: var(--text); font-weight: 600; }
-.tab-marker { position: absolute; top: 4px; bottom: 4px; left: 0; width: 0; border-radius: 15px; background: color-mix(in srgb, var(--text) 11%, transparent); }
-.tab-marker.ready { transition: left 0.34s cubic-bezier(0.34, 1.25, 0.64, 1), width 0.34s cubic-bezier(0.34, 1.25, 0.64, 1); }
+.provider-tab { position: relative; z-index: 1; flex: none; display: grid; place-items: center; width: 38px; height: 36px; border: 0; background: none; border-radius: 11px; padding: 0; }
+.provider-tab .order-mark { opacity: 0.8; transition: opacity 0.2s; }
+.provider-tab:hover .order-mark, .provider-tab.on .order-mark { opacity: 1; }
+.provider-tab:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
+.provider-tab.has::after { content: ""; position: absolute; right: 4px; top: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.provider-tab .order-mark:not(.logo) { background: color-mix(in srgb, var(--text) 13%, transparent); color: var(--text); font-weight: 600; letter-spacing: -0.02em; }
+.provider-tab .order-mark:not(.logo) { width: 24px; height: 24px; border-radius: 7px; font-size: 11px; }
+.provider-tab .order-mark.logo svg { width: 20px; height: 20px; }
+.tab-marker { position: absolute; left: 4px; right: 4px; top: 0; height: 0; border-radius: 11px; background: color-mix(in srgb, var(--text) 11%, transparent); }
+.tab-marker.ready { transition: top 0.3s cubic-bezier(0.34, 1.25, 0.64, 1); }
+.provider-name { flex: none; padding: 3px 9px 5px; font-size: 13px; font-weight: 600; }
+.efforts[hidden] { display: none; }
 .model-lists, .login-picker { flex: 1 1 auto; min-height: 0; margin: 0 -8px; padding: 0 8px; overflow: hidden auto; }
-.model-lists { padding-bottom: 4px; }
+.model-side > .model-lists { margin-left: 0; padding: 0 8px 4px 0; }
 .model-lists, .login-picker { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent; }
-.model-menu > .efforts { flex: none; margin-top: auto; }
+.model-side > .efforts { flex: none; margin: auto -8px -8px 0; }
 .login-picker > .login-back { position: sticky; top: 0; z-index: 2; flex: none; background: var(--raised); }
 .model-list { display: flex; flex-direction: column; gap: 1px; }
 .model-list[hidden] { display: none; }
-.model-list.from-right { animation: slide-right 0.3s cubic-bezier(0.3, 1.1, 0.6, 1); }
-.model-list.from-left { animation: slide-left 0.3s cubic-bezier(0.3, 1.1, 0.6, 1); }
-@keyframes slide-right { from { opacity: 0; transform: translateX(14px); } }
-@keyframes slide-left { from { opacity: 0; transform: translateX(-14px); } }
+.model-list.from-below { animation: slide-up 0.3s cubic-bezier(0.3, 1.1, 0.6, 1); }
+.model-list.from-above { animation: slide-down 0.3s cubic-bezier(0.3, 1.1, 0.6, 1); }
+@keyframes slide-up { from { opacity: 0; transform: translateY(12px); } }
+@keyframes slide-down { from { opacity: 0; transform: translateY(-12px); } }
 .menu-item > svg.icon:first-child { color: var(--dim); }
 .menu-item.strong { font-weight: 600; }
 .menu-item.strong > svg.icon:first-child { color: var(--accent); }
@@ -1479,13 +1485,24 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .out-next { display: flex; align-items: center; gap: 5px; }
 .out-next .order-mark { width: 14px; height: 14px; border-radius: 4px; font-size: 9px; }
 .out-next .order-mark.logo svg { width: 13px; height: 13px; }
-.acct-start-btn { gap: 7px; padding-right: 6px; cursor: pointer; }
-.acct-start-btn .order-mark { width: 16px; height: 16px; border-radius: 5px; font-size: 10px; }
-.acct-start-btn .order-mark.logo svg { width: 15px; height: 15px; }
-.acct-start { appearance: none; -webkit-appearance: none; border: 0; outline: 0; padding: 0 18px 0 0; cursor: pointer; color: inherit; font: inherit; max-width: 220px; text-overflow: ellipsis;
-  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239a9aa8' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right center; }
-.acct-start:disabled { opacity: 1; padding-right: 0; background-image: none; cursor: default; }
-.acct-start option { background: var(--panel); color: var(--text); }
+/* An account's email, blurred until it is clicked (secret.ts). */
+.secret { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+/* (The rows clip a long name: here only the words inside are, or the blur would end in a hard edge.) */
+.secret.secret, .start-btn .start-acct.start-acct { overflow: visible; }
+.secret-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px; }
+.secret:not(.shown) .secret-text { text-overflow: clip; filter: blur(4px); user-select: none; -webkit-user-select: none; }
+.secret [role=button], .secret-text[role=button] { cursor: pointer; }
+.secret:not(.shown) .secret-text[role=button]:hover { filter: blur(3px); }
+.secret [role=button]:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 1px; }
+.secret-eye { display: grid; place-items: center; flex: none; width: 20px; height: 20px; margin: -2px 0; border-radius: 6px; color: var(--dim); }
+.secret-eye:hover { background: var(--line-strong); color: var(--text); }
+.menu-item .secret-eye svg.icon { visibility: visible; width: 13px; height: 13px; color: inherit; }
+.chip-btn.start-btn { max-width: 400px; gap: 7px; }
+.start-btn .secret:not(.shown) { max-width: 96px; }
+.start-btn .order-mark { flex: none; width: 16px; height: 16px; border-radius: 5px; font-size: 10px; }
+.start-btn .order-mark.logo svg { width: 15px; height: 15px; }
+.start-btn .start-acct { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--dim); }
+.start-btn > span:not(.start-acct), .start-btn .start-plan { flex: none; }
 .order-mark.logo { background: none; border-radius: 0; color: var(--text); }
 .order-mark.logo svg { display: block; width: 18px; height: 18px; }
 .order-box .order-mark.logo svg { width: 20px; height: 20px; }

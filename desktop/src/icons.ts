@@ -5,7 +5,7 @@ import {
   Globe, Lightbulb, ListTodo, Monitor, Moon, PanelLeft, Paperclip, RotateCcw, Search, Settings, Sparkles, Square, SquarePen,
   Terminal, Trash2, Volume2, Wrench, X, Plus, Activity, Play, Pencil, MessageSquare, Zap,
   Palette, Keyboard, Brain, ShieldCheck, Info, Gauge, AudioLines, Mic, MicOff, CirclePause, Image, VolumeX, History, Target,
-  ChevronLeft, KeyRound, User, Workflow, createElement,
+  ChevronLeft, Eye, EyeOff, KeyRound, User, Workflow, createElement,
 } from "lucide";
 
 export const ICONS = {
@@ -13,7 +13,7 @@ export const ICONS = {
   Globe, Lightbulb, ListTodo, Monitor, Moon, PanelLeft, Paperclip, RotateCcw, Search, Settings, Sparkles, Square, SquarePen,
   Terminal, Trash2, Volume2, Wrench, X, Plus, Activity, Play, Pencil, MessageSquare, Zap,
   Palette, Keyboard, Brain, ShieldCheck, Info, Gauge, AudioLines, Mic, MicOff, CirclePause, Image, VolumeX, History, Target,
-  ChevronLeft, KeyRound, User, Workflow,
+  ChevronLeft, Eye, EyeOff, KeyRound, User, Workflow,
 };
 export type IconName = keyof typeof ICONS;
 
