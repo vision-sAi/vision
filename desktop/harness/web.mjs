@@ -85,6 +85,8 @@ try {
   const first = await page(targets.find((p) => p.type === "page").webSocketDebuggerUrl);
   inspected = first;
   await first.send("Page.navigate", { url: sites.url });
+  // Some browsers (Helium) load their open tab again by themselves a moment after their first start: let that pass.
+  for (let i = 0; i < 80 && await first.evaluate('performance.getEntriesByType("navigation")[0]?.type') !== "reload"; i++) await pause(50);
   await first.wait('document.querySelector("#web-key") && !document.querySelector("#web-login button").disabled');
   await first.evaluate('document.querySelector("#web-key").value = "wrong"; document.querySelector("#web-login").requestSubmit()');
   await first.wait('document.querySelector("#web-login-error").textContent.includes("this website\'s access key")');
@@ -106,6 +108,7 @@ try {
   await first.evaluate(`document.querySelector(".set-add input").value = ${JSON.stringify(JSON.stringify({ url: sites.second, token: "second-key", name: "Second" }))}; [...document.querySelectorAll("#settings button")].find(b => b.textContent === "Connect").click()`);
   await first.wait('document.querySelector("#machine").textContent === "Second"');
   await first.evaluate('document.querySelector("#settings").hidden = true');
+  await first.wait('document.querySelector("#chat-title").textContent === "Chat on Second"');
   await message(first, "Hello second");
   await first.wait('document.querySelector("#transcript").textContent.includes("Second heard: Hello second")');
   assert.equal(await first.evaluate('document.querySelector("#transcript").textContent.includes("First heard:")'), false);
@@ -120,6 +123,31 @@ try {
   await first.send("Page.reload");
   await first.wait('document.querySelector("#machine")?.textContent === "Second"');
   console.log("PASS independent tabs and saved selection after reload");
+
+  // Typed after a switch, before the other computer's chats are here (held back to make sure): it waits for them.
+  const box = 'document.querySelector("#input").value';
+  const type = (text) => second.evaluate(`${box} = ${JSON.stringify(text)}; document.querySelector("#input").dispatchEvent(new Event("input", {bubbles:true}))`);
+  const switchTo = async (name) => {
+    await second.click("#computer");
+    await second.wait(`[...document.querySelectorAll("#popover .menu-item")].some(b => b.textContent.startsWith(${JSON.stringify(name)}))`);
+    await second.evaluate(`[...document.querySelectorAll("#popover .menu-item")].find(b => b.textContent.startsWith(${JSON.stringify(name)})).click()`);
+  };
+  await type("Unsent on First");
+  await second.evaluate(`window.held = []; window.WebSocket = class extends WebSocket {
+    set onmessage(fn) { super.onmessage = (e) => { if (window.held) window.held.push(() => fn(e)); else fn(e); }; }
+  }; void 0`);
+  await switchTo("Second");
+  await second.wait(`document.querySelector("#machine").textContent === "Second" && window.held.length && ${box} === ""`, "the first computer's message stays with it");
+  await message(second, "Typed early");
+  assert.equal(await second.evaluate(box), "Typed early", "a message that can't be sent yet stays in the box");
+  await second.evaluate("{ const late = window.held; window.held = null; for (const f of late) f(); }");
+  await second.wait(`document.querySelector("#chat-title").textContent === "Chat on Second" && ${box} === "Typed early"`);
+  await second.evaluate('document.querySelector("#composer").requestSubmit()');
+  await second.wait('document.querySelector("#transcript").textContent.includes("Second heard: Typed early")');
+  await switchTo("First");
+  await second.wait(`document.querySelector("#chat-title").textContent === "Chat on First" && ${box} === "Unsent on First"`);
+  await type("");
+  console.log("PASS words typed while a computer's chats load");
 
   // The address says which computer and chat, so a refresh, the back button and another tab find it again.
   const row = (title) => `[...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes(${JSON.stringify(title)}))`;
@@ -339,6 +367,21 @@ try {
   await second.wait('document.querySelector("#web-key")');
   assert.equal(await first.evaluate('localStorage.getItem("unsent")'), null);
   console.log("PASS HttpOnly session, logout, and no unhandled browser errors");
+
+  // The website a computer serves itself: that computer goes by its own name. (localhost: cookies don't tell ports apart)
+  const own = await open(sites.own.replace("127.0.0.1", "localhost"));
+  inspected = own;
+  await own.wait('document.querySelector("#web-key") && !document.querySelector("#web-login button").disabled');
+  await own.evaluate('document.querySelector("#web-key").value = "attic-key"; document.querySelector("#web-login").requestSubmit()');
+  await own.wait('document.querySelector("#machine")?.textContent === "Attic" && document.querySelector("#conn").classList.contains("online")', "its name beside the dot");
+  await own.evaluate('document.querySelector("[data-action=settings]").click()');
+  await own.evaluate('document.querySelector(".set-nav-item[data-page=about]").click()');
+  await own.wait('document.querySelector(".set-body[data-page=about]")?.textContent.includes("Vision on Attic")', "About says whose Vision it is");
+  await own.shot("web-about.png");
+  await own.evaluate('document.querySelector(".set-nav-item[data-page=computer]").click()');
+  await own.wait('document.querySelector(".set-name")?.value === "Attic"', "and so does Computers");
+  assert.deepEqual(own.errors, []);
+  console.log("PASS the website's own computer goes by its name");
 } catch (error) {
   if (inspected) {
     console.error("Browser errors:", inspected.errors);

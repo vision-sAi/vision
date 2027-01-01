@@ -270,15 +270,16 @@ class WebTests(unittest.TestCase):
         async def conductor(body: dict):
             asked.append(body)
             return {"computers": [], "added": {}}
-        web.mount(app, web.Gateway(lambda: KEY, state=self.state, local=True))
+        web.mount(app, web.Gateway(lambda: KEY, state=self.state, local=True, name="Attic"))
         other = peer("Second", "second-key")
         with TestClient(app) as client, running(other) as url:
             client.post("/web/login", json={"key": KEY}, headers=ORIGIN)
             ident = client.post("/web/computers", headers=ORIGIN, json={"url": url, "token": "second-key"}).json()["id"]
+            self.assertEqual(client.get("/web/computers").json()[0]["name"], "Attic")
             for home, far in (("local", ident), (ident, "local")):
                 self.assertEqual(client.post("/web/link", headers=ORIGIN, json={"home": home, "other": far}).status_code, 200)
         self.assertEqual(asked, [{"urls": ["http://test.invalid"], "token": "second-key"}])
-        self.assertEqual((other.state.links[0]["urls"][-1], other.state.links[0]["token"], other.state.links[0]["name"]), ("http://192.168.1.20:8765", KEY, ""))
+        self.assertEqual((other.state.links[0]["urls"][-1], other.state.links[0]["token"], other.state.links[0]["name"]), ("http://192.168.1.20:8765", KEY, "Attic"))
 
     def test_only_addresses_another_computer_can_reach_are_passed_on(self):
         given = ["http://127.0.0.1:8765", "http://localhost:8765", "http://[::1]:8765", "http://127.1.2.3", "http://0.0.0.0:8765", "http://app.localhost",

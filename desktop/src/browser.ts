@@ -284,8 +284,7 @@ export async function invoke(command: string, args?: InvokeArgs, options?: Invok
     case "saved_key": return null;
     case "computers":
       await refresh();
-      // (The website's own computer goes by "This Vision" until something asks what it calls itself.)
-      return computers.map((c) => ({ ...c, machine: machines.get(c.id) ?? "", current: c.id === current?.id, unnamed: c.id === "local" }));
+      return computers.map((c) => ({ ...c, machine: machines.get(c.id) ?? "", current: c.id === current?.id }));
     case "resume": if (!current) return false; connect(); return true;
     case "pair": {
       const added: Computer = await json("/web/computers", "POST", values);

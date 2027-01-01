@@ -213,7 +213,7 @@ class Gateway:
             # Never a browser-supplied Host or forwarded header.
             host, port = request.scope.get("server") or ("127.0.0.1", 8765)
             host = f"[{host}]" if ":" in host else host
-            return {"id": "local", "url": f"http://{host}:{port}", "name": "This Vision", "token": self.key()}
+            return {"id": "local", "url": f"http://{host}:{port}", "name": self.name, "token": self.key()}
         for computer in self.data["computers"]:
             if computer["id"] == ident:
                 return computer
@@ -222,7 +222,7 @@ class Gateway:
     def computers(self) -> list[dict]:
         rows = [{k: row[k] for k in ("id", "url", "name")} for row in self.data["computers"]]
         if self.local:
-            rows.insert(0, {"id": "local", "url": "", "name": "This Vision"})  # at the page's own address
+            rows.insert(0, {"id": "local", "url": "", "name": self.name})  # at the page's own address
         return rows
 
     async def disconnect(self, session: str | None = None) -> None:
@@ -372,7 +372,7 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
         urls = reachable([other["url"], pairing.get("url"), pairing.get("local")])
         if not urls:
             raise HTTPException(502, "That computer can't be reached from another one.", headers={"X-Vision-Unreached": "address"})
-        name = other["name"] if other["id"] != "local" else ""  # "This Vision" is no name for it there
+        name = other["name"]
         return await ask(home, "home", "POST", "conductor/computers", {"urls": urls, "token": other["token"], **({"name": name} if name else {})})
 
     @app.api_route("/web/api/{ident}/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])

@@ -2404,6 +2404,14 @@ function forgetAll() {
   usage.forget();
   activity.forget(); conductor.forget(); hello = null;
   chats.clear(); transcripts.clear(); questions.clear(); active = null; draft = null; machine = ""; install = ""; lastDefaults = { modelLabel: "" }; startAccounts = {};
+  if (unsentAt !== EARLY) { // what's typed before the next one's chats are here is for that one: the last one keeps its own
+    mic.leave();
+    unsentAt = EARLY;
+    unsent = drafts.at(EARLY);
+    $<HTMLTextAreaElement>("input").value = unsent.text;
+    grow($<HTMLTextAreaElement>("input"));
+    drawAttachments();
+  }
 }
 
 /** Just connected (paired, switched or forgotten into another): start the window over on it. */
@@ -2686,6 +2694,7 @@ function submit() {
   if (unsent.files.some((a) => !a.path && !a.error)) { toast("Still uploading…"); return; }
   const images = unsent.files.filter((a) => a.path).map((a) => a.path!);
   if (!text && !images.length) return;
+  if (!active && !draft) { toast("Still connecting. Your message stays here until then."); return; }
   if (conductor.is(active) && conductor.homeAway()) { toast(conductor.homeAwayText()); return; } // it stays in the box
   sendText(text, images);
   input.value = "";
