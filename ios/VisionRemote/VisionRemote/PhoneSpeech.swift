@@ -6,6 +6,17 @@ import Speech
 // speech recognition, and the reply is read in an iPhone voice. The call itself (microphone, echo cancelling,
 // talking over Vision) is VoiceCall's, as for a call with the computer.
 
+/// What turns dictation into words in a chat with a computer, picked in Settings and kept on this phone. A chat with a
+/// model on the phone always uses the phone, and a call with the computer always uses its Whisper.
+enum DictationEngine: String {
+    case whisper, iphone
+
+    static let key = "dictationEngine"
+    static var picked: DictationEngine {
+        UserDefaults.standard.string(forKey: key).flatMap(DictationEngine.init) ?? .whisper
+    }
+}
+
 enum PhoneSpeech {
     /// Whether this phone can recognise speech on the device for the user's language.
     static var canListen: Bool {
