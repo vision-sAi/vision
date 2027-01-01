@@ -676,19 +676,24 @@
     }, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=accounts]" },
-      { wait: 200, check: "each provider lists its accounts, the default ticked", fn: () => {
+      { wait: 200, check: "each provider lists its accounts, with no tick and no Use: that choice is in New chats", fn: () => {
         const rows = [...document.querySelectorAll(".set-body .acct-row")];
         return rows.length === 6 && rows[0].textContent.includes("dom@example.com") && rows[0].textContent.includes("Max")
-          && rows[0].textContent.includes("Session 62% used · resets") && !!rows[0].querySelector(".acct-on") && !rows[0].querySelector(".acct-remove")
-          && rows[1].querySelector(".chip-btn")?.textContent === "Use" && rows[2].textContent.includes("Billed by the token")
+          && rows[0].textContent.includes("Session 62% used · resets") && !document.querySelector(".set-body .acct-on") && !rows[0].querySelector(".acct-remove")
+          && !rows[1].querySelector(".chip-btn") && rows[2].textContent.includes("Billed by the token")
           && rows[4].textContent.includes("dom@work.example") && rows[4].textContent.includes("Pro");
       } },
       { check: "a login can be added where the provider takes several, and only there", fn: () => document.querySelectorAll(".set-body .acct-add").length === 2 },
-      { run: () => document.querySelectorAll(".set-body .acct-row")[1].querySelector(".chip-btn").click() },
-      { wait: 200, check: "Use makes it the one new chats start on", fn: () => {
-        const sent = window.__http.find((r) => r.method === "POST" && r.path === "accounts/default");
-        return sent?.body.account === "w1" && !!document.querySelectorAll(".set-body .acct-row")[1].querySelector(".acct-on");
+      { click: ".set-nav-item[data-page=chats]" },
+      { wait: 250, check: "New chats has a row for each provider with several accounts, emails starred", fn: () => {
+        const picks = [...document.querySelectorAll(".set-body .acct-start")];
+        return picks.length === 2 && picks[0].value === "main" && picks[0].options.length === 3 && picks[0].options[0].textContent === "do********* · Max"
+          && !document.querySelector(".set-body").textContent.includes("@");
       } },
+      { run: () => { const pick = document.querySelector(".set-body .acct-start"); pick.value = "w1"; pick.dispatchEvent(new Event("change")); } },
+      { wait: 200, check: "picking one makes it the one new chats start on", fn: () => window.__http.find((r) => r.method === "POST" && r.path === "accounts/default")?.body.account === "w1" },
+      { click: ".set-nav-item[data-page=accounts]" },
+      { wait: 250, run: () => {} },
       { click: ".set-body .acct-add" },
       { wait: 200, check: "a sign-in under way says it waits on the browser, with its page and a way out", fn: () => {
         const row = document.querySelector(".set-body .acct-wait");

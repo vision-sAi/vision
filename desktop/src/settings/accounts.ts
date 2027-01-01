@@ -1,5 +1,5 @@
-// Accounts: the logins and API keys each provider runs on (several where it can have them), which one a new chat
-// starts on, and adding another: a sign-in in the browser, or a pasted key. Then the plans' usage and the
+// Accounts: the logins and API keys each provider runs on (several where it can have them; which one a new chat
+// starts on is in New chats), and adding another: a sign-in in the browser, or a pasted key. Then the plans' usage and the
 // subscriptions' own install and sign-in.
 
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -55,20 +55,6 @@ function accountRow(host: SettingsHost, p: Json, a: Json): HTMLElement {
       catch (e) { host.toast(String(e)); }
     };
     side.append(remove);
-  }
-  if (a.default) {
-    const tick = el("span", "acct-on");
-    tick.title = "New chats start on this one";
-    tick.append(icon("Check", 18));
-    side.append(tick);
-  } else if (a.kind !== "none") {
-    const use = el("button", "chip-btn bordered", "Use");
-    use.title = "Start new chats on this one";
-    use.onclick = async () => {
-      try { await host.http("POST", "accounts/default", undefined, { provider: p.provider, account: a.id }); refresh("accounts"); }
-      catch (e) { host.toast(String(e)); }
-    };
-    side.append(use);
   }
   const row = el("div", "set-row acct-row");
   row.append(text, side);
@@ -198,7 +184,7 @@ export const page: Page = {
     }
     if (data) {
       if ((data.providers ?? []).some((p: Json) => (p.accounts ?? []).length > 1)) {
-        body.append(el("div", "set-note", "New chats start on the ticked one. A chat's own is picked in its model menu."));
+        body.append(el("div", "set-note", "Which one new chats start on is in Settings › New chats."));
       }
       body.append(keySection(host));
     }

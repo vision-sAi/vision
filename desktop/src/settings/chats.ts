@@ -12,8 +12,32 @@ export const page: Page = {
   icon: "MessageSquare",
   build(body, host) {
     const defaultsBtn = el("button", "chip-btn bordered", "…");
-    const box = section("New chats", setRow("Model", "What a new chat starts on. Open chats keep their own.", defaultsBtn));
+    const modelRow = setRow("Model", "What a new chat starts on. Open chats keep their own.", defaultsBtn);
+    const box = section("New chats", modelRow);
     body.append(box);
+    // Where a provider has several accounts, the one its new chats start on: a row each, under the model. An
+    // email keeps its first two letters and no more, as everywhere an account is named.
+    host.http("GET", "accounts").then((data: Json) => {
+      const rows: HTMLElement[] = [];
+      for (const p of data?.providers ?? []) {
+        const own: Json[] = (p.accounts ?? []).filter((a: Json) => a.kind !== "none");
+        if (own.length < 2) continue;
+        const pick = el("select", "select acct-start") as HTMLSelectElement;
+        for (const a of own) {
+          const who = String(a.label ?? "").includes("@") ? String(a.label).slice(0, 2) + "*********" : String(a.label ?? a.id);
+          const o = el("option", "", [who, a.plan].filter(Boolean).join(" · ")) as HTMLOptionElement;
+          o.value = a.id;
+          o.selected = !!a.default;
+          pick.append(o);
+        }
+        pick.onchange = async () => {
+          try { await host.http("POST", "accounts/default", undefined, { provider: p.provider, account: pick.value }); }
+          catch (err) { host.toast(String(err)); }
+        };
+        rows.push(setRow(`${p.label} account`, `The one a new ${p.label} chat starts on. A chat's own is picked in its model menu.`, pick));
+      }
+      modelRow.after(...rows);
+    }).catch(() => { /* an older Vision has no accounts to list */ });
     const save = async (change: Json) => {
       try {
         const data = await host.http("POST", "defaults", undefined, change);
