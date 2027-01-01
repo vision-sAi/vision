@@ -7740,12 +7740,13 @@ def create_app(hub: Hub) -> FastAPI:
 
     @app.get("/file", dependencies=[Depends(bearer)])
     async def download_file(path: str) -> FileResponse:
-        """Any file a reply links to, for the browser app to download: the folders /image may read, never opened in the page."""
+        """Any file a reply links to, for the browser app to download: the folders /image may read, never opened in the page.
+        Not Vision's own config folder: this computer's key and those of the computers the website knows are in it."""
         try:
             real = Path(path).expanduser().resolve(strict=True)
         except (OSError, RuntimeError):
             raise HTTPException(status_code=404, detail="no such file")
-        if not real.is_file() or not image_path_allowed(real):
+        if not real.is_file() or not image_path_allowed(real) or real.is_relative_to(CONFIG_DIR.resolve()):
             raise HTTPException(status_code=404, detail="no such file")
         return FileResponse(real, filename=real.name, media_type="application/octet-stream")
 
