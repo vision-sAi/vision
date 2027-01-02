@@ -27,6 +27,20 @@ MACHINE_ID_FILE = STATE_DIR / "machine_id"
 _machine_id = ""
 
 
+def write_private(path: Path, value: str) -> None:
+    """Replace credentials atomically, without ever creating a world-readable temporary file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    import tempfile
+
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(value)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def machine_id() -> str:
     """This install's own id: random, made once and kept. A phone paired with several computers tells
     them apart by it (a notification's `machine`, hello's), as names and addresses can change or clash."""
@@ -447,6 +461,12 @@ slide_in = true         # it slides in from the left when a chat opens; false = 
 # past the threshold regardless.
 notify_after_s = 30
 
+[phone]
+# `vision phone shortcut …` runs one of your Shortcuts on the phone, and a Shortcut can do whatever you built it to
+# (send a message, unlock a door). "ask": the chat shows a Yes / No first, each time (a yes holds for ten minutes,
+# or for the rest of the reply). "allow": they run without asking. "off": Vision never runs one.
+shortcuts = "ask"
+
 [remote]
 # `vision serve`: the HTTP + WebSocket server the Vision Remote iOS app talks to.
 # 0.0.0.0 = reachable from the phone on the same Wi-Fi (the QR carries the machine's LAN address);
@@ -455,6 +475,11 @@ notify_after_s = 30
 # The pairing token lives in remote_token next to this file (`vision serve --new-token` rotates it).
 host = "0.0.0.0"
 port = 8765
+# The same server over HTTPS on a second port, with a certificate this computer makes for itself. The apps learn its
+# fingerprint from the computer, signed with the pairing key, and use this port on the home network in place of the
+# plain one: the key and your chats never cross the Wi-Fi in the clear. 0 = no second port (the apps then send the
+# key over plain http on the Wi-Fi, once the computer has proved itself).
+tls_port = 8764
 # The https:// address the phone should use away from home (your tunnel hostname).
 # Empty = detect Tailscale, else the LAN address.
 public_url = ""
@@ -762,10 +787,16 @@ class ChatConfig:
 
 
 @dataclass
+class PhoneConfig:
+    shortcuts: str = "ask"  # running a Shortcut on the phone: "ask" first, "allow", or "off"
+
+
+@dataclass
 class RemoteConfig:
     host: str = "0.0.0.0"
     port: int = 8765
     public_url: str = ""
+    tls_port: int = 8764  # HTTPS beside it, with this computer's own certificate (vision/tls.py); 0 = none
     # Where a chat opened from the phone or desktop starts, and in which mode; "" = [brain] workdir / mode.
     new_chat_folder: str = ""
     new_chat_mode: str = ""
@@ -823,6 +854,7 @@ class Config:
     wake: WakeConfig = field(default_factory=WakeConfig)
     buddy: BuddyConfig = field(default_factory=BuddyConfig)
     chat: ChatConfig = field(default_factory=ChatConfig)
+    phone: PhoneConfig = field(default_factory=PhoneConfig)
     remote: RemoteConfig = field(default_factory=RemoteConfig)
     conversation: ConversationConfig = field(default_factory=ConversationConfig)
     weather: WeatherConfig = field(default_factory=WeatherConfig)
@@ -861,7 +893,7 @@ def load_config() -> Config:
     cfg = Config()
     providers_raw = raw.get("providers", {}) if isinstance(raw.get("providers"), dict) else {}
     cfg.providers.notes = load_plugins() + register_endpoints({k: v for k, v in providers_raw.items() if isinstance(v, dict)})
-    for section, target in (("brain", cfg.brain), ("providers", cfg.providers), ("codex", cfg.codex), ("grok", cfg.grok), ("local", cfg.local), ("conversation", cfg.conversation), ("voice", cfg.voice), ("listen", cfg.listen), ("wake", cfg.wake), ("buddy", cfg.buddy), ("chat", cfg.chat), ("remote", cfg.remote), ("weather", cfg.weather), ("push", cfg.push), ("memory", cfg.memory), ("conductor", cfg.conductor)):
+    for section, target in (("brain", cfg.brain), ("providers", cfg.providers), ("codex", cfg.codex), ("grok", cfg.grok), ("local", cfg.local), ("conversation", cfg.conversation), ("voice", cfg.voice), ("listen", cfg.listen), ("wake", cfg.wake), ("buddy", cfg.buddy), ("chat", cfg.chat), ("phone", cfg.phone), ("remote", cfg.remote), ("weather", cfg.weather), ("push", cfg.push), ("memory", cfg.memory), ("conductor", cfg.conductor)):
         for k, v in raw.get(section, {}).items():
             if hasattr(target, k):
                 if section == "brain" and k == "model" and not v:
@@ -874,6 +906,9 @@ def load_config() -> Config:
     cfg.brain.mode = str(cfg.brain.mode).strip().lower()
     if cfg.brain.mode not in MODES:
         cfg.brain.mode = "auto"
+    cfg.phone.shortcuts = str(cfg.phone.shortcuts or "").strip().lower()
+    if cfg.phone.shortcuts not in ("ask", "allow", "off"):
+        cfg.phone.shortcuts = "ask"
     cfg.remote.new_chat_mode = str(cfg.remote.new_chat_mode or "").strip().lower()
     if cfg.remote.new_chat_mode not in MODES:
         cfg.remote.new_chat_mode = ""

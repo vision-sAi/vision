@@ -15,6 +15,7 @@ import threading
 import time
 
 from vision.config import DATA_DIR
+from vision.scrub import scrub
 
 AGENTS_DIR = DATA_DIR / "agents"
 KEY_CHARS = 160  # how much of a reply's start identifies it
@@ -27,7 +28,7 @@ def _path(provider: str, session_id: str):
 
 
 def _key(text: str) -> str:
-    return " ".join((text or "").split())[:KEY_CHARS]
+    return scrub(" ".join((text or "").split()))[:KEY_CHARS]
 
 
 def record(provider: str, session_id: str | None, user_text: str, reply: str, agents: list[dict],
@@ -42,7 +43,9 @@ def record(provider: str, session_id: str | None, user_text: str, reply: str, ag
             row.update({"done": True, "failed": True, "cut_off": True})
         rows.append(row)
     calls = [{k: v for k, v in frame.items() if k not in ("chat", "type")} for frame in tools or []]
-    line = json.dumps({"t": time.time(), "user": _key(user_text), "reply": _key(reply), "agents": rows, "tools": calls})
+    # Tool rows hold what commands printed, a file of keys among it: those go (scrub.py). A reply is found again
+    # by its start, which _key scrubs the same way when it is looked up.
+    line = scrub(json.dumps({"t": time.time(), "user": _key(user_text), "reply": _key(reply), "agents": rows, "tools": calls}))
     try:
         with _lock:
             AGENTS_DIR.mkdir(parents=True, exist_ok=True)

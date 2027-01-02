@@ -34,6 +34,7 @@ import uuid
 
 from vision import providers as registry
 from vision.config import DATA_DIR
+from vision.sealed import forget_key, open_key, seal_key
 
 MAIN = "main"
 ROOT = DATA_DIR / "accounts"
@@ -74,20 +75,25 @@ def _load() -> dict:
         data = {}
     if not isinstance(data, dict):
         data = {}
-    rows = [a for a in data.get("accounts") or [] if isinstance(a, dict) and a.get("id") and a.get("provider")]
+    rows = [dict(a) for a in data.get("accounts") or [] if isinstance(a, dict) and a.get("id") and a.get("provider")]
+    for a in rows:
+        if a.get("sealed") and not a.get("key"):
+            a["key"] = open_key(str(a["sealed"]))  # "" when it can't be opened just now: `sealed` stays, for when it can
     default = data.get("default") if isinstance(data.get("default"), dict) else {}
     return {"accounts": rows, "default": {str(k): str(v) for k, v in default.items()}}
 
 
 def _save(data: dict) -> None:
-    FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = FILE.with_name(FILE.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)  # keys are in it
-    except OSError:
-        pass
-    os.replace(tmp, FILE)
+    from vision.config import write_private
+
+    rows = []
+    for a in data.get("accounts") or []:
+        # A key is kept sealed where it can be (sealed.py), once: what is sealed already stays as it is, opened or not.
+        sealed = a.get("sealed") or (seal_key(a["key"], f"account-{a['provider']}-{a['id']}") if a.get("key") else "")
+        if sealed:
+            a = {**{k: v for k, v in a.items() if k != "key"}, "sealed": sealed}  # in memory it stays as it was
+        rows.append(a)
+    write_private(FILE, json.dumps({**data, "accounts": rows}, indent=1))  # keys are in it: private from its first byte
 
 
 def saved(provider: str) -> list[dict]:
@@ -599,6 +605,8 @@ def remove(provider: str, account: str) -> bool:
         if data["default"].get(provider) == account:
             data["default"].pop(provider)
         _save(data)
+        if gone.get("sealed"):
+            forget_key(str(gone["sealed"]))
     if gone.get("kind") == "login" and gone.get("home"):
         # A login kept outside the folder (the Mac's Keychain, Codex's keyring) is taken out by the CLI.
         logout = ["auth", "logout"] if provider == "claude" and sys.platform == "darwin" else ["logout"] if provider == "codex" and _codex_keyring() else None

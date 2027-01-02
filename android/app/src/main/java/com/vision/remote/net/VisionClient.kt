@@ -398,6 +398,10 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
                     if (name.isNotEmpty() && now.name == (Address.host(now.url) ?: now.url)) pairings.rename(now.id, name)
                     publishPairings()
                 }
+                // Said over HTTPS (or by a computer that proved itself), so it is the computer's own word: from now on no
+                // address of its is trusted that can't prove it, and this phone asks for a key of its own.
+                if (frame.bool("prove") == true) pairings.current?.let { Proven.proves(it.token) }
+                if (frame.bool("devices") == true) takeOwnKey()
                 if (frame.bool("phone_actions") == true) send(json("type" to "phone_can", "can" to Remote.CAN))
                 _threads.value = frame.obj("threads_live")?.let(ThreadSummary::from)
                 // One being followed may have ended, and the computer restarted, while we were away.
@@ -515,6 +519,31 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     }
 
     private fun get(path: String, query: Map<String, String?> = emptyMap()) = authorized(path, query).build()
+
+    /** A key of this phone's own in place of the pairing key (POST /devices), asked for once: one phone's key can then
+     *  be taken away without the others pairing again, and the pairing key changed without this phone noticing. */
+    private fun takeOwnKey() {
+        val now = pairings.current ?: return
+        if (now.token.startsWith("vd_") || takingOwnKey) return
+        takingOwnKey = true
+        scope.launch {
+            try {
+                val name = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android phone"
+                val key = answer(post("devices", json("name" to name, "kind" to "android"))).string("key")
+                if (key != null && key.startsWith("vd_") && pairings.current?.id == now.id && pairings.current?.token == now.token) {
+                    Proven.proves(key)  // the same computer: what it proved under the pairing key holds for this one
+                    pairings.rekey(now.id, key)
+                    publishPairings()
+                }
+            } catch (_: IOException) {
+                // asked again at the next hello
+            } finally {
+                takingOwnKey = false
+            }
+        }
+    }
+
+    private var takingOwnKey = false
 
     private fun authorized(path: String, query: Map<String, String?> = emptyMap()) =
         http.request(base ?: throw IOException("not paired"), pairings.current?.token.orEmpty(), path, query)

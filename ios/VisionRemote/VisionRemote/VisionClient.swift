@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 import WidgetKit
 
@@ -285,8 +286,10 @@ final class VisionClient: ObservableObject {
         sendFrame(["type": "voice_mode", "on": inCall])
     }
 
-    private let session = URLSession(configuration: .default)
+    private let session = Proven.session   // takes a computer's own certificate at its HTTPS port, by its fingerprint
+    private var takingOwnKey = false       // asking the computer for a key of this phone's own (takeOwnKey)
     private var socket: URLSessionWebSocketTask?
+    private var provingTask: Task<Void, Never>?   // asking an http address to prove itself before the socket opens (openSocket)
     private var wantConnection = false
     private var reconnectAttempt = 0
     private var reconnectTask: Task<Void, Never>?
@@ -656,10 +659,24 @@ final class VisionClient: ObservableObject {
         return parts.url
     }
 
-    private func openSocket() {
+    /// `routed`: where the socket really goes, when that was just asked (below).
+    private func openSocket(routed: URL? = nil) {
         guard let url = socketURL else { return }
         connection = .connecting
-        var request = URLRequest(url: url)
+        guard let routed = routed ?? Proven.known(url, token: token) else {
+            // Not HTTPS, and not proved lately to be the paired computer: asked first, and the key is sent only on a yes,
+            // to that computer's own HTTPS port. On a no it stays "connecting", where followConnection looks for another
+            // address and says what is wrong.
+            let key = token
+            provingTask?.cancel()
+            provingTask = Task { [weak self] in
+                let way = await Proven.route(url, token: key)
+                guard let self, !Task.isCancelled, self.wantConnection, self.socket == nil, self.socketURL == url, self.token == key else { return }
+                if let way { self.openSocket(routed: way) } else { self.scheduleReconnect() }
+            }
+            return
+        }
+        var request = URLRequest(url: routed)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 60
         let task = session.webSocketTask(with: request)
@@ -1610,6 +1627,10 @@ final class VisionClient: ObservableObject {
             reconnectAttempt = 0
             connection = .online
             applyHello(ev)
+            // Said over HTTPS (or to a computer that proved itself), so it is the computer's own word: from now on no
+            // address of its is trusted that can't prove it, and this phone asks for a key of its own.
+            if ev["prove"] as? Bool == true { Proven.proves(token) }
+            if ev["devices"] as? Bool == true { takeOwnKey() }
             if let pending = pendingRemoteSession {
                 pendingRemoteSession = nil
                 if currentConnection?.id == pending.machine {
@@ -2501,7 +2522,47 @@ final class VisionClient: ObservableObject {
         return req
     }
 
+    /// The request as it is really sent. To an address that isn't HTTPS the key goes only once whatever answers there
+    /// has proved it is the paired computer, and then to that computer's own HTTPS port (Proven). One that can't prove
+    /// it is as good as not there: the next address is tried.
+    private func proven(_ req: URLRequest) async throws -> URLRequest {
+        guard let url = req.url, let auth = req.value(forHTTPHeaderField: "Authorization") else { return req }
+        guard let routed = await Proven.route(url, token: String(auth.dropFirst("Bearer ".count))) else { throw URLError(.cannotConnectToHost) }
+        var req = req
+        req.url = routed
+        return req
+    }
+
+    /// A key of this phone's own in place of the pairing key (POST /devices), asked for once: one phone's key can then be
+    /// taken away without the others pairing again, and the pairing key changed without this phone noticing.
+    private func takeOwnKey() {
+        guard !takingOwnKey, !token.isEmpty, !token.hasPrefix("vd_"), let mine = currentConnection?.id else { return }
+        takingOwnKey = true
+        let pairingKey = token
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.takingOwnKey = false }
+            guard let req = try? self.request("devices", method: "POST", json: ["name": UIDevice.current.name, "kind": "iphone"]),
+                  let data = try? await self.perform(req), let said = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let key = said["key"] as? String, key.hasPrefix("vd_"), let made = said["id"] as? String else { return }
+            var kept = self.token == pairingKey && self.currentConnection?.id == mine
+            if kept {
+                Keychain.set(key, for: "token.\(mine)")
+                kept = Keychain.get("token.\(mine)") == key
+            }
+            guard kept else {
+                // Not kept (another computer is in use by now, or the keychain wouldn't take it): given back, or the
+                // next launch would ask for one more, and the computer's list would fill with keys nobody holds.
+                if let back = try? self.request("devices/\(made)", method: "DELETE", bearer: pairingKey) { _ = try? await self.perform(back) }
+                return
+            }
+            Proven.proves(key)   // the same computer: what it proved under the pairing key holds for this one
+            self.token = key     // (kept, and shared with the widgets)
+        }
+    }
+
     private func perform(_ req: URLRequest) async throws -> Data {
+        let req = try await proven(req)
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw ClientError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
@@ -2591,6 +2652,7 @@ final class VisionClient: ObservableObject {
         var req = try request("upload", method: "POST")
         req.timeoutInterval = 300
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req = try await proven(req)
         let (data, response) = try await session.upload(for: req, fromFile: body)
         guard let http = response as? HTTPURLResponse else { throw ClientError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
@@ -2627,8 +2689,13 @@ final class VisionClient: ObservableObject {
 
     /// A video sent earlier, streamed from the machine (by its path there) for the in-app player.
     func videoAsset(path: String) -> AVURLAsset? {
-        guard let url = try? request("videos/\((path as NSString).lastPathComponent)").url else { return nil }
-        return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["Authorization": "Bearer \(token)"]])
+        guard let asked = try? request("videos/\((path as NSString).lastPathComponent)").url, let url = Proven.known(asked, token: token) else { return nil }
+        guard Proven.pin(url.host() ?? "", url.port ?? 443) != nil else {
+            return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["Authorization": "Bearer \(token)"]])
+        }
+        // The computer's own HTTPS port: the player can't check its certificate by fingerprint, so the bytes are
+        // fetched here, through the session that does, and handed to it.
+        return PinnedVideo.asset(url, bearer: token, session: session)
     }
 
     /// The machine's queue for a chat is the one that counts: a message queued elsewhere (the machine, another
@@ -4288,5 +4355,81 @@ extension VisionClient {
     private static func isLoopback(_ address: String) -> Bool {
         guard let host = URL(string: address)?.host()?.lowercased() else { return true }
         return host == "localhost" || host == "::1" || host == "0.0.0.0" || host.hasPrefix("127.")
+    }
+}
+
+/// A video from a computer's own HTTPS port, for the player. AVPlayer fetches an https address itself and would turn
+/// the self-made certificate away, with no way to be told its fingerprint. So it is given an address of a scheme it
+/// doesn't know, asks here for the bytes, and they are fetched through the session that checks the fingerprint (Pinned),
+/// a piece at a time so that a long clip is never held whole.
+final class PinnedVideo: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
+    private static var held = 0
+    private static let piece: Int64 = 2 << 20
+    private let url: URL, bearer: String, session: URLSession
+    private let lock = NSLock()
+    private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+
+    private init(url: URL, bearer: String, session: URLSession) {
+        (self.url, self.bearer, self.session) = (url, bearer, session)
+    }
+
+    static func asset(_ url: URL, bearer: String, session: URLSession) -> AVURLAsset? {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.scheme = "vision-pinned"
+        guard let stand = parts.url else { return nil }
+        let asset = AVURLAsset(url: stand)
+        let loader = PinnedVideo(url: url, bearer: bearer, session: session)
+        asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "vision.pinned-video"))
+        objc_setAssociatedObject(asset, &held, loader, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)   // an asset holds its loader weakly
+        return asset
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        let task = Task { await self.load(request) }
+        lock.lock(); tasks[ObjectIdentifier(request)] = task; lock.unlock()
+        return true
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel request: AVAssetResourceLoadingRequest) {
+        lock.lock(); let task = tasks.removeValue(forKey: ObjectIdentifier(request)); lock.unlock()
+        task?.cancel()
+    }
+
+    private func forget(_ request: AVAssetResourceLoadingRequest) {
+        lock.lock(); tasks[ObjectIdentifier(request)] = nil; lock.unlock()
+    }
+
+    private func load(_ request: AVAssetResourceLoadingRequest) async {
+        defer { forget(request) }
+        let wanted = request.dataRequest
+        var at = wanted?.currentOffset ?? 0
+        let all = wanted?.requestsAllDataToEndOfResource ?? false
+        var end = wanted.map { $0.requestedOffset + Int64($0.requestedLength) } ?? 2   // no data asked for: two bytes say what it is
+        do {
+            repeat {
+                let last = (all ? at + Self.piece : min(end, at + Self.piece)) - 1
+                var req = URLRequest(url: url)
+                req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+                req.setValue("bytes=\(at)-\(last)", forHTTPHeaderField: "Range")
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 206, !data.isEmpty,
+                      let size = (http.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last).flatMap({ Int64($0) }) else {
+                    throw URLError(.badServerResponse)
+                }
+                if let info = request.contentInformationRequest {
+                    info.contentType = (http.mimeType.flatMap { UTType(mimeType: $0) } ?? .mpeg4Movie).identifier
+                    info.contentLength = size
+                    info.isByteRangeAccessSupported = true
+                }
+                if Task.isCancelled || request.isCancelled { return }
+                wanted?.respond(with: data)
+                at += Int64(data.count)
+                if all { end = size }
+                end = min(end, size)
+            } while wanted != nil && at < end
+            request.finishLoading()
+        } catch {
+            if !request.isCancelled { request.finishLoading(with: error) }
+        }
     }
 }

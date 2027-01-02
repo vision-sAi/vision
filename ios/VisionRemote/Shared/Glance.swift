@@ -163,10 +163,12 @@ enum GlanceFetch {
         guard let pairing, !pairing.token.isEmpty else { throw GlanceError.notPaired }
         for address in pairing.addresses {
             guard let base = URL(string: address) else { continue }
-            var req = URLRequest(url: base.appendingPathComponent("widgets"))
+            // Its Wi-Fi address is used over HTTPS, and only once what answers there has proved it is the computer (Proven).
+            guard let routed = await Proven.route(base, token: pairing.token) else { continue }
+            var req = URLRequest(url: routed.appendingPathComponent("widgets"))
             req.timeoutInterval = 10   // (a widget has about half a minute, and there may be two addresses)
             req.setValue("Bearer \(pairing.token)", forHTTPHeaderField: "Authorization")
-            guard let (data, response) = try? await URLSession.shared.data(for: req),
+            guard let (data, response) = try? await Proven.session.data(for: req),
                   let http = response as? HTTPURLResponse else { continue }
             if http.statusCode == 404 { throw GlanceError.outdated }   // a Vision from before the widgets
             if http.statusCode == 401 { throw GlanceError.notPaired }
@@ -334,13 +336,14 @@ enum ScoutActions {
         var why = "the computer can't be reached"
         for address in pairing.addresses {
             guard let base = URL(string: address) else { continue }
-            var req = URLRequest(url: base.appendingPathComponent(path))
+            guard let routed = await Proven.route(base, token: pairing.token) else { continue }
+            var req = URLRequest(url: routed.appendingPathComponent(path))
             req.httpMethod = "POST"
             req.timeoutInterval = 20
             req.setValue("Bearer \(pairing.token)", forHTTPHeaderField: "Authorization")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: json)
-            guard let (data, response) = try? await URLSession.shared.data(for: req), let http = response as? HTTPURLResponse else { continue }
+            guard let (data, response) = try? await Proven.session.data(for: req), let http = response as? HTTPURLResponse else { continue }
             if (200..<300).contains(http.statusCode) { return nil }
             if http.statusCode == 404 { why = "it isn't open any more"; break }
             why = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["detail"] as? String ?? "it answered \(http.statusCode)"

@@ -39,6 +39,13 @@ data class Pairing(
 class Pairings(context: Context) {
     private val prefs = context.getSharedPreferences("pairings", Context.MODE_PRIVATE)
 
+    init {
+        // Which computers have proved themselves before (Proven), kept across launches: only a tag of each key, never the key.
+        val seen = context.getSharedPreferences("proved", Context.MODE_PRIVATE)
+        Proven.proved = { seen.getBoolean(it, false) }
+        Proven.remember = { seen.edit { putBoolean(it, true) } }
+    }
+
     var all: List<Pairing> = load()
         private set
     var current: Pairing? = all.firstOrNull { it.id == prefs.getString("current", null) } ?: all.firstOrNull()
@@ -68,6 +75,13 @@ class Pairings(context: Context) {
     /** With no name left it goes by its address. */
     fun rename(id: String, name: String) {
         all = all.map { if (it.id == id) it.copy(name = name.trim().ifEmpty { Address.host(it.url) ?: it.url }) else it }
+        current = all.firstOrNull { it.id == current?.id }
+        save()
+    }
+
+    /** A key of this phone's own, in place of the pairing key it was paired with (VisionClient.takeOwnKey). */
+    fun rekey(id: String, key: String) {
+        all = all.map { if (it.id == id) it.copy(token = key) else it }
         current = all.firstOrNull { it.id == current?.id }
         save()
     }
