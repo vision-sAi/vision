@@ -59,7 +59,7 @@ object ThreadsCard {
         val lines = NotificationCompat.InboxStyle()
         val rows = threads.rows.map { "${it.says}: ${it.title}" }
         rows.forEach(lines::addLine)
-        return card(context, Kind.Threads, Icons.Sparkles, Destination.Projects)
+        return card(context, Kind.Threads, Icons.Sparkles, Destination.Chats)
             .setContentTitle(threads.headline).setContentText(rows.firstOrNull()).setStyle(lines)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS).setWhen(System.currentTimeMillis()).setShowWhen(true)
     }

@@ -49,16 +49,15 @@ import com.vision.remote.net.VisionClient
 import java.time.ZonedDateTime
 
 private enum class Scouting(val title: String, val from: Scouting? = null) {
-    All("Scouts"), Reviews("To review", All), Retired("Retired", All), New("New scout", All), Folder("Choose a folder", New);
+    All("Scouts"), Reviews("To review", All), Retired("Retired", All);
 
     val depth: Int get() = 1 + (from?.depth ?: 0)
 }
 
-/** Every scout, their finished work, the retired ones, and sending off a new one. */
+/** Every scout a computer still has (a newer Vision turns them into chats), their finished work, and the retired ones. */
 @Composable
 fun ScoutsSheet(client: VisionClient, state: ChatsState, onOpen: () -> Unit, onThread: (String, String?) -> Unit, onClose: () -> Unit) {
     var page by remember { mutableStateOf(Scouting.All) }
-    val form = remember { NewScoutForm() }  // here, so it is still as it was on the way back from the folders
     // One retired or brought back, here or elsewhere, changes both lists.
     val retired = rememberLoad(client, state.projects.map(Project::id).toSet()) { client.retired() }
     Sheet(page.title, onClose, onBack = page.from?.let { { page = it } }) { close ->
@@ -75,16 +74,6 @@ fun ScoutsSheet(client: VisionClient, state: ChatsState, onOpen: () -> Unit, onT
                     onThread(review.project, review.id)
                 }
                 Scouting.Retired -> RetiredPage(client, retired, go)
-                Scouting.New -> NewScout(client, form, { page = Scouting.Folder }) {
-                    onOpen()
-                    close()
-                }
-                Scouting.Folder -> Column(Modifier.fillMaxSize()) {
-                    FolderPicker(client, "Work here") {
-                        form.folder = it
-                        page = Scouting.New
-                    }
-                }
             }
         }
     }
@@ -95,13 +84,12 @@ private fun AllScouts(state: ChatsState, retired: Int, onOpen: (Project) -> Unit
     val search = rememberTextFieldState()
     val words = search.text.trim()
     val scouts = state.scouts.filter { it.holds(words) }
-    if (state.projects.isEmpty()) Nothing("Send your first scout", "Say what it should do. Run it now or on a schedule; it works in the background.")
+    if (state.projects.isEmpty()) Nothing("No scouts", "Scouts are chats now: ask in a chat, and it can start agents that keep working or run a job by the clock.")
     else {
         SearchField(search, "Search scouts")
         if (state.toReview > 0 && words.isEmpty()) Group { PageRow(Icons.Done, LocalPanes.current.green, toReview(state.toReview)) { onGo(Scouting.Reviews) } }
         if (scouts.isEmpty()) Nothing("No scouts match") else Group { for (scout in scouts) ScoutRow(scout, state) { onOpen(scout) } }
     }
-    BigButton("New scout", Icons.Add) { onGo(Scouting.New) }
     if (retired > 0 && words.isEmpty()) Group { PageRow(Icons.History, Tint.Gray.colour, "Retired", "$retired") { onGo(Scouting.Retired) } }
 }
 

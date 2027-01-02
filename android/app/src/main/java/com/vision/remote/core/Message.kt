@@ -26,15 +26,21 @@ data class Message(
     val tools: List<ToolRow> = emptyList(),
     val startedAt: Long? = null,                // when this reply's turn began (epoch ms): its timer counts from here
     val pausedAt: Long? = null,                 // a question has been waiting on the user since: the timer holds still
+    val held: Boolean = false,                  // the reply is finished, and only agents keep its turn open: drawn as done
     val durationMs: Long? = null,
     val queued: Boolean = false,                // sent while a reply was running: waits on the computer until that ends
     val queueSeen: Boolean = false,             // …and the computer has listed it (until then it's on its way)
     val shellOutput: String = "",
     val shellCode: Int? = null,
     val shellRunning: Boolean = false,
+    val cards: List<ConductorItem> = emptyList(),  // what a reply of Conductor's started, reported on or asked, drawn under it
+    val updates: List<JobUpdate> = emptyList(),    // a note of its chat: what its jobs said one after the other, oldest first (`hear`)
 ) {
-    /** Same turn as another, ignoring the attachment lines and the whitespace around it. */
-    fun sameTurn(other: Message): Boolean =
+    /**
+     * Same turn as another, ignoring the attachment lines and the whitespace around it. What jobs said is the same row for as
+     * long as they share a line, as more joins it.
+     */
+    fun sameTurn(other: Message): Boolean = if (updates.isNotEmpty() && other.updates.isNotEmpty()) shares(other.updates) else
         role == other.role && text.trim() == other.text.trim() && imagePaths == other.imagePaths && files == other.files
 
     /** What the computer knows this message's attachments by. */
@@ -164,6 +170,7 @@ data class AgentRow(
     val done: Boolean = false,
     val failed: Boolean = false,
     val status: String = "",   // "3 tools · 17.3s" once done
+    val canStop: Boolean = false,  // by itself, while the reply and the others go on
 ) {
     /** Its newest tool call, "Read vision/brain.py". */
     val step: String get() = steps.lastOrNull()?.line.orEmpty()
@@ -191,6 +198,7 @@ data class AgentRow(
             prompt = ev.string("prompt") ?: prompt,
             summary = ev.string("summary") ?: summary,
             details = if (ev.array("details") != null) ev.strings("details") else details,
+            canStop = ev.bool("can_stop") ?: canStop,
             done = done || finished,
             failed = if (finished) ev.bool("failed") == true || ev.bool("cut_off") == true else failed,
             status = if (finished) ev.string("status") ?: status else status,

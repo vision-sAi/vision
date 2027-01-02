@@ -41,6 +41,9 @@ import com.vision.remote.voice.Aloud
 private sealed class Behind(val title: String, val from: Behind? = null) {
     data object Addresses : Behind("Addresses")
     data object NewAddress : Behind("Add Vision", Addresses)
+    data object Conductor : Behind("Conductor", Addresses)
+    data object Updates : Behind("Updates on jobs")
+    data object Notices : Behind("Notifications")
     data object Models : Behind("Models on this phone")
     data object Memory : Behind("Memory")
     class Facts(val file: MemoryFile) : Behind(file.title, Memory)
@@ -86,7 +89,10 @@ fun SettingsSheet(client: VisionClient, status: VisionClient.Status, aloud: Alou
         Slides(page, { it?.depth ?: 0 }, { it?.title.orEmpty() }) { at ->
             when (at) {
                 null -> Main(client, status, defaults, speech, version.value.orEmpty(), scroll) { page = it }
-                Behind.Addresses -> AddressesPage(client, status) { page = Behind.NewAddress }
+                Behind.Addresses -> AddressesPage(client, status, { page = Behind.Conductor }) { page = Behind.NewAddress }
+                Behind.Conductor -> ConductorComputers(client, status)
+                Behind.Updates -> JobUpdatesPage(client)
+                Behind.Notices -> NoticesPage()
                 Behind.NewAddress -> NewAddressPage(client) { page = Behind.Addresses }
                 Behind.Models -> PhoneModelsPage(client.phone)
                 Behind.Memory -> MemoryPage(client) { page = Behind.Facts(it) }
@@ -115,6 +121,7 @@ private fun Main(
 ) {
     val setup by client.voiceSetup.collectAsStateWithLifecycle()
     val isNew by client.voiceIsNew.collectAsStateWithLifecycle()
+    val updates = client.conductor.board.collectAsStateWithLifecycle().value.state?.updates  // null from a Vision whose jobs say nothing on the way
     val online = status.link == Link.Online
     LaunchedEffect(online) { if (online) client.refreshVoiceSetup() }
     val missing = setup?.let { it.state != "ready" } ?: false
@@ -133,7 +140,13 @@ private fun Main(
                 Onward()
             }
         }
-        Group { TileRow(Icons.Phone, Tint.Indigo.colour, "Models on this phone", onClick = { onOpen(Behind.Models) }) { Onward() } }
+        Group {
+            if (status.current != null) {
+                PageRow(Icons.Bell, Tint.Pink.colour, "Notifications", noticesState()) { onOpen(Behind.Notices) }
+                Between()
+            }
+            TileRow(Icons.Phone, Tint.Indigo.colour, "Models on this phone", onClick = { onOpen(Behind.Models) }) { Onward() }
+        }
         status.staleness?.takeIf { online }?.let { Drift(it) }
         if (online) Group {
             TileRow(Icons.Brain, Tint.Pink.colour, "Memory", onClick = { onOpen(Behind.Memory) }) { Onward() }
@@ -146,6 +159,10 @@ private fun Main(
                 Between()
             }
             TileRow(Icons.Clock, Tint.Orange.colour, "Coming up", onClick = { onOpen(Behind.ComingUp) }) { Onward() }
+            updates?.let {
+                Between()
+                PageRow(Icons.Conductor, Tint.Purple.colour, "Updates on jobs", it.label) { onOpen(Behind.Updates) }
+            }
         }
         // Until the computer has its voice, the way to give it one. It outlasts the computer's restart.
         setup?.takeIf { isNew || it.underway || (online && missing) }?.let {
@@ -159,6 +176,19 @@ private fun Main(
                     row()
                 }
             }
+        }
+        // What writes dictation down, kept on the phone for every computer.
+        val listening = client.phone.listening
+        if (status.current != null && (listening.possible || listening.dictation)) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Group {
+                MenuRow(
+                    Icons.Mic, Tint.Orange.colour, "Transcription", listOf("" to listOf("" to "Whisper", "phone" to "This phone")), if (listening.dictation) "phone" else "",
+                ) { listening.dictate(here = it == "phone") }
+            }
+            Note(
+                if (listening.dictation) "Dictation is written down on this phone, and the recording never leaves it. Calls with your computer still use Whisper."
+                else "Whisper writes dictation down on the connected computer.",
+            )
         }
         val versions = listOf("App ${BuildConfig.VERSION_NAME}", if (version.isEmpty()) "" else "Vision $version").filter(String::isNotEmpty)
         Text(

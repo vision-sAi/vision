@@ -105,7 +105,13 @@ import com.vision.remote.net.VisionClient.Link
 import com.vision.remote.voice.Aloud
 import com.vision.remote.voice.Voice
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.ui.semantics.heading
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -149,7 +155,7 @@ fun App(client: VisionClient, composer: Composer, voice: Voice, bound: Destinati
 /** What reads a reply out, where the computer can cut one into sentences. */
 val LocalAloud = staticCompositionLocalOf<Aloud?> { null }
 
-/** The first time there are threads to follow, the phone asks whether Vision may show the card that does; once. */
+/** The first time a chat has been at work for a while, the phone asks whether Vision may show the card that follows it, and tell you things; once. */
 @Composable
 private fun AskForCards(client: VisionClient) {
     val context = LocalContext.current
@@ -170,6 +176,7 @@ enum class Page { Settings, Library, Usage, ComingUp, Models, Accounts, Folder, 
 /** The bar's height under the clock, as the iPhone's. */
 private val BAR = 52.dp
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, status: VisionClient.Status, bound: Destination?, onArrived: () -> Unit, onPage: (Page?) -> Unit) {
     val state by client.talk.state.collectAsStateWithLifecycle()
@@ -184,10 +191,16 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
     val scope = rememberCoroutineScope()  // outlives the sheet that starts the carrying over
     var looking by rememberSaveable { mutableStateOf<Pair<String, String?>?>(null) }  // a project's page, and the thread in it
     val typing = remember { FocusRequester() }
+    val activity = remember { ActivityRoute() }
+    // Apart from the rest of its list, which can change each second and would redraw the page.
+    val conductor by remember(client) { client.conductor.board.map { b -> (b.state?.isEmpty == false) to ((b.state?.needsCount ?: 0) > 0) }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(false to false)
+    val strip = state.onConductor && conductor.first && !voice.call.on
     // Each chat keeps what was typed in it and not sent: switching away puts it by, switching back brings it back.
     val owner = if (state.drafting) "new" else state.active?.id ?: "new"
     LaunchedEffect(owner) { composer.follow(owner) }
     val keyboard = LocalSoftwareKeyboardController.current
+    val talk = rememberMicrophone(client, card = true, voice::startCall)
     LaunchedEffect(bound) {
         val to = bound ?: return@LaunchedEffect
         // Whatever is open over the chat makes way.
@@ -198,8 +211,23 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
         looking = null
         picker.open = null
         menu.open = false
+        activity.close()
         // Started by the tap, the app hasn't heard yet what there is.
-        fun known() = client.talk.state.value.let { s -> if (to is Destination.Chat) s.chats.any { it.id == to.id } else to !is Destination.Project || s.projects.any { it.id == to.id } }
+        fun known() = client.talk.state.value.let { s ->
+            when (to) {
+                is Destination.Chat -> s.chats.any { it.id == to.id }
+                Destination.Conductor -> s.conductorChat != null
+                Destination.Talk -> s.onPhone
+                else -> true
+            }
+        }
+        // On another computer: that one comes into use, with the chat once it has said hello.
+        val there = (to as? Destination.Chat)?.let { chat -> status.others.firstOrNull { chat.on.isNotEmpty() && (it.id == chat.on || it.machine == chat.on) } }
+        if (to is Destination.Chat && there != null) {
+            slide.settle(false)
+            client.openChat(there.id, to.id)
+            return@LaunchedEffect onArrived()
+        }
         if (!known()) withTimeoutOrNull(15_000) { client.status.first { it.link == Link.Online || known() } }
         slide.settle(to == Destination.Chats || to is Destination.Chat && !known())
         when (to) {
@@ -207,8 +235,14 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
             Destination.Scheduled -> onPage(Page.ComingUp)
             Destination.Chats -> Unit
             is Destination.Chat -> if (known()) client.talk.select(to.id)
-            Destination.Projects -> scouts = true
-            is Destination.Project -> client.talk.state.value.projects.firstOrNull { it.id == to.id }?.let(client.talk::openProject) ?: run { scouts = true }
+            Destination.Conductor -> client.talk.openConductor()
+            Destination.Talk -> client.talk.state.value.let { now ->
+                if (voice.call.on) Unit
+                else if (!now.onPhone && client.status.value.link != Link.Online) client.toast("Can't reach the computer, so there is nobody to talk to yet.")
+                else if (if (now.onPhone) !client.phone.listening.possible else !now.canTranscribe) client.toast("The voice isn't set up on the computer. Settings has Set up voice.")
+                else if (!now.onPhone && !now.voiceOn) client.toast("The voice is off on the computer. Turn it on in Settings.")
+                else talk()
+            }
             Destination.Compose -> if (client.talk.state.value.let { it.form.isEmpty() || it.plan != null } && !voice.call.on) {  // a form has the composer's place
                 withFrameNanos {}
                 typing.requestFocus()
@@ -221,15 +255,24 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
         typing.requestFocus()
         keyboard?.show()
     }
+    // A question of Conductor's answered in words: what was being typed waits until that is over.
+    LaunchedEffect(state.answering?.id, owner) {
+        if (state.answering == null) composer.endAnswer() else {
+            composer.beginAnswer()
+            activity.close()
+            withFrameNanos {}
+            type()
+        }
+    }
     val again = remember(state.canRewrite) {
         Again(if (!state.canRewrite) null else { message ->
             composer.reword(message)
             type()
         }, { client.talk.state.value.asked(it) != null }, client.talk::retry)
     }
-    SideDrawer(
+    CompositionLocalProvider(LocalActivity provides activity) { SideDrawer(
         slide, pulls = picker.open == null && !menu.open,
-        drawer = { ChatsDrawer(client, state, status, onPage, { saved = true }, { scouts = true }, { find = it }, { chat, to -> continuing = chat to to }) {
+        drawer = { ChatsDrawer(client, state, status, onPage, { saved = true }, { scouts = true }, { find = it }, { activity.open(ActivityPage.Computers) }, { chat, to -> continuing = chat to to }) {
             focus.clearFocus()
             slide.settle(false)
         } },
@@ -238,10 +281,18 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
             var foot by remember { mutableIntStateOf(0) }
             val below = with(LocalDensity.current) { foot.toDp() }
             val sides = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            if (state.messages.none { !it.queued }) EmptyChat(client, state, status, picker, sides.padding(bottom = below), onPage)
-            else CompositionLocalProvider(LocalAloud provides voice.aloud.takeIf { (state.canReadAloud || state.onPhone) && !voice.call.on }, LocalAgain provides again) { Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" } }
-            StatusBarFade()
-            TopBar(client, state, status, voice.call.on, sides, { looking = it.id to null }, { onPage(it) }) {
+            if (state.messages.none { !it.queued }) {
+                if (state.onConductor) Box(sides.fillMaxSize().pointerInput(Unit) { detectTapGestures { focus.clearFocus() } }.statusBarsPadding().padding(top = BAR, bottom = below), Alignment.Center) {
+                    // Once it is known that nothing has been said. Short of room, the examples go.
+                    if (state.active?.id in state.transcripts) ConductorWelcome(client, status.link == Link.Online, !WindowInsets.isImeVisible) {
+                        composer.text.setTextAndPlaceCursorAtEnd(it)
+                        type()
+                    }
+                } else EmptyChat(client, state, status, picker, sides.padding(bottom = below), onPage)
+            }
+            else CompositionLocalProvider(LocalAloud provides voice.aloud.takeIf { (state.canReadAloud || state.onPhone) && !voice.call.on }, LocalAgain provides again) { Transcript(state, client, PaddingValues(16.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BAR + (if (strip) STRIP + 8.dp else 0.dp) + 8.dp, 16.dp, below + 14.dp), sides, find) { find = "" } }
+            StatusBarFade(if (state.onConductor) BAR + (if (strip) STRIP else 0.dp) else 6.dp)
+            TopBar(client, state, status, voice.call.on, strip, conductor.second && !state.onConductor, sides, { looking = it.id to null }, { onPage(it) }) {
                 focus.clearFocus()
                 slide.settle(true)
             }
@@ -252,6 +303,11 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
                 Arrangement.spacedBy(8.dp),
             ) {
                 Queued(state.messages.filter { it.queued }, client)
+                if (!voice.call.on) state.active?.let { chat ->
+                    if (!state.onConductor) CrewStrip(state)  // its workers are in Activity
+                    AgentsStrip(chat, state.liveAgents[chat.id].orEmpty(), client)
+                    chat.goal?.let { GoalStrip(it, client.talk::clearGoal) }
+                }
                 val form = state.form
                 val plan = state.plan
                 if (form.isNotEmpty() && plan == null) {
@@ -263,9 +319,11 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
                         if (!voice.call.on) type()
                     }) { client.talk.answer(mapOf(plan.question to "Yes")) }
                     if (state.rewriting != null) RewriteBar(composer::leaveAsItWas)
+                    state.answering?.let { AnsweringBar(it) { client.talk.answerInWords(null) } }
+                    if (state.onConductor && !voice.call.on) ConductorAwayBar(client)
                     ComposerBar(composer, client, voice, state, status, picker, menu, typing)
                     val folder = state.active?.folder.orEmpty()
-                    if (state.messages.isNotEmpty() && !state.onPhone && !voice.call.on) folderName(folder)?.let { name ->
+                    if (state.messages.isNotEmpty() && !state.onPhone && !state.onConductor && !voice.call.on) folderName(folder)?.let { name ->
                         Text(
                             name, Modifier.align(Alignment.CenterHorizontally).semantics { contentDescription = "Working in $folder" }, MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
@@ -276,6 +334,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
             AttachCard(menu, composer, client, state)
         }
     }
+    ActivitySheet(client, status) }
     continuing?.let { (chat, target) ->
         // The folder it works in over there: the paths here mean nothing on the other computer.
         FolderSheet(client, status, "Continue on ${target.name}", "Continue here", { folder ->
@@ -286,7 +345,7 @@ private fun ChatPage(client: VisionClient, composer: Composer, voice: Voice, sta
         }, { continuing = null }, on = target)
     }
     ModelSheet(picker, state, client) { onPage(Page.Accounts) }
-    if (saved) SavedChatsSheet(client, onOpen = { slide.settle(false) }) { saved = false }
+    if (saved) SavedChatsSheet(client, status, onOpen = { slide.settle(false) }) { saved = false }
     if (scouts) ScoutsSheet(client, state, onOpen = { slide.settle(false) }, onThread = { project, thread -> looking = project to thread }) { scouts = false }
     looking?.let { (id, thread) ->
         val project = state.projects.firstOrNull { it.id == id }
@@ -324,11 +383,11 @@ private fun Modifier.chatBackground(): Modifier {
 
 /** Messages go under the clock and the battery without running into them. */
 @Composable
-private fun BoxScope.StatusBarFade() {
+private fun BoxScope.StatusBarFade(more: Dp) {
     val colour = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f).compositeOver(MaterialTheme.colorScheme.background)
     val height = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     Box(
-        Modifier.align(Alignment.TopCenter).fillMaxWidth().height(height + 6.dp)
+        Modifier.align(Alignment.TopCenter).fillMaxWidth().height(height + more)
             .background(Brush.verticalGradient(0f to colour, 0.6f to colour.copy(alpha = 0.92f), 1f to colour.copy(alpha = 0f)))
     )
 }
@@ -345,13 +404,13 @@ private fun BoxScope.FootFade(height: Dp) {
 
 @Composable
 private fun TopBar(
-    client: VisionClient, state: ChatsState, status: VisionClient.Status, inCall: Boolean, modifier: Modifier, onProject: (Project) -> Unit, onPage: (Page) -> Unit,
+    client: VisionClient, state: ChatsState, status: VisionClient.Status, inCall: Boolean, strip: Boolean, conductorNeeds: Boolean, modifier: Modifier, onProject: (Project) -> Unit, onPage: (Page) -> Unit,
     onMenu: () -> Unit,
 ) {
     val panes = LocalPanes.current
     val others = state.chats.filter { it.id != state.active?.id }
     val elsewhere = state.toReview - (state.project?.let { reviews(state.counts(it)) } ?: 0)  // another scout's work to review
-    val badge = if (others.any { it.waiting }) panes.waiting else if (elsewhere > 0) panes.green else if (others.any { it.busy }) panes.working else null
+    val badge = if (conductorNeeds || others.any { it.waiting && !state.isConductor(it) }) panes.waiting else if (elsewhere > 0) panes.green else if (others.any { it.busy }) panes.working else null
     Column(modifier.statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().height(BAR).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             GlassButton(Icons.Chats, "Chats", badge = badge, onClick = onMenu)
@@ -364,7 +423,9 @@ private fun TopBar(
                 }
                 // With nothing said yet the scout's face tells it.
                 val scout = state.project
-                if (words != null && state.messages.isNotEmpty()) Capsule(words) else if (scout != null) ScoutPill(scout, state) { onProject(scout) }
+                if (words != null && (state.messages.isNotEmpty() || state.onConductor)) Capsule(words)
+                else if (state.onConductor) Text("Conductor", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                else if (scout != null) ScoutPill(scout, state) { onProject(scout) }
             }
             // How much of the brain's limits is spent, a tap away from Usage; mid-call the corner is the voice's settings.
             if (status.current != null) {
@@ -372,6 +433,7 @@ private fun TopBar(
                 else UsageRing(client, state, status) { onPage(Page.Usage) }
             }
         }
+        if (strip) ConductorStrip(client, status.link == Link.Online)
         val trouble = if (state.onPhone) null else if (status.link == Link.Rejected) {
             "The access key was rejected. Run `vision pair` on the computer and scan the code again, in Settings."
         } else status.trouble
@@ -509,6 +571,15 @@ private fun Transcript(state: ChatsState, client: VisionClient, room: PaddingVal
                 if (follow && below && layout.totalItemsCount > 0) list.scrollToItem(layout.totalItemsCount - 1, FAR)
             }
     }
+    // …or to the very one, where the computer told which.
+    LaunchedEffect(state.found, messages) {
+        val at = messages.indexOfFirst { it.id == (state.found ?: return@LaunchedEffect) }
+        if (at >= 0) {
+            follow = false
+            list.scrollToItem(at)
+            client.talk.foundSeen()
+        }
+    }
     // Opened from a search: to the newest message holding the words, once it has loaded, or not at all.
     LaunchedEffect(find, messages) {
         val at = if (find.isEmpty()) -1 else messages.lastHolding(find)
@@ -525,7 +596,7 @@ private fun Transcript(state: ChatsState, client: VisionClient, room: PaddingVal
         }
     }
     val sent = messages.lastOrNull { it.role == Role.User }?.id
-    LaunchedEffect(sent) { if (find.isEmpty()) follow = true }  // not the one a search just scrolled to
+    LaunchedEffect(sent) { if (find.isEmpty() && state.found == null) follow = true }  // not the one a search just scrolled to
     val scope = rememberCoroutineScope()
     Box(modifier.fillMaxSize()) {
         LazyColumn(

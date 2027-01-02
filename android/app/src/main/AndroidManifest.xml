@@ -10,8 +10,12 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
-    <!-- The status cards: a call, a reply being read aloud, and the projects' threads. Asked for at the first one. -->
+    <!-- The status cards (a call, a reply being read aloud, the chats at work) and what you are told while the app is shut.
+         Asked for at the first one. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- A reminder is an alarm of the phone's own, so it comes on time. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- A call or a reading goes on behind other apps. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
@@ -70,6 +74,12 @@
         <receiver
             android:name=".cards.ThreadsCard$Swiped"
             android:exported="false" />
+        <receiver
+            android:name=".cards.Reminders$Due"
+            android:exported="false" />
+        <receiver
+            android:name=".widget.Pressed"
+            android:exported="false" />
         <service
             android:name=".widget.MessageTile"
             android:exported="true"
@@ -80,16 +90,17 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+        <!-- (Its class is what it was when it showed scouts, so one already on a Home Screen becomes this.) -->
         <receiver
             android:name=".widget.ScoutsReceiver"
             android:exported="false"
-            android:label="@string/widget_scouts">
+            android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/widget_scouts" />
+                android:resource="@xml/widget_vision" />
         </receiver>
         <receiver
             android:name=".widget.UsageReceiver"
@@ -114,15 +125,15 @@
                 android:resource="@xml/widget_next" />
         </receiver>
         <receiver
-            android:name=".widget.ChatsReceiver"
+            android:name=".widget.TalkReceiver"
             android:exported="false"
-            android:label="@string/widget_chats">
+            android:label="@string/widget_talk">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/widget_chats" />
+                android:resource="@xml/widget_talk" />
         </receiver>
         <receiver
             android:name=".widget.ComputerReceiver"

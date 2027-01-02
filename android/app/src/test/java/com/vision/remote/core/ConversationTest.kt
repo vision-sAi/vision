@@ -90,6 +90,91 @@ class ConversationTest {
         assertEquals(listOf<Boolean?>(true, true, false), modes())
     }
 
+    @Test fun `a finished reply holds still while its agents work on`() {
+        hello(chat("a"))
+        hear("start", "chat" to "a", "text" to "go")
+        hear("agent", "chat" to "a", "id" to "w", "label" to "Look", "can_stop" to true)
+        hear("delta", "chat" to "a", "text" to "Started.")
+        clock += 5_000
+        hear("background", "chat" to "a", "label" to "1 agent still working…")
+        val live = { state.messages.last() }
+        assertTrue(live().held && state.active!!.busy && !state.replying)
+        assertEquals(clock, live().pausedAt)
+        assertTrue(state.liveAgents["a"]!!.single().canStop)
+        talk.stopAgent("a", "w")
+        assertEquals("stop_agent" to "w", machine.sent.last().let { it.string("type") to it.string("id") })
+        clock += 60_000
+        hear("background", "chat" to "a", "label" to "")
+        assertTrue(!live().held && state.replying)
+        assertEquals(5_000L, clock - live().startedAt!!)  // the wait doesn't count
+        hear("done", "chat" to "a", "text" to "Started.")
+        assertTrue(state.liveAgents["a"] == null && !live().streaming)
+    }
+
+    @Test fun `messages taken in while the phone was away are put back where they went in`() {
+        hello(chat("a"))
+        hear("start", "chat" to "a", "text" to "go")
+        hear("delta", "chat" to "a", "text" to "One.")
+        talk.connectionLost()
+        hello(chat("a", "busy" to true, "user_text" to "go", "partial" to "One.Two.Three.", "steers" to listOf(
+            mapOf("text" to "first", "at" to 4, "agents" to 0, "tools" to 1, "ms" to 1000), mapOf("text" to "second", "at" to 8, "agents" to 0, "tools" to 1),
+        ), "tools" to listOf(mapOf("id" to "t1", "name" to "Read", "at" to 2), mapOf("id" to "t2", "name" to "Bash", "at" to 10))))
+        assertEquals(
+            listOf(Role.User to "go", Role.Assistant to "One.", Role.User to "first", Role.Assistant to "Two.", Role.User to "second", Role.Assistant to "Three."), said,
+        )
+        assertEquals(listOf("t1" to 2), state.messages[1].tools.map { it.id to it.at })
+        assertEquals(listOf("t2" to 2), state.messages[5].tools.map { it.id to it.at })
+        assertTrue(state.messages.last().streaming && state.messages[1].durationMs == 1000L)
+        val before = state.messages.map { it.id }
+        hear("chat", *chat("a", "busy" to true, "user_text" to "go", "partial" to "One.Two.Three.", "steers" to listOf(
+            mapOf("text" to "first", "at" to 4), mapOf("text" to "second", "at" to 8))).toList().toTypedArray())
+        assertEquals(before, state.messages.map { it.id })  // nothing missing: nothing moves
+        hear("done", "chat" to "a", "text" to "One.Two.Three.Four.")
+        assertEquals("Three.Four.", state.messages.last().text)
+    }
+
+    @Test fun `a chat's own agents outlive its reply`() {
+        hello(chat("a", "crew" to listOf(mapOf("id" to "w", "title" to "Fix search", "state" to "working", "activity" to "Reading"))))
+        val crew = { state.crew["a"].orEmpty() }
+        assertEquals("Reading", crew().single().status)
+        hear("crew", "chat" to "a", "agent" to mapOf("id" to "w", "title" to "Fix search", "state" to "finished"))
+        assertFalse(crew().single().needsAttention)
+        hear("crew", "chat" to "a", "agent" to mapOf("id" to "w", "gone" to true))
+        assertTrue(crew().isEmpty())
+    }
+
+    @Test fun `a search goes to a message further back than the history shown`() {
+        hello(chat("a"))
+        talk.applyHistory("a", "ha", listOf(row("user", "new"), row("assistant", "newer")))
+        talk.show("a", listOf(row("user", "old"), row("assistant", "the one"), row("user", "new")), 1, 40)
+        assertEquals(listOf("old", "the one", "new", "newer"), state.messages.map { it.text })
+        assertEquals("the one", state.messages.first { it.id == state.found }.text)
+        talk.applyHistory("a", "ha", listOf(row("user", "new"), row("assistant", "newer")))  // asked for again: what was found stays
+        assertEquals(listOf("old", "the one", "new", "newer"), state.messages.map { it.text })
+        talk.show("a", listOf(row("user", "new")), 0, 42)
+        assertEquals("new", state.messages.first { it.id == state.found }.text)
+        assertEquals(4, state.messages.size)
+    }
+
+    @Test fun `a saved conversation found by a search tells when it is open`() {
+        hello(chat("a"))
+        var opened = ""
+        talk.resume("s1", "claude") { opened = it }
+        hear("chat", *chat("x").toList().toTypedArray())  // another app's
+        assertEquals("", opened)
+        hear("chat", *chat("b").toList().toTypedArray(), "opened" to true)
+        assertEquals("b", opened)
+    }
+
+    @Test fun `a goal is told by the chat and cleared with a message`() {
+        hear("hello", "chats" to listOf(chat("a", "goal" to mapOf("condition" to "the tests pass", "turn" to 3, "max" to 30))), "goal" to true)
+        assertEquals(ChatGoal("the tests pass", 3, 30), state.active!!.goal)
+        assertTrue(state.canGoal)
+        talk.clearGoal()
+        assertEquals("/goal clear", machine.sent.last().string("text"))
+        assertTrue(ChatGoal.typed(" /Goal it works") && ChatGoal.typed("/goal") && !ChatGoal.typed("/goals"))
+    }
+
     @Test fun `the first words of a call open its chat`() {
         hear("hello", "chats" to listOf(chat("a")))
         talk.startNewChat()
@@ -536,7 +621,7 @@ class ConversationTest {
     @Test fun `an earlier conversation comes back on screen, even as a chat closed here before`() {
         hello(chat("a"), chat("b"))
         hear("chat_closed", "chat" to "a")
-        talk.resume(SavedChat("s1", "codex", "Old", "Codex", 1.0, "", false))
+        talk.resume("s1", "codex")
         assertEquals(listOf("resume", "s1", "codex"), listOf("type", "session_id", "provider").map(machine.sent.single()::string))
         hear("chat", *chat("a", "opened" to true).toList().toTypedArray())
         assertEquals("a", state.active?.id)
@@ -546,7 +631,7 @@ class ConversationTest {
 
     @Test fun `a conversation that can't be opened again frees the next message`() {
         hello()
-        talk.resume(SavedChat("s1", "", "Old", "", 1.0, "", false))
+        talk.resume("s1", "")
         hear("error", "text" to "no such conversation")
         assertTrue(machine.givenBack.isEmpty())
         assertTrue(talk.send(Outgoing("hi")))

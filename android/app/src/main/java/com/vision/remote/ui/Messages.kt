@@ -68,8 +68,11 @@ val LocalAgain = staticCompositionLocalOf<Again?> { null }
 fun MessageRow(message: Message, client: VisionClient) {
     when (message.role) {
         Role.User -> UserTurn(message, client)
-        Role.Assistant -> Reply(message, client)
-        Role.Note -> Text(
+        Role.Assistant -> if (message.cards.isEmpty()) Reply(message, client) else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Reply(message, client)
+            ConductorCards(message.cards, client)  // as wide as the chat: the reply leaves room at the right
+        }
+        Role.Note -> if (message.updates.isNotEmpty()) JobNews(message.updates, client) else Text(
             message.text, Modifier.fillMaxWidth().padding(horizontal = 24.dp), textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -185,7 +188,7 @@ private fun Reply(message: Message, client: VisionClient) {
             is ReplyPart.Plan -> PlanCard(part.text)
             is ReplyPart.Tools -> Tools(part.rows)
         }
-        if (message.streaming) Working(message) else Footer(message)
+        if (message.streaming && !message.held) Working(message) else Footer(message)
     }
     viewing?.let { start ->
         Look(client, parts.filterIsInstance<ReplyPart.Picture>().map { Shot(it.path, sent = false, it.caption) }, start) { viewing = null }
@@ -221,11 +224,13 @@ private fun Working(message: Message) {
 
 @Composable
 private fun Footer(message: Message) {
-    if (message.durationMs == null && message.text.isBlank()) return
+    // A reply whose agents are still at it is finished itself: its clock stands where it ended.
+    val lasted = message.durationMs ?: if (message.held) message.startedAt?.let { (message.pausedAt ?: it) - it } else null
+    if (lasted == null && message.text.isBlank()) return
     val share = rememberShare()
     val again = LocalAgain.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        message.durationMs?.let {
+        lasted?.let {
             Text(took(it), Modifier.padding(end = 10.dp), style = MaterialTheme.typography.bodySmall, color = LocalPanes.current.faint)
         }
         if (message.text.isNotBlank()) {

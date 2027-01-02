@@ -3,7 +3,6 @@ package com.vision.remote.core
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-/** One chat as the computer reports it (the `chat` frame, or an entry of `hello.chats`). */
 /** A login or API key a provider runs on (vision/accounts.py): the CLI's own is "main". */
 data class Account(
     val id: String, val kind: String = "", val label: String = "", val plan: String = "",
@@ -38,6 +37,62 @@ data class ProviderAccounts(val provider: String, val label: String, val account
     }
 }
 
+/** A `/goal` a chat is working toward (vision/goal.py): what must be true, and which reply it is on. */
+data class ChatGoal(val condition: String, val turn: Int, val max: Int) {
+    companion object {
+        private val TYPED = Regex("""^\s*/goal(\s|$)""", RegexOption.IGNORE_CASE)
+
+        fun from(o: JsonObject?): ChatGoal? {
+            return ChatGoal(o?.string("condition") ?: return null, o.int("turn") ?: return null, o.int("max") ?: return null)
+        }
+
+        /** Whether what is typed is a `/goal` message (not `/goals …`). */
+        fun typed(text: String): Boolean = TYPED.containsMatchIn(text)
+    }
+}
+
+/** A message the running reply has taken in: where in it (`at`, in characters), after how many of its agent and tool rows, and how long the part above it took. */
+data class Steer(val text: String, val at: Int, val agents: Int, val tools: Int, val ms: Long?) {
+    companion object {
+        fun from(o: JsonObject): Steer? = o.string("text")?.let {
+            Steer(it, o.int("at") ?: 0, o.int("agents") ?: 0, o.int("tools") ?: 0, o.double("ms")?.toLong())
+        }
+    }
+}
+
+/** An agent of the chat's own (vision/crew.py): it can keep working after the reply that started it has ended. */
+data class CrewAgent(
+    val id: String, val title: String, val state: String, val model: String, val activity: String, val summary: String, val error: String, val queued: Boolean,
+    val steps: List<String> = emptyList(),                 // what it did, the last twenty, oldest first
+    val beganAt: Double = 0.0, val retryAt: Double = 0.0,  // out of usage: when it goes on
+    val merging: Boolean = false,                          // its work is on its way in ("working" meanwhile)
+    val merged: Boolean = false, val question: String = "",
+) {
+    val working: Boolean get() = state == "working" || queued
+    val needsAttention: Boolean get() = working || state == "review" || state == "failed"
+    val status: String
+        get() = if (queued) "Waiting" else when (state) {
+            "working" -> activity.ifEmpty { "Working" }
+            "review" -> "Ready for review"
+            "failed" -> error.ifEmpty { "Failed" }
+            "stopped" -> "Stopped"
+            else -> "Finished"
+        }
+
+    companion object {
+        /** Null for one that is gone, too. */
+        fun from(o: JsonObject): CrewAgent? = o.string("id")?.takeIf { it.isNotEmpty() && o.bool("gone") != true }?.let {
+            CrewAgent(
+                it, o.string("title") ?: "Agent", o.string("state") ?: "working", o.string("model").orEmpty(), o.string("activity").orEmpty(),
+                o.string("summary").orEmpty(), o.string("error").orEmpty(), o.bool("queued") ?: false,
+                o.strings("steps"), o.double("began_at") ?: 0.0, o.double("retry_at") ?: 0.0, o.bool("merging") ?: false, o.bool("merged") ?: false,
+                o.string("question").orEmpty(),
+            )
+        }
+    }
+}
+
+/** One chat as the computer reports it (the `chat` frame, or an entry of `hello.chats`). */
 data class ChatInfo(
     val id: String,
     val source: String = "server",  // "server": runs inside `vision serve`; "terminal": a `vision` chat open in a terminal
@@ -61,6 +116,11 @@ data class ChatInfo(
     val contextWindow: Int = 0,     // 0 until the computer has said
     val mode: String = "",          // "auto", or "plan": it proposes and waits for a yes
     val shellRunning: Boolean = false,
+    /** The reply is finished and only agents or jobs keep the turn open: what to say of them. `busy` stays true. */
+    val background: String = "",
+    val steers: List<Steer> = emptyList(),  // what the running reply has taken in, oldest first
+    val goal: ChatGoal? = null,
+    val conductor: Boolean = false,  // the one chat that runs the rest (core/Conductor.kt)
     /**
      * Listed from another paired computer than the one in use (the drawer's light links): which one (its pairing's id),
      * its name, and the chat's id there. `id` is then made unique across computers; null for the one in use and the phone.
@@ -106,6 +166,10 @@ data class ChatInfo(
                 contextWindow = ev.obj("context")?.int("window") ?: 0,
                 mode = ev.string("mode").orEmpty(),
                 shellRunning = ev.bool("shell_running") ?: false,
+                background = ev.string("background").orEmpty(),
+                steers = ev.objects("steers").mapNotNull(Steer::from),
+                goal = ChatGoal.from(ev.obj("goal")),
+                conductor = ev.bool("conductor") ?: false,
                 account = Account.from(ev.obj("account")),
             )
         }

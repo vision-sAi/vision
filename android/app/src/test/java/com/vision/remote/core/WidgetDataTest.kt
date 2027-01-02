@@ -3,7 +3,6 @@ package com.vision.remote.core
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -22,25 +21,21 @@ class WidgetDataTest {
             "usage":[{"provider":"claude","label":"Claude","windows":[{"label":"Current session","used_percent":24,"resets_at":900},{"label":"Current week","used_percent":null,"resets_at":null}]}],
             "next":{"id":"a","title":"Call","kind":"remind","at":5},
             "upcoming":[{"id":"a","title":"Call","kind":"remind","at":5},{"id":"b","title":"Build","kind":"task","at":6}],
-            "chats":[{"chat":"c","title":"Loop","busy":true,"last":"","updated":1}],
-            "computer":{"name":"den","cpu":12,"memory":null,"disk":63,"uptime":7200,"voice_on":true,"update":null},
-            "scouts":[{"id":"p1","name":"Pip","hue":32,"trait":"ears","mood":"needs_you","needs":2,"line":"2 to review","title":"Shop release"},{"id":"p2","name":"Moss","line":"resting"}]}""")!!)
+            "computer":{"name":"den","cpu":12,"memory":null,"disk":63,"uptime":7200,"voice_on":true,"update":null,"working":2}}""")!!)
         assertEquals(ThreadSummary.Row("Pick one", "waiting_on_you", "p1", "Shop"), data.threads.rows.single())
         assertEquals("Session", data.usage.single().windows[0].title)
         assertNull(data.usage.single().windows[1].used)
         assertEquals(listOf(true, false), data.upcoming.map { it.reminder })
-        assertTrue(data.chats!!.single().busy)
-        assertEquals(WidgetData.Computer("den", 12, null, 63, 7200.0, voiceOn = true, update = false), data.computer)
-        assertEquals(Look("Pip", 32, "ears"), data.scouts.first().look)
-        assertEquals(listOf("Shop release", "Moss"), data.scouts.map { it.task })  // an older Vision sends no title
+        assertEquals(WidgetData.Computer("den", 12, null, 63, 7200.0, update = false, working = 2), data.computer)
+        assertEquals("2 working", data.computer!!.status)
+        assertEquals("Up 2 h", data.computer!!.copy(working = 0).status)
     }
 
     @Test fun anOlderVisionLeavesTheNewerPartsOut() {
         val data = WidgetData.from(parseObject("""{"name":"den","at":1,"threads":{"working":0},"usage":[],"next":{"title":"Call","kind":"remind","at":5}}""")!!)
         assertEquals("Call", data.upcoming.single().title)
-        assertNull(data.chats)
+        assertNull(data.going)
         assertNull(data.computer)
-        assertEquals(emptyList<Any>(), data.scouts)
         assertNull(data.card)
     }
 
@@ -69,13 +64,18 @@ class WidgetDataTest {
         assertEquals(listOf("3 d", "5 h", "12 min", "1 min"), listOf(3 * 86_400.0 + 5, 5 * 3600.0, 720.0, 3.0).map(::upFor))
     }
 
+    @Test fun whenALimitIsFreeAgain() {
+        val at = now.toEpochSecond().toDouble()
+        assertEquals(listOf("resets now", "resets in 48m", "resets in 3h 12m", "resets Sat"), listOf(-5.0, 2880.0, 11_520.0, 2 * 86_400.0).map { resetsIn(at + it, now, Locale.US) })
+    }
+
     @Test fun linksLeadBackToWhereTheyCameFrom() {
         val all = listOf(
-            Destination.Compose, Destination.Usage, Destination.Scheduled, Destination.Projects, Destination.Chats,
-            Destination.Project("p1"), Destination.Chat("c/2"),
+            Destination.Compose, Destination.Usage, Destination.Scheduled, Destination.Chats, Destination.Talk, Destination.Conductor,
+            Destination.Chat("c/2"), Destination.Chat("c2", "m1"),
         )
         assertEquals(all, all.map { Destination.parse(it.link) })
-        assertEquals(Destination.Projects, Destination.parse("vision://project/"))
+        assertEquals(Destination.Chats, Destination.parse("vision://chat/"))
         assertNull(Destination.parse("vision://elsewhere"))
         assertNull(Destination.parse("https://example.com/usage"))
     }

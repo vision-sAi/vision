@@ -1,0 +1,9 @@
+<!-- How long something has been at work, counting by itself: Glance has nothing that does. -->
+<Chronometer xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/clock"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:fontFeatureSettings="tnum"
+    android:maxLines="1"
+    android:textColor="@color/widget_quiet"
+    android:textSize="12sp" />

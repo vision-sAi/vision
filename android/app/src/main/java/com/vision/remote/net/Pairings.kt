@@ -72,6 +72,14 @@ class Pairings(context: Context) {
         save()
     }
 
+    /** The offer to have one Conductor for all of them: put away for good, and looked into. */
+    var offerDone: Boolean
+        get() = prefs.getBoolean("offer done", false)
+        set(value) = prefs.edit { putBoolean("offer done", value) }
+    var offerSeen: Boolean
+        get() = prefs.getBoolean("offer seen", false)
+        set(value) = prefs.edit { putBoolean("offer seen", value) }
+
     /** With no name left it goes by its address. */
     fun rename(id: String, name: String) {
         all = all.map { if (it.id == id) it.copy(name = name.trim().ifEmpty { Address.host(it.url) ?: it.url }) else it }

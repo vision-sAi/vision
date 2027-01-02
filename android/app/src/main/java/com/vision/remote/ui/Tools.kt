@@ -51,7 +51,7 @@ fun Tools(rows: List<ToolRow>) = Column(Modifier.fillMaxWidth(), Arrangement.spa
     for (group in remember(rows) { ToolRow.groups(rows) }) if (group[0].isEdit) Edit(group[0]) else Calls(group)
 }
 
-private fun icon(row: ToolRow): ImageVector = when (row.name) {
+fun icon(row: ToolRow): ImageVector = when (row.name) {
     "Read" -> Icons.File
     "Edit", "MultiEdit", "NotebookEdit" -> Icons.Edit
     "Write" -> Icons.NewFile
@@ -143,6 +143,9 @@ private fun CallRow(row: ToolRow, onClick: () -> Unit) = Row(
     Column(Modifier.weight(1f)) {
         ScanText(row.verb, !row.done && !row.waitsOnUser, MaterialTheme.typography.bodyMedium, MaterialTheme.colorScheme.onSurface)
         if (row.subject.isNotEmpty()) Text(row.subject, color = quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        // What it has printed so far, where the model's CLI tells.
+        val latest = if (row.done) null else row.output.lineSequence().lastOrNull(String::isNotBlank)
+        if (latest != null) Text(latest.trim(), color = quiet, style = mono.copy(fontSize = 12.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
     Icon(Icons.Right, null, Modifier.size(14.dp), tint = LocalPanes.current.faint)
 }

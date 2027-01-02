@@ -43,6 +43,7 @@ data class Panes(
     val green: Color,
     val red: Color,
     val shell: Color = Color(0xFFFD5DB1),
+    val goal: Color = Color(0xFF14B8A6),  // a `/goal`, typed or under way
 )
 
 val LocalPanes = staticCompositionLocalOf { lightPanes }

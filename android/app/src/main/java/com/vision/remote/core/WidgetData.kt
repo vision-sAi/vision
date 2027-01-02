@@ -10,7 +10,7 @@ import java.util.Locale
 
 // What shows outside the app: the Home Screen widgets and the card that follows a project's threads.
 
-/** Where the chats at work stand (or, for the Projects widget, the projects' threads): the counts, and the first few by name. */
+/** Where the chats at work stand (or, from an older Vision, the projects' threads): the counts, and the first few by name. */
 data class ThreadSummary(val rows: List<Row>, val working: Int, val needsYou: Int, val ready: Int, val projects: Int = 0) {
     data class Row(val title: String, val state: String, val project: String = "", val projectTitle: String = "") {
         val says: String
@@ -49,18 +49,14 @@ data class ThreadSummary(val rows: List<Row>, val working: Int, val needsYou: In
 /** The computer's answer to GET /widgets. */
 data class WidgetData(
     val at: Double, val threads: ThreadSummary, val usage: List<Usage>, val upcoming: List<Next>,
-    val chats: List<Chat>?, val computer: Computer?,  // null from a Vision older than those widgets
-    val scouts: List<Scout>,
+    val computer: Computer?, val going: Going?,  // null from a Vision older than those widgets
     val card: ThreadSummary? = null,  // the chats at work, for ThreadsCard; null while there are none, and from an older Vision
 ) {
     data class Usage(val label: String, val windows: List<UsageCard.Window>)
-    data class Next(val title: String, val reminder: Boolean, val at: Double)
-    data class Chat(val id: String, val title: String, val busy: Boolean, val last: String)
-    data class Computer(val name: String, val cpu: Int?, val memory: Int?, val disk: Int?, val uptime: Double?, val voiceOn: Boolean, val update: Boolean)
-    data class Scout(
-        val id: String, val task: String,  // its name, from a Vision that doesn't say the task
-        val look: Look, val mood: String, val needs: Int, val line: String,
-    )
+    data class Next(val id: String, val title: String, val reminder: Boolean, val at: Double)
+    data class Computer(val name: String, val cpu: Int?, val memory: Int?, val disk: Int?, val uptime: Double?, val update: Boolean, val working: Int = 0) {
+        val status: String get() = if (working > 0) "$working working" else if (update) "Update available" else uptime?.let { "Up ${upFor(it)}" } ?: "Ready"
+    }
 
     companion object {
         fun from(o: JsonObject) = WidgetData(
@@ -69,17 +65,12 @@ data class WidgetData(
                 Usage(u.string("label").orEmpty(), u.objects("windows").map { UsageCard.Window(it.string("label").orEmpty(), it.double("used_percent"), it.double("resets_at"), "") })
             },
             o.objects("upcoming").ifEmpty { listOfNotNull(o.obj("next")) }.mapNotNull { n ->
-                n.double("at")?.let { Next(n.string("title").orEmpty(), n.string("kind") == "remind", it) }
-            },
-            if (o.array("chats") == null) null else o.objects("chats").mapNotNull { c ->
-                c.string("chat")?.let { Chat(it, c.string("title").orEmpty(), c.bool("busy") ?: false, c.string("last").orEmpty()) }
+                n.double("at")?.let { Next(n.string("id").orEmpty(), n.string("title").orEmpty(), n.string("kind") !in listOf("task", "checkin"), it) }
             },
             o.obj("computer")?.let { c ->
-                Computer(c.string("name").orEmpty(), c.int("cpu"), c.int("memory"), c.int("disk"), c.double("uptime"), c.bool("voice_on") ?: false, !c.string("update").isNullOrEmpty())
+                Computer(c.string("name").orEmpty(), c.int("cpu"), c.int("memory"), c.int("disk"), c.double("uptime"), !c.string("update").isNullOrEmpty(), c.int("working") ?: 0)
             },
-            o.objects("scouts").mapNotNull { s ->
-                s.string("id")?.let { Scout(it, s.string("title")?.ifEmpty { null } ?: s.string("name").orEmpty(), Look.from(s), s.string("mood").orEmpty(), s.int("needs") ?: 0, s.string("line").orEmpty()) }
-            },
+            o.obj("board")?.let(Going::from),
             o.obj("card")?.let(ThreadSummary::from),
         )
     }
@@ -102,6 +93,15 @@ fun dayAndTime(seconds: Double, now: ZonedDateTime, locale: Locale = Locale.getD
         else -> it.weekday(locale)
     }
     "$day ${it.clock(locale)}"
+}
+
+/** When a limit is free again: "resets in 3h 12m", and by its day from a day away: "resets Thu". */
+fun resetsIn(seconds: Double, now: ZonedDateTime, locale: Locale = Locale.getDefault()): String {
+    val left = seconds - now.toEpochSecond()
+    if (left <= 0) return "resets now"
+    if (left >= 86_400) return "resets ${moment(seconds, now).weekday(locale)}"
+    val minutes = maxOf(1, kotlin.math.ceil(left / 60).toInt())
+    return "resets in " + if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes}m"
 }
 
 /** How long the computer has been up: "3 d", "5 h", "12 min". */

@@ -140,7 +140,7 @@ fun Tile(icon: ImageVector, colour: Color) = Box(
 
 /** Something asked of the computer for a page: on its way, here, or failed with why. Asked again, the last answer stays up meanwhile. */
 @Stable
-class Load<T : Any>(private val get: suspend () -> T) {
+class Load<T : Any>(private val why: (IOException) -> String = ::explain, private val get: suspend () -> T) {
     var value by mutableStateOf<T?>(null)
     var failed by mutableStateOf<String?>(null)
         private set
@@ -149,13 +149,13 @@ class Load<T : Any>(private val get: suspend () -> T) {
         value = get()
         failed = null
     } catch (e: IOException) {
-        failed = explain(e)
+        failed = why(e)
     }
 }
 
 @Composable
 fun <T : Any> rememberLoad(vararg keys: Any?, get: suspend () -> T): Load<T> {
-    val load = remember(*keys) { Load(get) }
+    val load = remember(*keys) { Load(get = get) }
     LaunchedEffect(load) { load.run() }
     return load
 }

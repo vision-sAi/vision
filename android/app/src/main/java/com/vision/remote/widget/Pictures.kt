@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -30,6 +31,17 @@ private fun picture(context: Context, dp: Int, draw: DrawScope.() -> Unit): Bitm
     val image = ImageBitmap(side, side)
     CanvasDrawScope().draw(Density(density), LayoutDirection.Ltr, Canvas(image), Size(side.toFloat(), side.toFloat()), draw)
     return image.asAndroidBitmap()
+}
+
+/** Rings one within the other, each (how full, its colour), the first outside. */
+fun ringsPicture(context: Context, rings: List<Pair<Float, Color>>, dp: Int): Bitmap = picture(context, dp) {
+    val line = size.width * 0.088f
+    rings.forEachIndexed { i, (full, colour) ->
+        val edge = line / 2 + i * line * 1.32f
+        val side = Size(size.width - 2 * edge, size.height - 2 * edge)
+        drawCircle(Color(0x389A93B0), side.width / 2, style = Stroke(line))
+        if (full > 0) drawArc(colour, -90f, 360 * full, false, Offset(edge, edge), side, style = Stroke(line, cap = StrokeCap.Round))
+    }
 }
 
 /** A buddy holding one pose. */

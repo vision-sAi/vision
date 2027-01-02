@@ -1,4 +1,21 @@
-<shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <solid android:color="@color/widget" />
-    <corners android:radius="@dimen/widget_corner" />
-</shape>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <solid android:color="@color/widget" />
+            <corners android:radius="@dimen/widget_corner" />
+        </shape>
+    </item>
+    <!-- The app's violet light, from the top left corner. -->
+    <item>
+        <shape>
+            <gradient
+                android:centerX="0"
+                android:centerY="0"
+                android:endColor="@android:color/transparent"
+                android:gradientRadius="230dp"
+                android:startColor="@color/widget_glow"
+                android:type="radial" />
+            <corners android:radius="@dimen/widget_corner" />
+        </shape>
+    </item>
+</layer-list>

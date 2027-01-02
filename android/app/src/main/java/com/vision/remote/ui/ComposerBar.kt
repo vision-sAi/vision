@@ -118,6 +118,7 @@ import androidx.compose.ui.unit.toSize
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.vision.remote.cards.mayShow
+import com.vision.remote.core.ChatGoal
 import com.vision.remote.core.ChatsState
 import com.vision.remote.core.Message
 import com.vision.remote.net.Attachment
@@ -146,6 +147,7 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
     val online = status.link == Link.Online || phone
     val canTalk = if (phone) client.phone.listening.possible else state.canTranscribe
     val voiceOn = state.voiceOn || phone
+    val here = phone || client.phone.listening.dictation  // the phone writes dictation down, so the computer's voice can be off
     val chat = state.active
     val panes = LocalPanes.current
     val shell = composer.shell
@@ -153,8 +155,10 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
     val call = voice.call
     val dictation = voice.dictation
     val live = if (call.on) call.mic.words else dictation.mic.words  // what you are saying, as far as it is made out
-    val accent = if (shell) panes.shell else if (plan) panes.green else colours.primary
-    val edge by animateColorAsState(accent.copy(alpha = if (shell || plan) 0.9f else 0.4f), label = "edge")
+    // Teal while a `/goal` is typed or under way; a command isn't one, and neither is anything said to a project's chat.
+    val goal = !shell && (chat?.goal != null || (state.canGoal && !phone && chat?.project.isNullOrEmpty() && ChatGoal.typed(composer.text.text.toString())))
+    val accent = if (shell) panes.shell else if (goal) panes.goal else if (plan) panes.green else colours.primary
+    val edge by animateColorAsState(accent.copy(alpha = if (shell || plan || goal) 0.9f else 0.4f), label = "edge")
     val bang by rememberUpdatedState(online && !phone && !call.on && state.canShell && chat != null && chat.source != "terminal")
     val voiceOff = { client.toast("The voice is off on the computer. Turn it on in Settings.") }
     val startCall = rememberMicrophone(client, card = true, voice::startCall)
@@ -198,7 +202,7 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
         Modifier.fillMaxWidth()
             .dropShadow(ROUND, Shadow(18.dp, colours.primary, alpha = 0.24f))
             .dropShadow(ROUND, Shadow(20.dp, Color.Black, offset = DpOffset(0.dp, 8.dp), alpha = 0.10f))
-            .clip(ROUND).background(colours.surfaceContainerHigh).border(if (shell || plan) 1.5.dp else 1.dp, edge, ROUND)
+            .clip(ROUND).background(colours.surfaceContainerHigh).border(if (shell || plan || goal) 1.5.dp else 1.dp, edge, ROUND)
             .clickable(null, null) { typing.requestFocus() }.padding(start = 12.dp, end = 12.dp, top = if (compact) 8.dp else 12.dp, bottom = if (compact) 8.dp else 9.dp),
     ) {
         if (composer.attachments.isNotEmpty()) Row(
@@ -237,7 +241,9 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
                                 val hint = when {
                                     live.isNotEmpty() -> live
                                     dictation.on -> "Listening…"
+                                    state.answering != null -> "Your answer"
                                     shell -> "Run a command on the computer"
+                                    state.onConductor && !plan -> "Ask for anything"
                                     // The model button is folded away: the field says where the message goes instead.
                                     compact && state.project == null && !plan -> picker.placeholder(state) ?: "Message Vision"
                                     else -> "${if (plan) "Plan with" else "Message"} ${state.project?.name ?: "Vision"}"
@@ -270,10 +276,13 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
                         }
                     }
                 }
-                if (online && canTalk && !shell && !dictation.finishing) {
+                if (online && (canTalk || here) && !shell && !dictation.finishing) {
                     if (dictation.on) Hearing(dictation.mic.level) { Disc(Icons.Check, "Done talking", colours.primary, colours.onPrimary, onClick = dictation::finish) }
                     else Box(
-                        Modifier.alpha(if (voiceOn) 1f else 0.35f).press { if (voiceOn) startDictating() else voiceOff() }.size(38.dp).clip(CircleShape)
+                        Modifier.alpha(if (voiceOn || here) 1f else 0.35f).press {
+                            if (here && !client.phone.listening.possible) client.toast("This phone can't write down what you say by itself. Settings has Transcription.")
+                            else if (voiceOn || here) startDictating() else voiceOff()
+                        }.size(38.dp).clip(CircleShape)
                             .background(colours.onSurface.copy(alpha = 0.07f)),
                         Alignment.Center,
                     ) { Icon(Icons.Mic, "Dictate", Modifier.size(20.dp), tint = colours.onSurface) }
@@ -283,7 +292,7 @@ fun ComposerBar(composer: Composer, client: VisionClient, voice: Voice, state: C
                 when {
                     dictation.on -> Unit  // its tick comes first
                     composer.uploading || dictation.finishing -> Box(Modifier.size(38.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp) }
-                    busy && !composer.canSend -> Disc(Icons.Stop, "Stop", colours.onSurface, colours.surface, 24) { client.talk.cancel() }
+                    state.replying && !composer.canSend -> Disc(Icons.Stop, "Stop", colours.onSurface, colours.surface, 24) { client.talk.cancel() }
                     composer.canSend -> Disc(Icons.Up, if (shell) "Run command" else "Send", accent, Color.White) {
                         touch.performHapticFeedback(HapticFeedbackType.ContextClick)
                         composer.send()
@@ -366,7 +375,7 @@ fun CallControls(call: Call) = Row(Modifier.keepScreenOn(), Arrangement.spacedBy
 
 /** `then`, once the phone lets Vision use the microphone. `card`: it also asks to show one; turned down, it goes on without. */
 @Composable
-private fun rememberMicrophone(client: VisionClient, card: Boolean, then: () -> Unit): () -> Unit {
+fun rememberMicrophone(client: VisionClient, card: Boolean, then: () -> Unit): () -> Unit {
     val context = LocalContext.current
     val go by rememberUpdatedState(then)
     fun heard() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED

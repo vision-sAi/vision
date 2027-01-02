@@ -1,3 +1,7 @@
 <resources>
-    <color name="widget">#1C1C1E</color>
+    <color name="widget">#17151F</color>
+    <color name="widget_glow">#3B2A75</color>
+    <color name="widget_card">#BF2C2740</color>
+    <color name="widget_button">#3A3550</color>
+    <color name="widget_quiet">#9A93B0</color>
 </resources>
