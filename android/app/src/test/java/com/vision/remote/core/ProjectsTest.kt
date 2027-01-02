@@ -40,16 +40,6 @@ class ProjectsTest {
         assertFalse(p.holds("homelab"))
     }
 
-    @Test fun `only what was picked of a look is sent`() {
-        val drafted = Look("Pip", 32, "ears")
-        assertNull(ScoutPick(name = " ").body())
-        val pick = ScoutPick().picking(drafted.copy(hue = 140), drafted)
-        assertEquals(mapOf("hue" to 140), pick.body())
-        // The suggestion changes as the words do; what was picked by hand stays.
-        assertEquals(Look("Moss", 140, "curl"), pick.over(Look("Moss", 205, "curl")))
-        assertEquals(mapOf("name" to "Ada", "hue" to 140), pick.copy(name = " Ada ").body())
-    }
-
     @Test fun `finished work to review is read, and nothing else that needs you`() {
         val review = Review.from(parseObject("""{"kind":"review","id":"t","project":"p","task":"Shop","name":"Pip","hue":32,"trait":"ears","title":"Fix it","can_apply":true,"at":5}""")!!)!!
         assertEquals("Shop · Pip", review.whose)

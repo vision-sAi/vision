@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -79,7 +80,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun ChatsDrawer(
     client: VisionClient, state: ChatsState, status: VisionClient.Status, onPage: (Page) -> Unit, onSaved: () -> Unit, onScouts: () -> Unit,
-    onFind: (String) -> Unit,
+    onFind: (String) -> Unit, onComputers: () -> Unit,
     onContinue: (ChatInfo, Pairing) -> Unit,
     onPicked: () -> Unit,
 ) {
@@ -93,27 +94,49 @@ fun ChatsDrawer(
     // A project's chat is found under its scout.
     val theirs = state.projects.mapTo(HashSet(), Project::id)
     // The other paired computers' chats join in, each labelled with its computer.
-    val chats = (state.chats.filter { it.project !in theirs } + links.chats).sortedWith(compareByDescending(ChatInfo::busy).thenByDescending(ChatInfo::updated))
+    var model by remember(status.current?.id) { mutableStateOf("") }  // while searching: only chats with this one
+    if (words.isEmpty() && model.isNotEmpty()) model = ""
+    val chats = (state.chats.filter { it.project !in theirs && !state.isConductor(it) } + links.chats).filter { model.isEmpty() || it.model == model }.sortedWith(compareByDescending(ChatInfo::busy).thenByDescending(ChatInfo::updated))
         .filter { words.isEmpty() || state.name(it).contains(words, ignoreCase = true) || it.folder.contains(words, ignoreCase = true) }
     val scouts = state.scouts.filter { it.holds(words) }
     val (pinned, rest) = chats.partition(ChatInfo::pinned)
     // What was said inside them is the computer's to search: asked once the typing pauses.
-    var hits by remember { mutableStateOf(emptyList<SearchHit>()) }
-    LaunchedEffect(words.toString()) {
-        if (words.length < 2) hits = emptyList()
-        else {
-            delay(250)
-            hits = client.search(words.toString())
-        }
+    var hits by remember { mutableStateOf<List<SearchHit>?>(emptyList()) }  // null: it couldn't be asked
+    var searching by remember { mutableStateOf(false) }
+    LaunchedEffect(words.toString(), model, status.current?.id) {
+        hits = emptyList()
+        searching = words.length >= 2 && status.current != null
+        if (!searching) return@LaunchedEffect
+        delay(250)
+        hits = client.search(words.toString(), model)
+        searching = false
     }
-    val inside = hits.filter { hit -> !hit.inTitle && chats.none { it.id == hit.chat } }.mapNotNull { hit -> state.chats.firstOrNull { it.id == hit.chat }?.let { it to hit } }
+    // A message that holds the words shows even when its chat's title does too; a title only once.
+    val inside = hits.orEmpty().filter { hit -> !hit.inTitle || chats.none { it.id == hit.chat } }.filter { hit -> hit.chat.isEmpty() || state.chats.any { it.id == hit.chat } }
     Box(Modifier.fillMaxSize().systemBarsPadding()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp, 10.dp, 12.dp, 76.dp)) {
             item("name") {
                 Text("Vision", Modifier.padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             }
             item("search") { SearchField(search, "Search chats") }
-            if ((words.isEmpty() && status.current != null) || scouts.isNotEmpty()) item("scouts") { ScoutsRow(state.toReview, onScouts) }
+            if (words.isEmpty() && state.conductorChat != null) item("conductor") {
+                Column {
+                    ConductorRow(client, status.current?.name.takeIf { status.others.isNotEmpty() }) {
+                        client.talk.openConductor()
+                        onClose()
+                    }
+                    ConductorOffer(client, status, onComputers)
+                }
+            }
+            if (words.isNotEmpty() && status.current != null) item("filters") {
+                val models = (state.chats.map(ChatInfo::model) + hits.orEmpty().map(SearchHit::model) + model).filter(String::isNotEmpty).distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
+                Row(Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                    if (status.others.isNotEmpty()) Filter(Icons.Computer, status.current?.name.orEmpty(), status.paired.map { it.id to it.name }, status.current?.id.orEmpty(), client::switchTo)
+                    Filter(Icons.Sparkles, model.ifEmpty { "All models" }, listOf("" to "All models") + models.map { it to it }, model) { model = it }
+                }
+            }
+            // Scouts are chats now: only a computer that hasn't been updated still has some.
+            if (scouts.isNotEmpty()) item("scouts") { ScoutsRow(state.toReview, onScouts) }
             items(if (words.isEmpty()) scouts.take(FEW) else scouts, key = { "scout ${it.id}" }) { scout ->
                 ScoutRow(scout, state, Modifier.animateItem()) {
                     client.talk.openProject(scout)
@@ -147,17 +170,18 @@ fun ChatsDrawer(
             else if (rest.isNotEmpty() || (pinned.isEmpty() && inside.isEmpty())) title("Chats")
             if (chats.isEmpty() && inside.isEmpty()) item("none") {
                 Text(
-                    if (words.isEmpty()) "No chats open" else "Nothing matches", Modifier.padding(12.dp, 10.dp),
+                    if (words.isEmpty()) "No chats open" else if (searching) "Searching this computer…" else if (hits == null) "Search isn't available right now" else "Nothing matches", Modifier.padding(12.dp, 10.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             rows(rest)
             if (inside.isNotEmpty()) {
                 title("In the conversation")
-                items(inside, key = { (chat, _) -> "in ${chat.id}" }) { (chat, hit) ->
-                    HitRow(state.name(chat), hit.snippet) {
-                        client.talk.select(chat.id)
-                        onFind(words.toString())
+                items(inside, key = { "in ${it.key}" }) { hit ->
+                    val name = state.chats.firstOrNull { it.id == hit.chat }?.let(state::name) ?: hit.title.ifEmpty { "Untitled" }
+                    HitRow(name, if (hit.inTitle) hit.who else "${hit.who}: ${hit.snippet}") {
+                        val said = words.toString()
+                        client.open(hit) { onFind(said) }
                         onClose()
                     }
                 }
@@ -197,6 +221,25 @@ private fun ChatsTitle(online: Boolean, onSaved: () -> Unit) = Row(Modifier.padd
     Text("Chats", Modifier.weight(1f).padding(horizontal = 12.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
     Box(Modifier.alpha(if (online) 1f else 0.5f).press(online, onClick = onSaved).size(44.dp), Alignment.Center) {
         Icon(Icons.History, "Earlier conversations", Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** What a search is held to, as a small button whose choices drop down from it. */
+@Composable
+private fun Filter(icon: ImageVector, words: String, values: List<Pair<String, String>>, now: String, onPick: (String) -> Unit) = Box {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.press(label = "Change") { open = true }.height(34.dp).clip(CircleShape).background(LocalPanes.current.fill).padding(horizontal = 12.dp),
+        Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(words, Modifier.widthIn(max = 130.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+    }
+    Choices(open, { open = false }) {
+        for ((id, name) in values) Choice(name, if (id == now) Icons.Check else null, room = true) {
+            open = false
+            if (id != now) onPick(id)
+        }
     }
 }
 

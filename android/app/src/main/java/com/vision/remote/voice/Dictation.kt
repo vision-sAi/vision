@@ -12,7 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
-/** Speaking instead of typing: each sentence lands in the composer as the computer makes it out, to put right and send. */
+/** Speaking instead of typing: each sentence lands in the composer as the computer (or the phone, where that is picked) makes it out, to put right and send. */
 class Dictation(scope: CoroutineScope, private val client: VisionClient, private val composer: Composer) {
     var on by mutableStateOf(false)
         private set
@@ -20,7 +20,7 @@ class Dictation(scope: CoroutineScope, private val client: VisionClient, private
     /** The last of it is still being made out. */
     val finishing: Boolean get() = !on && left > 0
 
-    val mic = Mic(scope, client::writeDown)
+    val mic = Mic(scope, client::dictated)
     private val said = Channel<ByteArray>(Channel.UNLIMITED)
     private var told = false
 
@@ -37,7 +37,7 @@ class Dictation(scope: CoroutineScope, private val client: VisionClient, private
         scope.launch {
             for (wav in said) {  // one after another, so they land in the order they were said
                 try {
-                    val words = client.writeDown(wav)
+                    val words = client.dictated(wav)
                     if (words.isNotEmpty()) composer.add(words)
                 } catch (e: IOException) {
                     if (!told) client.toast("Some of that was lost. ${explain(e)}")

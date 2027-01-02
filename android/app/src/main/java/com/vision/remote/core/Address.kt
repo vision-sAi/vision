@@ -46,6 +46,9 @@ object Address {
         }
     }
 
+    /** It only ever means the computer it is used on. */
+    fun isLoopback(url: String): Boolean = host(url)?.lowercase().let { it == null || it in setOf("localhost", "::1", "0.0.0.0") || it.startsWith("127.") }
+
     /** …or on the user's tailnet (100.64.0.0/10, encrypted by Tailscale), or this very device. */
     private fun isPrivate(host: String): Boolean {
         val parts = ipv4(host)

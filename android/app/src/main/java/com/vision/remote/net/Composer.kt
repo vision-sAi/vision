@@ -93,7 +93,10 @@ class Composer(
             return
         }
         val typed = aside.orEmpty()
-        if (!client.talk.send(Outgoing(text.text.toString(), attachments.mapNotNull(Attachment::path)))) return
+        val now = client.talk.state.value
+        if (now.onConductor && client.conductor.board.value.state?.unreachable != null) return  // the bar above says why
+        val said = Outgoing(text.text.toString(), attachments.mapNotNull(Attachment::path))
+        if (if (now.answering != null) !client.conductor.sendAnswer(said) else !client.talk.send(said)) return
         clear()
         if (typed.isNotEmpty()) text.setTextAndPlaceCursorAtEnd(typed)
     }
@@ -104,9 +107,23 @@ class Composer(
         if (client.talk.state.value.rewriting?.message == message) hold(Outgoing(message.text, message.attachments))
     }
 
+    /** The composer takes the answer to a question of Conductor's: empty, with what was being typed put by. */
+    fun beginAnswer() {
+        if (aside == null) hold(Outgoing(""))
+    }
+
+    /** It is answered, here or elsewhere, or after all not. */
+    fun endAnswer() {
+        if (aside != null && client.talk.state.value.rewriting == null) bringBack()
+    }
+
     /** …after all not: what was being typed before it comes back. */
     fun leaveAsItWas() {
         client.talk.keepAsItWas()
+        bringBack()
+    }
+
+    private fun bringBack() {
         val typed = aside.orEmpty()
         clear()
         text.setTextAndPlaceCursorAtEnd(typed)
@@ -146,7 +163,7 @@ class Composer(
 
     /** A message that comes back (taken out of the queue, or never sent) goes above whatever has been typed since. */
     fun takeBack(message: Outgoing) {
-        if (client.talk.state.value.rewriting != null) return hold(message)
+        if (client.talk.state.value.run { rewriting != null || answering != null }) return hold(message)
         shell = false
         val typed = text.text.toString()
         text.setTextAndPlaceCursorAtEnd(listOf(message.text, typed).filter(String::isNotBlank).joinToString("\n"))

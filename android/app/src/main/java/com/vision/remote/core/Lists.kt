@@ -41,7 +41,11 @@ data class SavedChat(
     val id: String, val provider: String, private val rawTitle: String, val brain: String,
     val updated: Double?,   // seconds; absent from an older computer, which tells only its `age`
     val age: String, val open: Boolean,
+    val machine: String? = null, val machineName: String = "",  // the paired computer it is on, where several are asked
 ) {
+    /** Told apart from every other one, the same conversation synced to another computer included. */
+    val key: String get() = "$machine:$provider:$id"
+
     val hasAttachment: Boolean get() = "[Attached" in rawTitle
 
     /**
@@ -102,11 +106,25 @@ data class SavedChat(
     }
 }
 
-/** A message in an open chat that holds the words searched for (GET /search). */
-data class SearchHit(val chat: String, val inTitle: Boolean, val snippet: String) {
+/** A conversation that holds the words searched for (GET /search): an open chat, or a saved one when `chat` is empty. */
+data class SearchHit(
+    val chat: String, val role: String, val snippet: String, val title: String = "", val provider: String = "", val session: String = "",
+    val ref: String? = null,  // which message, for the computer to find it again; absent from an older one
+    val model: String = "",
+) {
+    val inTitle: Boolean get() = role == "title"
+    val key: String get() = chat.ifEmpty { "$provider:$session" }
+    /** Whose words they are. */
+    val who: String get() = when (role) { "title" -> "Conversation title"; "user" -> "You"; "assistant" -> "Vision"; else -> "Note" }
+
     companion object {
-        fun from(o: JsonObject): SearchHit? =
-            o.string("chat")?.let { SearchHit(it, o.string("role") == "title", o.string("snippet").orEmpty()) }
+        fun from(o: JsonObject): SearchHit? {
+            val hit = SearchHit(
+                o.string("chat").orEmpty(), o.string("role").orEmpty(), o.string("snippet").orEmpty(), o.string("title").orEmpty(),
+                o.string("provider").orEmpty(), o.string("session_id").orEmpty(), o.string("ref"), o.string("model").orEmpty(),
+            )
+            return hit.takeIf { it.chat.isNotEmpty() || (it.session.isNotEmpty() && it.provider.isNotEmpty()) }
+        }
     }
 }
 

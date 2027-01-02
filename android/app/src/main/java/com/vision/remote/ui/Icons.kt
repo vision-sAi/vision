@@ -16,6 +16,14 @@ object Icons {
     val Chats = icon("M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13")
     val Add = icon("M5 12h14M12 5v14", 1.7f)
     val Layers = icon("M12 3L3 7.5l9 4.5 9-4.5zM3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5", 1.7f)
+    /** Conductor's sign: four points and the routes between them. */
+    val Conductor = icon(
+        "M9.5 4.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M2 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M17 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0" +
+            "M9.5 19.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M10.2 6.3l-3.9 3.9M7 12h10M13.8 17.7l3.9-3.9"
+    )
+    val More = icon("M5 12h.01M12 12h.01M19 12h.01", 3f)
+    val Eye = icon("M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0")
+    val Branch = icon("M6 3v12M15 6a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M3 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M18 9a9 9 0 0 1-9 9")
     val Less = icon("M5 12h14", 1.7f)
     val Close = icon("M18 6L6 18M6 6l12 12", 2.4f)
     val Up = icon("M5 12l7-7 7 7M12 19V5", 2.6f)
@@ -75,7 +83,9 @@ object Icons {
     val Clock = icon("${DISC}M12 6v6l4 2")
     val History = icon("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2")
     val Ring = icon(DISC)
+    val Target = icon("${DISC}M6 12a6 6 0 1 0 12 0a6 6 0 1 0 -12 0M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0")
     val Dot = solid(DISC)
+    val Circle = icon(DISC)
     val Done = icon("${DISC}M16 9l-5.5 5.5L8 12")
     val Failed = icon("${DISC}M15 9l-6 6M9 9l6 6")
     val Alert = icon("${DISC}M12 8v4M12 16h.01")
@@ -140,6 +150,7 @@ object Icons {
             "a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298zM16 9a5 5 0 0 1 0 6M19.364 18.364a9 9 0 0 0 0-12.728"
     )
     val Download = icon("${DISC}M12 8v8M8 12l4 4 4-4")
+    val Reply = icon("M20 18v-2a4 4 0 0 0-4-4H4M9 17l-5-5 5-5")
     val Undo = icon("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5")
     val Retry = icon("M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5")
 

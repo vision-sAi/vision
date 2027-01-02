@@ -15,6 +15,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
+import com.vision.remote.cards.Notices
 import com.vision.remote.cards.ThreadsCard
 import com.vision.remote.cards.VoiceService
 import com.vision.remote.core.Destination
@@ -72,12 +73,15 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
         // One hung up from its card leaves nothing to stay connected for.
         viewModelScope.launch { snapshotFlow { voice.call.on }.drop(1).collect { if (!it && !front) client.pause() } }
         viewModelScope.launch { client.threads.drop(1).collect { ThreadsCard.show(app, it) } }
-        viewModelScope.launch { client.status.map { it.current }.distinctUntilChanged().drop(1).collect { Refresh.start(app) } }
+        // What is known now is no news later.
+        viewModelScope.launch { client.status.map { it.current }.distinctUntilChanged().drop(1).collect { Refresh.start(app, quiet = true) } }
         viewModelScope.launch { offerPreviews(app, BuildConfig.VERSION_CODE) }
     }
 
     fun cameForward() {
         front = true
+        Notices.inFront = true
+        Notices.seen(app)
         client.phone.inFront = true
         client.phone.models.refresh()  // one may have come down meanwhile
         client.resume()
@@ -86,10 +90,11 @@ class AppModel(private val app: Application) : AndroidViewModel(app) {
     /** Behind another app now: a call goes on if the phone lets it, and keeps the connection. */
     fun left() {
         front = false
+        Notices.inFront = false
         client.phone.inFront = false
         voice.left(hold = VoiceService.holding)
         if (!voice.call.on) client.pause()
-        Refresh.start(app)  // what the widgets show has likely changed
+        Refresh.start(app, quiet = true)  // what the widgets show has likely changed
     }
 
     override fun onCleared() {

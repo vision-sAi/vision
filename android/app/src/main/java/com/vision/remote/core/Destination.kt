@@ -5,21 +5,18 @@ sealed class Destination(val link: String) {
     data object Compose : Destination("vision://compose")
     data object Usage : Destination("vision://usage")
     data object Scheduled : Destination("vision://scheduled")
-    data object Projects : Destination("vision://projects")
     data object Chats : Destination("vision://chats")
-    data class Project(val id: String) : Destination("vision://project/$id")
-    data class Chat(val id: String) : Destination("vision://chat/$id")
+    data object Talk : Destination("vision://talk")
+    data object Conductor : Destination("vision://conductor")
+    /** `on`: the computer it is on (its own id, or its pairing's), which comes into use when it isn't; "" for the one that is. */
+    data class Chat(val id: String, val on: String = "") : Destination("vision://chat/$id" + if (on.isEmpty()) "" else "?machine=$on")
 
     companion object {
         fun parse(link: String): Destination? {
             if (!link.startsWith("vision://")) return null
-            val parts = link.removePrefix("vision://").split('/', limit = 2)
-            val id = parts.getOrNull(1).orEmpty()
-            return when (parts[0]) {
-                "project" -> if (id.isEmpty()) Projects else Project(id)
-                "chat" -> if (id.isEmpty()) Chats else Chat(id)
-                else -> listOf(Compose, Usage, Scheduled, Projects, Chats).firstOrNull { it.link == link }
-            }
+            if (!link.startsWith("vision://chat/")) return listOf(Compose, Usage, Scheduled, Chats, Talk, Conductor).firstOrNull { it.link == link }
+            val parts = link.removePrefix("vision://chat/").split("?machine=", limit = 2)
+            return if (parts[0].isEmpty()) Chats else Chat(parts[0], parts.getOrNull(1).orEmpty())
         }
     }
 }

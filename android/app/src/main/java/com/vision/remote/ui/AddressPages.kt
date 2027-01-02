@@ -19,6 +19,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.text.AnnotatedString
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vision.remote.core.ConductorWords
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +56,7 @@ fun ConnectionLight(status: VisionClient.Status) = when {
 
 /** Every Vision this phone has paired with: tap one to switch to it, hold it to rename or remove it, or add another. */
 @Composable
-fun AddressesPage(client: VisionClient, status: VisionClient.Status, onType: () -> Unit) {
+fun AddressesPage(client: VisionClient, status: VisionClient.Status, onConductor: () -> Unit, onType: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var scanning by remember { mutableStateOf(false) }
@@ -77,6 +81,14 @@ fun AddressesPage(client: VisionClient, status: VisionClient.Status, onType: () 
                 }
             }
         }
+        val conductor = client.conductor.board.collectAsStateWithLifecycle().value.state
+        if (conductor?.home != null && (conductor.isShared || status.others.isNotEmpty())) {
+            Group(Modifier.padding(top = 28.dp)) {
+                val about = if (conductor.isShared) "Works on ${ConductorWords.and(conductor.computers.map { it.name })}" else "One for each computer"
+                TileRow(Icons.Conductor, Tint.Purple.colour, "Conductor", AnnotatedString(about), onClick = onConductor) { Onward() }
+            }
+            if (!conductor.isShared) Box(Modifier.padding(top = 8.dp)) { Note("Link your computers and they share one Conductor, which can work on all of them.") }
+        }
         Heading(if (status.paired.isEmpty()) "Add a Vision" else "Add another")
         Group {
             TileRow(Icons.Scan, Tint.Indigo.colour, "Scan pairing code", enabled = !checking, onClick = {
@@ -92,6 +104,8 @@ fun AddressesPage(client: VisionClient, status: VisionClient.Status, onType: () 
             }
         }
     }
+    AsksForOneConductor(client, status, onConductor)
+    DisposableEffect(Unit) { onDispose(client.conductor::askedAboutAdded) }  // later it would come out of nowhere
     if (scanning) Dialog({ scanning = false }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Scanner(onClose = { scanning = false }) { payload ->
             scanning = false

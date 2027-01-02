@@ -53,7 +53,7 @@ private fun AgentMark(failed: Boolean, done: Boolean) = Icon(
 
 /** What one was asked, and who is on it, what it is doing or what it took. */
 @Composable
-private fun AgentLine(row: AgentRow, onOpen: (() -> Unit)? = null) = Row(
+fun AgentLine(row: AgentRow, onOpen: (() -> Unit)? = null) = Row(
     Modifier.fillMaxWidth().then(if (onOpen == null) Modifier else Modifier.press(label = "Open its task and result", sink = 0.98f, onClick = onOpen)).padding(vertical = 5.dp),
     Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
 ) {
@@ -70,7 +70,7 @@ private fun AgentLine(row: AgentRow, onOpen: (() -> Unit)? = null) = Row(
 
 /** One agent's task, every step it took and what came of it, followed while it works. */
 @Composable
-private fun AgentSheet(opened: AgentRow, client: VisionClient, onClose: () -> Unit) {
+fun AgentSheet(opened: AgentRow, client: VisionClient, onClose: () -> Unit) {
     val state by client.talk.state.collectAsStateWithLifecycle()
     val status by client.status.collectAsStateWithLifecycle()
     val row = state.messages.asReversed().firstNotNullOfOrNull { message -> message.agents.firstOrNull { it.id == opened.id } } ?: opened

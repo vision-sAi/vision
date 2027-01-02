@@ -10,6 +10,10 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.annotation.RequiresApi
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import com.vision.remote.core.Wav
 import java.io.IOException
 import java.util.Locale
@@ -20,8 +24,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
-/** What was said, written down by the phone itself: nothing of it leaves. For a call with a model on the phone. */
+/** What was said, written down by the phone itself: nothing of it leaves. For a model on the phone, and for dictation where that is picked. */
 class Listening(private val context: Context) {
+    private val prefs = context.getSharedPreferences("listening", Context.MODE_PRIVATE)
+
+    /** Dictation in a computer's chat is written down here too, not by the computer's Whisper. Calls with it still are. */
+    var dictation by mutableStateOf(prefs.getBoolean("dictation", false))
+        private set
+
+    fun dictate(here: Boolean) {
+        dictation = here
+        prefs.edit { putBoolean("dictation", here) }
+    }
+
     /** Android 13 is the first that takes a recording, and not every phone has a recogniser of its own. */
     val possible: Boolean get() = Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
 

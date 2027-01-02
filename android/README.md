@@ -5,9 +5,11 @@ does: chats with streamed replies, question forms, model switching, plan mode, p
 computer (start a message with `!`), a folder to work in, earlier conversations and search, and more than one
 computer. Settings is the iPhone's, row for row: its computers, the models on the phone, memory, permissions, what is
 coming up, the voice, and what new chats start on.
-Scouts are in the drawer, listed by their task: what they are up to, finished work to review, and every thread. A new
-one starts as soon as it is sent, and only repeats if you say when. So are the Library and usage, and earlier
-conversations are the clock beside its Chats title.
+The **Conductor** is pinned at the top of the drawer: the one chat that hands work out to jobs on any of your computers.
+Its activity page has what needs you, what is at work, what is coming up and what is done; a job there opens on what it is
+doing, its result and its changes, to merge, answer, steer or stop. The Library and usage are in the drawer too, and
+earlier conversations, on every computer, are the clock beside its Chats title. Scouts show only for a computer that
+still has some; new ones aren't made any more.
 It needs Android 9 or newer.
 
 It can also do without the computer: a model on the phone itself answers there (below).
@@ -24,7 +26,8 @@ the question again. Photos and videos open full screen; swipe between them, drag
 drawer to see where it left off, or to rename it. While the app is open on the screen, Vision can also use the phone
 itself: set a timer or an alarm, play something, open an app.
 
-Not here yet: notifications.
+Not here, next to the iPhone: updating the computer's Vision from the phone, and a push the moment something happens
+(below).
 
 ## Voice
 
@@ -36,7 +39,8 @@ phone, then has the switch, the voices and how fast they speak.
   hear you over itself, so there the Stop button does that. Other apps and a dark screen don't end a call: it has a card
   among the phone's notifications, with mute and hang up. Opening another chat does, and so does swiping Vision away.
 - The microphone beside it **dictates**: each sentence lands in the message as the computer makes it out, yours to put
-  right and send.
+  right and send. With **Settings › Transcription** on This phone (Android 13 or newer, where the phone has speech
+  recognition of its own) the phone makes it out instead, and the recording never leaves it.
 - The speaker under a reply **reads it aloud**, in the phone's own voice while the computer's is off.
 
 ## Models on this phone
@@ -62,12 +66,23 @@ on the phone, and show a phone icon in the drawer.
 They run on the processor, not the graphics chip: those differ too much from phone to phone, and for models this size it
 gains little. It needs a 64-bit phone. Gemini Nano, which some phones have built in, isn't used.
 
+## Notifications
+
+**Settings › Notifications** turns them on and picks what you hear of: a question or an approval waiting for you, work
+that is ready to merge or went wrong, your reminders, work that is done, and replies (off at first). A question can be
+answered from the notification. A locked phone set to hide private notifications shows only the kind of news.
+
+There is no push service behind them, so nothing runs through anyone else's servers, and the phone asks instead: every
+couple of minutes while something is at work on a computer, about every quarter of an hour otherwise, and less often in
+battery saving. A reminder the phone has heard of rings on time, as an alarm of its own.
+
 ## Widgets and cards
 
-Hold an empty spot on the Home Screen and pick **Widgets › Vision**: your scouts, usage, what is next up, recent chats,
-the computer itself, and a button that opens the app ready to type (which the Quick Settings have too). A tap leads to
-what it shows. They ask the computer about every quarter of an hour and whenever you leave the app; when it can't be
-reached they keep the last answer and say what time it is from.
+Hold an empty spot on the Home Screen and pick **Widgets › Vision**: what is going on and what needs you, with its answer
+on a button; usage; what is next up, to tick off or put back an hour; your computers; and buttons that open the app ready
+to type (which the Quick Settings have too) or to talk. They cover every paired computer. A tap leads to what it shows,
+and the buttons do nothing on a locked phone. They ask as the notifications do, and whenever you leave the app; when a
+computer can't be reached they keep its last answer and say what time it is from.
 
 Two silent cards sit among the notifications while something goes on: a call (or a reply being read aloud), and the
 chats that have been at work for a while or need you. That card follows along while the app is open, and with the
@@ -133,8 +148,9 @@ kind of code, pairs a second computer without switching to it (two fake servers 
 - `core/`: the protocol and the state of the chats, with no Android in it, so plain unit tests cover it.
   `Conversation` is the counterpart of the iPhone app's `VisionClient`.
 - `voice/`: the microphone, playback and the call. What counts as talking is decided in `core/Ear.kt`, with tests.
-- `widget/`: the Home Screen widgets and how they are kept up to date. `cards/`: the two status cards, and the service
-  that lets a call go on behind other apps.
+- `widget/`: the Home Screen widgets, their buttons, and the worker that asks the computers for them and for the
+  notifications. `cards/`: the notifications and reminders, the two status cards, and the service that lets a call go on
+  behind other apps. `core/Overview.kt` decides what is news, with tests.
 - `phone/`: the models on the phone: downloads, what runs them (LiteRT-LM), and their tools. `core/PhoneVision.kt` takes and
   sends the same frames as `vision serve`, so the chat screens can't tell the difference.
 - `net/`: the socket, requests, the paired computers (keys sealed by the Android Keystore), and uploads.

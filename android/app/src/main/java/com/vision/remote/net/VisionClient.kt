@@ -7,7 +7,6 @@ import android.util.LruCache
 import com.vision.remote.core.Address
 import com.vision.remote.core.Review
 import com.vision.remote.core.Rewrite
-import com.vision.remote.core.ScoutPick
 import com.vision.remote.core.Account
 import com.vision.remote.core.Conversation
 import com.vision.remote.core.FolderListing
@@ -41,7 +40,6 @@ import com.vision.remote.core.double
 import com.vision.remote.core.isPhoneChat
 import com.vision.remote.core.int
 import com.vision.remote.core.lastExchanges
-import com.vision.remote.core.leash
 import com.vision.remote.core.obj
 import com.vision.remote.core.objects
 import com.vision.remote.core.parseArray
@@ -65,11 +63,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -117,6 +117,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     )
 
     val talk = Conversation(this)
+    val conductor = ConductorDesk(this, scope, pairings)
     private val _links = MutableStateFlow(Links())
     val links: StateFlow<Links> = _links.asStateFlow()
     private var looking: Job? = null
@@ -153,7 +154,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     val voiceIsNew: StateFlow<Boolean> = _voiceIsNew.asStateFlow()
     private var canSetUpVoice = false
 
-    private val http = Http()
+    internal val http = Http()
     private val sockets = http.client.newBuilder()
         .pingInterval(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
@@ -187,9 +188,11 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         for (address in addresses) {
             val error = http.reach(address, code.token)
             if (error == null) {
+                val first = pairings.all.none { !Address.same(it.url, code.url) }
                 disconnect()
                 talk.clear()
                 pairings.add(code)
+                conductor.added(!first)
                 begin(address)
                 return null
             }
@@ -204,6 +207,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         val now = pairings.current
         if (now == null || Address.same(now.url, code.url)) return pair(code)
         pairings.add(code, kept = true)
+        conductor.added(true)
         publishPairings()
         scope.launch { refreshLinks() }  // its chats join the list
         return null
@@ -215,17 +219,22 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     }
 
     fun switchTo(id: String) {
+        resuming = null
         if (id == pairings.current?.id || pairings.all.none { it.id == id }) return
         // The computer left keeps its chats listed, as another computer's, until the next look at it; what was on
         // screen there is put by for coming back.
+        // One Conductor for both computers: its chat is there too, so it stays as it is, as over a dropped connection.
+        val shared = pairings.all.first { it.id == id }.let(conductor::isShared)
         pairings.current?.let { left ->
-            val kept = talk.state.value.chats.filter { !it.onPhone && it.project.isEmpty() }.map { it.elsewhere(left.id, left.name) }
+            val now = talk.state.value
+            val kept = now.chats.filter { !it.onPhone && it.project.isEmpty() && !now.isConductor(it) }.map { it.elsewhere(left.id, left.name) }
             _links.value = _links.value.copy(chats = _links.value.chats.filter { it.machine != left.id } + kept)
             shelves[left.id] = talk.shelf()
         }
         disconnect()
-        talk.clear()
+        talk.clear(shared)
         pairings.use(id)
+        talk.editBoard { it.move(pairings.current?.machine) }
         // Its chats as last seen stand in until it says hello.
         val standIns = _links.value.chats.filter { it.machine == id }.map(ChatInfo::landed)
         _links.value = _links.value.copy(chats = _links.value.chats.filter { it.machine != id })
@@ -425,6 +434,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
             "update" -> _status.value = _status.value.copy(staleness = Staleness.of(serverProtocol, frame.string("update")))
         }
         draw(frame)
+        if (frame.string("type") == "hello") resuming.also { resuming = null }?.let { if (it.machine == pairings.current?.id) talk.resume(it.id, it.provider) }
     }
 
     /** The computer asked something of the phone. Opening another app puts this one behind it, so the answer goes by a request of its own. */
@@ -488,6 +498,14 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         }
     }
 
+    override fun fetchChats(then: (List<JsonObject>) -> Unit) {
+        val from = pairings.current?.id
+        scope.launch {
+            val rows = try { rows(get("chats")) } catch (_: IOException) { return@launch }
+            if (pairings.current?.id == from) then(rows)
+        }
+    }
+
     private val fetching = mutableSetOf<String>()
     private val fetchAgain = mutableSetOf<String>()
 
@@ -518,7 +536,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
         }
     }
 
-    private fun get(path: String, query: Map<String, String?> = emptyMap()) = authorized(path, query).build()
+    internal fun get(path: String, query: Map<String, String?> = emptyMap()) = authorized(path, query).build()
 
     /** A key of this phone's own in place of the pairing key (POST /devices), asked for once: one phone's key can then
      *  be taken away without the others pairing again, and the pairing key changed without this phone noticing. */
@@ -545,7 +563,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
 
     private var takingOwnKey = false
 
-    private fun authorized(path: String, query: Map<String, String?> = emptyMap()) =
+    internal fun authorized(path: String, query: Map<String, String?> = emptyMap()) =
         http.request(base ?: throw IOException("not paired"), pairings.current?.token.orEmpty(), path, query)
 
     // -- lists and files
@@ -578,18 +596,73 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     suspend fun savedChats(): List<SavedChat> =
         parseArray(http.text(get("sessions"))).orEmpty().filterIsInstance<JsonObject>().mapNotNull(SavedChat::from)
 
-    /** What was said in the open chats; nothing from a Vision too old to be asked. */
-    suspend fun search(words: String): List<SearchHit> = try {
-        parseArray(http.text(get("search", mapOf("q" to words)))).orEmpty().filterIsInstance<JsonObject>().mapNotNull(SearchHit::from)
-    } catch (_: IOException) {
-        emptyList()
+    /** …on any paired computer, over each of its addresses until one answers. */
+    suspend fun savedChats(on: Pairing): List<SavedChat> = parseArray(askOn(on, "sessions", seconds = 15).first).orEmpty()
+        .filterIsInstance<JsonObject>().mapNotNull(SavedChat::from).map { it.copy(machine = on.id, machineName = on.name) }
+
+    private var resuming: SavedChat? = null  // another computer's, until it has said hello
+
+    /** An earlier conversation as a chat again, on its own computer, which comes into use. */
+    fun resume(saved: SavedChat) {
+        if (saved.machine == null || saved.machine == pairings.current?.id) return talk.resume(saved.id, saved.provider)
+        switchTo(saved.machine)
+        resuming = saved
     }
 
-    private fun post(path: String, body: JsonObject, query: Map<String, String?> = emptyMap()) =
-        authorized(path, query).post(body.toString().toRequestBody(JSON)).build()
+    /** What was said in the computer's chats, open and saved, with one model or any; null when it couldn't be asked. */
+    suspend fun search(words: String, model: String = ""): List<SearchHit>? = try {
+        parseArray(http.text(get("search", mapOf("q" to words, "model" to model.ifEmpty { null })))).orEmpty().filterIsInstance<JsonObject>().mapNotNull(SearchHit::from)
+    } catch (_: IOException) {
+        null
+    }
+
+    /** Open what a search found at the message meant. An older Vision can't say which: `find` then looks for the words. */
+    fun open(hit: SearchHit, find: () -> Unit) {
+        val to = { chat: String -> if (hit.ref == null) find() else { scope.launch { goTo(chat, hit) }; Unit } }
+        if (hit.chat.isEmpty()) return talk.resume(hit.session, hit.provider, to)
+        talk.select(hit.chat)
+        to(hit.chat)
+    }
+
+    private suspend fun goTo(chat: String, hit: SearchHit) {
+        val saved = hit.chat.isEmpty()
+        val from = pairings.current?.id
+        try {
+            val around = answer(post("search/context", json(
+                "chat" to chat, "ref" to hit.ref, "session_id" to if (saved) hit.session else null, "provider" to if (saved) hit.provider else null,
+            )))
+            // The chat's own history first: landing after, it would take the place of what this puts there.
+            withTimeoutOrNull(6_000) { talk.state.first { it.transcripts[chat] != null } }
+            if (pairings.current?.id == from) talk.show(chat, around.objects("rows"), around.int("target") ?: return, around.int("start") ?: 0)
+        } catch (_: IOException) {
+            if (talk.state.value.active?.id == chat) toast("That message couldn't be opened.")
+        }
+    }
+
+    internal fun body(json: JsonObject): RequestBody = json.toString().toRequestBody(JSON)
+
+    internal fun post(path: String, body: JsonObject, query: Map<String, String?> = emptyMap()) = authorized(path, query).post(body(body)).build()
 
     private suspend fun answer(request: Request): JsonObject = parseObject(http.text(request)) ?: throw IOException("The computer's answer made no sense.")
-    private suspend fun rows(request: Request): List<JsonObject> = parseArray(http.text(request)).orEmpty().filterIsInstance<JsonObject>()
+
+    /** …waited for no longer than this; an empty one where the answer is only that it is done. */
+    internal suspend fun ask(request: Request, seconds: Long = 60): JsonObject = parseObject(http.bytes(request, seconds).decodeToString()) ?: json()
+
+    /** Any paired computer asked, over each of its addresses until one answers; its answer, and the address that gave it. */
+    internal suspend fun askOn(on: Pairing, path: String, query: Map<String, String?> = emptyMap(), delete: Boolean = false, seconds: Long = 8): Pair<String, String> {
+        var last: IOException = IOException("not paired")
+        for (address in on.addresses) try {
+            val request = http.request(address, on.token, path, query).apply { if (delete) delete() }.build()
+            return http.bytes(request, seconds).decodeToString() to address
+        } catch (e: HttpError) {
+            throw e  // it answered: the next address would say the same
+        } catch (e: IOException) {
+            last = e
+        }
+        throw last
+    }
+
+    internal suspend fun rows(request: Request): List<JsonObject> = parseArray(http.text(request)).orEmpty().filterIsInstance<JsonObject>()
 
     // -- the pages behind Settings
 
@@ -809,11 +882,14 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     }
 
     /** …or the phone makes it out by itself, where the chat is with a model on the phone. It has no previews. */
-    suspend fun writeDown(wav: ByteArray, preview: Boolean = false): String {
-        if (!talk.state.value.onPhone) return transcribe(wav, preview)
+    suspend fun writeDown(wav: ByteArray, preview: Boolean = false, here: Boolean = talk.state.value.onPhone): String {
+        if (!here) return transcribe(wav, preview)
         if (preview) throw IOException("not while it is being said")
         return phone.listening.words(wav)
     }
+
+    /** Dictation, by whichever is picked in Settings: never quietly by the computer where the phone is. */
+    suspend fun dictated(wav: ByteArray, preview: Boolean = false): String = writeDown(wav, preview, talk.state.value.onPhone || phone.listening.dictation)
 
     // -- projects: every one is a scout, with threads working for it
 
@@ -823,15 +899,10 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     private suspend fun keptThread(request: Request, project: String): ProjectThread =
         (ProjectThread.from(answer(request), project) ?: throw IOException("The computer's answer made no sense.")).also(talk::keep)
 
-    private fun json(vararg fields: Pair<String, Any?>) = fields.toMap().toJson() as JsonObject
+    internal fun json(vararg fields: Pair<String, Any?>) = fields.toMap().toJson() as JsonObject
 
     /** What one sentence would make. Nothing is saved. */
     suspend fun draftScout(text: String): ScoutDraft = ScoutDraft.from(answer(post("scouts/draft", json("text" to text))))
-
-    /** A new scout from one sentence, and its chat. It waits for its schedule or for [runScout]. `waits`: it stops with its work ready for review. */
-    suspend fun createScout(text: String, folder: String?, waits: Boolean, pick: ScoutPick) = talk.openProject(
-        kept(post("scouts", json("text" to text, "workdir" to folder, "scout" to pick.body(), "settings" to mapOf("leash" to leash(waits)))))
-    )
 
     /** The scouts' finished work to look at, newest first. */
     suspend fun reviews(): List<Review> = rows(get("needs")).mapNotNull(Review::from)
@@ -957,7 +1028,7 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
             if (pairing.id == pairings.current?.id) continue
             val named = pairings.all.firstOrNull { it.id == pairing.id } ?: continue
             found.second?.let { pairings.identify(named.id, it) }
-            val rows = found.first.filter { !it.onPhone && it.project.isEmpty() }.map { it.elsewhere(named.id, named.name) }
+            val rows = found.first.filter { !it.onPhone && it.project.isEmpty() && !it.conductor }.map { it.elsewhere(named.id, named.name) }
             _links.value = _links.value.run { copy(chats = chats.filter { it.machine != named.id } + rows, away = away - named.id) }
         }
         publishPairings()
@@ -1011,9 +1082,12 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
 
     /** Open another computer's row: that computer comes into use, then the chat once it has said hello. */
     fun openElsewhere(row: ChatInfo) {
-        val id = row.machine ?: return
-        switchTo(id)
-        talk.expect(row.machineChat)
+        openChat(row.machine ?: return, row.machineChat)
+    }
+
+    fun openChat(on: String, chat: String) {
+        switchTo(on)
+        talk.expect(chat)
     }
 
     /** A fresh chat on another paired computer, in `folder` there (null: its usual one). */
@@ -1024,20 +1098,8 @@ class VisionClient(private val scope: CoroutineScope, private val pairings: Pair
     }
 
     /** A folder and its subfolders on another paired computer (Continue on, a new chat there). */
-    suspend fun folders(path: String?, on: Pairing): FolderListing {
-        var last: IOException = IOException("not paired")
-        for (address in on.addresses) {
-            try {
-                return parseObject(http.text(http.request(address, on.token, "folders", mapOf("path" to path)).build()))?.let(FolderListing::from)
-                    ?: throw IOException("no such folder")
-            } catch (e: HttpError) {
-                throw e  // it answered: the next address would say the same
-            } catch (e: IOException) {
-                last = e
-            }
-        }
-        throw last
-    }
+    suspend fun folders(path: String?, on: Pairing): FolderListing =
+        parseObject(askOn(on, "folders", mapOf("path" to path), seconds = 30).first)?.let(FolderListing::from) ?: throw IOException("no such folder")
 
     /**
      * Carry a chat of the computer in use on on `target`, working in `folder` there: its conversation goes over as rows

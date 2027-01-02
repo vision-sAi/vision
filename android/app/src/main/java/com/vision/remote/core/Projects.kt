@@ -241,21 +241,6 @@ data class ScoutDraft(val goal: String, val words: String, val look: Look) {
     }
 }
 
-/** The parts of a new scout's look picked by hand; the rest stays the computer's suggestion. */
-data class ScoutPick(val name: String? = null, val hue: Int? = null, val trait: String? = null) {
-    fun over(look: Look) = Look(name ?: look.name, hue ?: look.hue, trait ?: look.trait)
-
-    /** With what `to` changes of the look on show. */
-    fun picking(to: Look, shown: Look) = ScoutPick(
-        if (to.name != shown.name) to.name else name, if (to.hue != shown.hue) to.hue else hue, if (to.trait != shown.trait) to.trait else trait,
-    )
-
-    /** What POST /scouts is sent as `scout`: what was picked alone, null when nothing was. */
-    fun body(): Map<String, Any>? = listOfNotNull(
-        name?.trim()?.ifEmpty { null }?.let { "name" to it }, hue?.let { "hue" to it }, trait?.let { "trait" to it },
-    ).toMap().ifEmpty { null }
-}
-
 /** What a scout's Wait for review switch does, as it is set. */
 fun waitHint(on: Boolean): String =
     if (on) "It stops when the work is ready, with a pull request open. You merge."
