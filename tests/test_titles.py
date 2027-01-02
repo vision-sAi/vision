@@ -22,6 +22,8 @@ class CleanTests(unittest.TestCase):
                               ('"chat list names".', "Chat list names"),
                               ("Title: Paris trip in May", "Paris trip in May"),
                               ("**Dentist reminder**\n", "Dentist reminder"),
+                              ("Current title: Free up C drive", "Free up C drive"),
+                              ("Make driving feel good, handbrake slides and steering", "Make driving feel good"),
                               ("iPhone drawer rows", "iPhone drawer rows")):
             self.assertEqual(titles.clean(answer), title)
 
@@ -58,6 +60,27 @@ class SubjectTests(unittest.TestCase):
         self.assertTrue(text.endswith("Assistant: answer 9"))
         self.assertNotIn("Continued on", text)
         self.assertLess(len(text), 6000)
+
+
+    def test_the_users_words_outweigh_the_assistants(self):
+        text = titles.message([{"role": "user", "text": "u" * 500}, {"role": "assistant", "text": "a" * 500}])
+        self.assertIn("u" * 500, text)
+        self.assertNotIn("a" * (titles.REPLY_CHARS + 1), text)
+
+    def test_an_answer_that_is_no_title_is_asked_for_once_more(self):
+        rows = [{"role": "user", "text": "how do I clear the library"}]
+        for answers, title, calls in ((["Sure!", "Clear the library"], "Clear the library", 2), (["Sure!", "Sure!", "Late"], "", 2),
+                                      (["NONE", "Late"], "", 1), ([None, "Late"], "", 1)):
+            with patch.object(titles, "ask", side_effect=answers) as ask:
+                self.assertEqual((titles.write(rows), ask.call_count), (title, calls))
+
+    def test_the_model_hears_of_a_current_title_only_when_there_is_one(self):
+        rows = [{"role": "user", "text": "how do I clear the library"}]
+        with patch.object(titles, "ask", return_value="Clear the library") as ask:
+            titles.write(rows)
+            self.assertNotIn("Current title", ask.call_args.kwargs["prompt"])
+            titles.write(rows, "Clear the library")
+            self.assertIn("Current title", ask.call_args.kwargs["prompt"])
 
 
 async def _say(chat, text: str) -> None:
@@ -156,10 +179,10 @@ class ChatTitleTests(unittest.TestCase):
 
     def test_junk_from_the_model_leaves_the_first_message_and_the_asking_stops(self):
         with tempfile.TemporaryDirectory() as tmp, released_journals(), ExitStack() as stack:
-            hub, chat, asked, posted = self._chat(stack, tmp, ["I can't help with that.", None, "What is the weather?", "Sure!", "Late"])
+            hub, chat, asked, posted = self._chat(stack, tmp, ["I can't help with that.", "Sure!", None, "What is the weather?", "Sure!", None, "Late"])
             for i in range(6):
                 asyncio.run(_say(chat, f"what's the weather in Austin, take {i}"))
-            self.assertEqual((chat.title, len(asked)), ("what's the weather in Austin, take 0", titles.TRIES))
+            self.assertEqual((chat.title, len(asked)), ("what's the weather in Austin, take 0", titles.TRIES + 2), "two of them asked twice")
 
     def test_titles_off_in_the_config(self):
         with tempfile.TemporaryDirectory() as tmp, released_journals(), ExitStack() as stack:
