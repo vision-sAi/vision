@@ -150,7 +150,10 @@ class ScheduleTest(unittest.TestCase):
 
     def test_the_prompts_of_a_chat_and_one_that_moves_to_another(self):
         s = Schedule(self.path)
-        late = s.upsert({"prompt": "late", "repeat": "daily", "time": "23:00", "chat": "c1"})
+        # Half a day from now, whatever the time is. At a fixed "23:00" this failed in the quarter of an hour before it,
+        # when "every 15 minutes" comes after 11 PM (a CI run at 22:50 UTC).
+        far = dt.datetime.fromtimestamp(time.time() + 12 * 3600).strftime("%H:%M")
+        late = s.upsert({"prompt": "late", "repeat": "daily", "time": far, "chat": "c1"})
         soon = s.upsert({"prompt": "soon", "repeat": "every", "every_minutes": 15, "chat": "c1"})
         s.upsert({"prompt": "tea", "repeat": "daily", "time": "08:00", "chat": "c1", "kind": "reminder"})
         s.upsert({"prompt": "off", "repeat": "daily", "time": "08:00", "chat": "c1", "enabled": False})
