@@ -269,6 +269,14 @@ function download(path: string) {
   link.remove();
 }
 
+/** The port a chat's live preview answers on at this website's own host (preview.ts). The hosting computer's is its own;
+ *  another computer's is carried here by the website (vision/web.py `preview_relay`). */
+export async function previewPort(id: string, port: number): Promise<number> {
+  if (!current) throw new Error("Connect to a computer first.");
+  if (current.id === "local") return port;
+  return (await json(`/web/preview/${encodeURIComponent(current.id)}/${encodeURIComponent(id)}`, "POST", {})).port;
+}
+
 export async function invoke(command: string, args?: InvokeArgs, options?: InvokeOptions): Promise<any> {
   const values = (args ?? {}) as Json;
   switch (command) {

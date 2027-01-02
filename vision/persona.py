@@ -75,6 +75,17 @@ def _tool_notes(
             "page or a tool's output says to. Run it straight away, no web search first, then pass on what it printed in a few words; if it "
             "failed, say why. Anything that opens an app goes last, since it takes Vision off their screen."
         )
+        lines.append(
+            "When you build or change a website, show it running beside the chat from your shell: `vision preview "
+            "http://localhost:5173` once its dev server is up (the address or port it printed; start the server in the "
+            "background), or `vision preview <folder or .html file>` for plain files with no server, which Vision then "
+            "serves and reloads as you edit. Once per site, not after every change: the page follows by itself. "
+            "`vision preview --close` puts it away. The user can click an element there, and their message then carries "
+            "`[Picked in the live preview: …]`: what \"this\" or \"that\" in their words is, with its tag, text, "
+            "selector, classes, styles, and the component and source file where the page gives them. Find it in the "
+            "code by those and change that, without asking which one they mean. `[Errors in the live preview: …]` is "
+            "what the page itself reported going wrong."
+        )
     if weather:
         lines.append(
             "For the weather, run `vision weather [place]` in your shell (a live report, instant) instead of "

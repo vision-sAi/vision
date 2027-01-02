@@ -60,6 +60,24 @@
   ] };
   const base = { chats: CHATS, history: HISTORY };
 
+  // The live preview (preview.ts): the site a chat is working on, beside the chat. shots.mjs has no Vision server, so the
+  // site is harness/preview-demo.html, which plays the picker's part itself; harness/preview.mjs drives the real one
+  // (it sets __PREVIEW to a preview that vision/preview.py serves).
+  const SHOWN = window.__PREVIEW ?? { id: "pv1", chat: "c1", kind: "site", target: "http://localhost:5173", title: "localhost:5173", path: "/preview-demo.html", name: "demo", port: +location.port };
+  const PREVIEWED = {
+    chats: [chat("c1", "Landing page for Acme", 60, { folder: "~/code/acme", preview: SHOWN }), ...CHATS.slice(1)],
+    history: { c1: [
+      { role: "user", text: "build me a landing page for Acme, something clean" },
+      { role: "assistant", duration_ms: 64200, text: "It's up: a hero, three feature cards and the nav, in React with Vite. It's running beside the chat, so click anything you want changed.",
+        tools: [{ id: "p1", name: "Write", detail: "src/components/Hero.tsx", done: true, at: 0 }, { id: "p2", name: "Bash", detail: "npm run dev", done: true, at: 0 },
+          { id: "p3", name: "Bash", detail: "vision preview 5173", done: true, at: 0, output: "Live preview of http://localhost:5173 is open beside the chat." }] },
+    ] },
+  };
+  const shownFrame = () => document.querySelector("#preview iframe:not([hidden])");
+  const toFrame = (what) => shownFrame().contentWindow.postMessage({ vision: "preview-host", do: what }, "*");
+  const paneBeside = () => document.documentElement.classList.contains("preview-beside");
+  const pickChip = () => document.querySelector("#attachments .attachment.pick");
+
   const AGENT_HTTP = {
     "GET scheduled": [
       { id: "s1", title: "Morning brief", prompt: "Summarise my calendar and the weather", kind: "task", repeat: "weekdays", time: "08:30", enabled: true, next_run: now + 13 * 3600 },
@@ -639,6 +657,67 @@
         const t = [...document.querySelectorAll(".msg.assistant")].pop().textContent;
         return t.indexOf("checking them.") < t.indexOf("git fetch") && t.indexOf("git fetch") < t.indexOf("Both merge cleanly"); } },
       { check: "and no card cuts a sentence", fn: () => [...document.querySelectorAll(".msg.assistant p")].some((e) => e.textContent === "Both merge cleanly, so I'll open one PR for you to merge.") },
+    ] },
+    preview: { size: "1700,900", ...PREVIEWED, steps: [
+      { wait: 500, check: "the site a chat shows is in a pane beside the chat", fn: () => paneBeside() && shownFrame()?.src.startsWith("http://demo.localhost:") && !document.querySelector("#preview").inert },
+      { check: "its bar names the site and the page it is on", fn: () => document.querySelector(".preview-host").textContent === "localhost:5173" && document.querySelector(".preview-where input").value === "/" },
+      { real: 4000, check: "once the page answers it can be pointed at", fn: () => !document.querySelector(".preview-pick").disabled },
+      { check: "the chat keeps room to be read beside it", fn: () => document.querySelector("#main").getBoundingClientRect().width >= 420 },
+      { click: ".preview-pick" },
+      { check: "Select turns pointing on", fn: () => document.querySelector(".preview-pick").getAttribute("aria-pressed") === "true" },
+      { run: () => toFrame("demo-pick") },
+      { real: 4000, check: "what was clicked waits in the composer, by name and by what it says", fn: () => pickChip()?.querySelector(".file-name").textContent === "h1.hero-title" && pickChip().querySelector(".file-kind").textContent === "Ship faster with Acme" },
+      { check: "pointing ends with the pick, and the box is ready to be typed in", fn: () => document.querySelector(".preview-pick").getAttribute("aria-pressed") === "false" && document.activeElement === document.querySelector("#input") },
+      { type: ["#input", "make this bigger"] },
+    ] },
+    previewsent: { size: "1700,900", ...PREVIEWED, steps: [
+      { wait: 500, real: 4000, check: "the page is there", fn: () => !document.querySelector(".preview-pick").disabled },
+      { click: ".preview-pick" },
+      { run: () => toFrame("demo-pick") },
+      { real: 4000, check: "and its heading is picked", fn: () => !!pickChip() },
+      { type: ["#input", "make this bigger"] },
+      { key: ["#input", "Enter"] },
+      { wait: 100, check: "the message carries what was picked, in a line the model reads", fn: () => {
+        const text = sentOf("message")[0]?.text ?? "";
+        return text.startsWith("make this bigger\n\n[Picked in the live preview: <h1.hero-title> \"Ship faster with Acme\" | page / | selector section.hero > h1 | component Hero < App | source src/components/Hero.tsx:12 | ")
+          && text.includes(" | styles font 46px/700 system-ui;") && text.endsWith("</h1>]") && text.split("\n").length === 3;
+      } },
+      { check: "the sent message shows its own words, and a chip for what was picked", fn: () => {
+        const sent = [...document.querySelectorAll("#transcript .msg.user")].pop();
+        return sent?.querySelector(".bubble").textContent === "make this bigger" && sent.querySelector(".pick-chip")?.textContent === "<h1.hero-title> \"Ship faster with Acme\"";
+      } },
+      { check: "and the composer is clear for the next one", fn: () => !pickChip() && document.querySelector("#attachments").hidden && document.querySelector("#input").value === "" },
+      { run: () => window.__emit("frame", { type: "chat", ...window.SCENES.previewsent.chats[0], busy: true, queued: ["and this one smaller\n\n[Picked in the live preview: <p.lead> \"Deploys in seconds\" | page /]"], sent: [] }) },
+      { wait: 100, check: "a queued message shows its words only", fn: () => document.querySelector(".queued-wrap .bubble")?.textContent === "and this one smaller" },
+    ] },
+    previewerrors: { size: "1700,900", ...PREVIEWED, steps: [
+      { wait: 500, real: 4000, check: "a page with nothing wrong shows no error count", fn: () => !document.querySelector(".preview-pick").disabled && document.querySelector(".preview-errors").hidden },
+      { run: () => toFrame("demo-error") },
+      { real: 4000, check: "what the page reports going wrong is counted in the bar", fn: () => !document.querySelector(".preview-errors").hidden && document.querySelector(".preview-errors span").textContent === "1" },
+      { click: ".preview-errors" },
+      { check: "a click hands it to the chat, with the next message", fn: () => pickChip()?.querySelector(".file-name").textContent === "1 page error" && document.querySelector(".preview-errors").hidden },
+      { type: ["#input", "fix this"] },
+      { key: ["#input", "Enter"] },
+      { wait: 100, check: "as a line the model reads", fn: () => sentOf("message")[0]?.text === "fix this\n\n[Errors in the live preview (/): TypeError: plans.map is not a function at src/components/Pricing.tsx:31]" },
+    ] },
+    previewaway: { size: "1700,900", ...PREVIEWED, steps: [
+      { wait: 500, check: "the chat's bar has a button for its preview, lit while it shows", fn: () => !document.querySelector("#preview-btn").hidden && document.querySelector("#preview-btn").classList.contains("on") },
+      { click: "#preview [title='Put the preview away']" },
+      { wait: 100, check: "putting it away gives the chat the window back", fn: () => !paneBeside() && document.querySelector("#preview").inert && !document.querySelector("#preview-btn").classList.contains("on") },
+      { click: "#preview-btn" },
+      { wait: 100, real: 4000, check: "the button brings it back, the page as it was", fn: () => paneBeside() && !!shownFrame() && !document.querySelector(".preview-pick").disabled },
+      { run: () => window.__emit("frame", { type: "preview", chat: "c1", preview: null }) },
+      { wait: 100, check: "closed by the chat, the pane and its button go", fn: () => !paneBeside() && document.querySelector("#preview-btn").hidden && !document.querySelector("#preview iframe") },
+      { run: () => window.__emit("frame", { type: "preview", chat: "c1", preview: window.SCENES.previewaway.chats[0].preview }) },
+      { wait: 300, check: "opened by the chat, it shows by itself", fn: () => paneBeside() && !!shownFrame() },
+      { run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Frigate camera")).click() },
+      { wait: 200, check: "a chat with no site has no pane", fn: () => !paneBeside() && document.querySelector("#preview-btn").hidden },
+    ] },
+    previewlive: { size: "1700,900", ...PREVIEWED, steps: [] },  // driven from outside: harness/preview.mjs, with a real site and the real picker
+    previewnarrow: { size: "900,800", ...PREVIEWED, steps: [
+      { wait: 500, check: "in a narrow window the preview waits behind its button", fn: () => !document.documentElement.classList.contains("preview-over") && !paneBeside() && !document.querySelector("#preview-btn").hidden },
+      { click: "#preview-btn" },
+      { wait: 450, check: "and lies over the chat while it is open", fn: () => document.documentElement.classList.contains("preview-over") && document.querySelector("#preview").getBoundingClientRect().width > 850 },
     ] },
     chat: { ...base, steps: [
       { wait: 300, check: "the composer shows how full the chat's context is", fn: () => !document.querySelector("#context").hidden && document.querySelector("#context-text").textContent === "42%" },

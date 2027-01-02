@@ -21,6 +21,8 @@ normal login and puts a proper chat, a voice and a pair of ears around them.
   submission. Esc during recording disconnects the session, as does `/claudevoice off`.
   Claude stops listening after a minute without words, or ten minutes in all; what it heard goes in the
   draft. Use `/claudevoice manual` for the two-terminal setup.
+- **See the site beside the chat** (desktop and browser): when Vision builds a website, you see it running next to
+  the conversation. Click something on the page, say "make this bigger", and Vision knows what you mean.
 - **Leave it to Conductor**, the one chat that is always there: ask it for anything in any of your projects. It puts
   agents to work in the right folder, checks what they made, and tells you when something is done or needs you.
 - **Talk to it** hands-free (`vision talk`, or `/talk` in a chat) with a wake word and barge-in. Speech

@@ -32,6 +32,7 @@ const site = mkdtempSync(join(tmpdir(), "vision-shots-"));
 cpSync(join(root, "dist"), site, { recursive: true });
 cpSync(join(here, "fake-tauri.js"), join(site, "fake-tauri.js"));
 cpSync(join(here, "scenes.js"), join(site, "scenes.js"));
+cpSync(join(here, "preview-demo.html"), join(site, "preview-demo.html"));  // the site the live preview's scenes show
 // The window's own content security policy, as the app applies it: a picture or a script it would block
 // is blocked here too (blob: pictures once showed only their captions in the app while every shot passed).
 const csp = JSON.parse(readFileSync(join(root, "src-tauri/tauri.conf.json"), "utf8")).app?.security?.csp ?? "";

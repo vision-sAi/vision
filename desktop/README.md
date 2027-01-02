@@ -65,6 +65,13 @@ empty. `PORT=` picks another port; Ctrl-C stops both.
 arriving, clicks, typing) and what to check. Pictures land in `harness/out/`; `node harness/shots.mjs plan:light`
 runs one scene in one theme (`:macos` adds the Mac title bar).
 
+`npm run test:preview` proves the live preview in a real browser (`harness/preview.mjs`): sites served through
+`vision/preview.py` (`tests/preview_fixture.py`: one that forbids frames and has a strict script policy, absolute
+addresses, a service worker, a socket, a cookie login and an API on another port; a folder of plain files; this
+app's own Vite dev server) are framed as the app frames them and pointed at with a real mouse, then the same inside
+the built page, from Select to the message sent. It needs `CHROME` and `VISION_TEST_PYTHON` (a Python with the
+`serve` extra), as `test:web` does; `--no-vite` skips the dev server.
+
 CI (`.github/workflows/desktop.yml`) builds Linux, macOS and Windows on every change under `desktop/` and keeps
 the installers as artifacts (unsigned; releases are below).
 

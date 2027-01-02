@@ -1977,3 +1977,63 @@ button.cond-line:hover { background: var(--hover); color: var(--text); }
 .session-foot .act-tell { padding: 6px 6px 6px 15px; border-radius: 20px; background: var(--card); }
 .session-foot .act-tell textarea { font-size: 14px; }
 @media (prefers-reduced-motion: reduce) { .cond-ring { animation: none; border-top-color: currentColor; } }
+
+/* ---------------------------------------------------------------- live preview (preview.ts) */
+/* The site a chat is working on, in a pane of its own beside the chat; over it where the window is narrow. */
+:root { --prev-w: 520px; }
+:root.preview-beside .app { padding-right: calc(var(--prev-w) + 16px); }
+.preview {
+  position: absolute; z-index: 2; top: 8px; right: 8px; bottom: 8px; width: var(--prev-w); display: flex; flex-direction: column;
+  border: 1px solid var(--pane-edge); border-radius: 16px; background: var(--bg); box-shadow: var(--shadow);
+  visibility: hidden; transform: translateX(calc(100% + 8px)); transition: transform 0.38s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s 0.38s;
+}
+:root.preview-beside .preview, :root.preview-over .preview { visibility: visible; transform: none; transition-delay: 0s; }
+:root.preview-over .preview { left: 8px; width: auto; z-index: 9; }
+:root.preview-sizing { cursor: col-resize; user-select: none; }
+:root.preview-sizing .app, :root.preview-sizing .preview { transition: none; }
+:root.preview-sizing .preview-frame { pointer-events: none; }  /* the drag is this window's, not the page's */
+.preview-grip { position: absolute; z-index: 3; top: 16px; bottom: 16px; left: -8px; width: 13px; cursor: col-resize; touch-action: none; }
+.preview-grip::after {
+  content: ""; position: absolute; top: 50%; left: 5px; width: 3px; height: 40px; margin-top: -20px; border-radius: 2px;
+  background: var(--line-strong); opacity: 0; transition: opacity 0.15s;
+}
+.preview-grip:hover::after, :root.preview-sizing .preview-grip::after { opacity: 1; background: var(--accent); }
+:root.preview-over .preview-grip { display: none; }
+.preview-bar { flex: none; height: var(--top-h); display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); }
+.preview-bar > button { flex: none; }
+.preview-where {
+  flex: 1; min-width: 60px; display: flex; align-items: center; height: 30px; margin: 0 6px; padding: 0 10px; border-radius: 8px;
+  background: var(--group); font-size: 12.5px; transition: box-shadow 0.12s;
+}
+.preview-where:focus-within { box-shadow: 0 0 0 1.5px var(--accent); }
+.preview-host { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.preview-where input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+.preview-pick {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 9px; border: 0; border-radius: 8px;
+  background: none; color: var(--text); font-size: 12.5px; font-weight: 500;
+}
+.preview-pick:hover { background: var(--hover); }
+.preview-pick.on, .preview-pick.on:hover { background: var(--accent); color: var(--accent-ink); }
+.preview-pick:disabled { opacity: 0.45; }
+.preview-errors {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; margin: 0 2px; padding: 0 9px 0 7px; border: 0; border-radius: 13px;
+  background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); font-size: 12px; font-weight: 600;
+}
+.preview-errors[hidden] { display: none; }
+.preview-errors:hover { background: color-mix(in srgb, var(--danger) 22%, transparent); }
+.preview-stage { position: relative; flex: 1; min-height: 0; display: flex; justify-content: center; background: var(--panel); border-radius: 0 0 15px 15px; overflow: hidden; }
+.preview-frame { width: var(--frame-w, 100%); max-width: 100%; height: 100%; border: 0; background: #fff; }
+.preview-frame[hidden] { display: none; }
+.preview-frame.unseen { visibility: hidden; }
+.preview-stage.sized { padding: 14px; }
+.preview-stage.sized .preview-frame { border-radius: 12px; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
+.preview-note { position: absolute; inset: 0; display: grid; place-items: center; padding: 40px; text-align: center; color: var(--dim); font-size: 13px; line-height: 1.55; }
+.preview-note[hidden] { display: none; }
+.preview-btn { flex: none; }
+.preview-btn[hidden] { display: none; }
+.preview-btn.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+/* What was pointed at in it, waiting in the composer and on the message it went with. */
+.attachment.pick .file-ic { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.attachment.pick .file-name { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.attachment.pick.failed .file-ic { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.pick-chip svg.icon { color: var(--accent); }

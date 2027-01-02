@@ -182,4 +182,4 @@ explicit = true
 packages = ["vision"]
 
 [tool.setuptools.package-data]
-vision = ["web_assets/*", "web_assets/assets/*"]
+vision = ["web_assets/*", "web_assets/assets/*", "preview_agent.js"]

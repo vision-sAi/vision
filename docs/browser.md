@@ -94,6 +94,10 @@ app. So does having one Conductor for all your computers: **Settings > Computers
 website passes the key of the one to the other. File links download from the selected computer; that computer needs a Vision version with the
 `/file` endpoint. Voice recognition and speech synthesis require voice support on that computer.
 
+A chat's live preview (the site it is working on, beside the chat: see the guide) shows in the browser when the website
+is open over plain HTTP, as on your own network or Tailscale: the preview answers on another port of the same host, and a
+page opened over HTTPS can't hold a plain-HTTP frame. The desktop app has no such limit.
+
 Browsers ask for microphone and notification permission. Notifications work while a tab is open, and several tabs
 show one between them; closing them does not stop server work. The tab's title names the chat and counts the ones with
 something new.

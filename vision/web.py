@@ -10,6 +10,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import secrets
 import time
 from collections import deque
@@ -27,6 +28,7 @@ from vision.config import CONFIG_DIR, write_private  # noqa: F401  (write_privat
 COOKIE = "vision_web_session"
 SESSION_SECONDS = 30 * 24 * 3600
 ANSWER_S, MERGE_S = 300, 31 * 60  # a merge may wait for a big repository or its hooks (MERGE_WAIT in lib.rs)
+RELAY_IDLE_S = 30 * 60  # a preview's port here that nobody looks through is given back after this
 ASSETS = Path(__file__).with_name("web_assets")
 TOP_FILES = ("vision.png", "icon-192.png", "icon-512.png", "icon-maskable.png", "icon-apple.png", "manifest.webmanifest")
 SECURITY = {
@@ -146,6 +148,7 @@ class Gateway:
         self._data: dict | None = None
         self.failures: dict[str, deque] = {}
         self.sockets: dict[str, set[WebSocket]] = {}
+        self.relays: dict[tuple[str, str], dict] = {}  # (computer, preview) → the port here that carries it (`relay`)
 
     @property
     def data(self) -> dict:
@@ -212,6 +215,64 @@ class Gateway:
             rows.insert(0, {"id": "local", "url": "", "name": self.name})  # at the page's own address
         return rows
 
+    async def relay(self, computer: dict, pid: str, host: str) -> int:
+        """The port on this host that a live preview on another computer answers on. A browser only reaches the website,
+        so each connection to the port is carried to that computer's preview over its API (`/previews/{pid}/tunnel`,
+        preview.py), byte for byte. Who may look is the preview's own business: the page comes in with a ticket it asked
+        that computer for, and anyone else gets the preview's refusal."""
+        now = time.monotonic()
+        for key, old in list(self.relays.items()):  # ones nobody has looked through for a while
+            if not old["open"] and now - old["used"] > RELAY_IDLE_S and key != (computer["id"], pid):
+                old["server"].close()
+                del self.relays[key]
+        entry = self.relays.get((computer["id"], pid))
+        if entry is not None:
+            entry["used"] = now
+            return entry["port"]
+        url = computer["url"].replace("https://", "wss://", 1).replace("http://", "ws://", 1) + f"/previews/{pid}/tunnel"
+        headers = {"Authorization": f"Bearer {computer['token']}"}
+        entry = {"port": 0, "used": now, "open": 0, "server": None}
+
+        async def carry(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            from websockets.asyncio.client import connect
+
+            entry["open"] += 1
+            tasks: list = []
+            try:
+                # The key goes only to what has proved it is that computer (proven.py), asked for each connection.
+                dial, _, secure = await way(url, computer["token"])
+                async with connect(dial, additional_headers=headers, ssl=secure, proxy=None, open_timeout=10, max_size=None, compression=None) as far:
+                    async def up() -> None:
+                        while data := await reader.read(64 * 1024):
+                            await far.send(data)
+
+                    async def down() -> None:
+                        async for data in far:
+                            if isinstance(data, bytes):
+                                writer.write(data)
+                                await writer.drain()
+
+                    tasks = [asyncio.create_task(up()), asyncio.create_task(down())]
+                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            except Exception:  # noqa: BLE001  (the computer is away or the preview has closed: the page sees a dropped connection)
+                pass
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                entry["open"] -= 1
+                entry["used"] = time.monotonic()
+                writer.close()
+
+        entry["server"] = await asyncio.start_server(carry, host, 0)
+        entry["port"] = entry["server"].sockets[0].getsockname()[1]
+        self.relays[(computer["id"], pid)] = entry
+        return entry["port"]
+
+    def drop_relays(self, ident: str | None = None) -> None:
+        for key in [k for k in self.relays if ident is None or k[0] == ident]:
+            self.relays.pop(key)["server"].close()
+
     async def disconnect(self, session: str | None = None) -> None:
         clients = list(self.sockets.get(session, ())) if session else [ws for clients in self.sockets.values() for ws in clients]
         for ws in clients:
@@ -242,6 +303,11 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
         response = await call_next(request)
         if request.url.path == "/" or request.url.path.startswith(("/web/", "/assets/")):
             response.headers.update(SECURITY)
+            # The page may hold one kind of frame: a chat's live preview, which answers on another port of this very host
+            # (preview.py). Over HTTPS there is none: a browser won't show the preview's plain HTTP inside it.
+            host = (request.url.hostname or "").lower()
+            if request.url.path == "/" and re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", host):
+                response.headers["Content-Security-Policy"] = SECURITY["Content-Security-Policy"] + f"; frame-src http://{host}:*"
         return response
 
     @app.get("/web/session")
@@ -348,6 +414,7 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
             raise HTTPException(400, "To leave this Vision, sign out of the website.")
         gateway.data["computers"] = [c for c in gateway.data["computers"] if c["id"] != ident]
         gateway.save()
+        gateway.drop_relays(ident)
         # An already-open connection must not keep access to a forgotten key.
         for clients in list(gateway.sockets.values()):
             for ws in list(clients):
@@ -383,6 +450,17 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
             raise HTTPException(502, "That computer can't be reached from another one.", headers={"X-Vision-Unreached": "address"})
         name = other["name"]
         return await ask(home, "home", "POST", "conductor/computers", {"urls": urls, "token": other["token"], **({"name": name} if name else {})})
+
+    @app.post("/web/preview/{ident}/{pid}")
+    async def preview_relay(ident: str, pid: str, request: Request):
+        """Where a chat's live preview on a saved computer is reached from this page: `port`, on this website's own host
+        (Gateway.relay). The hosting computer's own previews need none: they answer on its ports as they are."""
+        gateway.change(request)
+        computer = gateway.computer(request, ident)
+        if ident == "local" or not re.fullmatch(r"[0-9a-f]{6,32}", pid):
+            raise HTTPException(400, "That isn't a preview on another computer.")
+        host = (request.scope.get("server") or ("127.0.0.1", 0))[0]
+        return {"port": await gateway.relay(computer, pid, host)}
 
     @app.api_route("/web/api/{ident}/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
     async def proxy(ident: str, path: str, request: Request):
