@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <link rel="stylesheet" href="/src/styles.css" />
     <link rel="stylesheet" href="/src/mic.css" />
+    <link rel="stylesheet" href="/src/settings/settings.css" />
     <link rel="stylesheet" href="/src/web.css" />
     <link rel="icon" href="/vision.png" />
     <!-- For a browser that installs the website as an app (docs/browser.md). -->
@@ -165,7 +166,8 @@
       </form>
     </div>
 
-    <div id="settings" class="pair sheet" hidden><div id="settings-card" class="settings-card"></div></div>
+    <div id="settings" class="settings-page" role="region" aria-label="Settings" tabindex="-1" hidden></div>
+    <div id="sheet" class="pair sheet" hidden><div id="sheet-card" class="settings-card"></div></div>
     <div id="setup" class="setup" hidden></div>
     <div id="popover" class="popover" hidden></div>
     <div id="viewer" class="viewer" hidden></div>

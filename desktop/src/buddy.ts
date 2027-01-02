@@ -2,6 +2,8 @@
 // a gentle gradient, a rim of light along its top, a shadow on the ground, and eyes with a catchlight. Enough to sit
 // off the page, never glossy. SVG with SMIL animation, no library. ios/VisionRemote/Shared/Buddy.swift draws the same.
 
+import { still } from "./motion";
+
 export type Mood = "curious" | "petted";
 
 const BLUSH = "#ff85ad";
@@ -97,8 +99,6 @@ export function buddySvg(mood: Mood): string {
 
 // ---------------------------------------------------------------- on the page
 
-const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-
 /** The face as an element `size` pixels square. */
 export function buddy(mood: Mood, size: number): HTMLElement {
   const box = document.createElement("span");
@@ -106,7 +106,7 @@ export function buddy(mood: Mood, size: number): HTMLElement {
   box.style.width = box.style.height = `${size}px`;
   box.dataset.mood = mood;
   box.innerHTML = buddySvg(mood);
-  if (reduced.matches || document.hidden) {
+  if (still() || document.hidden) {
     const svg = box.firstElementChild as SVGSVGElement;
     hold(svg, MOODS[mood].still);
     setTimeout(() => hold(svg, MOODS[mood].still), 0); // an SVG's clock starts when it's on the page
@@ -123,7 +123,7 @@ let gazeQueued = false;
 let pointer = { x: -1e4, y: -1e4 };
 document.addEventListener("mousemove", (e) => {
   pointer = { x: e.clientX, y: e.clientY };
-  if (gazeQueued || reduced.matches) return;
+  if (gazeQueued || still()) return;
   gazeQueued = true;
   setTimeout(() => {
     gazeQueued = false;
@@ -139,7 +139,7 @@ document.addEventListener("mousemove", (e) => {
 });
 document.addEventListener("visibilitychange", () => {
   for (const svg of document.querySelectorAll<SVGSVGElement>(".buddy > svg")) {
-    if (document.hidden || reduced.matches) svg.pauseAnimations(); else svg.unpauseAnimations();
+    if (document.hidden || still()) svg.pauseAnimations(); else svg.unpauseAnimations();
   }
 });
 
@@ -177,7 +177,7 @@ export function visionFace(width: number): HTMLElement {
     settle = window.setTimeout(() => { lastY = null; show("curious"); }, ms);
   };
   show("curious");
-  if (reduced.matches) return wrap;
+  if (still()) return wrap;
   wrap.addEventListener("pointermove", (e) => {
     const r = wrap.getBoundingClientRect();
     const lean = Math.max(-1, Math.min(1, (e.clientX - (r.left + r.width / 2)) / (r.width / 2))) * 6;

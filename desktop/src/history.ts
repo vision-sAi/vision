@@ -32,8 +32,8 @@ export function setHost(h: HistoryHost) {
 
 /** Open the sheet, its search box focused, and read the list again. */
 export function open() {
-  const sheet = document.getElementById("settings")!;
-  const card = document.getElementById("settings-card")!;
+  const sheet = document.getElementById("sheet")!;
+  const card = document.getElementById("sheet-card")!;
   card.className = "settings-card history-card";
   query = "";
   hits = { query: "", list: [] };
@@ -86,7 +86,7 @@ function onSearch(value: string) {
   }, 220);
 }
 
-const close = () => { document.getElementById("settings")!.hidden = true; };
+const close = () => { document.getElementById("sheet")!.hidden = true; };
 
 function draw() {
   if (!body?.isConnected) return;

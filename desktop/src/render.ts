@@ -206,8 +206,21 @@ function unescaped(href: string): string {
 
 // ---------------------------------------------------------------- markdown
 
-export function markdown(text: string): HTMLElement {
+/** `live`: text still streaming in, drawn again every frame. Its finished blocks are kept (see `settled`). */
+export function markdown(text: string, live = false): HTMLElement {
   const body = el("div", "md");
+  if (live) {
+    const cut = settledEnd(text);
+    if (cut > 0) {
+      body.append(...settled(text.slice(0, cut)));
+      body.append(...render(text.slice(cut)).childNodes);
+      return body;
+    }
+  }
+  return render(text, body);
+}
+
+function render(text: string, body = el("div", "md")): HTMLElement {
   body.innerHTML = DOMPurify.sanitize(marked.parse(text, { async: false, gfm: true, breaks: false }) as string);
   for (const pre of body.querySelectorAll("pre")) decorateCode(pre);
   for (const img of body.querySelectorAll("img")) {
@@ -224,6 +237,34 @@ export function markdown(text: string): HTMLElement {
     a.title = href;
   }
   return body;
+}
+
+/** Where a streaming reply's finished blocks end: after its last blank line outside a code fence (0: none yet). */
+function settledEnd(text: string): number {
+  let fence = "", end = 0, at = 0;
+  for (const line of text.split("\n")) {
+    const next = at + line.length + 1;
+    const f = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (f && !fence) fence = f[0].repeat(f.length);
+    else if (f && fence && f[0] === fence[0] && f.length >= fence.length && !line.trim().slice(f.length)) fence = "";
+    else if (!fence && !line.trim() && next <= text.length) end = next;
+    at = next;
+  }
+  return end;
+}
+
+/** A streaming reply's finished blocks, parsed once and kept while it streams: parsing (and colouring the code
+ * of) the whole reply again on every frame cost more the longer it grew. The nodes move into each new drawing
+ * of the bubble; the finished reply is drawn afresh from its whole text. */
+const kept = new Map<string, Node[]>();
+function settled(text: string): Node[] {
+  let nodes = kept.get(text);
+  if (!nodes) {
+    nodes = [...render(text).childNodes];
+    kept.set(text, nodes);
+    if (kept.size > 8) kept.delete(kept.keys().next().value!);
+  }
+  return nodes;
 }
 
 /** What the server appends to a sent message for its attachments (vision/server.py with_attachments). */
@@ -523,7 +564,7 @@ function replyBody(m: Msg): HTMLElement[] {
   for (const c of cards) {
     const at = Math.min(Math.max(c.at, from), chars.length);
     const piece = chars.slice(from, at).join("");
-    if (piece.trim()) { flush(); out.push(markdown(piece)); }
+    if (piece.trim()) { flush(); out.push(markdown(piece, m.streaming)); }
     from = at;
     if (c.tool && planOf(c.tool)) {
       flush();
@@ -539,7 +580,7 @@ function replyBody(m: Msg): HTMLElement[] {
   }
   flush();
   const rest = chars.slice(from).join("");
-  if (rest.trim()) out.push(markdown(rest));
+  if (rest.trim()) out.push(markdown(rest, m.streaming));
   return out;
 }
 

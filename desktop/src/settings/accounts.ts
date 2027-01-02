@@ -11,7 +11,7 @@ import * as usage from "../usage";
 import type { Page, SettingsHost } from "./index";
 import { closeSettings, refresh } from "./index";
 import { NO_PLAN, orderList } from "../whenout";
-import { section, setRow, toggle } from "./ui";
+import { add, button, heading, note, section, setRow, toggle, words } from "./ui";
 
 /** Whose key a pasted one is, by its prefix, as the computer will file it (vision/accounts.py KEY_SHAPES). */
 const KEY_SHAPES: [string, string][] = [
@@ -39,18 +39,20 @@ function about(a: Json): string {
   return `Session ${Math.round(used)}% used${resets}`;
 }
 
-function accountRow(host: SettingsHost, p: Json, a: Json): HTMLElement {
+function accountRow(host: SettingsHost, p: Json, a: Json, look: boolean): HTMLElement {
   const name = el("div", "acct-name");
   name.append(accountName(String(a.label ?? a.id)));
+  name.classList.add("set-label");
   if (a.plan) name.append(el("span", "acct-tag", a.plan));
-  const hint = el("div", "dim small", about(a));
+  const hint = el("div", "dim small set-hint", about(a));
   const text = el("div", "set-text");
   text.append(name, hint);
   const side = el("div", "set-buttons acct-side");
   if (a.id !== "main") {
     const remove = el("button", "icon-btn acct-remove");
     remove.title = "Remove this account";
-    remove.append(icon("X", 14));
+    remove.setAttribute("aria-label", `Remove this ${p.label} ${a.kind === "key" ? "key" : "account"}`);
+    remove.append(icon("X", 17));
     remove.onclick = async () => {
       try { await host.http("POST", "accounts/remove", undefined, { provider: p.provider, account: a.id }); refresh("accounts"); }
       catch (e) { host.toast(String(e)); }
@@ -60,7 +62,7 @@ function accountRow(host: SettingsHost, p: Json, a: Json): HTMLElement {
   const row = el("div", "set-row acct-row");
   row.append(text, side);
   // A login's figure is read when the page opens if the computer has none, or only an old one, to show.
-  if (a.kind === "login" && (!a.usage || Date.now() / 1000 - (a.usage.at ?? 0) > 600)) {
+  if (look && a.kind === "login" && (!a.usage || Date.now() / 1000 - (a.usage.at ?? 0) > 600)) {
     host.http("GET", "usage", { provider: p.provider, account: a.id, wait: true }).then((got) => {
       const w = got?.providers?.[0]?.windows?.[0];
       if (w && hint.isConnected) hint.textContent = about({ ...a, usage: { used_percent: w.used_percent, resets_at: w.resets_at } });
@@ -73,22 +75,14 @@ function accountRow(host: SettingsHost, p: Json, a: Json): HTMLElement {
  *  the browser the row says so, with the page to open again (a tab closed by mistake) and a way to give up. */
 function loginRow(host: SettingsHost, p: Json, busy: boolean, page: string): HTMLElement {
   if (busy) {
-    const row = el("div", "set-row acct-wait");
-    const text = el("div", "set-text");
-    text.append(el("div", "", "Waiting for the browser"), el("div", "dim small", `Sign in there as the other account and approve ${p.provider === "claude" ? "Claude Code" : p.label}.`));
     const side = el("div", "set-buttons");
-    if (page) {
-      const open = el("button", "chip-btn bordered", "Open page");
-      open.onclick = () => { openUrl(page).catch((e) => host.toast(String(e))); };
-      side.append(open);
-    }
-    const cancel = el("button", "chip-btn bordered", "Cancel");
-    cancel.onclick = async () => {
+    if (page) side.append(button("Open page", () => { openUrl(page).catch((e) => host.toast(String(e))); }));
+    side.append(button("Cancel", async () => {
       try { await host.http("POST", "accounts/login/cancel", undefined, { provider: p.provider }); }
       catch (e) { host.toast(String(e)); }
-    };
-    side.append(cancel);
-    row.append(text, side);
+    }));
+    const row = setRow("Waiting for the browser", `Sign in there as the other account and approve ${p.provider === "claude" ? "Claude Code" : p.label}.`, side);
+    row.classList.add("acct-wait");
     return row;
   }
   const row = el("button", "set-row acct-add") as HTMLButtonElement;
@@ -105,42 +99,41 @@ function loginRow(host: SettingsHost, p: Json, busy: boolean, page: string): HTM
 function keySection(host: SettingsHost): HTMLElement {
   const input = el("input", "set-field acct-key") as HTMLInputElement;
   input.type = "password"; input.placeholder = "Paste an API key"; input.autocomplete = "off"; input.spellcheck = false;
-  const found = el("span", "acct-found");
-  const add = el("button", "primary", "Add") as HTMLButtonElement;
-  add.disabled = true;
-  const note = el("div", "set-note", "Paste any key. Vision works out whose it is and checks it works.");
+  input.setAttribute("aria-label", "API key");
+  const found = el("span", "acct-found"), HINT = "Paste any key. Vision works out whose it is and checks it works.", under = note(HINT);
+  found.setAttribute("role", "status");
+  under.setAttribute("role", "status");
+  const put = button("Add", () => void go(), { cls: "primary" });
+  put.disabled = true;
   input.oninput = () => {
     const owner = keyOwner(input.value);
     found.replaceChildren(...(owner ? [icon("Check", 14), el("span", "", owner)] : []));
-    add.disabled = !input.value.trim();
-    note.classList.remove("bad");
-    note.textContent = "Paste any key. Vision works out whose it is and checks it works.";
+    put.disabled = !input.value.trim();
+    under.classList.remove("bad");
+    under.textContent = HINT;
   };
-  const go = async () => {
-    if (!input.value.trim() || add.disabled) return;
-    add.disabled = true; add.textContent = "Checking…";
+  async function go() {
+    if (!input.value.trim() || put.disabled) return;
+    put.disabled = true; put.textContent = "Checking…";
     try {
       const got = await host.http("POST", "accounts/key", undefined, { key: input.value });
       host.toast(got.endpoint ? `${got.label} added: its models are in the model menu.` : `${got.label} key added.`);
       refresh("accounts");
     } catch (e) {
-      note.classList.add("bad");
-      note.textContent = String(e).replace(/^Error: /, "");
-      add.disabled = false; add.textContent = "Add";
+      under.classList.add("bad");
+      under.textContent = String(e).replace(/^Error: /, "");
+      put.disabled = false; put.textContent = "Add";
     }
-  };
-  add.onclick = go;
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
-  const row = el("div", "set-row acct-key-row");
-  row.append(input, found, add);
-  const box = section("Add an API key", row);
-  box.append(note);
-  return box;
+  }
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void go(); } });
+  const row = words(el("div", "set-row acct-key-row"), "api key paste token");
+  row.append(input, found, put);
+  return section("Add an API key", row, under);
 }
 
 /** Usage: how much is used, and one switch that says what happens when it runs out, in one sentence of its own,
  * with the accounts to carry on with under it, once it is on, in the order to try them. */
-function whenOut(host: SettingsHost, view: Json, first: HTMLElement): HTMLElement {
+function whenOut(host: SettingsHost, view: Json, first: HTMLElement[]): HTMLElement {
   const box = section("Usage");
   box.classList.add("when-out");
   const set = async (body: Json, redraw = false) => {
@@ -148,24 +141,22 @@ function whenOut(host: SettingsHost, view: Json, first: HTMLElement): HTMLElemen
     if (redraw) draw();
   };
   const draw = () => {
-    box.replaceChildren(el("h3", "", "Usage"), first);
+    const held = box.querySelector(".toggle")?.contains(document.activeElement);
+    box.replaceChildren(heading("Usage", box));
+    add(box, ...first);
     const flip = toggle(!!view.on && !!view.can, (on) => { void set({ on }, true); });
     const hint = view.can ? "Chats and their agents carry on with the next one below. They don't wait for the reset." : `${NO_PLAN}. Add one above.`;
     const row = setRow("Use another account when usage runs out", hint, flip);
     row.classList.add("when-out-switch");
-    if (!view.can) { row.classList.add("off"); (flip as HTMLButtonElement).disabled = true; }
-    box.append(row);
+    if (!view.can) { row.classList.add("off"); flip.disabled = true; }
+    add(box, words(row, "limit reset fallback order switch"));
+    if (held) flip.focus({ preventScroll: true });
     if (!view.on || !view.can) return;
     const order = el("div", "set-row order-box");
     order.append(orderList(view, view.rows ?? [], (rows) => { void set({ rows }); }));
-    box.append(order);
-    const note = el("div", "set-note", "Tried from the top. A chat's own choice is in its model menu.");
-    if (!view.automatic) {
-      const auto = el("button", "link-btn", "Work the order out for me");
-      auto.onclick = () => { void set({ automatic: true }, true); };
-      note.append(" ", auto);
-    }
-    box.append(note);
+    const under = note("Tried from the top. A chat's own choice is in its model menu.");
+    if (!view.automatic) under.append(" ", button("Work the order out for me", () => { void set({ automatic: true }, true); }, { cls: "link-btn" }));
+    add(box, order, under);
   };
   draw();
   return box;
@@ -174,32 +165,33 @@ function whenOut(host: SettingsHost, view: Json, first: HTMLElement): HTMLElemen
 export const page: Page = {
   id: "accounts",
   label: "Accounts",
-  icon: "Gauge",
-  async build(body, host) {
+  icon: "KeyRound",
+  words: "subscription plan login sign in",
+  lead: (host) => `The subscriptions and API keys that chats on ${host.machine() || "this computer"} run on.`,
+  async build(body, host, place) {
     // A computer whose Vision predates accounts has no list to give: the page is then the two rows below.
     const data: Json | null = await host.http("GET", "accounts").catch(() => null);
+    const here = host.local() && !host.other;  // what opens a browser on that computer, or runs its command line, is done at it
     for (const p of data?.providers ?? []) {
-      const rows = (p.accounts ?? []).map((a: Json) => accountRow(host, p, a));
-      if (p.can_add?.login && host.local()) rows.push(loginRow(host, p, (data!.signing_in ?? []).includes(p.provider), data!.sign_in_pages?.[p.provider] ?? ""));
+      const rows = (p.accounts ?? []).map((a: Json) => words(accountRow(host, p, a, !place.glance), p.label));
+      if (p.can_add?.login && here) rows.push(loginRow(host, p, (data!.signing_in ?? []).includes(p.provider), data!.sign_in_pages?.[p.provider] ?? ""));
       body.append(section(p.label, ...rows));
     }
     if (data) {
-      if ((data.providers ?? []).some((p: Json) => (p.accounts ?? []).length > 1)) {
-        body.append(el("div", "set-note", "Which one new chats start on is in Settings › New chats."));
-      }
+      if ((data.providers ?? []).some((p: Json) => (p.accounts ?? []).length > 1)) body.append(note("Which one new chats start on is in New chats."));
       body.append(keySection(host));
     }
 
-    const showUsage = el("button", "chip-btn bordered", "Show…");
-    showUsage.onclick = () => usage.open();
-    const used = setRow("Subscription usage", "How much of each plan's session and week is used, and when they reset.", showUsage);
+    // (Usage is of the computer this window talks to.)
+    const used = host.other ? [] : [words(setRow("Subscription usage", "How much of each plan's session and week is used, and when they reset.", button("Show…", () => void usage.open())), "limit left")];
     // (A computer whose Vision is older has no order to give: the section is then the one row.)
     const order: Json | null = data ? await host.http("GET", "usage_order").catch(() => null) : null;
-    body.append(order ? whenOut(host, order, used) : section("Usage", used));
-    if (host.local()) {
-      const manage = el("button", "chip-btn bordered", "Manage…");
-      manage.onclick = () => { closeSettings(); subscriptions(false); };
-      body.append(section("Subscriptions", setRow("Claude, ChatGPT, Grok", "Install and sign in to the subscriptions Vision works through.", manage)));
+    if (order) body.append(whenOut(host, order, used));
+    else if (used.length) body.append(section("Usage", ...used));
+    if (here) {
+      body.append(section("Subscriptions", setRow("Claude, ChatGPT, Grok", "Install and sign in to the subscriptions Vision works through.",
+        button("Manage…", () => { closeSettings(); subscriptions(false); }))));
     }
+    if (!body.children.length) body.append(el("p", "set-wait", `Vision on ${host.machine()} is too old to list its accounts here. Update it to see them.`));
   },
 };

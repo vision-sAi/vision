@@ -7,7 +7,7 @@
 import { byTouch, isDesktop } from "../platform";
 import { el } from "../render";
 import type { Page, SettingsHost } from "./index";
-import { section, setRow } from "./ui";
+import { button, section, setRow, words } from "./ui";
 
 type Combo = string;
 /** What it does, the keys for it and, for what the app's menu does, its id there (main.ts `act`): in a browser there is no
@@ -31,7 +31,7 @@ const GROUPS: [string, Row[]][] = [
     ["Show or hide the sidebar", ["Mod+KeyB"], "toggle_sidebar"],
     ["Settings", ["Mod+Comma"], "settings"],
     ...(isDesktop ? [["Zoom in", ["Mod+Equal"]], ["Zoom out", ["Mod+Minus"]], ["Actual size", ["Mod+Digit0"]]] as Row[] : []),
-    ["Close a sheet, picture or menu", ["Escape"]],
+    ["Close Settings, a picture or a menu", ["Escape"]],
   ]],
   ["Chat", [
     ["Send", ["Enter"]],
@@ -153,14 +153,22 @@ function taken(combo: Combo): string {
 
 function dictationRow(): HTMLElement {
   const HINT = "Hold to talk, let go to stop. Click the keys to change them.";
-  const keys = el("button", "keys-btn");
+  const keys = el("button", "keys-btn") as HTMLButtonElement;
+  keys.type = "button";
   keys.title = "Change the keys";
-  const reset = el("button", "chip-btn bordered keys-reset", "Reset");
+  const reset = button("Reset", () => {
+    stopListening();
+    localStorage.removeItem("dictation-keys");
+    draw();
+    changed();
+    keys.focus({ preventScroll: true });  // this button goes with it
+  }, { cls: "chip-btn bordered keys-reset" });
   const box = el("div", "set-buttons");
   box.append(keys, reset);
-  const row = setRow("Dictate", HINT, box);
+  const row = words(setRow("Dictate", HINT, box), "microphone voice talk push");
   row.classList.add("keys-dictation");
-  const hint = row.querySelector(".set-text .dim")!;
+  const hint = row.querySelector(".set-hint")!;
+  hint.setAttribute("role", "status");
 
   const draw = (note = HINT) => {
     keys.classList.toggle("listening", capturing());
@@ -195,12 +203,6 @@ function dictationRow(): HTMLElement {
     window.addEventListener("keydown", listening, true);
     draw("Press the new keys, or Esc to keep these.");
   };
-  reset.onclick = () => {
-    stopListening();
-    localStorage.removeItem("dictation-keys");
-    draw();
-    changed();
-  };
   draw();
   return row;
 }
@@ -209,12 +211,17 @@ export const page: Page = {
   id: "shortcuts",
   label: "Shortcuts",
   icon: "Keyboard",
+  words: "keyboard keys",
+  lead: () => "What the keyboard does here. The keys for dictation are yours to change.",
   shown: () => !byTouch(),  // (a phone in a browser: no keys)
   build(body, host) {
     stopListening();  // a page drawn again (or left) stops waiting for keys
-    body.append(section("Dictation", dictationRow(), setRow("Take the dictated words back out", "", keycaps(["Escape"]))));
-    for (const [title, rows] of GROUPS) {
-      body.append(section(title, ...rowsHere(rows, host).map(([what, combos]) => setRow(what, "", keycaps(combos)))));
-    }
+    const list = (title: string, ...rows: HTMLElement[]) => {
+      const box = section(title, ...rows);
+      box.classList.add("shortcuts");
+      body.append(box);
+    };
+    list("Dictation", dictationRow(), setRow("Take the dictated words back out", "", keycaps(["Escape"])));
+    for (const [title, rows] of GROUPS) list(title, ...rowsHere(rows, host).map(([what, combos]) => setRow(what, "", keycaps(combos))));
   },
 };

@@ -124,7 +124,7 @@ try {
   await first.wait('document.querySelector(".set-add input")');
   await first.evaluate(`document.querySelector(".set-add input").value = ${JSON.stringify(JSON.stringify({ url: sites.second, token: "second-key", name: "Second" }))}; [...document.querySelectorAll("#settings button")].find(b => b.textContent === "Connect").click()`);
   await first.wait('document.querySelector("#machine").textContent === "Second"');
-  await first.evaluate('document.querySelector("#settings").hidden = true');
+  await first.click(".set-leave");
   await first.wait('document.querySelector("#chat-title").textContent === "Chat on Second"');
   await message(first, "Hello second");
   await first.wait('document.querySelector("#transcript").textContent.includes("Second heard: Hello second")');
@@ -199,15 +199,24 @@ try {
   await first.wait('!document.querySelector("#settings").hidden', "Ctrl+,");
   await first.wait('document.querySelector(".set-nav-item[data-page=shortcuts]")');
   await first.evaluate('document.querySelector(".set-nav-item[data-page=computer]").click()');
-  await first.wait('document.querySelector(".set-body[data-page=computer]")?.textContent.includes("Another computer")');
+  await first.wait('document.querySelector(".set-body[data-page=computer]")?.textContent.includes("Your computers")');
   assert.equal(await first.evaluate('/phone|Copy key/i.test(document.querySelector(".set-body").textContent)'), false, "no code for a phone, no keys");
   assert.equal(await first.evaluate(`fetch("/web/computers").then((r) => r.json()).then((all) => fetch("/web/api/" + all.find((c) => c.name === "Second").id + "/pairing", { headers: { "X-Vision-Web": "1" } })).then((r) => r.status)`), 403);
+  // The settings of the other computer, through the website that has its key. The window stays where it is.
+  await first.click(".set-whose");
+  await first.wait('[...document.querySelectorAll("#popover .menu-item")].some((i) => /^First/.test(i.textContent) && !i.disabled)', "the other computer can be picked");
+  await first.evaluate('[...document.querySelectorAll("#popover .menu-item")].find((i) => /^First/.test(i.textContent)).click()');
+  await first.wait('document.querySelector(".set-body[data-page=chats] .set-lead")?.textContent.includes("First") && document.querySelector(".set-whose").textContent.startsWith("First")', "its pages are about that one");
+  assert.equal(await first.evaluate('document.querySelector("#machine").textContent'), "Second");
   await first.evaluate('document.querySelector(".set-nav-item[data-page=about]").click()');
   await first.wait('document.querySelector(".set-body[data-page=about]")?.textContent.includes("Vision on Second")');
   assert.equal(await first.evaluate('/this (app|website)/i.test(document.querySelector(".set-body").textContent)'), false);
   await first.key("k", "KeyK", 2);
   await first.wait('document.querySelector(".history-card")', "Ctrl+K");
-  await first.evaluate('document.querySelector("#settings").hidden = true');
+  await first.key("Escape", "Escape");
+  await first.wait('document.querySelector("#sheet").hidden && !document.querySelector("#settings").hidden', "Esc puts away what came over Settings");
+  await first.key("Escape", "Escape");
+  await first.wait('document.querySelector("#settings").hidden && !document.querySelector("#app").inert', "and then Settings");
   console.log("PASS keys, and nothing of the app's or of a phone's pairing in Settings");
 
   // A file dropped off the chat is never the browser's to open. Over plain http a copy still works.
@@ -307,6 +316,12 @@ try {
   await phone.wait('!document.querySelector(".at-list") && document.querySelector(".set-body[data-page=about]")');
   await phone.evaluate("history.back()");
   await phone.wait('document.querySelector(".at-list") && !document.querySelector("#settings").hidden', "Back goes from a page to the list");
+  for (const id of await phone.evaluate('[...document.querySelectorAll(".set-nav-item")].map((b) => b.dataset.page)')) {
+    await phone.evaluate(`document.querySelector(".set-nav-item[data-page=${id}]").click()`);
+    await pause(250);
+    assert.equal(await phone.evaluate('(() => { const b = document.querySelector(".set-body"); return b.scrollWidth - b.clientWidth; })()'), 0, `${id} fits a phone`);
+    await phone.evaluate('document.querySelector(".set-back").click()');
+  }
   await phone.evaluate("history.back()");
   await phone.wait('document.querySelector("#settings").hidden');
   // A job's session, over everything: Back goes from it to the job, and from there to the chat.
@@ -379,10 +394,10 @@ try {
   console.log("PASS linked file download");
 
   // One Conductor for both, set up from a page that has the key of neither.
-  const settings = (find) => `[...document.querySelectorAll("#settings-card .link-set ${find}")]`;
+  const settings = (find) => `[...document.querySelectorAll(".link-set ${find}")]`;
   await first.evaluate('document.querySelector("[data-action=settings]").click()');
-  await first.wait('document.querySelector(".set-nav-item[data-page=computer]")');
-  await first.evaluate('document.querySelector(".set-nav-item[data-page=computer]").click()');
+  await first.wait('document.querySelector(".set-nav-item[data-page=conductor]")');
+  await first.evaluate('document.querySelector(".set-nav-item[data-page=conductor]").click()');
   await first.wait(`${settings("button")}.some((b) => b.textContent.startsWith("Set it up"))`);
   await first.evaluate(`${settings("button")}.find((b) => b.textContent.startsWith("Set it up")).click()`);
   await first.wait(`${settings(".link-pick input:not(:disabled)")}.length === 2`, "both computers say they can take it");
@@ -390,9 +405,9 @@ try {
   await first.wait(`${settings("button.primary")}.some((b) => b.textContent === "Link Second" && !b.disabled)`);
   await first.shot("web-link.png");
   await first.evaluate(`${settings("button.primary")}[0].click()`);
-  await first.wait('document.querySelector("#settings-card .link-set").textContent.includes("Conductor on First works on Second now")');
-  assert.match(await first.evaluate('document.querySelector("#settings-card .link-set").textContent'), /12 projects and 3 decisions from Second joined it/);
-  await first.evaluate('document.querySelector("#settings").hidden = true');
+  await first.wait('document.querySelector(".link-set").textContent.includes("Conductor on First works on Second now")');
+  assert.match(await first.evaluate('document.querySelector(".link-set").textContent'), /12 projects and 3 decisions from Second joined it/);
+  await first.click(".set-leave");
   console.log("PASS one Conductor for both computers");
 
   // Forgotten in one tab, a computer isn't quietly swapped for another in the tab still showing it.

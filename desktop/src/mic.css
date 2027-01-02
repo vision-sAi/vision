@@ -58,8 +58,9 @@
 .composer.incall .call-mic { animation: pop 0.55s cubic-bezier(0.34, 1.6, 0.64, 1) 0.05s both; }
 .composer.incall .call-voice, .composer.incall .call-end { animation: pop 0.4s cubic-bezier(0.34, 1.6, 0.64, 1) 0.1s both; }
 @keyframes pop { from { opacity: 0; transform: scale(0.4); } }
-@media (prefers-reduced-motion: reduce) {
-  .composer.incall .call-state, .composer.incall .call-mic, .composer.incall .call-voice, .composer.incall .call-end,
-  .call[data-phase="speaking"] .call-halo { animation: none; }
-  .composer.incall { --talk: 0 !important; }
-}
+:root[data-motion="less"] .composer.incall .call-state,
+:root[data-motion="less"] .composer.incall .call-mic,
+:root[data-motion="less"] .composer.incall .call-voice,
+:root[data-motion="less"] .composer.incall .call-end,
+:root[data-motion="less"] .call[data-phase="speaking"] .call-halo { animation: none; }
+:root[data-motion="less"] .composer.incall { --talk: 0 !important; }

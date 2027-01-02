@@ -6,7 +6,7 @@ import { copyText, getVersion, invoke, isDesktop, openUrl } from "../platform";
 import { icon } from "../icons";
 import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
-import { section, setRow } from "./ui";
+import { button as push, section, setRow, words } from "./ui";
 
 const RELEASES = "https://github.com/vision-sAi/vision/releases";
 
@@ -18,18 +18,16 @@ const GUIDE = "https://github.com/vision-sAi/vision/blob/master/docs/guide.md";
 
 export const page: Page = {
   id: "about",
-  label: "About",
+  label: "About and updates",
   icon: "Info",
+  words: "version upgrade release",
+  lead: (host) => `Which versions run here${host.local() ? "" : ` and on ${host.machine() || "the computer"}`}, and newer ones when they are out.`,
   async build(body, host) {
     const [version, kind] = await Promise.all([
       getVersion().catch(() => ""),
       invoke<string>("install_kind").catch(() => "dev"),
     ]);
-    const link = (label: string, hint: string, url: string) => {
-      const button = el("button", "chip-btn bordered", "Open");
-      button.onclick = () => openUrl(url).catch((err) => host.toast(String(err)));
-      return setRow(label, hint, button);
-    };
+    const link = (label: string, hint: string, url: string) => words(setRow(label, hint, push("Open", () => { openUrl(url).catch((err) => host.toast(String(err))); })), "help docs changelog");
     if (isDesktop) body.append(appSection(version, kind, host));  // the website is part of the Vision it comes from
     body.append(serverSection(host), cliSection(host), section("Links",
       link("Release notes", isDesktop ? "Every version of Vision and this app, and what changed." : "Every version of Vision and its apps, and what changed.", RELEASES),
@@ -40,7 +38,8 @@ export const page: Page = {
 /** A row whose hint changes as things happen (setRow's stays as it was given). */
 function liveRow(label: string, hint: string, control: HTMLElement): [HTMLElement, HTMLElement] {
   const row = setRow(label, "", control);
-  const text = el("div", "dim small", hint);
+  const text = el("div", "dim small set-hint", hint);
+  text.setAttribute("role", "status");
   row.querySelector(".set-text")!.append(text);
   return [row, text];
 }
@@ -200,7 +199,8 @@ function serverBox(host: SettingsHost): HTMLElement {
   const command = el("div", "set-command");
   const copy = el("button", "icon-btn");
   copy.title = "Copy";
-  copy.append(icon("Copy", 14));
+  copy.setAttribute("aria-label", "Copy the command");
+  copy.append(icon("Copy", 16));
   copy.onclick = () => copyText(how).then(() => host.toast("Copied."), () => {});
   command.append(el("code", "", how), copy);
   box.append(command);

@@ -16,6 +16,7 @@
   :root[data-platform="web"] body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   :root[data-platform="web"] .app { height: 100%; }
 }
+:root[data-platform="web"] .settings-page { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 
 /* ---------------------------------------------------------------- by touch: nothing to hover, and fingers are wide */
 @media (hover: none) {
@@ -32,7 +33,6 @@
   :root[data-platform="web"] .chat-item:hover :is(.chat-when, .chat-busy) { visibility: visible; }
   :root[data-platform="web"] .chat-item:hover .badge { display: inline; }
   :root[data-platform="web"] .msg .actions { opacity: 1; }
-  :root[data-platform="web"] :is(.mem-act, .acct-remove) { visibility: visible; }
   :root[data-platform="web"] .stoppable > .work-stop { opacity: 1; }
   :root[data-platform="web"] .stoppable > .work-open { padding-right: 30px; }
   :root[data-platform="web"] .stoppable > .work-open .work-time { visibility: visible; }
@@ -42,7 +42,6 @@
 }
 
 /* ---------------------------------------------------------------- a phone: one thing at a time */
-.set-back, .set-nav .set-close { display: none; }
 @media (max-width: 760px) {
   :root[data-platform="web"] { --top-h: 50px; --act-w: 100%; }
   :root[data-platform="web"] body { background: var(--bg); }  /* Safari colours its own bars with it */
@@ -101,28 +100,11 @@
 
   /* Sheets fill the window. */
   :root[data-platform="web"] .pair.sheet:not(#pair) { place-items: stretch; background: var(--raised); }  /* Safari's bars take this colour */
-  :root[data-platform="web"] .settings-card, :root[data-platform="web"] .settings-card.set-paged {
+  :root[data-platform="web"] .settings-card {
     width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
   :root[data-platform="web"] .set-head { padding: 10px 10px 6px 18px; }
-  :root[data-platform="web"] .set-body, :root[data-platform="web"] .set-paged .set-body { padding: 0 14px 24px; }
-  /* A control that leaves its words no room goes under them. */
-  :root[data-platform="web"] .set-row { flex-wrap: wrap; row-gap: 8px; }
-  :root[data-platform="web"] .set-row > .set-text { flex: 1 1 150px; }
-  :root[data-platform="web"] .set-row > :not(.set-text) { max-width: 100%; }
-  /* Settings: the list of pages, then one page with a way back. */
-  :root[data-platform="web"] .set-paged .set-nav { display: none; }
-  :root[data-platform="web"] .set-paged.at-list .set-nav { display: flex; width: 100%; gap: 4px; padding: 10px 14px 24px; }
-  :root[data-platform="web"] .set-paged.at-list .set-main { display: none; }
-  :root[data-platform="web"] .set-nav-title { display: flex; align-items: center; justify-content: space-between; padding: 0 0 10px 6px; color: var(--text); font-size: 20px; font-weight: 650; text-transform: none; letter-spacing: -0.01em; }
-  :root[data-platform="web"] .set-nav .set-close { display: grid; width: 34px; height: 34px; border-radius: 50%; background: var(--group); color: var(--text); }
-  :root[data-platform="web"] .set-nav-item { padding: 9px 10px; font-size: 15px; }
-  :root[data-platform="web"] .set-nav-item.on { background: none; font-weight: inherit; }
-  :root[data-platform="web"] .set-paged .set-head { padding-left: 8px; justify-content: flex-start; gap: 2px; }
-  :root[data-platform="web"] .set-paged .set-head .set-close { margin-left: auto; }
-  :root[data-platform="web"] .set-back { display: grid; width: 38px; height: 38px; }
+  :root[data-platform="web"] .settings-card .set-body { padding: 0 14px 24px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  :root[data-platform="web"] .sidebar, :root[data-platform="web"] .main::after { transition: none; }
-}
+:root[data-platform="web"][data-motion="less"] .sidebar, :root[data-platform="web"][data-motion="less"] .main::after { transition: none; }

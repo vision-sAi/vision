@@ -211,8 +211,8 @@ export function forget() {
 
 /** Open the sheet and read usage again. */
 export function open() {
-  const sheet = document.getElementById("settings")!;
-  const card = document.getElementById("settings-card")!;
+  const sheet = document.getElementById("sheet")!;
+  const card = document.getElementById("sheet-card")!;
   card.className = "settings-card";
   outcomes.clear();
   confirming = "";

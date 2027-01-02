@@ -5,7 +5,7 @@ import { device, isDesktop, isPermissionGranted, requestPermission, sendNotifica
 import { el } from "../render";
 import type { Page, SettingsHost } from "./index";
 import { refresh } from "./index";
-import { section, setRow, toggle } from "./ui";
+import { button, note, section, setRow, toggle, words } from "./ui";
 
 /** What a notification is about: each has its switch. */
 export type Kind = "conductor" | "replies" | "asks";
@@ -56,33 +56,35 @@ export const page: Page = {
   id: "notifications",
   label: "Notifications",
   icon: "Bell",
+  words: "alerts",
+  lead: () => `What ${isDesktop ? "this computer" : "this browser"} tells you while you're busy with something else.`,
   async build(body, host) {
     const cant = isDesktop ? "" : whyNot();
-    if (cant) { body.append(el("p", "dim small", cant)); return; }
-    if (!isDesktop) body.append(el("p", "dim small", "These show while Vision is open in a tab. Work goes on without one, and is there when you come back."));
+    if (cant) { body.append(el("p", "set-wait", cant)); return; }
     const p = prefs();
-    body.append(section("Notify me about", ...KINDS.filter(([kind]) => kind !== "conductor" || host.conductor()).map(([kind, label, hint]) => {
+    body.append(section("Tell me about", ...KINDS.filter(([kind]) => kind !== "conductor" || host.conductor()).map(([kind, label, hint]) => {
       const row = setRow(label, hint, toggle(!p.off.includes(kind), (on) =>
         save((q) => { q.off = q.off.filter((k) => k !== kind); if (!on) q.off.push(kind); })));
       row.dataset.kind = kind;
       return row;
-    })));
+    }), ...(isDesktop ? [] : [note("These show while Vision is open in a tab. Work goes on without one, and is there when you come back.")]),
     // A reminder is put on the screen by the computer Vision runs on (server.py's notify-send), not here.
-    body.append(el("p", "dim small", "Reminders show on the computer Vision runs on, and on a paired phone."));
+    note("Reminders show on the computer Vision runs on, and on a paired phone.")));
 
-    if (isDesktop) body.append(section("Sound", setRow("Play a sound", "The system's message sound, with each notification.",
-      toggle(p.sound, (on) => save((q) => { q.sound = on; })))));
+    if (isDesktop) body.append(section("Sound", words(setRow("Play a sound", "The system's message sound, with each notification.",
+      toggle(p.sound, (on) => save((q) => { q.sound = on; }))), "silent mute")));
 
-    const time = (value: string, set: (q: Prefs, v: string) => void) => {
+    const time = (value: string, name: string, set: (q: Prefs, v: string) => void) => {
       const input = el("input", "select") as HTMLInputElement;
       input.type = "time";
       input.value = value;
       input.disabled = !p.quiet.on;
+      input.setAttribute("aria-label", name);
       input.onchange = () => { if (input.value) save((q) => set(q, input.value)); };
       return input;
     };
-    const from = time(p.quiet.from, (q, v) => { q.quiet.from = v; });
-    const to = time(p.quiet.to, (q, v) => { q.quiet.to = v; });
+    const from = time(p.quiet.from, "Quiet from", (q, v) => { q.quiet.from = v; });
+    const to = time(p.quiet.to, "Quiet until", (q, v) => { q.quiet.to = v; });
     from.classList.add("quiet-from");
     to.classList.add("quiet-to");
     const span = el("div", "set-buttons quiet-span");
@@ -90,31 +92,26 @@ export const page: Page = {
     const pause = toggle(p.quiet.on, (on) => { save((q) => { q.quiet.on = on; }); from.disabled = to.disabled = !on; });
     pause.classList.add("quiet-on");
     body.append(section("Quiet hours",
-      setRow("Pause notifications", `Nothing notifies in these hours. The sidebar ${isDesktop ? "and the tray still keep" : "still keeps"} count.`, pause),
-      setRow("Every day from", `By this ${device}'s clock.`, span)));
+      words(setRow("Pause notifications", `Nothing notifies in these hours. The sidebar ${isDesktop ? "and the tray still keep" : "still keeps"} count.`, pause), "do not disturb night"),
+      words(setRow("Every day from", `By this ${device}'s clock.`, span), "do not disturb night time")));
 
-    const system = section("System");
-    body.append(system);
-    const granted = await isPermissionGranted().catch(() => false);
+    const granted = await isPermissionGranted().catch(() => false), who = isDesktop ? "The system" : "Your browser";
     let control: HTMLElement;
-    if (granted) control = el("span", "dim small set-permission", "Allowed");
+    if (granted) control = el("span", "dim set-permission", "Allowed");
     else {
-      control = el("button", "chip-btn bordered set-permission", "Allow…");
-      control.onclick = async () => {
+      control = button("Allow…", async () => {
         const answer = await requestPermission().catch(() => "denied");
         if (answer !== "granted") blocked(host);
-        refresh();
-      };
+        refresh("notifications");
+      }, { cls: "chip-btn bordered set-permission" });
     }
-    system.append(setRow("Permission", granted ? `${isDesktop ? "The system" : "Your browser"} lets Vision show notifications.`
-      : `${isDesktop ? "The system" : "Your browser"} isn't letting Vision show notifications yet.`, control));
-
-    const test = el("button", "chip-btn bordered set-test", "Send");
-    test.onclick = async () => {
+    const test = button("Send", async () => {
       if (!(await isPermissionGranted().catch(() => false))) { blocked(host); return; }
       sendNotification({ title: "Vision", body: "Notifications are working.", ...sound() });
-    };
-    system.append(setRow("Send a test notification", "Shows one now, whatever the switches above say.", test));
+    }, { cls: "chip-btn bordered set-test" });
+    body.append(section(isDesktop ? "System" : "Browser",
+      setRow("Permission", granted ? `${who} lets Vision show notifications.` : `${who} isn't letting Vision show notifications yet.`, control),
+      setRow("Send a test notification", "Shows one now, whatever the switches above say.", test)));
   },
 };
 

@@ -1,5 +1,5 @@
-// Settings › Computers, its Conductor part: one Conductor for all the user's computers. It lives on one of them and works on
-// the others too. Setting that up says first what it lets Conductor do; afterwards the computers it works on are listed here,
+// Settings › Conductor, the computers it works on: one Conductor for all the user's computers. It lives on one of them and works
+// on the others too. Setting that up says first what it lets Conductor do; afterwards the computers it works on are listed here,
 // each to be unlinked. Shown only where the connected Vision can do this (`home` in Conductor's overview).
 //
 // What is open and how far it got is kept here rather than in the page, which is drawn afresh whenever a computer is added.
@@ -13,7 +13,8 @@ import { Refused, errorOf } from "../http";
 import { icon } from "../icons";
 import { Json, el } from "../render";
 import type { SettingsHost } from "./index";
-import { setRow } from "./ui";
+import { openLinking } from "./index";
+import { add, heading, note, setRow, words } from "./ui";
 
 /** What a computer said of itself when it was asked, or why it can't be used. */
 interface Look { asking: boolean; said: Json | null; why: string }
@@ -29,7 +30,8 @@ let setup = false;                       // its questions are open…
 let opening = false;                     // …just now: they come in once, not each time they are drawn
 let linkNext = false;                    // …or will be once the page is there, and another computer with it
 let asking = false;                      // a computer was just added: does the user want one Conductor for them all?
-let asks = false;                        // …and that stands on the page
+let askBox: HTMLElement | null = null;   // where that is asked: on the page of the computers, right over them
+let askDrawn = "";
 let home = "";                           // the address picked for it to live on
 const looks = new Map<string, Look>();
 const left = new Set<string>();          // computers unticked
@@ -42,25 +44,35 @@ let refusal: { machine: string; why: string } | null = null;
 /** Open the questions as soon as the page is (the offer in Activity). */
 export function startOnOpen() { linkNext = true; offerSeen(); }
 
+/** They were waiting for another computer, and now there is one. */
+export const due = (): boolean => linkNext && !!conductor.home() && computers.several();
+
 /** Another computer was just added, which is when this first matters: ask, as soon as it is known to be another one and
  *  how Conductor stands there. Not over the questions themselves, which adding it may have been part of. */
 export function ask() {
   if (linkNext || setup || running()) return;
   asking = true;
-  asks = false;
   refresh();
 }
 
+/** …and where it asks. */
+export function question(h: SettingsHost): HTMLElement {
+  host = h;
+  askDrawn = "";
+  askBox = el("section", "set-section link-asks");
+  drawQuestion();
+  return askBox;
+}
+
 /** The part for the page. `add` opens its form for another computer. */
-export function build(h: SettingsHost, all: Computer[], add: () => void): HTMLElement {
+export function build(h: SettingsHost, all: Computer[], another: () => void): HTMLElement {
   host = h;
   saved = all;
-  addOne = add;
+  addOne = another;
   box = el("section", "set-section link-set");
   box.tabIndex = -1;
   drawn = "";
   asked = "";
-  asks = false;
   if (linkNext && all.length > 1) { linkNext = false; start(); requestAnimationFrame(() => requestAnimationFrame(() => box?.scrollIntoView({ block: "start" }))); }
   if (!running() && steps.length && !steps.some((s) => s.state === "refused")) { steps = []; setup = false; }
   draw();
@@ -68,7 +80,10 @@ export function build(h: SettingsHost, all: Computer[], add: () => void): HTMLEl
 }
 
 /** Conductor's word on how things stand changed. */
-export function refresh() { if (box?.isConnected) draw(); }
+export function refresh() {
+  if (box?.isConnected) draw();
+  if (askBox?.isConnected) drawQuestion();
+}
 
 const running = () => steps.some((s) => s.state === "going" || s.state === "waits");
 
@@ -213,46 +228,48 @@ const change = (run: () => void) => () => { run(); refresh(); };
 function draw() {
   if (!box) return;
   const shows = !!conductor.home() || setup;
-  const more = asking && !setup && !steps.length && !linked() ? offered() : [];
-  const sig = JSON.stringify([shows, setup, more, home, [...looks], [...left], steps, asked, unlinking, refusal, conductor.home(), conductor.computers(), conductor.isOffline(), saved]);
+  const sig = JSON.stringify([shows, setup, home, [...looks], [...left], steps, asked, unlinking, refusal, conductor.home(), conductor.computers(), conductor.isOffline(), saved]);
   if (sig === drawn) return;
   drawn = sig;
   const a = document.activeElement as HTMLElement | null, held = a && box.contains(a) ? a.dataset.key ?? "" : null;
   box.hidden = !shows;
   box.replaceChildren();
   if (!shows) return;
-  box.append(el("h3", "", "Conductor"));
-  if (more.length) { box.append(question(more)); if (!asks) comeUp(); asks = true; }
-  if (steps.length) box.append(...progress());
-  else if (setup) { box.append(...questions()); box.classList.toggle("opening", opening); opening = false; }
-  if (linked()) { if (steps.length || setup) box.append(el("div", "link-gap")); box.append(...list()); }
-  else if (!setup && !steps.length && !more.length) box.append(saved.length > 1
+  box.append(heading("Computers it works on", box));
+  if (steps.length) add(box, ...progress());
+  else if (setup) { add(box, ...questions()); box.classList.toggle("opening", opening); opening = false; }
+  if (linked()) { if (steps.length || setup) box.append(el("div", "set-card")); add(box, ...list()); }
+  else if (!setup && !steps.length) add(box, words(saved.length > 1
     ? setRow("One Conductor for all your computers", "It lives on one of them and works on the others too. Every app shows the same one.", button("start", "Set it up…", change(start)))
-    : addFirst());
+    : addFirst(), "link share"));
   if (held === null) return;
   const same = held && box.querySelector<HTMLElement>(`[data-key="${CSS.escape(held)}"]:not(:disabled)`);
   (same || box).focus({ preventScroll: true });
 }
 
-/** Asked once, right after another computer was added. "Not now" leaves the line in the sidebar and the row here. */
-function question(more: string[]): HTMLElement {
-  const here = connected(), names = [(here && computers.nameOf(here)) || conductor.home()?.name || "this computer", ...more], two = names.length === 2;
+/** Asked once, right after another computer was added. "Not now" leaves the line in the sidebar and the row on the page. */
+function drawQuestion() {
+  if (!askBox) return;
+  const more = asking && !setup && !steps.length && !linked() ? offered() : [], sig = JSON.stringify(more);
+  if (sig === askDrawn) return;
+  askDrawn = sig;
+  askBox.replaceChildren();
+  if (!more.length) return;
+  const here = computers.saved().find((c) => c.current), names = [(here && computers.nameOf(here)) || conductor.home()?.name || "this computer", ...more], two = names.length === 2;
   const buttons = el("div", "set-buttons");
-  buttons.append(button("later", "Not now", change(() => { asking = false; })), button("start", "Set it up", change(start), "primary"));
+  buttons.append(button("later", "Not now", change(() => { asking = false; })), button("start", "Set it up", () => { asking = false; openLinking(); }, "primary"));
   const row = setRow(two ? `Use one Conductor for ${conductor.listed(names)}?` : "Use one Conductor for all your computers?",
     `It lives on one of them and works on the other${two ? "" : "s"} too. Every app shows the same one.`, buttons);
   row.classList.add("link-ask");
   row.setAttribute("role", "status");
-  return row;
+  add(askBox, row);
+  requestAnimationFrame(() => requestAnimationFrame(() => askBox?.scrollIntoView({ block: "nearest" })));  // once it is laid out
 }
-
-/** Bring the part into sight, once the page is laid out. */
-const comeUp = () => requestAnimationFrame(() => requestAnimationFrame(() => box?.scrollIntoView({ block: "nearest" })));
 
 /** This window knows no other computer yet: the phone may, and that doesn't help here. */
 function addFirst(): HTMLElement {
   const row = setRow("One Conductor for all your computers", "Add", button("add", "Add a computer…", () => { linkNext = true; addOne(); }));
-  row.querySelector(".set-text")!.lastElementChild!.replaceChildren("Add the other computer here first. Its code comes from ", el("code", "", "vision pair"), ", run there.");
+  row.querySelector(".set-hint")!.replaceChildren("Add the other computer here first. Its code comes from ", el("code", "", "vision pair"), ", run there.");
   return row;
 }
 
@@ -276,8 +293,8 @@ function choice(c: Computer, kind: "radio" | "checkbox", on: boolean, why: strin
 
 function block(title: string, hint: string, ...parts: HTMLElement[]): HTMLElement {
   const row = el("div", "set-row link-block"), head = el("div", "set-text");
-  head.append(el("div", "", title));
-  if (hint) head.append(el("div", "dim small", hint));
+  head.append(el("div", "set-label", title));
+  if (hint) head.append(el("div", "dim small set-hint", hint));
   row.append(head, ...parts);
   return row;
 }
@@ -321,9 +338,9 @@ function progress(): HTMLElement[] {
   const failed = steps.filter((s) => s.state === "refused");
   const out = steps.map((s) => {
     const row = el("div", `set-row link-step ${s.state}`), text = el("div", "set-text");
-    text.append(el("div", "", s.state === "joined" ? `Conductor on ${to.name} works on ${s.name} now` : s.state === "refused" ? `${s.name} isn't linked` : `Linking ${s.name}…`));
+    text.append(el("div", "set-label", s.state === "joined" ? `Conductor on ${to.name} works on ${s.name} now` : s.state === "refused" ? `${s.name} isn't linked` : `Linking ${s.name}…`));
     const under = s.state === "going" ? "This can take half a minute." : s.text;
-    if (under) text.append(el("div", "small" + (s.state === "refused" ? " warn" : " dim"), under));
+    if (under) text.append(el("div", "small set-hint" + (s.state === "refused" ? " warn" : " dim"), under));
     row.append(s.state === "joined" ? icon("Check", 16) : s.state === "refused" ? icon("CircleAlert", 16) : el("span", "cond-ring"), text);
     if (s.state === "refused") text.setAttribute("role", "alert"); else row.setAttribute("role", "status");
     return row;
@@ -357,16 +374,18 @@ function list(): HTMLElement[] {
     }
     const about = [c.home && "Conductor lives here", count(c.places, "project")].filter(Boolean).join(" · ");
     const row = setRow(sure ? `Unlink ${c.name}?` : c.name, sure ? no || `Conductor on ${lives} can't work there any more, and ${c.name} has its own Conductor again, as it was before.` : c.trouble || about, buttons);
-    const text = row.querySelector<HTMLElement>(".set-text")!, dot = el("span", `link-dot${c.online ? " on" : ""}`);
+    const text = row.querySelector<HTMLElement>(".set-text")!, dot = el("span", `set-dot${c.online ? " on" : ""}`);
     dot.title = c.online ? "Can be reached" : "Can't be reached";
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", dot.title);
     row.classList.add("link-one");
     if (!sure) row.prepend(dot);
-    if (c.trouble && !sure || no) text.lastElementChild!.className = "small warn";
+    if (c.trouble && !sure || no) text.lastElementChild!.className = "small set-hint warn";
     if (no) text.lastElementChild!.setAttribute("role", "alert");
     return row;
   });
   const more = setup || steps.length || away ? [] : computers.others([mine, ...conductor.computers().map((c) => c.machine)]);
   if (more.length) out.push(setRow(more.length > 1 ? "Your other computers" : named(more[0]).replace(/^this/, "This"), "Conductor doesn't work there yet.", button("start", "Link…", change(start))));
-  const move = el("div", "set-note", `To have Conductor live on another computer, unlink ${conductor.computers().length > 2 ? "them all" : "the other one"} here and set it up again.`);
+  const move = note(`To have Conductor live on another computer, unlink ${conductor.computers().length > 2 ? "them all" : "the other one"} here and set it up again.`);
   return [...out, move];
 }
