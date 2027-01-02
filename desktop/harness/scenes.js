@@ -207,7 +207,7 @@
   const MEMORY = Object.fromEntries([
     ["", { about: "", facts: ["- 2026-03-14: The user's name is Ishaan; they live in Austin",
       "- 2026-05-02: Prefers short replies and plain sentences, no exclamation marks",
-      "- 2026-09-30: Runs Fedora on spike, a desktop with an RTX 3070", "- 2025-11-08: Doesn't drink coffee after 2 pm"] }],
+      "- 2026-09-30: Runs Fedora on desk, a desktop with an RTX 3070", "- 2025-11-08: Doesn't drink coffee after 2 pm"] }],
     ["homelab", { about: "Homelab: the servers at home and what runs where", facts: ["- 2026-06-01: tank runs Ollama and Frigate",
       "- 2026-07-12: Backups go to the NAS nightly at 03:00", "- 2026-08-20: laputa is the Proxmox host"] }],
     ["iphone-app", { about: "The iPhone app, Vision Remote", facts: ["- 2026-10-01: Videos in chats never autoplay"] }],
@@ -435,6 +435,25 @@
     needs: [ON("tank", LOGIN()), ON("studio", DARK())], working: [ON("studio", IMPORT()), ON("tank", CHORES())],
     background: LATER().map((i) => ON("studio", i)), done: ENDED().map((i, n) => ON(n % 2 ? "studio" : "tank", i)), ...more });
   const TWO = { machine: "m-studio", computers: [TANK] };
+  /** How a computer that is off answers, and chats of tank's own. */
+  const OFF = `error sending request for url (${TANK_URL}/health)`;
+  const TANK_CHATS = () => [chat("t5", "Frigate camera dropouts", 120, { folder: "~/frigate" }), chat("t6", "Homelab backup plan", 30 * 86400)];
+  /** The computers at the foot of the sidebar as they read: "tank Online online|…" (name, state, and its dot's). */
+  const foot = () => [...document.querySelectorAll("#computers-list .pc-row")].map((r) => [r.querySelector(".pc-name").textContent, r.querySelector(".pc-state")?.textContent, r.querySelector(".pc-dot")?.classList[1]].filter(Boolean).join(" ")).join("|");
+  /** Three computers, the last one off: what it had is kept from an earlier run. */
+  const LAPTOP_URL = "https://laptop.example.ts.net", LAPTOP = { url: LAPTOP_URL, name: "", machine: "m-laptop", says: "laptop", kind: "laptop" };
+  const LAPTOP_CHATS = () => [chat("h1", "Signing fails on the new Xcode", 300, { folder: "~/code/vision-ios", context: { tokens: 42_000, window: 200_000 } }),
+    chat("h2", "Render the cup holder", 2400, { waiting: true, model: "Sonnet 5.5", folder: "~", questions: [] })];
+  const SEEN = (ago = 3 * 3600) => ({ "computers-seen": JSON.stringify({ [TANK_URL]: { seen: (now - ago) * 1000, name: "tank", kind: "server", chats: TANK_CHATS(), conductor: null } }) });
+  const TRIO = () => ({ says: "desk", machine: "m-desk", computers: [LAPTOP, TANK], stored: SEEN(), greets: { [TANK_URL]: OFF }, chatsOn: { [LAPTOP_URL]: LAPTOP_CHATS() },
+    chats: [chat("c1", "Rework the settings page", 900, { busy: true }), chat("c2", "Weekend plans in Austin", D + 100, { model: "Sonnet 5.5", folder: "~" }), chat("c3", "Compare NAS drives", 12 * D, { folder: "~" })],
+    history: { ...HISTORY, h1: [{ role: "user", text: "the archive step fails since I updated Xcode. what changed?" },
+      { role: "assistant", duration_ms: 31200, text: "The new Xcode no longer picks the signing certificate by itself when two match, and laptop has two.\n\n- **The old one** expired on December 28.\n- **The new one** is valid until next December.\n\nI pointed the project at the new one and the archive went through. The expired one is still in the keychain. Want me to remove it?" }] } });
+  const lookNow = () => window.dispatchEvent(new Event("focus"));  // as coming back to the window does: every computer is looked at
+  const switched = () => (window.__switched ?? []).join();
+  const title = () => document.querySelector("#chat-title").textContent;
+  const subOf = (name) => rowNamed(name)?.querySelector(".chat-sub").textContent ?? "";
+  const coRows = () => [...document.querySelectorAll(".conductor-row:not([hidden])")];
   /** What linking answers after `ms`, and how things stand from then on. */
   const LINKS = (added, stand = BOTH, ms = 300) => () => new Promise((yes) => setTimeout(() => {
     const now = stand();
@@ -884,45 +903,172 @@
     ] },
 
     // Settings › Computers: name a computer here, see its key, and switch to another saved one.
-    computername: { ...base, computers: [{ url: "https://tank.example.ts.net", name: "" }], steps: [
-      { wait: 300, check: "with two computers saved, the sidebar's computer says it switches", fn: () => document.querySelector("#computer").classList.contains("several") },
-      { click: "#computer" },
-      { wait: 150, check: "and opens a menu of them", fn: () => [...document.querySelectorAll("#popover .menu-item")].map((b) => b.textContent).join("|").includes("tank.example.ts.net") },
-      { click: "#computer" },
-      { wait: 150, check: "clicking its button again closes it", fn: () => document.querySelector("#popover").hidden },
+    computername: { ...base, computers: [{ url: "https://tank.example.ts.net", name: "", says: "tank", machine: "m-tank" }], steps: [
+      { wait: 300, check: "every saved computer is listed at the foot of the sidebar, with how it stands", fn: () => foot() === "studio This computer online|tank Online online" },
       { wait: 100, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=computer]" },
       { wait: 200, check: "Settings lists both", fn: () => document.querySelectorAll(".set-name").length === 2 },
+      { check: "and how each stands, with nothing to switch", fn: () => [...document.querySelectorAll(".set-current")].map((n) => n.textContent).join() === "Online,Online" && ![...document.querySelectorAll(".set-row button")].some((b) => b.textContent === "Use") },
       { run: () => { const i = document.querySelector(".set-name"); i.value = "Desk PC"; i.dispatchEvent(new Event("change")); } },
       { wait: 100, check: "renaming a computer saves it", fn: () => window.__renamed === "Desk PC" },
-      { check: "and the sidebar calls it that", fn: () => document.querySelector("#machine").textContent === "Desk PC" },
+      { check: "and the sidebar calls it that", fn: () => foot().startsWith("Desk PC This computer") },
       { run: () => { window.__copied = ""; navigator.clipboard.writeText = async (t) => { window.__copied = t; }; fromMenu(document.querySelector(".set-more"), "Copy key"); } },
       { wait: 100, check: "Copy key puts its key on the clipboard", fn: () => window.__copied === "vk_test_key_1234" },
-      { run: () => [...document.querySelectorAll(".set-row button")].find((b) => b.textContent === "Use").click() },
-      { wait: 200, check: "Use switches with Settings left open", fn: () => (window.__switched ?? []).includes("https://tank.example.ts.net") && !document.querySelector("#settings").hidden },
-      { check: "and its list redrawn on the new one", fn: () => document.querySelectorAll(".set-current").length === 1 && document.querySelectorAll(".set-name")[1].closest(".set-row").textContent.includes("Connected") },
       { click: ".set-add-open" },
       { wait: 100, check: "Add opens its form right in Settings, no sheet", fn: () => document.querySelectorAll(".set-add .set-field").length === 2 && document.querySelector("#pair").hidden && !document.querySelector("#settings").hidden },
       { check: "with the address box ready to type in", fn: () => document.activeElement === document.querySelector(".set-add .set-field") },
       { run: () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) },
       { wait: 50, check: "and Escape folds the form, Settings still open", fn: () => !document.querySelector(".set-add") && !document.querySelector("#settings").hidden && document.activeElement === document.querySelector(".set-add-open") },
+      { check: "nothing switched", fn: () => !window.__switched },
     ] },
 
     // The sidebar's "Add a computer…": Settings › Computers with the form out, over the list.
     addcomputer: { ...base, computers: [{ url: "https://tank.example.ts.net", name: "Tank" }], steps: [
-      { wait: 300, click: "#computer" },
-      { wait: 150, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent.startsWith("Add a computer")).click() },
+      { wait: 300, click: "#computers-add" },
       { wait: 300, check: "it opens Settings › Computers with the add form, no sheet", fn: () => !document.querySelector("#settings").hidden && document.querySelector(".set-body").dataset.page === "computer" && document.querySelectorAll(".set-add .set-field").length === 2 && document.querySelector("#pair").hidden },
       { run: () => { const i = document.querySelector(".set-add .set-field"); i.value = "studio.example.ts.net"; } },
       { wait: 800, check: "settled", fn: () => true },
     ] },
 
     // Switching to another saved computer starts the window over on it.
-    switchcomputer: { ...base, computers: [{ url: "https://tank.example.ts.net", name: "Tank" }], steps: [
-      { wait: 300, click: "#computer" },
-      { wait: 150, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent.includes("Tank")).click() },
-      { wait: 200, check: "picking one switches to it", fn: () => (window.__switched ?? []).includes("https://tank.example.ts.net") },
-      { check: "and the sidebar names it", fn: () => document.querySelector("#machine").textContent === "Tank" },
+    // Every computer's chats in one list, and a click on any of them opens it.
+    together: { ...base, ...TRIO(), steps: [
+      { wait: 400, check: "the chats of every computer are one list, the latest first", fn: () => [...document.querySelectorAll("#chats .chat-name")].map((n) => n.textContent).join("|") === "Frigate camera dropouts|Signing fails on the new Xcode|Rework the settings page|Render the cup holder|Weekend plans in Austin|Compare NAS drives|Homelab backup plan" },
+      { check: "each says which computer it is on", fn: () => subOf("Rework the settings page") === "desk· Opus 5.5 High" && subOf("Signing fails on the new Xcode") === "laptop· Opus 5.5 High" },
+      { check: "one on a computer that is off says that, and stays", fn: () => subOf("Frigate camera dropouts") === "tank is offline" && rowNamed("Frigate camera dropouts").classList.contains("off") },
+      { check: "what one on another computer waits for shows too", fn: () => !!rowNamed("Render the cup holder").querySelector(".dot.ask") },
+      { check: "the computers are listed with how they stand", fn: () => foot() === "desk This computer online|laptop Online online|tank Offline offline" },
+      { run: () => rowNamed("Signing fails on the new Xcode").click() },
+      { wait: 400, check: "a chat on another computer opens like any", fn: () => title() === "Signing fails on the new Xcode" && document.querySelector("#transcript").textContent.includes("laptop has two") && switched() === LAPTOP_URL },
+      { check: "the header says where it is", fn: () => document.querySelector("#chat-on").textContent === "laptop" && visible("#chat-on") && document.querySelector("#chat-folder").textContent === "vision-ios" },
+      { check: "and the list stays as it was", fn: () => document.querySelectorAll("#chats .chat-item").length === 7 && rowNamed("Signing fails on the new Xcode").classList.contains("active") && subOf("Rework the settings page").startsWith("desk") && !!rowNamed("Rework the settings page").querySelector(".chat-busy") && foot() === "desk This computer online|laptop Online online|tank Offline offline" },
+      { type: ["#input", "remove the old one"] }, { wait: 50, click: "#send" },
+      { wait: 100, check: "a message goes to it", fn: () => window.__sent.some((f) => f.type === "message" && f.chat === "h1" && f.text === "remove the old one") },
+      { wait: 300, run: () => document.activeElement.blur() },
+    ] },
+    togetherback: { ...base, ...TRIO(), steps: [
+      { wait: 400, run: () => { rowNamed("Rework the settings page").click(); document.querySelector("#input").value = "half a thought"; document.querySelector("#input").dispatchEvent(new Event("input")); } },
+      { wait: 100, run: () => rowNamed("Signing fails on the new Xcode").click() },
+      { wait: 400, check: "what was typed stays with its chat", fn: () => box().value === "" && !!rowNamed("Rework the settings page").querySelector(".chat-draft") },
+      { run: () => rowNamed("Rework the settings page").click() },
+      { wait: 400, check: "and is there again on the way back", fn: () => title() === "Rework the settings page" && box().value === "half a thought" && switched() === `${LAPTOP_URL},http://127.0.0.1:8765` },
+      { run: () => { for (let i = 0; i < 3; i++) { rowNamed("Signing fails on the new Xcode").click(); rowNamed("Rework the settings page").click(); } rowNamed("Signing fails on the new Xcode").click(); } },
+      { wait: 500, check: "clicked back and forth, the last one is what is open", fn: () => title() === "Signing fails on the new Xcode" && document.querySelector("#transcript").textContent.includes("laptop has two") && document.querySelectorAll("#chats .chat-item.active").length === 1 },
+      { run: () => { sceneNow().greets["http://127.0.0.1:8765"] = { name: "desk", machine: "m-desk", kind: "desktop", chats: sceneNow().chats, reminded: [{ at: 5, text: "Reminder: told before" }] }; lookNow(); } },
+      { wait: 300, check: "a reminder the window said while it was there isn't said again", fn: () => foot().startsWith("desk This computer online") && document.querySelector("#toast").textContent !== "desk: Reminder: told before" },
+    ] },
+    togetheroff: { ...base, ...TRIO(), steps: [
+      { wait: 400, run: () => rowNamed("Frigate camera dropouts").click() },
+      { wait: 200, check: "a chat on a computer that is off says so in its place", fn: () => title() === "Frigate camera dropouts" && document.querySelector("#away h2").textContent === "tank is offline" && document.querySelector("#away p").textContent.startsWith("This chat lives on tank, so it opens when tank is back. Last seen ") },
+      { check: "with nothing to type into, and the window still on its own computer", fn: () => !visible("#dock") && !visible("#transcript") && !window.__switched && document.querySelector("#chat-on").textContent === "tank" },
+      { check: "it offers to try again, or a new chat on one that is on", fn: () => buttonsIn(document.querySelector("#away")) === "Try again,New chat on desk" },
+      { click: "#away button" },
+      { wait: 200, check: "still off, it says so", fn: () => document.querySelector("#toast").textContent === "tank still gives no answer." && visible("#away") },
+      { run: () => { document.querySelector("#toast").hidden = true; } },
+    ] },
+    togethercomes: { ...base, ...TRIO(), steps: [
+      { wait: 400, run: () => rowNamed("Frigate camera dropouts").click() },
+      { wait: 200, run: () => { const s = sceneNow(); s.greets = {}; s.chatsOn[TANK_URL] = TANK_CHATS(); s.history.t5 = [{ role: "assistant", text: "Camera two drops when the switch reboots.", duration_ms: 900 }]; lookNow(); } },
+      { wait: 500, check: "once it is back, the chat opens by itself", fn: () => !visible("#away") && visible("#dock") && document.querySelector("#transcript").textContent.includes("Camera two drops") && switched() === TANK_URL },
+      { check: "and the list says it is on", fn: () => foot().endsWith("tank Online online") && subOf("Homelab backup plan") === "tank· Opus 5.5 High" },
+    ] },
+    togethernew: { ...base, ...TRIO(), http: { "GET folders": () => (switched().split(",").at(-1) === LAPTOP_URL ? { path: "/Users/me", label: "~", parent: "/Users", home: "/Users/me", folders: [], recent: [{ path: "/Users/me/code/vision-ios", label: "~/code/vision-ios" }, { path: "/Users/me/code/recipes", label: "~/code/recipes" }, { path: "/Users/me/code/budget", label: "~/code/budget" }] }
+        : { path: "/home/me", label: "~", parent: "/home", home: "/home/me", folders: [], recent: [{ path: "/home/me/code/vision", label: "~/code/vision" }, { path: "/home/me", label: "~" }] }) }, steps: [
+      { wait: 400, click: ".side-row[data-action=new_chat]" },
+      { wait: 200, type: ["#input", "why does the archive step fail?"] },
+      { check: "a new chat says which computer and folder it starts in", fn: () => document.querySelector("#folder").innerText.replace(/\s+/g, " ").trim() === "desk / Home" },
+      { click: "#folder" },
+      { wait: 200, check: "its menu has the computers, the one that is off greyed out", fn: () => [...document.querySelectorAll(".run-chip")].map((b) => b.textContent + (b.disabled ? "!" : "") + (b.classList.contains("on") ? "*" : "")).join("|") === "desk*|laptop|tank, offline!" },
+      { check: "and that one's folders", fn: () => document.querySelector(".place-menu").textContent.includes("Recent folders on desk") && [...document.querySelectorAll(".place-folders .menu-text")].map((n) => n.textContent).join() === "vision,Home" },
+      { run: () => [...document.querySelectorAll(".run-chip")].find((b) => b.textContent === "laptop").click() },
+      { wait: 400, check: "another one picked, its folders come up in the same menu", fn: () => visible("#popover") && document.querySelector(".place-menu").textContent.includes("Recent folders on laptop") && [...document.querySelectorAll(".place-folders .menu-text")].map((n) => n.textContent).join() === "vision-ios,recipes,budget,Home" },
+      { check: "what was typed is still there", fn: () => box().value === "why does the archive step fail?" },
+      { run: () => [...document.querySelectorAll(".place-folders .menu-item")][0].click() },
+      { wait: 100, check: "a folder picked, the button names both", fn: () => !visible("#popover") && document.querySelector("#folder").innerText.replace(/\s+/g, " ").trim().startsWith("laptop / vision-ios") },
+      { click: "#send" },
+      { wait: 200, check: "and the chat starts there", fn: () => window.__sent.some((f) => f.type === "new" && f.workdir === "/Users/me/code/vision-ios") && switched() === LAPTOP_URL },
+    ] },
+    togetherpick: { ...base, ...TRIO(), http: { "GET folders": () => ({ path: "/Users/me", label: "~", parent: "/Users", home: "/Users/me", folders: [], recent: [{ path: "/Users/me/code/vision-ios", label: "~/code/vision-ios" }, { path: "/Users/me/code/recipes", label: "~/code/recipes" }, { path: "/Users/me/code/budget", label: "~/code/budget" }] }) }, steps: [
+      { wait: 400, click: ".side-row[data-action=new_chat]" },
+      { wait: 200, click: "#folder" },
+      { wait: 200, run: () => [...document.querySelectorAll(".run-chip")].find((b) => b.textContent === "laptop").click() },
+      { wait: 400, run: () => [...document.querySelectorAll(".place-folders .menu-item")][0].click() },
+      { wait: 100, click: "#folder" },
+      { wait: 300, check: "the folder picked is ticked", fn: () => document.querySelector(".place-folders .menu-item.on .menu-text").textContent === "vision-ios" },
+    ] },
+    // More than four fold into the first three.
+    togethermany: { ...base, ...TRIO(), computers: [LAPTOP, TANK, ...["attic", "cellar", "den"].map((n) => ({ url: `https://${n}.example.ts.net`, name: "", machine: `m-${n}`, says: n, kind: "server" }))], steps: [
+      { wait: 500, check: "more than four fold", fn: () => foot() === "desk This computer online|laptop Online online|tank Offline offline|3 more" },
+      { click: ".pc-more" },
+      { wait: 50, check: "and open", fn: () => document.querySelectorAll("#computers-list .pc-row").length === 7 && document.querySelector(".pc-more").textContent === "Show fewer" && localStorage.getItem("computers-open") === "yes" },
+      { check: "Settings stays in sight under them", fn: () => document.querySelector(".pc-settings").getBoundingClientRect().bottom <= innerHeight },
+    ] },
+    // What happens on the others: closing a chat there, a reply nobody saw, a question, a reminder, and an update.
+    togethertells: { ...base, ...TRIO(), there: { [LAPTOP_URL]: { "POST chats/h2/close": {}, "GET history": [{ role: "assistant", text: "Signed and uploaded. It is on TestFlight." }] } }, steps: [
+      { wait: 400, run: () => { rowNamed("Render the cup holder").querySelector(".close").click(); } },
+      { wait: 200, check: "a chat on another computer is closed there", fn: () => window.__asked.some((a) => a.url === LAPTOP_URL && a.path === "chats/h2/close") && !rowNamed("Render the cup holder") },
+      { run: () => { look(false); sceneNow().chatsOn[LAPTOP_URL] = [{ ...LAPTOP_CHATS()[0], busy: true, replying: true }]; document.dispatchEvent(new Event("visibilitychange")); } },
+      { wait: 300, check: "a reply under way there turns beside its name", fn: () => !!rowNamed("Signing fails on the new Xcode").querySelector(".chat-busy") },
+      { run: () => { sceneNow().chatsOn[LAPTOP_URL] = [{ ...LAPTOP_CHATS()[0], updated: now }]; document.dispatchEvent(new Event("visibilitychange")); } },
+      { wait: 400, check: "finished, it is a notification with what was said", fn: () => window.__notified.length === 1 && window.__notified[0].title === "Signing fails on the new Xcode" && window.__notified[0].body === "Signed and uploaded. It is on TestFlight." },
+      { check: "and a dot beside it", fn: () => rowNamed("Signing fails on the new Xcode").classList.contains("unread") },
+      { run: () => { look(true); window.__clickNotification(); } },
+      { wait: 400, check: "a click on it opens the chat on its computer", fn: () => title() === "Signing fails on the new Xcode" && switched() === LAPTOP_URL && !rowNamed("Signing fails on the new Xcode").classList.contains("unread") },
+      { run: () => { const s = sceneNow(), hello = (more) => ({ name: "tank", machine: "m-tank", kind: "server", chats: TANK_CHATS(), ...more }); s.greets = { [TANK_URL]: hello({ reminded: [{ at: 5, text: "Reminder: an old one" }] }) }; lookNow(); setTimeout(() => { s.greets[TANK_URL] = hello({ update: "vision upgrade", reminded: [{ at: 5, text: "Reminder: an old one" }, { at: 6, text: "Reminder: take the bins out" }] }); lookNow(); }, 300); } },
+      { wait: 200, check: "a reminder from before isn't told again", fn: () => !visible("#toast") || !document.querySelector("#toast").textContent.includes("old one") },
+      { wait: 400, check: "a new one is, with whose it is", fn: () => document.querySelector("#toast").textContent === "tank: Reminder: take the bins out" },
+      { check: "and one with an update waiting says so", fn: () => foot().endsWith("tank Update available online") },
+    ] },
+    // The boards and History hold what is on all of them.
+    togetherboards: { ...base, ...TRIO(), http: { ...SCHED_HTTP(), "GET sessions": () => [{ id: "s1", title: "Old plans", provider: "claude", updated: now - 9 * D, folder: "~" }], "GET search": () => [] },
+      there: { [LAPTOP_URL]: { "GET scheduled": [{ id: "z1", title: "Back up the photos", prompt: "Back up the photos", kind: "reminder", chat: "", repeat: "daily", time: "21:00", enabled: true, next_run: now + 600 }], "POST scheduled": ({ body }) => ({ title: body.prompt, id: "z2", enabled: true, next_run: now + 999, ...body }),
+        "GET sessions": [{ id: "s9", title: "An icon for the app", provider: "claude", updated: now - 2 * D, folder: "~/code/vision-ios" }], "GET search": () => [{ chat: "h1", title: "Signing fails on the new Xcode", role: "assistant", snippet: "laptop has two certificates" }] } }, steps: [
+      { wait: 400, click: ".side-row[data-action=scheduled]" },
+      { wait: 300, check: "Coming up has what runs on every computer, and says where", fn: () => { const r = [...document.querySelectorAll(".sched-item")].find((x) => x.textContent.includes("Back up the photos")); return r?.textContent.includes("· laptop") && document.querySelector("#chat-folder").textContent.startsWith("3 reminders"); } },
+      { check: "a new reminder can be kept on any that is on", fn: () => [...document.querySelectorAll(".sched-on option")].map((o) => o.textContent).join() === "on desk,on laptop" },
+      { run: () => { const w = document.querySelector(".sched-on"); w.value = LAPTOP_URL; w.dispatchEvent(new Event("change")); } }, { type: [".sched-words", "Water the plants"] }, { click: ".sched-add" },
+      { wait: 300, check: "and goes to that one", fn: () => window.__asked.some((a) => a.url === LAPTOP_URL && a.method === "POST" && a.path === "scheduled" && a.body.prompt === "Water the plants") },
+      { run: () => window.__emit("menu", "history") },
+      { wait: 300, check: "History has what was closed on any of them", fn: () => document.querySelector("#sheet").textContent.includes("Old plans") && document.querySelector("#sheet").textContent.includes("An icon for the app") && [...document.querySelectorAll("#sheet .history-on")].map((n) => n.textContent).join() === "· laptop,· desk" },
+      { type: ["#sheet input", "certificates"] },
+      { wait: 500, check: "and finds words in the chats of all", fn: () => document.querySelector("#sheet").textContent.includes("laptop has two certificates") },
+    ] },
+    // Its settings from the list, and one that can't be reached.
+    togethersettings: { ...base, ...TRIO(), there: { [LAPTOP_URL]: { "GET defaults": { workdir: "/Users/me", folder: "~", mode: "auto", tabs: [] } } }, steps: [
+      { wait: 400, run: () => document.querySelectorAll("#computers-list .pc-row")[1].click() },
+      { wait: 300, check: "a click on a computer opens its settings, and nothing switches", fn: () => !document.querySelector("#settings").hidden && document.querySelector(".set-whose").textContent.startsWith("laptop") && settingsPage() === "chats" && !window.__switched },
+      { check: "asked of that one", fn: () => window.__asked.some((a) => a.url === LAPTOP_URL && a.path === "defaults") && !window.__http.some((a) => a.path === "defaults" && a.query) },
+      { run: () => document.querySelector(".set-leave").click() },
+      { wait: 100, run: () => document.querySelectorAll("#computers-list .pc-row")[2].click() },
+      { wait: 300, check: "one that is off is shown where it is saved, with a way to pair again or remove it", fn: () => settingsPage() === "computer" && document.querySelector(".set-pointed .set-name").value === "tank" && document.querySelector(".set-pointed .set-current").textContent === "Offline" },
+    ] },
+    // The window's own computer goes off while another is on.
+    togetherlost: { ...base, ...TRIO(), steps: [
+      { wait: 400, run: () => { window.__emit("connection", { state: "connecting", detail: "" }); window.__emit("connection", { state: "offline", detail: "" }); } },
+      { wait: 100, check: "its chats say so", fn: () => subOf("Weekend plans in Austin") === "desk is offline" && foot().startsWith("desk Offline offline") },
+      { check: "the one being read stays, and says why it can't be answered", fn: () => visible("#transcript") && visible("#dock") },
+      { type: ["#input", "are you there?"] }, { click: "#send" },
+      { wait: 100, check: "a message waits rather than going nowhere", fn: () => box().value === "are you there?" && document.querySelector("#toast").textContent === "desk can't be reached right now. Your message stays here until it can." && !window.__sent.some((f) => f.type === "message") },
+      { run: () => rowNamed("Signing fails on the new Xcode").click() },
+      { wait: 400, check: "and the other computers' chats open as ever", fn: () => title() === "Signing fails on the new Xcode" && !visible("#away") && visible("#dock") },
+    ] },
+    // Opened while the last-used computer is off: on with one that is on.
+    togetherlaunch: { ...base, ...TRIO(), down: ["http://127.0.0.1:8765"], greets: { [TANK_URL]: OFF, "http://127.0.0.1:8765": OFF }, steps: [
+      { wait: 900, check: "it goes on with a computer that is on", fn: () => switched() === LAPTOP_URL && !visible("#away") && visible("#dock") },
+      { check: "and the first one is listed as off", fn: () => foot().includes("Offline offline|laptop Online online") },
+    ] },
+    // One added beside the one in use joins the list, and what is open stays open.
+    addstays: { ...base, pairs: { [TANK_URL]: TANK, "https://cellar.example.ts.net": { machine: "m-cellar", says: "cellar" } }, chatsOn: { [TANK_URL]: TANK_CHATS() },
+      greets: { "https://cellar.example.ts.net": () => { throw { status: 401, detail: "wrong key" }; } }, steps: [
+      { wait: 300, check: "with one computer, the chat's header doesn't say where it is", fn: () => foot() === "studio This computer online" && document.querySelector("#chat-on").hidden },
+      { run: () => { window.__title = document.querySelector("#chat-title").textContent; document.querySelector("#computers-add").click(); } },
+      { wait: 200, run: fillTank },
+      { wait: 500, check: "added, it is in the list", fn: () => foot() === "studio This computer online|tank Online online" && document.querySelectorAll(".set-name").length === 2 },
+      { check: "its chats are among the others, which say where they are now", fn: () => rowNamed("Frigate camera dropouts").textContent.includes("tank") && document.querySelectorAll(".chat-machine").length === document.querySelectorAll("#chats .chat-item").length },
+      { check: "and the window stays where it was", fn: () => !window.__switched && document.querySelector("#chat-title").textContent === window.__title },
+      { click: ".set-add-open" },
+      { wait: 100, run: () => { const [url, key] = document.querySelectorAll(".set-add .set-field"); url.value = "https://cellar.example.ts.net"; key.value = "wrong"; [...document.querySelectorAll(".set-add button")].find((b) => b.textContent === "Connect").click(); } },
+      { wait: 400, check: "a key that isn't taken is said, and it isn't kept", fn: () => document.querySelector(".set-add .error").textContent === "It didn't accept that key. Check it, or copy the pairing code again." && document.querySelectorAll("#computers-list .pc-row").length === 2 },
     ] },
 
     newchats: { ...base, steps: [
@@ -2252,13 +2398,18 @@
       { wait: 300, check: "the plan is a click away", fn: () => document.querySelector("#sheet-card h2").textContent === "Usage" && !document.querySelector("#sheet").hidden },
       { run: () => { document.querySelector("#sheet").hidden = true; } }, { wait: 50 },
     ] },
-    conductorelse: { size: "1440,900", ...withConductor(), computers: [{ url: "https://tank.example.ts.net", name: "Tank" }], conductors: { "https://tank.example.ts.net": { ...STAND({ needs: [], working: [CHORES({ chat: "co" })], background: [], done: [] }) } }, steps: [
-      { wait: 500, check: "here it speaks of this computer", fn: () => document.querySelector("#chat-folder").textContent === "Everything Vision is doing for you" },
+    conductorelse: { size: "1440,900", ...withConductor(), computers: [{ url: TANK_URL, name: "Tank", machine: "m-tank" }], chatsOn: { [TANK_URL]: [CO({ chat: "co2", title: "Conductor" }), ...TANK_CHATS()] },
+      conductors: { [TANK_URL]: STAND({ chat: "co2", home: LIVES("tank", true), needs: [], working: [CHORES({ chat: "co2" })], background: [], done: [] }) }, history: { ...HISTORY, co: TALK, co2: [{ role: "assistant", text: "Two chores are under way on this one.", duration_ms: 900 }] }, steps: [
+      { wait: 500, check: "two that aren't linked have a Conductor each, and say whose they are", fn: () => coRows().map((r) => r.querySelector(".cond-row-on").textContent).join() === "studio,Tank" && coRows()[1].querySelector(".cond-row-sub").textContent === "1 working" },
+      { check: "both rows as wide as the sidebar lets them", fn: () => { const [a, b] = coRows().map((r) => r.getBoundingClientRect()); return a.width > 200 && a.width === b.width && a.left === b.left; } },
+      { check: "neither is among the chats", fn: () => !rowNamed("Conductor") },
       { run: () => openPanelRow("Login bug") }, { type: ["#input", "for the first computer"] },
-      { wait: 100, click: "#computer" },
-      { wait: 100, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent.includes("Tank")).click() },
-      { wait: 400, check: "another computer's Conductor takes its place, and says whose it is", fn: () => document.querySelector("#chat-folder").textContent === "Everything Vision is doing on Tank" && panelSections() === "Working 1, In the background 0" },
-      { check: "with nothing of the first one's left open or typed", fn: () => !panel(".act-page") && box().value === "" && document.querySelector(".cond-row-sub").textContent === "1 working" },
+      { wait: 100, run: () => coRows()[1].click() },
+      { wait: 400, check: "the other's opens, and says whose it is", fn: () => document.querySelector("#chat-folder").textContent === "Everything Vision is doing on Tank" && panelSections() === "Working 1, In the background 0" && document.querySelector("#transcript").textContent.includes("Two chores are under way") },
+      { check: "with nothing of the first one's left open or typed", fn: () => !panel(".act-page") && box().value === "" },
+      { check: "the rows stay where they were", fn: () => coRows().map((r) => r.querySelector(".cond-row-on").textContent).join() === "studio,Tank" && coRows()[1].classList.contains("active") && !coRows()[0].classList.contains("active") },
+      { run: () => coRows()[0].click() },
+      { wait: 400, check: "and the first one's words wait where they were typed", fn: () => box().value === "for the first computer" && coRows()[0].classList.contains("active") },
     ] },
     // One Conductor for several computers: every row, card and page says whose it is.
     conductorcomputers: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ working: [ON("studio", IMPORT()), ON("tank", CHORES()), ON("tank", ITEM("chat:t1", "chat", "", "Tidy up the photos", "working", "Replying", { chat: "t1", mine: false, chat_title: "Tidy up the photos", at: now - 45, began: now - 45 }))] }),
@@ -2287,7 +2438,7 @@
       { wait: 200, check: "and there it is the same Conductor", fn: () => document.querySelector("#chat-title").textContent === "Conductor" && document.querySelector("#chat-folder").textContent === "Everything Vision is doing on studio and tank" },
     ] },
     // A computer that is off: what needs it rests and says why, the rest goes on.
-    conductoraway: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ computers: [ONE("studio", { home: true }), ONE("tank", AWAY("tank"))],
+    conductoraway: { size: "1440,900", ...withConductor(), ...TWO, greets: { [TANK_URL]: OFF }, conductor: BOTH({ computers: [ONE("studio", { home: true }), ONE("tank", AWAY("tank"))],
         needs: [ON("tank", LOGIN({ line: "tank can't be reached right now" }), { away: true }), ON("studio", DARK())],
         working: [ON("studio", IMPORT()), ON("tank", JOB("w8", "Photos", "Faster thumbnails", "queued", "Waits for tank to be back"), { away: true }), ON("tank", ITEM("chat:t1", "chat", "", "Tidy up the photos", "working", "tank can't be reached right now", { chat: "t1", mine: false }), { away: true })] }),
       http: CO_HTTP({ "GET chats/co/agents/w8": () => WORKER("w8", { title: "Faster thumbnails", state: "working", queued: true, steps: [], began_at: 0, task: "Make the thumbnails load faster." }), "POST chats/co/agents/w8/close": {} }), steps: [
@@ -2296,8 +2447,9 @@
       { check: "its row says so too", fn: () => panelRow("Login bug").querySelector(".cond-btn").disabled && panelRow("Login bug").querySelector(".act-line").textContent === "tank can't be reached right now" },
       { check: "another computer's work isn't held up by it", fn: () => [...cardOf("question:q1").querySelectorAll("button")].every((b) => !b.disabled) },
       { run: () => openPanelRow("Tidy up") },
-      { wait: 100, check: "a chat there isn't opened in vain", fn: () => document.querySelector("#toast").textContent === "That chat is on tank, and tank can't be reached right now." && !window.__switched },
-      { run: () => openPanelRow("thumbnails") },
+      { wait: 200, check: "a chat there says that it can't be opened now, and why", fn: () => visible("#away") && document.querySelector("#away h2").textContent === "tank is offline" && !window.__switched },
+      { click: "#conductor-row" },
+      { wait: 200, run: () => openPanelRow("thumbnails") },
       { wait: 200, check: "a job that waits for it says so, with nothing to stop", fn: () => panel(".cond-away").textContent === "Waits for tank to be back" && !panel(".act-foot").textContent.includes("Stop") && !visible(".act-tell") },
       { run: () => pressIn(panel(".act-foot"), "Put it away") },
       { wait: 200, check: "and can be put away", fn: () => window.__http.some((r) => r.path === "chats/co/agents/w8/close") && !panel(".act-page") },
@@ -2377,7 +2529,7 @@
     ] },
     // An older Vision knows nothing of this: everything is as it was.
     conductorolder: { size: "1440,900", ...withConductor(), ...TWO, steps: [
-      { wait: 500, check: "an older Vision offers nothing", fn: () => !visible("#conductor-offer") && !panel(".act-offer") && !document.querySelector(".cond-on") && document.querySelector("#chat-folder").textContent === "Everything Vision is doing for you" && !window.__asked },
+      { wait: 500, check: "an older Vision offers nothing", fn: () => !visible("#conductor-offer") && !panel(".act-offer") && !document.querySelector(".cond-on") && document.querySelector("#chat-folder").textContent === "Everything Vision is doing for you" && window.__asked.every((a) => ["health", "scheduled"].includes(a.path)) },
       { click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=computer]" },
       { wait: 200, check: "in Settings neither", fn: () => !visible(".link-set") && document.querySelectorAll(".set-name").length === 2 },
     ] },
@@ -2445,7 +2597,7 @@
     linkask: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, conductors: { [TANK_URL]: ALONE({ home: LIVES("tank", true) }) }, steps: [
       ...toComputers,
       { wait: 200, run: addTank },
-      { wait: 500, check: "a computer was added: it asks whether they should share one", fn: () => document.querySelector(".link-ask .set-label").textContent === "Use one Conductor for tank and studio?" && document.querySelector(".set-nav-item.on").dataset.page === "computer" },
+      { wait: 500, check: "a computer was added: it asks whether they should share one", fn: () => document.querySelector(".link-ask .set-label").textContent === "Use one Conductor for studio and tank?" && document.querySelector(".set-nav-item.on").dataset.page === "computer" },
       { check: "over the computers, in sight", fn: () => { const ask = document.querySelector(".link-ask").getBoundingClientRect(); return ask.top > 0 && ask.bottom < document.querySelector(".set-name").getBoundingClientRect().top; } },
       { wait: 600, check: "settled", fn: () => true },
     ] },
@@ -2626,11 +2778,11 @@
       { wait: 150, check: "(for the picture, the picker open)", fn: () => picker().length === 3 },
     ] },
     // It went off since it was asked: said so, and the pages stay about the one they were.
-    settingsforgone: { ...base, ...TWO, greets: { [TANK_URL]: () => ((window.__greets = (window.__greets ?? 0) + 1) > 1 ? `error sending request for url (${TANK_URL}/health)` : { name: "tank", machine: "m-tank" }) }, steps: [
-      { wait: 400, run: () => { window.__greets = 0; document.querySelector("[data-action=settings]").click(); } },
+    settingsforgone: { ...base, ...TWO, greets: { [TANK_URL]: () => (window.__gone ? OFF : { name: "tank", machine: "m-tank" }) }, steps: [
+      { wait: 400, run: () => { window.__gone = true; document.querySelector("[data-action=settings]").click(); } },
       { wait: 200, click: ".set-whose" },
       { wait: 100, run: () => picker()[1].click() },
-      { wait: 250, check: "the computer went off: it says so", fn: () => document.querySelector("#toast, .toast")?.textContent.includes("tank can't be reached right now") },
+      { wait: 350, check: "the computer went off: it says so", fn: () => document.querySelector("#toast, .toast")?.textContent.includes("tank can't be reached right now") },
       { check: "and nothing else changed", fn: () => document.querySelector(".set-whose").textContent.startsWith("studio") && settingsPage() === "general" },
     ] },
     // The search reads every page, and what it finds works right there.
@@ -2945,7 +3097,7 @@
       { click: ".mem-fact:nth-child(3) .mem-act[title=Edit]" },
       { wait: 80, run: () => { memEditor().value = "something else"; } },
       { key: [".mem-edit", "Escape"] },
-      { wait: 80, check: "Escape puts it back without saving, and leaves Settings open", fn: () => !memEditor() && memText()[2] === "Runs Fedora on spike, a desktop with an RTX 3070"
+      { wait: 80, check: "Escape puts it back without saving, and leaves Settings open", fn: () => !memEditor() && memText()[2] === "Runs Fedora on desk, a desktop with an RTX 3070"
         && window.__http.filter((r) => r.path === "memory/edit").length === 1 && !document.querySelector("#settings").hidden },
       { click: ".mem-fact:nth-child(4) .mem-forget" },
       { wait: 150, check: "the bin forgets a fact", fn: () => window.__http.some((r) => r.path === "memory/forget" && r.body.line === "- 2025-11-08: Doesn't drink coffee after 2 pm") && memText().length === 3 },
@@ -3134,7 +3286,6 @@
       { wait: 2200, check: "and then the new version", fn: () => rowOf("Claude Code").textContent.includes("Claude Code 2.2.0") && !rowOf("Claude Code").querySelector("button") },
     ] },
 
-    connect: { ...base, steps: [{ wait: 300, click: "#computer" }] },
 
     // The reconnect's list of what's coming up is held until the board has asked again and been answered.
     agentrefresh: { ...base, http: {

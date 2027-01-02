@@ -568,18 +568,22 @@ export function refusalLine(id: string, text = refusal(id)): HTMLElement {
 
 // ---------------------------------------------------------------- its row, over everything in the sidebar
 
-export function drawRow(row: HTMLElement, o: { active: boolean; summary?: Json; unread: boolean; draft: boolean }) {
-  row.hidden = !now;
-  if (!now) return;
-  const c = counts(), replying = !!o.summary?.busy && !o.summary?.background, asks = !!o.summary?.waiting, away = homeAway();
+/** `of`: a Conductor of computers this window isn't talking to, as they last told of it; else the one it is. `on`: with more
+ *  than one Conductor, whose this is. `off`: the computer it takes, while that can't be reached. */
+export function drawRow(row: HTMLElement, o: { active: boolean; summary?: Json; unread: boolean; draft: boolean; of?: Json; on?: string; off?: string }) {
+  row.hidden = !now && !o.of;
+  if (row.hidden) return;
+  const c = o.of ? { needs: o.of.counts?.needs ?? 0, working: o.of.counts?.working ?? 0 } : counts();
+  const replying = !!o.summary?.busy && !o.summary?.background, asks = !!o.summary?.waiting, away = o.off || (o.of ? "" : homeAway());
   const needs = away ? "" : asks ? "Asks you something" : needsText(c.needs);
   const sub = away ? `${away} can't be reached` : [replying && "Replying", c.working && `${c.working} working`].filter(Boolean).join(" · ") || (needs ? "Nothing running" : "All quiet");
-  const sig = JSON.stringify([o.active, sub, needs, o.unread, o.draft]);
+  const sig = JSON.stringify([o.active, sub, needs, o.unread, o.draft, o.on]);
   row.classList.toggle("active", o.active);
   if (row.dataset.sig === sig) return;
   row.dataset.sig = sig;
   const tile = el("span", "cond-tile"), text = el("span", "cond-row-text"), top = el("span", "cond-row-name", "Conductor"), under = el("span", "cond-row-sub");
   tile.append(icon("Waypoints", 17));
+  if (o.on) top.append(el("span", "cond-row-on", o.on));
   if (o.unread) top.append(el("span", "dot unread-dot"));
   if (o.draft && !o.active) under.append(el("span", "chat-draft", "Draft"));
   under.append(sub);
@@ -587,7 +591,7 @@ export function drawRow(row: HTMLElement, o: { active: boolean; summary?: Json; 
   row.replaceChildren(tile, text);
   row.classList.toggle("unread", o.unread);
   if (needs) row.append(el("span", "cond-row-needs", needs));
-  row.setAttribute("aria-label", ["Conductor", needs, sub, o.unread && "unread reply", o.draft && "draft"].filter(Boolean).join(", "));
+  row.setAttribute("aria-label", [o.on ? `Conductor on ${o.on}` : "Conductor", needs, sub, o.unread && "unread reply", o.draft && "draft"].filter(Boolean).join(", "));
   if (o.active) row.setAttribute("aria-current", "page"); else row.removeAttribute("aria-current");
 }
 

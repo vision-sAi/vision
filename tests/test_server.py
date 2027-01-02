@@ -36,6 +36,46 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(client.get("/health", params={"token": "tok"}).status_code, 401)
         self.assertEqual(client.get("/health").status_code, 401)
 
+    def test_a_list_of_computers_is_told_only_what_its_rows_show(self):
+        from types import SimpleNamespace
+        from fastapi.testclient import TestClient
+
+        talk = {"type": "chat", "chat": "a1", "title": "Tidy up", "busy": True, "user_text": "a long message", "user_note": "", "partial": "so far", "tools": [{}], "updated": 5}
+        squeeze = {"type": "chat", "chat": "a2", "title": "Long one", "busy": True, "user_text": "", "user_note": "", "updated": 4}
+        says = {"type": "hello", "name": "tank", "machine": "m1", "projects": [{}], "chats": [talk, squeeze],
+                "conductor": {"chat": "c1", "counts": {"needs": 1, "working": 0}, "needs": [{"id": "x"}], "home": {"machine": "m1"}}}
+        hub = SimpleNamespace(authorized=lambda token: token == "tok", log=lambda _: None, clients=set(), phones=set(), cfg=None,
+                              hello=lambda: json.loads(json.dumps(says)), status=lambda: {}, reminded=[{"at": 3.0, "text": "Reminder: tea"}])
+        client, auth = TestClient(server.create_app(hub)), {"Authorization": "Bearer tok"}
+        slim = client.get("/health", params={"rows": 1}, headers=auth).json()
+        self.assertEqual(slim["chats"], [{"chat": "a1", "title": "Tidy up", "busy": True, "updated": 5, "replying": True},
+                                         {"chat": "a2", "title": "Long one", "busy": True, "updated": 4, "replying": False}])
+        self.assertEqual(slim["conductor"], {"chat": "c1", "counts": {"needs": 1, "working": 0}, "home": {"machine": "m1"}})
+        self.assertEqual(slim["reminded"], [{"at": 3.0, "text": "Reminder: tea"}])  # a window that only looks in says it too
+        self.assertNotIn("projects", slim)
+        self.assertEqual((slim["name"], slim["machine"]), ("tank", "m1"))
+        self.assertEqual(client.get("/health", headers=auth).json()["chats"], [talk, squeeze])
+
+    def test_a_linux_computer_says_what_kind_it_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(server.linux_kind(root), "server")  # no desktop to log in to
+            sessions = root / "usr/share/wayland-sessions"
+            sessions.mkdir(parents=True)
+            (sessions / "plasma.desktop").touch()
+            self.assertEqual(server.linux_kind(root), "desktop")
+
+            def battery(name: str, scope: str) -> None:
+                supply = root / "sys/class/power_supply" / name
+                supply.mkdir(parents=True)
+                (supply / "type").write_text("Battery\n", encoding="utf-8")
+                (supply / "scope").write_text(scope, encoding="utf-8")
+
+            battery("hidpp_0", "Device\n")  # a wireless mouse
+            self.assertEqual(server.linux_kind(root), "desktop")
+            battery("BAT0", "System\n")
+            self.assertEqual(server.linux_kind(root), "laptop")
+
     def test_the_pairing_code_is_given_to_a_caller_with_the_token_and_drawn_as_modules(self):
         from types import SimpleNamespace
 

@@ -36,6 +36,15 @@ export function caughtUp(where: string, busy: boolean, replying: boolean) {
   else if (m) set(where, m.unread, m.replying); // still there: its days count from now
 }
 
+/** A chat goes by another place now: the same one, reached through another computer. */
+export function move(from: string, to: string) {
+  const m = marks.get(from);
+  if (!m || from === to) return;
+  marks.delete(from);
+  marks.set(to, m);
+  save();
+}
+
 export function drop(where: string) {
   if (marks.delete(where)) save();
 }

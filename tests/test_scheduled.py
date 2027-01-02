@@ -414,6 +414,7 @@ class FiringTest(unittest.TestCase):
             chat.remind.assert_called_once_with("Reminder: tea")
             chat.queue.assert_not_called()
             self.assertEqual(hub.pushed, [("Reminder", "tea", "c1")])
+            self.assertEqual([r["text"] for r in hub.reminded], ["Reminder: tea"])  # for windows that only look in
             hub.chats = {}
             self.assertIsNone(hub.run_task(task))  # no chat is opened for a reminder
             self.assertEqual(hub.pushed[-1], ("Reminder", "tea", ""))

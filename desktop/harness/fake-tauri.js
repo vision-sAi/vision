@@ -28,7 +28,7 @@
   window.__sent = [];
   window.__notified = [];
   // Every scene shares one browser profile: Settings choices one scene makes mustn't reach the next.
-  for (const key of ["notifications", "dictation-keys", "dictation-engine", "mic-device", "speaker-device", "unsent", "unread", "working-card", "activity-panel", "conductor-offer", "sleep-seen"]) localStorage.removeItem(key);
+  for (const key of ["notifications", "dictation-keys", "dictation-engine", "mic-device", "speaker-device", "unsent", "unread", "working-card", "activity-panel", "conductor-offer", "sleep-seen", "computers-seen", "computers-open"]) localStorage.removeItem(key);
   for (const [key, value] of Object.entries(scene.stored ?? {})) localStorage.setItem(key, value);  // kept from an earlier run
   window.Notification = function (title, options) { window.__notified.push({ title, body: options?.body, sound: options?.sound, extra: options?.extra }); };
   window.Notification.permission = scene.notifyPermission ?? "granted";  // "default": not asked yet
@@ -135,7 +135,7 @@
         return c ? { url: c.url, name: c.name } : null;
       }
       case "computers": return computers.map((c) => ({ url: c.url, name: c.name, machine: c.met === false ? "" : c.machine ?? "", current: c.url === currentUrl }));
-      case "switch_computer": currentUrl = args.url; (window.__switched ??= []).push(args.url); setTimeout(connectNow, 30); return null;
+      case "switch_computer": emit("connection", { state: "connecting", detail: "", computer_url: args.url }); currentUrl = args.url; (window.__switched ??= []).push(args.url); setTimeout(connectNow, 30); return null;
       case "resume":
         if (scene.unpaired) return false;
         setTimeout(() => { connectNow(); runSteps(); }, 30);
@@ -166,9 +166,13 @@
       }
       case "pair":
         paired = true;
-        if (args.url !== currentUrl && scene.pairs?.[args.url]) { computers.push({ url: args.url, name: args.name ?? "", ...scene.pairs[args.url] }); currentUrl = args.url; }
+        if (args.url !== currentUrl && scene.pairs?.[args.url]) {
+          if (!computers.some((c) => c.url === args.url)) computers.push({ url: args.url, name: args.name ?? "", ...scene.pairs[args.url] });
+          if (args.stay && computers.some((c) => c.url === currentUrl)) return args.url;  // only saved, beside the one in use
+          currentUrl = args.url;
+        }
         setTimeout(connectNow, 30);
-        return null;
+        return args.url;
       case "forget": {
         const url = args.url ?? currentUrl;
         computers = computers.filter((c) => c.url !== url);
@@ -247,23 +251,24 @@
   }
 
   // The saved computers: this one, plus any the scene lists.
-  let computers = [{ url: "http://127.0.0.1:8765", name: "", machine: scene.machine }, ...(scene.computers ?? [])];
+  let computers = [{ url: "http://127.0.0.1:8765", name: "", machine: scene.machine, says: scene.says }, ...(scene.computers ?? [])];
   let currentUrl = computers[0].url;
 
   // A copy each time, as what comes over the socket is: what the page does to it stays the page's.
-  const emitFrame = (frame) => emit("frame", JSON.parse(JSON.stringify(frame)));
+  const emitFrame = (frame) => emit("frame", { ...JSON.parse(JSON.stringify(frame)), computer_url: currentUrl });
   window.__frame = emitFrame; // for a step that sends many at once
 
-  /** The socket comes up and the server says hello. */
+  /** The socket comes up and the server says hello. One in the scene's `down` gives no answer. */
   function connectNow() {
-    emit("connection", { state: "online", detail: "" });
+    if (scene.down?.includes(currentUrl)) { emit("connection", { state: "offline", detail: "no answer", computer_url: currentUrl }); return; }
+    emit("connection", { state: "online", detail: "", computer_url: currentUrl });
     emitFrame(helloOf(currentUrl));
   }
 
   /** How the computer at this address greets a window. */
   function helloOf(url) {
-    const { machine, says = "studio" } = computers.find((c) => c.url === url) ?? {};
-    return { type: "hello", name: says, machine, read_aloud: true, shell: true, goal: true, compact: scene.compact ?? true, voice_on: !!scene.voiceOn, voice_warm: scene.voiceWarm ?? true, voice_mode: scene.voiceMode ?? true, voice_idle_s: scene.voiceIdle, end_silence_ms: scene.endSilence, transcribe: !!scene.transcribe, version: "0.9.3", asleep: scene.asleep ?? [], update: scene.update ?? null, protocol: scene.protocol ?? 1, conductor: (scene.conductors?.[url] ?? scene.conductor) ?? null, chats: scene.chatsOn?.[url] ?? scene.chats ?? [], projects: scene.projects ?? [] };
+    const { machine, says = "studio", kind = url.includes("127.0.0.1") ? "desktop" : "laptop" } = computers.find((c) => c.url === url) ?? {};
+    return { type: "hello", name: says, machine, kind, home: "/home/me", read_aloud: true, shell: true, goal: true, compact: scene.compact ?? true, voice_on: !!scene.voiceOn, voice_warm: scene.voiceWarm ?? true, voice_mode: scene.voiceMode ?? true, voice_idle_s: scene.voiceIdle, end_silence_ms: scene.endSilence, transcribe: !!scene.transcribe, version: "0.9.3", asleep: scene.asleep ?? [], update: scene.update ?? null, protocol: scene.protocol ?? 1, conductor: (scene.conductors?.[url] ?? scene.conductor) ?? null, chats: scene.chatsOn?.[url] ?? scene.chats ?? [], projects: scene.projects ?? [] };
   }
 
   /** Run the scene's steps in order (once: after connecting, or from the start on a first run). */

@@ -1,5 +1,5 @@
-// Computers: every Vision this window is paired with (renamed, used, keys copied, removed), adding another, and the code that
-// pairs a phone with the current one (not in a browser, which is never given a key or a code).
+// Computers: every Vision this window is paired with (how it stands, renamed, keys copied, removed), adding another, and the
+// code that pairs a phone with one of them (not in a browser, which is never given a key or a code).
 
 import * as computers from "../computers";
 import { icon } from "../icons";
@@ -7,7 +7,7 @@ import { el } from "../render";
 import { copyText, isDesktop } from "../platform";
 import type { Page, SettingsHost } from "./index";
 import * as linking from "./linking";
-import { Item, button, menu, note, section, setRow, words } from "./ui";
+import { Item, add as put, button, menu, note, picker, section, setRow, words } from "./ui";
 
 export const page: Page = {
   id: "computer",
@@ -42,24 +42,32 @@ export const page: Page = {
     };
     names = [];
     const list = section("Your computers", ...all.map((c) => computerRow(host, c)));
+    if (pointNext && !place.glance) {
+      const row = list.querySelector<HTMLElement>(`[data-url="${CSS.escape(pointNext)}"]`);
+      pointNext = "";
+      row?.classList.add("set-pointed");
+      requestAnimationFrame(() => row?.scrollIntoView({ block: "nearest" }));
+    }
     void computers.meet().then(named);
     if (all.length > 1) list.append(note("To change what one of them does, pick it under “Settings for” in the list."));
     body.append(linking.question(host), list);
     if (addNext && !place.glance) { addNext = false; void unfold(); }
     if (!isDesktop) return;
-    const current = all.find((c) => c.current);
-    const name = host.machine() || (current ? host.placeName(current.url) : "");
-    body.append(phoneSection(host, name || "this computer"));
+    body.append(phoneSection(host, all));
   },
 };
 
 let names: (() => void)[] = [];  // what each row does once its computer may have said what it is called
-/** A computer said its name: the rows that went by an address until then go by it. */
+/** A computer said its name, or came on or went off: the rows that went by an address until then go by it, and say so. */
 export function named() { names.forEach((f) => f()); }
 
 let addNext = false;
-/** Open the page with the add form already out (the sidebar's "Add a computer…"). */
+/** Open the page with the add form already out (the sidebar's "+"). */
 export function addOnOpen() { addNext = true; }
+
+let pointNext = "";
+/** …or at one of the computers (the sidebar's, when that one can't be reached). */
+export function pointOnOpen(url: string) { pointNext = url; }
 
 /** The add form: a Vision running here that isn't saved yet, in one click; else the address and key of another (or the code
  *  `vision pair` prints, pasted into the address), then Connect. */
@@ -107,8 +115,8 @@ async function addForm(host: SettingsHost, saved: { url: string }[], fold: () =>
   return box;
 }
 
-/** One saved computer: its name, editable where it stands (click, type, Enter; Escape puts it back), where it is, and Use (or
- *  "Connected"); its key and Remove are in the menu. The name is what this window calls it, as the phone lets you name each
+/** One saved computer: its name, editable where it stands (click, type, Enter; Escape puts it back), where it is, and how it
+ *  stands; its key and Remove are in the menu. The name is what this window calls it, as the phone lets you name each
  *  one; kept in this window only, and clearing it goes back to the name the computer gives itself. */
 function computerRow(host: SettingsHost, c: { url: string; name: string; current: boolean; id?: string }): HTMLElement {
   const own = () => (c.current ? host.ownName() : computers.ownName(c.url)) || host.placeName(c.url);
@@ -136,11 +144,13 @@ function computerRow(host: SettingsHost, c: { url: string; name: string; current
   });
 
   const buttons = el("div", "set-buttons");
-  if (c.current) {
-    const on = el("span", "set-current");
-    on.append(el("span", "set-dot on"), "Connected");
-    buttons.append(on);
-  } else buttons.append(button("Use", () => void host.switchComputer(c.url)));  // Settings stays open and redraws on it
+  const stands = el("span", "set-current");
+  const how = () => {
+    const state = host.stateOf(c.url);
+    stands.replaceChildren(el("span", "set-dot" + (state === "online" ? " on" : "")), { online: "Online", offline: "Offline", refused: "Needs pairing again" }[state] ?? "Connecting…");
+  };
+  how();
+  buttons.append(stands);
   const copyKey = async () => {
     const k = await host.computerKey(c.url).catch(() => null);
     if (!k) { host.toast("There's no key saved here."); return; }
@@ -166,11 +176,13 @@ function computerRow(host: SettingsHost, c: { url: string; name: string; current
 
   const place = host.placeName(c.url) === "This computer" ? "This computer" : c.url;
   const row = words(setRow("", place, buttons), saved);
+  row.dataset.url = c.url;
   row.querySelector(".set-label")!.replaceWith(input);
   const label = () => buttons.querySelectorAll("button").forEach((b) => { b.removeAttribute("aria-describedby"); b.setAttribute("aria-label", `${b.title || b.textContent}: ${saved}`); });
   label();
   // One without a name here goes by what it calls itself, once it has said.
   names.push(() => {
+    how();
     if (c.name || saved === own() || input.value !== saved || document.activeElement === input) return;
     saved = input.value = own();
     label();
@@ -200,8 +212,12 @@ function qrSvg(rows: string[]): SVGElement {
   return svg;
 }
 
-/** "Pair a phone": the code `vision pair` prints in a terminal, asked of the computer and drawn here. */
-function phoneSection(host: SettingsHost, computer: string): HTMLElement {
+/** "Pair a phone": the code `vision pair` prints in a terminal, asked of the computer and drawn here. With several that can be
+ *  reached, which of them it is to be: this very one, until another is picked. */
+function phoneSection(host: SettingsHost, all: { url: string; current: boolean }[]): HTMLElement {
+  const up = all.filter((c) => host.stateOf(c.url) === "online");
+  let at = (up.find((c) => host.placeName(c.url) === "This computer") ?? up.find((c) => c.current) ?? up[0] ?? all[0])?.url ?? "";
+  const http = (method: string, path: string) => (at === host.paired()?.url ? host.http(method, path) : computers.http(at, method, path));
   const show = button("Show code", () => void flip());
   const says = (text: string, open: boolean) => { show.lastElementChild!.textContent = text; show.setAttribute("aria-expanded", String(open)); };
   const panel = el("div", "pair-phone");
@@ -213,7 +229,7 @@ function phoneSection(host: SettingsHost, computer: string): HTMLElement {
     code.append(qrSvg(info.qr));
     const text = el("div", "pair-text");
     text.append(el("div", "", "Open Vision on the iPhone and scan this."));
-    text.append(el("div", "dim small", `It connects to ${info.name || computer} at ${info.url}`));
+    text.append(el("div", "dim small", `It connects to ${info.name || host.nameAt(at) || "this computer"} at ${info.url}`));
     if (info.reach === "anywhere") {
       text.append(el("div", "dim small", "Works anywhere" + (/\.ts\.net/.test(info.url) ? ", with Tailscale on in the phone." : ".")));
     } else if (info.reach === "computer") {
@@ -232,7 +248,7 @@ function phoneSection(host: SettingsHost, computer: string): HTMLElement {
         const publish = async () => {
           anywhere.disabled = true;
           anywhere.textContent = "Turning it on…";
-          try { draw(await host.http("POST", "/pairing/tailscale")); } catch (err) {
+          try { draw(await http("POST", "/pairing/tailscale")); } catch (err) {
             anywhere.disabled = false;
             anywhere.textContent = "Use Tailscale for anywhere";
             about.className = "warn small";
@@ -248,11 +264,12 @@ function phoneSection(host: SettingsHost, computer: string): HTMLElement {
     panel.replaceChildren(code, text);
   };
   says("Show code", false);
+  const away = () => { panel.hidden = true; panel.replaceChildren(); says("Show code", false); };
   async function flip() {
-    if (!panel.hidden) { panel.hidden = true; panel.replaceChildren(); says("Show code", false); return; }
+    if (!panel.hidden) { away(); return; }
     show.disabled = true;
     try {
-      draw(await host.http("GET", "/pairing"));
+      draw(await http("GET", "/pairing"));
       panel.hidden = false;
       says("Hide code", true);
     } catch (err) {
@@ -262,7 +279,10 @@ function phoneSection(host: SettingsHost, computer: string): HTMLElement {
       show.disabled = false;
     }
   }
-  const box = section("Phone", words(setRow("Pair a phone", "A code for the Vision app on an iPhone to scan.", show), "iphone qr remote"));
+  const box = section("Phone");
+  if (up.length > 1) put(box, setRow("Pair it with", "One code is for one computer. To use several from the phone, pair it with each.",
+    picker(up.map((c) => [c.url, host.nameAt(c.url)]), at, (v) => { at = v; away(); })));
+  put(box, words(setRow("Pair a phone", "A code for the Vision app on an iPhone to scan.", show), "iphone qr remote"));
   box.append(panel);
   return box;
 }

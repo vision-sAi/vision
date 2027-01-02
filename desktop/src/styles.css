@@ -222,18 +222,30 @@ mark.find-hit { background: color-mix(in srgb, var(--warn) 32%, transparent); co
 mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 45%, transparent); }
 @keyframes pulse { 50% { opacity: 0.3; } }
 
-.computer {
-  display: flex; align-items: center; gap: 9px; margin: 6px 8px 10px; padding: 7px 9px; border: 0; border-radius: 12px;
-  background: none; text-align: left; color: var(--side-dim);
+/* A chat on a computer that is off: still there, quieter, and its second line says why. */
+.chat-item.off .chat-name { color: var(--side-dim); font-weight: 450; }
+
+/* The foot of the sidebar: every saved computer and how it stands, and Settings. */
+.side-foot { flex: none; margin: 0 8px; padding: 8px 0 10px; border-top: 1px solid color-mix(in srgb, var(--side-text) 9%, transparent); }
+.pc-head { display: flex; align-items: center; justify-content: space-between; padding: 0 3px 2px 9px; }
+.pc-head h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--side-dim); }
+.pc-head .icon-btn { width: 28px; height: 28px; color: var(--side-dim); }
+.pc-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 9px; border: 0; border-radius: 10px;
+  background: none; text-align: left; color: var(--side-text);
 }
-.computer:hover { background: color-mix(in srgb, var(--side-text) 7%, transparent); }
-.computer-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
-.machine { color: var(--side-text); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.conn-text { font-size: 11.5px; }
-.conn { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; }
-.conn.online { background: var(--ok); }
-.conn.connecting { background: var(--warn); }
-.conn.offline, .conn.refused, .conn.error { background: var(--danger); }
+.pc-row:hover { background: color-mix(in srgb, var(--side-text) 7%, transparent); }
+.pc-row svg.icon { flex: none; width: 16px; height: 16px; color: var(--side-dim); }
+.pc-row [data-icon] { display: grid; place-items: center; flex: none; }
+.pc-name { flex: 0 1 auto; min-width: 0; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-state { flex: 0 0 auto; margin-left: auto; font-size: 12px; color: var(--side-dim); white-space: nowrap; }
+/* Filled is on, a ring is off: told apart without the colour. */
+.pc-dot { flex: none; box-sizing: border-box; width: 8px; height: 8px; margin-left: -3px; border-radius: 50%; border: 1.8px solid var(--side-dim); }
+.pc-dot.online { background: var(--ok); border-color: var(--ok); }
+.pc-dot.connecting { border-color: var(--warn); }
+.pc-dot.refused { background: var(--danger); border-color: var(--danger); }
+.pc-more .pc-name { font-weight: 450; color: var(--side-dim); }
+.pc-settings { margin-top: 4px; }
 
 .main {
   display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg);
@@ -247,6 +259,15 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .head-left { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .title-wrap { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding-left: 4px; }
 .chat-head h1 { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The computer a chat is on, with several: beside its title, before its folder. */
+.head-on {
+  display: inline-flex; align-items: center; gap: 6px; align-self: center; flex: none; max-width: 180px; padding: 2px 9px; border-radius: 999px;
+  background: var(--group); color: var(--text); font-size: 12.5px; white-space: nowrap;
+}
+.head-on[hidden] { display: none; }
+.head-on svg.icon { flex: none; width: 13px; height: 13px; color: var(--dim); }
+.head-on span { overflow: hidden; text-overflow: ellipsis; }
+.head-on.off { color: var(--dim); background: none; box-shadow: inset 0 0 0 1px var(--line-strong); }
 #chat-folder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A chat's folder beside its title: icon and name, readable rather than a faint path. */
 #chat-folder.head-folder { display: inline-flex; align-items: center; gap: 5px; align-self: center; font-size: 12.5px; color: var(--side-dim, var(--dim)); }
@@ -483,6 +504,32 @@ mark.find-hit.current { background: var(--warn); color: #1a1400; box-shadow: 0 0
 .folder-chip [data-icon="ChevronDown"] svg.icon { width: 13px; height: 13px; }
 .folder-chip #folder-text { min-width: 0; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-chip:hover { background: var(--hover); color: var(--text); }
+/* With several computers it says which one too ("laptop / vision-ios"), and looks like something to change. */
+.folder-on { display: none; }
+.folder-chip.placed { max-width: 320px; background: var(--group); }
+.folder-chip.placed:hover { background: color-mix(in srgb, var(--text) 7%, var(--group)); }
+.folder-chip.placed .folder-on { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; color: var(--text); }
+.folder-on b { min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; line-height: 1.4; }
+.folder-sep { flex: none; opacity: 0.5; }
+/* …and its menu: the computers as chips, then the folders of the one picked. */
+.place-menu > .menu-label { font-size: 12.5px; text-transform: none; letter-spacing: 0; }
+.run-on { display: flex; flex-wrap: wrap; gap: 7px; padding: 3px 6px 9px; }
+.run-chip {
+  display: inline-flex; align-items: center; gap: 7px; height: 36px; max-width: 100%; padding: 0 13px; border: 1px solid var(--line-strong); border-radius: 18px;
+  background: none; color: var(--text); font-weight: 550;
+}
+.run-chip svg.icon { flex: none; width: 15px; height: 15px; }
+.run-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-chip:hover:not(:disabled, .on) { background: var(--hover); }
+.run-chip.on { background: var(--act); border-color: transparent; color: #fff; }
+.run-chip:disabled { border-style: dashed; color: var(--dim); font-weight: 450; cursor: default; }
+.place-menu .menu-item { min-height: 38px; }
+.place-menu .menu-item.on { background: var(--selected); }
+.place-menu .menu-sub { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.place-folders { display: flex; flex-direction: column; gap: 1px; }
+.place-wait::before { content: ""; width: 42%; height: 11px; border-radius: 6px; background: var(--line); }
+.place-none { margin: 0; padding: 8px 10px; }
+.menu-sep { height: 1px; margin: 6px 8px; background: var(--line); }
 @keyframes chip-in { from { opacity: 0; transform: scale(0.7); } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 /* Every control in the bar shares one height, radius and icon size, so they line up as a set. */
@@ -929,8 +976,6 @@ svg.icon.leaving { position: absolute; opacity: 0; pointer-events: none; }
 .composer.shell-mode .send { background: var(--text); color: var(--bg); }
 
 /* ---------------------------------------------------------------- sheets: Usage and History (Settings is a page of its own, settings/settings.css) */
-.side-foot { display: flex; align-items: center; gap: 2px; margin: 6px 8px 10px; }
-.side-foot .computer { flex: 1; min-width: 0; margin: 0; }
 .settings-card {
   width: 560px; max-height: calc(82 * var(--vh)); display: flex; flex-direction: column; background: var(--raised);
   border: 1px solid var(--line-strong); border-radius: 28px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.3); overflow: hidden;
@@ -1040,6 +1085,19 @@ svg.icon.leaving { position: absolute; opacity: 0; pointer-events: none; }
 .work-resume:hover:not(:disabled) { background: var(--hover); }
 .work-resume:disabled { color: var(--dim); }
 .work-fold > .work-list { max-height: 190px; }
+
+/* ---------------------------------------------------------------- a chat on a computer that is off (main.ts drawAway) */
+.main.is-away #transcript, .main.is-away #welcome, .main.is-away #dock { display: none !important; }
+.main:is(.is-agents, .is-scheduled) .away { display: none; }
+.away { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; padding: 24px 24px 84px; text-align: center; }
+.away[hidden] { display: none; }
+.away-tile { display: grid; place-items: center; flex: none; width: 58px; height: 58px; border-radius: 18px; background: var(--group); color: var(--dim); }
+.away-tile svg.icon { width: 27px; height: 27px; }
+.away h2 { margin: 8px 0 0; font-size: 21px; font-weight: 650; }
+.away p { margin: 0; max-width: 420px; color: var(--hint); font-size: 14.5px; line-height: 1.5; text-wrap: balance; }
+.away-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 14px; }
+.away-acts button { height: 38px; padding: 0 16px; border-radius: 11px; font-size: 14px; font-weight: 550; }
+.away-acts .primary { background: var(--act); color: #fff; }
 
 /* ---------------------------------------------------------------- agents board */
 .main.is-agents #transcript, .main.is-agents #welcome, .main.is-agents #dock { display: none !important; }
@@ -1336,8 +1394,6 @@ svg.icon.leaving { position: absolute; opacity: 0; pointer-events: none; }
 .history-none { text-align: center; margin: 36px 0; }
 
 .menu-sub { font-size: 11.5px; }
-/* The sidebar's computer, with more than one saved: a chevron says it switches. */
-.computer.several::after { content: ""; width: 7px; height: 7px; margin: 0 4px 3px 2px; flex: none; border: solid var(--side-dim); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 
 .claude-setup { width: min(720px, 86vw); background: var(--bg); color: var(--text); border: 1px solid var(--line-strong); border-radius: 16px; padding: 22px; }
 .claude-setup::backdrop { background: rgba(12, 10, 26, .4); }
@@ -1442,6 +1498,7 @@ svg.icon.leaving { position: absolute; opacity: 0; pointer-events: none; }
   display: flex; align-items: center; gap: 11px; flex: none; margin: 2px 8px 8px; padding: 8px 11px 8px 9px; border: 0; border-radius: 12px;
   background: color-mix(in srgb, var(--side-text) 5%, transparent); text-align: left;
 }
+#conductor-more { display: flex; flex-direction: column; flex: none; }  /* the others' rows, as wide as the first */
 .conductor-row:hover { background: color-mix(in srgb, var(--side-text) 9%, transparent); }
 .conductor-offer { display: flex; align-items: center; gap: 2px; flex: none; margin: -4px 8px 8px; padding: 0 4px 0 11px; font-size: 12px; line-height: 1.35; }
 .conductor-offer > button:first-child { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: color-mix(in srgb, var(--accent) 72%, var(--side-text)); text-align: left; }
@@ -1459,6 +1516,9 @@ svg.icon.leaving { position: absolute; opacity: 0; pointer-events: none; }
 .cond-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
 .cond-row-name { display: flex; align-items: center; gap: 7px; font-weight: 600; }
 .cond-row-name .unread-dot { top: 0; }
+.cond-row-on { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 400; color: var(--side-dim); }
+.conductor-row.off .cond-tile { filter: grayscale(1); opacity: 0.55; }
+.conductor-row.off .cond-row-name { color: var(--side-dim); }
 .cond-row-sub { font-size: 11.5px; color: var(--side-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cond-row-needs { flex: none; font-size: 11.5px; font-weight: 600; color: var(--warn); }
 .head-mark { display: grid; place-items: center; flex: none; margin: 0 2px 0 4px; }

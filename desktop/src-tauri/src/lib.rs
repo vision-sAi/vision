@@ -180,24 +180,27 @@ fn hang_up(app: &AppHandle) {
     *link.pairing.lock().unwrap() = None;
 }
 
-fn status(app: &AppHandle, state: &str, detail: &str) {
-    let _ = app.emit("connection", json!({"state": state, "detail": detail}));
+/// How the connection stands. `url`: whose, as the page may have gone on to another computer by the time it hears.
+fn status(app: &AppHandle, url: &str, state: &str, detail: &str) {
+    let _ = app.emit("connection", json!({"computer_url": url, "state": state, "detail": detail}));
 }
 
 /// Keep a socket open to the paired Vision until the generation moves on: frames in go up as events,
-/// frames from the page go out, a ping every 20 s, and a dropped connection is retried with backoff.
+/// frames from the page go out, a ping every 20 s, and a dropped connection is retried with backoff. Every frame says
+/// whose it is (`computer_url`), and none goes up once the window talks to another computer.
 async fn run_socket(app: AppHandle, pairing: Pairing, generation: u64, mut outbox: mpsc::UnboundedReceiver<String>) {
     let link = app.state::<Link>();
     let current = || link.generation.load(Ordering::SeqCst) == generation;
     let mut wait = 1u64;
     while current() {
-        status(&app, "connecting", "");
+        status(&app, &pairing.url, "connecting", "");
         // Another computer's http address gets the key only once what answers there has proved it is that computer,
         // and then over its own HTTPS port (proven.rs).
         let base = match proven::route(&pairing.url, &pairing.token).await {
             Ok(base) => base,
+            Err(_) if !current() => return,
             Err(why) => {
-                status(&app, "offline", &why);
+                status(&app, &pairing.url, "offline", &why);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 wait = (wait * 2).min(15);
                 continue;
@@ -206,23 +209,24 @@ async fn run_socket(app: AppHandle, pairing: Pairing, generation: u64, mut outbo
         let mut request = match socket_url(&base).into_client_request() {
             Ok(r) => r,
             Err(e) => {
-                status(&app, "error", &format!("bad address: {e}"));
+                status(&app, &pairing.url, "error", &format!("bad address: {e}"));
                 return;
             }
         };
         request.headers_mut().insert("Authorization", format!("Bearer {}", pairing.token).parse().unwrap());
         let secure = Some(tokio_tungstenite::Connector::Rustls(proven::tls_config()));
         let socket = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async_tls_with_config(request, None, false, secure)).await;
+        if !current() { return }
         let (mut sink, mut stream) = match socket {
             Ok(Ok((ws, _))) => ws.split(),
             Ok(Err(e)) => {
-                status(&app, "offline", &e.to_string());
+                status(&app, &pairing.url, "offline", &e.to_string());
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 wait = (wait * 2).min(15);
                 continue;
             }
             Err(_) => {
-                status(&app, "offline", "timed out");
+                status(&app, &pairing.url, "offline", "timed out");
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 wait = (wait * 2).min(15);
                 continue;
@@ -235,11 +239,15 @@ async fn run_socket(app: AppHandle, pairing: Pairing, generation: u64, mut outbo
             tokio::select! {
                 incoming = stream.next() => match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        if let Ok(frame) = serde_json::from_str::<Value>(&text) {
+                        if !current() { let _ = sink.close().await; return }
+                        if let Ok(mut frame) = serde_json::from_str::<Value>(&text) {
                             if frame.get("type").and_then(Value::as_str) == Some("hello") {
                                 wait = 1;
-                                status(&app, "online", "");
+                                status(&app, &pairing.url, "online", "");
                                 learn_machine(&app, &pairing.url, &frame);
+                            }
+                            if let Some(said) = frame.as_object_mut() {
+                                said.insert("computer_url".into(), json!(pairing.url));
                             }
                             let _ = app.emit("frame", frame);
                         }
@@ -259,11 +267,12 @@ async fn run_socket(app: AppHandle, pairing: Pairing, generation: u64, mut outbo
                 _ = check.tick() => if !current() { let _ = sink.close().await; return },
             }
         }
+        if !current() { return }
         if refused {
-            status(&app, "refused", "That Vision didn't accept the key.");
+            status(&app, &pairing.url, "refused", "That Vision didn't accept the key.");
             return;
         }
-        status(&app, "offline", "");
+        status(&app, &pairing.url, "offline", "");
         tokio::time::sleep(Duration::from_secs(wait)).await;
         wait = (wait * 2).min(15);
     }
@@ -284,14 +293,14 @@ fn saved(app: AppHandle) -> Option<Value> {
     load_pairing(&app).map(|p| json!({"url": p.url, "name": p.name}))
 }
 
-/// Every saved computer, without keys, the current one marked: the switcher and Settings › Computers.
+/// Every saved computer, without keys, the current one marked: the sidebar's list and Settings › Computers.
 #[tauri::command]
 fn computers(app: AppHandle) -> Value {
     let all = load_computers(&app);
     json!(all.list.iter().map(|p| json!({"url": p.url, "name": p.name, "machine": p.machine, "current": p.url == all.current})).collect::<Vec<_>>())
 }
 
-/// Talk to another saved computer instead.
+/// Talk to another saved computer instead: a chat on it was opened, or a new one is to run there.
 #[tauri::command]
 fn switch_computer(app: AppHandle, url: String) -> Result<(), String> {
     let mut all = load_computers(&app);
@@ -357,7 +366,7 @@ fn local_vision() -> Option<Value> {
 /// Pair with a Vision (address and key, or a pasted pairing code), keep it beside the others, and connect to it.
 /// One already saved gets the new key; a name given it here is kept over the one the code carries.
 #[tauri::command]
-fn pair(app: AppHandle, url: String, token: String, name: Option<String>) -> Result<(), String> {
+fn pair(app: AppHandle, url: String, token: String, name: Option<String>, stay: Option<bool>) -> Result<String, String> {
     let url = normalize(&url).ok_or("Give it an address.")?;
     let token = token.trim().to_string();
     if token.is_empty() {
@@ -378,10 +387,16 @@ fn pair(app: AppHandle, url: String, token: String, name: Option<String>) -> Res
             p
         }
     };
-    all.current = url;
+    // One added beside the one in use is only saved: the window stays with that one.
+    let beside = stay.unwrap_or(false) && all.current != url && all.list.iter().any(|p| p.url == all.current);
+    if !beside {
+        all.current = url.clone();
+    }
     save_computers(&app, &all)?;
-    start(&app, pairing);
-    Ok(())
+    if !beside {
+        start(&app, pairing);
+    }
+    Ok(url)
 }
 
 /// Forget a saved computer (the current one when no `url`): its address and key go. Forgetting the current one

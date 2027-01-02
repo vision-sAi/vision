@@ -1,27 +1,33 @@
-// The Coming up page: reminders and scheduled prompts (GET /scheduled), each with when it next runs and how it
-// repeats, Run now, a switch to pause it and Cancel; and a short form for a new one, in a chat that is open or
-// in one of its own. An older server still lists its scouts' check-ins (kind `checkin`): they're left out here.
+// The Coming up page: reminders and scheduled prompts (GET /scheduled) of every computer that can be reached, each with when
+// it next runs and how it repeats, Run now, a switch to pause it and Cancel; and a short form for a new one, in a chat that is
+// open or in one of its own. An older server still lists its scouts' check-ins (kind `checkin`): they're left out here.
 // main.ts hands in `scheduled` frames.
 
+import type { Source } from "./http";
 import { icon } from "./icons";
 import { Json, el } from "./render";
 import { toggle } from "./settings/ui";
 
 export interface SchedulesHost {
-  http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
+  /** The computers that can be reached, the one in use first. */
+  sources: () => Source[];
   toast: (text: string) => void;
-  /** Chats a prompt can be sent into, newest first. */
-  chats: () => Json[];
+  /** Chats a prompt can be sent into on the computer at this address, newest first. */
+  chats: (url: string) => Json[];
   /** The chat that was on screen last, the form's first pick. */
   active: () => string | null;
-  openChat: (chat: string) => void;
+  openChat: (chat: string, url: string) => void;
   /** The list changed (the header's count). */
   changed: () => void;
 }
 
+/** A reminder or a prompt, and the computer it runs on. */
+interface Task { on: Source; t: Json }
+
 let host: SchedulesHost;
-let tasks: Json[] | null = null;  // null: not loaded yet
+let tasks: Task[] | null = null;  // null: not loaded yet
 let error = "";
+let loading = 0;
 let root: HTMLElement | null = null;
 let refreshForm = () => {};  // the form's chat list again, as the chats stand now
 
@@ -29,24 +35,25 @@ export function setHost(h: SchedulesHost) {
   host = h;
 }
 
-const shown = (): Json[] => (tasks ?? []).filter((t) => t.kind !== "checkin");
+const shown = (): Task[] => (tasks ?? []).filter(({ t }) => t.kind !== "checkin");
 
 /** "2 reminders · 1 scheduled prompt", for the page's header. */
 export function summary(): string {
   const list = shown();
   if (!tasks) return "";
-  const r = list.filter((t) => t.kind === "reminder").length, p = list.length - r;
+  const r = list.filter(({ t }) => t.kind === "reminder").length, p = list.length - r;
   if (!list.length) return "Nothing coming up";
   return [r && `${r} reminder${r === 1 ? "" : "s"}`, p && `${p} scheduled prompt${p === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
 }
 
 export async function load() {
-  try {
-    tasks = await host.http("GET", "scheduled");
-    error = "";
-  } catch (e) {
-    error = String(e);
-  }
+  const mine = ++loading;
+  let no = "";
+  const lists = await Promise.all(host.sources().map((on) => on.http("GET", "scheduled").then((l: Json[]) => l.map((t) => ({ on, t })), (e) => { no = String(e); return null; })));
+  if (mine !== loading) return;
+  const came = lists.filter((l) => l !== null);
+  if (came.length) tasks = came.flat();  // (one that gave no answer just now has nothing in the list)
+  error = came.length ? "" : no || "No computer can be reached.";
   host.changed();
   redraw();
 }
@@ -85,8 +92,8 @@ export function draw(box: HTMLElement) {
     groups.append(empty);
     return;
   }
-  const order = (a: Json, b: Json) => Number(!a.enabled) - Number(!b.enabled) || (a.next_run ?? Infinity) - (b.next_run ?? Infinity);
-  const group = (title: string, items: Json[]) => {
+  const order = ({ t: a }: Task, { t: b }: Task) => Number(!a.enabled) - Number(!b.enabled) || (a.next_run ?? Infinity) - (b.next_run ?? Infinity);
+  const group = (title: string, items: Task[]) => {
     if (!items.length) return;
     const section = el("section", "sched-group");
     const head = el("div", "lane-head");
@@ -96,21 +103,21 @@ export function draw(box: HTMLElement) {
     section.append(head, rows);
     groups.append(section);
   };
-  group("Reminders", list.filter((t) => t.kind === "reminder"));
-  group("Scheduled prompts", list.filter((t) => t.kind !== "reminder"));
+  group("Reminders", list.filter(({ t }) => t.kind === "reminder"));
+  group("Scheduled prompts", list.filter(({ t }) => t.kind !== "reminder"));
   groups.append(el("p", "dim small sched-foot", "These run while Vision is on, by the clock of the computer it runs on. A prompt missed while that computer slept runs once when it wakes."));
 }
 
-function row(t: Json): HTMLElement {
+function row({ on, t }: Task): HTMLElement {
   const reminder = t.kind === "reminder";
   const r = el("div", "sched-row sched-item" + (t.enabled ? "" : " off"));
   r.dataset.id = t.id;
   const mark = el("span", "sched-mark");
   mark.append(icon(reminder ? "Bell" : "Clock", 15));
   const text = el("div", "sched-text");
-  const chat = t.chat ? host.chats().find((c) => c.chat === t.chat) : undefined;
+  const chat = t.chat ? host.chats(on.url).find((c) => c.chat === t.chat) : undefined;
   const where = reminder ? "" : chat ? `in “${chat.title || "a chat"}”` : "in a chat of its own";
-  const how = [reminder ? "Reminder" : "", repeatText(t), where].filter(Boolean).join(" · ");
+  const how = [reminder ? "Reminder" : "", repeatText(t), where, on.name].filter(Boolean).join(" · ");
   text.append(el("div", "sched-title", t.title || t.prompt), el("div", "dim small", how));
   if (t.enabled && t.next_run) text.append(el("div", "small sched-next", `Next ${nextText(t.next_run)}`));
   else text.append(el("div", "small sched-next dim", t.enabled || (t.repeat === "once" && t.last_run) ? "Done" : "Paused"));
@@ -118,20 +125,20 @@ function row(t: Json): HTMLElement {
   run.title = reminder ? "Send the reminder now" : "Run it now, whatever its schedule";
   run.onclick = async () => {
     try {
-      const res = await host.http("POST", `scheduled/${t.id}/run`);
-      if (res?.chat && !reminder) host.openChat(res.chat);
+      const res = await on.http("POST", `scheduled/${t.id}/run`);
+      if (res?.chat && !reminder) host.openChat(res.chat, on.url);
       await load();
     } catch (e) { host.toast(String(e)); }
   };
   const onoff = toggle(!!t.enabled, async (enabled) => {
-    try { await host.http("POST", "scheduled", undefined, { ...t, enabled }); await load(); } catch (e) { host.toast(String(e)); redraw(); }
+    try { await on.http("POST", "scheduled", undefined, { ...t, enabled }); await load(); } catch (e) { host.toast(String(e)); redraw(); }
   }, `sched:${t.id}`);
   onoff.setAttribute("aria-label", t.title || t.prompt);
   onoff.title = t.enabled ? "On: switch off to pause it" : "Paused: switch on to resume it";
   const cancel = el("button", "chip-btn bordered danger sched-cancel", "Cancel");
   cancel.title = t.repeat === "once" ? "Cancel it" : "Cancel it, and every time after";
   cancel.onclick = async () => {
-    try { await host.http("DELETE", `scheduled/${t.id}`); tasks = (tasks ?? []).filter((x) => x.id !== t.id); redraw(); host.changed(); await load(); }
+    try { await on.http("DELETE", `scheduled/${t.id}`); tasks = (tasks ?? []).filter((x) => x.t.id !== t.id); redraw(); host.changed(); await load(); }
     catch (e) { host.toast(String(e)); }
   };
   r.append(mark, text, run, onoff, cancel);
@@ -206,6 +213,9 @@ function newForm(): HTMLElement {
   time.type = "time";
   const soon = new Date(Date.now() + 3600 * 1000);
   time.value = `${String(soon.getHours()).padStart(2, "0")}:00`;
+  // Where there are several computers: the one that keeps it and, for a prompt, whose chat it is.
+  const where = el("select", "sched-on") as HTMLSelectElement;
+  where.setAttribute("aria-label", "Computer");
   const chat = el("select", "sched-chat") as HTMLSelectElement;
   const add = el("button", "primary sched-add", "Add") as HTMLButtonElement;
   add.type = "submit";
@@ -229,10 +239,18 @@ function newForm(): HTMLElement {
     }
   };
   let picked: string | null = null;  // the chat chosen here ("": one of its own); until then, the one last on screen
+  let on: Source;  // …as picked there; until then the one in use
+  const fillWhere = () => {
+    const all = host.sources(), was = where.value;
+    on = all.find((s) => s.url === was) ?? all[0];
+    where.replaceChildren(...all.map((s) => { const o = el("option", "", `on ${s.name}`) as HTMLOptionElement; o.value = s.url; return o; }));
+    if (on) where.value = on.url;
+    where.hidden = all.length < 2;
+  };
   const fillChats = () => {
     const was = picked ?? host.active() ?? "";
     chat.replaceChildren();
-    for (const c of host.chats()) {
+    for (const c of host.chats(on?.url ?? "")) {
       const o = el("option", "", `in ${c.title || "New chat"}`) as HTMLOptionElement;
       o.value = c.chat;
       chat.append(o);
@@ -247,10 +265,12 @@ function newForm(): HTMLElement {
     promptBtn.classList.toggle("on", kind === "task");
     words.placeholder = kind === "reminder" ? "Remind me to…" : "What should Vision do?";
     day.hidden = !["once", "weekly"].includes(repeat.value);
+    fillWhere();
     if (kind === "task") fillChats();
     chat.hidden = kind !== "task";
+    const back = on && !where.hidden ? `here, and on a phone that is paired with ${on.name}` : "a notification here and on your phone";
     hint.textContent = kind === "reminder"
-      ? "Comes back to you as it is: a notification here and on your phone."
+      ? `Comes back to you as it is: ${back}.`
       : chat.value ? "Sent to Vision as a message in that chat, which answers it." : "Vision opens a chat for it the first time it runs, and it keeps to that one.";
     add.disabled = !words.value.trim();
   };
@@ -258,6 +278,7 @@ function newForm(): HTMLElement {
   promptBtn.onclick = () => { kind = "task"; sync(); };
   repeat.onchange = () => { fillDays(); sync(); };
   chat.onchange = () => { picked = chat.value; sync(); };
+  where.onchange = () => { picked = null; sync(); };
   words.addEventListener("input", sync);
   fillDays();
   day.value = iso(soon);  // tomorrow, when the next hour is past midnight
@@ -276,9 +297,10 @@ function newForm(): HTMLElement {
     if (repeat.value === "once") body.date = day.value;
     if (repeat.value === "weekly") body.weekday = Number(day.value);
     if (kind === "task" && chat.value) body.chat = chat.value;
+    if (!on) { host.toast("No computer can be reached right now."); return; }
     add.disabled = true;
     try {
-      await host.http("POST", "scheduled", undefined, body);
+      await on.http("POST", "scheduled", undefined, body);
       words.value = "";
       await load();
     } catch (err) {
@@ -288,7 +310,7 @@ function newForm(): HTMLElement {
   };
 
   const line = el("div", "sched-when");
-  line.append(kinds, repeat, day, el("span", "dim small", "at"), time, chat, add);
+  line.append(kinds, repeat, day, el("span", "dim small", "at"), time, where, chat, add);
   box.append(words, line, hint);
   return box;
 }

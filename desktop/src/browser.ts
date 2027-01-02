@@ -23,7 +23,7 @@ const SIGNED_OUT = "vision-web-signed-out";
 function clearBrowser() {
   window.dispatchEvent(new Event("vision-web-signout"));
   sessionStorage.removeItem(CURRENT);
-  for (const key of ["unsent", "unread"]) localStorage.removeItem(key);
+  for (const key of ["unsent", "unread", "computers-seen"]) localStorage.removeItem(key);
 }
 
 function signedOut() {
@@ -37,6 +37,8 @@ export const version = () => serverVersion;
 export const currentComputer = () => current?.id ?? "";
 /** …and the address of a saved one, as the rest of the page knows it. */
 export const computerAt = (id: string) => computers.find((c) => c.id === id)?.url ?? "";
+/** …and back: the id of the one at this address. */
+export const idOf = (url: string) => computers.find((c) => c.url === url)?.id ?? "";
 const emit = (name: string, payload: any) => { for (const fn of listeners.get(name) ?? []) fn({ payload }); };
 
 export async function listen<T>(name: string, handler: (event: { payload: T }) => void): Promise<() => void> {
@@ -114,7 +116,8 @@ function connect() {
   if (!current) return;
   const mine = generation;
   const id = current.id;
-  emit("connection", { state: "connecting", detail: "" });
+  const computer_url = current.url;  // whose each frame is: the page may have gone on to another by the time it hears
+  emit("connection", { computer_url, state: "connecting", detail: "" });
   const url = new URL(`/web/ws/${encodeURIComponent(id)}`, location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = socket = new WebSocket(url);
@@ -128,11 +131,11 @@ function connect() {
       if (frame.machine) machines.set(id, frame.machine);
       connected = true;
       attempts = 0;
-      emit("connection", { state: "online", detail: "" });
+      emit("connection", { computer_url, state: "online", detail: "" });
       if (greeted) void lookForNewer();  // it was away: for an update, maybe
       greeted = true;
     }
-    emit("frame", frame);
+    emit("frame", { ...frame, computer_url });
   };
   ws.onclose = async (event) => {
     if (mine !== generation) return;
@@ -146,10 +149,10 @@ function connect() {
     }
     if (mine !== generation) return;
     if (event.code === 4401 || event.code === 4404) {
-      emit("connection", { state: "refused", detail: event.code === 4404 ? "That computer was removed. Choose another." : "That computer didn't accept the saved key. Pair it again." });
+      emit("connection", { computer_url, state: "refused", detail: event.code === 4404 ? "That computer was removed. Choose another." : "That computer didn't accept the saved key. Pair it again." });
       return;
     }
-    emit("connection", { state: "offline", detail: "Reconnecting…" });
+    emit("connection", { computer_url, state: "offline", detail: "Reconnecting…" });
     reconnect = window.setTimeout(() => { if (mine === generation) connect(); }, Math.min(1000 * 2 ** attempts++, 15000));
   };
 }
@@ -295,12 +298,14 @@ export async function invoke(command: string, args?: InvokeArgs, options?: Invok
       return computers.map((c) => ({ ...c, machine: machines.get(c.id) ?? "", current: c.id === current?.id }));
     case "resume": if (!current) return false; connect(); return true;
     case "pair": {
-      const added: Computer = await json("/web/computers", "POST", values);
+      const { stay, ...given } = values;
+      const added: Computer = await json("/web/computers", "POST", given);
+      if (stay && current && added.id !== current.id) { await refresh(); return added.url; }  // only saved, beside the one in use
       disconnect();
       current = added;
       sessionStorage.setItem(CURRENT, added.id);
       await refresh();
-      return null;
+      return added.url;
     }
     case "switch_computer": {
       const next = savedAt(values.url);

@@ -9,12 +9,10 @@ import * as shortcuts from "./settings/shortcuts";
 export interface TabHost {
   /** What a menu item of the app does, by its id (main.ts `act`). */
   act(action: string): void;
-  /** Put what an address names on screen. False when it isn't there (a chat closed since). */
-  go(place: string): boolean;
+  /** Put what an address names on screen, on the saved computer with this id. False when it isn't there (a chat closed since). */
+  go(place: string, computer: string): boolean;
   /** Whether what an address names can still be gone back to. */
-  stands(place: string): boolean;
-  /** Talk to the saved computer with this id. False when it isn't one, or it didn't work. */
-  switchTo(computer: string): Promise<boolean>;
+  stands(place: string, computer: string): boolean;
   /** Close what lies over the chat (a menu, a sheet, the drawer). False when nothing does. */
   closeTop(): boolean;
   toast(text: string): void;
@@ -22,8 +20,8 @@ export interface TabHost {
 
 // ---------------------------------------------------------------- the address (address.ts)
 
-/** The address of a chat on the computer this tab talks to, for another tab. */
-export const addressOf = (chat: string) => `${location.origin}/${write({ computer: currentComputer(), place: `chat/${chat}` })}`;
+/** The address of a chat on the saved computer with this id, for another tab. */
+export const addressOf = (chat: string, computer: string) => `${location.origin}/${write({ computer, place: `chat/${chat}` })}`;
 
 let host: TabHost;
 let asked = "";       // what the address names, until the computer has said hello
@@ -45,7 +43,10 @@ export function start(h: TabHost) {
   });
 }
 
-/** What the address asks for, once the computer's chats are in; "" when nothing. */
+/** What the address asks for, and hasn't had yet. */
+export const asks = (): string => asked;
+
+/** …to be shown now: the computer's chats are in. "" when nothing. */
 export function takeAsked(): string {
   const place = asked;
   asked = "";
@@ -55,12 +56,13 @@ export function takeAsked(): string {
 /** What shows next isn't somewhere the user went (a new chat got its first message): Back skips what it replaces. */
 export function replaceNext() { quiet = true; }
 
-/** This is on screen now, under this name. "" while there is nothing to show yet. */
-export function shows(place: string, name: string, unread: number) {
+/** This is on screen now, under this name. "" while there is nothing to show yet. `computer`: the id of the one it is on,
+ *  when that isn't the one this tab talks to. */
+export function shows(place: string, name: string, unread: number, computer = currentComputer()) {
   document.title = `${unread ? `(${unread}) ` : ""}${name ? `${name} · ` : ""}Vision`;
   if (!place || asked) return;
-  const now = { computer: currentComputer(), place };
-  const gone = at !== null && at.computer === now.computer && !host.stands(at.place);
+  const now = { computer, place };
+  const gone = at !== null && !host.stands(at.place, at.computer);
   if (at && write(at) === write(now)) { quiet = false; return; }
   if (quiet || gone) history.replaceState(null, "", write(now)); else history.pushState(null, "", write(now));
   at = now;
@@ -68,19 +70,14 @@ export function shows(place: string, name: string, unread: number) {
 }
 
 /** Back, Forward, or another of our addresses opened in this tab. */
-async function back() {
+function back() {
   const stay = () => { if (at) history.replaceState(null, "", write(at)); };
   // As on a phone: Back first closes what is open over the chat.
   if (at && host.closeTop()) { history.pushState(null, "", write(at)); return; }
   const a = read();
   if (!a) return stay();
   quiet = true;
-  if (a.computer !== currentComputer()) {
-    asked = a.place;
-    if (!(await host.switchTo(a.computer))) { asked = ""; quiet = false; stay(); }
-    return;
-  }
-  if (!host.go(a.place)) { quiet = false; stay(); }
+  if (!host.go(a.place, a.computer)) { quiet = false; stay(); }
 }
 
 // ---------------------------------------------------------------- several tabs, one notification
@@ -88,14 +85,15 @@ async function back() {
 const ASK_MS = 150, SAME_MS = 10000;  // (a tab in the background may run a second late)
 const tabs = "BroadcastChannel" in window ? new BroadcastChannel("vision-web") : null;
 if (tabs) tabs.onmessage = ({ data }) => {
-  if (data.looking === undefined || !document.hasFocus() || data.computer !== currentComputer()) return;
+  if (data.looking === undefined || !document.hasFocus()) return;  // (whichever computer it is on: its list has that chat too)
   tabs.postMessage({ here: data.looking });
 };
 
-/** Whether this tab is the one to tell of this: no other is being looked at, and none has told already. */
-export async function first(what: string): Promise<boolean> {
+/** Whether this tab is the one to tell of this, from the computer with this id: no other is being looked at, and none has
+ *  told already. */
+export async function first(what: string, computer: string): Promise<boolean> {
   if (await lookedAt()) return false;
-  const key = `${currentComputer()}\n${what}`;
+  const key = `${computer}\n${what}`;
   const claim = () => {
     let told: Record<string, number> = {};
     try { told = JSON.parse(localStorage.getItem("vision-web-told") ?? "{}") ?? {}; } catch { /* start over */ }
@@ -116,7 +114,7 @@ function lookedAt(): Promise<boolean> {
     const answer = ({ data }: MessageEvent) => { if (data.here === looking) end(true); };
     const end = (yes: boolean) => { tabs.removeEventListener("message", answer); resolve(yes); };
     tabs.addEventListener("message", answer);
-    tabs.postMessage({ looking, computer: currentComputer() });
+    tabs.postMessage({ looking });
     setTimeout(() => end(false), ASK_MS);
   });
 }

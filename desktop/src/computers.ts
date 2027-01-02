@@ -20,6 +20,11 @@ export async function read(): Promise<Computer[]> {
   return (known = all.map((c) => ({ ...c, machine: c.machine ?? "" })));
 }
 
+/** The window talks to the one at this address now. */
+export function nowAt(url: string) {
+  for (const c of known) c.current = c.url === url;
+}
+
 export const several = (): boolean => known.length > 1;
 /** Them, as they were last read. */
 export const saved = (): Computer[] => known;
@@ -28,12 +33,13 @@ export const saved = (): Computer[] => known;
 export const http = (url: string, method: string, path: string, query?: Json, body?: Json): Promise<any> =>
   invoke<any>("computer_http", { url, method, path, query: query ?? null, body: body ?? null }).catch((e) => { throw errorOf(e); });
 
-/** How a saved computer greets a window: its name, which install it is, its Conductor. Throws when it gives no answer soon. */
-export async function greet(url: string): Promise<Json> {
+/** How a saved computer greets a window: its name, which install it is, its Conductor, its chats (`rows`: only what a list
+ *  shows of them, from one that knows how). Throws when it gives no answer soon. */
+export async function greet(url: string, rows = false): Promise<Json> {
   let timer = 0;
   const late = new Promise<never>((_, no) => { timer = window.setTimeout(() => no(new Error("timed out")), GREET_MS); });
   try {
-    const said: Json = await Promise.race([http(url, "GET", "health"), late]);
+    const said: Json = await Promise.race([http(url, "GET", "health", rows ? { rows: "1" } : undefined), late]);
     const c = known.find((k) => k.url === url);
     if (c) c.machine = said.machine || c.machine;
     if (said.name) says.set(url, said.name);
@@ -43,8 +49,15 @@ export async function greet(url: string): Promise<Json> {
 
 /** What the computer at this address calls itself. "" while it hasn't said. */
 export const ownName = (url: string): string => says.get(url) ?? "";
+/** …as it was kept from an earlier run, until it says so again. */
+export function called(url: string, name: string) { if (name && !says.has(url)) says.set(url, name); }
 /** What a saved computer goes by: the name given it here, else its own. "" while it hasn't said that either. */
 export const nameOf = (c: Computer): string => c.name || ownName(c.url);
+
+/** What one is called while it hasn't said: the host in its address, and on a tailnet only the computer's own part of it. */
+export function hostName(url: string): string {
+  try { const host = new URL(url).hostname; return host.endsWith(".ts.net") ? host.split(".")[0] : host; } catch { return ""; }
+}
 
 /** Learn which install answers at the addresses that haven't said yet, and what it is called. Those that are off stay unknown. */
 export async function meet(): Promise<void> {
