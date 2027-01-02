@@ -190,10 +190,10 @@ row in the desktop app's sidebar (`pin {chat, pinned}`). The server keeps the pi
 same; closing a chat drops its pin.
 A chat names itself after what it is about. Until it has a subject its first message stands in; after a reply a
 small quick model (Haiku, or the smallest of whichever provider is on, the chat's own asked first) writes a few
-words with the telling one first, since a phone's list shows about twenty characters: "Betroom stats bug". A
+plain words saying what you came for, going by your messages more than the replies: "Free up C drive". A
 chat that has only said hello is not named "Hello": it is asked about again after its next turns. A few turns
 after the title is written the chat is looked at once more, in case it turned out to be about something else,
-and then the title stays. An answer that is no title (too long, a question, a greeting) is thrown away. Chat
+and then the title stays. An answer that is no title (too long, a question, a greeting) is asked for once more, then dropped. Chat
 history shows the same title. A chat opened with a name (a scheduled task's, a project's, an edit's) keeps it,
 and `[remote] titles = false` turns the naming off.
 To rename a chat in the desktop app, double-click its row in the sidebar or its title above the chat; Return
