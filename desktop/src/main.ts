@@ -1423,7 +1423,7 @@ function drawTranscript(jump: boolean) {
   const pinned = jump || stuck || greeted;
   const typing = box.contains(document.activeElement) ? document.activeElement as HTMLElement : null; // a message being edited
   const held = conductor.holdFocus();  // …or an answer on a card, whose reply may be drawn afresh
-  box.replaceChildren();
+  const nodes: HTMLElement[] = [];  // what the transcript should hold, in order; put in place below
   const list = active ? transcripts.get(active) ?? [] : [];
   const actions = msgActions();
   const before = active ? drawnCount.get(active) : undefined;
@@ -1441,11 +1441,16 @@ function drawTranscript(jump: boolean) {
       node.classList.add("enter");
       node.addEventListener("animationend", () => node!.classList.remove("enter"), { once: true });
     }
-    box.append(node);
+    nodes.push(node);
   });
   const greets = !!active && conductor.is(active) && transcripts.has(active) && !list.length;
-  if (greets) box.append(helloFor(active!));
-  else if (active && conductor.is(active) && conductor.homeAway() && !transcripts.has(active)) box.append(conductor.unreachable());
+  if (greets) nodes.push(helloFor(active!));
+  else if (active && conductor.is(active) && conductor.homeAway() && !transcripts.has(active)) nodes.push(conductor.unreachable());
+  // Only what changed is moved: while a reply streams this runs every frame, and taking every bubble out and
+  // putting it back made the webview lay the whole chat out again each time (a long chat fell to a few fps).
+  const kids = box.children;
+  nodes.forEach((n, i) => { if (kids[i] !== n) box.insertBefore(n, kids[i] ?? null); });
+  while (kids.length > nodes.length) kids[kids.length - 1].remove();
   if (conductor.on()) { conductor.refreshCards(); activity.place(); }
   drawQueued();
   drawWorking();

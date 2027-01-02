@@ -1253,6 +1253,34 @@
       { check: "and goes on from there", fn: () => document.querySelector(".msg.streaming")?.textContent.includes("Still clipped") },
     ]; })() },
 
+    // A streaming reply is drawn again on every frame: the bubbles above it stay put rather than being taken out
+    // and put back (that re-laid out the whole chat each frame), and its finished blocks keep their nodes.
+    "streaming-keeps": { ...base, steps: (() => {
+      let removed = 0, first = null, keptPre = null;
+      return [
+      { wait: 200, frame: { type: "chat", ...CHATS[0], busy: true } },
+      { run: () => {
+        first = document.querySelector("#transcript > .msg");
+        new MutationObserver((records) => {
+          for (const r of records) for (const n of r.removedNodes) {
+            if (n.nodeType === 1 && !n.classList.contains("streaming") && !n.classList.contains("queued-wrap")) removed++;
+          }
+        }).observe(document.querySelector("#transcript"), { childList: true });
+      } },
+      { frame: { type: "start", chat: "c1", text: "explain the fix again" } },
+      { frame: { type: "delta", chat: "c1", text: "First, the cause:\n\n```python\nif age < 60:\n" } },
+      { frame: { type: "delta", chat: "c1", text: "    continue\n```\n\n" } },
+      { wait: 400, check: "a finished code block in a streaming reply is coloured", fn: () => {
+        keptPre = document.querySelector(".msg.streaming pre");
+        return !!keptPre?.querySelector("[class^=hljs-]");
+      } },
+      { frame: { type: "delta", chat: "c1", text: "- one\n- two" } },
+      { wait: 400, check: "and keeps its nodes while more streams in", fn: () =>
+        document.querySelector(".msg.streaming")?.textContent.includes("two") && document.querySelector(".msg.streaming pre") === keptPre },
+      { check: "the bubbles above a streaming reply are never taken out", fn: () =>
+        removed === 0 && !!first?.isConnected && document.querySelector("#transcript > .msg") === first },
+    ]; })() },
+
     question: { ...base, steps: [
       { wait: 200, frame: { type: "chat", ...CHATS[0], busy: true, waiting: true } },
       { frame: { type: "start", chat: "c1", text: "commit it" } },
