@@ -33,6 +33,8 @@ struct SettingsView: View {
                     }
                 }
 
+                TranscriptionSection()
+
                 UpdateSection()
 
                 Section {
@@ -2450,6 +2452,32 @@ private struct ChoiceGlass: ViewModifier {
             content
                 .background(.regularMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
+        }
+    }
+}
+
+/// What turns dictation into words: the computer's Whisper, or this iPhone. Kept on the phone, for every computer.
+/// Left out where the phone can't do it, unless it is what's picked.
+private struct TranscriptionSection: View {
+    @AppStorage(DictationEngine.key) private var engine = DictationEngine.whisper
+    @State private var canListen = PhoneSpeech.canListen
+
+    var body: some View {
+        if canListen || engine == .iphone {
+            Section {
+                Picker(selection: $engine) {
+                    Text("Whisper").tag(DictationEngine.whisper)
+                    Text("This iPhone").tag(DictationEngine.iphone)
+                } label: {
+                    SettingsLabel("Transcription", systemImage: "mic", tint: .orange)
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("transcription")
+            } footer: {
+                Text(engine == .iphone
+                     ? "Dictation is transcribed on this iPhone, and the recording never leaves it. Calls with your computer still use Whisper."
+                     : "Whisper transcribes dictation on the connected computer.")
+            }
         }
     }
 }

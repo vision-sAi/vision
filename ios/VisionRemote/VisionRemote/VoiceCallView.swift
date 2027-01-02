@@ -684,7 +684,7 @@ final class VoiceCall: ObservableObject {
 /// desktop (mic.ts): what was said since the last pause goes to the computer's Whisper over and over, each answer
 /// taking the last one's place, and at a pause that stretch is worked out once more for good and the next begins, so a
 /// long dictation stays as quick as a short one. Without a GPU there (409) the words come a phrase at a time. In a
-/// phone chat the phone's own recogniser does the same.
+/// phone chat, or with This iPhone picked in Settings, the phone's own recogniser does the same.
 @MainActor
 final class Dictation: ObservableObject {
     enum State: Equatable { case idle, recording, transcribing }
@@ -737,9 +737,17 @@ final class Dictation: ObservableObject {
             client.toast = "The microphone is off for Vision. Turn it on in Settings."
             return
         }
-        if client.onPhone, !(await PhoneSpeech.requestPermission()) {
-            client.toast = "Speech recognition is off for Vision. Turn it on in Settings."
-            return
+        let onPhone = client.onPhone || DictationEngine.picked == .iphone
+        if onPhone {
+            // Said, never quietly sent to the computer instead: the phone was picked.
+            guard PhoneSpeech.canListen else {
+                client.toast = "This iPhone can't transcribe your language offline."
+                return
+            }
+            guard await PhoneSpeech.requestPermission() else {
+                client.toast = "Speech recognition is off for Vision. Turn it on in Settings."
+                return
+            }
         }
         guard mine == run, !client.inCall else { return }   // left meanwhile
         let mic = DictationMic()
@@ -771,7 +779,7 @@ final class Dictation: ObservableObject {
         state = .recording
         started = Date()
         UIApplication.shared.isIdleTimerDisabled = true   // read as it's written, with no touch to keep the screen on
-        Task { await write(mine, client: client) }
+        Task { await write(mine, client: client, onPhone: onPhone) }
     }
 
     /// ✓: no more listening; the last words are worked out.
@@ -855,8 +863,7 @@ final class Dictation: ObservableObject {
     }
 
     /// Turns what is heard into words in the message until the dictation ends, one request at a time.
-    private func write(_ mine: Int, client: VisionClient) async {
-        let onPhone = client.onPhone
+    private func write(_ mine: Int, client: VisionClient, onPhone: Bool) async {
         if !onPhone {
             // A blink of silence first: it loads Whisper if it isn't loaded, and says at once if there will be no words.
             let slow = Task { [weak self] in

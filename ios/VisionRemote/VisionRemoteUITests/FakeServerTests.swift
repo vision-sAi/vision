@@ -442,6 +442,71 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "Buy milk")
     }
 
+    /// Settings › Transcription: Whisper until This iPhone is picked, and the pick is there on the next launch.
+    func testTranscriptionIsPickedInSettings() throws {
+        try call("_scene", ["chats": [], "voice_on": true])
+        var app = launch(["--no-push", "--open", "settings"])
+        guard app.buttons["transcription"].waitForExistence(timeout: 10) else { throw XCTSkip("no on-device speech recognition here") }
+        if text(app, containing: "never leaves it").exists {   // left so by a run that was cut off
+            app.buttons["transcription"].tap()
+            app.buttons["Whisper"].tap()
+        }
+        XCTAssertTrue(text(app, containing: "on the connected computer").waitForExistence(timeout: 5))
+        shoot(app, "transcription-whisper")
+        app.buttons["transcription"].tap()
+        app.buttons["This iPhone"].tap()
+        XCTAssertTrue(text(app, containing: "never leaves it").waitForExistence(timeout: 5))
+        shoot(app, "transcription-iphone")
+        Thread.sleep(forTimeInterval: 1)
+        app.terminate()
+        app = launch(["--no-push", "--open", "settings"])
+        XCTAssertTrue(text(app, containing: "never leaves it").waitForExistence(timeout: 10), "kept over a launch")
+        app.buttons["transcription"].tap()
+        app.buttons["Whisper"].tap()   // the other dictation tests are Whisper's
+        XCTAssertTrue(text(app, containing: "on the connected computer").waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+    }
+
+    /// With This iPhone picked, dictation in a computer's chat sends it no sound, and works with its voice off.
+    /// With TEST_RUNNER_VISION_SPEECH=<16 kHz mono WAV of "buy milk and bread"> the words are checked too.
+    func testDictationIsTranscribedOnThePhoneWhenPicked() throws {
+        let chat = "t-\(UUID().uuidString)"
+        try call("_scene", ["chats": [["chat": chat, "title": "Engine", "busy": false, "history_id": "h1"]],
+                            "history": [chat: [["role": "user", "text": "Hi"], ["role": "assistant", "text": "Hello."]]],
+                            "voice_on": false, "transcribe": true, "heard": "from the computer"])
+        let speech = ProcessInfo.processInfo.environment["VISION_SPEECH"]
+        let app = launch(["--no-push", "-dictationEngine", "iphone"] + (speech.map { ["--mic-file", $0] } ?? ["--no-mic"]))
+        let input = app.textViews["messageInput"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Dictate"].firstMatch.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1.5)   // the composer settled
+        app.buttons.matching(identifier: "Dictate").allElementsBoundByIndex.first?.tap()
+        // The simulator has no speech model to recognise with, and the app then says so and stops: fine, as long as the
+        // sound doesn't go to the computer instead.
+        let refused = text(app, containing: "Failed to initialize recognizer")
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        var listened = false
+        let end = Date().addingTimeInterval(10)
+        while !refused.exists, Date() < end {
+            let allow = board.alerts.buttons["Allow"].firstMatch   // the microphone, then speech recognition
+            if allow.exists { allow.tap() }
+            if app.buttons["Done dictating"].exists { listened = true }
+        }
+        shoot(app, "transcription-dictating")
+        let noModel = refused.exists
+        XCTAssertTrue(listened || noModel, "the microphone never opened")
+        if app.buttons["Done dictating"].exists {
+            app.buttons["Done dictating"].tap()
+            XCTAssertTrue(app.buttons["Done dictating"].waitForNonExistence(timeout: 15))
+            Thread.sleep(forTimeInterval: 1)
+        }
+        XCTAssertTrue(try sent("_transcribe").isEmpty, "no sound goes to the computer")
+        if speech != nil, !noModel {
+            let heard = input.value as? String ?? ""
+            XCTAssertTrue(heard.lowercased().contains("milk"), "heard “\(heard)”")
+        }
+    }
+
     /// After a model or effort switch the machine says so just before the next turn starts, after the phone has
     /// already put the message up: the message stays one bubble, under the note and above its reply.
     func testAMessageSentAfterAnEffortSwitchShowsOnce() throws {
