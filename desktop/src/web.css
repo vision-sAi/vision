@@ -39,6 +39,8 @@
   :root[data-platform="web"] .composer :is(.bar-left, #model) { opacity: 1; }
   :root[data-platform="web"] .menu-key { display: none; }  /* no keys to press */
   :root[data-platform="web"] .chat-head .icon-btn, :root[data-platform="web"] .side-top .icon-btn, :root[data-platform="web"] .side-foot .icon-btn { width: 38px; height: 38px; }
+  :root[data-platform="web"] .pc-row, :root[data-platform="web"] .place-menu .menu-item, :root[data-platform="web"] .run-chip { min-height: 44px; }
+  :root[data-platform="web"] .run-chip { border-radius: 22px; }
 }
 
 /* ---------------------------------------------------------------- a phone: one thing at a time */
@@ -73,6 +75,7 @@
   :root[data-platform="web"].typing .dock { padding-bottom: 8px; }
   :root[data-platform="web"] .bar-left { gap: 2px; }
   :root[data-platform="web"] .folder-chip [data-icon="ChevronDown"] { display: none; }
+  :root[data-platform="web"] .folder-chip.placed [data-icon="Folder"] { display: none; }  /* "laptop / vision" says it in less room */
   :root[data-platform="web"] .bar-left:has(#mode:not([hidden])) #context { display: none; }
   :root[data-platform="web"] .find-bar { left: 10px; right: 10px; }
   :root[data-platform="web"] .find-input { flex: 1; min-width: 0; }

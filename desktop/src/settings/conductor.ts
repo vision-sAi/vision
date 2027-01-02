@@ -45,10 +45,10 @@ export const page: Page = {
     shown = now();
     if (LEVELS.some((l) => l.value === shown)) body.append(updates(host));
     if (host.other) {
-      // Linking is done from the computer this window talks to: it is that one's Conductor the window hears from.
+      // Linking is done from the computer this window talks to: it is that one's Conductor the window hears from. So it goes
+      // over to this one, until Settings is closed.
       const on = host.conductorOn(), name = host.machine();
-      body.append(section("Computers it works on", setRow(on.length ? on.join(", ") : `Only ${name}`, `Connect to ${name} to change these.`,
-        button(`Connect to ${name}`, () => void host.connect?.()))));
+      body.append(section("Computers it works on", setRow(on.length ? on.join(", ") : `Only ${name}`, "", button("Change…", () => void host.connect?.()))));
       return;
     }
     const all = await host.computers().catch(() => []);

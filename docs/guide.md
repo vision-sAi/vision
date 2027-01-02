@@ -1075,12 +1075,23 @@ chat you pick, or into one of its own, once on a day this week, every day, on we
 has a prompt to run shows when that is next in its row and at the top of the chat. A scout's own schedule stays
 with the scout (Edit scout).
 
+**Several computers in the desktop app and the browser** are one window. The sidebar holds the chats of all of them, the
+latest first, each with the computer it runs on, and a click opens any of them: nothing has to be switched first. What a
+chat on another computer is doing shows in its row, and its finished replies, questions and reminders reach you as the
+others do. **Coming up**, **All activity** and **History** cover every computer too. Computers whose Conductors aren't
+linked have a Conductor row each.
+
+A new chat's folder button says where it will run ("laptop / vision-ios"): its menu picks the computer, then a folder there.
+At the foot of the sidebar is the list of computers with how each stands, and **+** adds one. A click on one opens its
+settings; more than four fold. Chats on a computer that is off stay in the list, by the titles the window last saw, and
+open as soon as it is back; until then the page says when it was last seen. The window holds one connection, to the
+computer whose chat is open, and looks in on the others every few seconds (`GET /health?rows=1`, only what a list shows).
+
 **Settings in the desktop app and the browser** is a page over the whole window; Esc, or Back to chats, returns to the
 chat. Its list has two parts. *This app* is what the window you look at keeps for itself: how it looks, notifications,
 shortcuts, the computers it knows, updates. *Settings for* is what a computer keeps, for every app that uses it: new
 chats, Conductor, the voice, memory, permissions and accounts. With more than one computer paired, the menu there picks
-which one those pages are about. That doesn't move the window or its chats to it, and a computer that is off is listed
-as offline. What only works at the computer itself, signing in to an account or hearing its voice, isn't offered for
+which one those pages are about, and a computer that is off is listed as offline. What only works at the computer itself, signing in to an account or hearing its voice, isn't offered for
 another one.
 
 Search settings (Ctrl+F or ⌘F while Settings is open) looks through every page at once, and what it finds can be changed

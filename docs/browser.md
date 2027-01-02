@@ -6,12 +6,12 @@ the desktop app. A laptop or desktop can host it; Docker and a dedicated server 
 ## Your existing Vision installation
 
 Start `vision serve`, then open `http://localhost:8765` on that computer. Sign in with the key or the
-pairing code from `vision pair`. The computer hosting the website is already in the machine picker.
+pairing code from `vision pair`. The computer hosting the website is already in the list of computers.
 
-To connect to another computer, open **Settings > Computers > Add a computer** and paste the pairing
-code from `vision pair` there. Saved computers appear in the sidebar's computer menu. Each tab can use
-a different computer, and remembers its choice when refreshed. Chats and agents run on the selected
-computer and continue after the browser closes.
+To add another computer, press **+** beside **Computers** at the foot of the sidebar and paste the pairing
+code from `vision pair` there. The chats of every computer are then in one list, and a click opens any of them.
+A new chat's folder button picks the computer it runs on. Each tab can have a chat on a different computer open,
+and finds it again when refreshed. Chats and agents run on their own computer and continue after the browser closes.
 
 Every chat has its own address, so a refresh, the back button and a bookmark find it again, and Ctrl-click (⌘ on a
 Mac) or the middle button opens one in another tab. The address works only for whoever is signed in, and holds no key.
@@ -91,7 +91,7 @@ addresses, and the website uses the one that answers.
 Chat, history, model and effort selection, approvals, agents, schedules, settings, file uploads,
 images, audio playback, dictation and voice mode use the same interface and protocol as the desktop
 app. So does having one Conductor for all your computers: **Settings > Computers** links two saved ones, and the
-website passes the key of the one to the other. File links download from the selected computer; that computer needs a Vision version with the
+website passes the key of the one to the other. File links download from the computer the chat is on; that computer needs a Vision version with the
 `/file` endpoint. Voice recognition and speech synthesis require voice support on that computer.
 
 A chat's live preview (the site it is working on, beside the chat: see the guide) shows in the browser when the website
@@ -105,7 +105,7 @@ something new.
 Keyboard shortcuts are the desktop app's, except where the browser keeps a key for itself: a new chat is
 Ctrl+Shift+O (⌘⇧O on a Mac), and zooming is the browser's own. **Settings > Shortcuts** lists them.
 
-When a newer Vision is out for the selected computer, **Update** in the notice or in **Settings > About** has that
+When a newer Vision is out for the computer whose chat is open, **Update** in the notice or in **Settings > About** has that
 computer install it. It restarts once every reply has finished, and the page reconnects. Where Vision runs from a
 source checkout, the command to run there is shown instead. The standalone website is updated where it is hosted.
 

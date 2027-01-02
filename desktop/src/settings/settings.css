@@ -262,6 +262,9 @@ input.select { padding-right: 11px; background-image: none; cursor: text; font-v
 .set-name:hover:not(:disabled) { border-color: var(--edge); }
 .set-name:focus { border-color: var(--edge); background: var(--field); }
 .set-current { display: inline-flex; align-items: center; gap: 7px; height: 36px; color: var(--dim); font-size: 13.5px; font-weight: 550; }
+/* The one the sidebar's list was clicked for. */
+.set-pointed { border-radius: 12px; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent); }
+.set-pointed::before, .set-pointed + .set-row::before { opacity: 0; }
 .set-add { animation: set-add-in 0.22s ease-out; }
 @keyframes set-add-in { from { opacity: 0; transform: translateY(-4px); } }
 .set-add-foot > div:first-child { flex: 1; min-width: 0; }

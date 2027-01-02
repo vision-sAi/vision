@@ -1,8 +1,8 @@
-// The All activity board: the chats' own agents (vision/crew.py) by what they need, the scheduled tasks, and
-// when this computer slept; and an agent's own page, opened from its chat. main.ts owns the connection and
+// The All activity board: the chats' own agents (vision/crew.py) by what they need, the scheduled tasks, of every computer
+// that can be reached, and when this computer slept; and an agent's own page, opened from its chat. main.ts owns the connection and
 // hands frames in (onCrew, onScheduled, onSlept); this module keeps what it is told and draws it.
 
-import { mergeAgent } from "./http";
+import { type Source, mergeAgent } from "./http";
 import { icon } from "./icons";
 import { isDesktop } from "./platform";
 import { Json, el, markdown } from "./render";
@@ -13,8 +13,13 @@ export interface AgentsHost {
   origin: () => [string, string | null];
   http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
   toast: (text: string) => void;
+  /** The chats of the computer this window talks to. */
   chats: () => Json[];
-  openChat: (chat: string) => void;
+  /** …and of every one that can be reached: whose each is, and what that goes by ("" when there is only the one). */
+  board: () => { url: string; name: string; c: Json }[];
+  /** Those computers, and how each is asked. */
+  sources: () => Source[];
+  openChat: (chat: string, url?: string) => void;
   /** The name of the computer this window talks to, "" when that is this very one. */
   connected: () => string;
   /** The board's counts changed (the sidebar badge). */
@@ -22,7 +27,7 @@ export interface AgentsHost {
 }
 
 let host: AgentsHost;
-let scheduled: Json[] = [];
+let scheduled: { on: Source; task: Json }[] = [];
 let asleep: { from: number; to: number }[] = [];
 let root: HTMLElement | null = null; // where the board is drawn while it is on screen
 
@@ -42,9 +47,8 @@ export async function loadAll() {
 let latestSchedule = 0; // also refreshed on its own by onScheduled
 async function loadScheduled() {
   const load = ++latestSchedule;
-  let list: Json[];
-  try { list = await host.http("GET", "scheduled"); } catch { list = []; }
-  if (load === latestSchedule) scheduled = list.filter((t) => t.kind !== "checkin");  // (checkin: an older server's)
+  const lists = await Promise.all(host.sources().map((on) => on.http("GET", "scheduled").then((l: Json[]) => l.map((task) => ({ on, task })), () => [])));
+  if (load === latestSchedule) scheduled = lists.flat().filter(({ task }) => task.kind !== "checkin");  // (checkin: an older server's)
 }
 
 export async function onScheduled() {
@@ -65,7 +69,7 @@ export function onSlept(gap: { from: number; to: number }) {
 /** One count everywhere (the sidebar, this badge, the tray): work to review, and what's running. */
 export function counts(): { working: number; review: number } {
   let working = 0, review = 0;
-  for (const c of host.chats()) for (const a of c.crew ?? []) {
+  for (const { c } of host.board()) for (const a of c.crew ?? []) {
     if (mergeable(a)) review++;
     else if (a.state === "working") working++;
   }
@@ -125,7 +129,7 @@ export function draw(box: HTMLElement) {
   if (banner) lanes.append(banner);
 
   // Three lanes, always in the same places once anything runs; the dot by each title says its kind.
-  const crew = host.chats().flatMap((c) => (c.crew ?? []).map((a: Json) => ({ chat: c, a })));
+  const crew = host.board().flatMap((b) => ((b.c.crew ?? []) as Json[]).map((a) => ({ ...b, a })));
   const lane = (title: string, tone: string, empty: string, own: (a: Json) => boolean) => {
     const section = el("section", `lane tone-${tone}`);
     const head = el("div", "lane-head");
@@ -133,7 +137,7 @@ export function draw(box: HTMLElement) {
     head.append(el("h3", "", title), el("span", "lane-count", String(mine.length)));
     section.append(head);
     const grid = el("div", "thread-grid");
-    for (const x of mine) grid.append(crewCard(x.chat, x.a));
+    for (const x of mine) grid.append(crewCard(x.c, x.a, x.url, x.name));
     if (!mine.length) grid.append(el("p", "dim small lane-empty", empty));
     section.append(grid);
     lanes.append(section);
@@ -173,16 +177,16 @@ export function sleepBanner(brief = false, who = "This computer", dismissed = re
 }
 
 /** A chat's own agent on the board: it opens its chat, where its row is. */
-function crewCard(c: Json, a: Json): HTMLElement {
+function crewCard(c: Json, a: Json, url: string, on: string): HTMLElement {
   const tone = a.state === "failed" ? "ask" : mergeable(a) ? "ready" : a.state === "working" ? "busy" : "idle";
   const card = el("button", `thread-card tone-${tone}`);
   const top = el("div", "thread-top");
   top.append(el("span", "thread-when dim small", ago(a.updated ?? 0)));
   const where = el("div", "thread-project dim small");
-  where.append(icon("MessageSquare", 12), document.createTextNode(c.title || "Chat"));
+  where.append(icon("MessageSquare", 12), document.createTextNode([c.title || "Chat", on].filter(Boolean).join(" · ")));
   card.append(top, el("div", "thread-title", a.title || "Agent"),
     el("div", "thread-line", a.state === "working" ? crewWaits(a) || a.activity || "Working" : a.error || a.summary || (a.merged ? "Merged" : "Finished")), where);
-  card.onclick = () => host.openChat(c.chat);
+  card.onclick = () => host.openChat(c.chat, url);
   return card;
 }
 
@@ -196,22 +200,22 @@ function scheduledSection(): HTMLElement {
     return section;
   }
   const list = el("div", "sched-list");
-  for (const task of [...scheduled].sort((a, b) => (a.next_run ?? Infinity) - (b.next_run ?? Infinity))) {
+  for (const { on, task } of [...scheduled].sort((a, b) => (a.task.next_run ?? Infinity) - (b.task.next_run ?? Infinity))) {
     const row = el("div", "sched-row" + (task.enabled ? "" : " off"));
     const text = el("div", "sched-text");
     const title = el("div", "sched-title");
     title.append(el("span", "", task.title || task.prompt));
     if (task.kind === "reminder") title.append(el("span", "badge", "reminder"));
-    text.append(title, el("div", "dim small", whenOf(task)));
+    text.append(title, el("div", "dim small", [whenOf(task), on.name].filter(Boolean).join(" · ")));
     const run = el("button", "chip-btn bordered", "Run now");
     run.onclick = async () => {
       try {
-        const r = await host.http("POST", `scheduled/${task.id}/run`);
-        if (r.chat) host.openChat(r.chat);
+        const r = await on.http("POST", `scheduled/${task.id}/run`);
+        if (r.chat) host.openChat(r.chat, on.url);
       } catch (e) { host.toast(String(e)); }
     };
     const onoff = toggle(!!task.enabled, async (enabled) => {
-      try { await host.http("POST", "scheduled", undefined, { ...task, enabled }); } catch (e) { host.toast(String(e)); }
+      try { await on.http("POST", "scheduled", undefined, { ...task, enabled }); } catch (e) { host.toast(String(e)); }
       await onScheduled();
     });
     onoff.setAttribute("aria-label", task.title || task.prompt);
@@ -219,7 +223,7 @@ function scheduledSection(): HTMLElement {
     del.append(icon("Trash2", 14));
     del.title = "Delete";
     del.onclick = async () => {
-      try { await host.http("DELETE", `scheduled/${task.id}`); await onScheduled(); } catch (e) { host.toast(String(e)); }
+      try { await on.http("DELETE", `scheduled/${task.id}`); await onScheduled(); } catch (e) { host.toast(String(e)); }
     };
     row.append(icon(task.kind === "reminder" ? "Bell" : "Clock", 15), text, ...(task.kind === "reminder" ? [] : [run]), onoff, del);
     list.append(row);

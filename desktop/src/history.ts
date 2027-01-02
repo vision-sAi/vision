@@ -1,28 +1,33 @@
-// The History sheet: every earlier conversation on the computer, with any provider, newest first under Today /
+// The History sheet: every earlier conversation on every computer that can be reached, with any provider, newest first under Today /
 // Yesterday / … headings, as the phone's Conversations sheet has them (GET /sessions). Picking one opens it as
 // its own chat (a `resume`), or switches to the chat that already has it. Its search box filters the titles and,
 // a moment later, asks the server what was said in the open chats (GET /search). main.ts opens it.
 
+import type { Source } from "./http";
 import { icon } from "./icons";
 import { Json, el } from "./render";
 import { providerTint, providerTitle } from "./usage";
 
 export interface HistoryHost {
-  http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
-  /** Open an earlier conversation as a chat of its own. */
-  resume: (id: string, provider: string) => void;
+  /** The computers that can be reached, and how each is asked. */
+  sources: () => Source[];
+  /** Open an earlier conversation as a chat of its own, on the computer it was had on. */
+  resume: (url: string, id: string, provider: string) => void;
   /** Show an open chat, with the newest message holding `query` in view ("" for none). */
-  openHit: (chat: string, query: string) => void;
+  openHit: (url: string, chat: string, query: string) => void;
   /** An open chat's title (null: it isn't open). */
-  title: (chat: string) => string | null;
+  title: (url: string, chat: string) => string | null;
 }
 
+/** One of them or a search hit, and the computer it is on. */
+interface Found { on: Source; r: Json }
+
 let host: HistoryHost;
-let rows: Json[] | null = null;   // the last GET /sessions; kept between openings so the sheet fills at once
+let rows: Found[] | null = null;  // the last GET /sessions; kept between openings so the sheet fills at once
 let error = "";
 let filter = "";                  // "" = every provider
 let query = "";
-let hits: { query: string; list: Json[] } = { query: "", list: [] }; // the server's answer for `query`
+let hits: { query: string; list: Found[] } = { query: "", list: [] }; // the server's answer for `query`
 let searchTimer = 0;
 let body: HTMLElement | null = null;
 
@@ -62,14 +67,18 @@ export function open() {
   void load();
 }
 
+/** Ask each computer, and merge what comes: a slow one's are added when it answers. */
 async function load() {
-  try {
-    rows = await host.http("GET", "sessions");
-    error = "";
-  } catch (e) {
-    error = String(e);  // the last list, if any, stays on screen
-  }
-  draw();
+  const all = host.sources(), got = new Map<string, Found[]>(), had = rows;
+  let no = "";
+  await Promise.all(all.map(async (on) => {
+    try { got.set(on.url, ((await on.http("GET", "sessions")) as Json[]).map((r) => ({ on, r }))); } catch (e) { no = String(e); return; }
+    // (until one has answered, what it said the last time the sheet was open stands)
+    rows = all.flatMap((s) => got.get(s.url) ?? (had ?? []).filter((f) => f.on.url === s.url)).sort((a, b) => (b.r.updated ?? 0) - (a.r.updated ?? 0));
+    draw();
+  }));
+  error = got.size ? "" : no || "No computer can be reached.";  // the last list, if any, stays on screen
+  if (!got.size) draw();
 }
 
 function onSearch(value: string) {
@@ -79,10 +88,9 @@ function onSearch(value: string) {
   if (query.length < 2) { hits = { query: "", list: [] }; return; }
   const asked = query;
   searchTimer = window.setTimeout(async () => {
-    try {
-      const list: Json[] = await host.http("GET", "search", { q: asked });
-      if (query === asked) { hits = { query: asked, list }; draw(); }
-    } catch { /* an older Vision has no /search: titles still filter */ }
+    // (an older Vision has no /search: titles still filter)
+    const lists = await Promise.all(host.sources().map((on) => on.http("GET", "search", { q: asked }).then((l: Json[]) => l.map((r) => ({ on, r })), () => [])));
+    if (query === asked) { hits = { query: asked, list: lists.flat() }; draw(); }
   }, 220);
 }
 
@@ -93,11 +101,11 @@ function draw() {
   const box = body;
   const scroll = box.scrollTop;
   box.replaceChildren();
-  const providers = [...new Set((rows ?? []).map((r) => r.provider).filter(Boolean))];
+  const providers = [...new Set((rows ?? []).map(({ r }) => r.provider as string).filter(Boolean))];
   if (providers.length > 1) box.append(chips(providers));
 
   // The words said in open chats, above the titles: what a search is usually after.
-  const said = query && hits.query === query ? hits.list.filter((h) => h.role !== "title" && host.title(h.chat) !== null) : [];
+  const said = query && hits.query === query ? hits.list.filter(({ on, r }) => r.role !== "title" && host.title(on.url, r.chat) !== null) : [];
   if (said.length) box.append(group("In open chats", said.map(hitRow)));
 
   if (!rows) {
@@ -120,15 +128,15 @@ function draw() {
     return;
   }
 
-  const shown = rows.filter((r) => (!filter || r.provider === filter)
+  const shown = rows.filter(({ r }) => (!filter || r.provider === filter)
     && (!query || String(r.title ?? "").toLowerCase().includes(query)));
   let current = "";
   let list: HTMLElement[] = [];
   const flush = () => { if (list.length) box.append(group(current, list)); list = []; };
-  for (const r of shown) {
-    const title = r.updated ? groupOf(r.updated) : "";
+  for (const f of shown) {
+    const r = f.r, title = r.updated ? groupOf(r.updated) : "";
     if (title !== current) { flush(); current = title; }
-    list.push(row(r));
+    list.push(row(f));
   }
   flush();
   if (!shown.length && !said.length) {
@@ -148,7 +156,7 @@ function chips(providers: string[]): HTMLElement {
     return b;
   };
   bar.append(chip("", "All", rows!.length));
-  for (const p of providers) bar.append(chip(p, providerTitle(p), rows!.filter((r) => r.provider === p).length));
+  for (const p of providers) bar.append(chip(p, providerTitle(p), rows!.filter(({ r }) => r.provider === p).length));
   return bar;
 }
 
@@ -162,8 +170,9 @@ function group(title: string, items: HTMLElement[]): HTMLElement {
   return box;
 }
 
-/** A conversation: its title, then its provider's dot, the model, a green dot if it is open, and when. */
-function row(r: Json): HTMLElement {
+/** A conversation: its title, then its provider's dot, the model, the computer where there are several, a green dot if it is
+ *  open, and when. */
+function row({ on, r }: Found): HTMLElement {
   const item = el("button", "history-row");
   const title = String(r.title || "Untitled");
   item.append(el("span", "history-title", title));
@@ -171,22 +180,25 @@ function row(r: Json): HTMLElement {
   const dot = el("span", "history-dot");
   dot.style.background = providerTint(r.provider);
   meta.append(dot, el("span", "history-model", r.model || providerTitle(r.provider)));
+  if (on.name) meta.append(el("span", "history-on", `· ${on.name}`));
   if (r.current) { const open = el("span", "history-open"); open.title = "Open"; meta.append(open); }
   meta.append(el("span", "history-when", stamp(r)));
   item.append(meta);
   item.title = r.current ? `${title} (open: switches to it)` : title;
   item.onclick = () => {
     close();
-    if (r.current && r.chat) host.openHit(r.chat, "");
-    else host.resume(r.id, r.provider);
+    if (r.current && r.chat) host.openHit(on.url, r.chat, "");
+    else host.resume(on.url, r.id, r.provider);
   };
   return item;
 }
 
 /** A search hit in an open chat: its title, and the line that matched with the words picked out. */
-function hitRow(h: Json): HTMLElement {
+function hitRow({ on, r: h }: Found): HTMLElement {
   const item = el("button", "history-row");
-  item.append(el("span", "history-title", host.title(h.chat) ?? h.title ?? "Chat"));
+  const title = el("span", "history-title", host.title(on.url, h.chat) ?? h.title ?? "Chat");
+  if (on.name) title.append(el("span", "history-on", ` · ${on.name}`));
+  item.append(title);
   const line = el("span", "history-meta history-snippet");
   const words = query.split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const parts = String(h.snippet ?? "").split(new RegExp(`(${words.join("|")})`, "ig"));
@@ -194,7 +206,7 @@ function hitRow(h: Json): HTMLElement {
   item.append(line);
   item.title = h.snippet ?? "";
   const q = query;
-  item.onclick = () => { close(); host.openHit(h.chat, q); };
+  item.onclick = () => { close(); host.openHit(on.url, h.chat, q); };
   return item;
 }
 

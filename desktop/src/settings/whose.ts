@@ -3,30 +3,23 @@
 
 import * as computers from "../computers";
 import type { Computer } from "../computers";
+import * as others from "../others";
 import type { Json } from "../render";
 import type { SettingsHost } from "./index";
 
 let all: Computer[] = [];
 let url = "";               // the one picked, "" for the one this window talks to
 let said: Json = {};        // …and what it said of itself
-const stands = new Map<string, "asking" | "online" | "offline">();
 
 /** Settings opens on the computer this window talks to, whichever was picked the last time. */
 export function reset() { url = ""; said = {}; all = computers.saved(); }
 
-/** Every saved computer as it is now, and whether those picked from can be reached: `changed` is called as each says so. */
+/** Every saved computer as it is now. */
 export async function read(host: SettingsHost, changed: () => void): Promise<void> {
   all = await host.computers().catch(() => []);
   const now = all.find((c) => c.url === url);
   if (!now || now.current) reset();
-  for (const c of all) if (!c.current) void look(c.url).then(changed);
-}
-
-async function look(at: string): Promise<Json | null> {
-  if (!stands.has(at)) stands.set(at, "asking");
-  const hello = await computers.greet(at).catch(() => null);
-  stands.set(at, hello ? "online" : "offline");
-  return hello;
+  changed();
 }
 
 /** One line of the picker. */
@@ -34,10 +27,10 @@ export interface Row { url: string; name: string; stands: string; on: boolean; o
 
 export function rows(host: SettingsHost): Row[] {
   return all.map((c) => {
-    const how = c.current ? "online" : stands.get(c.url) ?? "asking", here = host.placeName(c.url) === "This computer";
+    const how = host.stateOf(c.url), here = host.placeName(c.url) === "This computer";
     return {
-      url: c.url, name: (c.current ? host.machine() : computers.nameOf(c)) || host.placeName(c.url), here,
-      stands: how === "offline" ? "Offline, can't be changed" : how === "asking" ? "Asking it…" : here ? "This computer" : "Online",
+      url: c.url, name: host.nameAt(c.url) || host.placeName(c.url), here,
+      stands: how === "offline" ? "Offline, can't be changed" : how === "refused" ? "Needs pairing again" : how === "connecting" ? "Asking it…" : here ? "This computer" : "Online",
       on: url ? c.url === url : c.current, off: how !== "online",
     };
   });
@@ -46,9 +39,21 @@ export function rows(host: SettingsHost): Row[] {
 /** Make the pages about this one. False when it doesn't answer. */
 export async function pick(to: string): Promise<boolean> {
   if (all.find((c) => c.url === to)?.current) { reset(); return true; }
-  const hello = await look(to);
+  const hello = await computers.greet(to).catch(() => null);
   if (!hello) return false;
   url = to;
+  said = hello;
+  return true;
+}
+
+/** …at once, by what it said of itself the last time. False when it turns out not to answer: they are the other one's again. */
+export async function aim(to: string, host: SettingsHost): Promise<boolean> {
+  if (to === host.paired()?.url) return true;
+  url = to;
+  said = others.hello(to) ?? {};
+  const hello = await computers.greet(to).catch(() => null);
+  if (url !== to) return true;  // another one was picked meanwhile
+  if (!hello) { reset(); return false; }
   said = hello;
   return true;
 }
@@ -62,7 +67,7 @@ export function scoped(own: SettingsHost): SettingsHost {
     ...own,
     other: true,
     http,
-    machine: () => computers.nameOf(c) || own.placeName(url),
+    machine: () => own.nameAt(url),
     local: () => own.placeName(url) === "This computer",
     voiceOn: () => !!said.voice_on,
     setVoiceOn: (on) => { said.voice_on = on; },
@@ -75,6 +80,6 @@ export function scoped(own: SettingsHost): SettingsHost {
     readConductor: async () => { said = { ...said, conductor: await http("GET", "conductor") }; },
     defaultsChanged: () => {},  // no new chat here starts on it
     folderMenu: (anchor, current, picked) => own.folderMenu(anchor, current, picked, http),
-    connect: () => own.switchComputer(url),
+    connect: () => own.talkTo(url),
   };
 }

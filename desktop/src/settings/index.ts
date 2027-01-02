@@ -28,7 +28,7 @@ export interface SettingsHost {
   /** The settings are those of a computer this window doesn't talk to (whose.ts): it answers over `http`, sends no news by
    *  itself, and nothing of it can be played here. */
   other?: boolean;
-  /** Talk to that computer, with the whole window. */
+  /** Talk to that computer until Settings is closed: what only the one in use can be told. */
   connect?(): Promise<void>;
   http(method: string, path: string, query?: Json, body?: Json): Promise<any>;
   toast(text: string): void;
@@ -42,11 +42,17 @@ export interface SettingsHost {
   computerKey(url: string): Promise<string | null>;
   /** Every saved computer (no keys), the one this window talks to marked. */
   computers(): Promise<Computer[]>;
-  switchComputer(url: string): Promise<void>;
+  /** How one stands: "online", "connecting" (not heard from yet), "offline" or "refused" (it doesn't take the key saved here). */
+  stateOf(url: string): string;
+  /** What it goes by: the name given it here, else its own, else its address. */
+  nameAt(url: string): string;
+  /** Talk to another one while Settings is open. Closing it goes back to the one, and the chat, that was there before. */
+  talkTo(url: string): Promise<void>;
+  /** Settings was closed. */
+  closed(): void;
   /** Forget a saved computer; the current one gives way to the next saved, else the connect screen. */
   forgetComputer(url: string): Promise<void>;
-  /** Pair another computer beside the saved ones (a pasted `vision pair` code works as the url) and switch to
-   *  it; rejects with what went wrong. */
+  /** Pair another computer beside the saved ones (a pasted `vision pair` code works as the url); rejects with what went wrong. */
   pairComputer(url: string, token: string): Promise<void>;
   /** A Vision running on this computer, if there is one. */
   localVision(): Promise<{ url: string; token: string } | null>;
@@ -150,12 +156,13 @@ const narrow = (): boolean => getComputedStyle(part(".set-list-title")).display 
 
 /** Open Settings, on page `id` if given, else where it was left. Where the two don't fit beside each other, without one
  *  that is the list of pages, and each comes over it. */
-export function open(id?: string) {
+export function open(id?: string, of = "") {
   if (id) current = id;
   const was = isOpen();
   if (!was) {
     opener = document.activeElement as HTMLElement | null;
     whose.reset();
+    if (of) void whose.aim(of, own).then((there) => aimed(there, of));
     furnish();
     box().hidden = false;
     document.getElementById("app")!.inert = true;  // covered: nothing in it is to be reached by Tab or read out
@@ -167,6 +174,19 @@ export function open(id?: string) {
   // The keyboard starts where the eye does: at the page's own line in the list, or the title of what came up alone.
   if (narrow()) (id ? part(".set-top h1") : box()).focus({ preventScroll: true });
   else part(".set-nav-item.on").focus({ preventScroll: true });
+}
+
+/** Settings for one computer: its own pages. One that can't be reached has none to change: then where it is saved. */
+export function openFor(url: string) {
+  if (["offline", "refused"].includes(own.stateOf(url))) { computer.pointOnOpen(url); open("computer"); return; }
+  open(COMPUTER.includes(named(current)) ? current : COMPUTER[0].id, url);
+}
+
+/** The computer Settings was opened for has said more of itself, or didn't answer after all. */
+function aimed(there: boolean, url: string) {
+  if (!isOpen()) return;
+  if (!there) own.toast(`${own.nameAt(url)} can't be reached right now.`);
+  if (!there || ["conductor", "voice"].includes(current)) show(); else drawList();
 }
 
 /** The room itself: the way out, the search, the list and the pane. */
@@ -522,6 +542,7 @@ export function closeSettings() {
   document.getElementById("app")!.inert = false;
   if (opener?.isConnected) opener.focus({ preventScroll: true });
   opener = null;
+  own.closed();
 }
 
 // ---------------------------------------------------------------- what the window has to tell
@@ -543,13 +564,25 @@ export function conductorChanged() {
   if (!isOpen()) return;
   linking.refresh();
   conductor.changed();
-  if (linking.due() && current === "computer" && !query) open("conductor");  // another computer was what its questions waited for
+  goOn();
+}
+
+/** Another computer was what Conductor's questions waited for, and now there is one. */
+function goOn() {
+  if (linking.due() && current === "computer" && !query) open("conductor");
+}
+
+/** One of the others came on or went off. */
+export function computersStand() {
+  if (!isOpen()) return;
+  drawList();
+  computer.named();
 }
 
 /** Another computer is the one this window talks to, or one was added, named or removed; `hello` when it only said who it is. */
 export function computersChanged(hello = false) {
   if (!isOpen()) return;
-  void whose.read(own, drawList).then(() => { drawList(); if (hello) computer.named(); else refresh(); });
+  void whose.read(own, drawList).then(() => { drawList(); if (hello) computer.named(); else refresh(); goOn(); });
 }
 
 /** An update of the computer's Vision, started from a page, went a step further. */

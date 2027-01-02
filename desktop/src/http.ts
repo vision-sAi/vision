@@ -5,6 +5,9 @@ import { Json } from "./render";
 
 export type Http = (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
 
+/** One of the computers a page shows together, and how it is asked. `name`: what it goes by there, "" when there is only the one. */
+export interface Source { url: string; name: string; http: Http }
+
 /** The computer's own word on why not. Shown anywhere, it reads as just that; an error that isn't one never got an answer. */
 export class Refused extends Error {
   readonly status: number;

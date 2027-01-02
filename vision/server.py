@@ -133,6 +133,7 @@ import asyncio
 import base64
 import contextlib
 import copy
+import functools
 import io
 import json
 import os
@@ -3281,6 +3282,7 @@ class Hub:
         from vision.liveactivity import Board, Feed
 
         self.live = Feed(lambda: self.cfg.push, log=self.log, board=Board(self))  # the chats' Lock Screen card
+        self.reminded: list[dict] = []  # the last few reminders that fell due, for windows that only look in
         from vision.sleepwatch import SleepWatch
 
         self.sleep = SleepWatch()  # when this computer was suspended: agents and replies pause with it
@@ -3863,6 +3865,7 @@ class Hub:
     def remind(self, task: dict, chat=None):
         """A reminder: the words back to the user, wherever they are. No chat is opened for one."""
         text = f"Reminder: {task['prompt']}"
+        self.reminded = [*self.reminded[-4:], {"at": time.time(), "text": text}]
         if chat is not None:
             chat.remind(text)
         self.schedule.ran(task["id"], chat.id if chat is not None else "")
@@ -4536,6 +4539,7 @@ class Hub:
             "threads_live": self.live and self.live.last,  # the Lock Screen card as it stands; None before there was one
             "name": machine_name(),
             "machine": machine_id(),  # this install's id: a phone paired with several computers tells them apart by it
+            "kind": machine_kind(),  # "laptop", "desktop" or "server": the picture an app's list of computers has for it
             "devices": True,  # POST /devices: an app asks for a key of its own and keeps that, not the pairing key
             "prove": True,  # POST /prove: an app that has heard this over HTTPS never again trusts an address that can't prove itself
             "continue": True,  # POST /chats/continue and /chats/{id}/note: an app offers Continue on… only then
@@ -6285,9 +6289,18 @@ def create_app(hub: Hub) -> FastAPI:
         return {"ok": True}
 
     @app.get("/health", dependencies=[Depends(bearer)])
-    async def health() -> dict:
+    async def health(rows: bool = False) -> dict:
+        """What hello says. `rows`: only what a list of computers and chats shows of it, for a window that looks in on
+        this computer every few seconds while it talks to another."""
         h = hub.hello()
         h["type"] = "health"
+        if rows:
+            h["chats"] = [chat_row(c) for c in h["chats"]]
+            for left_out in ("projects", "threads_live"):
+                h.pop(left_out, None)
+            if state := h.get("conductor"):
+                h["conductor"] = {k: state[k] for k in ("chat", "counts", "home", "computers") if k in state}
+            h["reminded"] = hub.reminded
         h["status"] = await asyncio.to_thread(hub.status)
         h["phones"] = len(getattr(hub, "phones", ()))  # how the guided setup knows the scan worked
         return h
@@ -8473,6 +8486,52 @@ def lan_ip() -> str | None:
             return s.getsockname()[0]
     except OSError:
         return None
+
+
+CHAT_ROW = ("chat", "source", "title", "provider", "model", "model_id", "effort", "mode", "workdir", "folder", "busy", "waiting",
+            "deciding", "questions", "background", "goal", "carry_on", "crew", "scheduled", "project", "pinned", "conductor", "asked",
+            "created", "updated")
+
+
+def chat_row(summary: dict) -> dict:
+    """A chat's summary cut down to its row in a list (GET /health?rows=1). `replying`: to words of the user's, or with a
+    line of Vision's own, where a compaction is only busy."""
+    return {**{k: summary[k] for k in CHAT_ROW if k in summary},
+            "replying": bool(summary.get("busy") and (summary.get("user_text") or summary.get("user_note")))}
+
+
+@functools.cache
+def machine_kind() -> str:
+    """"laptop", "desktop" or "server", as far as this computer can tell."""
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=5).stdout
+            return "laptop" if "InternalBattery" in out else "desktop"
+        if sys.platform == "win32":
+            import ctypes
+
+            power = (ctypes.c_ubyte * 12)()  # SYSTEM_POWER_STATUS: its second byte is the battery's, 128 for none and 255 unknown
+            known = ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(power))
+            return "laptop" if known and not power[1] & 128 else "desktop"
+        return linux_kind(Path("/"))
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return "desktop"
+
+
+def linux_kind(root: Path) -> str:
+    """A battery of its own makes it a laptop (a mouse's says it is a device's). One with no desktop to log in to is a server,
+    whatever box it is in."""
+    def read(path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    for supply in (root / "sys/class/power_supply").glob("*"):
+        if read(supply / "type") == "Battery" and read(supply / "scope") != "Device":
+            return "laptop"
+    desktops = (root / "usr/share" / kind for kind in ("wayland-sessions", "xsessions"))
+    return "desktop" if any(any(d.glob("*.desktop")) for d in desktops) else "server"
 
 
 def machine_name() -> str:

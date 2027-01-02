@@ -111,64 +111,67 @@ try {
   await first.wait('document.querySelector("#pair") && !document.querySelector("#pair").hidden');
   console.log("PASS sign-in and first pairing screen");
   await first.evaluate(`document.querySelector("#pair-url").value = ${JSON.stringify(JSON.stringify({ url: sites.first, token: "first-key", name: "First" }))}; document.querySelector("#pair-form").requestSubmit()`);
-  await first.wait('document.querySelector("#machine").textContent === "First" && document.querySelector("#conn").classList.contains("online")');
+  // A computer in the list at the sidebar's foot, by its name and how it stands, and the one the chat on screen is on.
+  const stands = (name, how) => `[...document.querySelectorAll("#computers-list .pc-row")].some((r) => r.querySelector(".pc-name").textContent === ${JSON.stringify(name)} && r.querySelector(".pc-dot").classList.contains(${JSON.stringify(how)}))`;
+  const on = (name) => `document.querySelector("#chat-on")?.textContent === ${JSON.stringify(name)}`;
+  const row = (title) => `[...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes(${JSON.stringify(title)}))`;
+  await first.wait(stands("First", "online"));
   const message = (p, text) => p.evaluate(`document.querySelector("#input").value = ${JSON.stringify(text)}; document.querySelector("#input").dispatchEvent(new Event("input", {bubbles:true})); document.querySelector("#composer").requestSubmit()`);
   await first.wait('document.querySelector("#chat-title").textContent.includes("First")');
   await message(first, "Hello browser");
   await first.wait('document.querySelector("#transcript").textContent.includes("First heard: Hello browser")');
   console.log("PASS real WebSocket chat and streaming response");
 
-  await first.click("#computer");
-  await first.wait('[...document.querySelectorAll("#popover button")].some(b => b.textContent.includes("Add a computer"))');
-  await first.evaluate('[...document.querySelectorAll("#popover button")].find(b => b.textContent.includes("Add a computer")).click()');
+  // Another computer joins the list, and its chats the others. What is open stays open.
+  await first.click("#computers-add");
   await first.wait('document.querySelector(".set-add input")');
   await first.evaluate(`document.querySelector(".set-add input").value = ${JSON.stringify(JSON.stringify({ url: sites.second, token: "second-key", name: "Second" }))}; [...document.querySelectorAll("#settings button")].find(b => b.textContent === "Connect").click()`);
-  await first.wait('document.querySelector("#machine").textContent === "Second"');
+  await first.wait(stands("Second", "online"));
   await first.click(".set-leave");
-  await first.wait('document.querySelector("#chat-title").textContent === "Chat on Second"');
+  await first.wait(`${on("First")} && document.querySelector("#chat-title").textContent === "Chat on First" && ${row("Chat on Second")}?.textContent.includes("Second")`);
+  await first.evaluate(`${row("Chat on Second")}.click()`);
+  await first.wait(`document.querySelector("#chat-title").textContent === "Chat on Second" && ${on("Second")} && ${stands("Second", "online")} && ${row("Chat on First")}`);
   await message(first, "Hello second");
   await first.wait('document.querySelector("#transcript").textContent.includes("Second heard: Hello second")');
   assert.equal(await first.evaluate('document.querySelector("#transcript").textContent.includes("First heard:")'), false);
-  console.log("PASS saved-machine switching and isolated histories");
+  console.log("PASS one list of two computers' chats, and isolated histories");
 
   const open = async (url) => page((await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json()).webSocketDebuggerUrl);
   const second = await open(sites.url);
   // The chat as well as the computer's name: until it is here a message only stays in the box.
-  await second.wait('document.querySelector("#machine")?.textContent === "First" && document.querySelector("#chat-title").textContent.includes("First")');
+  await second.wait(`${on("First")} && document.querySelector("#chat-title").textContent.includes("First")`);
   await message(second, "Other tab");
   await second.wait('document.querySelector("#transcript").textContent.includes("First heard: Other tab")');
-  assert.equal(await first.evaluate('document.querySelector("#machine").textContent'), "Second");
+  assert.equal(await first.evaluate(on("Second")), true);
   await first.send("Page.reload");
-  await first.wait('document.querySelector("#machine")?.textContent === "Second"');
+  await first.wait(on("Second"));
   console.log("PASS independent tabs and saved selection after reload");
 
-  // Typed after a switch, before the other computer's chats are here (held back to make sure): it waits for them.
+  // Typed in a chat on the other computer before that one has answered (held back to make sure): it waits.
   const box = 'document.querySelector("#input").value';
   const type = (text) => second.evaluate(`${box} = ${JSON.stringify(text)}; document.querySelector("#input").dispatchEvent(new Event("input", {bubbles:true}))`);
-  const switchTo = async (name) => {
-    await second.click("#computer");
-    await second.wait(`[...document.querySelectorAll("#popover .menu-item")].some(b => b.textContent.startsWith(${JSON.stringify(name)}))`);
-    await second.evaluate(`[...document.querySelectorAll("#popover .menu-item")].find(b => b.textContent.startsWith(${JSON.stringify(name)})).click()`);
+  const goTo = async (name) => {
+    await second.wait(row(`Chat on ${name}`));
+    await second.evaluate(`${row(`Chat on ${name}`)}.click()`);
   };
   await type("Unsent on First");
   await second.evaluate(`window.held = []; window.WebSocket = class extends WebSocket {
     set onmessage(fn) { super.onmessage = (e) => { if (window.held) window.held.push(() => fn(e)); else fn(e); }; }
   }; void 0`);
-  await switchTo("Second");
-  await second.wait(`document.querySelector("#machine").textContent === "Second" && window.held.length && ${box} === ""`, "the first computer's message stays with it");
+  await goTo("Second");
+  await second.wait(`${on("Second")} && window.held.length && ${box} === ""`, "the first computer's message stays with it");
   await message(second, "Typed early");
   assert.equal(await second.evaluate(box), "Typed early", "a message that can't be sent yet stays in the box");
   await second.evaluate("{ const late = window.held; window.held = null; for (const f of late) f(); }");
   await second.wait(`document.querySelector("#chat-title").textContent === "Chat on Second" && ${box} === "Typed early"`);
   await second.evaluate('document.querySelector("#composer").requestSubmit()');
   await second.wait('document.querySelector("#transcript").textContent.includes("Second heard: Typed early")');
-  await switchTo("First");
+  await goTo("First");
   await second.wait(`document.querySelector("#chat-title").textContent === "Chat on First" && ${box} === "Unsent on First"`);
   await type("");
   console.log("PASS words typed while a computer's chats load");
 
   // The address says which computer and chat, so a refresh, the back button and another tab find it again.
-  const row = (title) => `[...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes(${JSON.stringify(title)}))`;
   const titled = (title) => `document.title === ${JSON.stringify(title + " · Vision")}`;
   const shown = (title) => `document.querySelector("#chat-title").textContent === ${JSON.stringify(title)} && ${titled(title)}`;
   await first.wait(shown("Chat on Second"));
@@ -178,7 +181,7 @@ try {
   await first.send("Page.reload");
   await first.wait(`document.querySelector("#chat-title")?.textContent && ${shown("Older on Second")}`, "the chat after a refresh");
   const linked = await open(await first.evaluate("location.href"));
-  await linked.wait(`document.querySelector("#chat-title")?.textContent && ${shown("Older on Second")} && document.querySelector("#machine").textContent === "Second"`, "a chat's address in another tab");
+  await linked.wait(`document.querySelector("#chat-title")?.textContent && ${shown("Older on Second")} && ${on("Second")}`, "a chat's address in another tab");
   await first.evaluate("history.back()");
   await first.wait(shown("Chat on Second"), "Back to the chat before");
   await first.evaluate('document.querySelector("[data-action=settings]").click()');
@@ -207,7 +210,7 @@ try {
   await first.wait('[...document.querySelectorAll("#popover .menu-item")].some((i) => /^First/.test(i.textContent) && !i.disabled)', "the other computer can be picked");
   await first.evaluate('[...document.querySelectorAll("#popover .menu-item")].find((i) => /^First/.test(i.textContent)).click()');
   await first.wait('document.querySelector(".set-body[data-page=chats] .set-lead")?.textContent.includes("First") && document.querySelector(".set-whose").textContent.startsWith("First")', "its pages are about that one");
-  assert.equal(await first.evaluate('document.querySelector("#machine").textContent'), "Second");
+  assert.equal(await first.evaluate('document.querySelector("#folder-on b").textContent'), "Second");
   await first.evaluate('document.querySelector(".set-nav-item[data-page=about]").click()');
   await first.wait('document.querySelector(".set-body[data-page=about]")?.textContent.includes("Vision on Second")');
   assert.equal(await first.evaluate('/this (app|website)/i.test(document.querySelector(".set-body").textContent)'), false);
@@ -235,11 +238,9 @@ try {
 
   // Two tabs, neither looked at: one notification. One of them looked at: none.
   await linked.send("Page.navigate", { url: sites.url });
-  await linked.wait('document.querySelector("#machine")?.textContent === "Second" || document.querySelector("#machine")?.textContent === "First"');
-  await linked.evaluate(`document.querySelector("#computer").click()`);
-  await linked.wait('[...document.querySelectorAll("#popover button")].some((b) => b.textContent.includes("Second"))');
-  await linked.evaluate('[...document.querySelectorAll("#popover button")].find((b) => b.textContent.includes("Second")).click()');
-  await linked.wait('document.querySelector("#machine").textContent === "Second" && document.querySelector("#conn").classList.contains("online")');
+  await linked.wait(row("Chat on Second"));
+  await linked.evaluate(`${row("Chat on Second")}.click()`);
+  await linked.wait(`${on("Second")} && ${stands("Second", "online")}`);
   const both = [first, linked];
   const reply = () => fetch(sites.second + "/__reply", { method: "POST", headers: { Authorization: "Bearer second-key" } });
   const told = async () => (await Promise.all(both.map((p) => p.evaluate("window.told")))).reduce((a, b) => a + b);
@@ -266,14 +267,15 @@ try {
   const tellSecond = (path) => fetch(sites.second + path, { method: "POST", headers: { Authorization: "Bearer second-key" } });
   const notice = (text) => `!document.querySelector("#notice").hidden && document.querySelector("#notice").textContent.includes(${JSON.stringify(text)})`;
   await tellSecond("/__outdate");
-  await first.wait(notice("A new version of Vision is out."));
+  await first.wait(notice("A new version of Vision is out for Second."));
   await first.evaluate('[...document.querySelectorAll("#notice button")].find((b) => b.textContent === "Update").click()');
   await first.wait(notice("Updating Vision… Getting it"));
   await linked.wait(notice("Updating Vision… Getting it"), "the other tab says so too");
   await tellSecond("/__updated");
   await first.wait(notice("this page reconnects by itself"));
   await tellSecond("/__close");
-  await first.wait('document.querySelector("#notice").hidden && document.querySelector("#conn").classList.contains("online")', "nothing left to say once it is back");
+  await first.wait('document.querySelector("#notice").hidden ', "nothing left to say once it is back");
+  await first.wait(stands("Second", "online"));
   console.log("PASS updating Vision from the page");
 
   // A phone.
@@ -281,7 +283,7 @@ try {
   await phone.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await phone.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   await phone.send("Page.reload");
-  await phone.wait('document.querySelector("#machine")?.textContent === "Second" && document.querySelector("#conn").classList.contains("online")');
+  await phone.wait(`${on("Second")} && ${stands("Second", "online")}`);
   const drawer = 'getComputedStyle(document.querySelector(".sidebar")).visibility === "visible"';
   const fits = async (what) => assert.equal(await phone.evaluate('document.scrollingElement.scrollWidth <= innerWidth && document.querySelector("#composer").getBoundingClientRect().right <= innerWidth'), true, what);
   assert.equal(await phone.evaluate(drawer), false);
@@ -379,8 +381,8 @@ try {
   console.log("PASS browser microphone and WAV transcription");
 
   await fetch(sites.second + "/__close", { method: "POST", headers: { Authorization: "Bearer second-key" } });
-  await first.wait('document.querySelector("#conn").classList.contains("offline")');
-  await first.wait('document.querySelector("#conn").classList.contains("online")');
+  await first.wait(stands("Second", "offline"));
+  await first.wait(stands("Second", "online"));
   await message(first, "After reconnect");
   await first.wait('document.querySelector("#transcript").textContent.includes("Second heard: After reconnect")');
   console.log("PASS reconnect and resume chat");
@@ -410,11 +412,11 @@ try {
   await first.click(".set-leave");
   console.log("PASS one Conductor for both computers");
 
-  // Forgotten in one tab, a computer isn't quietly swapped for another in the tab still showing it.
+  // Forgotten in one tab, a computer's chat isn't quietly swapped for another in the tab still showing it: that one says so.
   const gone = (await first.evaluate('fetch("/web/computers").then((r) => r.json())')).find((c) => c.name === "First");
   await first.evaluate(`fetch("/web/computers/${gone.id}", { method: "DELETE", headers: { "X-Vision-Web": "1" } })`);
-  await second.wait('!document.querySelector("#pair").hidden && document.querySelector("#pair-error").textContent.includes("removed")');
-  assert.equal(await second.evaluate('document.querySelector("#machine").textContent'), "First");
+  await second.wait('document.querySelector("#toast").textContent === "First was removed in another tab."');
+  await second.wait(`location.hash.endsWith("/new") && !${stands("First", "online")} && !${row("Chat on First")} && !!${row("Chat on Second")}`, "a new chat on the one that is left");
   console.log("PASS removing a computer another tab is using");
 
   await first.shot("web-chat.png");
@@ -436,7 +438,7 @@ try {
   inspected = own;
   await own.wait('document.querySelector("#web-key") && !document.querySelector("#web-login button").disabled');
   await own.evaluate('document.querySelector("#web-key").value = "attic-key"; document.querySelector("#web-login").requestSubmit()');
-  await own.wait('document.querySelector("#machine")?.textContent === "Attic" && document.querySelector("#conn").classList.contains("online")', "its name beside the dot");
+  await own.wait(stands("Attic", "online"), "its name in the list");
   await own.evaluate('document.querySelector("[data-action=settings]").click()');
   await own.evaluate('document.querySelector(".set-nav-item[data-page=about]").click()');
   await own.wait('document.querySelector(".set-body[data-page=about]")?.textContent.includes("Vision on Attic")', "About says whose Vision it is");
