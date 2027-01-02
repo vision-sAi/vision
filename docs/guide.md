@@ -146,8 +146,8 @@ nothing to write), and a worker thread that hits a rule comes back with a questi
 `allow_tools` under `[brain]` lists exceptions: a call an ask rule caught that one of them also covers runs
 without asking (`ask_tools = ["Bash(git push:*)"]` with `allow_tools = ["Bash(git push origin dev:*)"]`);
 `denied_tools` still wins, and a scout's chat and threads ignore the exceptions. The desktop app's
-**Settings › Permissions** shows the three lists as rows in words (asks first, always allowed, never
-allowed), adds a rule (a plain command like `git push` becomes `Bash(git push:*)`), moves one between lists
+**Settings › Permissions** shows the three lists as rows in words (ask me first, always allow, never
+allow), adds a rule (a plain command like `git push` becomes `Bash(git push:*)`), moves one between lists
 and removes it, saving to config.toml (`GET/POST /permissions`); open chats take a change from their next
 step. It also shows, read only, the rules in Claude Code's own `~/.claude/settings.json`, which Claude Code
 applies to Claude chats itself.
@@ -321,7 +321,7 @@ memory export or what ChatGPT says it knows about you.
 The phone's Memory screen (Settings › Memory) and the desktop app's Settings › Memory show the same
 files: the profile, then each area with what it covers. On the desktop every fact can be reworded in
 place (click it; Return or clicking away saves, Escape puts it back, the date stays) or forgotten,
-"Add a fact" adds one to the file open, and the search box looks through every file at once.
+"Add a fact" adds one to the file open, and the page's own search box looks through every file at once.
 Changing between Claude, Codex and Grok with `/model` starts a fresh conversation because their native
 thread stores are separate; changing models within one provider keeps that provider's conversation.
 `--continue` resumes the most recent thread for whichever provider owns the selected model.
@@ -354,8 +354,8 @@ The service keeps CUDA's own context, a few hundred MB, until it next restarts.
 
 **Keep voice loaded.** The background service loads the voice and speech recognition when something first needs
 them (a spoken reply, call, dictation or read-aloud), so the first spoken turn after a quiet spell waits a few
-seconds. With Keep voice loaded on (in the phone's or the desktop app's Settings, under the voice switch; `[voice]
-keep_warm`), they stay in GPU memory until `[voice] idle_unload_s` (60, a minute) pass with no voice use, so the
+seconds. With Keep voice loaded on (in the phone's Settings under the voice switch, and in the desktop app's Settings › Voice;
+`[voice] keep_warm`), they stay in GPU memory until `[voice] idle_unload_s` (60, a minute) pass with no voice use, so the
 turns of a voice session start at once. Off, they are let go the moment nothing is using them, and switching it
 off frees the VRAM straight away. Either way, while voice mode is open in an app they stay loaded between its
 turns, and go (at once, or a minute later) when it hangs up. Terminals load their own voice per session either way.
@@ -696,8 +696,8 @@ fix is in, now the tests", "2 tests failed". When a job has said nothing for ten
 long it has been at it, and then less often. None of this makes your phone buzz, and none of it is a turn of Conductor's: no
 model runs for it, and it stays free to talk to you (`vision/posted.py`).
 
-How much of it you hear is **Updates on jobs** in the settings of the apps, `vision conductor updates`, or `updates` under
-`[conductor]` in config.toml: everything (each new step as well), turning points (as it is from the start), or only the end.
+How much of it you hear is **Updates on jobs** in the phone's Settings, Settings › Conductor in the desktop app and the
+browser, `vision conductor updates`, or `updates` under `[conductor]` in config.toml: everything (each new step as well), turning points (as it is from the start), or only the end.
 For one job, tell Conductor: "keep me posted on this one", "quiet until it's done". The card is there either way. An agent
 on a provider whose words Vision can't follow while it works has no turning points to tell; its card and the word after ten
 minutes are there all the same. One on a linked computer needs a Vision there that can do this too.
@@ -739,7 +739,7 @@ too; until then the page has only the agent's words and says which computer to u
 
 **Several computers, one Conductor.** With Vision on more than one computer, link them: Conductor then lives on one of them
 and works on all. Pick the one that is usually on. In the iPhone app that is **Conductor** in Settings, at the bottom of the page
-with the computers' addresses, in the desktop app and the browser Settings › Computers. They ask when you add another
+with the computers' addresses, in the desktop app and the browser Settings › Conductor. They ask when you add another
 computer, and until it is set up a line under Conductor in the list of chats and a card in Activity lead there; put one
 away and neither comes back. In a terminal it is `vision conductor link <address>` on the computer Conductor is to live
 on, with the address and the token `vision pair` shows on the other one. From then on:
@@ -983,7 +983,7 @@ What keeps that token safe on a network you don't control:
   `"ask"`, `"allow"` or `"off"`).
 
 `vision serve` prints the address, the token and a QR code
-the app scans to pair (`vision pair` shows it again, and so does the desktop app: Settings › Computer ›
+the app scans to pair (`vision pair` shows it again, and so does the desktop app: Settings › Computers ›
 Pair a phone, where **Use Tailscale for anywhere** runs that `tailscale serve` for you when the code
 would only work on this Wi-Fi); the code also carries the computer's name, which is what the app lists the
 connection under. A phone can be paired with several computers: each sends it notifications, their chats
@@ -1065,7 +1065,7 @@ at most every five minutes) about every quarter of an hour, whenever a notificat
 has been used, through the pairing the app shares with them in its keychain group; when a computer can't be reached they
 keep its last answer, marked "as of".
 
-The desktop app has the same two pages. **Usage** (View › Usage, Settings › Usage, or a click on the composer's
+The desktop app has the same two pages. **Usage** (View › Usage, Settings › Accounts › Show, or a click on the composer's
 context ring) is a sheet with a bar per subscription window and when it resets beneath, amber from 75% and red
 from 90%, plus any banked resets with a Use button that asks once more first; it reads `GET /usage` again each time
 it opens. **Coming up** (in the sidebar, or View › Coming Up) lists the reminders and scheduled prompts, each with
@@ -1075,11 +1075,24 @@ chat you pick, or into one of its own, once on a day this week, every day, on we
 has a prompt to run shows when that is next in its row and at the top of the chat. A scout's own schedule stays
 with the scout (Edit scout).
 
+**Settings in the desktop app and the browser** is a page over the whole window; Esc, or Back to chats, returns to the
+chat. Its list has two parts. *This app* is what the window you look at keeps for itself: how it looks, notifications,
+shortcuts, the computers it knows, updates. *Settings for* is what a computer keeps, for every app that uses it: new
+chats, Conductor, the voice, memory, permissions and accounts. With more than one computer paired, the menu there picks
+which one those pages are about. That doesn't move the window or its chats to it, and a computer that is off is listed
+as offline. What only works at the computer itself, signing in to an account or hearing its voice, isn't offered for
+another one.
+
+Search settings (Ctrl+F or ⌘F while Settings is open) looks through every page at once, and what it finds can be changed
+right there. Settings › General has what makes the window easier to see and use: the size of its text, **Higher contrast**
+and **Less motion**. The last two follow your system until you change them. Everything in Settings can be reached and
+worked with the keyboard, and has a name for a screen reader.
+
 A chat started from the phone or the desktop app begins on the saved default model (`/default`), in
 `[remote] new_chat_folder` (empty: `[brain] workdir`, else the folder `vision serve` started in) and in
 `[remote] new_chat_mode` (empty: `[brain] mode`), so the terminal's own start is left alone. The desktop
 app's Settings › New chats sets all three (`GET`/`POST /defaults`, `{model?, effort?, workdir?, mode?}`); the
-folder button by the message box still picks another folder for one chat. Its Settings › About shows the
+folder button by the message box still picks another folder for one chat. Its Settings › About and updates shows the
 app's version and the computer's, looks for a newer app, and when the computer's Vision is out of date runs
 `vision upgrade` from there (on this computer) or shows what to run (on another, or for a checkout).
 

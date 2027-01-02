@@ -21,6 +21,8 @@ export async function read(): Promise<Computer[]> {
 }
 
 export const several = (): boolean => known.length > 1;
+/** Them, as they were last read. */
+export const saved = (): Computer[] => known;
 
 /** One HTTP call to a saved computer: what it answers, or why not, as from the one the window talks to. */
 export const http = (url: string, method: string, path: string, query?: Json, body?: Json): Promise<any> =>
@@ -39,8 +41,10 @@ export async function greet(url: string): Promise<Json> {
   } finally { clearTimeout(timer); }
 }
 
+/** What the computer at this address calls itself. "" while it hasn't said. */
+export const ownName = (url: string): string => says.get(url) ?? "";
 /** What a saved computer goes by: the name given it here, else its own. "" while it hasn't said that either. */
-export const nameOf = (c: Computer): string => c.name || says.get(c.url) || "";
+export const nameOf = (c: Computer): string => c.name || ownName(c.url);
 
 /** Learn which install answers at the addresses that haven't said yet, and what it is called. Those that are off stay unknown. */
 export async function meet(): Promise<void> {

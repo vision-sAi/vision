@@ -13,7 +13,7 @@
 import { invoke } from "./platform";
 import * as devices from "./devices";
 import * as mic from "./mic";
-import { swapIcon } from "./motion";
+import { still, swapIcon } from "./motion";
 import type { Json } from "./render";
 
 type Phase = "off" | "starting" | "listening" | "transcribing" | "waiting" | "speaking";
@@ -189,7 +189,7 @@ function morph(el: HTMLElement, change: () => void) {
   const from = el.offsetHeight;
   change();
   const to = el.offsetHeight;
-  if (!from || Math.abs(to - from) < 2 || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (!from || Math.abs(to - from) < 2 || still()) return;
   el.classList.add("morphing");
   el.style.height = `${from}px`;
   void el.offsetHeight;

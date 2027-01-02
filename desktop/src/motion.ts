@@ -3,8 +3,9 @@
 //
 // A streaming reply is drawn afresh many times a second, so an animation can't live in the element it began in.
 // What a line last said is remembered by a key, with when it changed, and a fresh element takes the movement up
-// where the last one had got to. Under Reduce Motion everything simply changes.
+// where the last one had got to. Under Less motion (display.ts) everything simply changes.
 
+import { eased } from "./display";
 import { icon, IconName } from "./icons";
 
 const WORDS_MS = 340;
@@ -14,7 +15,7 @@ const RING_MS = 1250;       // closing, its check, and the moment it is held
 const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 const LONGEST = 90;         // letters moved one by one; a longer line fades across
 
-export const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const still = () => eased("less-motion");
 
 // ---------------------------------------------------------------- what changed, across redraws
 
@@ -273,8 +274,8 @@ export function flipped(key: string, on: boolean, fresh?: HTMLElement) {
     if (!fresh.isConnected) { requestAnimationFrame(go); return; }
     getComputedStyle(fresh, "::after").left;
     for (const [end, from, to, duration, delay, easing] of [
-      [front, "20px", "2px", 160, 0, "cubic-bezier(0.3, 0, 0.2, 1)"],
-      [back, "2px", "20px", 380, 30, "cubic-bezier(0.34, 1.7, 0.5, 1)"],
+      [front, "21px", "3px", 160, 0, "cubic-bezier(0.3, 0, 0.2, 1)"],
+      [back, "3px", "21px", 380, 30, "cubic-bezier(0.34, 1.7, 0.5, 1)"],
     ] as [string, string, string, number, number, string][]) {
       fresh.animate([{ [end]: from }, { [end]: to }], { duration, delay, easing, fill: "backwards", pseudoElement: "::after" }).currentTime = ran;
     }

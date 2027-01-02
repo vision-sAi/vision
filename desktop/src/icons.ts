@@ -6,7 +6,7 @@ import {
   Terminal, Trash2, Volume2, Wrench, X, Plus, Activity, Play, Pencil, MessageSquare, Zap,
   Palette, Keyboard, Brain, ShieldCheck, Info, Gauge, AudioLines, Mic, MicOff, CirclePause, Image, VolumeX, History, Target,
   ChevronLeft, KeyRound, User, Workflow, Waypoints, Eye, PanelRight, ArrowLeft, ArrowRight, RotateCw, MousePointerClick,
-  ExternalLink, Tablet, Smartphone, AppWindow, createElement,
+  ExternalLink, Tablet, Smartphone, AppWindow, Hand, Ban, ChevronsUpDown, Ellipsis, createElement,
 } from "lucide";
 
 export const ICONS = {
@@ -15,7 +15,7 @@ export const ICONS = {
   Terminal, Trash2, Volume2, Wrench, X, Plus, Activity, Play, Pencil, MessageSquare, Zap,
   Palette, Keyboard, Brain, ShieldCheck, Info, Gauge, AudioLines, Mic, MicOff, CirclePause, Image, VolumeX, History, Target,
   ChevronLeft, KeyRound, User, Workflow, Waypoints, Eye, PanelRight, ArrowLeft, ArrowRight, RotateCw, MousePointerClick,
-  ExternalLink, Tablet, Smartphone, AppWindow,
+  ExternalLink, Tablet, Smartphone, AppWindow, Hand, Ban, ChevronsUpDown, Ellipsis,
 };
 export type IconName = keyof typeof ICONS;
 

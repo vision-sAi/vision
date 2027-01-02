@@ -85,6 +85,8 @@
       { id: "s3", title: "Check the build", prompt: "Check the nightly build", kind: "task", repeat: "daily", time: "07:00", enabled: false, next_run: null },
     ],
   };
+  const permRow = (kind, rule) => document.querySelector(`[data-kind=${kind}] .perm-row[data-rule='${rule}']`);
+  const permKind = (kind) => { const s = document.querySelector(".perm-form select"); s.value = kind; s.dispatchEvent(new Event("change")); };
   // Settings › Permissions: the computer's rule lists, changed as the server would (a rule in two lists is refused).
   const PERMISSIONS_HTTP = () => {
     const state = {
@@ -440,11 +442,18 @@
     window.__frame(now);
     yes({ computers: now.computers, added });
   }, ms));
-  const inLink = (sel) => document.querySelector(`#settings-card .link-set ${sel}`);
-  const linkText = () => document.querySelector("#settings-card .link-set")?.textContent ?? "";
-  const toComputers = [{ wait: 400, click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=computer]" }];
+  const inLink = (sel) => document.querySelector(`.link-set ${sel}`);
+  const linkText = () => document.querySelector(".link-set")?.textContent ?? "";
+  const toPage = (id) => [{ wait: 400, click: "[data-action=settings]" }, { wait: 100, click: `.set-nav-item[data-page=${id}]` }];
+  const toComputers = toPage("computer"), toLinking = toPage("conductor");
+  // Settings' own pieces: what its sections are called, the one picked of a few and picking another, and a row's menu.
+  const setTitles = () => [...document.querySelectorAll(".set-content .set-title")].map((h) => [...h.childNodes].find((n) => n.nodeType === 3).nodeValue).join("|");
+  const picks = (sel = ".set-content") => [...document.querySelectorAll(`${sel} .set-choice`)];
+  const pickNamed = (name, sel) => picks(sel).find((c) => c.querySelector(".set-label").firstChild.textContent === name).click();
+  const pickedName = (sel) => picks(sel).find((c) => c.querySelector("input").checked)?.querySelector(".set-label").firstChild.textContent;
+  const fromMenu = (b, name) => { b.click(); [...document.querySelectorAll("#popover .menu-item")].find((i) => i.textContent === name).click(); };
   const fillTank = () => { const [url, key] = document.querySelectorAll(".set-add .set-field"); url.value = TANK_URL; key.value = "key"; [...document.querySelectorAll(".set-add button")].find((b) => b.textContent === "Connect").click(); };
-  const addTank = () => { [...document.querySelectorAll(".set-row button")].find((b) => b.textContent.startsWith("Add a computer")).click(); setTimeout(fillTank, 100); };
+  const addTank = () => { document.querySelector(".set-add-open").click(); setTimeout(fillTank, 100); };
   const pickHome = (name) => () => [...document.querySelectorAll(".link-pick")].find((l) => l.textContent.startsWith(name)).querySelector("input").click();
 
   /** An answer that takes a moment, as a computer's does, or is refused. */
@@ -454,6 +463,59 @@
   const ONCE_DOWN = (path, then) => { let went = false; return (q) => { if (!went) { went = true; throw noAnswer(path); } return then(q); }; };
   /** The connection drops and is back. */
   const blip = () => { for (const state of ["connecting", "online"]) window.__emit("connection", { state, detail: "" }); };
+  // Every setting a computer keeps, for a look over all the pages at once.
+  const SETTINGS_HTTP = () => ({ ...LOGIN_MODELS, ...USAGE_HTTP, ...ORDER_HTTP(4, true), ...PERMISSIONS_HTTP(), ...MEMORY_HTTP, ...CO_HTTP(),
+    "GET defaults": (q) => ({ ...LOGIN_MODELS["GET models"](q), workdir: "~", folder: "~", mode: "auto" }), "GET voice/model": () => window.__model("1.7b", ""),
+    "GET accounts": { providers: [{ provider: "claude", label: "Claude", accounts: LOGIN_MODELS["GET models"]().tabs[0].accounts, can_login: true, can_key: true }] } });
+  const CELLAR_URL = "https://cellar.example.ts.net";
+  const TANK_RULES = (allow) => ({ allow, ask: [], deny: ["Bash(sudo:*)"], builtin: ["Bash(sudo:*)"], claude: { path: "~/.claude/settings.json", allow: [], ask: [], deny: [] } });
+  const picker = () => [...document.querySelectorAll("#popover .menu-item")];
+  const inSight = (sel) => !!document.querySelector(sel)?.getClientRects().length;
+  const pressKey = (key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const settingsPage = () => document.querySelector(".set-nav-item.on")?.dataset.page;
+  const foundRows = () => [...document.querySelectorAll(".set-results .set-from-page:not(.out) .set-section:not(.out) .set-card > :not(.out)")];
+  const ask = (url, method, path) => (window.__asked ?? []).filter((c) => c.url === url && c.method === method && c.path === path);
+  // What a page of Settings would fail somebody on: a control without a name or too small to hit, text too faint to read, or
+  // anything that runs out of its side. Said in words, as an error.
+  const paint = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const rgba = (color) => { paint.clearRect(0, 0, 1, 1); paint.fillStyle = color; paint.fillRect(0, 0, 1, 1); const [r, g, b, a] = paint.getImageData(0, 0, 1, 1).data; return [r, g, b, a / 255]; };
+  const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3]));
+  const light = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+  const standsOn = (node) => {
+    const seen = [];
+    for (let n = node; n; n = n.parentElement) { const c = rgba(getComputedStyle(n).backgroundColor); if (c[3]) seen.push(c); if (c[3] >= 0.99) break; }
+    return seen.reverse().reduce((under, c) => over(c, under), rgba(getComputedStyle(document.documentElement).getPropertyValue("--bg")).slice(0, 3));
+  };
+  const audit = (least = 4.5, hit = 36) => {
+    document.getAnimations().forEach((a) => { if (a.effect?.getTiming().iterations !== Infinity) a.finish(); });  // (headless Chrome can hold them still)
+    const room = document.querySelector("#settings"), edge = room.getBoundingClientRect(), bad = [];
+    const seen = (n) => n.getClientRects().length && getComputedStyle(n).visibility !== "hidden" && !n.closest(".out, [inert]");
+    const says = (n) => `${n.tagName.toLowerCase()}.${[...n.classList].join(".")} “${(n.getAttribute("aria-label") ?? n.textContent).trim().slice(0, 30)}”`;
+    const named = (n) => n.getAttribute("aria-label") || (n.getAttribute("aria-labelledby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join("").trim() || [...(n.labels ?? [])].map((l) => l.textContent).join("").trim() || (!/INPUT|SELECT/.test(n.tagName) && n.textContent.trim()) || n.title;
+    for (const n of room.querySelectorAll("button, input, select, textarea, summary, [tabindex='0'], [role=button]")) {
+      if (!seen(n)) continue;
+      if (!named(n)) bad.push(`no name: ${says(n)}`);
+      if (n.matches(".toggle") && !(n.getAttribute("role") === "switch" && n.getAttribute("aria-checked"))) bad.push(`no switch: ${says(n)}`);
+      const box = (n.matches("[type=radio]") ? n.closest("label") : n.matches(".set-find input") ? n.parentElement : n).getBoundingClientRect();
+      if (box.height < hit - 0.5 || box.width < (n.matches(".order-grip, .order-remove") ? 24 : Math.min(hit, 38)) - 0.5) bad.push(`${Math.round(box.width)}x${Math.round(box.height)}: ${says(n)}`);
+      if (box.right > edge.right + 1 || box.left < edge.left - 1) bad.push(`out of sight: ${says(n)}`);
+    }
+    for (const n of room.querySelectorAll("[aria-labelledby], [aria-describedby]")) for (const id of `${n.getAttribute("aria-labelledby") ?? ""} ${n.getAttribute("aria-describedby") ?? ""}`.trim().split(/\s+/)) if (document.querySelectorAll(`#${CSS.escape(id)}`).length !== 1) bad.push(`${id} isn't one thing: ${says(n)}`);
+    const walk = document.createTreeWalker(room, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+      const n = t.parentElement;
+      if (!t.nodeValue.trim() || !seen(n) || n.closest(":disabled, option, svg, .set-look")) continue;
+      let clear = 1;
+      for (let a = n; a; a = a.parentElement) clear *= +getComputedStyle(a).opacity;
+      const under = standsOn(n), ink = rgba(getComputedStyle(n).color), ratio = contrast(over([...ink.slice(0, 3), ink[3] * clear], under), under);
+      if (ratio < least) bad.push(`${ratio.toFixed(2)}:1 ${says(n)}`);
+    }
+    for (const n of room.querySelectorAll(".set-body, .set-pages")) if (seen(n) && n.scrollWidth > n.clientWidth + 1) bad.push(`${n.className} is ${n.scrollWidth - n.clientWidth}px wider than it shows`);
+    if (bad.length) throw new Error(`${bad.length}: ${[...new Set(bad)].slice(0, 12).join(" | ")}`);
+    return true;
+  };
+  const everyPage = (ids, ...also) => ids.flatMap((id) => [{ wait: 20, run: () => document.querySelector(`.set-nav-item[data-page=${id}]`).click() }, { wait: 180, check: `${id}: everything has a name, a size to hit and ink to read`, fn: () => settingsPage() === id && audit(...also) }]);
   const sceneNow = () => window.SCENES[new URLSearchParams(location.search).get("scene")];
 
   window.SCENES = {
@@ -834,19 +896,19 @@
       { run: () => { const i = document.querySelector(".set-name"); i.value = "Desk PC"; i.dispatchEvent(new Event("change")); } },
       { wait: 100, check: "renaming a computer saves it", fn: () => window.__renamed === "Desk PC" },
       { check: "and the sidebar calls it that", fn: () => document.querySelector("#machine").textContent === "Desk PC" },
-      { run: () => { window.__copied = ""; navigator.clipboard.writeText = async (t) => { window.__copied = t; }; [...document.querySelectorAll(".set-row button")].find((b) => b.textContent === "Copy key").click(); } },
+      { run: () => { window.__copied = ""; navigator.clipboard.writeText = async (t) => { window.__copied = t; }; fromMenu(document.querySelector(".set-more"), "Copy key"); } },
       { wait: 100, check: "Copy key puts its key on the clipboard", fn: () => window.__copied === "vk_test_key_1234" },
       { run: () => [...document.querySelectorAll(".set-row button")].find((b) => b.textContent === "Use").click() },
       { wait: 200, check: "Use switches with Settings left open", fn: () => (window.__switched ?? []).includes("https://tank.example.ts.net") && !document.querySelector("#settings").hidden },
       { check: "and its list redrawn on the new one", fn: () => document.querySelectorAll(".set-current").length === 1 && document.querySelectorAll(".set-name")[1].closest(".set-row").textContent.includes("Connected") },
-      { run: () => [...document.querySelectorAll(".set-row button")].find((b) => b.textContent.startsWith("Add a computer")).click() },
+      { click: ".set-add-open" },
       { wait: 100, check: "Add opens its form right in Settings, no sheet", fn: () => document.querySelectorAll(".set-add .set-field").length === 2 && document.querySelector("#pair").hidden && !document.querySelector("#settings").hidden },
       { check: "with the address box ready to type in", fn: () => document.activeElement === document.querySelector(".set-add .set-field") },
       { run: () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) },
-      { wait: 50, check: "and Escape folds the form, Settings still open", fn: () => !document.querySelector(".set-add") && !document.querySelector("#settings").hidden },
+      { wait: 50, check: "and Escape folds the form, Settings still open", fn: () => !document.querySelector(".set-add") && !document.querySelector("#settings").hidden && document.activeElement === document.querySelector(".set-add-open") },
     ] },
 
-    // The sidebar's "Add a computer…": Settings › Computers with the form out, as rows of its card.
+    // The sidebar's "Add a computer…": Settings › Computers with the form out, over the list.
     addcomputer: { ...base, computers: [{ url: "https://tank.example.ts.net", name: "Tank" }], steps: [
       { wait: 300, click: "#computer" },
       { wait: 150, run: () => [...document.querySelectorAll("#popover .menu-item")].find((b) => b.textContent.startsWith("Add a computer")).click() },
@@ -866,9 +928,9 @@
     newchats: { ...base, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=chats]" },
-      { wait: 150, check: "New chats sets the model, folder and mode", fn: () => document.querySelectorAll(".set-body .set-row").length === 3
-        && document.querySelector(".set-folder")?.textContent === "~" && document.querySelector("#settings .segmented button.on")?.textContent === "Auto" },
-      { run: () => [...document.querySelectorAll("#settings .segmented button")].find((b) => b.textContent === "Plan").click() },
+      { wait: 150, check: "New chats sets the model, folder and mode", fn: () => document.querySelectorAll(".set-body .set-row").length === 4
+        && document.querySelector(".set-folder")?.textContent === "~" && pickedName() === "Auto" },
+      { run: () => pickNamed("Plan") },
       { wait: 80, check: "picking Plan saves it on the computer", fn: () => window.__http.some((r) => r.method === "POST" && r.path === "defaults" && r.body?.mode === "plan") },
       { click: ".set-folder" },
       { wait: 200, check: "the folder button opens the composer's folder menu", fn: () => document.querySelector("#popover .menu-item") !== null },
@@ -1034,7 +1096,7 @@
       { click: ".set-nav-item[data-page=chats]" },
       { wait: 250, check: "New chats has one row for the model and its account, the email blurred", fn: () => {
         const rows = [...document.querySelectorAll(".set-body .set-row")], b = rows[0].querySelector(".start-btn");
-        return rows.length === 3 && !!b.querySelector(".order-mark.logo") && b.textContent.includes("Opus 5.5") && b.querySelector(".start-plan").textContent === "· Max" && !b.textContent.includes("dom@example.com")
+        return rows.length === 4 && !!b.querySelector(".order-mark.logo") && b.textContent.includes("Opus 5.5") && b.querySelector(".start-plan").textContent === "· Max" && !b.textContent.includes("dom@example.com")
           && getComputedStyle(b.querySelector(".secret-text")).filter.includes("blur");
       } },
       { click: ".start-btn .secret-text" },
@@ -1779,12 +1841,12 @@
       { wait: 400, check: "where the history has it too, once", fn: () => [...document.querySelectorAll("#transcript > .msg")].slice(-3).map((n) => n.className.split(" ")[1]).join() === "user,assistant,note" && postedLines().join("|").endsWith("2 tests failed: entries came in twice.|Entries are told apart now.") && postedLines().length === 4 },
     ] },
     conductorupdates: { size: "1100,800", ...withConductor({ conductor: { ...AT_WORK(), updates: "points" } }), http: CO_HTTP({ "POST conductor/updates": (_, { level }) => { const c = { ...AT_WORK(), updates: level }; sceneNow().http["GET conductor"] = c; setTimeout(() => window.__frame(c), 50); return { level }; } }), steps: [
-      { wait: 400, click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=general]" },
-      { wait: 150, check: "how much to hear of a job is a setting, as it is now", fn: () => document.querySelector(".set-updates .on").textContent === "Turning points" },
-      { run: () => [...document.querySelectorAll(".set-updates button")].find((b) => b.textContent === "Everything").click() },
-      { wait: 400, check: "it is the computer's to keep", fn: () => postsTo("conductor/updates")[0]?.body.level === "all" && document.querySelector(".set-updates .on").textContent === "Everything" && document.querySelector(".set-updates").closest(".set-row").textContent.includes("Every step of a job") },
+      { wait: 400, click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=conductor]" },
+      { wait: 150, check: "how much to hear of a job is a setting, as it is now", fn: () => pickedName(".set-updates") === "Turning points" },
+      { run: () => pickNamed("Everything", ".set-updates") },
+      { wait: 400, check: "it is the computer's to keep", fn: () => postsTo("conductor/updates")[0]?.body.level === "all" && pickedName(".set-updates") === "Everything" && document.querySelector(".set-updates").textContent.includes("Every step of a job") },
       { frame: { ...AT_WORK(), updates: "end" } },
-      { wait: 200, check: "set on the phone meanwhile, it follows", fn: () => document.querySelector(".set-updates .on").textContent === "Only the end" },
+      { wait: 200, check: "set on the phone meanwhile, it follows", fn: () => pickedName(".set-updates") === "Only the end" },
       { frame: AT_WORK() },
       { wait: 200, check: "a Vision from before it has no such setting", fn: () => !document.querySelector(".set-updates") },
       { frame: { ...AT_WORK(), updates: "points" } },
@@ -2187,8 +2249,8 @@
       { wait: 500, check: "a plan that is used up says when work goes on", fn: () => panel(".act-note.usage").textContent.startsWith(`Out of usage until ${clockOf(TONIGHT)}. 2 jobs wait and go on by themselves.`) },
       { check: "and so does each job that waits for it", fn: () => panelRow("Import").querySelector(".act-when").textContent === clockOf(TONIGHT) && !panelRow("thumbnails").querySelector(".act-when").textContent },
       { run: () => pressIn(panel(".act-note.usage"), "See usage") },
-      { wait: 300, check: "the plan is a click away", fn: () => document.querySelector("#settings-card h2").textContent === "Usage" && !document.querySelector("#settings").hidden },
-      { run: () => { document.querySelector("#settings").hidden = true; } }, { wait: 50 },
+      { wait: 300, check: "the plan is a click away", fn: () => document.querySelector("#sheet-card h2").textContent === "Usage" && !document.querySelector("#sheet").hidden },
+      { run: () => { document.querySelector("#sheet").hidden = true; } }, { wait: 50 },
     ] },
     conductorelse: { size: "1440,900", ...withConductor(), computers: [{ url: "https://tank.example.ts.net", name: "Tank" }], conductors: { "https://tank.example.ts.net": { ...STAND({ needs: [], working: [CHORES({ chat: "co" })], background: [], done: [] }) } }, steps: [
       { wait: 500, check: "here it speaks of this computer", fn: () => document.querySelector("#chat-folder").textContent === "Everything Vision is doing for you" },
@@ -2331,8 +2393,8 @@
       { check: "nothing was sent yet", fn: () => !window.__links },
     ] },
     linkdone: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), http: CO_HTTP(), link: LINKS({ machine: "m-tank", name: "tank", places: 12, decisions: 3, jobs: 0, questions: 0 }), steps: [
-      ...toComputers,
-      { wait: 200, check: "Settings has it with the computers", fn: () => linkText().includes("One Conductor for all your computers") },
+      ...toLinking,
+      { wait: 200, check: "Settings has it with the Conductor", fn: () => linkText().includes("One Conductor for all your computers") },
       { run: () => inLink("[data-key=start]").click() },
       { wait: 200, run: pickHome("studio") },
       { wait: 50, run: () => inLink("[data-key=link]").click() },
@@ -2344,7 +2406,7 @@
     ] },
     linkrefused: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), http: CO_HTTP(), link: () => { const s = sceneNow(); if (!s.went) { s.went = true; return soon(null, 200, refused(409, "tank couldn't reach studio at http://192.168.1.20:8765."))(); }
         return s.twice ? soon(null, 100, { silent: "address" })() : (s.twice = true, soon(null, 100, { silent: "other", detail: "timed out" })()); }, steps: [
-      ...toComputers,
+      ...toLinking,
       { wait: 200, run: () => inLink("[data-key=start]").click() },
       { wait: 200, run: pickHome("tank") },
       { wait: 50, run: () => inLink("[data-key=link]").click() },
@@ -2356,7 +2418,7 @@
     ] },
     // The answer got lost on the way, and the computers are linked all the same.
     linklost: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), http: CO_HTTP(), link: () => { sceneNow().greets = { "http://127.0.0.1:8765": { name: "studio", machine: "m-studio", conductor: BOTH() } }; return soon(null, 200, { silent: "home", detail: "timed out" })(); }, steps: [
-      ...toComputers,
+      ...toLinking,
       { wait: 200, run: () => inLink("[data-key=start]").click() },
       { wait: 200, run: pickHome("studio") },
       { wait: 50, run: () => inLink("[data-key=link]").click() },
@@ -2365,7 +2427,7 @@
     // Three computers, one of them older and one off.
     linkolder: { size: "1440,900", ...withConductor(), ...TWO, conductor: ALONE(), computers: [TANK, { url: "https://attic.example.ts.net", name: "", machine: "m-attic", says: "attic" }, { url: "https://cellar.example.ts.net", name: "Cellar", machine: "m-cellar" }],
       greets: { "https://attic.example.ts.net": { name: "attic", machine: "m-attic", conductor: STAND() }, "https://cellar.example.ts.net": "error sending request for url" }, steps: [
-      ...toComputers,
+      ...toLinking,
       { wait: 200, run: () => inLink("[data-key=start]").click() },
       { wait: 200, check: "an older Vision is to be updated first, and one that is off says so", fn: () => linkText().includes("atticUpdate Vision on attic first.") && linkText().includes("CellarCellar can't be reached right now.") },
       { run: pickHome("studio") },
@@ -2373,7 +2435,7 @@
     ] },
     // This window knows one computer only, whatever the phone knows: adding the other comes first, and leads on.
     linkfirst: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, steps: [
-      ...toComputers,
+      ...toLinking,
       { wait: 200, check: "with one computer, it says to add the other first", fn: () => inLink(".set-row").textContent.includes("Add the other computer here first. Its code comes from vision pair, run there.") },
       { run: () => inLink("[data-key=add]").click() },
       { wait: 200, run: fillTank },
@@ -2383,26 +2445,28 @@
     linkask: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, conductors: { [TANK_URL]: ALONE({ home: LIVES("tank", true) }) }, steps: [
       ...toComputers,
       { wait: 200, run: addTank },
-      { wait: 500, check: "a computer was added: it asks whether they should share one", fn: () => inLink(".link-ask .set-text > div").textContent === "Use one Conductor for tank and studio?" && !linkText().includes("Where should Conductor live?") },
-      { check: "in place of the row that says the same", fn: () => document.querySelectorAll(".link-set .set-row").length === 1 && inLink(".link-ask").getBoundingClientRect().bottom < innerHeight },
+      { wait: 500, check: "a computer was added: it asks whether they should share one", fn: () => document.querySelector(".link-ask .set-label").textContent === "Use one Conductor for tank and studio?" && document.querySelector(".set-nav-item.on").dataset.page === "computer" },
+      { check: "over the computers, in sight", fn: () => { const ask = document.querySelector(".link-ask").getBoundingClientRect(); return ask.top > 0 && ask.bottom < document.querySelector(".set-name").getBoundingClientRect().top; } },
       { wait: 600, check: "settled", fn: () => true },
     ] },
     linkaskyes: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, conductors: { [TANK_URL]: ALONE({ home: LIVES("tank", true) }) }, steps: [
       ...toComputers,
       { wait: 200, run: addTank },
-      { wait: 500, run: () => inLink("[data-key=start]").click() },
-      { wait: 200, check: "yes goes on to the questions", fn: () => linkText().includes("Where should Conductor live?") && !inLink(".link-ask") },
+      { wait: 500, click: ".link-ask [data-key=start]" },
+      { wait: 200, check: "yes goes on to the questions, with the Conductor", fn: () => linkText().includes("Where should Conductor live?") && document.querySelector(".set-nav-item.on").dataset.page === "conductor" },
     ] },
     linkasklater: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: TANK }, conductors: { [TANK_URL]: ALONE({ home: LIVES("tank", true) }) }, steps: [
       ...toComputers,
       { wait: 200, run: addTank },
-      { wait: 500, run: () => inLink("[data-key=later]").click() },
-      { wait: 100, check: "not now: the row is back, and the sidebar keeps its line", fn: () => !inLink(".link-ask") && inLink("[data-key=start]").textContent === "Set it up…" && visible("#conductor-offer") },
+      { wait: 500, click: ".link-ask [data-key=later]" },
+      { wait: 100, check: "not now: the question is gone, and the sidebar keeps its line", fn: () => !document.querySelector(".link-ask") && !document.querySelector("#conductor-offer").hidden },
+      { click: ".set-nav-item[data-page=conductor]" },
+      { wait: 200, check: "and the Conductor's page has the row for it", fn: () => inLink("[data-key=start]").textContent === "Set it up…" },
     ] },
     linkasknot: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), pairs: { [TANK_URL]: { ...TANK, machine: "m-studio", says: "studio" } }, steps: [
       ...toComputers,
       { wait: 200, run: addTank },
-      { wait: 500, check: "another address of the same computer is nothing to ask about", fn: () => document.querySelectorAll(".set-name").length === 2 && !inLink(".link-ask") && !visible("#conductor-offer") },
+      { wait: 500, check: "another address of the same computer is nothing to ask about", fn: () => document.querySelectorAll(".set-name").length === 2 && !document.querySelector(".link-ask") && !visible("#conductor-offer") },
     ] },
     linkfirstone: { ...base, size: "1440,900", ...withConductor(), machine: "m-studio", conductor: ALONE(), steps: [
       ...toComputers,
@@ -2411,7 +2475,7 @@
     // Linked: the computers, one of them off, and Unlink, which asks once.
     linkedlist: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ computers: [ONE("studio", { home: true, places: 9 }), ONE("attic", { places: 1 }), ONE("tank", AWAY("tank"))] }), http: CO_HTTP({
         "DELETE conductor/computers/m-attic": () => { const s = sceneNow(); if (!s.went) { s.went = true; throw noAnswer("conductor/computers/m-attic"); } const now = BOTH({ computers: [ONE("studio", { home: true, places: 9 }), ONE("tank", AWAY("tank"))] }); s.http["GET conductor"] = now; return { computers: now.computers }; } }), steps: [
-      ...toComputers,
+      ...toLinking,
       { wait: 200, check: "each computer says how it stands", fn: () => [...document.querySelectorAll(".link-one")].map((r) => r.textContent).join("|") === "studioConductor lives here · 9 projects|attic1 projectUnlink|tanktank can't be reached right now.Unlink" },
       { run: () => inLink('[data-key="unlink:m-attic"]').click() },
       { wait: 100, check: "Unlink asks once, and says what it does", fn: () => linkText().includes("Unlink attic?Conductor on studio can't work there any more, and attic has its own Conductor again, as it was before.") && !window.__http.some((r) => r.method === "DELETE") },
@@ -2424,18 +2488,18 @@
     // The one it lives on is out of reach: this computer can still be taken out, and its own Conductor is back.
     linkedaway: { size: "1440,900", ...withConductor(), ...TWO, conductor: BOTH({ home: LIVES("tank", false, false), computers: [ONE("tank", { home: true, ...AWAY("tank") }), ONE("attic"), ONE("studio")] }), http: CO_HTTP({
         "DELETE conductor/computers/m-studio": () => { const s = sceneNow(); s.chats = [chat("mine", "Conductor", 30, { conductor: true }), ...CHATS]; s.history.mine = [{ role: "assistant", text: "Back to this computer.", duration_ms: 10 }]; s.conductor = ALONE({ chat: "mine", needs: [], working: [] }); s.http["GET conductor"] = s.conductor; return { computers: [] }; } }), steps: [
-      ...toComputers,
+      ...toLinking,
       { wait: 200, check: "only this computer can be unlinked", fn: () => inLink('[data-key="unlink:m-attic"]').disabled && !inLink('[data-key="unlink:m-studio"]').disabled },
       { run: () => inLink('[data-key="unlink:m-studio"]').click() }, { wait: 50, run: () => inLink('[data-key="unlink:m-studio"]').click() },
       { wait: 500, check: "and the window goes on in its own Conductor", fn: () => document.querySelector("#transcript").textContent.includes("Back to this computer.") && document.querySelector("#chat-title").textContent === "Conductor" && !rowNamed("Conductor") },
       { check: "linking is there to do again, and Activity doesn't press it", fn: () => linkText().includes("One Conductor for all your computers") && !panel(".act-offer") },
     ] },
     linknarrow: { size: "640,720", ...withConductor(), ...TWO, conductor: ALONE(), steps: [
-      ...toComputers,
+      ...toLinking,
       { wait: 200, run: () => inLink("[data-key=start]").click() },
       { wait: 200, run: pickHome("studio") },
       { wait: 200, run: () => inLink(".link-agree").scrollIntoView({ block: "center" }) },
-      { wait: 100, check: "in a narrow window nothing runs out of its card", fn: () => { const c = document.querySelector("#settings-card .set-body"); return c.scrollWidth <= c.clientWidth; } },
+      { wait: 100, check: "in a narrow window nothing runs out of its card", fn: () => { const c = document.querySelector(".settings-page .set-body"); return c.scrollWidth <= c.clientWidth; } },
     ] },
     conductortells: { size: "1440,900", ...withConductor(), steps: [
       { wait: 400, run: () => { Object.defineProperty(window.Notification, "permission", { value: "granted", configurable: true }); openRow(FIRST); look(false); } },
@@ -2508,25 +2572,145 @@
       { wait: 300, click: "[data-action=settings]" },
       { wait: 200, check: "Settings opens on General, its pages down the left", fn: () => !document.querySelector("#settings").hidden
         && document.querySelector(".set-nav-item.on")?.dataset.page === "general" && document.querySelectorAll(".set-nav-item").length >= 8
-        && document.querySelector("#settings-card .set-head h2").textContent === "General" },
+        && document.querySelector(".set-top h1").textContent === "General" },
       { click: ".set-nav-item[data-page=chats]" },
       { wait: 150, check: "the default model shows", fn: () => document.querySelector(".set-section .chip-btn")?.textContent.includes("Opus 5.5") },
       { click: ".set-nav-item[data-page=voice]" },
-      { wait: 150, check: "the voice picker lists voices", fn: () => document.querySelectorAll("#settings select:not(#pick-voice-model) option").length === 2
+      { wait: 150, check: "the voice picker lists voices", fn: () => document.querySelectorAll("#settings select option").length === 2
         && document.querySelector(".set-nav-item.on")?.dataset.page === "voice" },
-      { check: "Keep voice loaded sits under the voice switch, on", fn: () => [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded"))?.querySelector(".toggle.on") },
-      { run: () => { window.__voiceBody = document.querySelector(".set-body"); [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded")).querySelector(".toggle").click(); } },
+      { check: "Keep voice loaded is on, and says for how long it holds the memory", fn: () => document.querySelector(".voice-warm").classList.contains("on") && rowOf("Keep voice loaded").textContent.includes("for a minute after each use") },
+      { run: () => { window.__voiceBody = document.querySelector(".set-body"); document.querySelector(".voice-warm").click(); } },
       { wait: 150, check: "switching it off asks the computer to unload the voice", fn: () => window.__http.some((c) => c.path === "voice/warm" && c.body?.on === false) },
       { check: "and the page stays as it is, the switch off, nothing redrawn (no flicker)", fn: () => document.querySelector(".set-body") === window.__voiceBody
-        && ![...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Keep voice loaded")).querySelector(".toggle.on") },
-      { run: () => { window.__voiceBody.scrollTop = 40; document.querySelector(".set-row .toggle").click(); } },
+        && document.querySelector(".voice-warm").getAttribute("aria-checked") === "false" },
+      { run: () => { window.__voiceBody.scrollTop = 40; document.querySelector(".voice-power").click(); } },
       { wait: 200, check: "the voice switch redraws the page in one swap, never blank", fn: () => document.querySelectorAll(".set-body").length === 1
-        && document.querySelector(".set-body") !== window.__voiceBody && !document.querySelector(".set-row .toggle.on") },
-      { run: () => document.querySelector(".set-row .toggle").click() },
-      { wait: 200, check: "back on, the rows are back at once", fn: () => document.querySelectorAll("#settings select:not(#pick-voice-model) option").length === 2 },
+        && document.querySelector(".set-body") !== window.__voiceBody && !document.querySelector(".voice-power").classList.contains("on") && !document.querySelector(".set-row") },
+      { run: () => document.querySelector(".voice-power").click() },
+      { wait: 200, check: "back on, the rows are back at once", fn: () => document.querySelectorAll("#settings select option").length === 2 },
       { run: () => document.querySelector(".set-close").click() },
       { wait: 50, click: "[data-action=settings]" },
       { wait: 150, check: "it opens again where it was left", fn: () => document.querySelector(".set-nav-item.on")?.dataset.page === "voice" },
+    ] },
+
+    // Settings for another computer: picked over the pages about one, which then ask that one by its address. The chats stay
+    // where they are, and one that gives no answer can't be picked.
+    settingsfor: { ...base, ...TWO, computers: [TANK, { url: CELLAR_URL, name: "cellar", machine: "m-cellar" }], voiceOn: true, http: { ...MEMORY_HTTP, ...PERMISSIONS_HTTP() },
+      greets: { [TANK_URL]: { name: "tank", machine: "m-tank", voice_on: true, voice_warm: false }, [CELLAR_URL]: `error sending request for url (${CELLAR_URL}/health)` },
+      there: { [TANK_URL]: { "GET defaults": { ...LOGIN_MODELS["GET models"](), workdir: "/srv", folder: "/srv", mode: "plan" }, "POST defaults": {}, "GET permissions": TANK_RULES(["Bash(docker compose:*)"]),
+        "POST permissions": ({ body }) => TANK_RULES(body.allow), "GET voice": { voice: "nova", voices: ["nova"] }, "GET voice/rate": { rate: 1 }, "GET voice/model": { models: [] }, "GET voice/setup": { state: "ready" } } }, steps: [
+      { wait: 400, click: "[data-action=settings]" },
+      { wait: 200, check: "with more than one computer the list says whose settings its pages are", fn: () => document.querySelector(".set-whose").textContent.startsWith("studio") && document.querySelector(".set-whose").textContent.includes("This computer") },
+      { click: ".set-whose" },
+      { wait: 150, check: "every computer is there to pick, with how it stands", fn: () => picker().map((i) => i.textContent).join("|") === "studioThis computer|tankOnline|cellarOffline, can't be changed" },
+      { check: "the one it is about is ticked, and one that is off can't be picked", fn: () => picker()[0].getAttribute("aria-checked") === "true" && picker()[1].getAttribute("aria-checked") === "false" && picker()[2].disabled },
+      { run: () => picker()[1].click() },
+      { wait: 250, check: "picked, its pages are about that one", fn: () => settingsPage() === "chats" && document.querySelector(".set-whose").textContent.startsWith("tank") && document.querySelector(".set-lead").textContent.includes("tank") },
+      { check: "what they show is that computer's own", fn: () => ask(TANK_URL, "GET", "defaults").length === 1 && document.querySelector(".set-folder").textContent === "/srv" && pickedName() === "Plan" },
+      { check: "the keyboard is still on the picker", fn: () => document.activeElement === document.querySelector(".set-whose") },
+      { run: () => pickNamed("Auto") },
+      { wait: 100, check: "and a change goes to it, not to the one this window talks to", fn: () => ask(TANK_URL, "POST", "defaults")[0]?.body.mode === "auto" && !window.__http.some((c) => c.method === "POST") },
+      { click: ".set-nav-item[data-page=permissions]" },
+      { wait: 200, check: "its rules are there", fn: () => !!permRow("allow", "Bash(docker compose:*)") && !permRow("ask", "Bash(git push:*)") },
+      { click: ".set-nav-item[data-page=voice]" },
+      { wait: 200, check: "its voice is set there, and only heard at that computer", fn: () => document.querySelector(".voice-power").getAttribute("aria-checked") === "true" && !document.querySelector(".voice-hear") },
+      { check: "no chat went anywhere", fn: () => !window.__switched },
+      { click: ".set-nav-item[data-page=general]" },
+      { wait: 100, check: "this app's own pages are nobody's in particular", fn: () => settingsPage() === "general" && document.querySelector(".set-whose").textContent.startsWith("tank") },
+      { run: () => document.querySelector(".set-leave").click() },
+      { wait: 60, click: "[data-action=settings]" },
+      { wait: 200, check: "opened again, it is about the computer this window talks to", fn: () => document.querySelector(".set-whose").textContent.startsWith("studio") },
+      { click: ".set-whose" },
+      { wait: 100, run: () => picker()[1].click() },
+      { wait: 250, click: ".set-whose" },
+      { wait: 150, check: "(for the picture, the picker open)", fn: () => picker().length === 3 },
+    ] },
+    // It went off since it was asked: said so, and the pages stay about the one they were.
+    settingsforgone: { ...base, ...TWO, greets: { [TANK_URL]: () => ((window.__greets = (window.__greets ?? 0) + 1) > 1 ? `error sending request for url (${TANK_URL}/health)` : { name: "tank", machine: "m-tank" }) }, steps: [
+      { wait: 400, run: () => { window.__greets = 0; document.querySelector("[data-action=settings]").click(); } },
+      { wait: 200, click: ".set-whose" },
+      { wait: 100, run: () => picker()[1].click() },
+      { wait: 250, check: "the computer went off: it says so", fn: () => document.querySelector("#toast, .toast")?.textContent.includes("tank can't be reached right now") },
+      { check: "and nothing else changed", fn: () => document.querySelector(".set-whose").textContent.startsWith("studio") && settingsPage() === "general" },
+    ] },
+    // The search reads every page, and what it finds works right there.
+    settingssearch: { ...base, machine: "m-studio", voiceOn: true, http: SETTINGS_HTTP(), steps: [
+      { wait: 400, click: "[data-action=settings]" },
+      { wait: 100, run: () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyF", key: "f", ctrlKey: true, bubbles: true, cancelable: true })) },
+      { check: "Ctrl+F is the search of Settings while it is open", fn: () => document.activeElement === document.querySelector(".set-find input") },
+      { type: [".set-find input", "sound"] },
+      { wait: 400, check: "a word finds the settings with it, from several pages", fn: () => foundRows().some((r) => r.textContent.includes("Play a sound")) && document.querySelector(".set-results h1").textContent === `${foundRows().length} settings for “sound”` },
+      { check: "the rest is out of sight", fn: () => !foundRows().some((r) => r.textContent.includes("Keep running when closed")) },
+      { check: "the list says on which pages, and how many", fn: () => document.querySelector(".set-nav-item[data-page=notifications] .set-found")?.textContent === "1 found" && !document.querySelector(".set-nav-item.on") },
+      { check: "the word is marked where it stands", fn: () => CSS.highlights.get("set-found")?.size > 0 },
+      { run: () => foundRows().find((r) => r.textContent.includes("Play a sound")).querySelector(".toggle").click() },
+      { wait: 100, check: "the switch found is the real one", fn: () => JSON.parse(localStorage.getItem("notifications")).sound === false && foundRows().find((r) => r.textContent.includes("Play a sound")).querySelector(".toggle").getAttribute("aria-checked") === "false" },
+      { type: [".set-find input", "facts"] },
+      { wait: 300, check: "a page is found by what it is about, without its contents", fn: () => document.querySelector(".set-results .set-from-page:not(.out) h2")?.textContent === "Memory" && !foundRows().length },
+      { type: [".set-find input", "zebra"] },
+      { wait: 300, check: "nothing found says so, to a screen reader too", fn: () => document.querySelector(".set-results h1").textContent === "Nothing for “zebra”" && document.querySelector(".set-results h1").getAttribute("role") === "status" },
+      { run: () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) },
+      { wait: 100, check: "Escape ends the search first, and Settings stays", fn: () => !document.querySelector("#settings").hidden && document.querySelector(".set-find input").value === "" && settingsPage() === "general" && !CSS.highlights.has("set-found") },
+      { type: [".set-find input", "ask first"] },
+      { wait: 400, check: "the words can stand apart", fn: () => document.querySelector(".set-nav-item[data-page=permissions] .set-found") !== null },
+      { type: [".set-find input", "contrast"] },
+      { wait: 300, run: () => document.querySelector(".set-results .set-from-page:not(.out) .set-open").click() },
+      { wait: 150, check: "Open page goes to it, the search over", fn: () => settingsPage() === "general" && !document.querySelector(".set-results") },
+      { type: [".set-find input", "sound"] },
+      { wait: 400, check: "everything found has a name, a size to hit and ink to read", fn: () => audit() },
+    ] },
+    // For a keyboard and a screen reader: where it goes, what it says, and that nothing behind is in the way.
+    settingskeys: { ...base, steps: [
+      { wait: 400, run: () => { const b = document.querySelector("[data-action=settings]"); b.focus(); b.click(); } },
+      { wait: 150, check: "it opens with the keyboard on its list, the chats out of reach", fn: () => document.activeElement === document.querySelector(".set-nav-item.on") && document.querySelector("#app").inert && document.querySelector(".set-nav-item.on").getAttribute("aria-current") === "page" },
+      { run: () => pressKey("ArrowDown") },
+      { check: "the arrows go down the list", fn: () => document.activeElement.dataset.page === "notifications" },
+      { run: () => pressKey("End") },
+      { check: "and to its end", fn: () => document.activeElement.dataset.page === "accounts" },
+      { run: () => pressKey("Home") },
+      { run: () => document.querySelector(".set-theme input[value=light]").click() },
+      { wait: 100, check: "a theme is picked at once", fn: () => document.documentElement.dataset.theme === "light" && localStorage.getItem("appearance") === "light" },
+      { run: () => { localStorage.removeItem("appearance"); document.querySelector(".set-theme input[value=system]").click(); rowOf("Higher contrast").querySelector(".toggle").focus(); rowOf("Higher contrast").querySelector(".toggle").click(); } },
+      { wait: 100, check: "a row's switch is named and described by its words", fn: () => { const t = rowOf("Higher contrast").querySelector(".toggle"), of = (a) => document.getElementById(t.getAttribute(a)).textContent; return t.getAttribute("role") === "switch" && t.getAttribute("aria-checked") === "true" && of("aria-labelledby") === "Higher contrast" && of("aria-describedby").startsWith("Stronger text"); } },
+      { check: "higher contrast is 7:1 for everything here", fn: () => audit(7) },
+      { run: () => rowOf("Higher contrast").querySelector(".toggle").click() },
+      { run: () => rowOf("Less motion").querySelector(".toggle").click() },
+      { wait: 50, check: "less motion holds the switches still", fn: () => document.documentElement.dataset.motion === "less" && parseFloat(getComputedStyle(document.querySelector(".toggle-track")).transitionDuration) < 0.01 },
+      { run: () => rowOf("Less motion").querySelector(".toggle").click() },
+      { run: () => pressKey("Escape") },
+      { wait: 100, check: "Escape leaves, the keyboard back where it was", fn: () => document.querySelector("#settings").hidden && !document.querySelector("#app").inert && document.activeElement === document.querySelector("[data-action=settings]") },
+      { click: "[data-action=settings]" },
+      { wait: 100 },
+    ] },
+    settingsaudit: { ...base, ...withConductor({ http: SETTINGS_HTTP() }), ...TWO, voiceOn: true, steps: [
+      { wait: 400, click: "[data-action=settings]" }, ...everyPage(["general", "notifications", "shortcuts", "computer", "about", "chats"]),
+    ] },
+    settingsaudit2: { ...base, ...withConductor({ http: SETTINGS_HTTP() }), ...TWO, voiceOn: true, steps: [
+      { wait: 400, click: "[data-action=settings]" }, ...everyPage(["conductor", "voice", "memory", "permissions", "accounts"]),
+    ] },
+    // A narrow window: one thing at a time, the list of pages first.
+    settingsnarrow: { ...base, size: "600,860", ...withConductor({ http: SETTINGS_HTTP() }), ...TWO, voiceOn: true, steps: [
+      { wait: 400, run: () => { document.querySelector("#settings").style.cssText = "width: 390px; right: auto"; document.querySelector("[data-action=settings]").click(); } },
+      { wait: 200, check: "the pages come first, alone", fn: () => inSight(".set-nav") && !inSight(".set-main") && audit(4.5, 44) },
+      { click: ".set-nav-item[data-page=permissions]" },
+      { wait: 250, check: "a page comes over them, with the way back", fn: () => !inSight(".set-nav") && inSight(".set-back") && document.activeElement === document.querySelector(".set-top h1") },
+      { click: ".set-back" },
+      { wait: 100, check: "back to the list, on the page's line", fn: () => inSight(".set-nav") && document.activeElement.dataset.page === "permissions" },
+      { click: ".set-nav-item[data-page=general]" },
+      { wait: 100, run: () => pressKey("Escape") },
+      { wait: 100, check: "Escape goes the same way, and then out", fn: () => inSight(".set-nav") && !document.querySelector("#settings").hidden },
+      { run: () => pressKey("Escape") },
+      { wait: 100, check: "out", fn: () => document.querySelector("#settings").hidden },
+      { click: "[data-action=settings]" },
+      { wait: 200, check: "(for the picture, the list)", fn: () => inSight(".set-nav") },
+    ] },
+    settingsnarrow1: { ...base, size: "600,860", ...withConductor({ http: SETTINGS_HTTP() }), ...TWO, voiceOn: true, steps: [
+      { wait: 400, run: () => { document.querySelector("#settings").style.cssText = "width: 390px; right: auto"; document.querySelector("[data-action=settings]").click(); } },
+      ...everyPage(["chats", "notifications", "shortcuts", "computer", "about", "general"], 4.5, 38),
+    ] },
+    settingsnarrow2: { ...base, size: "600,860", ...withConductor({ http: SETTINGS_HTTP() }), ...TWO, voiceOn: true, steps: [
+      { wait: 400, run: () => { document.querySelector("#settings").style.cssText = "width: 390px; right: auto"; document.querySelector("[data-action=settings]").click(); } },
+      ...everyPage(["conductor", "voice", "memory", "permissions", "accounts"], 4.5, 38),
     ] },
 
     // Settings › Voice: the other size of the voice model is downloaded, then used, without the page redrawing.
@@ -2538,14 +2722,14 @@
         { id: "1.7b", name: "1.7B", note: "most natural", here: true, bytes: 4.5e9 }, { id: "0.6b", name: "0.6B", note: "faster, less GPU memory", here: model === "0.6b", bytes: 2.5e9 }] }); } },
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=voice]" },
-      { wait: 200, check: "the size in use is picked", fn: () => document.querySelector("#pick-voice-model")?.value === "1.7b" },
-      { run: () => { window.__voiceBody = document.querySelector(".set-body"); const s = document.querySelector("#pick-voice-model"); s.value = "0.6b"; s.dispatchEvent(new Event("change")); } },
+      { wait: 200, check: "the size in use is picked, and says so", fn: () => pickedName() === "Most natural" && document.querySelector(".set-choice:has(:checked) .set-tag")?.textContent === "In use" },
+      { run: () => { window.__voiceBody = document.querySelector(".set-body"); pickNamed("Lighter"); } },
       { wait: 150, check: "picking the other asks for it and says it is downloading", fn: () => window.__http.some((c) => c.path === "voice/model" && c.body?.model === "0.6b")
-        && document.querySelector(".voice-model .chip-btn")?.textContent === "Stop" },
+        && document.querySelector(".set-note .link-btn")?.textContent === "Stop" && pickedName() === "Lighter" },
       { run: () => window.__emit("frame", { type: "voice_model", ...window.__model("1.7b", "0.6b", 1.2e9) }) },
       { wait: 100, check: "a frame says how far it is", fn: () => document.querySelector(".set-body").textContent.includes("1.2 of 2.5 GB") },
       { run: () => window.__emit("frame", { type: "voice_model", ...window.__model("0.6b", "") }) },
-      { wait: 100, check: "then it is the one in use, on the same page", fn: () => document.querySelector("#pick-voice-model").value === "0.6b" && !document.querySelector(".voice-model .chip-btn")
+      { wait: 100, check: "then it is the one in use, on the same page", fn: () => pickedName() === "Lighter" && document.querySelector(".set-choice:has(:checked) .set-tag")?.textContent === "In use" && !document.querySelector(".set-note .link-btn")
         && document.querySelector(".set-body") === window.__voiceBody },
       { run: () => window.__emit("frame", { type: "voice_model", ...window.__model("1.7b", "", 0, "no space left") }) },
       { wait: 100, check: "a failed download says why", fn: () => document.querySelector(".set-body").textContent.includes("no space left") },
@@ -2565,7 +2749,7 @@
         const text = document.querySelector(".set-body").textContent;
         return text.includes("RTX 4070") && text.includes("about 6 GB") && text.includes("15 GB of disk") && !document.querySelector(".set-body .toggle");
       } },
-      { run: () => { const s = document.querySelector("#pick-voice-model"); s.value = "0.6b"; s.dispatchEvent(new Event("change")); } },
+      { run: () => pickNamed("Lighter") },
       { check: "the smaller voice model is a smaller download", fn: () => document.querySelector(".set-body").textContent.includes("8 GB of speech models") },
       { run: () => document.querySelector(".set-body .primary").click() },
       { wait: 100, check: "and is what the setup is asked for", fn: () => window.__http.some((c) => c.path === "voice/setup" && c.body?.model === "0.6b") },
@@ -2584,8 +2768,8 @@
         && document.querySelector(".set-body").textContent.includes("restarts once every reply") },
       { run: () => { window.__voiceState = { state: "ready" }; } },
       { frame: { type: "hello", name: "studio", read_aloud: true, voice_on: true, voice_setup: true, transcribe: true, version: "0.9.3", protocol: 1, chats: [], projects: [] } },
-      { wait: 250, check: "back from the restart, the sound check leads", fn: () => [...document.querySelectorAll(".set-body h3")].map((h) => h.textContent).filter((h) => h !== "Dictation")[0] === "Your voice is ready" && !!document.querySelector(".set-body .toggle") },
-      { run: () => document.querySelector(".sound-check button").click() },
+      { wait: 250, check: "back from the restart, the sound check leads", fn: () => setTitles().startsWith("Your voice is ready|") && !!document.querySelector(".voice-power") },
+      { click: ".voice-hear" },
       { wait: 900, check: "it spoke, through the page", fn: () => window.__spoken?.[0].startsWith("Hello. This is Vision")
         && !document.querySelector(".set-body").textContent.includes("couldn't be played") },
     ] },
@@ -2597,12 +2781,12 @@
     voicesetupno: { ...base, voiceOn: true, http: { "GET voice/setup": { state: "unavailable", reason: "The voice needs an Apple Silicon Mac or an NVIDIA graphics card to keep up with speech, and this computer has neither." } }, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=voice]" },
-      { wait: 200, check: "a computer that can't says why, with no button", fn: () => { const voice = [...document.querySelectorAll(".set-section")].find((s) => s.querySelector("h3").textContent === "Voice"); return voice.textContent.includes("has neither") && !voice.querySelector("button"); } },
+      { wait: 200, check: "a computer that can't says why, with no button", fn: () => { const voice = document.querySelector(".set-content .set-section"); return voice.textContent.includes("has neither") && !voice.querySelector("button"); } },
     ] },
     voicesetupold: { ...base, voiceOn: true, http: { "GET voice/setup": () => { throw "HTTP 404"; }, "GET voice/model": () => { throw "HTTP 404"; } }, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=voice]" },
-      { wait: 200, check: "an older Vision still gets its switch and voices, and no model to pick", fn: () => !document.querySelector("#pick-voice-model") && !!document.querySelector(".set-body .toggle") && document.querySelectorAll("#settings select:not(#pick-voice-model) option").length === 2 },
+      { wait: 200, check: "an older Vision still gets its switch and voices, and no model to pick", fn: () => !picks().length && !!document.querySelector(".voice-power") && document.querySelectorAll("#settings select option").length === 2 },
     ] },
 
     // Settings › Notifications: a muted kind and quiet hours hold notifications back; the sidebar still marks the chat.
@@ -2654,7 +2838,7 @@
     shortcuts: { ...base, voiceOn: true, transcribe: true, mic: {}, heard: "hello", steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=shortcuts]" },
-      { wait: 150, check: "shortcuts are grouped", fn: () => [...document.querySelectorAll(".set-section h3")].map((h) => h.textContent).join() === "Dictation,Window,Chat,Find in chat,Editing" },
+      { wait: 150, check: "shortcuts are grouped", fn: () => setTitles() === "Dictation|Window|Chat|Find in chat|Editing" },
       { check: "drawn as Linux key caps", fn: () => capsOf("New chat") === "Ctrl N" && capsOf("Send") === "Enter" && capsOf("Stop the reply") === "Ctrl . Esc"
         && [...document.querySelectorAll(".keys-btn .keycap")].map((k) => k.textContent).join(" ") === "Ctrl Shift Space" },
       { check: "the dictation keys aren't changed yet", fn: () => document.querySelector(".keys-reset").hidden },
@@ -2694,44 +2878,56 @@
     permissions: { ...base, http: PERMISSIONS_HTTP(), steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=permissions]" },
-      { wait: 200, check: "the rules show in words over the rule itself, in their lists", fn: () => {
-        const row = document.querySelector("[data-kind=ask] .perm-row[data-rule='Bash(git push:*)']");
-        return row?.querySelector(".perm-label").textContent === "Run commands starting with git push"
-          && row.querySelector(".segmented .on")?.textContent === "Ask"
-          && document.querySelectorAll("[data-kind=deny] .perm-row").length === 4;
+      { wait: 200, check: "the rules show in words, in their lists, each with what it does on its button", fn: () => {
+        const row = permRow("ask", "Bash(git push:*)");
+        return row?.querySelector(".set-label").textContent === "Run commands starting with git push" && row.querySelector("button").textContent === "Ask first"
+          && setTitles().startsWith("Ask me first|Always allow|Never allow|") && document.querySelectorAll("[data-kind=deny] .perm-row").length === 4;
       } },
-      { check: "Vision's own defaults are marked", fn: () => !!document.querySelector("[data-kind=deny] .perm-row[data-rule='Bash(sudo:*)'] .perm-tag") },
-      { check: "a file rule reads as one", fn: () => document.querySelector(".perm-row[data-rule='Write(docs/**)'] .perm-label")?.textContent === "Create or overwrite files matching docs/**" },
+      { check: "what Vision starts with is put together, and named", fn: () => { const box = document.querySelector("[data-kind=deny] .perm-builtin"); return !box.open && box.querySelectorAll(".perm-row").length === 3
+        && box.querySelector("summary .set-text").textContent === "3 rules Vision starts withsudo, rm -rf ~ and claude"; } },
+      { check: "a file rule reads as one", fn: () => permRow("allow", "Write(docs/**)")?.querySelector(".set-label").textContent === "Create or overwrite files matching docs/**" },
       { check: "Claude Code's own rules are shown read only, with where they live", fn: () => document.querySelectorAll(".perm-claude .perm-row.readonly").length === 2
-        && !document.querySelector(".perm-claude .segmented") && document.querySelector(".perm-claude .perm-hint code")?.textContent === "~/.claude/settings.json" },
+        && !document.querySelector(".perm-claude button") && document.querySelector(".perm-claude .set-hint code")?.textContent === "~/.claude/settings.json" },
       { check: "it says which brains only get them as instructions", fn: () => [...document.querySelectorAll(".perm-who")].some((r) => r.textContent.startsWith("Codex")) },
+      { run: () => permRow("ask", "Bash(git push:*)").querySelector("button").click() },
+      { wait: 150, check: "a rule's button opens all that can be done to it, standing on what it does", fn: () => [...document.querySelectorAll("#popover .menu-item")].map((b) => b.textContent).join() === "Always allow,Ask first,Never allow,Edit rule,Remove rule"
+        && document.activeElement.textContent === "Ask first" && document.activeElement.getAttribute("aria-checked") === "true" },
+      { run: () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })) },
+      { check: "the arrow keys go through it", fn: () => document.activeElement.textContent === "Never allow" },
+      { run: () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) },
+      { wait: 50, check: "and Escape goes back to the button, Settings still open", fn: () => document.querySelector("#popover").hidden && document.activeElement === permRow("ask", "Bash(git push:*)").querySelector("button") && !document.querySelector("#settings").hidden },
+      { run: () => document.activeElement.click() },
+      { wait: 200 },
     ] },
 
     permissionsedit: { ...base, http: PERMISSIONS_HTTP(), steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=permissions]" },
-      { wait: 200, type: [".perm-input", "npm publish"] },
-      { wait: 50, check: "a typed command becomes a rule, previewed", fn: () => document.querySelector(".perm-preview code")?.textContent === "Bash(npm publish:*)" },
-      { run: () => document.querySelector(".perm-add .segmented button:nth-child(3)").click() },
-      { run: () => document.querySelector(".perm-add-btn").click() },
-      { wait: 150, check: "Add sends the whole list with it", fn: () => window.__http.some((r) => r.method === "POST" && r.path === "permissions"
-        && r.body?.deny?.at(-1) === "Bash(npm publish:*)") && !!document.querySelector("[data-kind=deny] .perm-row[data-rule='Bash(npm publish:*)']") },
-      { run: () => [...document.querySelector(".perm-row[data-rule='Edit(.env)'] .segmented").children].find((b) => b.textContent === "Never").click() },
-      { wait: 150, check: "the picker moves a rule to another list", fn: () => !!document.querySelector("[data-kind=deny] .perm-row[data-rule='Edit(.env)']")
-        && !document.querySelector("[data-kind=ask] .perm-row[data-rule='Edit(.env)']") },
-      { run: () => document.querySelector(".perm-row[data-rule='Write(docs/**)'] .perm-remove").click() },
-      { wait: 150, check: "and the cross takes one away", fn: () => !document.querySelector(".perm-row[data-rule='Write(docs/**)']")
-        && document.querySelector("[data-kind=allow] .perm-empty")?.textContent === "No exceptions." },
+      { wait: 200, click: ".perm-open" },
+      { check: "Add a rule opens its form, ready to type in", fn: () => document.activeElement === document.querySelector(".perm-input") && document.querySelector(".perm-add-btn").disabled },
+      { type: [".perm-input", "npm publish"] },
+      { wait: 50, check: "a typed command becomes a rule, previewed", fn: () => document.querySelector(".perm-preview > code:last-child")?.textContent === "Bash(npm publish:*)" },
+      { run: () => { permKind("deny"); document.querySelector(".perm-add-btn").click(); } },
+      { wait: 150, check: "Add sends the whole list with it, and the form goes", fn: () => window.__http.some((r) => r.method === "POST" && r.path === "permissions"
+        && r.body?.deny?.at(-1) === "Bash(npm publish:*)") && !!permRow("deny", "Bash(npm publish:*)") && !document.querySelector(".perm-form") },
+      { run: () => fromMenu(permRow("ask", "Edit(.env)").querySelector("button"), "Never allow") },
+      { wait: 150, check: "the menu moves a rule to another list, the keyboard with it", fn: () => !permRow("ask", "Edit(.env)") && document.activeElement === permRow("deny", "Edit(.env)").querySelector("button") },
+      { run: () => fromMenu(permRow("allow", "Write(docs/**)").querySelector("button"), "Remove rule") },
+      { wait: 150, check: "and takes one away", fn: () => !permRow("allow", "Write(docs/**)") && document.querySelector("[data-kind=allow] .perm-empty")?.textContent === "No exceptions." },
+      { click: ".perm-open" },
       { type: [".perm-input", "Bash(git push:*)"] },
-      { run: () => document.querySelector(".perm-add .segmented button:nth-child(1)").click() },
-      { run: () => document.querySelector(".perm-add-btn").click() },
-      { wait: 150, check: "adding a rule that's in another list moves it", fn: () => !!document.querySelector("[data-kind=allow] .perm-row[data-rule='Bash(git push:*)']")
-        && !document.querySelector("[data-kind=ask] .perm-row[data-rule='Bash(git push:*)']") },
+      { run: () => { permKind("allow"); document.querySelector(".perm-add-btn").click(); } },
+      { wait: 150, check: "adding a rule that's in another list moves it", fn: () => !!permRow("allow", "Bash(git push:*)") && !permRow("ask", "Bash(git push:*)") },
+      { run: () => fromMenu(permRow("deny", "Edit(.env)").querySelector("button"), "Edit rule") },
+      { wait: 50, check: "a rule is edited where it stands", fn: () => document.querySelector("[data-kind=deny] .perm-form .perm-input")?.value === "Edit(.env)" && document.activeElement.classList.contains("perm-input") },
+      { type: [".perm-input", "Edit(.env.*)"] },
+      { click: ".perm-add-btn" },
+      { wait: 150, check: "and keeps its place", fn: () => window.__http.at(-1).body.deny.join() === "Bash(sudo:*),Bash(rm -rf ~:*),Bash(claude:*),WebFetch(domain:example.com),Bash(npm publish:*),Edit(.env.*)" && !!permRow("deny", "Edit(.env.*)") },
+      { click: ".perm-open" },
       { type: [".perm-input", "Edit(.env"] },
-      { run: () => document.querySelector(".perm-add-btn").click() },
-      { wait: 150, check: "a rule the computer refuses says why and nothing changes", fn: () => document.querySelector("#toast").textContent.includes("isn't a rule")
-        && !document.querySelector(".perm-row[data-rule='Edit(.env']") },
-      { run: () => { document.querySelector("#toast").hidden = true; document.querySelector(".perm-add").scrollIntoView({ block: "start" }); } },
+      { click: ".perm-add-btn" },
+      { wait: 150, check: "a rule the computer refuses says why in the form, and nothing changes", fn: () => document.querySelector(".perm-preview.error").textContent.includes("isn't a rule")
+        && document.querySelector(".perm-input").value === "Edit(.env" && !document.querySelector(".perm-row[data-rule='Edit(.env']") },
     ] },
 
     memory: { ...base, http: MEMORY_HTTP, steps: [
@@ -2765,7 +2961,7 @@
     memorytopic: { ...base, http: MEMORY_HTTP, steps: [
       ...memoryPage,
       { wait: 200, click: ".mem-topic[data-topic=homelab]" },
-      { wait: 150, check: "an area opens on its own facts, under its name and what it covers", fn: () => document.querySelector(".mem-head h3")?.textContent === "Homelab"
+      { wait: 150, check: "an area opens on its own facts, under its name and what it covers", fn: () => setTitles() === "Homelab" && document.querySelector(".mem .set-hint").textContent === "The servers at home and what runs where" && document.activeElement === document.querySelector(".mem-back")
         && memText().join() === "tank runs Ollama and Frigate,Backups go to the NAS nightly at 03:00,laputa is the Proxmox host" },
       { click: ".mem-fact:nth-child(1) .mem-text" },
       { wait: 80, run: () => { memEditor().value = "tank runs Ollama, Frigate and Home Assistant"; memEditor().blur(); } },
@@ -2795,7 +2991,7 @@
       { key: [".mem-edit", "Enter"] },
       { wait: 200, check: "a hit can be edited where it is found", fn: () => MEMORY.homelab.facts[1] === "- 2026-07-12: Backups go to the NAS nightly at 02:00" && memText()[0] === "Backups go to the NAS nightly at 02:00" },
       { click: ".mem-file" },
-      { wait: 200, check: "and its file opened, which clears the search", fn: () => document.querySelector(".mem-head h3")?.textContent === "Homelab" && document.querySelector(".mem-search input").value === "" },
+      { wait: 200, check: "and its file opened, which clears the search", fn: () => setTitles() === "Homelab" && document.querySelector(".mem-search input").value === "" },
       { type: [".mem-search input", "o"] },
     ] },
 
@@ -2885,7 +3081,7 @@
       { wait: 100, click: ".set-nav-item[data-page=about]" },
       { wait: 150, check: "About shows both versions and the computer", fn: () => document.querySelector(".set-body").textContent.includes("Vision desktop 0.1.0")
         && document.querySelector(".set-body").textContent.includes("Vision 0.9.3")
-        && [...document.querySelectorAll(".set-section h3")].map((h) => h.textContent).join("|") === "This app|Vision on this computer|Links" },
+        && setTitles() === "This app|Vision on this computer|Links" },
       { run: () => buttonIn("Vision desktop", "Check for updates").click() },
       { wait: 150, check: "Check for updates finds the new app", fn: () => rowOf("Vision desktop").textContent.includes("Vision desktop 0.2.0 is out.") && buttonIn("Vision desktop", "Restart to update") },
       { check: "a newer Vision here can be upgraded from the app", fn: () => buttonIn("Vision 0.9.3", "Upgrade Vision") !== undefined },
@@ -2973,7 +3169,7 @@
         { check: "the matching words are picked out", fn: () => document.querySelector(".history-snippet mark")?.textContent === "restic" },
         { check: "the server was asked", fn: () => window.__http.some((h) => h.path === "search" && h.query?.q === "restic") },
         { click: ".history-row" },
-        { wait: 400, check: "a hit opens its chat at that message", fn: () => document.querySelector("#settings").hidden && document.querySelector("#chat-title").textContent === "Homelab backup plan" && document.querySelector(".msg.found")?.textContent.includes("restic") },
+        { wait: 400, check: "a hit opens its chat at that message", fn: () => document.querySelector("#sheet").hidden && document.querySelector("#chat-title").textContent === "Homelab backup plan" && document.querySelector(".msg.found")?.textContent.includes("restic") },
         { click: ".side-row[data-action=history]" },
         { wait: 200, type: [".history-search input", "restic"] },
         { wait: 500 },
@@ -2995,7 +3191,7 @@
         { run: () => [...document.querySelectorAll(".history-chip")][0].click() },
         { wait: 80, run: () => [...document.querySelectorAll(".history-row")].find((r) => r.textContent.includes("Plex")).click() },
         { wait: 200, check: "picking one resumes it on the server", fn: () => sentOf("resume")[0]?.session_id === "s-2" && sentOf("resume")[0]?.provider === "codex" },
-        { check: "and switches to the chat it opens", fn: () => document.querySelector("#settings").hidden && document.querySelector("#chat-title").textContent === "Why is the Plex transcoder pinning a core" },
+        { check: "and switches to the chat it opens", fn: () => document.querySelector("#sheet").hidden && document.querySelector("#chat-title").textContent === "Why is the Plex transcoder pinning a core" },
       ] },
     // …and the sheet left open, for its picture.
     historysheet: { ...base, http: { "GET sessions": () => SESSIONS }, steps: [
@@ -3014,8 +3210,8 @@
       { check: "it sits in the header, the context ring in the composer", fn: () => !!document.querySelector(".chat-head #usage-ring") && !!document.querySelector(".composer #context:not([hidden])") },
       { check: "the composer's text box has no scrollbar while it fits", fn: () => getComputedStyle(document.querySelector("#input")).overflowY === "hidden" },
       { click: "#usage-ring" },
-      { wait: 200, check: "a click opens Usage", fn: () => !document.querySelector("#settings").hidden && document.querySelector("#settings-card h2")?.textContent === "Usage" },
-      { run: () => document.querySelector("#settings-card .set-head .icon-btn:last-child").click() },
+      { wait: 200, check: "a click opens Usage", fn: () => !document.querySelector("#sheet").hidden && document.querySelector("#sheet-card h2")?.textContent === "Usage" },
+      { run: () => document.querySelector("#sheet-card .set-head .icon-btn:last-child").click() },
       { click: ".side-row[data-action=agents]" },
       { wait: 150, check: "it's a chat's: other pages don't show it", fn: () => document.querySelector("#usage-ring").hidden },
       { run: () => [...document.querySelectorAll("#chats .chat-item")].find((i) => i.textContent.includes("Fix the flaky")).click() },
@@ -3255,7 +3451,7 @@
     usage: { ...base, http: USAGE_HTTP, steps: [
       { wait: 300, click: "#context" },
       { wait: 100, click: ".context-usage" },
-      { wait: 200, check: "the context ring's popover opens Usage", fn: () => !document.querySelector("#settings").hidden && document.querySelector("#settings-card h2")?.textContent === "Usage" },
+      { wait: 200, check: "the context ring's popover opens Usage", fn: () => !document.querySelector("#sheet").hidden && document.querySelector("#sheet-card h2")?.textContent === "Usage" },
       { check: "it asks for each provider on its own, as the chat on screen", fn: () => ["claude", "codex", "grok"].every((p) => window.__http.some((r) => r.path === "usage" && r.query?.provider === p && r.query?.chat === "c1")) },
       { check: "a card per provider, in the house order", fn: () => [...document.querySelectorAll(".usage-head b")].map((b) => b.textContent).join() === "Claude,Codex,Grok" },
       { check: "a window's name is short, with its percent", fn: () => { const b = document.querySelector(".usage-bar"); return b.querySelector(".usage-bar-title").textContent === "Session" && b.querySelector(".usage-pct").textContent === "34%"; } },
@@ -3264,13 +3460,13 @@
       { check: "the plan and a snapshot's time show", fn: () => document.querySelector(".usage-plan")?.textContent === "Max" && document.querySelectorAll(".usage-asof").length === 1 },
       { check: "a provider that can't say says why", fn: () => document.querySelector(".usage-error")?.textContent.includes("grok login") },
       { check: "banked resets get a row each", fn: () => document.querySelectorAll(".usage-reset").length === 2 },
-      { run: () => document.querySelector("#settings-card .set-head .icon-btn:last-child").click() },
+      { run: () => document.querySelector("#sheet-card .set-head .icon-btn:last-child").click() },
       { wait: 80, run: () => { window.__usageReads = window.__http.filter((r) => r.path === "usage").length; } },
       { click: "[data-action=settings]" },
       { wait: 100, click: ".set-nav-item[data-page=accounts]" },
-      { wait: 150, check: "Settings has a way into Usage", fn: () => [...document.querySelectorAll(".set-section h3")].some((h) => h.textContent === "Usage") },
+      { wait: 150, check: "Settings has a way into Usage", fn: () => setTitles().split("|").includes("Usage") },
       { run: () => [...document.querySelectorAll(".set-row")].find((r) => r.textContent.includes("Subscription usage")).querySelector("button").click() },
-      { wait: 150, check: "which opens it again, refreshed", fn: () => document.querySelector("#settings-card h2")?.textContent === "Usage" && window.__http.filter((r) => r.path === "usage").length === window.__usageReads + 3 },
+      { wait: 150, check: "which opens it again, refreshed", fn: () => document.querySelector("#sheet-card h2")?.textContent === "Usage" && window.__http.filter((r) => r.path === "usage").length === window.__usageReads + 3 },
       { run: () => document.querySelector(".usage-use").click() },
       { wait: 80, check: "Use asks once more first", fn: () => document.querySelector(".usage-use").textContent === "Use now" && !!document.querySelector(".usage-sure") && !window.__http.some((r) => r.path === "usage/reset") },
       { run: () => document.querySelector(".usage-use").click() },
@@ -3354,8 +3550,8 @@
     claudemic: { ...base, os: "windows", voiceOn: false, transcribe: false, steps: [
       { wait: 300, click: "[data-action=settings]" },
       { wait: 150, click: ".set-nav-item[data-page=voice]" },
-      { wait: 150, check: "Whisper is selected by default", fn: () => document.querySelector(".set-body .segmented .on")?.textContent === "Whisper" },
-      { click: ".set-body .segmented button:last-child" },
+      { wait: 150, check: "Whisper is selected by default", fn: () => pickedName() === "Whisper" },
+      { run: () => pickNamed("Claude Code") },
       { check: "Claude works with local voice power off", fn: () => localStorage.getItem("dictation-engine") === "claude" && !mic().hidden },
       { click: ".set-close" },
       { type: ["#input", "Note:"] },
@@ -3380,10 +3576,10 @@
       { check: "words shown stay when Claude goes away", fn: () => box().value === "Note: the final words live words kept live words" && document.body.textContent.includes("Claude Code voice closed.") },
       { click: "[data-action=settings]" },
       { wait: 150, click: ".set-nav-item[data-page=voice]" },
-      { wait: 150, check: "Claude stays selected when reopened", fn: () => document.querySelector(".set-body .segmented .on")?.textContent === "Claude Code" },
-      { click: ".set-body .segmented button:first-child" },
+      { wait: 150, check: "Claude stays selected when reopened", fn: () => pickedName() === "Claude Code" },
+      { run: () => pickNamed("Whisper") },
       { check: "switching back respects Whisper availability", fn: () => mic().hidden && localStorage.getItem("dictation-engine") === "whisper" },
-      { click: ".set-body .segmented button:last-child" },
+      { run: () => pickNamed("Claude Code") },
     ] },
 
     // Dictation (mic.ts): hold, let go, the words land in the composer unsent. The scene ends idle with them there.

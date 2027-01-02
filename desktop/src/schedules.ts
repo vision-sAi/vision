@@ -3,9 +3,9 @@
 // in one of its own. An older server still lists its scouts' check-ins (kind `checkin`): they're left out here.
 // main.ts hands in `scheduled` frames.
 
-import { flipped } from "./motion";
 import { icon } from "./icons";
 import { Json, el } from "./render";
+import { toggle } from "./settings/ui";
 
 export interface SchedulesHost {
   http: (method: string, path: string, query?: Json, body?: Json) => Promise<any>;
@@ -123,13 +123,11 @@ function row(t: Json): HTMLElement {
       await load();
     } catch (e) { host.toast(String(e)); }
   };
-  const onoff = el("button", "toggle" + (t.enabled ? " on" : ""));
-  onoff.setAttribute("role", "switch");
-  flipped(`sched:${t.id}`, !!t.enabled, onoff);
+  const onoff = toggle(!!t.enabled, async (enabled) => {
+    try { await host.http("POST", "scheduled", undefined, { ...t, enabled }); await load(); } catch (e) { host.toast(String(e)); redraw(); }
+  }, `sched:${t.id}`);
+  onoff.setAttribute("aria-label", t.title || t.prompt);
   onoff.title = t.enabled ? "On: switch off to pause it" : "Paused: switch on to resume it";
-  onoff.onclick = async () => {
-    try { await host.http("POST", "scheduled", undefined, { ...t, enabled: !t.enabled }); await load(); } catch (e) { host.toast(String(e)); }
-  };
   const cancel = el("button", "chip-btn bordered danger sched-cancel", "Cancel");
   cancel.title = t.repeat === "once" ? "Cancel it" : "Cancel it, and every time after";
   cancel.onclick = async () => {

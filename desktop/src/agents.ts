@@ -6,6 +6,7 @@ import { mergeAgent } from "./http";
 import { icon } from "./icons";
 import { isDesktop } from "./platform";
 import { Json, el, markdown } from "./render";
+import { toggle } from "./settings/ui";
 import { SessionPage, follow, sessionPage, talkView, wholeSession } from "./session";
 
 export interface AgentsHost {
@@ -209,11 +210,11 @@ function scheduledSection(): HTMLElement {
         if (r.chat) host.openChat(r.chat);
       } catch (e) { host.toast(String(e)); }
     };
-    const onoff = el("button", "toggle" + (task.enabled ? " on" : ""));
-    onoff.title = task.enabled ? "On" : "Off";
-    onoff.onclick = async () => {
-      try { await host.http("POST", "scheduled", undefined, { ...task, enabled: !task.enabled }); await onScheduled(); } catch (e) { host.toast(String(e)); }
-    };
+    const onoff = toggle(!!task.enabled, async (enabled) => {
+      try { await host.http("POST", "scheduled", undefined, { ...task, enabled }); } catch (e) { host.toast(String(e)); }
+      await onScheduled();
+    });
+    onoff.setAttribute("aria-label", task.title || task.prompt);
     const del = el("button", "icon-btn");
     del.append(icon("Trash2", 14));
     del.title = "Delete";

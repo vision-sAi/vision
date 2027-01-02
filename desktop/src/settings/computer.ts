@@ -1,36 +1,51 @@
-// Computers: every Vision this window is paired with (renamed, switched to, keys shown, removed), adding another,
-// and the code that pairs a phone with the current one (not in a browser, which is never given a key or a code).
+// Computers: every Vision this window is paired with (renamed, used, keys copied, removed), adding another, and the code that
+// pairs a phone with the current one (not in a browser, which is never given a key or a code).
 
+import * as computers from "../computers";
+import { icon } from "../icons";
 import { el } from "../render";
 import { copyText, isDesktop } from "../platform";
 import type { Page, SettingsHost } from "./index";
 import * as linking from "./linking";
-import { section, setRow } from "./ui";
+import { Item, button, menu, note, section, setRow, words } from "./ui";
 
 export const page: Page = {
   id: "computer",
   label: "Computers",
   icon: "Monitor",
-  async build(body, host) {
+  words: "machines pair connect",
+  lead: () => `Every computer with a Vision that this ${isDesktop ? "app" : "browser"} can use.`,
+  async build(body, host, place) {
     const all = await host.computers().catch(() => []);
-    const list = section("Computers", ...all.map((c) => computerRow(host, c)));
-    const add = el("button", "chip-btn bordered", "Add a computer…");
-    const addRow = setRow("Another computer", "Pair one that runs Vision; you can switch between them from the bottom of the sidebar.", add);
-    list.append(addRow);
-    body.append(list);
-    // Adding one happens right here: its form opens as the next rows of the card, and Cancel folds it away.
-    let form: HTMLElement[] = [];
-    const fold = () => { form.forEach((r) => r.remove()); form = []; add.classList.remove("on"); };
-    const unfold = async () => {
-      add.classList.add("on");
-      form = await addRows(host, all, fold);
-      if (!add.classList.contains("on") || !addRow.isConnected) return;
-      addRow.after(...form);
-      form.find((r) => r.querySelector("input"))?.querySelector("input")?.focus();
+    // Adding one happens right here: its form opens over the list, and Cancel folds it away.
+    let form: HTMLElement | null = null, opening = false;
+    const add = button("Add a computer", () => (form ? fold() : void unfold()), { icon: "Plus", cls: "primary set-add-open" });
+    add.setAttribute("aria-expanded", "false");
+    place.side.replaceChildren(add);
+    const fold = () => {
+      const held = form?.contains(document.activeElement);
+      form?.remove();
+      form = null;
+      add.setAttribute("aria-expanded", "false");
+      if (held) add.focus({ preventScroll: true });
     };
-    add.onclick = () => (form.length ? fold() : unfold());
-    if (addNext) { addNext = false; unfold(); }
-    body.append(linking.build(host, all, () => { if (!form.length) unfold(); addRow.scrollIntoView({ block: "nearest" }); }));
+    const unfold = async () => {
+      if (opening) return;
+      opening = true;
+      const fresh = await addForm(host, all, fold);
+      opening = false;
+      if (!body.contains(list)) return;
+      add.setAttribute("aria-expanded", "true");
+      body.prepend(form = fresh);
+      fresh.scrollIntoView({ block: "nearest" });
+      fresh.querySelector("input")?.focus({ preventScroll: true });
+    };
+    names = [];
+    const list = section("Your computers", ...all.map((c) => computerRow(host, c)));
+    void computers.meet().then(named);
+    if (all.length > 1) list.append(note("To change what one of them does, pick it under “Settings for” in the list."));
+    body.append(linking.question(host), list);
+    if (addNext && !place.glance) { addNext = false; void unfold(); }
     if (!isDesktop) return;
     const current = all.find((c) => c.current);
     const name = host.machine() || (current ? host.placeName(current.url) : "");
@@ -38,68 +53,66 @@ export const page: Page = {
   },
 };
 
+let names: (() => void)[] = [];  // what each row does once its computer may have said what it is called
+/** A computer said its name: the rows that went by an address until then go by it. */
+export function named() { names.forEach((f) => f()); }
+
 let addNext = false;
 /** Open the page with the add form already out (the sidebar's "Add a computer…"). */
 export function addOnOpen() { addNext = true; }
 
-/** The add form as rows of the Computers card: a Vision running here that isn't saved yet, in one click; else
- *  the address and key of another (or the code `vision pair` prints, pasted into the address), then Connect. */
-async function addRows(host: SettingsHost, saved: { url: string }[], fold: () => void): Promise<HTMLElement[]> {
+/** The add form: a Vision running here that isn't saved yet, in one click; else the address and key of another (or the code
+ *  `vision pair` prints, pasted into the address), then Connect. */
+async function addForm(host: SettingsHost, saved: { url: string }[], fold: () => void): Promise<HTMLElement> {
   const rows: HTMLElement[] = [];
   const local = await host.localVision().catch(() => null);
-  if (local && !saved.some((c) => c.url === local.url)) {
-    const use = el("button", "chip-btn bordered", "Connect");
-    use.onclick = () => go(local.url, local.token);
-    rows.push(setRow("Vision on this computer", local.url, use));
-  }
+  if (local && !saved.some((c) => c.url === local.url)) rows.push(setRow("Vision on this computer", local.url, button("Connect", () => void go(local.url, local.token))));
   const field = (placeholder: string, secret = false) => {
     const i = el("input", "set-field") as HTMLInputElement;
     i.placeholder = placeholder; i.autocomplete = "off"; i.spellcheck = false;
     if (secret) i.type = "password";
     i.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") { e.preventDefault(); go(url.value, key.value); }
+      if (e.key === "Enter") { e.preventDefault(); void go(url.value, key.value); }
       else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); fold(); }
     });
     return i;
   };
   const url = field("192.168.1.20:8765, a .ts.net name, or a pairing code");
   const key = field("from ~/.config/vision/remote_token there", true);
-  rows.push(setRow("Address", "", url), setRow("Key", "", key));
-  const note = el("div", "dim small", "");
-  note.append("Paste the code from ", el("code", "", "vision pair"), " into Address and the key comes with it.");
-  const cancel = el("button", "chip-btn bordered", "Cancel");
-  cancel.onclick = fold;
-  const connect = el("button", "primary", "Connect") as HTMLButtonElement;
-  connect.onclick = () => go(url.value, key.value);
-  const buttons = el("div", "set-buttons");
-  buttons.append(cancel, connect);
-  const foot = el("div", "set-row set-add-foot");
-  foot.append(note, buttons);
+  rows.push(setRow("Address or code", "", url), setRow("Key", "", key));
+  const said = el("div", "dim small");
+  said.setAttribute("role", "status");
+  said.append("Run ", el("code", "", "vision pair"), " on the other computer and paste its code here. The key comes with it.");
+  const connect = button("Connect", () => void go(url.value, key.value), { cls: "primary" });
+  const buttons = el("div", "set-buttons"), foot = el("div", "set-row set-add-foot");
+  buttons.append(button("Cancel", fold), connect);
+  foot.append(said, buttons);
   rows.push(foot);
-  rows.forEach((r) => r.classList.add("set-add"));
+  const box = section("Add a computer", ...rows);
+  box.classList.add("set-add");
 
   async function go(u: string, k: string) {
     if (!u.trim()) { url.focus(); return; }
     connect.disabled = true; connect.textContent = "Connecting…";
-    note.classList.remove("error");
+    said.classList.remove("error");
     try {
       await host.pairComputer(u, k);  // Settings stays, and redraws on the new computer
       linking.ask();
     } catch (err) {
-      note.classList.add("error");
-      note.textContent = String(err);
+      said.classList.add("error");
+      said.textContent = String(err);
       connect.disabled = false; connect.textContent = "Connect";
     }
   }
-  return rows;
+  return box;
 }
 
-/** One saved computer: its name, editable where it stands (click, type, Enter; Escape puts it back), where it
- *  is, and Use (or "Connected"), its key, and Remove. The name is what this window calls it, as the phone lets you
- *  name each one; kept in this window only, and clearing it goes back to the name the computer gives itself. */
+/** One saved computer: its name, editable where it stands (click, type, Enter; Escape puts it back), where it is, and Use (or
+ *  "Connected"); its key and Remove are in the menu. The name is what this window calls it, as the phone lets you name each
+ *  one; kept in this window only, and clearing it goes back to the name the computer gives itself. */
 function computerRow(host: SettingsHost, c: { url: string; name: string; current: boolean; id?: string }): HTMLElement {
-  const own = () => (c.current ? host.ownName() : "") || host.placeName(c.url);
-  const input = el("input", "set-name") as HTMLInputElement;
+  const own = () => (c.current ? host.ownName() : computers.ownName(c.url)) || host.placeName(c.url);
+  const input = el("input", "set-name set-label") as HTMLInputElement;
   let saved = c.name || own();
   input.value = saved;
   input.title = "Click to rename";
@@ -123,31 +136,45 @@ function computerRow(host: SettingsHost, c: { url: string; name: string; current
   });
 
   const buttons = el("div", "set-buttons");
-  if (c.current) buttons.append(el("span", "pill ready set-current", "Connected"));
-  else {
-    const use = el("button", "chip-btn bordered", "Use");
-    use.onclick = () => host.switchComputer(c.url);  // Settings stays open and redraws on it
-    buttons.append(use);
-  }
-  const keyBtn = el("button", "chip-btn bordered", "Copy key");
-  keyBtn.title = "What lets this window in. Anyone with it can use that Vision.";
-  keyBtn.onclick = async () => {
+  if (c.current) {
+    const on = el("span", "set-current");
+    on.append(el("span", "set-dot on"), "Connected");
+    buttons.append(on);
+  } else buttons.append(button("Use", () => void host.switchComputer(c.url)));  // Settings stays open and redraws on it
+  const copyKey = async () => {
     const k = await host.computerKey(c.url).catch(() => null);
     if (!k) { host.toast("There's no key saved here."); return; }
     await copyText(k);
-    host.toast("Key copied.");
+    host.toast("Key copied. Anyone with it can use that Vision.");
   };
-  const remove = el("button", "chip-btn bordered danger", "Remove");
-  remove.title = "Forget its address and key here";
-  remove.onclick = async () => {
+  const remove = async () => {
     await host.forgetComputer(c.url);
     if (!c.current) row.remove();
   };
-  if (isDesktop) buttons.append(keyBtn);
-  if (isDesktop || c.id !== "local") buttons.append(remove);
+  const items: Item[] = input.disabled ? [] : [{ label: "Rename", icon: "Pencil", run: () => { input.focus(); input.select(); } }];
+  if (isDesktop) items.push({ label: "Copy key", icon: "KeyRound", run: () => void copyKey() });
+  if (isDesktop || c.id !== "local") items.push("line", { label: "Remove from this list", icon: "Trash2", bad: true, run: () => void remove() });
+  if (items.length) {
+    const more = el("button", "icon-btn set-more") as HTMLButtonElement;
+    more.type = "button";
+    more.title = "More";
+    more.append(icon("Ellipsis", 18));
+    more.setAttribute("aria-haspopup", "menu");
+    more.onclick = (e) => { e.stopPropagation(); menu(host, more, saved, items); };
+    buttons.append(more);
+  }
 
-  const row = setRow("", host.placeName(c.url) === "This computer" ? "This computer" : c.url, buttons);
-  row.querySelector(".set-text > div")!.replaceWith(input);
+  const place = host.placeName(c.url) === "This computer" ? "This computer" : c.url;
+  const row = words(setRow("", place, buttons), saved);
+  row.querySelector(".set-label")!.replaceWith(input);
+  const label = () => buttons.querySelectorAll("button").forEach((b) => { b.removeAttribute("aria-describedby"); b.setAttribute("aria-label", `${b.title || b.textContent}: ${saved}`); });
+  label();
+  // One without a name here goes by what it calls itself, once it has said.
+  names.push(() => {
+    if (c.name || saved === own() || input.value !== saved || document.activeElement === input) return;
+    saved = input.value = own();
+    label();
+  });
   return row;
 }
 
@@ -175,7 +202,8 @@ function qrSvg(rows: string[]): SVGElement {
 
 /** "Pair a phone": the code `vision pair` prints in a terminal, asked of the computer and drawn here. */
 function phoneSection(host: SettingsHost, computer: string): HTMLElement {
-  const show = el("button", "chip-btn bordered", "Show code") as HTMLButtonElement;
+  const show = button("Show code", () => void flip());
+  const says = (text: string, open: boolean) => { show.lastElementChild!.textContent = text; show.setAttribute("aria-expanded", String(open)); };
   const panel = el("div", "pair-phone");
   panel.hidden = true;
   // The code and what stands beside it: where it connects, how far that reaches, and, on Wi-Fi only,
@@ -199,41 +227,42 @@ function phoneSection(host: SettingsHost, computer: string): HTMLElement {
       };
       if (how[info.tailscale]) text.append(el("div", "dim small", how[info.tailscale]));
       if (info.tailscale === "ready") {
-        const anywhere = el("button", "chip-btn bordered", "Use Tailscale for anywhere") as HTMLButtonElement;
-        const note = el("div", "dim small", "Publishes this Vision to your own Tailscale devices only, then makes a new code.");
-        anywhere.onclick = async () => {
+        const anywhere = button("Use Tailscale for anywhere", () => void publish());
+        const about = el("div", "dim small", "Publishes this Vision to your own Tailscale devices only, then makes a new code.");
+        const publish = async () => {
           anywhere.disabled = true;
           anywhere.textContent = "Turning it on…";
           try { draw(await host.http("POST", "/pairing/tailscale")); } catch (err) {
             anywhere.disabled = false;
             anywhere.textContent = "Use Tailscale for anywhere";
-            note.className = "warn small";
-            note.textContent = `Tailscale didn't turn on: ${err}`;
+            about.className = "warn small";
+            about.textContent = `Tailscale didn't turn on: ${err}`;
           }
         };
         const act = el("div", "pair-act");
         act.append(anywhere);
-        text.append(act, note);
+        text.append(act, about);
       }
     }
     text.append(el("div", "dim small", "The code lets a phone into this Vision: show it only to yours."));
     panel.replaceChildren(code, text);
   };
-  show.onclick = async () => {
-    if (!panel.hidden) { panel.hidden = true; panel.replaceChildren(); show.textContent = "Show code"; return; }
+  says("Show code", false);
+  async function flip() {
+    if (!panel.hidden) { panel.hidden = true; panel.replaceChildren(); says("Show code", false); return; }
     show.disabled = true;
     try {
       draw(await host.http("GET", "/pairing"));
       panel.hidden = false;
-      show.textContent = "Hide code";
+      says("Hide code", true);
     } catch (err) {
       const missing = /404|not found/i.test(String(err));
       host.toast(missing ? "That computer's Vision is too old to show the code here: update it, or run `vision pair` there." : `Couldn't get the code: ${err}`);
     } finally {
       show.disabled = false;
     }
-  };
-  const box = section("Phone", setRow("Pair a phone", "A code for the Vision app on an iPhone to scan.", show));
+  }
+  const box = section("Phone", words(setRow("Pair a phone", "A code for the Vision app on an iPhone to scan.", show), "iphone qr remote"));
   box.append(panel);
   return box;
 }

@@ -304,6 +304,9 @@
         results.append(`FAIL ${step.check ?? JSON.stringify(step).slice(0, 80)}: ${e}\n`);
       }
     }
+    // A picture is for what the scene ends on. Headless Chrome can hold its animations' clock still, which left Settings half
+    // faded in and a switch halfway.
+    if (!document.querySelector("#settings")?.hidden) document.getAnimations().forEach((a) => { if (a.effect?.getTiming().iterations !== Infinity) a.finish(); });
     results.append("DONE\n");
   }
 

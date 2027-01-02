@@ -7,6 +7,7 @@ import { ago } from "../agents";
 import { icon } from "../icons";
 import { Json, el } from "../render";
 import type { Page, SettingsHost } from "./index";
+import { add, button, section } from "./ui";
 
 let host: SettingsHost;
 let content: HTMLElement;
@@ -19,13 +20,19 @@ export const page: Page = {
   id: "memory",
   label: "Memory",
   icon: "Brain",
+  words: "remember facts about you profile",
+  closed: true,
+  lead: (h) => `What Vision knows about you and your work, kept on ${h.machine() || "this computer"}. Change or forget any of it.`,
   build(body, h) {
+    if (host && (host.http !== h.http || host.machine() !== h.machine())) { opened = null; query = ""; topics = []; }  // another computer's
     host = h;
-    const search = el("label", "search mem-search");
+    const search = el("label", "set-find mem-search");
     const input = el("input") as HTMLInputElement;
+    input.type = "search";
     input.placeholder = "Search memory";
+    input.setAttribute("aria-label", "Search memory");
     input.value = query;
-    search.append(icon("Search", 14), input);
+    search.append(icon("Search", 17), input);
     let wait = 0;
     input.oninput = () => {
       clearTimeout(wait);
@@ -55,8 +62,7 @@ async function draw() {
     }
   } catch (err) {
     if (n !== drawn) return;
-    const again = el("button", "chip-btn bordered", "Try again");
-    again.onclick = () => draw();
+    const again = button("Try again", () => void draw());
     const box = el("div", "mem-empty");
     box.append(el("b", "", "Couldn't load memory"), el("span", "", String(err)), again);
     content.replaceChildren(box);
@@ -64,61 +70,61 @@ async function draw() {
 }
 
 function drawOverview(r: Json) {
-  const you = section("You", "Part of every conversation.");
-  you.append(factList(r.facts ?? [], "", "Nothing here yet. Vision adds what it learns about you, or add a fact yourself."), adder(""));
-  const parts: HTMLElement[] = [you];
+  const parts = [titled("You", "Part of every conversation.", facts(r.facts ?? [], "", "Nothing here yet. Vision adds what it learns about you, or add a fact yourself."))];
   if (topics.length) {
-    const areas = section("Areas", "Read when a conversation touches them.");
-    for (const t of topics) {
-      const row = el("button", "mem-topic");
+    parts.push(titled("Areas", "Read when a conversation touches them.", ...topics.map((t) => {
+      const row = el("button", "set-cell mem-topic");
       row.dataset.topic = t.name;
       const text = el("div", "mem-topic-text");
       text.append(el("div", "mem-topic-title", title(t.name, t.about)));
       if (t.about) text.append(el("div", "dim small", blurb(t.name, t.about)));
       const meta = el("span", "dim small", `${t.count} ${t.count === 1 ? "fact" : "facts"}`);
       if (t.updated) meta.title = `Updated ${ago(t.updated)}`;
-      row.append(text, meta, icon("ChevronRight", 14));
-      row.onclick = () => { opened = t.name; draw(); };
-      areas.append(row);
-    }
-    parts.push(areas);
+      row.append(text, meta, icon("ChevronRight", 18));
+      row.onclick = () => { opened = t.name; void draw().then(() => content.querySelector<HTMLElement>(".mem-back")?.focus({ preventScroll: true })); };
+      return row;
+    })));
   }
   content.replaceChildren(...parts);
 }
 
-function drawTopic(name: string, facts: Json[]) {
+function drawTopic(name: string, all: Json[]) {
   const about = topics.find((t) => t.name === name)?.about ?? "";
-  const back = el("button", "chip-btn mem-back");
-  back.append(icon("ChevronRight", 14), el("span", "", "Memory"));
-  back.onclick = () => { opened = null; draw(); };
-  const head = el("div", "mem-head");
-  head.append(el("h3", "", title(name, about)));
-  if (about) head.append(el("div", "dim small", blurb(name, about)));
-  const box = el("section", "mem-section");
-  box.append(factList(facts, name, "Nothing here yet."), adder(name));
-  content.replaceChildren(back, head, box);
+  const back = button("All memory", () => {
+    opened = null;
+    void draw().then(() => content.querySelector<HTMLElement>(`[data-topic="${CSS.escape(name)}"]`)?.focus({ preventScroll: true }));
+  }, { icon: "ChevronLeft", cls: "chip-btn mem-back" });
+  content.replaceChildren(back, titled(title(name, about), about ? blurb(name, about) : "", facts(all, name, "Nothing here yet.")));
 }
 
 function drawHits(hits: Json[]) {
   if (!hits.length) {
     const box = el("div", "mem-empty");
+    box.setAttribute("role", "status");
     box.append(el("span", "", `Nothing in memory mentions “${query}”.`));
     content.replaceChildren(box);
     return;
   }
-  const box = section(`${hits.length} ${hits.length === 1 ? "fact" : "facts"} found`, "");
-  box.append(factList(hits, null, ""));
-  content.replaceChildren(box);
+  content.replaceChildren(titled(`${hits.length} ${hits.length === 1 ? "fact" : "facts"} found`, "", facts(hits, null, "")));
 }
 
-function section(heading: string, hint: string): HTMLElement {
-  const box = el("section", "mem-section");
-  box.append(el("h3", "", heading));
-  if (hint) box.append(el("div", "dim small mem-hint", hint));
+/** A section with a line under its title that says when what is in it is read. */
+function titled(name: string, hint: string, ...rows: HTMLElement[]): HTMLElement {
+  const box = section(name);
+  if (hint) box.append(el("div", "dim small set-hint", hint));
+  add(box, ...rows);
   return box;
 }
 
-/** Facts as bullets: click one to reword it, the bin forgets it. `topic` null: search hits, each saying
+/** The facts of one file (or those found, `topic` null), and a way to add another where there is a file for it. */
+function facts(all: Json[], topic: string | null, empty: string): HTMLElement {
+  const cell = el("div", "set-cell");
+  cell.append(factList(all, topic, empty));
+  if (topic !== null) cell.append(adder(topic));
+  return cell;
+}
+
+/** Facts in a list: click one to reword it, the bin forgets it. `topic` null: search hits, each saying
  *  which file it is in. */
 function factList(facts: Json[], topic: string | null, empty: string): HTMLElement {
   const list = el("div", "mem-facts");
@@ -140,14 +146,16 @@ function factRow(f: Json, topic: string, where: boolean): HTMLElement {
     side.append(file);
   }
   if (f.date) side.append(el("span", "dim small mem-date", day(f.date)));
-  const edit = el("button", "icon-btn mem-act");
-  edit.title = "Edit";
-  edit.append(icon("Pencil", 13));
-  const forget = el("button", "icon-btn mem-act mem-forget") as HTMLButtonElement;
-  forget.title = "Forget";
-  forget.append(icon("Trash2", 13));
+  const act = (name: string, glyph: "Pencil" | "Trash2", cls = "") => {
+    const b = el("button", `icon-btn mem-act${cls}`) as HTMLButtonElement;
+    b.title = name;
+    b.setAttribute("aria-label", `${name}: ${f.text}`);
+    b.append(icon(glyph, 15));
+    return b;
+  };
+  const edit = act("Edit", "Pencil"), forget = act("Forget", "Trash2", " mem-forget");
   side.append(edit, forget);
-  row.append(el("span", "mem-dot", "•"), text, side);
+  row.append(text, side);
 
   const start = () => editor(text, f.text, async (words) => {
     if (words === f.text) return true;
@@ -165,20 +173,18 @@ function factRow(f: Json, topic: string, where: boolean): HTMLElement {
 
 /** "Add a fact", which opens a box at the foot of the list; Return saves and leaves it open for the next. */
 function adder(topic: string): HTMLElement {
-  const b = el("button", "chip-btn mem-add");
-  b.append(icon("Plus", 14), el("span", "", "Add a fact"));
-  b.onclick = () => {
+  const b = button("Add a fact", () => {
     const slot = el("div", "mem-text");
     const row = el("div", "mem-fact adding");
-    row.append(el("span", "mem-dot", "•"), slot);
+    row.append(slot);
     b.replaceWith(row);
     editor(slot, "", async (words, more) => {
       if (!(await ok(host.http("POST", "memory", undefined, { fact: words, topic })))) return false;
       await draw();
       if (more) (content.querySelector(".mem-add") as HTMLElement | null)?.click();
       return true;
-    }, () => draw());
-  };
+    }, () => void draw().then(() => content.querySelector<HTMLElement>(".mem-add")?.focus({ preventScroll: true })));
+  }, { icon: "Plus", cls: "chip-btn mem-add" });
   return b;
 }
 
@@ -190,6 +196,7 @@ function editor(slot: HTMLElement, start: string, save: (words: string, more: bo
   box.rows = 1;
   box.value = start;
   box.placeholder = "Something Vision should remember";
+  box.setAttribute("aria-label", start ? "Reword this fact" : "New fact");
   const fit = () => { box.style.height = "auto"; box.style.height = `${box.scrollHeight}px`; };
   const old = slot.textContent ?? "";
   slot.replaceChildren(box);

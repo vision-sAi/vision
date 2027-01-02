@@ -13,6 +13,7 @@ import * as agents from "./agents";
 import * as computers from "./computers";
 import type { Computer } from "./computers";
 import * as conductor from "./conductor";
+import { setZoom, zoom } from "./display";
 import { forget, say, still } from "./motion";
 import { drawWorking, initWorking } from "./working";
 import * as schedules from "./schedules";
@@ -292,6 +293,7 @@ function handle(ev: Json) {
       updating = ev.server_update ?? null;
       serverProtocol = typeof ev.protocol === "number" ? ev.protocol : null;
       drawNotice();
+      settings.computersChanged(true);
       settings.refresh("voice");  // back after the restart that ends a voice setup: the page says it's ready
       const seen = new Set<string>();
       for (const c of ev.chats ?? []) { chats.set(c.chat, c); seen.add(c.chat); }
@@ -1253,7 +1255,7 @@ async function notify(title: string, body: string, kind: notifications.Kind, cha
 /** One was clicked: the window comes up (lib.rs), on the chat it was about. */
 function notificationClicked(n: Json) {
   const { chat, computer } = n?.notification?.extra ?? n?.extra ?? {};
-  if (chat && chats.has(chat) && computer === (paired?.url ?? "")) select(chat);
+  if (chat && chats.has(chat) && computer === (paired?.url ?? "")) { settings.closeSettings(); select(chat); }
 }
 
 /** A chat's agents changed: its card, an agent's page and, when what stands on a row or the board may have (`all`), those. */
@@ -1798,7 +1800,7 @@ let popAnchor: HTMLElement | null = null;
 
 function closePopover() {
   const pop = $("popover");
-  if (!pop.hidden && !reducedMotion()) {
+  if (!pop.hidden && !still()) {
     // It shrinks back into its button: a copy plays that out, so the real one is shut (and free) at once.
     const ghost = pop.cloneNode(true) as HTMLElement;
     ghost.removeAttribute("id");
@@ -1819,10 +1821,8 @@ function closePopover() {
   popAnchor = null;
 }
 
-const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-
 /** A menu above (or below) the button that opened it, blooming out of that button. */
-function popover(anchor: HTMLElement, content: HTMLElement, width = 320, align: "left" | "right" = "left") {
+function popover(anchor: HTMLElement, content: HTMLElement, width = 320, align: "left" | "right" = "left", prefer: "above" | "below" = "above") {
   const pop = $("popover");
   if (popAnchor !== anchor) popAnchor?.classList.remove("open");
   popAnchor = anchor;
@@ -1833,7 +1833,7 @@ function popover(anchor: HTMLElement, content: HTMLElement, width = 320, align: 
   // From the composer's buttons it opens above the composer, not over its top edge.
   const box = anchor.closest("#composer");
   const gap = box ? anchor.getBoundingClientRect().top - box.getBoundingClientRect().top + 8 : 8;
-  placeFixed(pop, anchor, { width, align, gap });
+  placeFixed(pop, anchor, { width, align, gap, prefer });
   const k = pop.getBoundingClientRect().width / pop.offsetWidth || 1;
   const a = anchor.getBoundingClientRect(), b = pop.getBoundingClientRect();
   pop.style.transformOrigin = `${(a.left + a.width / 2 - b.left) / k}px ${(a.top + a.height / 2 - b.top) / k}px`;
@@ -2237,13 +2237,13 @@ async function openFolders(path = "", anchor = $("folder")) {
     if (draft) { draft.workdir = p; draft.folder = label; }
     drawDock();
     drawWelcome();
-  }, path);
+  }, http, path);
 }
 
 /** A folder menu by `anchor`: recent folders, then this one's subfolders; `pick` gets the one chosen. */
-async function folderMenu(anchor: HTMLElement, current: string, pick: (path: string, label: string) => void, path = "") {
+async function folderMenu(anchor: HTMLElement, current: string, pick: (path: string, label: string) => void, ask = http, path = "") {
   let data: Json;
-  try { data = await http("GET", "folders", path ? { path } : undefined); } catch (e) { toast(String(e)); return; }
+  try { data = await ask("GET", "folders", path ? { path } : undefined); } catch (e) { toast(String(e)); return; }
   const box = el("div", "menu");
   const use = (p: string, label: string) => {
     closePopover();
@@ -2262,8 +2262,8 @@ async function folderMenu(anchor: HTMLElement, current: string, pick: (path: str
   }
   box.append(el("div", "menu-label", data.label || data.path));
   item("Check", "Use this folder", () => use(data.path, data.label || data.path), " strong");
-  if (data.parent) item("Folder", "..", () => folderMenu(anchor, current, pick, data.parent));
-  for (const f of (data.folders ?? []).slice(0, 200)) item("Folder", f.name, () => folderMenu(anchor, current, pick, f.path), "", "ChevronRight");
+  if (data.parent) item("Folder", "..", () => folderMenu(anchor, current, pick, ask, data.parent));
+  for (const f of (data.folders ?? []).slice(0, 200)) item("Folder", f.name, () => folderMenu(anchor, current, pick, ask, f.path), "", "ChevronRight");
   popover(anchor, box, 320);
 }
 
@@ -2566,7 +2566,7 @@ async function cameOnline() {
   $("pair").hidden = true;
   showApp();
   drawComputers();
-  settings.refresh("computer");  // Settings stays open over a switch, an add or a removal: show the list as it is now
+  settings.computersChanged();  // Settings stays open over a switch, an add or a removal: show things as they are now
   if (!isDesktop) await invoke("resume");
 }
 
@@ -2671,8 +2671,12 @@ function toggleSidebar() {
   localStorage.setItem("sidebar", collapsed ? "hidden" : "shown");
 }
 
+/** What shows something where the chats are, which Settings covers. */
+const AMONG_CHATS = ["new_chat", "find", "toggle_sidebar", "model", "open_terminal", "conductor", "agents", "activity", "scheduled"];
+
 /** What a menu item or toolbar button does, by its id. */
 function act(action: string) {
+  if (AMONG_CHATS.includes(action)) settings.closeSettings();
   switch (action) {
     case "new_chat": startDraft(); break;
     case "connect": if (paired && !$("app").hidden) settings.addComputer(); else showPairing(); break;
@@ -2702,11 +2706,12 @@ function act(action: string) {
 
 /** Close what lies over the chat, the topmost first (Escape; Back in a browser). False when nothing does. */
 function closeTop(): boolean {
-  if (preview.escape()) return true;  // pointing at something in the live preview: Escape stops that first
+  if (!settings.isOpen() && preview.escape()) return true;  // pointing at something in the live preview: Escape stops that first
   if (!$("viewer").hidden) closeViewer();
   else if (!$("pair").hidden && paired) hidePairing();  // over Settings when adding a computer: it goes first
-  else if (!$("settings").hidden && $("popover").hidden) { if (!settings.toList()) $("settings").hidden = true; }
   else if (!$("popover").hidden) closePopover();
+  else if (!$("sheet").hidden) $("sheet").hidden = true;
+  else if (settings.isOpen()) settings.escape();
   else if (document.documentElement.classList.contains("drawer")) closeDrawer();
   else {
     const back = document.querySelector<HTMLElement>(".thread-page .thread-back");  // an agent's page, a job's changes or its session
@@ -2758,10 +2763,12 @@ settings.setHost({
   setVoiceWarm: (on) => { voiceWarm = on; },
   hasTray: () => hasTray,
   conductor: () => conductor.on(),
+  conductorOn: () => conductor.computers().map((c) => String(c.name)),
   jobUpdates: conductor.jobUpdates,
   readConductor: async () => { const c = await http("GET", "conductor"); if (c?.chat) handle({ ...c, type: "conductor" }); },
   defaultsChanged: () => { if (draft && !$<HTMLTextAreaElement>("input").value.trim()) { draft.workdir = ""; startDraft(); } },
-  folderMenu: (anchor, current, pick) => folderMenu(anchor, current, pick),
+  folderMenu: (anchor, current, pick, ask) => folderMenu(anchor, current, pick, ask),
+  popover, closePopover,
   serverUpdate,
   canUpdate, updateProgress, startUpdate,
   upgradeServer: async (line) => {
@@ -2946,9 +2953,10 @@ usage.setHost({
   },
 });
 history.setHost({
-  http, openHit,
+  http,
+  openHit: (chat, query) => { settings.closeSettings(); openHit(chat, query); },
   title: (chat) => (chats.has(chat) ? chats.get(chat)!.title || "New chat" : null),
-  resume: (id, provider) => { resuming = true; send({ type: "resume", session_id: id, ...(provider ? { provider } : {}) }); },
+  resume: (id, provider) => { settings.closeSettings(); resuming = true; send({ type: "resume", session_id: id, ...(provider ? { provider } : {}) }); },
 });
 
 let hasTray = false;
@@ -3056,7 +3064,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initCompact({ chat: () => (active && !draft ? chats.get(active) : undefined), send, popover, closePopover });
   $("computer").onclick = () => computerMenu($("computer"));
   $("viewer").onclick = () => closeViewer();
-  $("settings").onclick = (e) => { if (e.target === $("settings")) $("settings").hidden = true; };
+  $("sheet").onclick = (e) => { if (e.target === $("sheet")) $("sheet").hidden = true; };
   $("pair-close").onclick = hidePairing;
   $("pair").onclick = (e) => { if (e.target === $("pair") && !$("pair-close").hidden) hidePairing(); };
   $("pair-form").onsubmit = (e) => {
@@ -3130,24 +3138,13 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   $("mode").onclick = () => setMode("auto");
 
-  // ⌘+ / ⌘− / ⌘0 zoom the whole window, and the level is kept between launches. (A browser zooms by itself, per website.)
-  let zoom = isDesktop ? Number(localStorage.getItem("zoom")) || 1 : 1;
-  // CSS zoom re-lays the page out at the new size, so text stays crisp; the webview's own setZoom scales
-  // the rendered bitmap and leaves every glyph soft at anything but 1.
-  const applyZoom = () => {
-    const root = document.documentElement.style;
-    root.zoom = zoom === 1 ? "" : String(zoom);
-    if (zoom === 1) root.removeProperty("--zoom"); else root.setProperty("--zoom", String(zoom));
-    localStorage.setItem("zoom", String(zoom));
-  };
-  if (zoom !== 1) applyZoom();
+  // ⌘+ / ⌘− / ⌘0 zoom the whole window (display.ts), as the slider in Settings does.
   if (isDesktop) window.addEventListener("keydown", (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     const step = e.key === "=" || e.key === "+" ? 1 : e.key === "-" || e.key === "_" ? -1 : e.key === "0" ? 0 : null;
     if (step === null) return;
     e.preventDefault();
-    zoom = step === 0 ? 1 : Math.min(2, Math.max(0.6, Math.round((zoom + step * 0.1) * 10) / 10));
-    applyZoom();
+    setZoom(step === 0 ? 1 : zoom() + step * 0.1);
   }, true);
 
   // Files dropped from outside the window come natively, as paths (dragDropEnabled): WebKitGTK hands the page
