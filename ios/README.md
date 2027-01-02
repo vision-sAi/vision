@@ -103,27 +103,33 @@ The first time the app opens it shows a welcome screen: tap **Scan pairing code*
 QR in the `vision serve` terminal (or **Enter address manually** and type the address and token). It
 checks the connection there and says "Connected to <your computer>" before the chat opens, or why it
 could not reach it. `vision pair` shows the code again; `p` does the same in the `vision serve`
-window. More Visions are added later under Settings → the connection row.
+window. More Visions are added later with **Add a computer** in Settings.
 
 ### Several computers
 
-Pair the phone with each computer you run `vision serve` on (a PC and a Mac, say). One is in use at a
-time, with everything (projects, usage, voice, settings) coming from it, but every paired one:
+Pair the phone with each computer you run `vision serve` on (a PC and a Mac, say). There is nothing to
+switch: the chats of all of them are one list, and a tap opens a chat wherever it is. The app follows the
+computer of the chat on screen for what belongs to one (projects, scouts, usage). Every paired one:
 
 - sends its notifications here. A tap opens the chat on the computer it came from, switching to it,
   and a scout's Land button and a chat's Allow and Deny answer that computer.
-- lists its open chats in the drawer, beside the one in use. Each row says which computer it is on; a
-  computer that isn't answering keeps its rows, dimmed. Tapping another computer's row switches to it.
-  (Conductor is never among them: see below.)
+- lists its open chats in the drawer, each row with the computer it is on. The line of computers above them
+  says which are online; a tap there opens that one's settings.
+- keeps its rows when it is off or asleep, dimmed. One opened then says that its computer is offline and when it
+  was last seen, with **Try again** and a new chat on a computer that is on, and opens by itself once its computer
+  is back.
+- is searched: the drawer's search looks through the earlier chats of every computer that is on (or the one picked
+  beside the field), and says which it couldn't ask.
+- has a page in Settings (below), so its voice, rules or memory can be changed without opening a chat there.
 - can take a chat over: long-press a chat, then **Continue on ▸** another computer, and pick the folder
   it should work in there. The conversation goes across as text (the other computer's model starts a
   fresh session knowing what was said and that the files stayed behind), the new chat opens on that
   computer, and the old one keeps a "Continued on …" note. Both computers need a Vision new enough to
   offer it.
 
-Each computer comes with a Conductor of its own, and the row on top of the drawer is that of the one in use and says
-which. They can also share one, which works on all of them and is the same whichever of them the app is on. **Conductor** under
-Settings, at the bottom of the page with your computers' addresses, is where it is set up and undone. That page asks when you
+Each computer comes with a Conductor of its own, and each has its row on top of the drawer, which says whose it is.
+They can also share one, which works on all of them and is the same whichever of them the app is on. **Conductor** in
+Settings, under All computers, is where it is set up and undone. That page asks when you
 add another computer; until it is set up a line under Conductor's row leads there, as does a card in Activity. The ✕ on
 either puts both away for good.
 
@@ -138,6 +144,19 @@ either puts both away for good.
 - **Unlink** gives a computer its own Conductor back. To have it live on another one, unlink them and link them again.
 
 Every computer needs a Vision new enough for this. With an older one nothing is offered, and each keeps its own.
+
+### Settings
+
+Settings is in three parts, and its search finds a setting in any of them, on any computer ("voice mac"):
+
+- **Computers.** Each with its state and, in a line, how it is set up. A tap opens its page: the model, effort, mode and
+  folder new chats there start with, its voice, what Vision may do on it, its memory and accounts, its update, and what
+  this iPhone calls it, its addresses, and **Remove from this iPhone**. Changing something there doesn't move the chat you
+  are in. A computer that is off says when it was last seen and has **Try again**; its settings are on it, so they come
+  back with it. With one computer paired there is no list: its settings are right there.
+- **All computers**: what counts for all of them. **Coming up** (reminders and prompts set for later on every one
+  that is on, the next first, with + for a new one on the computer you pick), **Conductor** and **Updates on jobs**.
+- **This iPhone**: notifications, dictation, and the models that run on the phone.
 
 ## Using it
 
@@ -156,10 +175,10 @@ Every computer needs a Vision new enough for this. With an older one nothing is 
 - A reply says how long its turn has taken, as the terminal does: the time counts up under it while it
   streams and stays there once it is done. Opening the app mid-reply picks the count up from the machine's
   figure. Replies from before the machine's `vision serve` last started have no time to show.
-- **Set up voice** (Settings, while the computer has no voice and can run one) does what `vision voice setup`
+- **Set up voice** (on the computer's page in Settings, while it has no voice and can run one) does what `vision voice setup`
   does there: it says what the voice runs on and how much the computer downloads, shows each step with a Stop,
   and ends with a line to hear on the phone. The computer does the work, so the app can be closed meanwhile.
-- Settings says when the app and the computer's Vision have drifted apart: the computer's Vision is
+- A computer's page in Settings says when the app and its Vision have drifted apart: the computer's Vision is
   older than the app needs, or the app is older than that Vision (either also said once in a toast,
   not every launch), or they fit and an update is out for the computer, with what to run there. An
   update the computer finds while the app is connected shows up straight away.
@@ -170,7 +189,7 @@ Every computer needs a Vision new enough for this. With an older one nothing is 
 - Hold a chat in the drawer to rename it. The gauge beside the composer says how full the conversation is, with
   **Compact the conversation** in its menu when the computer can.
 - Tap the mic to dictate: the words appear in the composer as you say them, worked out by the machine (by the
-  phone in a phone chat, or everywhere with **Transcription** set to This iPhone in Settings). ✓ finishes, ✕ takes them back out, and you can type meanwhile. Without a GPU on the
+  phone in a phone chat, or everywhere with **Transcription** set to This iPhone in Settings › Dictation). ✓ finishes, ✕ takes them back out, and you can type meanwhile. Without a GPU on the
   machine they come a phrase at a time. Nothing is sent until you send it, and the turn is routed as typed text.
 - Tap the waveform for **live voice mode**: a call with Vision, on its own screen. The microphone stays
   open, each utterance is cut on silence and sent as it finishes, and the reply is spoken back. Talking
@@ -207,9 +226,8 @@ Every computer needs a Vision new enough for this. With an older one nothing is 
   one, which waits for **Run now**, on its page whenever it's idle; it runs by itself only when the words say when
   ("every weekday at 9"). Beside the title, **to review** lists every scout's finished work, and **Retired**, the last
   row, is where one is brought back or deleted for good.
-- Settings has **Permissions** (what Vision may do without asking, as rules in words), **Memory** (searched across
-  its files, each fact edited or forgotten by holding it), **Coming up** (reminders and prompts set for later, with
-  + for a new one), and the folder and mode new chats start with.
+- A computer's page in Settings has **Permissions** (what Vision may do there without asking, as rules in words) and
+  **Memory** (searched across its files, each fact edited or forgotten by holding it).
 - In the Library's Files, a tap fetches the file from the computer and opens it in the iPhone's preview, whose
   share button saves it to Files or sends it on; a long press has Share… too. Only what the Library lists can be
   fetched (GET /library/file).

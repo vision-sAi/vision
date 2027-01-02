@@ -843,6 +843,13 @@ struct SearchHit: Decodable, Identifiable, Equatable {
     var id: String { chat.isEmpty ? "\(provider ?? ""):\(session_id ?? "")" : chat }
 }
 
+/// One of those with the computer it was found on.
+struct FoundHit: Identifiable, Equatable {
+    let hit: SearchHit
+    let machine: UUID
+    var id: String { "\(machine)|\(hit.id)|\(hit.ref ?? "")" }
+}
+
 struct ProjectInfo: Identifiable, Equatable {
     let id: String
     var title: String
@@ -1333,11 +1340,12 @@ enum Staleness: Equatable {
 
     /// Said over the chat on connecting: once when something won't work, once a day for an update that
     /// is merely out. Settings keeps saying it either way.
-    var toast: String {
+    /// `name`: whose it is, when there are several computers.
+    func toast(on name: String?) -> String {
         switch self {
-        case .server: "Vision on your computer is out of date. Settings says how to update it."
+        case .server: "Vision on \(name ?? "your computer") is out of date. Settings says how to update it."
         case .app: "This app is out of date. Update it to keep everything working."
-        case .update: "An update is ready for your computer. Settings says how to get it."
+        case .update: "An update is ready for \(name ?? "your computer"). Settings says how to get it."
         }
     }
 }

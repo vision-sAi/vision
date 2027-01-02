@@ -68,6 +68,8 @@ struct MemoryFile: Identifiable, Hashable {
 /// area is a topic file read when a conversation touches it. Tap one for its facts.
 struct MemoryView: View {
     @EnvironmentObject private var client: VisionClient
+    /// The computer whose memory it is.
+    @ObservedObject var desk: ComputerDesk
     @State private var page: MemoryPage?
     @State private var error: String?
     @State private var query = ""
@@ -86,7 +88,7 @@ struct MemoryView: View {
                 try? await Task.sleep(for: .milliseconds(200))
                 guard !Task.isCancelled else { return }
                 do {
-                    let found = try await client.searchMemory(words)
+                    let found = try await desk.searchMemory(words)
                     if !Task.isCancelled { hits = found }
                 } catch {
                     if !Task.isCancelled { client.toast = error.localizedDescription }
@@ -104,7 +106,7 @@ struct MemoryView: View {
                 ForEach(files(in: hits), id: \.self) { name in
                     Section {
                         ForEach(hits.filter { ($0.topic ?? "") == name }) { fact in
-                            MemoryFactRow(fact: fact, topic: name) { searches += 1 }
+                            MemoryFactRow(desk: desk, fact: fact, topic: name) { searches += 1 }
                         }
                     } header: {
                         header(title(name))
@@ -169,7 +171,7 @@ struct MemoryView: View {
         // A destination link, like Settings' own row into this page: a value link pushed on top of one
         // re-pushed the file on the way back and then skipped this page.
         NavigationLink {
-            MemoryFileView(file: file)
+            MemoryFileView(desk: desk, file: file)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(file.title).themeFont(size: 19, weight: .regular)
@@ -183,7 +185,7 @@ struct MemoryView: View {
 
     private func load() async {
         do {
-            let fresh = try await client.fetchMemory()
+            let fresh = try await desk.fetchMemory()
             withAnimation(.snappy(duration: 0.25)) { page = fresh }
             error = nil
         } catch {
@@ -195,6 +197,7 @@ struct MemoryView: View {
 /// One file's facts, pushed from the list: long-press rewords or forgets a fact, + adds one.
 private struct MemoryFileView: View {
     @EnvironmentObject private var client: VisionClient
+    let desk: ComputerDesk
     let file: MemoryFile
     @State private var facts: [MemoryFact]?
     @State private var error: String?
@@ -224,7 +227,7 @@ private struct MemoryFileView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         ForEach(facts) { fact in
-                            MemoryFactRow(fact: fact, topic: file.name) { Task { await load() } }
+                            MemoryFactRow(desk: desk, fact: fact, topic: file.name) { Task { await load() } }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -256,7 +259,7 @@ private struct MemoryFileView: View {
 
     private func load() async {
         do {
-            let fresh = try await client.fetchMemory(topic: file.name).facts
+            let fresh = try await desk.fetchMemory(topic: file.name).facts
             withAnimation(.snappy(duration: 0.25)) { facts = fresh }
             error = nil
         } catch {
@@ -268,7 +271,7 @@ private struct MemoryFileView: View {
         let fact = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !fact.isEmpty else { return }
         do {
-            try await client.remember(fact, topic: file.name)
+            try await desk.remember(fact, topic: file.name)
             await load()
         } catch {
             client.toast = error.localizedDescription
@@ -279,6 +282,7 @@ private struct MemoryFileView: View {
 /// A fact as a bullet point, its words in full. Long-press to copy, reword or forget it.
 private struct MemoryFactRow: View {
     @EnvironmentObject private var client: VisionClient
+    let desk: ComputerDesk
     let fact: MemoryFact
     let topic: String
     /// It was reworded or forgotten: the list it's in is out of date.
@@ -296,7 +300,7 @@ private struct MemoryFactRow: View {
         .contextMenu {
             Button { UIPasteboard.general.string = fact.text } label: { Label("Copy", systemImage: "doc.on.doc") }
             Button { text = fact.text; editing = true } label: { Label("Edit", systemImage: "pencil") }
-            Button(role: .destructive) { change { try await client.forget(fact, topic: topic) } } label: { Label("Forget", systemImage: "trash") }
+            Button(role: .destructive) { change { try await desk.forget(fact, topic: topic) } } label: { Label("Forget", systemImage: "trash") }
             if !fact.day.isEmpty { Text("Saved \(fact.day)") }
         }
         .sheet(isPresented: $editing) { editor }
@@ -318,7 +322,7 @@ private struct MemoryFactRow: View {
                     Button("Save") {
                         let said = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
                         editing = false
-                        if said != fact.text { change { try await client.reword(fact, to: said, topic: topic) } }
+                        if said != fact.text { change { try await desk.reword(fact, to: said, topic: topic) } }
                     }
                     .fontWeight(.semibold)
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

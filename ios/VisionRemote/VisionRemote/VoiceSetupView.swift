@@ -41,15 +41,17 @@ struct VoiceSetup: Decodable, Equatable {
 /// computer does all of it, so the page can be left, or the app closed, meanwhile. It ends with a line to hear.
 struct VoiceSetupView: View {
     @EnvironmentObject private var client: VisionClient
+    /// The computer to give a voice.
+    @ObservedObject var desk: ComputerDesk
     @State private var asking = false   // a start or a stop is on its way to the computer
 
-    private var computer: String { client.currentConnection?.name ?? "the computer" }
+    private var computer: String { desk.name }
 
     var body: some View {
         Form {
-            if let setup = client.voiceSetup {
+            if let setup = desk.setup {
                 switch setup.state {
-                case "ready": SoundCheck()
+                case "ready": SoundCheck(desk: desk)
                 case "installing", "restarting": progress(setup)
                 default: offer(setup)
                 }
@@ -59,7 +61,7 @@ struct VoiceSetupView: View {
         }
         .navigationTitle("Voice")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await client.fetchVoiceSetup() }
+        .task { await desk.follow() }   // (the page under this one is paused meanwhile)
     }
 
     /// Not set up: what it runs on, how big it is, and the button; or why it can't be.
@@ -83,13 +85,13 @@ struct VoiceSetupView: View {
         if setup.state != "unavailable" {
             Section {
                 Button {
-                    ask { try await client.startVoiceSetup() }
+                    ask { try await desk.startVoiceSetup() }
                 } label: {
                     Text(setup.state == "failed" ? "Try again" : "Set up voice")
                         .fontWeight(.semibold)
                         .frame(maxWidth: .infinity)
                 }
-                .disabled(asking || client.connection != .online)
+                .disabled(asking || desk.reach != .online)
                 .accessibilityIdentifier("voiceSetupStart")
             } footer: {
                 Text("It can take a while. You can leave this page or close the app: the computer carries on.")
@@ -145,18 +147,18 @@ struct VoiceSetupView: View {
         } footer: {
             if restarting {
                 Text("It's in. Vision restarts once every reply has finished, and this phone reconnects by itself.")
-            } else if let since = client.voiceSetupSince {
+            } else if let since = desk.setupSince {
                 Text("\(Text(since, style: .timer)) so far. You can leave this page or close the app: the computer carries on.")
             }
         }
         if !restarting {
             Section {
                 Button(role: .destructive) {
-                    ask { try await client.stopVoiceSetup() }
+                    ask { try await desk.stopVoiceSetup() }
                 } label: {
                     Text("Stop").frame(maxWidth: .infinity)
                 }
-                .disabled(asking || client.connection != .online)
+                .disabled(asking || desk.reach != .online)
                 .accessibilityIdentifier("voiceSetupStop")
             } footer: {
                 Text("What it has downloaded is kept for next time.")
@@ -185,6 +187,7 @@ private struct SoundCheck: View {
     private enum Stage { case ask, making, playing, heard, yes, no, failed(String) }
 
     @EnvironmentObject private var client: VisionClient
+    @ObservedObject var desk: ComputerDesk
     @State private var stage = Stage.ask
     @State private var work: Task<Void, Never>?
 
@@ -207,7 +210,7 @@ private struct SoundCheck: View {
                         if busy { ProgressView() }
                     }
                 }
-                .disabled(busy || client.connection != .online || !client.voiceOn)
+                .disabled(busy || desk.reach != .online || !voiceOn)
                 .accessibilityIdentifier("soundCheck")
             }
         }
@@ -219,6 +222,8 @@ private struct SoundCheck: View {
             if case .playing = stage { client.player.stop() }
         }
     }
+
+    private var voiceOn: Bool { desk.look.voiceOn ?? true }
 
     private var busy: Bool {
         switch stage {
@@ -244,7 +249,7 @@ private struct SoundCheck: View {
 
     private var hint: String {
         switch stage {
-        case .ask: return client.voiceOn ? "Vision says a line through this phone." : "The voice is switched off in Settings."
+        case .ask: return voiceOn ? "Vision says a line through this phone." : "The voice is switched off in Settings."
         case .making: return "The first line can take half a minute, while the voice loads."
         case .playing: return "Playing…"
         case .heard: return "It played through this phone."
@@ -259,7 +264,7 @@ private struct SoundCheck: View {
         stage = .making
         work = Task {
             do {
-                let wav = try await client.speakWav("Hello. This is Vision. If you can hear me, the voice is working.", wait: 180)
+                let wav = try await desk.speak("Hello. This is Vision. If you can hear me, the voice is working.", wait: 180)
                 guard !Task.isCancelled else { return }
                 stage = .playing
                 client.player.enqueue(wav)

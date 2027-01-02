@@ -213,12 +213,7 @@ struct NotificationsView: View {
                 ForEach(computers) { saved in
                     Toggle(isOn: Binding(get: { !prefs.muted.contains(saved.id) },
                                          set: { if $0 { prefs.muted.remove(saved.id) } else { prefs.muted.insert(saved.id) } })) {
-                        HStack(spacing: 6) {
-                            Text(saved.name)
-                            if saved.id == client.currentConnection?.id {
-                                Text("in use").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
+                        Text(saved.name)
                     }
                 }
             } header: {

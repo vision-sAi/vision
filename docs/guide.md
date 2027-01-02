@@ -318,7 +318,7 @@ memory folder under `~/.claude/projects/`; the index files are skipped), has one
 durable facts Vision's memory doesn't hold yet, and offers them as the same tick list, a page of eight at
 a time. `vision memory import FILE` (or `-` for stdin) reads anything else instead, such as a claude.ai
 memory export or what ChatGPT says it knows about you.
-The phone's Memory screen (Settings › Memory) and the desktop app's Settings › Memory show the same
+The phone's Memory screen (Settings › the computer › Memory) and the desktop app's Settings › Memory show the same
 files: the profile, then each area with what it covers. On the desktop every fact can be reworded in
 place (click it; Return or clicking away saves, Escape puts it back, the date stays) or forgotten,
 "Add a fact" adds one to the file open, and the page's own search box looks through every file at once.
@@ -345,7 +345,7 @@ terminals show the same percentage beside its inline face.
 
 ## The voice
 
-**The voice switch.** `/voice off` in the terminal, or the Voice switch in the phone's Settings, unloads the voice
+**The voice switch.** `/voice off` in the terminal, or the Voice switch on the computer's page in the phone's Settings, unloads the voice
 and speech recognition so the GPU is free, and keeps them unloaded: it is saved as `[voice] enabled = false`, the
 background service and every terminal on the machine follow it, and a service started while it is off loads
 neither. While it is off, spoken replies, `/say`, `/talk`, `/listen`, the wake word and the phone's calls wait
@@ -354,7 +354,7 @@ The service keeps CUDA's own context, a few hundred MB, until it next restarts.
 
 **Keep voice loaded.** The background service loads the voice and speech recognition when something first needs
 them (a spoken reply, call, dictation or read-aloud), so the first spoken turn after a quiet spell waits a few
-seconds. With Keep voice loaded on (in the phone's Settings under the voice switch, and in the desktop app's Settings › Voice;
+seconds. With Keep voice loaded on (on the computer's page in the phone's Settings, under the voice switch, and in the desktop app's Settings › Voice;
 `[voice] keep_warm`), they stay in GPU memory until `[voice] idle_unload_s` (60, a minute) pass with no voice use, so the
 turns of a voice session start at once. Off, they are let go the moment nothing is using them, and switching it
 off frees the VRAM straight away. Either way, while voice mode is open in an app they stay loaded between its
@@ -696,7 +696,7 @@ fix is in, now the tests", "2 tests failed". When a job has said nothing for ten
 long it has been at it, and then less often. None of this makes your phone buzz, and none of it is a turn of Conductor's: no
 model runs for it, and it stays free to talk to you (`vision/posted.py`).
 
-How much of it you hear is **Updates on jobs** in the phone's Settings, Settings › Conductor in the desktop app and the
+How much of it you hear is **Updates on jobs** under All computers in the phone's Settings, Settings › Conductor in the desktop app and the
 browser, `vision conductor updates`, or `updates` under `[conductor]` in config.toml: everything (each new step as well), turning points (as it is from the start), or only the end.
 For one job, tell Conductor: "keep me posted on this one", "quiet until it's done". The card is there either way. An agent
 on a provider whose words Vision can't follow while it works has no turning points to tell; its card and the word after ten
@@ -738,8 +738,8 @@ reported. For a job on a linked computer the file is read there, which takes a V
 too; until then the page has only the agent's words and says which computer to update.
 
 **Several computers, one Conductor.** With Vision on more than one computer, link them: Conductor then lives on one of them
-and works on all. Pick the one that is usually on. In the iPhone app that is **Conductor** in Settings, at the bottom of the page
-with the computers' addresses, in the desktop app and the browser Settings › Conductor. They ask when you add another
+and works on all. Pick the one that is usually on. In the iPhone app that is **Conductor** in Settings, under
+All computers, in the desktop app and the browser Settings › Conductor. They ask when you add another
 computer, and until it is set up a line under Conductor in the list of chats and a card in Activity lead there; put one
 away and neither comes back. In a terminal it is `vision conductor link <address>` on the computer Conductor is to live
 on, with the address and the token `vision pair` shows on the other one. From then on:
@@ -1102,7 +1102,7 @@ worked with the keyboard, and has a name for a screen reader.
 A chat started from the phone or the desktop app begins on the saved default model (`/default`), in
 `[remote] new_chat_folder` (empty: `[brain] workdir`, else the folder `vision serve` started in) and in
 `[remote] new_chat_mode` (empty: `[brain] mode`), so the terminal's own start is left alone. The desktop
-app's Settings › New chats sets all three (`GET`/`POST /defaults`, `{model?, effort?, workdir?, mode?}`); the
+app's Settings › New chats and the computer's page in the iPhone's Settings set them (`GET`/`POST /defaults`, `{model?, effort?, workdir?, mode?}`); the
 folder button by the message box still picks another folder for one chat. Its Settings › About and updates shows the
 app's version and the computer's, looks for a newer app, and when the computer's Vision is out of date runs
 `vision upgrade` from there (on this computer) or shows what to run (on another, or for a checkout).
@@ -1141,7 +1141,7 @@ the installer, then restarts `vision serve` once every chat has finished replyin
 this command is updated by running its installer again and `vision restart`), or
 `git -C <folder> pull && vision restart` for a checkout. `vision serve` tells the phone (hello `update`,
 then an `update` event as soon as the answer changes), which shows it in Settings and says so in a
-toast over the chat, once a day while it waits. The iPhone app's Settings has an Update button there for an
+toast over the chat, once a day while it waits. The computer's page in the iPhone app's Settings has an Update button for an
 installed Vision (`POST /update`, `server_update` frames, hello `server_update`): the computer runs
 `vision upgrade` itself, and restarts once every reply has finished. Separately, hello
 carries `protocol`, one number for what the app and the server need from each other (`PROTOCOL` in
@@ -1205,7 +1205,8 @@ does on Windows and in a browser, where the browser keeps them itself.
 ### Reminders and scheduled prompts
 
 Ask in a chat ("remind me at six", "every morning at 7, tell me what broke overnight") and its model sets it from
-its shell (`vision/scheduled.py`), or add one on the apps' Coming up page:
+its shell (`vision/scheduled.py`), or add one on the apps' Coming up page (the iPhone's has every paired computer's on one
+list, and asks which computer a new one is for):
 
 ```
 vision remind "call the dentist" --at 18:00        # the words back as a notification: no model runs
