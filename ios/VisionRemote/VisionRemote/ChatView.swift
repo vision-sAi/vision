@@ -362,7 +362,20 @@ struct ChatView: View {
 
     /// The main screen: the chat, a scout's like any other (its name and threads are the title).
     private var chatScreen: some View {
-        chatPage
+        let away = client.awayOnScreen
+        return chatPage
+        // The chat picked lives on a computer that is off: a page says so in its place. (Modal, so VoiceOver passes over the
+        // chat under it. Hiding that instead wraps it for good, and its composer can't be found by touch any more.)
+        .overlay {
+            if let away {
+                AwayPage(away: away) { drawerButton }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(.isModal)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.smooth(duration: 0.25), value: away == nil)
+        .onChange(of: away == nil) { _, here in if !here { inputFocused = false } }
         // While the attach menu or a card is open a window-level lid covers everything but it: nav bar, composer and
         // keyboard look exactly as they do, but nothing highlights or types, a tap or swipe just closes the card.
         .background(TouchLid(active: attach != nil, hole: overKeyboard ? keyboardAttachHole : attachHole) { closeAttach() }.frame(width: 0, height: 0))
@@ -2471,6 +2484,106 @@ private struct ChromeBar<Leading: View, Title: View, Trailing: View>: View {
         .overlay { title() }
         .padding(.horizontal, 20)
         .frame(height: ChromeBarHeight.value)
+    }
+}
+
+/// In place of a chat whose computer is off: which one, when it was last there, and what can be done meanwhile. The chat
+/// opens by itself once that computer is back.
+private struct AwayPage<Leading: View>: View {
+    let away: AwayChat
+    @ViewBuilder let leading: () -> Leading
+    @EnvironmentObject private var client: VisionClient
+    @Environment(\.theme) private var theme
+    @State private var trying = false
+    @State private var showSettings = false
+
+    var body: some View {
+        let saved = client.savedConnections.first { $0.id == away.machine }
+        let name = saved?.name ?? "This computer"
+        let refused = client.reach(of: away.machine) == .refused
+        ScrollView {
+            VStack(spacing: 0) {
+                Image(systemName: saved.map(client.symbol) ?? "desktopcomputer")
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 78, height: 78)
+                    .background(Color.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .padding(.bottom, 20)
+                    .accessibilityHidden(true)
+                Text(ComputerWords.away(name, refused ? .refused : .offline))
+                    .themeFont(.title2, weight: .bold)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("away-title")
+                Text(detail(name, refused: refused))
+                    .themeFont(.body)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 8)
+                    .padding(.bottom, 22)
+                PillRow(spacing: 10) {
+                    if refused {
+                        button("Open its settings") { showSettings = true }
+                    } else {
+                        button("Try again", working: trying) {
+                            trying = true
+                            Task {
+                                await client.tryAgain(away.machine)
+                                trying = false
+                            }
+                        }
+                        .accessibilityIdentifier("away-try-again")
+                    }
+                    if let place = newChatPlace {
+                        button("New chat on \(place)", filled: true) { client.startNewChatWhereItCan() }
+                            .accessibilityIdentifier("away-new-chat")
+                    }
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 32)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.center, for: .alignment)
+        .background { ChatPageBackground().ignoresSafeArea() }
+        .topBar {
+            ChromeBar {
+                leading()
+            } title: {
+                Text(away.title.isEmpty ? "Chat" : away.title)
+                    .themeFont(.headline)
+                    .lineLimit(1)
+                    .padding(.horizontal, 48)   // clear of the button beside it
+            } trailing: {}
+        }
+        .sheet(isPresented: $showSettings) { SettingsView(computer: away.machine) }
+    }
+
+    private func detail(_ name: String, refused: Bool) -> String {
+        if refused { return "This chat lives on \(name), which doesn't take this iPhone's key any more." }
+        let seen = client.lastSeenWords(away.machine).map { " Last seen \($0)." } ?? ""
+        return "This chat lives on \(name), so it opens when \(name) is back.\(seen)"
+    }
+
+    /// Where a new chat can be had meanwhile: another computer that is on, else this iPhone if it has a model.
+    private var newChatPlace: String? {
+        client.spareComputer?.name ?? (PhoneModels.shared.anyReady ? "this iPhone" : nil)
+    }
+
+    private func button(_ title: String, filled: Bool = false, working: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                if working { ProgressView().controlSize(.mini) }
+                Text(title).themeFont(.subheadline, weight: .semibold).lineLimit(1)
+            }
+            .foregroundStyle(filled ? Color.white : Color.primary)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 44)
+            .background(filled ? AnyShapeStyle(theme.accent ?? .accentColor) : AnyShapeStyle(Color.primary.opacity(0.1)), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleStyle())
+        .disabled(working)
     }
 }
 

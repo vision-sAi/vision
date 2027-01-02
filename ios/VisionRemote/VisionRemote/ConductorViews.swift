@@ -182,10 +182,17 @@ struct ConductorRow: View {
     @ObservedObject var conductor: ConductorModel
     /// The computer it is on, when several are paired and each has a Conductor of its own.
     let machine: String?
+
+    var body: some View { ConductorFace(state: conductor.state, machine: machine) }
+}
+
+/// What such a row shows, for the computer in use's Conductor as for another computer's own.
+struct ConductorFace: View {
+    let state: ConductorState?
+    let machine: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let state = conductor.state
         let needs = state?.unreachable == nil ? state?.needsCount ?? 0 : 0   // not reached, its counts are old news
         let whose = state?.isShared == true ? "" : machine ?? ""             // one for all of them is nobody's in particular
         let glance = [whose, ConductorWords.glance(state)].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -2772,25 +2779,28 @@ struct ConductorComputers: View {
 }
 
 /// The way there from where the app's computers are managed. Nothing with a single computer, or a Vision from before this.
-struct ConductorComputersSection: View {
-    @EnvironmentObject private var client: VisionClient
+struct ConductorComputersRow: View {
     @ObservedObject var conductor: ConductorModel
 
+    static func applies(_ conductor: ConductorModel, _ client: VisionClient) -> Bool {
+        guard let state = conductor.state, state.home != nil else { return false }
+        return state.isShared || client.hasOtherMachines
+    }
+
     var body: some View {
-        if let state = conductor.state, state.home != nil, state.isShared || client.hasOtherMachines {
-            Section {
-                NavigationLink {
-                    ConductorComputers(conductor: conductor)
-                        .navigationTitle("Conductor")
-                        .navigationBarTitleDisplayMode(.inline)
+        if let state = conductor.state {
+            NavigationLink {
+                ConductorComputers(conductor: conductor)
+                    .navigationTitle("Conductor")
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                LabeledContent {
+                    Text(state.isShared ? "Shared" : "One each")
                 } label: {
-                    SettingsLabel("Conductor", subtitle: state.isShared ? "Works on \(state.computers.map(\.name).formatted(.list(type: .and)))" : "One for each computer",
-                                  systemImage: "point.3.connected.trianglepath.dotted", tint: .purple)
+                    SettingsLabel("Conductor", systemImage: "point.3.connected.trianglepath.dotted", tint: .purple)
                 }
-                .accessibilityIdentifier("conductor-computers")
-            } footer: {
-                if !state.isShared { Text("Link your computers and they share one Conductor, which can work on all of them.") }
             }
+            .accessibilityIdentifier("conductor-computers")
         }
     }
 }

@@ -51,7 +51,13 @@ final class VisionClient: ObservableObject {
 
     // MARK: live state
     @Published private(set) var connection: Connection = .offline {
-        didSet { followConnection() }
+        didSet {
+            if oldValue == .online, connection != .online {
+                if let id = currentConnection?.id { lastSeen[id] = Date() }
+                keepLooks()
+            }
+            followConnection()
+        }
     }
     /// Why Vision can't be reached, worked out while the app keeps trying: nil while it connects normally.
     /// The socket alone can't say (a phone on the wrong Wi-Fi waits out its 60 s timeout, over and over).
@@ -96,12 +102,25 @@ final class VisionClient: ObservableObject {
     @Published var toast: String?
     /// What this app needs from the server and the server from it, as one number: the server's
     /// PROTOCOL (vision/server.py). Raise both in the change that makes one side need something new.
-    static let protocolVersion = 1
-    /// Whether the app and the Vision it is connected to have drifted apart (Settings shows it).
-    @Published private(set) var staleness: Staleness?
-    /// Updating the computer's Vision from here; nil where it can't be (then Settings shows the command instead).
-    @Published private(set) var serverUpdate: ServerUpdate?
-    private var serverProtocol: Int?   // hello's "protocol"; nil from a Vision before the number
+    nonisolated static let protocolVersion = 1
+    /// What each paired computer last said of itself (Computers.swift), by its saved id. Of the one in use, `look(of:)`.
+    @Published private(set) var looks: [UUID: ComputerLook] = [:]
+    /// When each last answered.
+    private(set) var lastSeen: [UUID: Date] = [:]
+    /// What is kept of each for when it can't be reached, across launches: what it is and its chats as rows. The rows of
+    /// the one in use are gathered beside, as its chats change.
+    private var kept: [UUID: [String: Any]] = [:]
+    private var keptRows: [String: [String: Any]] = [:]
+    /// The address each other computer answered on last: the one to ask first.
+    private var answersAt: [UUID: URL] = [:]
+    private var desks: [UUID: ComputerDesk] = [:]
+    /// The chats of the computer in use as they were last time, until it has said hello.
+    @Published private(set) var standIns: [ChatInfo] = []
+    /// A chat picked on another computer that is off: said in its place until that computer is back.
+    @Published private(set) var away: AwayChat? {
+        didSet { if away == nil { awayTask?.cancel(); awayTask = nil } }
+    }
+    private var awayTask: Task<Void, Never>?
     /// The computer's Vision runs shell-mode commands (hello's "shell"): the composer offers `!` only then.
     @Published var canShell = false
     @Published var canGoal = false   // hello's "goal": a message `/goal …` keeps a chat working
@@ -114,12 +133,6 @@ final class VisionClient: ObservableObject {
     /// Keep voice loaded on the computer ([voice] keep_warm, hello's "voice_warm"): off, it loads the voice when
     /// needed and frees the GPU after a few idle minutes. nil: a Vision without the switch.
     @Published var voiceWarm: Bool?
-    /// Setting the voice up on the computer from here (hello's "voice_setup"; nil until asked, or from a Vision
-    /// before it). `voiceJustSetUp`: it went in while this app knew of it, so Settings keeps its page for the sound check.
-    @Published private(set) var voiceSetup: VoiceSetup?
-    @Published private(set) var voiceSetupSince: Date?   // when the one running began
-    @Published var voiceJustSetUp = false
-    private var canSetUpVoice = false
     @Published var providers: [ProviderInfo] = []   // GET /providers, taken on connect; ProviderStyle draws from it
     @Published var editDraft: EditDraft?   // a message taken back to edit: the composer picks it up
     /// A sent message being reworded (its Edit): the next send goes, with the conversation before it, to a new chat.
@@ -185,8 +198,6 @@ final class VisionClient: ObservableObject {
     @Published private(set) var otherChats: [ChatInfo] = []
     /// What a long-pressed row of another computer's shows (its last turns, asked of that computer), by the row's id.
     @Published private(set) var otherTranscripts: [String: [Message]] = [:]
-    /// Paired computers that didn't answer the last look: their rows stay, dimmed.
-    @Published private(set) var unreachableMachines: Set<UUID> = []
     /// The computer in use takes a chat carried on from another (hello's "continue"): Continue on… is offered only then.
     @Published private(set) var canContinue = false
     private var linksTask: Task<Void, Never>?
@@ -310,6 +321,7 @@ final class VisionClient: ObservableObject {
         }
         loadPhoneChats()
         rememberCurrent()   // a phone paired before the saved list existed keeps its one
+        loadLooks()
         sharePairing()      // a phone paired before the widgets existed hands them its pairing now
         VisionClient.shared = self
         readAloud.attach(self)
@@ -426,7 +438,7 @@ final class VisionClient: ObservableObject {
     func use(url: String, token newToken: String, name: String? = nil) {
         let url = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let otherServer = !Self.sameServer(url, serverURL)
-        if otherServer { route = nil; pendingRemoteSession = nil }
+        if otherServer { route = nil; pendingRemoteSession = nil; pendingFind = nil; away = nil; standIns = [] }
         guard otherServer || newToken != token else {
             rememberCurrent(name: name)
             if connection != .online { connect() }
@@ -451,7 +463,13 @@ final class VisionClient: ObservableObject {
                 Array(list.suffix(80)).filter { !$0.streaming && !$0.queued }
             }
         }
+        let leftReach = currentConnection.map { reach(of: $0.id) }
         disconnect()
+        if otherServer, let left = currentConnection, let leftReach {
+            if !keptRows.isEmpty { kept[left.id]?["chats"] = Array(keptRows.values) }
+            keptRows = [:]
+            relook(left.id) { $0.reach = leftReach }   // until the first look at it from outside
+        }
         serverURL = url
         token = newToken
         if otherServer {
@@ -485,14 +503,16 @@ final class VisionClient: ObservableObject {
     }
 
     /// Add an address and key to the saved list without switching to it; with nothing paired yet it is used straight away.
-    func save(url: String, token newToken: String) {
+    /// `name` is what it calls itself, when the pairing code says.
+    func save(url: String, token newToken: String, name: String? = nil) {
         let url = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isConfigured, !Self.sameServer(url, serverURL) else { use(url: url, token: newToken); return }
+        guard isConfigured, !Self.sameServer(url, serverURL) else { use(url: url, token: newToken, name: name); return }
         if let i = savedConnections.firstIndex(where: { Self.sameServer($0.url, url) }) {
             savedConnections[i].url = url
             Keychain.set(newToken, for: "token.\(savedConnections[i].id)")
         } else {
-            let saved = SavedConnection(id: UUID(), url: url, name: URL(string: url)?.host() ?? url)
+            let given = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let saved = SavedConnection(id: UUID(), url: url, name: given.isEmpty ? URL(string: url)?.host() ?? url : given)
             Keychain.set(newToken, for: "token.\(saved.id)")
             savedConnections.append(saved)
             addedComputer = true
@@ -516,7 +536,12 @@ final class VisionClient: ObservableObject {
 
     /// Delete a saved Vision; the one in use is unpaired.
     func remove(_ saved: SavedConnection) {
-        if saved.id == currentConnection?.id { forget(); return }
+        if saved.id == currentConnection?.id {
+            forget()
+            // Another one takes over, so the rest stay a tap away.
+            if let next = savedConnections.first(where: { reach(of: $0.id) == .online }) ?? savedConnections.first { switchTo(next) }
+            return
+        }
         unregisterPush(from: Self.normalize(saved.url).flatMap(URL.init(string:)), bearer: Keychain.get("token.\(saved.id)") ?? "")
         Keychain.delete("token.\(saved.id)")
         savedConnections.removeAll { $0.id == saved.id }
@@ -524,7 +549,47 @@ final class VisionClient: ObservableObject {
         heldDrafts[saved.id] = nil
         heldConductors[saved.id] = nil
         otherChats.removeAll { $0.machine == saved.id }
-        unreachableMachines.remove(saved.id)
+        if away?.machine == saved.id { away = nil }
+        drop(saved.id)
+    }
+
+    /// Change how a paired computer is reached: its address, the one on its Wi-Fi ("" for none), and a new access key
+    /// (nil keeps the one it has). Why not, when that can't be.
+    func change(_ id: UUID, url: String, local: String, token newToken: String?) -> String? {
+        guard let i = savedConnections.firstIndex(where: { $0.id == id }) else { return nil }
+        let url = url.trimmingCharacters(in: .whitespacesAndNewlines), local = local.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let whole = Self.normalize(url), URL(string: whole)?.host() != nil else { return "That doesn't look like an address." }
+        if let other = savedConnections.first(where: { $0.id != id && Self.sameServer($0.url, url) }) {
+            return "\(other.name) is on that address already."
+        }
+        let inUse = id == currentConnection?.id
+        let key = newToken.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        if let key { Keychain.set(key, for: "token.\(id)") }
+        savedConnections[i].url = url
+        savedConnections[i].local = local.isEmpty || Self.sameServer(local, url) ? nil : local
+        answersAt[id] = nil
+        if inUse {
+            // The same computer under another address or key: its chats stay, and only the connection is made again.
+            disconnect()
+            route = nil
+            serverURL = url
+            if let key { token = key }
+            connect()
+        } else {
+            sharePairing()
+            Task { await look(at: id) }
+        }
+        return nil
+    }
+
+    /// Nothing is kept of a computer that was removed.
+    private func drop(_ id: UUID) {
+        looks[id] = nil
+        lastSeen[id] = nil
+        kept[id] = nil
+        answersAt[id] = nil
+        desks[id] = nil
+        keepLooks()
     }
 
     /// The Conductor on screen is that computer's too. (One not reached since computers had ids goes by its name.)
@@ -560,11 +625,6 @@ final class VisionClient: ObservableObject {
         canCompact = false
         voiceLoading = nil
         usage = nil
-        serverUpdate = nil
-        voiceSetup = nil
-        voiceSetupSince = nil
-        voiceJustSetUp = false
-        canSetUpVoice = false
         usageFetchedAt = nil
         usageSeenAt = [:]
         usageReads.removeAll()
@@ -581,25 +641,64 @@ final class VisionClient: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "replyImageSizes")
     }
 
-    /// Apply a scanned pairing code: {"url": "...", "token": "...", "name": "..."} as printed by
-    /// `vision serve` (the name, the computer's own, is missing from an older Vision's code).
-    @discardableResult
-    func pair(with payload: String) -> Bool {
+    /// A pairing code as `vision serve` prints it: {"url": "...", "token": "...", "name": "..."} (the name, the computer's
+    /// own, is missing from an older Vision's code). `local`: the Wi-Fi address it also answers on, published through
+    /// Tailscale or a tunnel; `machine`: which computer it is.
+    private static func read(_ payload: String) -> (url: String, token: String, name: String?, local: String?, machine: String?)? {
         guard let data = payload.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let url = obj["url"] as? String, let tok = obj["token"] as? String, !url.isEmpty, !tok.isEmpty
-        else { return false }
-        use(url: url, token: tok, name: obj["name"] as? String)
-        // The Wi-Fi address it also answers on (a newer `vision serve`, published through Tailscale or a tunnel).
-        let local = (obj["local"] as? String).flatMap { $0.isEmpty || Self.sameServer($0, url) ? nil : $0 }
-        if let i = savedConnections.firstIndex(where: { Self.sameServer($0.url, url) }) {
-            if savedConnections[i].local != local {
-                savedConnections[i].local = local
-                route = nil
-            }
-            if let machine = obj["machine"] as? String, !machine.isEmpty { savedConnections[i].machine = machine }
-        }
+        else { return nil }
+        let local = (obj["local"] as? String).flatMap { $0.isEmpty || sameServer($0, url) ? nil : $0 }
+        return (url, tok, obj["name"] as? String, local, (obj["machine"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+    }
+
+    /// Apply a scanned pairing code, and go on with that computer.
+    @discardableResult
+    func pair(with payload: String) -> Bool {
+        guard let code = Self.read(payload) else { return false }
+        use(url: code.url, token: code.token, name: code.name)
+        if let i = savedConnections.firstIndex(where: { Self.sameServer($0.url, code.url) }) { note(code.local, code.machine, at: i) }
         return true
+    }
+
+    /// Add the computer a scanned pairing code is of, without leaving the one in use. One that is here already, by its id
+    /// or an address, takes the code's address and key rather than being listed twice. Nil: that wasn't a pairing code.
+    func add(with payload: String) -> UUID? {
+        guard let code = Self.read(payload) else { return nil }
+        let addresses = [code.url, code.local].compactMap { $0 }
+        if let known = savedConnections.first(where: { saved in
+            (code.machine != nil && saved.machine == code.machine)
+                || [saved.url, saved.local].compactMap { $0 }.contains { mine in addresses.contains { Self.sameServer($0, mine) } }
+        }) {
+            _ = change(known.id, url: code.url, local: code.local ?? "", token: code.token)
+            if let i = savedConnections.firstIndex(where: { $0.id == known.id }) { note(code.local, code.machine, at: i) }
+            return known.id
+        }
+        save(url: code.url, token: code.token, name: code.name)
+        guard let i = savedConnections.firstIndex(where: { Self.sameServer($0.url, code.url) }) else { return nil }
+        note(code.local, code.machine, at: i)
+        return savedConnections[i].id
+    }
+
+    /// A computer's own pairing code once more, for a new key or address. Why not, when it is another's or none at all.
+    func pairAgain(_ id: UUID, with payload: String) -> String? {
+        guard let code = Self.read(payload) else { return PairingSheet.notACode }
+        guard let i = savedConnections.firstIndex(where: { $0.id == id }) else { return nil }
+        if let machine = code.machine, let mine = savedConnections[i].machine, machine != mine {
+            return "That is the code of another computer\(code.name.map { ", \($0)" } ?? "")."
+        }
+        if let problem = change(id, url: code.url, local: code.local ?? "", token: code.token) { return problem }
+        note(code.local, code.machine, at: i)
+        return nil
+    }
+
+    private func note(_ local: String?, _ machine: String?, at i: Int) {
+        if savedConnections[i].local != local {
+            savedConnections[i].local = local
+            if savedConnections[i].id == currentConnection?.id { route = nil }
+        }
+        if let machine { savedConnections[i].machine = machine }
     }
 
     // MARK: - connection
@@ -618,6 +717,7 @@ final class VisionClient: ObservableObject {
     /// `wantConnection` stays true; `connect()` picks up again on `.active`.
     func suspend() {
         stopLinks()
+        keepLooks()
         reconnectTask?.cancel()
         pingTask?.cancel()
         usageTask?.cancel()
@@ -635,7 +735,10 @@ final class VisionClient: ObservableObject {
         if let saved = currentConnection {
             Keychain.delete("token.\(saved.id)")
             savedConnections.removeAll { $0.id == saved.id }
+            drop(saved.id)
         }
+        keptRows = [:]
+        standIns = []
         serverURL = ""
         token = ""
         clearServerState()
@@ -1054,6 +1157,7 @@ final class VisionClient: ObservableObject {
     /// keeps the folder a draft already has, else the one last picked on this machine, else the machine's own.
     func startNewChat(in folder: String? = nil) {
         player.stop()
+        away = nil
         pendingSend = nil
         pendingQuestions = nil
         landing = nil
@@ -1109,6 +1213,7 @@ final class VisionClient: ObservableObject {
             return
         }
         pendingSend = nil
+        away = nil
         wantsNewChat = true
         sendFrame(["type": "new", "project": project.id])
     }
@@ -1340,21 +1445,9 @@ final class VisionClient: ObservableObject {
         return try await JSONDecoder().decode(FolderListing.self, from: perform(request("folders", query: query)))
     }
 
-    /// The same of another paired computer (Continue on…): its main address, then its Wi-Fi one.
-    func fetchFolders(path: String = "", on saved: SavedConnection) async throws -> FolderListing {
-        let query = path.isEmpty ? [:] : ["path": path]
-        let bearer = Keychain.get("token.\(saved.id)") ?? ""
-        var last: Error = ClientError.notConfigured
-        for base in saved.bases {
-            do {
-                return try await JSONDecoder().decode(FolderListing.self, from: perform(request("folders", query: query, base: base, bearer: bearer)))
-            } catch ClientError.http(let code, let detail) {
-                throw ClientError.http(code, detail)   // it answered: the next address would say the same
-            } catch {
-                last = error
-            }
-        }
-        throw last
+    /// The same of another paired computer.
+    func fetchFolders(path: String = "", on id: UUID) async throws -> FolderListing {
+        try await JSONDecoder().decode(FolderListing.self, from: ask(id, "folders", query: path.isEmpty ? [:] : ["path": path]))
     }
 
     private var pendingRemoteSession: (machine: UUID, session: String, provider: String)?
@@ -1373,6 +1466,7 @@ final class VisionClient: ObservableObject {
     /// Bring an earlier conversation up as its own chat (or jump to it if it is already open).
     func resume(sessionID id: String, provider: String? = nil) {
         pendingSend = nil
+        away = nil
         wantsNewChat = true
         var frame: [String: Any] = ["type": "resume", "session_id": id]
         if let provider, !provider.isEmpty { frame["provider"] = provider }
@@ -1380,6 +1474,8 @@ final class VisionClient: ObservableObject {
     }
 
     private var pendingSearch: (session: String, provider: String, words: String, ref: String?)?
+    /// A search hit in an open chat of another computer: found in it once that computer has said hello.
+    private var pendingFind: (chat: String, ref: String?, words: String)?
     private var searchNavigation = UUID()
 
     func resumeSearch(sessionID: String, provider: String, words: String, ref: String?) {
@@ -1392,6 +1488,7 @@ final class VisionClient: ObservableObject {
     var willSwitchChat: (() -> Void)?
 
     func select(chat id: String) {
+        away = nil
         guard id != activeChatID || draft != nil else { return }
         searchNavigation = UUID()
         willSwitchChat?()
@@ -1411,12 +1508,46 @@ final class VisionClient: ObservableObject {
         sendFrame(["type": "close"], chat: id)
     }
 
-    /// Search this machine's open and saved conversations. Nil means the search failed.
-    func searchChats(_ query: String, model: String = "") async -> [SearchHit]? {
-        var params = ["q": query]
-        if !model.isEmpty { params["model"] = model }
-        guard let req = try? request("search", query: params), let data = try? await perform(req) else { return nil }
-        return try? JSONDecoder().decode([SearchHit].self, from: data)
+    /// Search the open and saved conversations of every computer that is on, or of one, all at once. `failed`: those that
+    /// couldn't say.
+    func searchChats(_ query: String, model: String = "", on only: UUID? = nil) async -> (hits: [FoundHit], failed: [UUID]) {
+        let params = model.isEmpty ? ["q": query] : ["q": query, "model": model]
+        let asked = savedConnections.map(\.id).filter { (only == nil || $0 == only) && !reach(of: $0).isAway }
+        var found: [UUID: [SearchHit]] = [:]
+        await withTaskGroup(of: (UUID, [SearchHit]?).self) { group in
+            for id in asked {
+                group.addTask {
+                    guard let data = try? await self.ask(id, "search", query: params) else { return (id, nil) }
+                    return (id, try? JSONDecoder().decode([SearchHit].self, from: data))
+                }
+            }
+            for await (id, hits) in group { found[id] = hits }
+        }
+        // Each computer's best first, and theirs in turn: none has to be read through to get to another's.
+        var hits: [FoundHit] = []
+        for i in 0..<(found.values.map(\.count).max() ?? 0) {
+            for id in asked { if let list = found[id], list.indices.contains(i) { hits.append(FoundHit(hit: list[i], machine: id)) } }
+        }
+        return (hits, asked.filter { found[$0] == nil })
+    }
+
+    /// Open what a search found, on whichever computer it is, at the words it was found by.
+    func open(found: FoundHit, words: String) {
+        let hit = found.hit
+        if found.machine == currentConnection?.id, connection == .online {
+            if chats.contains(where: { $0.id == hit.chat }) {
+                select(chat: hit.chat)
+                Task { await openSearchResult(chat: hit.chat, ref: hit.ref, words: words) }
+            } else if let session = hit.session_id, let provider = hit.provider {
+                resumeSearch(sessionID: session, provider: provider, words: words, ref: hit.ref)
+            }
+        } else if !hit.chat.isEmpty {
+            open(chat: hit.chat, on: found.machine)
+            pendingFind = (hit.chat, hit.ref, words)
+        } else if let session = hit.session_id, let provider = hit.provider {
+            resume(sessionID: session, provider: provider, on: found.machine)
+            pendingSearch = (session, provider, words, hit.ref)
+        }
     }
 
     @Published var findMessage: UUID?
@@ -1532,36 +1663,6 @@ final class VisionClient: ObservableObject {
     func pickAccount(_ id: String, of provider: String) {
         if let chat = active { sendFrame(["type": "account", "account": id], chat: chat.id) }
         else { nextAccounts[provider] = id }
-    }
-
-    func fetchAccounts() async throws -> AccountList {
-        try await JSONDecoder().decode(AccountList.self, from: perform(request("accounts")))
-    }
-
-    /// New chats on `provider` start on this account; open chats keep their own.
-    func setDefaultAccount(_ id: String, of provider: String) async throws -> AccountList {
-        let req = try request("accounts/default", method: "POST", json: ["provider": provider, "account": id])
-        return try await JSONDecoder().decode(AccountList.self, from: perform(req))
-    }
-
-    func removeAccount(_ id: String, of provider: String) async throws -> AccountList {
-        let req = try request("accounts/remove", method: "POST", json: ["provider": provider, "account": id])
-        return try await JSONDecoder().decode(AccountList.self, from: perform(req))
-    }
-
-    private struct AddedKey: Decodable { let label: String?; let endpoint: Bool? }
-
-    /// Save a pasted API key where its prefix says it belongs; answers with what to say of it.
-    func addKey(_ key: String) async throws -> String {
-        let added = try await JSONDecoder().decode(AddedKey.self, from: perform(request("accounts/key", method: "POST", json: ["key": key])))
-        let name = added.label ?? "API"
-        return added.endpoint == true ? "\(name) added: its models are in the model sheet." : "\(name) key added."
-    }
-
-    /// One account's session, read now: for a row of the Accounts page with no figure, or an old one.
-    func accountSession(_ id: String, of provider: String) async -> BrainAccount.Session? {
-        guard let window = try? await fetchUsage(provider, account: id, wait: true).providers.first?.windows.first else { return nil }
-        return .init(usedPercent: window.usedPercent, resetsAt: window.resetsAt, at: Date().timeIntervalSince1970)
     }
 
     /// What a catalogue says of the accounts and of whose each model is.
@@ -1704,11 +1805,12 @@ final class VisionClient: ObservableObject {
             return
         case "voice_setup":
             // Someone is setting the voice up, here or in another app. One that ended says too little: ask.
+            guard let id = currentConnection?.id else { return }
             if let data = try? JSONSerialization.data(withJSONObject: ev),
                let setup = try? JSONDecoder().decode(VoiceSetup.self, from: data), setup.underway {
-                take(setup)
+                desk(id).take(setup)
             } else {
-                Task { await fetchVoiceSetup() }
+                Task { await desk(id).readSetup() }
             }
             return
         case "update":
@@ -1716,7 +1818,7 @@ final class VisionClient: ObservableObject {
             applyUpdate(ev["update"] as? String)
             return
         case "server_update":
-            serverUpdate = ServerUpdate(ev)
+            if let id = currentConnection?.id { relook(id) { $0.serverUpdate = ServerUpdate(ev) } }
             return
         case "pong":
             return
@@ -1942,20 +2044,21 @@ final class VisionClient: ObservableObject {
     /// so an old machine isn't announced every time the app opens; an update that is merely out, once a
     /// day per Vision while it waits. Settings keeps saying it.
     private func applyUpdate(_ how: String?) {
-        let drift = Staleness(protocol: serverProtocol, update: how, appProtocol: Self.protocolVersion)
-        if let drift {
+        guard let id = currentConnection?.id else { return }
+        relook(id) { $0.update = how }
+        let theirs = looks[id]?.protocolNumber
+        if let drift = looks[id]?.staleness {
             let waiting = "\(serverURL) update "
-            var key = "\(serverURL) \(serverProtocol ?? 1) \(Self.protocolVersion)"
+            var key = "\(serverURL) \(theirs ?? 1) \(Self.protocolVersion)"
             if !drift.breaks { key = waiting + Date().formatted(.iso8601.year().month().day()) }
             var told = UserDefaults.standard.stringArray(forKey: "stalenessToasted") ?? []
             if !told.contains(key) {
-                toast = drift.toast
+                toast = drift.toast(on: hasOtherMachines ? currentConnection?.name : nil)
                 if !drift.breaks { told.removeAll { $0.hasPrefix(waiting) } }  // yesterday's
                 told.append(key)
                 UserDefaults.standard.set(told, forKey: "stalenessToasted")
             }
         }
-        staleness = drift
     }
 
     /// A `voice_loading` frame in words, while something loads; nil once it has, or couldn't.
@@ -1968,7 +2071,6 @@ final class VisionClient: ObservableObject {
 
     private func applyHello(_ ev: [String: Any]) {
         WidgetCenter.shared.reloadAllTimelines()   // the app is in use: the widgets catch up (the app going away does it again)
-        serverProtocol = ev["protocol"] as? Int
         canContinue = ev["continue"] as? Bool ?? false
         rememberCurrent(name: ev["name"] as? String)   // one listed by its bare address takes the computer's own name
         if let machine = ev["machine"] as? String, !machine.isEmpty,
@@ -1984,17 +2086,20 @@ final class VisionClient: ObservableObject {
         canSayVoiceMode = ev["voice_mode"] as? Bool ?? false
         voiceModeSent = false  // a new connection: a call still open says so again
         syncVoiceMode()
-        canSetUpVoice = ev["voice_setup"] as? Bool ?? false
         canCompact = ev["compact"] as? Bool ?? false
         voiceLoading = (ev["voice_loading"] as? [String: Any]).flatMap(Self.loadingLine)
-        // A setup we were following may have ended, and the computer restarted, while we were away.
-        if voiceSetup != nil { Task { await fetchVoiceSetup() } }
-        applyUpdate(ev["update"] as? String)
-        let updating = ServerUpdate(ev["server_update"])
-        if serverUpdate?.state == "restarting", updating?.underway != true, staleness == nil {
-            toast = "Vision on your computer is up to date."   // it came back from the restart
+        if let id = currentConnection?.id {
+            standIns = []
+            take(ev, of: id)
+            let keeps = ComputerLook.kept(ev)
+            kept[id] = keeps
+            keptRows = [:]
+            for row in keeps["chats"] as? [[String: Any]] ?? [] { if let chat = row["chat"] as? String { keptRows[chat] = row } }
+            keepLooks()
+            // A setup we were following may have ended, and the computer restarted, while we were away.
+            if let desk = desks[id], desk.setup != nil { Task { await desk.readSetup() } }
         }
-        serverUpdate = updating
+        applyUpdate(ev["update"] as? String)
         if ev["phone_actions"] as? Bool ?? false { sendFrame(["type": "phone_can", "can": PhoneRemote.can]) }
         applyCard(ev["threads_live"])
         // (By the chat itself: a list naming another one can come ahead of this.)
@@ -2023,9 +2128,14 @@ final class VisionClient: ObservableObject {
         if let want = pendingHistory {
             // Opened from another computer's row or notification: it is the one on screen now this one has said hello.
             pendingHistory = nil
+            let find = pendingFind?.chat == want ? pendingFind : nil
+            pendingFind = nil
             if ids.contains(want) {
                 activeChatID = want
-                Task { await fetchHistory(chat: want) }
+                Task {
+                    await fetchHistory(chat: want)
+                    if let find, activeChatID == want { await openSearchResult(chat: want, ref: find.ref, words: find.words) }
+                }
             } else if landing == want {
                 landing = nil   // closed over there since it was listed
             }
@@ -2052,6 +2162,7 @@ final class VisionClient: ObservableObject {
     /// A chat's snapshot from the machine: new, changed, or the reply to our own new/resume.
     private func applyChat(_ ev: [String: Any]) {
         guard let info = ChatInfo(ev), info.conductor || !closedChats.contains(info.id) else { return }
+        keptRows[info.id] = ComputerLook.row(ev)
         if let idx = chats.firstIndex(where: { $0.id == info.id }) {
             chats[idx] = info
         } else {
@@ -2284,6 +2395,7 @@ final class VisionClient: ObservableObject {
 
     private func remove(chat id: String, movedTo: String? = nil) {
         closedChats.insert(id)
+        keptRows[id] = nil
         chats.removeAll { $0.id == id }
         transcripts[id] = nil
         liveAgents[id] = nil
@@ -2913,123 +3025,31 @@ final class VisionClient: ObservableObject {
         return try await JSONDecoder().decode(ModelCatalogue.self, from: perform(request("models", query: query)))
     }
 
-    /// Save a new default; the machine fits the effort to the model and answers with what it saved.
-    func saveDefaults(model: String, effort: String) async throws -> ModelCatalogue {
-        let req = try request("defaults", method: "POST", json: ["model": model, "effort": effort])
-        return note(try await JSONDecoder().decode(ModelCatalogue.self, from: perform(req)), defaults: true)
-    }
-
-    /// Where new chats start and in which mode ("" for the folder: the machine's own), for every app on that computer.
-    /// This phone's own last-picked folder gives way to a folder chosen here.
-    func saveNewChats(folder: String? = nil, mode: String? = nil) async throws -> ModelCatalogue {
-        var body: [String: Any] = [:]
-        if let folder { body["workdir"] = folder }
-        if let mode { body["mode"] = mode }
-        let saved = try await JSONDecoder().decode(ModelCatalogue.self, from: perform(request("defaults", method: "POST", json: body)))
-        if folder != nil {
+    /// The defaults for new chats one computer has (its desk read or changed them). The one in use is where the next new
+    /// chat starts, so its screen follows; this phone's own last-picked folder gives way to a folder chosen in Settings.
+    func took(_ catalogue: ModelCatalogue, of id: UUID, folder: Bool) {
+        guard id == currentConnection?.id else { return }
+        _ = note(catalogue, defaults: true)
+        if folder {
             lastFolder = nil
-            machineFolder = saved.folder
+            machineFolder = catalogue.folder
         }
-        return saved
     }
 
-    // MARK: permissions
-
-    func fetchPermissions() async throws -> Permissions {
-        try await JSONDecoder().decode(Permissions.self, from: perform(request("permissions")))
+    /// What a switch turned in Settings came to, ahead of the computer's own word.
+    func took(voiceOn on: Bool, of id: UUID) {
+        if id == currentConnection?.id { voiceOn = on }
+        relook(id) { $0.voiceOn = on }
     }
 
-    /// Change the rules: each list given replaces that list. Answers with all of them as saved.
-    func savePermissions(_ change: [String: Any]) async throws -> Permissions {
-        try await JSONDecoder().decode(Permissions.self, from: perform(request("permissions", method: "POST", json: change)))
+    func took(voiceWarm on: Bool, of id: UUID) {
+        if id == currentConnection?.id { voiceWarm = on }
+        relook(id) { $0.voiceWarm = on }
     }
 
-    private struct VoiceRate: Decodable { let rate: Double }
-
-    /// How fast the voice speaks ([voice] rate on the machine): 1.0 as spoken, 0.5 to 2.0.
-    func fetchVoiceRate() async throws -> Double {
-        try await JSONDecoder().decode(VoiceRate.self, from: perform(request("voice/rate"))).rate
-    }
-
-    /// Save a new speaking speed; the machine clamps it to 0.5–2.0 and answers with what it saved.
-    func saveVoiceRate(_ rate: Double) async throws -> Double {
-        let req = try request("voice/rate", method: "POST", json: ["rate": min(2.0, max(0.5, rate))])
-        return try await JSONDecoder().decode(VoiceRate.self, from: perform(req)).rate
-    }
-
-    private struct VoicePower: Decodable { let on: Bool }
-
-    /// The voice switch: off unloads the voice and speech recognition on the computer, freeing its GPU; on loads
-    /// them again (in the background: /health shows them loading). Answers with the state saved.
-    func setVoicePower(_ on: Bool) async throws -> Bool {
-        let req = try request("voice/power", method: "POST", json: ["on": on])
-        let saved = try await JSONDecoder().decode(VoicePower.self, from: perform(req)).on
-        voiceOn = saved
-        return saved
-    }
-
-    /// Keep voice loaded: on holds the voice and speech recognition in the computer's GPU memory (loading them now);
-    /// off loads them on use and unloads them after [voice] idle_unload_s. Answers with the state saved.
-    func setVoiceWarm(_ on: Bool) async throws -> Bool {
-        let req = try request("voice/warm", method: "POST", json: ["on": on])
-        let saved = try await JSONDecoder().decode(VoicePower.self, from: perform(req)).on
-        voiceWarm = saved
-        return saved
-    }
-
-    private func take(_ setup: VoiceSetup) {
-        if setup.state == "ready", voiceSetup?.underway == true { voiceJustSetUp = true }
-        if setup.underway {
-            let began = Date().addingTimeInterval(-(setup.elapsed_s ?? 0))
-            // The same one, a beat later: its clock stays put instead of twitching.
-            if voiceSetupSince.map({ abs($0.timeIntervalSince(began)) > 3 }) ?? true { voiceSetupSince = began }
-        } else {
-            voiceSetupSince = nil
-        }
-        voiceSetup = setup
-    }
-
-    /// Whether the computer has its voice, or could have it. Nothing from a Vision that can't be asked.
-    func fetchVoiceSetup() async {
-        guard canSetUpVoice, let base = activeBase,
-              let setup = try? await JSONDecoder().decode(VoiceSetup.self, from: perform(request("voice/setup"))),
-              base == activeBase else { return }
-        take(setup)
-    }
-
-    /// Set the voice up on the computer, as `vision voice setup` does there.
-    func startVoiceSetup() async throws {
-        voiceJustSetUp = false
-        take(try await JSONDecoder().decode(VoiceSetup.self, from: perform(request("voice/setup", method: "POST"))))
-    }
-
-    /// Stop it; a `voice_setup` frame follows once it has ended.
-    func stopVoiceSetup() async throws {
-        _ = try await perform(request("voice/setup/stop", method: "POST"))
-    }
-
-    /// Update the computer's Vision, as `vision upgrade` does there. It restarts by itself; `server_update` frames
-    /// say how it goes, and the hello after the restart that it is done.
-    func updateServer() async throws {
-        let data = try await perform(request("update", method: "POST"))
+    func took(serverUpdate update: ServerUpdate?, of id: UUID) {
         // A frame may have said more by now: this answer only stands in until the first.
-        if serverUpdate?.underway != true { serverUpdate = ServerUpdate(try JSONSerialization.jsonObject(with: data)) }
-    }
-
-    /// The voice Vision speaks in ([voice] voice on the machine) and the ones made there to choose from.
-    func fetchVoices() async throws -> VoiceCatalogue {
-        try await JSONDecoder().decode(VoiceCatalogue.self, from: perform(request("voice")))
-    }
-
-    /// A voice to hear before choosing it: the clip it was made from, as a WAV.
-    func voiceSample(_ id: String) async throws -> Data {
-        try await perform(request("voice/sample", query: ["voice": id]))
-    }
-
-    /// Save a new voice; the machine speaks in it from the next reply on and answers with what it saved.
-    func saveVoice(_ id: String) async throws -> VoiceCatalogue {
-        let req = try request("voice", method: "POST", json: ["voice": id])
-        return try await JSONDecoder().decode(VoiceCatalogue.self, from: perform(req))
+        if looks[id]?.serverUpdate?.underway != true { relook(id) { $0.serverUpdate = update } }
     }
 
     /// The machine's providers, drawn its way (a server added there gets its own icon and tint).
@@ -3058,20 +3078,7 @@ final class VisionClient: ObservableObject {
 
     /// Saved conversations on a paired computer, using its own credentials and fallback address.
     func fetchSessions(on saved: SavedConnection) async throws -> [SessionRow] {
-        guard let bearer = Keychain.get("token.\(saved.id)"), !bearer.isEmpty else { throw ClientError.notConfigured }
-        var last: Error = ClientError.notConfigured
-        for base in saved.bases {
-            do {
-                var req = try request("sessions", base: base, bearer: bearer)
-                req.timeoutInterval = 8
-                return try await JSONDecoder().decode([SessionRow].self, from: perform(req))
-            } catch ClientError.http(let code, let detail) {
-                throw ClientError.http(code, detail)
-            } catch {
-                last = error
-            }
-        }
-        throw last
+        try await JSONDecoder().decode([SessionRow].self, from: ask(saved, "sessions").data)
     }
 
     /// Subscription usage for every provider, or one. The machine answers a slow read with its last good figures,
@@ -3304,56 +3311,6 @@ final class VisionClient: ObservableObject {
               let image = UIImage(data: data) else { return nil }
         thumbCache.setObject(image, forKey: key as NSString, cost: cacheCost(image))
         return image
-    }
-
-    // MARK: - Scheduled tasks
-
-    func fetchScheduled() async throws -> [ScheduledTask] {
-        try await JSONDecoder().decode([ScheduledTask].self, from: perform(request("scheduled")))
-    }
-
-    func saveScheduled(_ task: ScheduledTask) async throws -> ScheduledTask {
-        let req = try request("scheduled", method: "POST", json: task.body)
-        return try await JSONDecoder().decode(ScheduledTask.self, from: perform(req))
-    }
-
-    func deleteScheduled(_ id: String) async throws {
-        _ = try await perform(request("scheduled/\(id)", method: "DELETE"))
-    }
-
-    /// Run a task now; the machine opens a chat for it, which this switches to.
-    func runScheduled(_ id: String) async throws {
-        let data = try await perform(request("scheduled/\(id)/run", method: "POST"))
-        if let chat = (try? JSONDecoder().decode([String: String].self, from: data))?["chat"] {
-            try? await Task.sleep(for: .milliseconds(300))   // its `chat` frame is on the way
-            select(chat: chat)
-        }
-    }
-
-    // MARK: - Memory
-
-    /// The core's facts and the list of topic files, or one topic's facts with `topic`.
-    func fetchMemory(topic: String = "") async throws -> MemoryPage {
-        let query = topic.isEmpty ? [:] : ["topic": topic]
-        return try await JSONDecoder().decode(MemoryPage.self, from: perform(request("memory", query: query)))
-    }
-
-    /// Every fact, in every file, that holds those words.
-    func searchMemory(_ words: String) async throws -> [MemoryFact] {
-        try await JSONDecoder().decode(MemoryPage.self, from: perform(request("memory", query: ["q": words]))).facts
-    }
-
-    /// Reword one fact in place; it keeps its date.
-    func reword(_ fact: MemoryFact, to text: String, topic: String) async throws {
-        _ = try await perform(request("memory/edit", method: "POST", json: ["line": fact.line, "text": text, "topic": topic]))
-    }
-
-    func remember(_ fact: String, topic: String = "") async throws {
-        _ = try await perform(request("memory", method: "POST", json: ["fact": fact, "topic": topic]))
-    }
-
-    func forget(_ fact: MemoryFact, topic: String) async throws {
-        _ = try await perform(request("memory/forget", method: "POST", json: ["line": fact.line, "topic": topic]))
     }
 
     // MARK: - Notifications
@@ -3798,62 +3755,225 @@ extension VisionClient {
         }
     }
 
-    /// One look at each other computer: its rows replace the last ones; one that doesn't answer keeps them, dimmed.
+    /// The Conductors of the computers that have one of their own, apart from the one in use's: each once, by the computer
+    /// it lives on. (One that is off has nothing to tell of its own.)
+    var otherConductors: [(saved: SavedConnection, state: ConductorState)] {
+        var seen = Set([conductor.state?.home?.machine ?? currentConnection?.machine].compactMap { $0 })
+        var out: [(saved: SavedConnection, state: ConductorState)] = []
+        for atHome in [true, false] {
+            for saved in otherMachines where !reach(of: saved.id).isAway {
+                guard let state = looks[saved.id]?.conductor, !state.chat.isEmpty else { continue }
+                if let machine = saved.machine, conductor.state?.works(on: machine) == true { continue }
+                let home = state.home?.machine ?? saved.machine ?? saved.id.uuidString
+                guard (home == saved.machine) == atHome, seen.insert(home).inserted else { continue }
+                out.append((saved, state))
+            }
+        }
+        return out
+    }
+
+    /// One look at each other computer, all at once: one that is off doesn't hold up the rest.
     func refreshLinks() async {
-        let others = otherMachines
-        let known = Set(others.map(\.id))
-        otherChats.removeAll { $0.machine.map { !known.contains($0) } ?? true }
-        unreachableMachines.formIntersection(known)
-        for saved in others {
-            guard let found = await lookAt(saved) else {
-                unreachableMachines.insert(saved.id)
-                continue
-            }
-            unreachableMachines.remove(saved.id)
-            // Switched to it while looking: its chats are the main list's now.
-            guard saved.id != currentConnection?.id, savedConnections.contains(where: { $0.id == saved.id }) else { continue }
-            let named = savedConnections.first { $0.id == saved.id } ?? saved
-            otherChats = otherChats.filter { $0.machine != saved.id }
-                // (Conductor is never among them: that of the computer in use is on top of the drawer.)
-                + found.chats.filter { $0.source != "phone" && $0.project.isEmpty && !$0.conductor }.map { $0.elsewhere(on: named) }
-            if let machine = found.machine, let i = savedConnections.firstIndex(where: { $0.id == saved.id }),
-               savedConnections[i].machine != machine {
-                savedConnections[i].machine = machine
-            }
+        let others = otherMachines.map(\.id)
+        if otherChats.contains(where: { $0.machine.map { !others.contains($0) } ?? true }) {
+            otherChats.removeAll { $0.machine.map { !others.contains($0) } ?? true }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for id in others { group.addTask { await self.look(at: id) } }
         }
     }
 
-    /// A computer's open chats, and its machine id when the phone doesn't know it yet; nil when it can't be reached.
-    private func lookAt(_ saved: SavedConnection) async -> (chats: [ChatInfo], machine: String?)? {
-        guard let bearer = Keychain.get("token.\(saved.id)"), !bearer.isEmpty else { return nil }
-        for base in saved.bases {
-            guard var req = try? request("chats", base: base, bearer: bearer) else { continue }
-            req.timeoutInterval = 8
-            guard let data = try? await perform(req),
-                  let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { continue }
-            var machine = saved.machine
-            if machine == nil, var hello = try? request("health", base: base, bearer: bearer) {
-                hello.timeoutInterval = 8
-                if let data = try? await perform(hello), let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                    machine = obj["machine"] as? String
+    /// Ask a computer how it is and take what it says: its state, its open chats, its Conductor. One that doesn't answer
+    /// keeps its rows, dimmed. (Of the one in use only what hello leaves out is news.)
+    func look(at id: UUID) async {
+        guard let saved = savedConnections.first(where: { $0.id == id }) else { return }
+        if id == currentConnection?.id, connection != .online { return }
+        do {
+            let data = try await ask(saved, "health", query: ["rows": "1"]).data
+            guard let said = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw ClientError.badResponse }
+            guard savedConnections.contains(where: { $0.id == id }) else { return }
+            take(said, of: id)
+        } catch {
+            guard !Task.isCancelled, (error as? URLError)?.code != .cancelled, id != currentConnection?.id,
+                  savedConnections.contains(where: { $0.id == id }) else { return }
+            relook(id) { look in
+                look.why = Self.reachAdvice(error, host: (answersAt[id] ?? saved.bases.first)?.host())
+                if case ClientError.http(401, _) = error {
+                    look.reach = .refused
+                } else if look.serverUpdate?.underway == true, let seen = lastSeen[id], -seen.timeIntervalSinceNow < 180 {
+                    look.reach = .connecting   // it is restarting into its update
+                } else {
+                    look.reach = .offline
                 }
             }
-            return (list.compactMap(ChatInfo.init), machine)
         }
-        return nil
     }
 
-    /// Ask a row's own computer, over each of its addresses until one answers. Nil when none does.
+    /// What a computer said of itself, by /health or hello.
+    private func take(_ said: [String: Any], of id: UUID) {
+        let inUse = id == currentConnection?.id
+        let was = looks[id]?.serverUpdate
+        relook(id) { look in
+            look.take(said)
+            look.reach = .online
+            look.why = nil
+        }
+        lastSeen[id] = Date()
+        if was?.state == "restarting", let now = looks[id], now.serverUpdate?.underway != true, now.staleness == nil {
+            toast = "Vision on \(hasOtherMachines ? savedConnections.first { $0.id == id }?.name ?? "it" : "your computer") is up to date."
+        }
+        guard !inUse, let i = savedConnections.firstIndex(where: { $0.id == id }) else { return }
+        kept[id] = ComputerLook.kept(said)
+        // (Conductor has a row of its own, a scout's chat is the scout's.)
+        let rows = (said["chats"] as? [[String: Any]] ?? []).compactMap(ChatInfo.init)
+            .filter { $0.source != "phone" && $0.project.isEmpty && !$0.conductor }.map { $0.elsewhere(on: savedConnections[i]) }
+        if rows != otherChats.filter({ $0.machine == id }) { otherChats = otherChats.filter { $0.machine != id } + rows }
+        if let machine = said["machine"] as? String, !machine.isEmpty, savedConnections[i].machine != machine {
+            savedConnections[i].machine = machine
+        }
+    }
+
+    /// Change what is known of a computer. (Said only when it did change: every view of the client draws again.)
+    private func relook(_ id: UUID, _ change: (inout ComputerLook) -> Void) {
+        var look = looks[id] ?? ComputerLook()
+        change(&look)
+        if looks[id] != look { looks[id] = look }
+    }
+
+    /// A paired computer as it is now: the one in use by its connection, another by the last look at it.
+    func look(of id: UUID) -> ComputerLook {
+        var look = looks[id] ?? ComputerLook()
+        guard id == currentConnection?.id else { return look }
+        switch connection {
+        case .online:
+            look.reach = .online
+            look.voiceOn = canSwitchVoice ? voiceOn : nil
+            look.voiceWarm = voiceWarm
+        case .failed: look.reach = .refused
+        case .connecting, .offline:
+            if let trouble { look.reach = .offline; look.why = trouble }
+            // Just coming back to the app, or into use: as good as online, until it turns out otherwise.
+            else if look.reach != .online || -(lastSeen[id]?.timeIntervalSinceNow ?? -.infinity) > 60 { look.reach = .connecting }
+        }
+        return look
+    }
+
+    func reach(of id: UUID) -> Reach { look(of: id).reach }
+
+    /// "today at 7:49 PM"; nil for one that hasn't answered yet.
+    func lastSeenWords(_ id: UUID) -> String? { lastSeen[id].map { ComputerWords.when($0) } }
+
+    func symbol(of saved: SavedConnection) -> String { ComputerWords.symbol(kind: looks[saved.id]?.kind ?? "", name: saved.name) }
+
+    /// A computer's settings (Computers.swift), the same one each time.
+    func desk(_ id: UUID) -> ComputerDesk {
+        if let desk = desks[id] { return desk }
+        let desk = ComputerDesk(id: id, client: self)
+        desks[id] = desk
+        return desk
+    }
+
+    /// Look for a computer that is off, now rather than at the next look.
+    func tryAgain(_ id: UUID) async {
+        guard id == currentConnection?.id else { await look(at: id); return }
+        guard isConfigured, connection != .online else { return }
+        reconnectTask?.cancel()
+        pingTask?.cancel()
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        wantConnection = true
+        reconnectAttempt = 0
+        openSocket()
+        for _ in 0..<16 where connection == .connecting { try? await Task.sleep(for: .milliseconds(500)) }
+    }
+
+    // MARK: kept for when they can't be reached
+
+    private static let looksFile = URL.applicationSupportDirectory.appending(path: "computers.json")
+
+    private func keepLooks() {
+        if let id = currentConnection?.id, !keptRows.isEmpty { kept[id]?["chats"] = Array(keptRows.values) }
+        var all: [String: Any] = [:]
+        for (id, said) in kept { all[id.uuidString] = ["seen": (lastSeen[id] ?? .distantPast).timeIntervalSince1970, "said": said] }
+        guard JSONSerialization.isValidJSONObject(all), let data = try? JSONSerialization.data(withJSONObject: all) else { return }
+        try? FileManager.default.createDirectory(at: .applicationSupportDirectory, withIntermediateDirectories: true)
+        try? data.write(to: Self.looksFile, options: .atomic)
+    }
+
+    /// As last time: each computer's kind and chats are there at once, and stay while it is off.
+    private func loadLooks() {
+        #if DEBUG
+        // A UI test pairs afresh, and starts with nothing of the one before it (unless it says so).
+        if CommandLine.arguments.contains("--pair"), !CommandLine.arguments.contains("--keep-looks") { return }
+        #endif
+        guard let data = try? Data(contentsOf: Self.looksFile),
+              let all = (try? JSONSerialization.jsonObject(with: data)) as? [String: [String: Any]] else { return }
+        for saved in savedConnections {
+            guard let entry = all[saved.id.uuidString], let said = entry["said"] as? [String: Any] else { continue }
+            kept[saved.id] = said
+            if let seen = entry["seen"] as? Double, seen > 0 { lastSeen[saved.id] = Date(timeIntervalSince1970: seen) }
+            var look = ComputerLook()
+            look.take(said)
+            looks[saved.id] = look
+            let rows = (said["chats"] as? [[String: Any]] ?? []).compactMap(ChatInfo.init)
+                .filter { $0.source != "phone" && $0.project.isEmpty && !$0.conductor }.map { $0.elsewhere(on: saved) }
+            if saved.id == currentConnection?.id { standIns = rows } else { otherChats += rows }
+        }
+    }
+
+    // MARK: a chat on one that is off
+
+    /// What stands in place of the chat on screen while its computer is off: one picked from the list, or the one that was on
+    /// screen when nothing of it is here to read.
+    var awayOnScreen: AwayChat? {
+        if let away { return away }
+        guard draft == nil, let here = currentConnection, reach(of: here.id).isAway else { return nil }
+        if let row = standIns.first(where: { $0.machineChat == activeChatID }) {
+            return AwayChat(chat: row.machineChat, machine: here.id, title: row.title)
+        }
+        if let want = pendingHistory, !chats.contains(where: { $0.id == want }) { return AwayChat(chat: want, machine: here.id, title: "") }
+        guard let chat = active, chat.source != "phone", transcripts[chat.id]?.isEmpty ?? true else { return nil }
+        return AwayChat(chat: chat.id, machine: here.id, title: chat.title)
+    }
+
+    /// Say that this chat's computer is off, and look for it every few seconds: the chat opens once it is back.
+    private func show(away chat: AwayChat) {
+        willSwitchChat?()
+        player.stop()
+        away = chat
+        awayTask?.cancel()
+        awayTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                guard let self, !Task.isCancelled else { return }
+                await self.look(at: chat.machine)
+                guard !Task.isCancelled, self.away == chat else { return }
+                if self.reach(of: chat.machine) == .online, let saved = self.savedConnections.first(where: { $0.id == chat.machine }) {
+                    self.open(chat: chat.chat, on: saved)
+                    return
+                }
+            }
+        }
+    }
+
+    /// Where a new chat can be had while the computer in use is off: another that is on.
+    var spareComputer: SavedConnection? {
+        if let here = currentConnection, !reach(of: here.id).isAway { return here }
+        return otherMachines.first { reach(of: $0.id) == .online }
+    }
+
+    /// A new chat on the computer in use, or while that one is off on another that is on. (With none, on this iPhone.)
+    func startNewChatWhereItCan() {
+        if let spare = spareComputer, spare.id != currentConnection?.id { startNewChat(on: spare) } else { startNewChat() }
+    }
+
+    // MARK: a row of another computer's
+
+    /// Ask a row's own computer. Nil when it can't be had.
     private func askElsewhere(_ row: ChatInfo, _ path: String, query: [String: String] = [:], method: String = "GET",
                               json: [String: Any]? = nil) async -> Data? {
-        guard let id = row.machine, let saved = savedConnections.first(where: { $0.id == id }),
-              let bearer = Keychain.get("token.\(saved.id)"), !bearer.isEmpty else { return nil }
-        for base in saved.bases {
-            guard var req = try? request(path, query: query, method: method, json: json, base: base, bearer: bearer) else { continue }
-            req.timeoutInterval = 8
-            do { return try await perform(req) } catch ClientError.http(_, _) { return nil } catch { continue }
-        }
-        return nil
+        guard let id = row.machine else { return nil }
+        return try? await ask(id, path, query: query, method: method, json: json, patience: 8)
     }
 
     /// The long-press preview of another computer's row: its last turns, read from that computer.
@@ -3884,37 +4004,67 @@ extension VisionClient {
         Task { _ = await askElsewhere(row, "chats/\(row.machineChat)/close", method: "POST") }
     }
 
-    /// Open another computer's row: that computer comes into use, then the chat once it has said hello.
+    /// Open another computer's row: that computer comes into use, then the chat once it has said hello. While it is off, a
+    /// page says so in the chat's place.
     func open(elsewhere row: ChatInfo) {
         guard let id = row.machine, let saved = savedConnections.first(where: { $0.id == id }) else { return }
+        if id != currentConnection?.id, reach(of: id).isAway {
+            show(away: AwayChat(chat: row.machineChat, machine: id, title: row.title))
+            return
+        }
         open(chat: row.machineChat, on: saved)
+    }
+
+    /// A chat on whichever computer it is.
+    func open(chat: String, on id: UUID) {
+        if id == currentConnection?.id, connection == .online { select(chat: chat); return }
+        guard let saved = savedConnections.first(where: { $0.id == id }) else { return }
+        open(chat: chat, on: saved)
     }
 
     private func open(chat: String, on saved: SavedConnection) {
         willSwitchChat?()   // the chat on screen fades into this one, as between two chats of one computer
         player.stop()
+        away = nil
+        draft = nil
         switchTo(saved)
         activeChatID = chat
         pendingHistory = chat
         landing = chat
     }
 
-    /// Ask a paired computer itself, over each of its addresses until one answers.
-    private func ask(_ saved: SavedConnection, _ path: String, method: String = "GET", patience: TimeInterval = 8) async throws -> (data: Data, base: URL) {
+    /// Ask a paired computer itself: the one in use the way it is reached now, another over each of its addresses until one
+    /// answers, the last that did first.
+    private func ask(_ saved: SavedConnection, _ path: String, query: [String: String] = [:], method: String = "GET",
+                     json: [String: Any]? = nil, patience: TimeInterval = 8) async throws -> (data: Data, base: URL) {
         let bearer = Keychain.get("token.\(saved.id)") ?? ""
+        var bases = saved.bases
+        let first = saved.id == currentConnection?.id ? activeBase : answersAt[saved.id]
+        if let first, let i = bases.firstIndex(of: first) { bases.insert(bases.remove(at: i), at: 0) }
         var last: Error = ClientError.notConfigured
-        for base in saved.bases {
+        for base in bases {
             do {
-                var req = try request(path, method: method, base: base, bearer: bearer)
+                var req = try request(path, query: query, method: method, json: json, base: base, bearer: bearer)
                 req.timeoutInterval = patience
-                return (try await perform(req), base)
+                let data = try await perform(req)
+                answersAt[saved.id] = base
+                return (data, base)
             } catch ClientError.http(let code, let detail) {
                 throw ClientError.http(code, detail)   // it answered: the next address would say the same
             } catch {
                 last = error
+                // Heard, perhaps, where it was heard before: a change isn't asked for twice.
+                if method != "GET", base == first, (error as? URLError)?.code == .timedOut { break }
             }
         }
         throw last
+    }
+
+    /// The same by its saved id, for what its settings pages ask.
+    func ask(_ id: UUID, _ path: String, query: [String: String] = [:], method: String = "GET", json: [String: Any]? = nil,
+             patience: TimeInterval = 20) async throws -> Data {
+        guard let saved = savedConnections.first(where: { $0.id == id }) else { throw ClientError.notConfigured }
+        return try await ask(saved, path, query: query, method: method, json: json, patience: patience).data
     }
 
     /// Switch to the paired computer with this machine id, when it isn't the one in use. False: nothing to switch

@@ -1,14 +1,21 @@
 import SwiftUI
 
-/// Bottom sheet (a Next Up widget's tap): what's set to come back to a chat later, reminders and prompts set
-/// from that chat ("in an hour, check the deploy"), or with + here. A timed job of its own is a scout, on the
-/// scout's page. Toggle one off to pause it, swipe to delete, tap to edit.
+/// Bottom sheet (Settings, and a Next Up widget's tap): what's set to come back to a chat later, reminders and prompts set
+/// from that chat ("in an hour, check the deploy"), or with + here, on every computer that is on. A timed job of its own is
+/// a scout, on the scout's page. Toggle one off to pause it, swipe to delete, tap to edit.
 struct ScheduledView: View {
     @EnvironmentObject private var client: VisionClient
     @Environment(\.dismiss) private var dismiss
-    @State private var tasks: [ScheduledTask]?
+    @State private var tasks: [Coming]?
     @State private var error: String?
-    @State private var editing: ScheduledTask?
+    @State private var editing: Coming?
+
+    /// One with the computer that keeps it.
+    private struct Coming: Identifiable {
+        var task: ScheduledTask
+        let machine: UUID
+        var id: String { "\(machine)|\(task.id)" }
+    }
 
     var body: some View {
         NavigationStack {
@@ -19,7 +26,7 @@ struct ScheduledView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { editing = newReminder } label: { Image(systemName: "plus") }
                             .accessibilityLabel("New reminder")
-                            .disabled(client.connection != .online)
+                            .disabled(newReminder == nil)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { dismiss() } label: { Image(systemName: "xmark") }
@@ -27,31 +34,36 @@ struct ScheduledView: View {
                     }
                 }
         }
-        .task { await load() }
+        .task(id: on.map(\.id)) { await load() }
         .onChange(of: client.scheduledVersion) { _, _ in Task { await load() } }
-        .sheet(item: $editing) { task in
-            ScheduledEditor(task: task, chat: serverChat) { saved in
-                Task { await save(saved) }
+        .sheet(item: $editing) { coming in
+            ScheduledEditor(task: coming.task, machine: coming.machine, computers: on, chat: serverChat) { saved, machine in
+                Task { await save(saved, on: machine) }
             } onDelete: {
-                Task { await delete(task) }
+                Task { await delete(coming) }
             } onRun: {
                 Task {
-                    do { try await client.runScheduled(task.id); dismiss() } catch { self.error = error.localizedDescription }
+                    do { try await client.desk(coming.machine).runScheduled(coming.task.id); dismiss() } catch { client.toast = error.localizedDescription }
                 }
             }
             .presentationDetents([.large])
         }
     }
 
-    /// The chat on screen, when it's one the computer runs: a prompt set here is sent in it.
+    /// The computers that are on: the ones asked, and the ones something new can be set on.
+    private var on: [SavedConnection] { client.savedConnections.filter { client.reach(of: $0.id) == .online } }
+    private var off: [SavedConnection] { client.savedConnections.filter { client.reach(of: $0.id).isAway } }
+
+    /// The chat on screen, when it's one the computer in use runs: a prompt set here is sent in it.
     private var serverChat: ChatInfo? { client.active.flatMap { $0.source == "server" ? $0 : nil } }
 
-    /// What + starts from: a reminder an hour from now.
-    private var newReminder: ScheduledTask {
+    /// What + starts from: a reminder an hour from now, on the computer in use if it is on.
+    private var newReminder: Coming? {
+        guard let place = on.first(where: { $0.id == client.currentConnection?.id }) ?? on.first else { return nil }
         let soon = Date().addingTimeInterval(3600)
         let at = Calendar.current.dateComponents([.hour, .minute], from: soon)
-        return ScheduledTask(repeatRule: "once", time: String(format: "%02d:%02d", at.hour ?? 9, at.minute ?? 0),
-                             date: ScheduledTask.dayFormat.string(from: soon), kind: "reminder")
+        return Coming(task: ScheduledTask(repeatRule: "once", time: String(format: "%02d:%02d", at.hour ?? 9, at.minute ?? 0),
+                                          date: ScheduledTask.dayFormat.string(from: soon), kind: "reminder"), machine: place.id)
     }
 
     @ViewBuilder private var content: some View {
@@ -59,42 +71,59 @@ struct ScheduledView: View {
             ContentUnavailableView {
                 Label("Nothing coming up", systemImage: "clock")
             } description: {
-                Text("Ask in a chat (\"remind me at six\", \"in an hour, check the deploy\") and it shows here. For a job that runs every day or week, send a scout.")
+                Text(["Ask in a chat (\"remind me at six\", \"in an hour, check the deploy\") and it shows here. For a job that runs every day or week, send a scout.",
+                      missing].compactMap { $0 }.joined(separator: "\n\n"))
             } actions: {
-                Button("New reminder") { editing = newReminder }.buttonStyle(.bordered).disabled(client.connection != .online)
+                Button("New reminder") { editing = newReminder }.buttonStyle(.bordered).disabled(newReminder == nil)
             }
-        } else if tasks == nil, let error {
+        } else if tasks == nil, error != nil || on.isEmpty {
             ContentUnavailableView {
-                Label("Couldn't load scheduled tasks", systemImage: "wifi.exclamationmark")
+                Label("Couldn't load what's coming up", systemImage: "wifi.exclamationmark")
             } description: {
-                Text(error)
+                Text(error ?? missing ?? "Your computer can't be reached.")
             } actions: {
-                Button("Try again") { Task { await load() } }.buttonStyle(.bordered)
+                Button("Try again") {
+                    Task {
+                        if let id = client.currentConnection?.id { await client.tryAgain(id) }
+                        await client.refreshLinks()
+                        await load()
+                    }
+                }
+                .buttonStyle(.bordered)
             }
         } else if let tasks {
             List {
                 Section {
-                    ForEach(tasks) { task in
-                        row(task)
+                    ForEach(tasks) { coming in
+                        row(coming)
                             .contentShape(Rectangle())
-                            .onTapGesture { editing = task }
+                            .onTapGesture { editing = coming }
                             .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) { Task { await delete(task) } } label: { Label("Delete", systemImage: "trash") }
+                                Button(role: .destructive) { Task { await delete(coming) } } label: { Label("Delete", systemImage: "trash") }
                             }
                     }
                 } footer: {
-                    Text("Runs while `vision serve` is on, by the clock of the computer it runs on.")
+                    Text(["Each runs while Vision is on, by the clock of the computer it's set on.", missing].compactMap { $0 }.joined(separator: " "))
                 }
             }
             .listStyle(.insetGrouped)
-            .refreshable { await load() }
+            .refreshable { await client.refreshLinks(); await load() }
         } else {
             ProgressView()
         }
     }
 
-    private func row(_ task: ScheduledTask) -> some View {
-        HStack(spacing: 14) {
+    /// What isn't in the list, as its computer is off.
+    private var missing: String? {
+        guard client.hasOtherMachines, !off.isEmpty else { return nil }
+        return "\(off.map(\.name).formatted(.list(type: .and))) \(off.count == 1 ? "is" : "are") offline, so what's set there isn't shown."
+    }
+
+    private func row(_ coming: Coming) -> some View {
+        let task = coming.task
+        let machine = client.hasOtherMachines ? client.savedConnections.first { $0.id == coming.machine }?.name : nil
+        let next = task.enabled ? task.nextRun.map { "Next \(Date(timeIntervalSince1970: $0).formatted(.relative(presentation: .named)))" } : nil
+        return HStack(spacing: 14) {
             Image(systemName: task.isReminder ? "bell" : "clock")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(task.enabled ? Color.primary : Color.secondary)
@@ -104,45 +133,67 @@ struct ScheduledView: View {
                 Text(task.title.isEmpty ? task.prompt : task.title)
                     .themeFont(.body, weight: .medium)
                     .lineLimit(1)
-                Text(task.isReminder ? "Reminder · \(task.summary)" : task.summary).themeFont(.footnote).foregroundStyle(.secondary)
-                if task.enabled, let next = task.nextRun {
-                    Text("Next \(Date(timeIntervalSince1970: next).formatted(.relative(presentation: .named)))")
-                        .themeFont(.footnote).foregroundStyle(.tertiary)
+                Text([task.isReminder ? "Reminder" : nil, task.summary].compactMap { $0 }.joined(separator: " · "))
+                    .themeFont(.footnote).foregroundStyle(.secondary)
+                if next != nil || machine != nil {
+                    Text([next, machine].compactMap { $0 }.joined(separator: " · "))
+                        .themeFont(.footnote).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 8)
             Toggle("", isOn: Binding(get: { task.enabled }, set: { on in
                 var t = task
                 t.enabled = on
-                Task { await save(t) }
+                Task { await save(t, on: coming.machine) }
             }))
             .labelsHidden()
         }
         .padding(.vertical, 4)
     }
 
+    /// Every computer that is on, all at once, in the order they come due. One that can't say keeps what was there.
     private func load() async {
-        do {
-            let fresh = try await client.fetchScheduled()
-            withAnimation(.snappy(duration: 0.25)) { tasks = fresh.filter { !$0.isScoutRun } }  // a scout keeps its own
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
+        var found: [UUID: [ScheduledTask]] = [:]
+        var problem: String?
+        await withTaskGroup(of: (UUID, Result<[ScheduledTask], Error>).self) { group in
+            for id in on.map(\.id) {
+                group.addTask {
+                    do { return (id, .success(try await client.desk(id).fetchScheduled())) } catch { return (id, .failure(error)) }
+                }
+            }
+            for await (id, result) in group {
+                switch result {
+                case .success(let list): found[id] = list
+                case .failure(let error): problem = SettingsView.explain(error)
+                }
+            }
+        }
+        guard !Task.isCancelled else { return }
+        error = problem
+        guard !found.isEmpty else { return }
+        let here = Set(on.map(\.id))
+        let kept = (tasks ?? []).filter { here.contains($0.machine) && found[$0.machine] == nil }
+        let fresh = found.flatMap { id, list in list.filter { !$0.isScoutRun }.map { Coming(task: $0, machine: id) } }   // a scout keeps its own
+        withAnimation(.snappy(duration: 0.25)) {
+            tasks = (kept + fresh).sorted { a, b in
+                let (x, y) = (a.task.enabled ? a.task.nextRun ?? .infinity : .infinity, b.task.enabled ? b.task.nextRun ?? .infinity : .infinity)
+                return x != y ? x < y : a.id < b.id
+            }
         }
     }
 
-    private func save(_ task: ScheduledTask) async {
+    private func save(_ task: ScheduledTask, on machine: UUID) async {
         do {
-            _ = try await client.saveScheduled(task)
+            _ = try await client.desk(machine).saveScheduled(task)
             await load()
         } catch {
             client.toast = error.localizedDescription
         }
     }
 
-    private func delete(_ task: ScheduledTask) async {
+    private func delete(_ coming: Coming) async {
         do {
-            try await client.deleteScheduled(task.id)
+            try await client.desk(coming.machine).deleteScheduled(coming.task.id)
             await load()
         } catch {
             client.toast = error.localizedDescription
@@ -153,21 +204,27 @@ struct ScheduledView: View {
 /// Add or edit one task: what to ask, and when.
 private struct ScheduledEditor: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var client: VisionClient
     @State var task: ScheduledTask
+    /// The computer that keeps it; a new one's can be picked.
+    @State var machine: UUID
+    let computers: [SavedConnection]
     /// Where a new prompt would be sent; nil with no chat open on the computer, when only a reminder can be made.
     let chat: ChatInfo?
-    let onSave: (ScheduledTask) -> Void
+    let onSave: (ScheduledTask, UUID) -> Void
     let onDelete: () -> Void
     let onRun: () -> Void
     @State private var when = Date()
     @FocusState private var promptFocused: Bool
 
     private var isNew: Bool { task.id.isEmpty }
+    /// A prompt goes to the chat on screen, so only its own computer can send it.
+    private var canAsk: Bool { chat != nil && machine == client.currentConnection?.id }
 
     var body: some View {
         NavigationStack {
             Form {
-                if isNew, chat != nil {
+                if isNew, canAsk {
                     Picker("Kind", selection: Binding(get: { task.isReminder }, set: { task.kind = $0 ? "reminder" : "task" })) {
                         Text("Remind me").tag(true)
                         Text("Ask Vision").tag(false)
@@ -206,6 +263,15 @@ private struct ScheduledEditor: View {
                         }
                     }
                 }
+                if isNew, computers.count > 1 {
+                    Section {
+                        Picker("Computer", selection: $machine) {
+                            ForEach(computers) { computer in Text(computer.name).tag(computer.id) }
+                        }
+                        .onChange(of: machine) { _, _ in if !canAsk { task.kind = "reminder" } }
+                        .accessibilityIdentifier("scheduled-computer")
+                    }
+                }
                 if !isNew {
                     Section {
                         Button { onRun(); dismiss() } label: { Label("Run now", systemImage: "play") }
@@ -223,7 +289,7 @@ private struct ScheduledEditor: View {
                         apply(when, to: &t)
                         t.enabled = true
                         if isNew, !t.isReminder { t.chat = chat?.id }
-                        onSave(t)
+                        onSave(t, machine)
                         dismiss()
                     }
                     .fontWeight(.semibold)

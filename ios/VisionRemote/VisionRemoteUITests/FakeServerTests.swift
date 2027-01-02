@@ -71,13 +71,32 @@ final class FakeServerTests: XCTestCase {
         return app
     }
 
-    /// Settings scrolled down to the server's section, which sits below the fold and isn't drawn until then.
+    /// Settings scrolled down to the computer's voice, which sits below the fold and isn't drawn until then.
     private func launchServerSettings() -> XCUIApplication {
-        let app = launch(["--open", "settings"])
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
         XCTAssertTrue(app.staticTexts["Settings"].waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 2)   // connected, the section loaded
         app.swipeUp()
         return app
+    }
+
+    /// A page's rows aren't there until they are near the screen: scrolled down until this one can be tapped.
+    @discardableResult
+    private func reach(_ app: XCUIApplication, _ row: XCUIElement, timeout: TimeInterval = 10) -> XCUIElement {
+        let end = Date().addingTimeInterval(timeout)
+        var still = Date()
+        while Date() < end {
+            if row.exists, row.isHittable { return row }
+            if Date().timeIntervalSince(still) > 1.5 { app.swipeUp(velocity: .slow); still = Date() }   // (loaded by now, if it was in sight)
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTAssertTrue(row.exists && row.isHittable, "not in reach: \(row)")
+        return row
+    }
+
+    /// A row of Settings by how it begins: its value is part of what it says.
+    private func setting(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
     }
 
     private func element(_ app: XCUIApplication, label: String) -> XCUIElement {
@@ -279,7 +298,7 @@ final class FakeServerTests: XCTestCase {
         }
         XCTAssertTrue(confirmed, "the welcome screen should say it connected")
         XCTAssertTrue(app.buttons["Not now"].waitForNonExistence(timeout: 5), "the welcome screen should close itself once paired")
-        XCTAssertTrue(app.buttons["Open on computer"].waitForExistence(timeout: 5), "the chat should be up behind it")
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 5), "the chat should be up behind it")
     }
 
     /// A reply says how long its turn took, as the terminal's footer does: from history, and from the
@@ -445,25 +464,31 @@ final class FakeServerTests: XCTestCase {
     /// Settings › Transcription: Whisper until This iPhone is picked, and the pick is there on the next launch.
     func testTranscriptionIsPickedInSettings() throws {
         try call("_scene", ["chats": [], "voice_on": true])
-        var app = launch(["--no-push", "--open", "settings"])
-        guard app.buttons["transcription"].waitForExistence(timeout: 10) else { throw XCTSkip("no on-device speech recognition here") }
-        if text(app, containing: "never leaves it").exists {   // left so by a run that was cut off
-            app.buttons["transcription"].tap()
-            app.buttons["Whisper"].tap()
+        func open() -> XCUIApplication {
+            let app = launch(["--no-push", "-savedConnections", "<5b5d>", "--open", "settings"])
+            XCTAssertTrue(app.staticTexts["Settings"].waitForExistence(timeout: 10))
+            return app
         }
-        XCTAssertTrue(text(app, containing: "on the connected computer").waitForExistence(timeout: 5))
-        shoot(app, "transcription-whisper")
-        app.buttons["transcription"].tap()
-        app.buttons["This iPhone"].tap()
-        XCTAssertTrue(text(app, containing: "never leaves it").waitForExistence(timeout: 5))
-        shoot(app, "transcription-iphone")
+        var app = open()
+        for _ in 0..<4 where !app.buttons["transcription"].exists { app.swipeUp() }
+        guard app.buttons["transcription"].waitForExistence(timeout: 5) else { throw XCTSkip("no on-device speech recognition here") }
+        reach(app, app.buttons["transcription"]).tap()
+        setting(app, "Whisper").tap()   // (left at the other by a run that was cut off)
+        XCTAssertTrue(setting(app, "Whisper").isSelected)
+        shoot(app, "transcription")
+        setting(app, "This iPhone").tap()
+        XCTAssertTrue(setting(app, "This iPhone").isSelected)
+        XCTAssertFalse(setting(app, "Whisper").isSelected)
         Thread.sleep(forTimeInterval: 1)
         app.terminate()
-        app = launch(["--no-push", "--open", "settings"])
-        XCTAssertTrue(text(app, containing: "never leaves it").waitForExistence(timeout: 10), "kept over a launch")
-        app.buttons["transcription"].tap()
-        app.buttons["Whisper"].tap()   // the other dictation tests are Whisper's
-        XCTAssertTrue(text(app, containing: "on the connected computer").waitForExistence(timeout: 5))
+        app = open()
+        let row = reach(app, app.buttons["transcription"])
+        XCTAssertTrue(row.label.contains("This iPhone"), "kept over a launch: \(row.label)")
+        row.tap()
+        setting(app, "Whisper").tap()   // the other dictation tests are Whisper's
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["transcription"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["transcription"].label.contains("Whisper"))
         Thread.sleep(forTimeInterval: 1)
     }
 
@@ -611,35 +636,33 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "voice is off on the computer").waitForExistence(timeout: 3))
         shoot(app, "voice-off-chat")
 
-        let settings = launch(["--open", "settings"])
+        let settings = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
         let toggle = settings.switches["voiceSwitch"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        reach(settings, toggle)
         Thread.sleep(forTimeInterval: 2)   // the status rows arrive
         shoot(settings, "voice-off-settings")
-        XCTAssertFalse(text(settings, containing: "Speaks as").exists, "off: no speech rows under the switch")
-        XCTAssertFalse(text(settings, containing: "Speech recognition").exists)
+        XCTAssertTrue(element(settings, containing: "its GPU is free").exists)
+        XCTAssertFalse(element(settings, containing: "Speaks as").exists, "off: no speech rows under the switch")
+        XCTAssertFalse(element(settings, containing: "Speech recognition").exists)
         toggle.switches.firstMatch.exists ? toggle.switches.firstMatch.tap() : toggle.tap()
         XCTAssertNotNil(try frame { $0["type"] as? String == "_voice_power" && $0["on"] as? Bool == true })
-        XCTAssertTrue(text(settings, containing: "Loaded on the computer's GPU").waitForExistence(timeout: 5))
-        XCTAssertTrue(text(settings, containing: "Speaks as").waitForExistence(timeout: 5), "on: the voice row, under its own name")
+        XCTAssertTrue(element(settings, containing: "Speaks as").waitForExistence(timeout: 5), "on: the voice row, under its own name")
         shoot(settings, "voice-on-settings")
-        // Counted on the sheet only: the chat underneath has its own.
-        let named = settings.staticTexts.matching(NSPredicate(format: "label == %@", "Voice")).allElementsBoundByIndex.filter(\.isHittable)
-        XCTAssertEqual(named.count, 1, "one row called Voice")
+        XCTAssertEqual(settings.switches.matching(NSPredicate(format: "label BEGINSWITH 'Voice'")).count, 1, "one row called Voice")
     }
 
     /// Keep voice loaded: says what each side does, and the switch changes it on the computer.
     func testKeepVoiceLoadedSaysWhatItDoesAndSwitches() throws {
         try call("_scene", ["chats": [["chat": "v1", "title": "Voice", "busy": false, "history_id": "h1"]],
                             "voice_on": true, "voice_warm": true])
-        let settings = launch(["--open", "settings"])
+        let settings = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
         let toggle = settings.switches["voiceWarmSwitch"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
-        XCTAssertTrue(text(settings, containing: "Stays loaded a minute after use").waitForExistence(timeout: 5))
+        reach(settings, toggle)
+        XCTAssertTrue(element(settings, containing: "Stays loaded a minute after use").waitForExistence(timeout: 5))
         shoot(settings, "voice-warm-on")
         toggle.switches.firstMatch.exists ? toggle.switches.firstMatch.tap() : toggle.tap()
         XCTAssertNotNil(try frame { $0["type"] as? String == "_voice_warm" && $0["on"] as? Bool == false })
-        XCTAssertTrue(text(settings, containing: "Unloads as soon as it's done").waitForExistence(timeout: 5))
+        XCTAssertTrue(element(settings, containing: "Unloads as soon as it's done").waitForExistence(timeout: 5))
         shoot(settings, "voice-warm-off")
         XCTAssertTrue(try sent("voice_mode").isEmpty, "no call, so no voice_mode frame")
     }
@@ -659,9 +682,9 @@ final class FakeServerTests: XCTestCase {
     /// without losing the page, then a line to hear.
     func testTheVoiceIsSetUpFromThePhone() throws {
         try voiceSetupScene(Self.voiceOffer)
-        let app = launch(["--open", "settings"])
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
         let row = app.buttons["voiceSetup"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        reach(app, row)
         Thread.sleep(forTimeInterval: 2)
         XCTAssertFalse(app.switches["voiceSwitch"].exists, "nothing to switch yet")
         XCTAssertFalse(text(app, containing: "Run: vision setup").exists, "the row is the way, not a command")
@@ -698,9 +721,8 @@ final class FakeServerTests: XCTestCase {
 
     func testAVoiceSetupCanBeStoppedAndAFailedOneTriedAgain() throws {
         try voiceSetupScene(["state": "installing", "step": "packages", "detail": "Downloading torch", "elapsed_s": 40, "fetched": 0])
-        let app = launch(["--open", "settings"])
-        XCTAssertTrue(app.buttons["voiceSetup"].waitForExistence(timeout: 10))
-        app.buttons["voiceSetup"].tap()
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
+        reach(app, app.buttons["voiceSetup"]).tap()
         XCTAssertTrue(app.buttons["voiceSetupStop"].waitForExistence(timeout: 5), "one started elsewhere shows where it is")
         app.buttons["voiceSetupStop"].tap()
         XCTAssertNotNil(try frame { $0["type"] as? String == "_voice_setup_stop" })
@@ -714,9 +736,8 @@ final class FakeServerTests: XCTestCase {
 
     func testAComputerThatCannotRunTheVoiceSaysWhy() throws {
         try voiceSetupScene(["state": "unavailable", "reason": "The voice needs an Apple Silicon Mac or an NVIDIA graphics card to keep up with speech, and this computer has neither."])
-        let app = launch(["--open", "settings"])
-        XCTAssertTrue(app.buttons["voiceSetup"].waitForExistence(timeout: 10))
-        app.buttons["voiceSetup"].tap()
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
+        reach(app, app.buttons["voiceSetup"]).tap()
         XCTAssertTrue(text(app, containing: "has neither").waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["voiceSetupStart"].exists)
         shoot(app, "voice-setup-unavailable")
@@ -736,7 +757,7 @@ final class FakeServerTests: XCTestCase {
     /// has its own.
     func testRunningAgentsStayInSightAndTheReplyRests() throws {
         try call("_scene", ["chats": [["chat": "c1", "title": "Build", "busy": false, "history_id": "h1"]], "history": ["c1": []]])
-        let app = launch(["--no-push", "-activeChatID", "c1"])
+        let app = launch(["--no-push", "-activeChatID", "c1", "-composerDrafts", "{}"])   // (words left in the box by an earlier test would have Send where Stop is)
         XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 1)
         try call("_push", ["type": "start", "chat": "c1", "text": "Build all of it"])
@@ -1149,11 +1170,9 @@ final class FakeServerTests: XCTestCase {
     /// Settings lists the accounts: a tap sets where new chats start, a swipe takes one away, and a key is added.
     func testAccountsAreManagedInSettings() throws {
         try accountsScene()
-        let app = launch(["--no-push", "--open", "settings"])
-        let link = app.buttons["Accounts"]
+        let app = launch(["--no-push", "-savedConnections", "<5b5d>", "--open", "settings"])
         XCTAssertTrue(app.staticTexts["Settings"].waitForExistence(timeout: 10))
-        for _ in 0..<4 where !(link.exists && link.isHittable) { Thread.sleep(forTimeInterval: 1); if !link.exists { app.swipeUp() } }
-        link.tap()
+        reach(app, setting(app, "Accounts"), timeout: 15).tap()
         let work = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "sam.work@example.com")).firstMatch
         XCTAssertTrue(work.waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 1)
@@ -1403,23 +1422,35 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Mac saved chat").waitForExistence(timeout: 10))
     }
 
-    func testSearchSwitchesComputer() throws {
+    /// One search goes through every computer that is on; the menu narrows it to one, which doesn't move the app there. A
+    /// hit on the other computer opens over there.
+    func testSearchGoesThroughEveryComputer() throws {
         let mac = try secondComputer()
         try call("_scene", ["chats": [["chat": "c1", "title": "PC chat", "busy": false, "history_id": "h1", "updated": 1]],
                             "history": ["c1": [["role": "user", "text": "orchard apples"]]], "name": "PC", "machine": "aaaa1111"])
         try call("_scene", ["chats": [["chat": "m1", "title": "Mac chat", "busy": false, "history_id": "m1", "updated": 1]],
-                            "history": ["m1": [["role": "user", "text": "orchard pears"]]], "name": "Mac mini", "machine": "bbbb2222"], on: mac)
-        let app = launch(["--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
+                            "history": ["m1": [["role": "user", "text": "orchard pears"], ["role": "assistant", "text": "Pears it is."]]],
+                            "name": "Mac mini", "machine": "bbbb2222"], on: mac)
+        let app = launch(["--no-push", "-activeChatID", "c1"] + alsoPaired(mac))
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
         app.buttons["Chats"].tap()
+        XCTAssertTrue(button(app, containing: "Mac chat").waitForExistence(timeout: 15))
         let field = revealChatSearch(app)
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("orchard")
         XCTAssertTrue(text(app, containing: "orchard apples").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, containing: "orchard pears").waitForExistence(timeout: 5), "and the Mac's")
+        XCTAssertTrue(text(app, containing: "You · Mac mini").exists, "each says where it is")
+        shoot(app, "search-all")
         app.buttons["searchComputer"].tap()
-        app.buttons["Mac mini"].tap()
-        XCTAssertTrue(text(app, containing: "orchard pears").waitForExistence(timeout: 15))
-        XCTAssertFalse(text(app, containing: "orchard apples").exists)
+        onScreen(app.buttons.matching(NSPredicate(format: "label == 'Mac mini'"))).tap()
+        // (The words are in the PC's chat behind the drawer too: only its row goes.)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'orchard apples'")).firstMatch.waitForNonExistence(timeout: 10))
+        let there = button(app, containing: "orchard pears")
+        XCTAssertTrue(there.waitForExistence(timeout: 10))
+        there.tap()
+        XCTAssertTrue(text(app, containing: "Pears it is.").waitForExistence(timeout: 15), "opened on the Mac")
     }
 
     func testSearchFiltersByModel() throws {
@@ -1472,6 +1503,7 @@ final class FakeServerTests: XCTestCase {
         hit.tap()
         XCTAssertNotNil(try frame { $0["type"] as? String == "resume" && $0["session_id"] as? String == "saved1" })
         XCTAssertNotNil(try frame { $0["type"] as? String == "_search_context" && $0["session_id"] as? String == "saved1" })
+        Thread.sleep(forTimeInterval: 1.5)   // the drawer shut: asked after while it slides, its own row of these words fails the test
         XCTAssertTrue(waitUntilHittable(text(app, containing: "Old orchard lantern")))
     }
 
@@ -1584,7 +1616,8 @@ final class FakeServerTests: XCTestCase {
             return nil
         }
         there.press(forDuration: 1.0)
-        XCTAssertTrue(text(app, containing: "Built on the Mac.").waitForExistence(timeout: 8), "the preview, from the Mac")
+        // (iOS 26.5 doesn't call what's in a menu's preview static text.)
+        XCTAssertTrue(anything(app, containing: "Built on the Mac.").waitForExistence(timeout: 8), "the preview, from the Mac")
         XCTAssertFalse(app.buttons["Continue on"].exists, "it is already on another computer")
         app.buttons["Pin"].tap()
         XCTAssertEqual(try macSent("chats/m1/pin")?["pinned"] as? Bool, true, "pinned on the Mac")
@@ -1899,11 +1932,8 @@ final class FakeServerTests: XCTestCase {
             "allow": ["Bash(git push:*)"], "ask": [], "deny": ["Read(.env)"], "builtin": ["Read(.env)"],
             "scouts": [["action": "publish", "label": "Push or open a pull request", "rule": "",
                         "leash": ["checkins": "asks", "autonomous": "does"]]]]])
-        let app = launch(["--open", "settings"])
-        let row = app.buttons["Permissions"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
-        row.tap()
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
+        reach(app, setting(app, "Permissions"), timeout: 15).tap()
         XCTAssertTrue(text(app, containing: "Run commands starting with git push").waitForExistence(timeout: 5), "a rule in words")
         let typed = app.textFields["new-rule"]
         for _ in 0..<4 where !typed.isHittable { app.swipeUp() }
@@ -1922,11 +1952,8 @@ final class FakeServerTests: XCTestCase {
     /// Coming up's plus sets a reminder without asking in a chat first.
     func testAReminderIsSetFromComingUp() throws {
         try call("_scene", ["chats": [["chat": "c1", "title": "Groceries", "busy": false, "history_id": "h1"]], "history": ["c1": []]])
-        let app = launch(["--open", "settings"])
-        let row = app.buttons["Coming up"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
-        row.tap()
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
+        reach(app, setting(app, "Coming up"), timeout: 15).tap()
         XCTAssertTrue(app.navigationBars["Coming up"].waitForExistence(timeout: 10))
         app.navigationBars["Coming up"].buttons["New reminder"].tap()
         let prompt = app.descendants(matching: .any).matching(identifier: "scheduled-prompt").firstMatch
@@ -1946,13 +1973,10 @@ final class FakeServerTests: XCTestCase {
         try call("_scene", ["chats": [], "vision_memory": [
             "": ["about": "", "facts": ["- 2026-10-01: Likes tea"]],
             "homelab": ["about": "the homelab", "facts": ["- 2026-10-02: The NAS is at home", "- 2026-10-03: Backups run weekly"]]]])
-        let app = launch(["--open", "settings"])
-        let row = app.buttons["Memory"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
-        row.tap()
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
+        reach(app, setting(app, "Memory"), timeout: 15).tap()
+        XCTAssertTrue(app.navigationBars["Memory"].waitForExistence(timeout: 10))
+        let search = onScreen(app.searchFields)
         search.tap()
         search.typeText("NAS")
         let hit = text(app, containing: "The NAS is at home")
@@ -2534,14 +2558,14 @@ final class FakeServerTests: XCTestCase {
         try call("_scene", ["chats": [["chat": "e1", "title": "", "busy": false, "history_id": "h1", "folder": "~"]],
                             "history": ["e1": []], "folders": ["": home]])
         let app = launch()
-        let line = app.buttons["Working in ~"]
+        let line = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "working in ~")).firstMatch
         XCTAssertTrue(line.waitForExistence(timeout: 10))
         line.tap()
         XCTAssertTrue(app.buttons["~/notes"].waitForExistence(timeout: 5))
         app.buttons["~/notes"].tap()
         let closed = try frame { $0["type"] as? String == "close" }
         XCTAssertEqual(closed?["chat"] as? String, "e1", "the empty chat it replaces is closed")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Working in", "notes")).firstMatch
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label ENDSWITH %@", "working in", "notes")).firstMatch
             .waitForExistence(timeout: 5), "the draft says where it will work")
 
         let input = app.textViews["messageInput"]
@@ -2601,8 +2625,9 @@ final class FakeServerTests: XCTestCase {
         shot.name = "scout-plus"
         shot.lifetime = .keepAlways
         add(shot)
-        let saved = try frame { $0["type"] as? String == "_post_projects" }
-        XCTAssertEqual((saved?["settings"] as? [String: Any])?["max_threads"] as? Int, 11, "only where it ended up is sent")
+        // (Taps more than half a second apart, as a slow simulator's are, save each time: the last is what counts.)
+        let saved = try frame { $0["type"] as? String == "_post_projects" && ($0["settings"] as? [String: Any])?["max_threads"] as? Int == 11 }
+        XCTAssertNotNil(saved, "where it ended up is sent")
     }
 
     /// A Vision from before modes says nothing about one, and the menu has no plan row.
@@ -2620,8 +2645,8 @@ final class FakeServerTests: XCTestCase {
     func testAnOutOfDateVisionIsSaidInSettings() throws {
         try call("_scene", ["chats": [["chat": "v1", "title": "Old", "busy": false, "history_id": "h1"]],
                             "history": ["v1": []], "protocol": 0])
-        let app = launch(["--open", "settings"])
-        XCTAssertTrue(app.staticTexts["Vision on your computer is out of date"].waitForExistence(timeout: 10))
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
+        XCTAssertTrue(app.staticTexts["Vision here is out of date"].waitForExistence(timeout: 10))
         XCTAssertTrue(text(app, containing: "run Vision's installer again").exists)
     }
 
@@ -2630,23 +2655,23 @@ final class FakeServerTests: XCTestCase {
     /// the number, which is protocol 1.
     func testSettingsSaysWhenTheAppIsBehindOrAnUpdateIsOut() throws {
         try call("_scene", ["chats": [], "protocol": 99])
-        var app = launch(["--open", "settings"])
+        var app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
         XCTAssertTrue(app.staticTexts["This app is out of date"].waitForExistence(timeout: 10))
         app.terminate()
 
         try call("_scene", ["chats": [], "update": "git -C ~/vision pull"])
-        app = launch(["--open", "settings"])
-        XCTAssertTrue(app.staticTexts["An update is ready for your computer"].waitForExistence(timeout: 10))
+        app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
+        XCTAssertTrue(app.staticTexts["Update ready"].waitForExistence(timeout: 10))
         XCTAssertTrue(text(app, containing: "git -C ~/vision pull").exists)
         app.terminate()
 
         for scene: [String: Any] in [["chats": []], ["chats": [], "protocol": NSNull()]] {
             try call("_scene", scene)
-            app = launch(["--open", "settings"])
+            app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
             XCTAssertTrue(app.staticTexts["Settings"].waitForExistence(timeout: 10))
             Thread.sleep(forTimeInterval: 2)
             XCTAssertFalse(text(app, containing: "out of date").exists)
-            XCTAssertFalse(text(app, containing: "update is ready").exists)
+            XCTAssertFalse(app.staticTexts["Update ready"].exists)
             app.terminate()
         }
     }
@@ -2655,7 +2680,7 @@ final class FakeServerTests: XCTestCase {
     /// (The empty list stands in for a day on which it hasn't been said yet.)
     func testAnUpdateThatIsOutIsSaidOverTheChat() throws {
         try call("_scene", ["chats": [], "update": "vision upgrade"])
-        let app = launch(["-stalenessToasted", "()"])
+        let app = launch(["-savedConnections", "<5b5d>", "-stalenessToasted", "()"])
         XCTAssertTrue(text(app, containing: "An update is ready for your computer").waitForExistence(timeout: 10))
     }
 
@@ -2663,19 +2688,19 @@ final class FakeServerTests: XCTestCase {
     /// once the machine says it's gone.
     func testAnUpdateFoundWhileConnectedShowsInSettings() throws {
         try call("_scene", ["chats": []])
-        let app = launch(["--open", "settings"])
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
         XCTAssertTrue(app.staticTexts["Settings"].waitForExistence(timeout: 10))
         try call("_push", ["type": "update", "update": "sh ~/install.sh"])
-        XCTAssertTrue(app.staticTexts["An update is ready for your computer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Update ready"].waitForExistence(timeout: 10))
         try call("_push", ["type": "update", "update": NSNull()])
-        XCTAssertTrue(app.staticTexts["An update is ready for your computer"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Update ready"].waitForNonExistence(timeout: 10))
     }
 
     /// A computer that can update itself gets a button in place of the command; the row follows it through the
     /// restart, and goes once the computer is back on the new version.
     func testTheComputerIsUpdatedFromSettings() throws {
         try call("_scene", ["chats": [], "update": "vision upgrade", "server_update": ["state": "", "detail": "", "error": ""]])
-        let app = launch(["--open", "settings"])
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
         XCTAssertTrue(app.buttons["updateServer"].waitForExistence(timeout: 10))
         XCTAssertFalse(text(app, containing: "vision upgrade").exists)
         shoot(app, "server-update-offered")
@@ -2696,7 +2721,7 @@ final class FakeServerTests: XCTestCase {
     func testAFailedUpdateSaysWhyAndCanBeTriedAgain() throws {
         // The code may already be the new one, so no update waits any more: the failure still shows.
         try call("_scene", ["chats": [], "server_update": ["state": "failed", "detail": "", "error": "Setup failed. The disk is full."]])
-        let app = launch(["--open", "settings"])
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
         XCTAssertTrue(text(app, containing: "The disk is full").waitForExistence(timeout: 10))
         shoot(app, "server-update-failed")
         app.buttons["Try again"].tap()
@@ -2711,10 +2736,10 @@ final class FakeServerTests: XCTestCase {
             "problems": ["The voice model is not downloaded. Run: vision setup"],
         ]])
         let app = launchServerSettings()
-        XCTAssertTrue(app.staticTexts["Speech recognition"].waitForExistence(timeout: 10))
-        XCTAssertTrue(text(app, containing: "1.7B 8-bit").exists)
-        XCTAssertTrue(text(app, containing: "large-v3-turbo").exists)
-        XCTAssertTrue(text(app, containing: "Run: vision setup").exists)
+        XCTAssertTrue(element(app, containing: "Speech recognition, large-v3-turbo").waitForExistence(timeout: 10))
+        XCTAssertTrue(anything(app, containing: "Speaks as, Phoenix").exists, "the voice, without what it runs on while all is well")
+        XCTAssertFalse(element(app, containing: "1.7B 8-bit").exists)
+        XCTAssertTrue(element(app, containing: "Run: vision setup").exists)
     }
 
     /// Paired through Tailscale but at home with it off: the Tailscale address doesn't answer, so the app
@@ -2725,18 +2750,19 @@ final class FakeServerTests: XCTestCase {
         // unreachable-address test must not find one.
         let code = #"{"url": "http://10.255.255.2:8765", "token": "fake", "local": "\#(base.absoluteString)"}"#
         let app = XCUIApplication()
-        app.launchArguments = ["--pair", code, "--open", "settings"]
+        app.launchArguments = ["-savedConnections", "<5b5d>", "--pair", code, "--open", "settings"]
         app.launch()
         XCTAssertTrue(text(app, containing: "10.255.255.2").waitForExistence(timeout: 10))  // paired with the code
-        XCTAssertTrue(element(app, label: "Connected").waitForExistence(timeout: 40))
-        XCTAssertFalse(text(app, containing: "Nothing answered").exists)
+        let row = app.buttons["computer-10.255.255.2"]
+        expectation(for: NSPredicate(format: "label CONTAINS 'Online'"), evaluatedWith: row)
+        waitForExpectations(timeout: 40)
     }
 
     /// A Vision from before the status report: no section, nothing broken.
     func testSettingsWithoutAStatusLeavesTheSectionOut() throws {
         try call("_scene", ["chats": []])
-        let app = launch(["--open", "settings"])
-        XCTAssertTrue(element(app, label: "Connected").waitForExistence(timeout: 10))
+        let app = launch(["-savedConnections", "<5b5d>", "--open", "settings"])
+        XCTAssertTrue(element(app, containing: "Online").waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Speech recognition"].waitForExistence(timeout: 3))
     }
 
@@ -2749,7 +2775,7 @@ final class FakeServerTests: XCTestCase {
         ]])
         let app = launchServerSettings()
         let row = { (name: String) in
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Voice' AND label CONTAINS %@", name)).firstMatch
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Speaks as' AND label CONTAINS %@", name)).firstMatch
         }
         let said = { (key: String) in (try self.call("voice") as? [String: Any])?[key] as? String }
         XCTAssertTrue(row("Jarvis").waitForExistence(timeout: 10))
@@ -2775,14 +2801,15 @@ final class FakeServerTests: XCTestCase {
     /// picked there, and the speed under it in the same section.
     func testTheServersVoiceRowPicksTheVoice() throws {
         try call("_scene", ["chats": [], "status": [
-            "rows": [["label": "Voice", "value": "jarvis · on the GPU", "state": "ready"]], "problems": [],
+            "rows": [["label": "Voice", "value": "jarvis · loading", "state": "loading"]], "problems": [],
         ], "voices": [
             "voice": "jarvis",
             "voices": [["id": "jarvis", "note": "designed"], ["id": "narrator", "note": "cloned"]],
         ]])
         let app = launchServerSettings()
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Jarvis' AND label CONTAINS 'on the GPU'")).firstMatch
+        let row = app.buttons["speaks-as"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.label.contains("Jarvis"), row.label)
         XCTAssertTrue(app.staticTexts["Speaking speed"].exists)
         row.tap()
         XCTAssertTrue(app.buttons["Narrator"].waitForExistence(timeout: 3))
@@ -2790,8 +2817,8 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == 'Narrator' AND isSelected == true")).firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual((try call("voice") as? [String: Any])?["voice"] as? String, "narrator")
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Narrator' AND label CONTAINS 'on the GPU'")).firstMatch
-            .waitForExistence(timeout: 5))
+        expectation(for: NSPredicate(format: "label CONTAINS 'Narrator'"), evaluatedWith: app.buttons["speaks-as"])
+        waitForExpectations(timeout: 5)
     }
 
     /// No chat open, then one appears (from a terminal, a scheduled run) and asks a question: the form can be
@@ -3160,15 +3187,15 @@ final class FakeServerTests: XCTestCase {
     /// Scouts section has gone with the scouts.
     func testConductorsRowIsOnTopAndNowhereElse() throws {
         try call("_scene", conductorScene())
-        let app = launch(["--no-push", "-activeChatID", "c2"])
+        // (Nothing paired by an earlier test: another computer's own Conductor would have a row too.)
+        let app = launch(["--no-push", "-activeChatID", "c2", "-savedConnections", "<5b5d>"])
         XCTAssertTrue(text(app, containing: "Three plain columns.").waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["conductor-strip"].exists, "another chat has no strip")
         app.buttons["Chats"].tap()
         let row = app.buttons["conductor-row"]
         XCTAssertTrue(waitUntilHittable(row))
         shoot(app, "conductor-drawer")
-        // (With another computer paired, by an earlier test say, it also names the one it is on: "PC · 2 working".)
-        XCTAssertTrue(row.label.hasPrefix("Conductor, 2 need you, ") && row.label.hasSuffix("2 working"), row.label)
+        XCTAssertEqual(row.label, "Conductor, 2 need you, 2 working")
         XCTAssertLessThan(row.frame.maxY, app.buttons["Library"].firstMatch.frame.minY + 1, "above everything")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'")).count, 1, "not under Pinned or Recents too")
         XCTAssertFalse(app.staticTexts["Pinned"].exists)
@@ -3908,9 +3935,9 @@ final class FakeServerTests: XCTestCase {
     /// How much of it there is, is picked in Settings. One from before that has nothing to pick.
     func testHowMuchJobsSayIsPickedInSettings() throws {
         try call("_scene", conductorScene(["refuse": ["updates": "the settings file can't be written"]], board: ["updates": "points"]))
-        var app = launch(["--no-push", "--open", "settings"])
+        var app = launch(["--no-push", "-savedConnections", "<5b5d>", "--open", "settings"])
         let row = app.buttons["job-updates"]
-        XCTAssertTrue(waitUntilHittable(row))
+        reach(app, row, timeout: 20)
         XCTAssertTrue(row.label.contains("Turning points"), row.label)
         shoot(app, "job-updates-settings")
         row.tap()
@@ -3931,8 +3958,8 @@ final class FakeServerTests: XCTestCase {
         app.terminate()
 
         try call("_scene", conductorScene())
-        app = launch(["--no-push", "--open", "settings"])
-        XCTAssertTrue(app.staticTexts["Notifications"].waitForExistence(timeout: 10))
+        app = launch(["--no-push", "-savedConnections", "<5b5d>", "--open", "settings"])
+        reach(app, setting(app, "Notifications"), timeout: 20)
         XCTAssertFalse(app.buttons["job-updates"].exists)
     }
 
@@ -3967,8 +3994,8 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
     }
 
-    /// Two computers, each with a Conductor: the row is the one of the computer in use, and says which; the other's is
-    /// not a chat in the list, and takes the row's place when that computer does.
+    /// Two computers, each with a Conductor: each is a row on top that says whose it is, never a chat in the list, and a tap
+    /// opens it on its own computer.
     func testEachComputersConductorIsTheRowOfItsOwn() throws {
         let mac = try secondComputer()
         try call("_scene", conductorScene(["name": "PC", "machine": "aaaa1111"]))
@@ -3977,20 +4004,27 @@ final class FakeServerTests: XCTestCase {
                                                      ["chat": "m1", "title": "Garden plan", "busy": false, "history_id": "m1", "updated": 3]],
                                            "history": ["k9": [], "m1": [["role": "user", "text": "Plan it"], ["role": "assistant", "text": "Beans at the back."]]],
                                            "conductor": ["chat": "k9", "working": [["id": "job:k9/z1", "title": "Seeds", "state": "working"]]]]), on: mac)
-        let app = launch(["--no-push", "-activeChatID", "c2", "--also-pair", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\"}"])
+        let app = launch(["--no-push", "-activeChatID", "c2"] + alsoPaired(mac))
         XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
         app.buttons["Chats"].tap()
         let there = button(app, containing: "Garden plan")
         XCTAssertTrue(there.waitForExistence(timeout: 15), "the Mac's chats are listed")
         let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'"))
-        XCTAssertEqual(rows.count, 1, "its Conductor isn't")
-        XCTAssertTrue(rows.firstMatch.label.contains("PC"), "and the row says whose it is: \(rows.firstMatch.label)")
+        XCTAssertEqual(rows.count, 2, "and its Conductor, once")
+        XCTAssertTrue(app.buttons["conductor-row"].label.contains("PC"), "each says whose it is: \(app.buttons["conductor-row"].label)")
+        let other = app.buttons["conductor-row-Mac mini"]
+        XCTAssertTrue(other.label.contains("Mac mini") && other.label.contains("1 working"), other.label)
+        shoot(app, "conductor-one-each")
         there.tap()
         XCTAssertTrue(text(app, containing: "Beans at the back.").waitForExistence(timeout: 15))
         app.buttons["Chats"].tap()
         expectation(for: NSPredicate(format: "label CONTAINS 'Mac mini' AND label CONTAINS '1 working'"), evaluatedWith: app.buttons["conductor-row"])
         waitForExpectations(timeout: 10)
-        XCTAssertEqual(rows.count, 1, "the PC's isn't listed from here either")
+        let pcs = app.buttons["conductor-row-PC"]
+        XCTAssertTrue(waitUntilHittable(pcs, timeout: 25), "the PC's is the other one now")
+        XCTAssertEqual(rows.count, 2)
+        pcs.tap()
+        XCTAssertTrue(text(app, containing: "The login bug is fixed and ready.").waitForExistence(timeout: 15), "its chat, on the PC")
     }
 
     /// The Mac mini paired beside the computer in use, and no other an earlier test may have left (`<5b5d>` is an empty list).
@@ -4022,9 +4056,237 @@ final class FakeServerTests: XCTestCase {
         return conductorScene(named.merging(changes) { $1 }, board: ["home": home, "computers": []])
     }
 
-    private func openAddresses(_ app: XCUIApplication) {
-        onScreen(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'PC'")), timeout: 10).tap()
-        XCTAssertTrue(app.navigationBars["Addresses"].waitForExistence(timeout: 5))
+    // MARK: - several computers
+
+    /// The PC and the Mac mini, each with a chat and settings of its own.
+    private func twoComputers(_ mac: URL, pc more: [String: Any] = [:], mac its: [String: Any] = [:]) throws {
+        let rules: [String: Any] = ["allow": ["Bash(git push:*)"], "ask": [], "deny": [], "builtin": [], "scouts": []]
+        let status: [String: Any] = ["rows": [["label": "Voice", "value": "bella · on the GPU", "state": "ready"],
+                                              ["label": "Speech recognition", "value": "large-v3-turbo", "state": "ready"]], "problems": []]
+        func voices(_ one: String) -> [String: Any] { ["voice": one, "voices": [["id": "bella", "note": "designed"], ["id": "heart", "note": "designed"]]] }
+        let now = Date().timeIntervalSince1970
+        let first: [String: Any] = [
+            "chats": [["chat": "c1", "title": "Groceries", "model": "Opus 5.5", "effort": "high", "busy": false, "history_id": "h1", "updated": now - 300]],
+            "history": ["c1": [["role": "user", "text": "What's left?"], ["role": "assistant", "text": "Oats and milk."]]],
+            "name": "PC", "machine": "aaaa1111", "kind": "desktop", "voice_on": true, "voice_warm": true, "voices": voices("bella"), "status": status,
+            "permissions": rules, "vision_memory": ["": ["about": "", "facts": ["- 2026-10-01: Likes tea"]]]]
+        let second: [String: Any] = [
+            "chats": [["chat": "m1", "title": "Garden plan", "model": "Sonnet 5.5", "effort": "high", "busy": false, "history_id": "m1", "updated": now - 7200]],
+            "history": ["m1": [["role": "user", "text": "Plan it"], ["role": "assistant", "text": "Beans at the back."]]],
+            "name": "Mac mini", "machine": "bbbb2222", "kind": "desktop", "version": "0.9.31", "voice_on": true, "voice_warm": true, "voices": voices("heart"), "status": status,
+            "vision_memory": ["": ["about": "", "facts": ["- 2026-10-01: Grows beans", "- 2026-10-02: Waters at seven"]]]]
+        try call("_scene", first.merging(more) { $1 })
+        try call("_scene", second.merging(its) { $1 }, on: mac)
+    }
+
+    private func frame(on other: URL, timeout: TimeInterval = 8, where match: ([String: Any]) -> Bool) throws -> [String: Any]? {
+        let mine = base
+        base = other
+        defer { base = mine }
+        return try frame(timeout: timeout, where: match)
+    }
+
+    /// Settings lists every computer. One's page shows and changes what is on that one, and the app stays where it was.
+    func testAComputersSettingsAreChangedWithoutGoingThere() throws {
+        let mac = try secondComputer()
+        try twoComputers(mac)
+        let app = launch(["--no-push", "-activeChatID", "c1", "--open", "settings"] + alsoPaired(mac))
+        let row = app.buttons["computer-Mac mini"]
+        XCTAssertTrue(waitUntilHittable(row))
+        expectation(for: NSPredicate(format: "label CONTAINS 'Opus 5.5 High · voice on' AND label CONTAINS 'Online'"), evaluatedWith: row)
+        waitForExpectations(timeout: 15)
+        XCTAssertTrue(app.buttons["computer-PC"].exists)
+        shoot(app, "settings-computers")
+        row.tap()
+        let standing = app.descendants(matching: .any)["computer-standing"].firstMatch
+        XCTAssertTrue(standing.waitForExistence(timeout: 5))
+        XCTAssertTrue(standing.label.contains("Online") && standing.label.contains("0.9.31"), standing.label)
+        XCTAssertTrue(app.buttons["default-model"].waitForExistence(timeout: 10))
+        shoot(app, "settings-computer")
+        let voice = reach(app, app.switches["voiceSwitch"])
+        XCTAssertTrue(app.buttons["speaks-as"].label.contains("Heart"), "the Mac's own voice: \(app.buttons["speaks-as"].label)")
+        voice.switches.firstMatch.exists ? voice.switches.firstMatch.tap() : voice.tap()
+        XCTAssertEqual(try frame(on: mac) { $0["type"] as? String == "_voice_power" }?["on"] as? Bool, false)
+        XCTAssertTrue(app.buttons["speaks-as"].waitForNonExistence(timeout: 5))
+        let memory = reach(app, setting(app, "Memory"))
+        XCTAssertTrue(memory.label.contains("2"), memory.label)
+        memory.tap()
+        let profile = onScreen(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Profile'")))
+        XCTAssertTrue(profile.waitForExistence(timeout: 5))
+        profile.tap()
+        XCTAssertTrue(text(app, containing: "Waters at seven").waitForExistence(timeout: 5), "the Mac's memory")
+        XCTAssertTrue(try sent("_voice_power").isEmpty, "the PC heard nothing of it")
+        app.navigationBars["Profile"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Memory"].waitForExistence(timeout: 5))
+        app.navigationBars["Memory"].buttons.firstMatch.tap()
+        XCTAssertTrue(waitUntilHittable(app.buttons["Done"].firstMatch))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(text(app, containing: "Oats and milk.").waitForExistence(timeout: 5), "still on the PC's chat")
+    }
+
+    /// The search goes through every computer, and what it finds is changed right there.
+    func testSettingsAreSearchedOnEveryComputer() throws {
+        let mac = try secondComputer()
+        try twoComputers(mac)
+        let app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
+        let row = app.buttons["computer-Mac mini"]
+        expectation(for: NSPredicate(format: "label CONTAINS 'voice on'"), evaluatedWith: row)
+        waitForExpectations(timeout: 15)
+        let field = onScreen(app.searchFields)
+        field.tap()
+        field.typeText("voice")
+        let switches = app.switches.matching(identifier: "voiceSwitch")
+        expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: switches)
+        waitForExpectations(timeout: 10)
+        shoot(app, "settings-search")
+        field.typeText(" mac")
+        expectation(for: NSPredicate(format: "count == 1"), evaluatedWith: switches)
+        waitForExpectations(timeout: 5)
+        let only = switches.firstMatch
+        only.switches.firstMatch.exists ? only.switches.firstMatch.tap() : only.tap()
+        XCTAssertEqual(try frame(on: mac) { $0["type"] as? String == "_voice_power" }?["on"] as? Bool, false)
+        field.clearText()
+        field.typeText("zzz")
+        XCTAssertTrue(text(app, containing: "No Results").waitForExistence(timeout: 5))
+    }
+
+    /// The line of computers on top of the chats: a tap opens that one's settings. One that goes off keeps its chats, greyed;
+    /// one of them opened says so, and comes up by itself once that computer is back.
+    func testAChatOnAComputerThatIsOffOpensWhenItIsBack() throws {
+        let mac = try secondComputer()
+        try twoComputers(mac)
+        let app = launch(["--no-push", "-activeChatID", "c1"] + alsoPaired(mac))
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        let chip = app.buttons["computer-chip-Mac mini"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 10))
+        expectation(for: NSPredicate(format: "label == 'Mac mini, Online'"), evaluatedWith: chip)
+        waitForExpectations(timeout: 15)
+        shoot(app, "drawer-computers")
+        try call("_off", ["off": true], on: mac)
+        expectation(for: NSPredicate(format: "label == 'Mac mini, Offline'"), evaluatedWith: chip)
+        waitForExpectations(timeout: 40)
+        let row = button(app, containing: "Garden plan")
+        XCTAssertTrue(row.label.contains("Mac mini is offline"), row.label)
+        shoot(app, "drawer-offline")
+
+        chip.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["computer-standing"].firstMatch.waitForExistence(timeout: 5), "its page, without Settings before it")
+        XCTAssertTrue(element(app, containing: "last seen today at").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["try-again"].exists)
+        XCTAssertFalse(app.buttons["default-model"].exists, "nothing to set while it is off")
+        shoot(app, "settings-offline")
+        app.buttons["Done"].firstMatch.tap()
+
+        XCTAssertTrue(waitUntilHittable(row))
+        row.tap()
+        let title = app.staticTexts["away-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "Mac mini is offline")
+        XCTAssertTrue(text(app, containing: "This chat lives on Mac mini").exists)
+        XCTAssertEqual(app.buttons["away-new-chat"].label, "New chat on PC")
+        Thread.sleep(forTimeInterval: 1)
+        shoot(app, "chat-offline")
+        app.buttons["away-try-again"].tap()
+        XCTAssertTrue(title.exists, "still off")
+        try call("_off", ["off": false], on: mac)
+        XCTAssertTrue(text(app, containing: "Beans at the back.").waitForExistence(timeout: 20), "by itself")
+        XCTAssertFalse(title.exists)
+    }
+
+    /// From that page a new chat starts on a computer that is on.
+    func testANewChatStartsOnTheComputerThatIsOn() throws {
+        let mac = try secondComputer()
+        try twoComputers(mac)
+        let app = launch(["--no-push", "-activeChatID", "c1"] + alsoPaired(mac))
+        XCTAssertTrue(app.textViews["messageInput"].waitForExistence(timeout: 10))
+        app.buttons["Chats"].tap()
+        let chip = app.buttons["computer-chip-PC"]
+        expectation(for: NSPredicate(format: "label == 'Mac mini, Online'"), evaluatedWith: app.buttons["computer-chip-Mac mini"])
+        waitForExpectations(timeout: 15)
+        try call("_off", ["off": true])   // the one in use
+        expectation(for: NSPredicate(format: "label == 'PC, Offline'"), evaluatedWith: chip)
+        waitForExpectations(timeout: 40)
+        XCTAssertTrue(button(app, containing: "Groceries").label.contains("PC is offline"))
+        shoot(app, "drawer-in-use-off")
+        app.buttons["New chat"].firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'On Mac mini'")).firstMatch.waitForExistence(timeout: 10), "a draft there")
+        XCTAssertFalse(app.staticTexts["away-title"].exists)
+        let input = app.textViews["messageInput"]
+        XCTAssertTrue(waitUntilHittable(input), "nothing is left over it")
+        input.tap()
+        input.typeText("Water the beans")
+        app.buttons["Send"].firstMatch.tap()
+        XCTAssertNotNil(try frame(on: mac) { $0["type"] as? String == "new" }, "begun on the Mac")
+    }
+
+    /// What this iPhone keeps of a computer: its name and how it is reached, and it can be let go.
+    func testAComputerIsRenamedAndRemoved() throws {
+        let mac = try secondComputer()
+        try twoComputers(mac)
+        let app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
+        let row = app.buttons["computer-Mac mini"]
+        XCTAssertTrue(waitUntilHittable(row))
+        row.tap()
+        reach(app, app.buttons["computer-name"], timeout: 15).tap()
+        let name = app.alerts.textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.clearText()
+        name.typeText("Garden Mac")
+        app.alerts.buttons["Save"].tap()
+        expectation(for: NSPredicate(format: "label CONTAINS 'Garden Mac'"), evaluatedWith: app.buttons["computer-name"])
+        waitForExpectations(timeout: 5)
+        app.buttons["computer-addresses"].tap()
+        let address = app.textFields["address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        XCTAssertEqual(address.value as? String, mac.absoluteString)
+        XCTAssertFalse(app.buttons["Save"].isEnabled, "nothing changed")
+        shoot(app, "settings-addresses")
+        address.tap()
+        address.clearText()
+        address.typeText(base.absoluteString)
+        app.buttons["Save"].tap()
+        XCTAssertTrue(text(app, containing: "PC").waitForExistence(timeout: 5), "that address is another computer's")
+        XCTAssertTrue(app.navigationBars["Addresses"].exists)
+        app.navigationBars["Addresses"].buttons.firstMatch.tap()
+        reach(app, app.buttons["Remove from this iPhone"]).tap()
+        app.alerts.buttons["Remove"].tap()
+        XCTAssertTrue(app.buttons["computer-PC"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["computer-Garden Mac"].exists)
+        XCTAssertTrue(app.buttons["default-model"].waitForExistence(timeout: 10), "one left: its settings are right here")
+        shoot(app, "settings-one")
+    }
+
+    /// Coming up gathers what is set on every computer that is on, says which has it, and sets something new on the one picked.
+    func testComingUpHasEveryComputers() throws {
+        let mac = try secondComputer()
+        func task(_ id: String, _ words: String, _ hours: Double) -> [String: Any] {
+            ["id": id, "title": words, "prompt": words, "kind": "reminder", "repeat": "once", "time": "09:00", "enabled": true,
+             "next_run": Date().timeIntervalSince1970 + hours * 3600]
+        }
+        try twoComputers(mac, pc: ["scheduled": [task("t1", "Call the dentist", 5)]], mac: ["scheduled": [task("t1", "Water the beans", 2)]])
+        let app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
+        let row = reach(app, app.buttons["coming-up"], timeout: 15)
+        expectation(for: NSPredicate(format: "label CONTAINS '2'"), evaluatedWith: row)
+        waitForExpectations(timeout: 10)
+        row.tap()
+        let beans = text(app, containing: "Water the beans"), dentist = text(app, containing: "Call the dentist")
+        XCTAssertTrue(beans.waitForExistence(timeout: 10))
+        XCTAssertTrue(dentist.exists)
+        XCTAssertLessThan(beans.frame.minY, dentist.frame.minY, "the next one first")
+        XCTAssertTrue(text(app, containing: "· Mac mini").exists)
+        shoot(app, "coming-up")
+        app.navigationBars["Coming up"].buttons["New reminder"].tap()
+        let prompt = app.descendants(matching: .any).matching(identifier: "scheduled-prompt").firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.tap()
+        prompt.typeText("Pick the beans")
+        app.buttons["scheduled-computer"].tap()
+        onScreen(app.buttons.matching(NSPredicate(format: "label == 'Mac mini'"))).tap()
+        app.buttons["Save"].tap()
+        XCTAssertEqual(try frame(on: mac) { $0["type"] as? String == "_scheduled_save" }?["prompt"] as? String, "Pick the beans")
+        XCTAssertTrue(try sent("_scheduled_save").isEmpty)
+        XCTAssertTrue(text(app, containing: "Pick the beans").waitForExistence(timeout: 5))
     }
 
     /// One Conductor for two computers: its row belongs to neither, its lists say whose a thing is, and the chat of a job on
@@ -4084,12 +4346,16 @@ final class FakeServerTests: XCTestCase {
         let mac = try secondComputer()
         try call("_scene", sharedScene())
         try call("_scene", sharedScene(onMac: true), on: mac)
-        let app = launch(["--no-push", "-activeChatID", "k0", "--open", "settings"] + alsoPaired(mac))
-        openAddresses(app)
-        inSight(app, containing: "Mac mini").tap()
-        XCTAssertTrue(button(app, containing: "PC").waitForExistence(timeout: 5), "the Mac is in use, and the PC can be picked")
-        app.navigationBars["Addresses"].buttons.firstMatch.tap()
-        app.buttons["Done"].firstMatch.tap()
+        let app = launch(["--no-push", "-activeChatID", "k0"] + alsoPaired(mac))
+        XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]))
+        app.terminate()
+        // The Mac is the one in use from the start of the next launch, as it is once a chat of its has been opened.
+        let again = ["-savedConnections", "<5b5d>", "--also-pair", "{\"url\": \"\(base.absoluteString)\", \"token\": \"fake\", \"name\": \"PC\"}"]
+        let mine = base
+        base = mac
+        app.launchArguments = ["-serverURL", mac.absoluteString, "--no-push", "-activeChatID", "k0"] + again
+        app.launch()
+        base = mine
         XCTAssertTrue(waitUntilHittable(app.buttons["conductor-strip"]), "still on Conductor")
         XCTAssertTrue(text(app, containing: "The login bug is fixed and ready.").exists)
 
@@ -4106,7 +4372,9 @@ final class FakeServerTests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Back on the Mac alone.").waitForExistence(timeout: 10), "its own Conductor, where the other was")
         app.buttons["Chats"].tap()
         XCTAssertTrue(waitUntilHittable(app.buttons["conductor-row"]))
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'")).count, 1)
+        XCTAssertTrue(app.buttons["conductor-row"].label.contains("Mac mini"), app.buttons["conductor-row"].label)
+        XCTAssertTrue(app.buttons["conductor-row-PC"].waitForExistence(timeout: 10), "and the PC's, which is another one now")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Conductor'")).count, 2)
     }
 
     /// From the offer in Activity: what it means is said before anything is sent, a computer that is too old or won't yet
@@ -4160,9 +4428,8 @@ final class FakeServerTests: XCTestCase {
         try call("_scene", aloneScene("PC", "aaaa1111"))
         try call("_scene", aloneScene("Mac mini", "bbbb2222", ["joins": ["machine": "aaaa1111", "places": 2]]), on: mac)
         let app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
-        openAddresses(app)
-        let row = app.buttons["conductor-computers"]
-        XCTAssertTrue(waitUntilHittable(row))
+        let row = reach(app, app.buttons["conductor-computers"], timeout: 15)
+        XCTAssertTrue(row.label.contains("One each"), row.label)
         row.tap()
         XCTAssertTrue(text(app, containing: "Where should Conductor live?").waitForExistence(timeout: 5))
         XCTAssertTrue(onScreen(app.buttons.matching(NSPredicate(format: "label == 'PC'"))).isSelected, "the one in use, unless another is picked")
@@ -4185,10 +4452,8 @@ final class FakeServerTests: XCTestCase {
         try call("_scene", sharedScene(["refuse": ["unlink": "Mac mini is just merging something. Try again when it is done."]]))
         try call("_scene", sharedScene(onMac: true), on: mac)
         let app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
-        openAddresses(app)
-        let row = app.buttons["conductor-computers"]
-        XCTAssertTrue(waitUntilHittable(row))
-        XCTAssertTrue(row.label.contains("Works on PC and Mac mini"), row.label)
+        let row = reach(app, app.buttons["conductor-computers"], timeout: 15)
+        XCTAssertTrue(row.label.contains("Shared"), row.label)
         row.tap()
         func unlink() {
             app.buttons["Unlink Mac mini"].tap()
@@ -4304,8 +4569,7 @@ final class FakeServerTests: XCTestCase {
         XCTAssertFalse(text(app, containing: offer).exists)
         app.terminate()
         app = launch(["--no-push", "--open", "settings"] + alsoPaired(mac))
-        openAddresses(app)
-        Thread.sleep(forTimeInterval: 1)
+        reach(app, app.buttons["coming-up"], timeout: 15)
         XCTAssertFalse(app.buttons["conductor-computers"].exists)
     }
 
@@ -4354,36 +4618,44 @@ final class FakeServerTests: XCTestCase {
         XCTAssertFalse(text(app, containing: offer).exists, "nor does Activity offer it")
     }
 
-    /// A second computer was scanned, which is when this first matters: Addresses asks there and then, once.
+    /// The page another computer is added on, by way of the only one's.
+    private func openAdding(_ app: XCUIApplication) {
+        let row = app.buttons["computer-PC"]
+        XCTAssertTrue(waitUntilHittable(row, timeout: 15))
+        row.tap()
+        reach(app, app.buttons["add-computer"]).tap()
+        XCTAssertTrue(app.navigationBars["Add a computer"].waitForExistence(timeout: 5))
+    }
+
+    /// A second computer was scanned, which is when this first matters: Settings asks there and then, once.
     func testScanningAnotherComputerAsksForOneConductor() throws {
         let mac = try secondComputer()
         try call("_scene", aloneScene("PC", "aaaa1111"))
         try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
         let app = launch(["--no-push", "--open", "settings", "--offer-linking", "-savedConnections", "<5b5d>",
                           "--scan", "{\"url\": \"\(mac.absoluteString)\", \"token\": \"fake\", \"name\": \"Mac mini\", \"machine\": \"bbbb2222\"}"])
-        openAddresses(app)
-        Thread.sleep(forTimeInterval: 1.5)
+        openAdding(app)
         XCTAssertFalse(app.alerts.firstMatch.exists, "one computer is nothing to ask about")
-        onScreen(app.buttons.matching(identifier: "Scan pairing code")).tap()
+        onScreen(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Scan pairing code'"))).tap()
         let ask = app.alerts.firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 15))
-        XCTAssertEqual(ask.label, "Use one Conductor for Mac mini and PC?")
+        XCTAssertEqual(ask.label, "Use one Conductor for PC and Mac mini?", "it is added, not switched to")
         shoot(app, "conductor-ask")
         ask.buttons["Not now"].tap()
         XCTAssertTrue(ask.waitForNonExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 2)
         XCTAssertFalse(app.alerts.firstMatch.exists, "asked once")
-        XCTAssertTrue(app.navigationBars["Addresses"].exists)
+        XCTAssertTrue(app.buttons["computer-PC"].exists && app.buttons["computer-Mac mini"].exists, "both are listed")
     }
 
-    /// The same for one typed in by hand, which doesn't switch to it; yes leads to the page where it is set up.
+    /// The same for one typed in by hand; yes leads to the page where it is set up.
     func testTypingInAnotherComputerAsksForOneConductor() throws {
         let mac = try secondComputer()
         try call("_scene", aloneScene("PC", "aaaa1111"))
         try call("_scene", aloneScene("Mac mini", "bbbb2222"), on: mac)
         let app = launch(["--no-push", "--open", "settings", "--offer-linking", "-savedConnections", "<5b5d>"])
-        openAddresses(app)
-        onScreen(app.buttons.matching(identifier: "Enter address manually")).tap()
+        openAdding(app)
+        onScreen(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Enter address manually'"))).tap()
         let address = app.textFields["https://vision.example.com"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))
         address.tap()

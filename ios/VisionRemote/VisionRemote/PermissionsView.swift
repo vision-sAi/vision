@@ -61,6 +61,9 @@ struct Permissions: Decodable, Equatable {
         }
     }
 
+    /// How many rules there are, for its row in Settings.
+    var count: Int { ask.count + allow.count + deny.count }
+
     func rules(_ kind: Kind) -> [String] {
         switch kind {
         case .ask: ask
@@ -128,6 +131,8 @@ struct Permissions: Decodable, Equatable {
 /// command or a rule, and what every scout does by default.
 struct PermissionsView: View {
     @EnvironmentObject private var client: VisionClient
+    /// The computer whose rules these are.
+    @ObservedObject var desk: ComputerDesk
     @State private var data: Permissions?
     @State private var error: String?
     @State private var saving = false
@@ -138,7 +143,7 @@ struct PermissionsView: View {
         Group {
             if let data {
                 Form { sections(data) }
-                    .disabled(saving || client.connection != .online)
+                    .disabled(saving || desk.reach.isAway)
             } else if let error {
                 ContentUnavailableView {
                     Label("Couldn't load permissions", systemImage: "wifi.exclamationmark")
@@ -159,7 +164,7 @@ struct PermissionsView: View {
     @ViewBuilder private func sections(_ data: Permissions) -> some View {
         Section {
         } footer: {
-            Text("What Vision may do on the computer without asking you. In Auto mode anything no rule names just runs; Plan mode changes nothing until you approve the plan.")
+            Text("What Vision may do on \(desk.name) without asking you. In Auto mode anything no rule names just runs; Plan mode changes nothing until you approve the plan.")
         }
         ForEach(Permissions.Kind.allCases) { kind in
             Section {
@@ -221,7 +226,7 @@ struct PermissionsView: View {
             } header: {
                 Text("Claude Code's own rules")
             } footer: {
-                Text("Claude Code also applies these to Claude chats. They live in \(claude.path) on the computer.")
+                Text("Claude Code also applies these to Claude chats. They live in \(claude.path) on \(desk.name).")
             }
         }
     }
@@ -275,7 +280,7 @@ struct PermissionsView: View {
         Task {
             defer { saving = false }
             do {
-                let saved = try await client.savePermissions(change)
+                let saved = try await desk.savePermissions(change)
                 withAnimation(.snappy(duration: 0.25)) { data = saved }
                 done()
             } catch {
@@ -286,10 +291,10 @@ struct PermissionsView: View {
 
     private func load() async {
         do {
-            data = try await client.fetchPermissions()
+            data = try await desk.fetchPermissions()
             error = nil
         } catch ClientError.http(404, _) {
-            error = "This computer's Vision is too old to change permissions from here. Update it to see them."
+            error = "Vision on \(desk.name) is too old to change permissions from here. Update it to see them."
         } catch {
             if data == nil { self.error = SettingsView.explain(error) }
         }

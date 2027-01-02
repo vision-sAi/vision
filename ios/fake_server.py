@@ -20,7 +20,7 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 "usage": [provider row…] (GET /usage), "usage_down": [provider…] (whose read fails), "accounts": {model tab: [account row…]} (vision/accounts.py listing), "scheduled": [task…] (GET /scheduled),
                 "permissions": {allow, ask, deny, builtin, scouts, claude} (GET/POST /permissions),
                 "vision_memory": {topic ("" = the core): {about, facts: [line…]}} (GET/POST /memory…),
-                "name": "what the computer calls itself", "machine": "its machine id",
+                "name": "what the computer calls itself", "machine": "its machine id", "kind": "laptop", "desktop" or "server", "version": "0.9.31",
                 "continue": bool (hello's "continue": POST /chats/continue and /chats/{id}/note answer),
                 "conductor": {"chat": id, "needs": [item…], "working": […], "background": […], "done": […]} (hello's
                 "conductor" and its frame; an item needs an id, and what a test looks at; None: a Vision from before it).
@@ -52,6 +52,8 @@ app makes that a test checks (push/register, chats/continue, chats/{id}/note) la
   POST /_merged {"agent": "<chat>/<agent>", "why": "…"}              end a merge the scene began with (an agent that is `merging`): refused, or done without a why
   POST /_history {"chat": id, "rows": [item…]}                       add rows to a chat's history, telling no app
   POST /_worklog {"agent": "<chat>/<agent>", "rows": [row…], "last": row}   its worker says and does more: rows added, or the last one as it is now
+  POST /_off {"off": bool}                                           the computer is off (every connection is cut, nothing but these is
+                                                                     answered), or back
   GET  /_frames                                                      every frame the app sent, oldest first
 Everything else answers the way the app expects enough of for the screen to draw (history, uploads).
 """
@@ -68,6 +70,9 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 
 app = FastAPI()
+# What a chat is cut to in GET /health?rows=1 (vision/server.py chat_row).
+ROW = ("type", "chat", "source", "title", "provider", "model", "model_id", "effort", "mode", "folder", "scheduled", "project",
+       "pinned", "conductor", "busy", "waiting", "created", "updated")
 PROTOCOL = 1  # the app's VisionClient.protocolVersion: a scene that says nothing fits the app
 scene: dict = {"chats": [], "history": {}, "status": None, "agents": {}, "ended": {}, "refuse": {}, "late": {}}
 frames: list[dict] = []
@@ -115,6 +120,9 @@ async def set_scene(request: Request) -> dict:
     scene["server_update"] = body.get("server_update")  # None: it can't be updated from an app
     scene["name"] = body.get("name", "")  # hello's "name": what the app lists this computer under
     scene["machine"] = body.get("machine", "")  # hello's "machine": its id, which notifications name
+    scene["kind"] = body.get("kind", "")  # hello's "kind": "laptop", "desktop" or "server"
+    scene["version"] = body.get("version", "")  # hello's "version": of its Vision
+    scene["off"] = False  # POST /_off
     scene["continue"] = body.get("continue", False)  # hello's "continue": takes a chat from another computer
     scene["shell"] = body.get("shell", False)  # hello's "shell": the computer runs shell-mode commands
     scene["goal"] = body.get("goal", False)  # hello's "goal": a message `/goal …` keeps a chat working
@@ -409,12 +417,16 @@ async def get_frames() -> list[dict]:
 
 
 @app.get("/health")
-async def health() -> dict:
-    h = {"version": "fake", "workdir": "/tmp", "chats": []}
+async def health(rows: bool = False) -> dict:
+    """What hello says and the status; `rows`: only what a list of computers and chats shows of it."""
+    h = {**_hello(), "type": "health", "workdir": "/tmp"}
+    if rows:
+        h["chats"] = [{k: v for k, v in c.items() if k in ROW} for c in h["chats"]]
+        h.pop("projects")
+        if h.get("conductor"):
+            h["conductor"] = {k: h["conductor"][k] for k in ("chat", "counts", "home", "computers") if k in h["conductor"]}
     if scene["status"] is not None:
         h["status"] = scene["status"]
-    if scene.get("machine"):
-        h["machine"] = scene["machine"]
     return h
 
 
@@ -1223,6 +1235,22 @@ def _away() -> str:
     return f"{home['name']} can't be reached right now, and Conductor is there." if scene.get("conductor") and not home.get("online", True) else ""
 
 
+@app.post("/_off")
+async def set_off(request: Request) -> dict:
+    scene["off"] = bool((await request.json()).get("off"))
+    if scene["off"]:
+        for websocket in list(sockets):
+            await websocket.close(code=1012)
+    return {"ok": True}
+
+
+@app.middleware("http")
+async def switched_off(request: Request, call_next):
+    if scene.get("off") and not request.url.path.startswith("/_"):
+        return JSONResponse({"detail": "off"}, status_code=502)  # as from the proxy in front of it
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def passed_on(request: Request, call_next):
     """A computer that only shows the Conductor of another passes on what is asked about it, and says so when it can't. It can
@@ -1653,7 +1681,7 @@ def _hello() -> dict:
     crews = scene.get("agents") or {}
     chats_now = [{**c, "crew": [a for key, a in crews.items() if key.startswith(f"{c.get('chat')}/") and not a.get("gone")]} if crews else c
                  for c in scene["chats"]]
-    hello = {"type": "hello", "chats": chats_now, "update": scene.get("update"), "server_update": scene.get("server_update"),
+    hello = {"type": "hello", "version": scene.get("version") or "fake", "chats": chats_now, "update": scene.get("update"), "server_update": scene.get("server_update"),
              "projects": [_counted(p) for p in _live()]}
     if scene.get("shell"):
         hello["shell"] = True
@@ -1679,7 +1707,7 @@ def _hello() -> dict:
         hello["protocol"] = scene.get("protocol", PROTOCOL)
     if scene.get("conductor") is not None:
         hello["conductor"] = _board()
-    for key in ("name", "machine", "continue"):
+    for key in ("name", "machine", "kind", "continue"):
         if scene.get(key):
             hello[key] = scene[key]
     return hello
@@ -1687,6 +1715,9 @@ def _hello() -> dict:
 
 @app.websocket("/ws")
 async def ws(websocket: WebSocket) -> None:
+    if scene.get("off"):
+        await websocket.close()
+        return
     await websocket.accept()
     sockets.add(websocket)
     try:

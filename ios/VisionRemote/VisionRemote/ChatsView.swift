@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// The side drawer, laid out like the ChatGPT app's: the title, Conductor's row, a column of plain icon rows (Library,
-/// Chat history), the scouts if there are any, then every other chat open on the machine. Tap a chat to switch to it, long-press it for a preview and
-/// Close; the floating Chat pill starts a new one and the gear opens Settings. A chat open in a terminal on the machine
-/// is listed too (terminal icon); it closes from its own window.
+/// The side drawer, laid out like the ChatGPT app's: the title, with several computers a line of them, Conductor's row, a
+/// column of plain icon rows (Library, Chat history), the scouts if there are any, then every other chat open on any of
+/// the computers. Tap a chat to open it, on whichever computer it is; long-press it for a preview and Close; the floating
+/// Chat pill starts a new one and the gear opens Settings. A chat open in a terminal is listed too (terminal icon); it
+/// closes from its own window. The chats of a computer that is off stay, greyed.
 /// Scouts (every project is one) have no screen of their own: they are a section here, each a row that opens its
 /// chat, with + for a new one, what there is to review beside the title and the retired ones as the last row. A
 /// scout's chat isn't listed with the chats too.
@@ -12,20 +13,24 @@ struct ChatsView: View, Equatable {
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     @State private var sheet: Sheet?
+    /// The computer whose settings are up, from the line of them.
+    @State private var looked: SavedConnection?
     /// The row just tapped, lit briefly: the List swallows the press state of a quick tap.
     @State private var flashed: String?
     /// A chat picked to close: blanked and dropped from the list (its row folding away) while its preview
     /// fades, before the machine confirms; it comes back if the machine hasn't closed it in 10 s.
     @State private var fading: String?
     @State private var closed: Set<String> = []
-    /// The search field's words: titles filter as they're typed, and a moment later the machine is asked what was
-    /// said (GET /search), listed under In messages.
+    /// The search field's words: titles filter as they're typed, and a moment later every computer that is on is asked
+    /// what was said (GET /search), listed under In messages.
     @Binding var isDrawerOpen: Bool
     @State private var searchVisible = false
     @State private var query = ""
-    @State private var hits: [SearchHit] = []
+    @State private var hits: [FoundHit] = []
     @State private var searchPending = false
-    @State private var searchFailed = false
+    /// The computers that couldn't search, and the only one to search (nil: all of them).
+    @State private var searchFailed: [UUID] = []
+    @State private var searchOn: UUID?
     @State private var searchModel = ""
     @State private var sessionModels: [String: String] = [:]
     @FocusState private var searchFocused: Bool
@@ -78,37 +83,51 @@ struct ChatsView: View, Equatable {
         // A scout's chat is its row in the Scouts section; a retired scout's chat (no longer listed there) comes back here.
         let projectChats = Set(client.projects.map(\.chat))
         // Conductor's is a row of its own on top. The other paired computers' chats join in (light links), each labelled
-        // with its computer.
+        // with its computer, and until the one in use says hello its chats stand in as they were.
         return (client.chats.filter { !closed.contains($0.id) && !projectChats.contains($0.id) && !$0.conductor && $0.id != client.conductorChat }
-                + client.otherChats)
+                + client.standIns + client.otherChats)
             .sorted { ($0.busy ? 1 : 0, $0.updated) > ($1.busy ? 1 : 0, $1.updated) }
     }
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
     private var titled: [ChatInfo] {
+        guard searching else { return listed }
         let q = query.trimmingCharacters(in: .whitespaces)
-        let matchesModel = listed.filter { (!searching || !$0.isElsewhere) && (searchModel.isEmpty || $0.model == searchModel) }
-        return q.isEmpty ? matchesModel : matchesModel.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.folder.localizedCaseInsensitiveContains(q) }
+        return listed.filter { chat in
+            (searchModel.isEmpty || chat.model == searchModel) && (searchOn == nil || computer(of: chat) == searchOn)
+                && (chat.title.localizedCaseInsensitiveContains(q) || chat.folder.localizedCaseInsensitiveContains(q))
+        }
     }
+    /// The computer a row is on; nil for one on this iPhone.
+    private func computer(of chat: ChatInfo) -> UUID? {
+        chat.source == "phone" ? nil : chat.machine ?? client.currentConnection?.id
+    }
+    private func isAway(_ chat: ChatInfo) -> Bool { computer(of: chat).map { client.reach(of: $0).isAway } ?? false }
     /// Pinned chats, above the rest (the machine keeps the pins, so the desktop app shows the same).
     private var pinnedRows: [ChatInfo] { titled.filter(\.pinned) }
     private var rows: [ChatInfo] { titled.filter { !$0.pinned } }
     /// Message matches remain tappable even when the same chat's title also matches.
-    private var messageHits: [SearchHit] {
-        return searching ? hits.filter { hit in
+    private var messageHits: [FoundHit] {
+        guard searching else { return [] }
+        let listedByTitle = Set(titled.compactMap { chat in computer(of: chat).map { "\($0)|\(chat.isElsewhere ? chat.machineChat : chat.id)" } })
+        return hits.filter { found in
+            let hit = found.hit, here = found.machine == client.currentConnection?.id
             let model = hit.model ?? client.chats.first { $0.id == hit.chat }?.model ?? hit.session_id.flatMap { sessionModels[$0] } ?? ""
-            return (searchModel.isEmpty || model == searchModel) && (hit.role != "title" || !titled.contains { $0.id == hit.chat }) && (hit.chat.isEmpty || client.chats.contains { $0.id == hit.chat })
-        } : []
+            return (searchModel.isEmpty || model == searchModel)
+                && (hit.role != "title" || !listedByTitle.contains("\(found.machine)|\(hit.chat)"))
+                && (!here || hit.chat.isEmpty || client.chats.contains { $0.id == hit.chat })
+        }
     }
 
     @ViewBuilder private func chatRow(_ chat: ChatInfo) -> some View {
         if chat.isElsewhere { elsewhereRow(chat) } else { hereRow(chat) }
     }
 
-    /// Another computer's chat: a tap switches to that computer and opens it. Long-press lifts the same preview and
-    /// Pin/Close as a chat here, asked of and sent to its own computer.
+    /// Another computer's chat: a tap opens it there (off, it says so, and opens once that computer is back). Long-press
+    /// lifts the same preview and Pin/Close as a chat here, asked of and sent to its own computer.
     private func elsewhereRow(_ chat: ChatInfo) -> some View {
-        let away = chat.machine.map { client.unreachableMachines.contains($0) } ?? false
+        let away = isAway(chat)
+        let shown = client.awayOnScreen.map { $0.machine == chat.machine && $0.chat == chat.machineChat } ?? false
         let openIt = {
             client.open(elsewhere: chat)
             DispatchQueue.main.async { close() }
@@ -118,15 +137,15 @@ struct ChatsView: View, Equatable {
         } label: {
             row(chat)
         }
-        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "chat:" + chat.id))
+        .buttonStyle(DrawerRowStyle(selected: shown, flashed: flashed == "chat:" + chat.id))
         .overlay(ChatRowMenu(client: client, chat: chat) {
             flash("chat:" + chat.id, then: openIt)
         } open: { openIt() } closing: { fading = chat.id } close: {
             withAnimation(.smooth(duration: 0.4)) { client.close(elsewhere: chat) }
             if fading == chat.id { fading = nil }
         })
-        .opacity(fading == chat.id ? 0 : away ? 0.5 : 1)
-        .accessibilityHint(away ? "\(chat.machineName) isn't answering" : "Switches to \(chat.machineName)")
+        .opacity(fading == chat.id ? 0 : 1)
+        .accessibilityHint(away ? "Opens once \(chat.machineName) is back" : "Opens on \(chat.machineName)")
         .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
@@ -138,7 +157,7 @@ struct ChatsView: View, Equatable {
         } label: {
             row(chat)
         }
-        .buttonStyle(DrawerRowStyle(selected: chat.id == client.active?.id, flashed: flashed == "chat:" + chat.id))
+        .buttonStyle(DrawerRowStyle(selected: chat.id == client.active?.id && client.away == nil, flashed: flashed == "chat:" + chat.id))
         // Long-press lifts a preview of the chat with its actions, as in the ChatGPT app; a tap on the
         // preview opens the chat. Laid over the row, it takes the row's plain taps too.
         .overlay(ChatRowMenu(client: client, chat: chat) {
@@ -158,6 +177,7 @@ struct ChatsView: View, Equatable {
                 header
                     .padding(.top, 8)
                     .padding(.bottom, 10)
+                if client.savedConnections.count > 1, !searching { computersLine.padding(.bottom, 12) }
                 if searchVisible {
                     searchField
                         .padding(.bottom, 8)
@@ -171,6 +191,9 @@ struct ChatsView: View, Equatable {
                             ConductorOfferLine(conductor: client.conductor)
                         }
                         .padding(.bottom, 6)
+                    }
+                    ForEach(client.otherConductors, id: \.saved.id) { other in
+                        otherConductorRow(other.saved, other.state).padding(.bottom, 6)
                     }
                     navRow("Library", icon: "books.vertical", sheet: .library)
                     navRow("Chat history", icon: "bubble.left.and.bubble.right", sheet: .sessions)
@@ -197,7 +220,7 @@ struct ChatsView: View, Equatable {
             Group {
                 if !searching || !rows.isEmpty { sectionTitle("Recents") }
                 if searching && titled.isEmpty && messageHits.isEmpty {
-                    Text(searchPending ? "Searching this computer…" : searchFailed ? "Search unavailable" : "Nothing matches on this computer")
+                    Text(searchPending ? "Searching…" : searchFailed.isEmpty ? "Nothing matches" : "Search unavailable")
                         .themeFont(.body)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
@@ -223,9 +246,18 @@ struct ChatsView: View, Equatable {
                     .listRowSeparator(.hidden)
                 ForEach(messageHits) { hit in hitRow(hit) }
             }
+            if searching, let unsearched {
+                Text(unsearched)
+                    .themeFont(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
         }
         .task(id: client.currentConnection?.id) {
-            searchModel = ""
             sessionModels = [:]
             let machine = client.currentConnection?.id
             if let sessions = try? await client.fetchSessions(), machine == client.currentConnection?.id {
@@ -235,18 +267,18 @@ struct ChatsView: View, Equatable {
                 }, uniquingKeysWith: { _, newest in newest })
             }
         }
-        .task(id: "\(client.currentConnection?.id.uuidString ?? "")|\(searchModel)|\(query)") {
+        .task(id: "\(searchOn?.uuidString ?? "")|\(searchModel)|\(query)") {
             let q = query.trimmingCharacters(in: .whitespaces)
             hits = []
-            searchFailed = false
-            guard q.count >= 2 else { searchPending = false; if q.isEmpty { searchModel = "" }; return }
+            searchFailed = []
+            guard q.count >= 2 else { searchPending = false; if q.isEmpty { searchModel = ""; searchOn = nil }; return }
             searchPending = true
             try? await Task.sleep(for: .milliseconds(250))   // a pause in typing, not every letter
             guard !Task.isCancelled else { return }
-            let found = await client.searchChats(q, model: searchModel)
+            let found = await client.searchChats(q, model: searchModel, on: searchOn)
             guard !Task.isCancelled else { return }
-            hits = found ?? []
-            searchFailed = found == nil
+            hits = found.hits
+            searchFailed = found.failed
             searchPending = false
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -301,6 +333,12 @@ struct ChatsView: View, Equatable {
             .presentationDetents(which.detents)
             .presentationDragIndicator(which.grabber)
         }
+        // Its settings, straight from the line of computers: what it is, whether it is on, and what it is set to.
+        .sheet(item: $looked) { saved in
+            SettingsView(computer: saved.id)
+                .presentationDetents(Sheet.settings.detents)
+                .presentationDragIndicator(Sheet.settings.grabber)
+        }
         .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { chat in
             TextField("Title", text: $newTitle)
             Button("Save") { client.rename(chat.id, newTitle) }
@@ -309,7 +347,7 @@ struct ChatsView: View, Equatable {
         .sheet(item: $continuing) { job in
             // The folder it works in over there: the paths here mean nothing on the other computer.
             FolderPickerView(title: "Continue on \(job.target.name)", pickLabel: "Continue here",
-                             fetch: { path in try await client.fetchFolders(path: path, on: job.target) }) { folder in
+                             fetch: { path in try await client.fetchFolders(path: path, on: job.target.id) }) { folder in
                 continuing = nil
                 Task { @MainActor in
                     if let problem = await client.continueChat(job.chat, on: job.target, folder: folder) {
@@ -329,6 +367,50 @@ struct ChatsView: View, Equatable {
             .accessibilityAddTraits(.isHeader)
     }
 
+    /// The paired computers and whether each is there. They aren't switched between (a chat opens on whichever it is on):
+    /// a tap opens that one's settings.
+    private var computersLine: some View {
+        PillRow(spacing: 8) {
+            ForEach(client.savedConnections) { saved in
+                let reach = client.reach(of: saved.id)
+                Button { looked = saved } label: {
+                    HStack(spacing: 7) {
+                        ReachLight(reach: reach, size: 8)
+                        Text(FolderPickerView.shortName(saved.name))
+                            .themeFont(.subheadline, weight: .medium)
+                            .lineLimit(1)
+                            .foregroundStyle(reach.isAway ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 34)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+                    .contentShape(Capsule().inset(by: -5))
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityLabel("\(saved.name), \(reach.word)")
+                .accessibilityHint("Opens its settings")
+                .accessibilityIdentifier("computer-chip-\(saved.name)")
+            }
+        }
+        .padding(.leading, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(.smooth(duration: 0.25), value: client.savedConnections.map { client.reach(of: $0.id) })
+    }
+
+    /// Which computers a search leaves out, in words; nil when it leaves out none.
+    private var unsearched: String? {
+        let asked = client.savedConnections.filter { searchOn == nil || $0.id == searchOn }
+        guard client.hasOtherMachines else { return nil }
+        let off = asked.filter { client.reach(of: $0.id).isAway }.map(\.name)
+        let failed = asked.filter { searchFailed.contains($0.id) }.map(\.name)
+        var said: [String] = []
+        if !off.isEmpty {
+            said.append("\(off.formatted(.list(type: .and))) \(off.count == 1 ? "is" : "are") offline, so only \(off.count == 1 ? "its" : "their") chat names are searched.")
+        }
+        if !failed.isEmpty { said.append("\(failed.formatted(.list(type: .and))) couldn't search.") }
+        return said.isEmpty ? nil : said.joined(separator: " ")
+    }
+
     private func navRow(_ title: String, icon: String, sheet target: Sheet) -> some View {
         pageRow(title, icon: icon, id: target.rawValue) { sheet = target }
     }
@@ -344,8 +426,22 @@ struct ChatsView: View, Equatable {
         } label: {
             ConductorRow(conductor: client.conductor, machine: client.hasOtherMachines ? client.currentConnection?.name : nil)
         }
-        .buttonStyle(DrawerRowStyle(selected: client.onConductor, flashed: flashed == "conductor"))
+        .buttonStyle(DrawerRowStyle(selected: client.onConductor && client.away == nil, flashed: flashed == "conductor"))
         .accessibilityIdentifier("conductor-row")
+    }
+
+    /// The Conductor of another computer, which has one of its own: a tap opens it there.
+    private func otherConductorRow(_ saved: SavedConnection, _ state: ConductorState) -> some View {
+        Button {
+            flash("conductor:\(saved.id)") {
+                client.open(chat: state.chat, on: saved.id)
+                DispatchQueue.main.async { close() }
+            }
+        } label: {
+            ConductorFace(state: state, machine: saved.name)
+        }
+        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "conductor:\(saved.id)"))
+        .accessibilityIdentifier("conductor-row-\(saved.name)")
     }
 
     /// The Scouts section's title, as Recents', with what there is to review beside it (a tap lists it all) and
@@ -560,23 +656,22 @@ struct ChatsView: View, Equatable {
     }
 
     private var searchFilters: some View {
-        let models = Set(client.chats.map(\.model) + Array(sessionModels.values) + hits.compactMap(\.model))
+        let models = Set(listed.map(\.model) + Array(sessionModels.values) + hits.compactMap(\.hit.model))
             .filter { !$0.isEmpty }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         return HStack(spacing: 8) {
-            Menu {
-                ForEach(client.savedConnections) { computer in
-                    Button {
-                        client.switchTo(computer)
-                    } label: {
-                        if computer.id == client.currentConnection?.id { Label(computer.name, systemImage: "checkmark") }
-                        else { Text(computer.name) }
+            // Which computers to look on: nothing is switched to by it.
+            if client.hasOtherMachines {
+                Menu {
+                    Picker("Computer", selection: $searchOn) {
+                        Text("All computers").tag(UUID?.none)
+                        ForEach(client.savedConnections) { computer in Text(computer.name).tag(UUID?.some(computer.id)) }
                     }
+                } label: {
+                    Label(client.savedConnections.first { $0.id == searchOn }?.name ?? "All computers", systemImage: "desktopcomputer")
+                        .lineLimit(1)
                 }
-            } label: {
-                Label(client.currentConnection?.name ?? "Computer", systemImage: "desktopcomputer")
-                    .lineLimit(1)
+                .accessibilityIdentifier("searchComputer")
             }
-            .accessibilityIdentifier("searchComputer")
             Menu {
                 Button("All models") { searchModel = "" }
                 ForEach(models, id: \.self) { model in
@@ -599,29 +694,32 @@ struct ChatsView: View, Equatable {
     }
 
     /// One chat found by what was said in it: its name, and the line that matched with the words picked out.
-    private func hitRow(_ hit: SearchHit) -> some View {
-        let scout = client.projects.first { $0.chat == hit.chat }
-        let name = scout?.name ?? (client.chats.first { $0.id == hit.chat }?.title).flatMap { $0.isEmpty ? nil : $0 } ?? (hit.title.isEmpty ? "Chat" : hit.title)
+    private func hitRow(_ found: FoundHit) -> some View {
+        let hit = found.hit
+        let here = found.machine == client.currentConnection?.id
+        let scout = here ? client.projects.first { $0.chat == hit.chat } : nil
+        let titled = here ? client.chats.first { $0.id == hit.chat }?.title : nil
+        let name = scout?.name ?? titled.flatMap { $0.isEmpty ? nil : $0 } ?? (hit.title.isEmpty ? "Chat" : hit.title)
+        let machine = client.hasOtherMachines ? client.savedConnections.first { $0.id == found.machine }?.name : nil
+        let whose = hit.role == "title" ? "Conversation title" : hit.role == "user" ? "You" : hit.role == "assistant" ? "Vision" : "Note"
         return Button {
-            flash("hit:" + hit.id) { openHit(hit) }
+            flash("hit:" + found.id) { openHit(found) }
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(name).themeFont(size: 17).foregroundStyle(.primary).lineLimit(1)
-                if hit.role == "title" {
-                    Text("Conversation title").themeFont(.footnote).foregroundStyle(.secondary)
-                } else {
+                if hit.role != "title" {
                     Text(marked(hit.snippet)).themeFont(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                    Text(hit.role == "user" ? "You" : hit.role == "assistant" ? "Vision" : "Note")
-                        .themeFont(.footnote).foregroundStyle(.secondary)
                 }
+                Text([whose, machine].compactMap { $0 }.joined(separator: " · "))
+                    .themeFont(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
-        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "hit:" + hit.id))
-        .accessibilityLabel("\(name), \(hit.snippet)")
+        .buttonStyle(DrawerRowStyle(selected: false, flashed: flashed == "hit:" + found.id))
+        .accessibilityLabel([name, hit.snippet, machine.map { "on \($0)" } ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
         .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
@@ -644,15 +742,9 @@ struct ChatsView: View, Equatable {
         return out
     }
 
-    private func openHit(_ hit: SearchHit) {
-        let words = query.trimmingCharacters(in: .whitespaces)
-        if let chat = client.chats.first(where: { $0.id == hit.chat }) {
-            open(chat)
-            Task { await client.openSearchResult(chat: chat.id, ref: hit.ref, words: words) }
-        } else if let session = hit.session_id, let provider = hit.provider {
-            client.resumeSearch(sessionID: session, provider: provider, words: words, ref: hit.ref)
-            close()
-        }
+    private func openHit(_ found: FoundHit) {
+        client.open(found: found, words: query.trimmingCharacters(in: .whitespaces))
+        DispatchQueue.main.async { close() }
     }
 
     private func open(_ chat: ChatInfo) {
@@ -692,7 +784,7 @@ struct ChatsView: View, Equatable {
     private var bottomBar: some View {
         HStack {
             Button {
-                client.startNewChat()
+                client.startNewChatWhereItCan()
                 close()
             } label: {
                 HStack(spacing: 8) {
@@ -713,9 +805,8 @@ struct ChatsView: View, Equatable {
                 .shadow(color: (theme.backdrop ? (theme.accent ?? .accentColor) : .black).opacity(theme.backdrop ? 0.35 : 0.18), radius: 10, y: 4)
             }
             .buttonStyle(PressScaleStyle())
-            // Away from the computer a new chat runs on the phone, if it has a model.
-            .disabled(client.connection != .online && !PhoneModels.shared.anyReady)
-            .opacity(client.connection == .online || PhoneModels.shared.anyReady ? 1 : 0.5)
+            .disabled(!canStart)
+            .opacity(canStart ? 1 : 0.5)
             .accessibilityLabel("New chat")
             Spacer()
             Button { sheet = .settings } label: {
@@ -735,6 +826,12 @@ struct ChatsView: View, Equatable {
         .padding(.bottom, 6)
     }
 
+    /// Away from the computer in use a new chat starts on another that is on, or runs on the phone, if it has a model.
+    private var canStart: Bool {
+        client.connection == .online || PhoneModels.shared.anyReady
+            || client.spareComputer.map { $0.id != client.currentConnection?.id } ?? false
+    }
+
     /// Pre-iOS 26 has no glass button to pad the gear's glyph out: its label carries the 7 pt itself, so the
     /// material circle and the tap stay 48 pt.
     private var gearPadding: CGFloat {
@@ -742,8 +839,11 @@ struct ChatsView: View, Equatable {
     }
 
     private func row(_ chat: ChatInfo) -> some View {
-        HStack(spacing: 10) {
-            if chat.waiting {
+        let machine = computer(of: chat).flatMap { id in client.savedConnections.first { $0.id == id } }
+        // Its computer is off: the line under it says so, and nothing else of it is news.
+        let off = isAway(chat) ? machine : nil
+        return HStack(spacing: 10) {
+            if chat.waiting, off == nil {
                 Circle()
                     .fill(Color.purple)
                     .frame(width: 8, height: 8)
@@ -754,56 +854,30 @@ struct ChatsView: View, Equatable {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(chat.title.isEmpty ? "New chat" : chat.title)
                         .themeFont(size: 17)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(off == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
                     // A running chat shows a dot where the time goes, not a word.
-                    if chat.busy && !chat.waiting {
+                    if chat.busy && !chat.waiting, off == nil {
                         Circle()
                             .fill(Color.orange)
                             .frame(width: 8, height: 8)
                             .accessibilityLabel("Working")
                     } else {
-                        Text(status(chat))
+                        Text(off == nil ? status(chat) : ago(chat))
                             .themeFont(.caption)
-                            .foregroundStyle(chat.waiting ? AnyShapeStyle(Color.purple) : AnyShapeStyle(.tertiary))
+                            .foregroundStyle(chat.waiting && off == nil ? AnyShapeStyle(Color.purple) : AnyShapeStyle(.tertiary))
                             .lineLimit(1)
                             .fixedSize()
                     }
                 }
                 HStack(spacing: 5) {
-                    if chat.isTerminal {
-                        Image(systemName: "terminal").imageScale(.small)
-                    } else if chat.source == "phone" {
-                        Image(systemName: "iphone").imageScale(.small)
-                            .accessibilityLabel("On this iPhone")
-                    }
-                    // With more than one computer paired, every row says which computer it's on first; the model
-                    // and effort follow, and give way first when the line runs short.
-                    if client.hasOtherMachines {
-                        if chat.source == "phone" {
-                            Text("iPhone")
-                        } else {
-                            if !chat.isTerminal { Image(systemName: "desktopcomputer").imageScale(.small) }
-                            Text(chat.isElsewhere ? chat.machineName : client.currentConnection?.name ?? "This computer")
-                                .truncationMode(.tail)
-                                .layoutPriority(-1)
-                        }
-                        if !chat.model.isEmpty { Text("·") }
-                    }
-                    if !chat.model.isEmpty {
-                        Text(chat.model + (chat.effort.isEmpty ? "" : " " + ModelPickerState.effortTitle(chat.effort)))
-                            .truncationMode(.tail)
-                            .layoutPriority(-2)
-                    }
-                    // The folder it works in, last: the first to give way when the line runs short.
-                    if let folder = Self.folderName(chat.folder) {
-                        if !chat.model.isEmpty || client.hasOtherMachines { Text("·") }
-                        Image(systemName: "folder").imageScale(.small)
-                        Text(folder)
-                            .truncationMode(.tail)
-                            .layoutPriority(-3)
+                    if let off {
+                        Image(systemName: client.symbol(of: off)).imageScale(.small)
+                        Text(ComputerWords.away(off.name, client.reach(of: off.id))).truncationMode(.tail)
+                    } else {
+                        about(chat, on: machine)
                     }
                 }
                 .themeFont(.footnote)
@@ -816,6 +890,42 @@ struct ChatsView: View, Equatable {
         .contentShape(Rectangle())
     }
 
+    /// The line under a chat's title: where it runs, on which computer, model and folder.
+    @ViewBuilder private func about(_ chat: ChatInfo, on machine: SavedConnection?) -> some View {
+        if chat.isTerminal {
+            Image(systemName: "terminal").imageScale(.small)
+        } else if chat.source == "phone" {
+            Image(systemName: "iphone").imageScale(.small)
+                .accessibilityLabel("On this iPhone")
+        }
+        // With more than one computer paired, every row says which computer it's on first; the model
+        // and effort follow, and give way first when the line runs short.
+        if client.hasOtherMachines {
+            if chat.source == "phone" {
+                Text("iPhone")
+            } else {
+                if !chat.isTerminal { Image(systemName: machine.map(client.symbol) ?? "desktopcomputer").imageScale(.small) }
+                Text(machine?.name ?? "This computer")
+                    .truncationMode(.tail)
+                    .layoutPriority(-1)
+            }
+            if !chat.model.isEmpty { Text("·") }
+        }
+        if !chat.model.isEmpty {
+            Text(chat.model + (chat.effort.isEmpty ? "" : " " + ModelPickerState.effortTitle(chat.effort)))
+                .truncationMode(.tail)
+                .layoutPriority(-2)
+        }
+        // The folder it works in, last: the first to give way when the line runs short.
+        if let folder = Self.folderName(chat.folder) {
+            if !chat.model.isEmpty || client.hasOtherMachines { Text("·") }
+            Image(systemName: "folder").imageScale(.small)
+            Text(folder)
+                .truncationMode(.tail)
+                .layoutPriority(-3)
+        }
+    }
+
     /// The chat's folder by its own name ("~" for home); nil when the server doesn't say.
     static func folderName(_ folder: String) -> String? {
         let parts = folder.split(whereSeparator: { $0 == "/" || $0 == "\\" })
@@ -826,6 +936,10 @@ struct ChatsView: View, Equatable {
     private func status(_ chat: ChatInfo) -> String {
         if chat.waiting { return "needs you" }
         if chat.busy { return "working…" }
+        return ago(chat)
+    }
+
+    private func ago(_ chat: ChatInfo) -> String {
         guard chat.updated > 0 else { return "" }
         let f = RelativeDateTimeFormatter()
         f.unitsStyle = .abbreviated
@@ -922,8 +1036,8 @@ private struct ChatRowMenu: UIViewRepresentable {
                     ? [] : row.client.otherMachines
                 let elsewhere: [UIMenuElement] = targets.isEmpty ? [] : [
                     UIMenu(title: "Continue on", image: UIImage(systemName: "arrow.right.to.line"), children: targets.map { target in
-                        UIAction(title: target.name, image: UIImage(systemName: "desktopcomputer"),
-                                 attributes: row.client.unreachableMachines.contains(target.id) ? [.disabled] : []) { [weak self] _ in
+                        UIAction(title: target.name, image: UIImage(systemName: row.client.symbol(of: target)),
+                                 attributes: row.client.reach(of: target.id).isAway ? [.disabled] : []) { [weak self] _ in
                             self?.after = { row.continueOn(target) }
                         }
                     }),
@@ -1288,7 +1402,7 @@ struct FolderPickerView: View {
             HStack(spacing: 8) {
                 ForEach(client.savedConnections) { saved in
                     let on = saved.id == target?.id
-                    let away = client.unreachableMachines.contains(saved.id)
+                    let away = client.reach(of: saved.id).isAway
                     Button {
                         guard !on else { return }
                         target = saved
@@ -1298,7 +1412,7 @@ struct FolderPickerView: View {
                         open("")
                     } label: {
                         HStack(spacing: 7) {
-                            Image(systemName: Self.symbol(for: saved.name))
+                            Image(systemName: client.symbol(of: saved))
                                 .font(.system(size: 14, weight: .semibold))
                             Text(Self.shortName(saved.name)).themeFont(.subheadline, weight: .semibold).lineLimit(1)
                             if away {
@@ -1336,14 +1450,6 @@ struct FolderPickerView: View {
         return n.replacingOccurrences(of: "-", with: " ")
     }
 
-    /// A laptop for a name that says so, a Mac for a Mac, a desktop otherwise.
-    private static func symbol(for name: String) -> String {
-        let n = name.lowercased()
-        if n.contains("laptop") || n.contains("book") { return "laptopcomputer" }
-        if n.contains("mac") { return "macmini" }
-        return "desktopcomputer"
-    }
-
     /// The last part of a path as shown ("~\src\vision" → "vision"; "~" → "Home"; "C:\" → "C:").
     static func name(of label: String) -> String {
         if label == "~" { return "Home" }
@@ -1375,7 +1481,7 @@ struct FolderPickerView: View {
                 if let fetch {
                     next = try await fetch(path)
                 } else if let from, from.id != client.currentConnection?.id {
-                    next = try await client.fetchFolders(path: path, on: from)
+                    next = try await client.fetchFolders(path: path, on: from.id)
                 } else {
                     next = try await client.fetchFolders(path: path)
                 }

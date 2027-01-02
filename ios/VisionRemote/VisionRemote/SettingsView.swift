@@ -1,195 +1,294 @@
 import AVFoundation
 import SwiftUI
+import UserNotifications
 
-/// Settings, written for someone who has never seen Vision: its scout and the connection up top, then
-/// grouped rows in the style of the system Settings app, each saying what it does in plain words.
-/// Nothing here assumes whose machine Vision runs on or what kind it is.
+/// Settings. The paired computers first, each opening on everything that is kept there; then what they have together, and
+/// what belongs to this iPhone. With one computer its settings are right on this page. The search goes through all of it,
+/// of every computer that is on, and its results are the settings themselves.
 struct SettingsView: View {
     @EnvironmentObject private var client: VisionClient
     @Environment(\.dismiss) private var dismiss
-    @State private var serverVersion: String?
-    @State private var serverStatus: ServerStatus?
-    @State private var defaults: ModelCatalogue?
-    @State private var voiceRate: Double?
-    @State private var voices: VoiceCatalogue?
+    /// The pages open over this one. Kept here, so a computer that was added or removed leads back to the list of them
+    /// however deep that was done.
+    @State private var path: [SettingsPage]
+    @State private var query = ""
     @State private var showingScheduled = false
+    /// Bumped as each computer's settings arrive, for what is counted or searched over all of them.
+    @State private var loaded = 0
+    @State private var notifications: UNAuthorizationStatus?
+    @Environment(\.scenePhase) private var phase
+    @ObservedObject private var phoneModels = PhoneModels.shared
+    @AppStorage(DictationEngine.key) private var engine = DictationEngine.whisper
+
+    /// `computer`: one whose page is open from the start (the line of computers in the chat list).
+    init(computer: UUID? = nil) { _path = State(initialValue: computer.map { [.computer($0)] } ?? []) }
+
+    private var words: [String] { query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init) }
+    private var computers: [SavedConnection] { client.savedConnections }
+    /// The only one there is: its settings are on the first page.
+    private var only: ComputerDesk? { computers.count == 1 ? computers.first.map { client.desk($0.id) } : nil }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    SettingsHero(client: client)
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-
-                connectionSection
-
-                Section {
-                    NavigationLink {
-                        PhoneModelsView()
-                    } label: {
-                        SettingsLabel("Models on this iPhone", systemImage: "iphone", tint: .indigo)
-                    }
-                }
-
-                TranscriptionSection()
-
-                UpdateSection()
-
-                Section {
-                    NavigationLink {
-                        NotificationsView()
-                    } label: {
-                        SettingsLabel("Notifications", systemImage: "bell.badge", tint: .red)
-                    }
-                    JobUpdatesRow(conductor: client.conductor)
-                }
-
-                if client.connection == .online {
-                    Section {
-                        NavigationLink {
-                            MemoryView()
-                        } label: {
-                            SettingsLabel("Memory", systemImage: "brain", tint: .pink)
-                        }
-                        NavigationLink {
-                            PermissionsView()
-                        } label: {
-                            SettingsLabel("Permissions", systemImage: "checkmark.shield", tint: .green)
-                        }
-                        // A Vision from before accounts names no provider on its tabs, and has no list to give.
-                        if defaults?.tabs.contains(where: { $0.provider != nil }) == true {
-                            NavigationLink {
-                                AccountsView()
-                            } label: {
-                                SettingsLabel("Accounts", systemImage: "person.2", tint: .blue)
-                            }
-                        }
-                        Button { showingScheduled = true } label: {
-                            SettingsLabel("Coming up", systemImage: "clock", tint: .orange)
-                        }
-                        .tint(.primary)
-                        .sheet(isPresented: $showingScheduled) {
-                            ScheduledView()
-                                .presentationDetents([.large])
-                                .presentationDragIndicator(.hidden)
-                        }
-                    }
-                }
-
-                // Until the computer has its voice, the way to give it one. The row outlasts the computer's restart
-                // and stays for the sound check after it: going would close the page it opens.
-                if showsVoiceSetup, let setup = client.voiceSetup {
-                    Section {
-                        NavigationLink {
-                            VoiceSetupView()
-                        } label: {
-                            SettingsLabel("Set up voice", subtitle: setup.summary, systemImage: "waveform", tint: .indigo)
-                        }
-                        .accessibilityIdentifier("voiceSetup")
-                    }
-                }
-
-                // The server's speech rows with the defaults for new chats under them, in one group.
-                if client.connection == .online, showsServer || defaults != nil || client.canSwitchVoice {
-                    Section {
-                        if client.canSwitchVoice, !voiceMissing {
-                            VoiceSwitchRow(status: $serverStatus)
-                            if client.voiceOn, client.voiceWarm != nil {
-                                KeepLoadedRow()
-                            }
-                        }
-                        if showsServer, !voiceMissing {
-                            ServerRows(status: serverStatus, rate: $voiceRate, voices: $voices)
-                        }
-                        if defaults != nil {
-                            DefaultsRows(catalogue: $defaults)
-                        }
-                    }
-                }
-
-                Section {
-                    Text(versionLine)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-                .listRowBackground(Color.clear)
+        NavigationStack(path: $path) {
+            Group {
+                if words.isEmpty { page } else { results }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search settings")
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .toolbar { SettingsDone() }
+            .navigationDestination(for: SettingsPage.self) { page in
+                switch page {
+                case .computer(let id): ComputerPage(desk: client.desk(id), alone: computers.count == 1)
+                case .add: AddComputerPage()
                 }
             }
-            .task(id: client.connection == .online) {
-                guard client.connection == .online else { return }
-                await client.fetchVoiceSetup()
-                let health = try? await client.health()
-                serverVersion = health?.version
-                serverStatus = health?.status
-                defaults = try? await client.fetchDefaults()
-                voiceRate = try? await client.fetchVoiceRate()
-                voices = try? await client.fetchVoices()
-                // The voice and the ears load in the background after `vision serve` starts: follow them
-                // until they settle (a couple of minutes at most), while Settings is open.
-                for _ in 0..<40 where serverStatus?.isLoading == true {
-                    try? await Task.sleep(for: .seconds(3))
-                    guard !Task.isCancelled, let fresh = try? await client.health() else { break }
-                    serverStatus = fresh.status
+            .modifier(AsksForOneConductor(conductor: client.conductor))
+            .sheet(isPresented: $showingScheduled) {
+                ScheduledView()
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.hidden)
+            }
+        }
+        .environment(\.closeSettings) { dismiss() }
+        .environment(\.settingsHome) { path = [] }
+        // What the rows say, and what the search goes through, of each computer that is on.
+        .task(id: computers.map(\.id.uuidString).joined() + (client.connection == .online ? "on" : "")) {
+            await withTaskGroup(of: Void.self) { group in
+                for saved in computers {
+                    group.addTask { @MainActor in
+                        await client.desk(saved.id).load()
+                        loaded += 1
+                    }
                 }
             }
-            .onDisappear { client.voiceJustSetUp = false }
-            .onChange(of: client.currentConnection?.id) {
-                serverVersion = nil
-                serverStatus = nil
-                defaults = nil
-                voiceRate = nil
-                voices = nil
+        }
+        .task(id: phase) { notifications = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus }
+    }
+
+    // MARK: the page
+
+    private var page: some View {
+        Form {
+            Section {
+                ForEach(computers) { saved in
+                    ComputerRow(desk: client.desk(saved.id), alone: computers.count == 1)
+                }
+                if computers.count != 1 { addRow }
+            } header: {
+                Text(computers.count == 1 ? "Computer" : "Computers")
+            } footer: {
+                if computers.isEmpty {
+                    Text("Vision runs on your computer, and this app talks to it.")
+                } else if computers.count > 1 {
+                    Text("Each one keeps its own model, voice, memory, permissions and accounts.")
+                }
+            }
+
+            if let only {
+                ComputerSections(desk: only) {
+                    if client.connection == .online { comingUpRow }
+                    JobUpdatesRow(conductor: client.conductor)
+                }
+            } else if computers.count > 1 {
+                Section("All computers") {
+                    if ConductorComputersRow.applies(client.conductor, client) { ConductorComputersRow(conductor: client.conductor) }
+                    JobUpdatesRow(conductor: client.conductor)
+                    comingUpRow
+                }
+            }
+
+            Section {
+                ForEach(PhoneSetting.allCases.filter(applies)) { phoneRow($0) }
+            } header: {
+                Text("This iPhone")
+            } footer: {
+                Text("App \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–")")
             }
         }
     }
 
-    /// The computer has no voice yet: its switch, speed and speech rows have nothing to say.
-    private var voiceMissing: Bool { client.voiceSetup.map { $0.state != "ready" } ?? false }
-
-    private var showsVoiceSetup: Bool {
-        client.voiceJustSetUp || client.voiceSetup?.underway == true || (client.connection == .online && voiceMissing)
+    private var addRow: some View {
+        NavigationLink(value: SettingsPage.add) {
+            Label {
+                Text("Add a computer").foregroundStyle(.tint)
+            } icon: {
+                Image(systemName: "plus").fontWeight(.medium).foregroundStyle(.tint).frame(width: 29)
+            }
+        }
+        .accessibilityIdentifier("add-computer")
     }
 
-    private var showsServer: Bool {
-        voiceRate != nil || serverStatus.map({ !$0.rows.isEmpty || !$0.problems.isEmpty }) == true
+    private var comingUpRow: some View {
+        _ = loaded
+        let coming = computers.flatMap { client.desk($0.id).coming ?? [] }.filter { $0.enabled && !$0.isScoutRun }.count
+        return Button { showingScheduled = true } label: {
+            SettingsValueRow(value: coming == 0 ? "" : "\(coming)", chevron: true) {
+                SettingsLabel("Coming up", systemImage: "clock.fill", tint: .orange)
+            }
+        }
+        .tint(.primary)
+        .accessibilityIdentifier("coming-up")
     }
 
-    /// The quiet line at the bottom: "App 1.4 · Vision 0.9", the server half only once it answers.
-    private var versionLine: String {
-        let app = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–"
-        return ["App \(app)", serverVersion.map { "Vision \($0)" }].compactMap { $0 }.joined(separator: " · ")
+    // MARK: this iPhone
+
+    private enum PhoneSetting: CaseIterable, Identifiable {
+        case notifications, dictation, models
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .notifications: "Notifications"
+            case .dictation: "Dictation"
+            case .models: "Models on this iPhone"
+            }
+        }
+
+        var hints: [String] {
+            switch self {
+            case .notifications: ["What it tells you about", "Quiet hours", "Alerts and the Lock Screen", "Break through Focus"]
+            case .dictation: ["Turns your voice into text", "Transcription by Whisper or this iPhone", "Microphone and speech"]
+            case .models: ["Chat with no computer and no signal", "Offline, on-device and local models", "Apple Intelligence"]
+            }
+        }
     }
 
-    // MARK: connection
+    private func applies(_ setting: PhoneSetting) -> Bool {
+        // Left out where the phone can't do it, unless it is what's picked.
+        setting != .dictation || PhoneSpeech.canListen || engine == .iphone
+    }
 
-    /// One row naming the Vision in use, or saying none is; pairing, switching and removing live behind it.
-    private var connectionSection: some View {
-        Section {
-            NavigationLink {
-                ConnectionsView()
-            } label: {
+    @ViewBuilder private func phoneRow(_ setting: PhoneSetting) -> some View {
+        switch setting {
+        case .notifications:
+            NavigationLink { NotificationsView() } label: {
                 LabeledContent {
-                    StatusLight(client: client)
+                    Text(notifications.map { [.denied, .notDetermined].contains($0) ? "Off" : "On" } ?? "")
                 } label: {
-                    SettingsLabel(client.isConfigured
-                                  ? client.currentConnection?.name ?? client.baseURL?.host() ?? client.serverURL
-                                  : "Not connected",
-                                  systemImage: "network", tint: .blue)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    SettingsLabel(setting.title, systemImage: "bell.badge.fill", tint: .red)
+                }
+            }
+        case .dictation:
+            NavigationLink { DictationPage() } label: {
+                LabeledContent {
+                    Text(engine == .whisper ? "Whisper" : "This iPhone")
+                } label: {
+                    SettingsLabel(setting.title, systemImage: "mic.fill", tint: .orange)
+                }
+            }
+            .accessibilityIdentifier("transcription")
+        case .models:
+            NavigationLink { PhoneModelsView() } label: {
+                LabeledContent {
+                    Text(phoneModels.ready.isEmpty ? "" : "\(phoneModels.ready.count) ready")
+                } label: {
+                    SettingsLabel(setting.title, systemImage: "iphone", tint: .indigo)
                 }
             }
         }
     }
+
+    // MARK: search
+
+    /// Every setting the words are about, of each computer that is on and of this iPhone, to change right there.
+    private var results: some View {
+        let on = computers.filter { client.reach(of: $0.id) == .online }
+        let off = computers.filter { client.reach(of: $0.id).isAway }.map(\.name)
+        _ = loaded
+        let found = on.map { saved in (saved, ComputerSetting.allCases.filter { match($0, on: saved) != nil }) }.filter { !$0.1.isEmpty }
+        let named = computers.filter { saved in words.allSatisfy { saved.name.lowercased().contains($0) } }
+        let phone = PhoneSetting.allCases.filter { applies($0) && SettingsMatch($0.title, $0.hints, words) != nil }
+        let shared = Shared.allCases.filter { applies($0) && SettingsMatch($0.title, $0.hints, words) != nil }
+        return Form {
+            if !named.isEmpty {
+                Section(named.count == 1 ? "Computer" : "Computers") {
+                    ForEach(named) { ComputerRow(desk: client.desk($0.id), alone: false) }
+                }
+            }
+            ForEach(found, id: \.0.id) { saved, settings in
+                Section(computers.count > 1 ? saved.name : "Computer") {
+                    ForEach(settings) { setting in
+                        ComputerSettingRow(setting: setting, desk: client.desk(saved.id))
+                            .modifier(MatchedRow(match: match(setting, on: saved)))
+                    }
+                }
+            }
+            if !shared.isEmpty {
+                Section(computers.count > 1 ? "All computers" : "Computer") {
+                    ForEach(shared) { setting in sharedRow(setting).modifier(MatchedRow(match: SettingsMatch(setting.title, setting.hints, words))) }
+                }
+            }
+            if !phone.isEmpty {
+                Section("This iPhone") {
+                    ForEach(phone) { setting in phoneRow(setting).modifier(MatchedRow(match: SettingsMatch(setting.title, setting.hints, words))) }
+                }
+            }
+            if found.isEmpty, named.isEmpty, phone.isEmpty, shared.isEmpty {
+                ContentUnavailableView.search(text: query).listRowBackground(Color.clear)
+            }
+            if !off.isEmpty {
+                Section {} footer: {
+                    Text("\(off.formatted(.list(type: .and))) \(off.count == 1 ? "is offline, so its settings aren't" : "are offline, so their settings aren't") searched.")
+                }
+            }
+        }
+        .environment(\.settingsWords, words)
+    }
+
+    /// The words can name the computer too: "tank voice".
+    private func match(_ setting: ComputerSetting, on saved: SavedConnection) -> SettingsMatch? {
+        guard setting.applies(client.desk(saved.id)) else { return nil }
+        if let found = SettingsMatch(setting.title, setting.hints, words) { return found }
+        let rest = words.filter { !saved.name.lowercased().contains($0) }
+        return rest.isEmpty ? nil : SettingsMatch(setting.title, setting.hints, rest)
+    }
+
+    private enum Shared: CaseIterable, Identifiable {
+        case conductor, updates, comingUp, add
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .conductor: "Conductor"
+            case .updates: "Updates on jobs"
+            case .comingUp: "Coming up"
+            case .add: "Add a computer"
+            }
+        }
+
+        var hints: [String] {
+            switch self {
+            case .conductor: ["Which computers it works on", "Link or unlink computers"]
+            case .updates: ["How much Conductor says while a job is at work"]
+            case .comingUp: ["Reminders and scheduled tasks"]
+            case .add: ["Scan a pairing code or enter an address", "Pair another Vision"]
+            }
+        }
+    }
+
+    private func applies(_ setting: Shared) -> Bool {
+        switch setting {
+        case .conductor: ConductorComputersRow.applies(client.conductor, client)
+        case .updates: client.conductor.state?.updates != nil
+        case .comingUp: computers.contains { client.reach(of: $0.id) == .online }
+        case .add: true
+        }
+    }
+
+    @ViewBuilder private func sharedRow(_ setting: Shared) -> some View {
+        switch setting {
+        case .conductor: ConductorComputersRow(conductor: client.conductor)
+        case .updates: JobUpdatesRow(conductor: client.conductor)
+        case .comingUp: comingUpRow
+        case .add:
+            NavigationLink(value: SettingsPage.add) { SettingsLabel(setting.title, systemImage: "plus", tint: .gray) }
+        }
+    }
+
+    // MARK: words about a connection
 
     /// Ask the Vision in use how it is, in words for the result row.
     static func check(_ client: VisionClient) async -> (message: String, passed: Bool, version: String?) {
@@ -231,303 +330,144 @@ struct SettingsView: View {
     }
 }
 
-/// What is out of date, and the way to put it right: a button where the computer's Vision can update itself, else
-/// what to run there. An update under way stays through the restart, while the phone is cut off from it.
-private struct UpdateSection: View {
-    @EnvironmentObject private var client: VisionClient
-    @State private var asking = false
-
-    var body: some View {
-        let update = client.serverUpdate
-        if let update, update.underway {
-            Section {
-                row(update.state == "restarting" ? "Restarting Vision" : "Updating Vision",
-                    update.state == "restarting"
-                    ? "The update is in. Vision restarts once every reply has finished, and this phone reconnects by itself."
-                    : "You can close the app: the computer carries on.") { ProgressView() }
-            }
-        } else if client.connection == .online {
-            if let update, update.state == "failed" {
-                Section {
-                    row("The update didn't finish", verbatim: update.error) {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                    }
-                    button("Try again")
-                }
-            } else if let drift = client.staleness {
-                Section {
-                    row(drift.title, update != nil && drift != .app ? drift.updatable : drift.detail) {
-                        Image(systemName: drift.breaks ? "exclamationmark.triangle" : "arrow.down.circle")
-                            .foregroundStyle(drift.breaks ? Color.orange : Color.blue)
-                    }
-                    if update != nil, drift != .app { button("Update") }
-                }
-            }
-        }
-    }
-
-    /// `detail` is markdown, so a command in it reads as one; `verbatim` is the computer's own words.
-    private func row(_ title: String, _ detail: String = "", verbatim: String? = nil, @ViewBuilder icon: () -> some View) -> some View {
-        Label {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                (verbatim.map { Text(verbatim: $0) } ?? Text(.init(detail)))
-                    .themeFont(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        } icon: { icon() }
-    }
-
-    private func button(_ title: String) -> some View {
-        Button {
-            asking = true
-            Task {
-                defer { asking = false }
-                do { try await client.updateServer() } catch ClientError.http(409, let why) { client.toast = why } catch {
-                    client.toast = SettingsView.explain(error)
-                }
-            }
-        } label: {
-            Text(title).fontWeight(.semibold).frame(maxWidth: .infinity)
-        }
-        .disabled(asking)
-        .accessibilityIdentifier("updateServer")
-    }
-}
-
-/// Every Vision this phone has paired with, in one place: tap one to switch, add another, or unpair.
-private struct ConnectionsView: View {
-    @EnvironmentObject private var client: VisionClient
-    @State private var showScanner = false
-    @State private var removing: SavedConnection?
-    @State private var renaming: SavedConnection?
-    @State private var newName = ""
-    @State private var result: (message: String, passed: Bool)?
-
-    var body: some View {
-        Form {
-            if !client.savedConnections.isEmpty {
-                Section {
-                    ForEach(client.savedConnections) { saved in
-                        row(saved)
-                            .contextMenu {
-                                Button {
-                                    newName = saved.name
-                                    renaming = saved
-                                } label: {
-                                    Label("Rename", systemImage: "pencil")
-                                }
-                                Button(role: .destructive) {
-                                    // Wait out the menu's fade so the alert doesn't land on top of it.
-                                    Task {
-                                        try? await Task.sleep(for: .milliseconds(400))
-                                        removing = saved
-                                    }
-                                } label: {
-                                    Label("Remove", systemImage: "trash")
-                                }
-                            }
-                    }
-                } header: {
-                    Text("Saved")
-                }
-            }
-
-            Section {
-                if PairingScanner.isSupported {
-                    Button {
-                        showScanner = true
-                    } label: {
-                        SettingsLabel("Scan pairing code", systemImage: "qrcode.viewfinder", tint: .indigo)
-                    }
-                    .foregroundStyle(.primary)
-                }
-                NavigationLink {
-                    ConnectionEntry(title: "Add Vision", url: "", token: "")
-                } label: {
-                    SettingsLabel("Enter address manually", systemImage: "keyboard", tint: .gray)
-                }
-                if let result, !result.passed { ResultRow(text: result.message, passed: false) }
-            } header: {
-                Text(client.savedConnections.isEmpty ? "Add a Vision" : "Add another")
-            }
-
-            ConductorComputersSection(conductor: client.conductor)
-        }
-        .navigationTitle("Addresses")
-        .navigationBarTitleDisplayMode(.inline)
-        .modifier(AsksForOneConductor(conductor: client.conductor))
-        .sheet(isPresented: $showScanner) {
-            PairingSheet(isPresented: $showScanner) { payload in
-                guard client.pair(with: payload) else {
-                    result = (PairingSheet.notACode, false)
-                    return
-                }
-                result = nil
-            }
-        }
-        .alert("Remove \(removing?.name ?? "this Vision")?",
-               isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-               presenting: removing) { saved in
-            Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) {
-                client.remove(saved)
-                result = nil
-            }
-        } message: { saved in
-            Text(saved.id == client.currentConnection?.id
-                 ? "You'll be disconnected. Your chats stay safe on the computer running Vision."
-                 : "Your chats stay safe on the computer running Vision.")
-        }
-        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("Name", text: $newName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
-                if let renaming { client.rename(renaming, to: newName) }
-            }
-        }
-    }
-
-    /// The selected one just says so; any other switches to it on a tap.
-    @ViewBuilder
-    private func row(_ saved: SavedConnection) -> some View {
-        let host = URL(string: saved.url)?.host() ?? saved.url
-        if saved.id == client.currentConnection?.id {
-            LabeledContent {
-                Text("Selected")
-            } label: {
-                AddressLabel(name: saved.name, host: host, light: client)
-            }
-        } else {
-            Button {
-                result = nil
-                client.switchTo(saved)
-            } label: {
-                AddressLabel(name: saved.name, host: host)
-            }
-            .foregroundStyle(.primary)
-        }
-    }
-}
-
-/// The camera, full screen in its own sheet, reading a `vision serve` pairing code.
-struct PairingSheet: View {
-    static let notACode = "That isn't a Vision pairing code. Scan the one `vision serve` shows."
-
-    @Binding var isPresented: Bool
-    let onScan: (String) -> Void
-
-    var body: some View {
-        PairingScanner { payload in
-            isPresented = false
-            onScan(payload)
-        }
-        .ignoresSafeArea()
-        // A pull-down chevron instead of a close button: the sheet swipes away, this says so.
-        .overlay(alignment: .top) {
-            Button { isPresented = false } label: {
-                Image(systemName: "chevron.compact.down")
-                    .font(.system(size: 34, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .shadow(color: .black.opacity(0.4), radius: 4)
-                    .frame(width: 80, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .padding(.top, 8)
-            .accessibilityLabel("Close")
-        }
-    }
-}
-
-/// Address and access key typed by hand, on their own page. Saving adds it to the list and closes the page; only the first one connects.
-struct ConnectionEntry: View {
-    @EnvironmentObject private var client: VisionClient
-    @Environment(\.dismiss) private var dismiss
-    let title: String
-    @State var url: String
-    @State var token: String
+/// What turns dictation into words: the computer's Whisper, or this iPhone. Kept on the phone, for every computer.
+private struct DictationPage: View {
+    @AppStorage(DictationEngine.key) private var engine = DictationEngine.whisper
 
     var body: some View {
         Form {
             Section {
-                TextField("https://vision.example.com", text: $url)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                choice(.whisper, "Whisper", "On the computer the chat is on.")
+                choice(.iphone, "This iPhone", "The recording never leaves it.")
             } header: {
-                Text("Address")
-            }
-            Section {
-                // A plain field on purpose: any SecureField makes iOS offer Passwords and ask to save a login.
-                TextField("Access key", text: $token)
-                    .fontDesign(.monospaced)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            } header: {
-                Text("Access key")
-            }
-            Section {
-                Button("Save") {
-                    client.save(url: url, token: token)
-                    dismiss()
-                }
-                .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty || token.isEmpty)
+                Text("Turned into text by")
+            } footer: {
+                Text("Calls with your computer use Whisper either way.")
             }
         }
-        .navigationTitle(title)
+        .navigationTitle("Dictation")
         .navigationBarTitleDisplayMode(.inline)
     }
+
+    private func choice(_ one: DictationEngine, _ name: String, _ says: String) -> some View {
+        Button { engine = one } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).foregroundStyle(.primary)
+                    Text(says).themeFont(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint).opacity(engine == one ? 1 : 0).accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(engine == one ? .isSelected : [])
+    }
 }
 
-private struct ResultRow: View {
-    let text: String
-    let passed: Bool
+// MARK: - rows
 
-    var body: some View {
-        Label {
-            Text(.init(text)).themeFont(.footnote)
-        } icon: {
-            Image(systemName: passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(passed ? .green : .orange)
+extension EnvironmentValues {
+    /// The words searched for, to pick out in the rows found.
+    @Entry var settingsWords: [String] = []
+    /// What a row was found by, when that isn't in its title: said under it.
+    @Entry var settingsWhy: String?
+    /// Closes the whole of Settings, from any page of it.
+    @Entry var closeSettings: () -> Void = {}
+    /// Back to Settings' first page.
+    @Entry var settingsHome: () -> Void = {}
+}
+
+/// Whether the words are about a setting: each is somewhere in its title or in what is said of it.
+struct SettingsMatch {
+    /// The line that was matched; nil when the title says it all.
+    let why: String?
+
+    init?(_ title: String, _ hints: [String], _ words: [String]) {
+        let title = title.lowercased()
+        let missing = words.filter { !title.contains($0) }
+        if missing.isEmpty { why = nil; return }
+        let all = ([title] + hints.map { $0.lowercased() }).joined(separator: "\n")
+        guard missing.allSatisfy(all.contains) else { return nil }
+        why = hints.first { hint in missing.contains { hint.lowercased().contains($0) } }
+    }
+}
+
+private struct MatchedRow: ViewModifier {
+    let match: SettingsMatch?
+
+    func body(content: Content) -> some View { content.environment(\.settingsWhy, match?.why) }
+}
+
+/// The tick that puts Settings away, on each of its pages.
+struct SettingsDone: ToolbarContent {
+    @Environment(\.closeSettings) private var close
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Done") { close() }
         }
     }
 }
 
+/// A row's name after its symbol, and where there is something to add, a quiet line under it. Among search results the words
+/// searched for are picked out, and the line says what it was found by.
 struct SettingsLabel: View {
     let title: String
     var subtitle: String?
+    /// How many lines the one under it may take; nil for as many as it needs.
+    var lines: Int? = 1
     let systemImage: String
     let tint: Color
+    @Environment(\.settingsWords) private var words
+    @Environment(\.settingsWhy) private var why
 
-    init(_ title: String, subtitle: String? = nil, systemImage: String, tint: Color) {
+    init(_ title: String, subtitle: String? = nil, lines: Int? = 1, systemImage: String, tint: Color) {
         self.title = title
         self.subtitle = subtitle
+        self.lines = lines
         self.systemImage = systemImage
         self.tint = tint
     }
 
     var body: some View {
         Label {
-            if let subtitle {
+            if let under = why ?? subtitle {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                    Text(subtitle)
+                    Text(marked(title))
+                    Text(why == nil ? AttributedString(under) : marked(under))
                         .themeFont(.footnote)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(lines)
                         .truncationMode(.middle)
                 }
             } else {
-                Text(title)
+                Text(marked(title))
             }
         } icon: {
             SettingsIcon(systemImage: systemImage, tint: tint)
         }
     }
+
+    private func marked(_ text: String) -> AttributedString {
+        var out = AttributedString(text)
+        for word in words {
+            var from = text.startIndex
+            while let r = text.range(of: word, options: .caseInsensitive, range: from..<text.endIndex) {
+                if let a = AttributedString.Index(r.lowerBound, within: out), let b = AttributedString.Index(r.upperBound, within: out) {
+                    out[a..<b].backgroundColor = Color.accentColor.opacity(0.3)
+                }
+                from = r.upperBound
+            }
+        }
+        return out
+    }
 }
 
 /// The white symbol on a tinted rounded square that starts each Settings row, as in the system Settings app.
-private struct SettingsIcon: View {
+struct SettingsIcon: View {
     let systemImage: String
     let tint: Color
 
@@ -540,392 +480,23 @@ private struct SettingsIcon: View {
     }
 }
 
-/// A saved address: name over host, with the status light out front only on the selected one.
-private struct AddressLabel: View {
-    let name: String
-    let host: String
-    var light: VisionClient?
+/// A row that is a button, drawn as one that leads on: its value at the end, and a chevron.
+struct SettingsValueRow<Title: View>: View {
+    let value: String
+    var chevron = false
+    @ViewBuilder let title: Title
 
     var body: some View {
-        HStack(spacing: 10) {
-            Group {
-                if let light { StatusLight(client: light) }
-            }
-            .frame(width: 14)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name)
-                Text(host)
-                    .themeFont(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+        HStack(spacing: 8) {
+            title
+            Spacer(minLength: 8)
+            if !value.isEmpty { Text(value).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head) }
+            if chevron {
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
             }
         }
-    }
-}
-
-/// What the Vision runs for speech, in the server's own words: a row per part with its state, then any
-/// problem, each saying what to run on the computer to fix it. The voice row is also where the voice is
-/// picked ([voice] voice on the machine), with the speaking speed under it ([voice] rate), saved when the
-/// slider is let go; the pitch stays the same, only the pace changes. Rows only: Settings puts them in the
-/// same group as the defaults.
-private struct ServerRows: View {
-    @EnvironmentObject private var client: VisionClient
-    let status: ServerStatus?
-    @Binding var rate: Double?
-    @Binding var voices: VoiceCatalogue?
-    @State private var draft: Double = 1.0
-    @State private var saving = false
-
-    /// With the voice switch above (VoiceSwitchRow) the switch is "Voice", so the voice row says which one it speaks as;
-    /// switched off, nothing is loaded, so the speech rows step aside.
-    private var switched: Bool { client.canSwitchVoice }
-    private var speechShown: Bool { !switched || client.voiceOn }
-
-    var body: some View {
-        Group {
-            ForEach(speechShown ? status?.rows ?? [] : []) { row in
-                if row.label == "Voice" {
-                    voiceRow(row)
-                    speedRows
-                } else {
-                    StatusRow(row: row, systemImage: "ear")
-                }
-            }
-            // A Vision that reports no voice row still lets the voice and its speed be set.
-            if speechShown, status?.rows.contains(where: { $0.label == "Voice" }) != true {
-                if let voices, voices.voices.count > 1 {
-                    NavigationLink {
-                        VoiceList(voices: $voices)
-                    } label: {
-                        LabeledContent {
-                            Text(voices.voice.capitalized)
-                        } label: {
-                            SettingsLabel(switched ? "Speaks as" : "Voice", systemImage: "waveform", tint: .indigo)
-                        }
-                    }
-                }
-                speedRows
-            }
-            ForEach(status?.problems ?? [], id: \.self) { problem in
-                Label {
-                    Text(problem)
-                        .themeFont(.footnote)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                }
-            }
-        }
-        .disabled(saving)
-        // The status can arrive before the speed does.
-        .onChange(of: rate, initial: true) { draft = rate ?? 1.0 }
-    }
-
-    /// The server's voice row; with more than one voice to pick from, tapping it opens the list
-    /// (VoiceList), where each can be heard before it is picked. The name shown is the one picked
-    /// here, so it never lags the server's report.
-    @ViewBuilder
-    private func voiceRow(_ row: ServerStatus.Row) -> some View {
-        if let voices, voices.voices.count > 1 {
-            NavigationLink {
-                VoiceList(voices: $voices)
-            } label: {
-                StatusRow(row: row, systemImage: "waveform", picked: voices.voice.capitalized, title: switched ? "Speaks as" : nil)
-            }
-        } else {
-            StatusRow(row: row, systemImage: "waveform", title: switched ? "Speaks as" : nil)
-        }
-    }
-
-    @ViewBuilder
-    private var speedRows: some View {
-        if rate != nil {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    SettingsLabel("Speaking speed", systemImage: "speedometer", tint: .orange)
-                    Spacer()
-                    Text("\(speed)×")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                HStack(spacing: 12) {
-                    Slider(value: $draft, in: 0.5...2.0, step: 0.05) { editing in
-                        if !editing { save(draft) }
-                    }
-                    .accessibilityLabel("Speaking speed")
-                    .accessibilityValue("\(speed) times")
-                    // A tinted capsule, faded at normal speed so the slider never changes width.
-                    // Borderless, or the Form makes the whole row one button.
-                    let normal = abs(draft - 1.0) < 0.001
-                    Button {
-                        draft = 1.0
-                        save(1.0)
-                    } label: {
-                        Text("Reset to normal")
-                            .themeFont(.footnote, weight: .semibold)
-                            .foregroundStyle(.tint)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.tint.opacity(0.15), in: Capsule())
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(normal)
-                    .opacity(normal ? 0.4 : 1)
-                    .animation(.easeOut(duration: 0.2), value: normal)
-                    .accessibilityLabel("Reset to normal speed")
-                }
-            }
-        }
-    }
-
-    /// "1.15", "1", "0.5": no trailing zeros.
-    private var speed: String { draft.formatted(.number.precision(.fractionLength(0...2))) }
-
-    private func save(_ value: Double) {
-        let value = min(2.0, max(0.5, value))
-        guard abs(value - (rate ?? 1.0)) > 0.001 else { return }
-        saving = true
-        Task {
-            defer { saving = false }
-            do {
-                rate = try await client.saveVoiceRate(value)
-            } catch {
-                client.toast = "Couldn't save the speaking speed: \(SettingsView.explain(error))"
-            }
-            draft = rate ?? 1.0
-        }
-    }
-
-    /// A part's name over the server's words for it, its light at the end. Not LabeledContent: a value
-    /// that wraps would push the light under the text.
-    private struct StatusRow: View {
-        let row: ServerStatus.Row
-        let systemImage: String
-        /// What tapping the row picks, shown in place of the first of the server's words.
-        var picked: String?
-        /// In place of the server's label (the voice row under the voice switch: "Speaks as").
-        var title: String?
-
-        var body: some View {
-            HStack(spacing: 8) {
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title ?? row.label)
-                            .foregroundStyle(Color.primary)
-                        Group {
-                            if let picked {
-                                // The pick tinted like a picker's value, the server's words after it.
-                                let rest = row.value.components(separatedBy: " · ").dropFirst().map { " · " + $0 }.joined()
-                                Text("\(Text(picked).foregroundStyle(.tint))\(Text(rest).foregroundStyle(Color.secondary))")
-                            } else {
-                                Text(row.value)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .themeFont(.footnote)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                } icon: {
-                    SettingsIcon(systemImage: systemImage, tint: .indigo)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                RowState(state: row.state)
-            }
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .combine)
-        }
-    }
-
-    private struct RowState: View {
-        let state: String
-
-        var body: some View {
-            Group {
-                if state == "loading" {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Circle().fill(color).frame(width: 9, height: 9)
-                }
-            }
-            .accessibilityLabel(label)
-        }
-
-        private var color: Color {
-            switch state {
-            case "ready": return .green
-            case "failed": return .orange
-            default: return .secondary
-            }
-        }
-
-        private var label: String {
-            switch state {
-            case "ready": return "Ready"
-            case "loading": return "Loading"
-            case "failed": return "Failed"
-            default: return "Not loaded yet"
-            }
-        }
-    }
-}
-
-/// The connection's state as a small light: green when connected, orange when it can't get through.
-private struct StatusLight: View {
-    @ObservedObject var client: VisionClient
-
-    var body: some View {
-        Group {
-            if client.connection == .connecting {
-                ProgressView().controlSize(.mini)
-            } else {
-                Circle().fill(color).frame(width: 9, height: 9)
-            }
-        }
-        .accessibilityLabel(label)
-    }
-
-    private var color: Color {
-        switch client.connection {
-        case .online: return .green
-        case .failed: return .orange
-        case .connecting, .offline: return .secondary
-        }
-    }
-
-    private var label: String {
-        switch client.connection {
-        case .online: return "Connected"
-        case .connecting: return "Connecting"
-        case .offline: return "Not connected"
-        case .failed: return "Can't reach it"
-        }
-    }
-}
-
-/// The top of the page: Vision's scout in the mood of the connection, and one line saying where things stand.
-private struct SettingsHero: View {
-    @ObservedObject var client: VisionClient
-
-    var body: some View {
-        VStack(spacing: 14) {
-            VisionFace(mood: mood, width: 77)
-                .padding(.top, 8)
-            VStack(spacing: 6) {
-                Text("Vision")
-                    .themeFont(.title2, weight: .semibold)
-                if !client.isConfigured {   // once paired, the Address row carries the light
-                    Text("Not paired yet")
-                        .themeFont(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.bottom, 4)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-    }
-
-    private var mood: VisionFaceMood {
-        guard client.isConfigured else { return .asleep }
-        switch client.connection {
-        case .online: return .idle
-        case .connecting: return .thinking
-        case .offline: return .asleep
-        case .failed: return .error
-        }
-    }
-}
-
-/// The model and effort every new chat starts on, saved where Vision runs (the terminal's /default).
-/// Chats already open keep their own; the pills by the message box change those.
-/// Only shown once the catalogue has loaded; rows only, under the server's.
-private struct DefaultsRows: View {
-    @EnvironmentObject private var client: VisionClient
-    @Binding var catalogue: ModelCatalogue?
-    @State private var saving = false
-    @State private var pickingFolder = false
-
-    var body: some View {
-        Group {
-            if let catalogue {
-                Picker(selection: Binding(get: { catalogue.current },
-                                          set: { save(model: $0, effort: catalogue.effort) })) {
-                    ForEach(catalogue.tabs.filter { !$0.models.isEmpty }) { provider in
-                        Section(provider.tab) {
-                            ForEach(provider.models) { Text($0.label).tag($0.id) }
-                        }
-                    }
-                } label: {
-                    SettingsLabel("Default model", systemImage: "sparkles", tint: .purple)
-                }
-                .pickerStyle(.menu)
-                if catalogue.efforts.contains(where: { !$0.id.isEmpty }) {
-                    Picker(selection: Binding(get: { catalogue.effort },
-                                              set: { save(model: catalogue.current, effort: $0) })) {
-                        ForEach(catalogue.efforts) { Text(ModelPickerState.effortTitle($0.label)).tag($0.id) }
-                    } label: {
-                        SettingsLabel("Default effort", systemImage: "gauge.with.dots.needle.67percent", tint: .teal)
-                    }
-                    .pickerStyle(.menu)
-                }
-                // Missing from a Vision before they could be set from here.
-                if let mode = catalogue.mode {
-                    Picker(selection: Binding(get: { mode }, set: { new in saveNewChats { try await client.saveNewChats(mode: new) } })) {
-                        Text("Auto").tag("auto")
-                        Text("Plan").tag("plan")
-                    } label: {
-                        SettingsLabel("New chats' mode", systemImage: "bolt", tint: .orange)
-                    }
-                    .pickerStyle(.menu)
-                }
-                if let folder = catalogue.folder {
-                    Button { pickingFolder = true } label: {
-                        LabeledContent {
-                            Text(folder).lineLimit(1).truncationMode(.head)
-                        } label: {
-                            SettingsLabel("New chats' folder", systemImage: "folder", tint: .blue)
-                        }
-                    }
-                    .tint(.primary)
-                    .accessibilityIdentifier("default-folder")
-                }
-            }
-        }
-        .disabled(saving)
-        .sheet(isPresented: $pickingFolder) {
-            FolderPickerView(title: "New chats start in", pickLabel: "Use this folder") { path in
-                pickingFolder = false
-                saveNewChats { try await client.saveNewChats(folder: path) }
-            }
-            .presentationDetents([.fraction(0.88), .large])
-            .presentationDragIndicator(.visible)
-        }
-    }
-
-    private func saveNewChats(_ work: @escaping () async throws -> ModelCatalogue) {
-        saving = true
-        Task {
-            defer { saving = false }
-            do { catalogue = try await work() } catch { client.toast = "Couldn't save the default: \(SettingsView.explain(error))" }
-        }
-    }
-
-    private func save(model: String, effort: String) {
-        guard let catalogue, model != catalogue.current || effort != catalogue.effort else { return }
-        saving = true
-        Task {
-            defer { saving = false }
-            do {
-                self.catalogue = try await client.saveDefaults(model: model, effort: effort)
-            } catch {
-                client.toast = "Couldn't save the default: \(SettingsView.explain(error))"
-            }
-        }
     }
 }
 
@@ -933,6 +504,8 @@ private struct DefaultsRows: View {
 /// Signing in to another login opens a browser on the computer, so that is done there.
 struct AccountsView: View {
     @EnvironmentObject private var client: VisionClient
+    /// The computer whose accounts they are.
+    @ObservedObject var desk: ComputerDesk
     @State private var list: AccountList?
     @State private var problem: String?
     @State private var saving: String?
@@ -966,7 +539,7 @@ struct AccountsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: client.accountsVersion) {
             do {
-                list = try await client.fetchAccounts()
+                list = try await desk.fetchAccounts()
                 problem = nil
             } catch {
                 guard !Task.isCancelled else { return }
@@ -978,7 +551,7 @@ struct AccountsView: View {
                presenting: removing) { gone in
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) {
-                save("\(gone.provider.provider)@\(gone.account.id)") { try await client.removeAccount(gone.account.id, of: gone.provider.provider) }
+                save("\(gone.provider.provider)@\(gone.account.id)") { try await desk.removeAccount(gone.account.id, of: gone.provider.provider) }
             }
         } message: { gone in
             Text("Chats on it carry on with another \(gone.provider.label) account.")
@@ -991,7 +564,7 @@ struct AccountsView: View {
             lines.append("New chats start on the ticked one. A chat's own is picked in its model sheet.")
         }
         if list.providers.contains(where: { $0.can_add?.login == true }) {
-            lines.append("To sign in to another account, open Settings › Accounts in Vision on the computer.")
+            lines.append("To sign in to another account, open Settings › Accounts in Vision on \(desk.name).")
         }
         return lines.joined(separator: "\n\n")
     }
@@ -1000,7 +573,7 @@ struct AccountsView: View {
         let on = account.isDefault == true
         return Button {
             guard !on, account.kind != "none" else { return }
-            save("\(provider.provider)@\(account.id)") { try await client.setDefaultAccount(account.id, of: provider.provider) }
+            save("\(provider.provider)@\(account.id)") { try await desk.setDefaultAccount(account.id, of: provider.provider) }
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1038,7 +611,7 @@ struct AccountsView: View {
         .task(id: account.id) {
             // Read when the computer has no figure for it, or only an old one.
             guard account.kind == "login", Date().timeIntervalSince1970 - (account.usage?.at ?? 0) > 600 else { return }
-            if let now = await client.accountSession(account.id, of: provider.provider) {
+            if let now = await desk.accountSession(account.id, of: provider.provider) {
                 sessions["\(provider.provider)@\(account.id)"] = now
             }
         }
@@ -1047,7 +620,7 @@ struct AccountsView: View {
     /// How much of its plan's session is used, or how a key is billed.
     private func about(_ account: BrainAccount, of provider: AccountList.Provider) -> String {
         if account.isKey { return "Billed by the token, no plan limits" }
-        if account.kind == "none" { return "Sign in on the computer to use it" }
+        if account.kind == "none" { return "Sign in on \(desk.name) to use it" }
         guard let session = sessions["\(provider.provider)@\(account.id)"] ?? account.usage, let used = session.usedPercent else { return "" }
         let words = "Session \(Int(used.rounded()))% used"
         guard let ts = session.resetsAt, ts > Date().timeIntervalSince1970 else { return words }
@@ -1096,9 +669,9 @@ struct AccountsView: View {
         Task {
             defer { adding = false }
             do {
-                client.toast = try await client.addKey(pasted)
+                client.toast = try await desk.addKey(pasted)
                 key = ""
-                list = try? await client.fetchAccounts()
+                list = try? await desk.fetchAccounts()
             } catch {
                 keyProblem = Self.explain(error)
             }
@@ -1122,11 +695,14 @@ struct AccountsView: View {
 
 /// The voices made on the machine. A tap on one speaks in it from the next reply on; its play button plays
 /// the clip it was made from first, so it can be heard before it is chosen.
-private struct VoiceList: View {
+struct VoiceList: View {
     @EnvironmentObject private var client: VisionClient
-    @Binding var voices: VoiceCatalogue?
+    /// The computer that speaks.
+    @ObservedObject var desk: ComputerDesk
     @StateObject private var sampler = VoiceSampler()
     @State private var saving: String?
+
+    private var voices: VoiceCatalogue? { desk.voices }
 
     var body: some View {
         List {
@@ -1157,7 +733,7 @@ private struct VoiceList: View {
                         .accessibilityAddTraits(voice.id == voices?.voice ? [.isButton, .isSelected] : .isButton)
                         if voice.sample == true {
                             let playing = sampler.playing == voice.id
-                            Button { sampler.toggle(voice.id, client: client) } label: {
+                            Button { sampler.toggle(voice.id, desk: desk) { client.toast = $0 } } label: {
                                 Image(systemName: playing ? "stop.circle.fill" : "play.circle").font(.title2)
                             }
                             .buttonStyle(.borderless)
@@ -1171,7 +747,7 @@ private struct VoiceList: View {
                 }
             }
         }
-        .navigationTitle("Voice")
+        .navigationTitle("Speaks as")
         .navigationBarTitleDisplayMode(.inline)
         .disabled(saving != nil)
         .onDisappear { sampler.stop() }
@@ -1183,7 +759,7 @@ private struct VoiceList: View {
         Task {
             defer { saving = nil }
             do {
-                self.voices = try await client.saveVoice(voice)
+                try await desk.saveVoice(voice)
             } catch {
                 client.toast = "Couldn't change the voice: \(SettingsView.explain(error))"
             }
@@ -1197,14 +773,14 @@ private final class VoiceSampler: NSObject, ObservableObject, AVAudioPlayerDeleg
     private var player: AVAudioPlayer?
 
     /// Play `id`'s sample, or stop it if it is the one playing.
-    @MainActor func toggle(_ id: String, client: VisionClient) {
+    @MainActor func toggle(_ id: String, desk: ComputerDesk, failed: @escaping (String) -> Void) {
         let was = playing
         stop()
         guard was != id else { return }
         playing = id
         Task { @MainActor in
             do {
-                let wav = try await client.voiceSample(id)
+                let wav = try await desk.voiceSample(id)
                 guard playing == id, player == nil else { return }   // stopped, or another asked for, while it came
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
@@ -1216,7 +792,7 @@ private final class VoiceSampler: NSObject, ObservableObject, AVAudioPlayerDeleg
             } catch {
                 guard playing == id else { return }
                 stop()
-                client.toast = "Couldn't play that voice: \(SettingsView.explain(error))"
+                failed("Couldn't play that voice: \(SettingsView.explain(error))")
             }
         }
     }
@@ -1902,8 +1478,10 @@ struct ModelSheet: View {
         .sensoryFeedback(.selection, trigger: picks)
         .sheet(isPresented: $managing) {
             NavigationStack {
-                AccountsView()
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { managing = false } } }
+                if let id = client.currentConnection?.id {
+                    AccountsView(desk: client.desk(id))
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { managing = false } } }
+                }
             }
         }
         // A tap above the sheet or a swipe down: say so as it starts to go, not once it has gone, so it slides away
@@ -2452,101 +2030,6 @@ private struct ChoiceGlass: ViewModifier {
             content
                 .background(.regularMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
-        }
-    }
-}
-
-/// What turns dictation into words: the computer's Whisper, or this iPhone. Kept on the phone, for every computer.
-/// Left out where the phone can't do it, unless it is what's picked.
-private struct TranscriptionSection: View {
-    @AppStorage(DictationEngine.key) private var engine = DictationEngine.whisper
-    @State private var canListen = PhoneSpeech.canListen
-
-    var body: some View {
-        if canListen || engine == .iphone {
-            Section {
-                Picker(selection: $engine) {
-                    Text("Whisper").tag(DictationEngine.whisper)
-                    Text("This iPhone").tag(DictationEngine.iphone)
-                } label: {
-                    SettingsLabel("Transcription", systemImage: "mic", tint: .orange)
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("transcription")
-            } footer: {
-                Text(engine == .iphone
-                     ? "Dictation is transcribed on this iPhone, and the recording never leaves it. Calls with your computer still use Whisper."
-                     : "Whisper transcribes dictation on the connected computer.")
-            }
-        }
-    }
-}
-
-/// Keep voice loaded ([voice] keep_warm on the computer): the voice and the ears load on use either way; on keeps
-/// them in its GPU memory a minute after the last use so the next turn starts at once, off frees the GPU as soon as
-/// they are done.
-private struct KeepLoadedRow: View {
-    @EnvironmentObject private var client: VisionClient
-    @State private var saving = false
-
-    var body: some View {
-        let on = client.voiceWarm ?? true
-        Toggle(isOn: Binding(get: { on }, set: { save($0) })) {
-            SettingsLabel("Keep voice loaded",
-                          subtitle: on ? "Stays loaded a minute after use" : "Unloads as soon as it's done",
-                          systemImage: "memorychip", tint: .teal)
-        }
-        .disabled(saving)
-        .accessibilityIdentifier("voiceWarmSwitch")
-    }
-
-    private func save(_ on: Bool) {
-        saving = true
-        Task {
-            defer { saving = false }
-            do {
-                _ = try await client.setVoiceWarm(on)
-            } catch {
-                client.toast = "Couldn't change Keep voice loaded: \(error.localizedDescription)"
-            }
-        }
-    }
-}
-
-/// The voice switch ([voice] enabled on the computer). Off unloads the voice and speech recognition there, so
-/// the GPU is free; calls and spoken replies wait until it is back on. The status rows under it follow.
-private struct VoiceSwitchRow: View {
-    @EnvironmentObject private var client: VisionClient
-    @Binding var status: ServerStatus?
-    @State private var saving = false
-
-    var body: some View {
-        Toggle(isOn: Binding(get: { client.voiceOn }, set: { save($0) })) {
-            SettingsLabel("Voice",
-                          subtitle: client.voiceOn ? "Loaded on the computer's GPU" : "Off · the computer's GPU is free",
-                          systemImage: "waveform", tint: .indigo)
-        }
-        .disabled(saving)
-        .accessibilityIdentifier("voiceSwitch")
-    }
-
-    private func save(_ on: Bool) {
-        saving = true
-        Task {
-            defer { saving = false }
-            do {
-                _ = try await client.setVoicePower(on)
-            } catch {
-                client.toast = "Couldn't switch the voice: \(error.localizedDescription)"
-                return
-            }
-            // Follow the rows as the voice unloads, or loads again (a minute or two).
-            for _ in 0..<40 {
-                guard let fresh = try? await client.health() else { break }
-                status = fresh.status
-                if fresh.status?.isLoading != true { break }
-                try? await Task.sleep(for: .seconds(3))
-            }
         }
     }
 }
