@@ -96,8 +96,8 @@ final class NotificationService: UNNotificationServiceExtension {
         let sender = machine.flatMap { SharedPairing.loadMachines()[$0] }
         guard let pairing = sender ?? SharedPairing.load(), !pairing.token.isEmpty else { return nil }
         for address in pairing.addresses {
-            guard let base = URL(string: address),
-                  var parts = URLComponents(url: base.appendingPathComponent("image"), resolvingAgainstBaseURL: false)
+            guard let base = URL(string: address), let routed = await Proven.route(base, token: pairing.token),
+                  var parts = URLComponents(url: routed.appendingPathComponent("image"), resolvingAgainstBaseURL: false)
             else { continue }
             parts.queryItems = [URLQueryItem(name: "path", value: path)]
             // URLComponents leaves "+" as it is, which the computer would read as a space.
@@ -106,7 +106,7 @@ final class NotificationService: UNNotificationServiceExtension {
             var req = URLRequest(url: url)
             req.timeoutInterval = 8
             req.setValue("Bearer \(pairing.token)", forHTTPHeaderField: "Authorization")
-            guard let (file, response) = try? await URLSession.shared.download(for: req),
+            guard let (file, response) = try? await Proven.session.download(for: req),
                   let http = response as? HTTPURLResponse else { continue }   // not reachable this way: the next address
             defer { try? FileManager.default.removeItem(at: file) }
             guard (200..<300).contains(http.statusCode) else { return nil }   // reached, and it has no such picture

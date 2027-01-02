@@ -224,11 +224,9 @@ def devices(path: Path | None = None) -> list[dict]:
 
 def _save(items: list[dict], path: Path | None = None) -> None:
     path = path or DEVICES
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, indent=1), encoding="utf-8")
-    tmp.chmod(0o600)  # it holds the keys the notifications are sealed with
-    os.replace(tmp, path)
+    from vision.config import write_private
+
+    write_private(path, json.dumps(items, indent=1))  # it holds the keys the notifications are sealed with
 
 
 def register(body: dict, path: Path | None = None) -> dict:
@@ -533,11 +531,9 @@ def _write_held(items: list[dict], path: Path | None = None) -> None:
     if not items:
         path.unlink(missing_ok=True)
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
-    tmp.chmod(0o600)  # what was said, in the clear
-    os.replace(tmp, path)
+    from vision.config import write_private
+
+    write_private(path, json.dumps(items, ensure_ascii=False))  # what was said, in the clear
 
 
 def hold(token: str, kind: str, what: dict, now: float | None = None, path: Path | None = None) -> None:

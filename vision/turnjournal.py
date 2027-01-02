@@ -16,6 +16,7 @@ from pathlib import Path
 
 from vision.config import DATA_DIR
 from vision.procs import try_lock, unlock
+from vision.scrub import scrub
 
 JOURNAL_DIR = DATA_DIR / "chat-journals"
 SCHEDULED_RESTORE_DAYS = 30
@@ -52,7 +53,8 @@ class ChatJournal:
             self._tail_clean = False
 
     def append(self, kind: str, **fields) -> None:
-        record = json.dumps({"event": kind, "at": time.time(), **fields}, ensure_ascii=False) + "\n"
+        # Keys are taken out of what is kept (scrub.py): a journal outlives its chat, as plain text.
+        record = scrub(json.dumps({"event": kind, "at": time.time(), **fields}, ensure_ascii=False)) + "\n"
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             owned = self._owner is not None

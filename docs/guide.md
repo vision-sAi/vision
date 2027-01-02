@@ -956,7 +956,32 @@ forms, model switching and resuming conversations. On the same Wi-Fi the phone t
 directly (the QR carries the LAN address). Away from home, Tailscale Serve (`tailscale serve --bg 8765`)
 carries it to your own tailnet devices only, and Vision puts its https address in the QR; with
 `[remote] host = "127.0.0.1"` nothing listens on the LAN at all. Tailscale Funnel or a Cloudflare Tunnel
-publish it to the whole internet instead, so prefer Serve. Every request needs the bearer token in `~/.config/vision/remote_token`. `vision serve` prints the address, the token and a QR code
+publish it to the whole internet instead, so prefer Serve. Every request needs the bearer token in `~/.config/vision/remote_token`.
+
+What keeps that token safe on a network you don't control:
+
+- **It never crosses the Wi-Fi in the clear.** Before an app sends it to an `http://` address, whatever answers there
+  has to prove it holds the key, without being told it (`POST /prove`: a random number comes back signed with the key).
+  On someone else's Wi-Fi the machine at your computer's address can't, and gets nothing. With the proof comes, signed
+  the same way, a second port (`[remote] tls_port`, 8764) where the same server answers over HTTPS with a certificate the
+  computer made for itself, and that certificate's fingerprint: the app goes there, to exactly that certificate, so
+  neither the key nor your chats can be read or changed on the way. The certificate lives beside the config
+  (`tls_cert.pem`, `tls_key.pem`); nothing needs renewing. The phone apps, the desktop app, the website and
+  Conductor's links between computers all dial another computer this way.
+- **Each phone has a key of its own.** An app trades the pairing key for one the first time it connects
+  (`POST /devices`) and keeps only that. `vision devices` lists them with when each last connected, and
+  `vision devices --revoke <id or name>` takes one away: a lost phone is cut off without pairing the others again.
+  `vision serve --new-token` changes the pairing key itself, which phones with their own key don't notice.
+- **Keys stay out of what Vision writes down.** A key pasted into a chat, or printed from a file by the model, is
+  taken out of the chat journals and tool records (`[key removed ····abcd]`). The API keys in `accounts.json` and
+  the devices' keys are not in those files either: Windows seals them for your user, and a Mac keeps them in your
+  login keychain (listed under "Vision"), so a file printed into a chat or copied into a backup shows no key. On
+  Linux the files are private to your user.
+- **The phone does only what you would.** `vision phone open` opens an app by name or a web address, never another
+  app's link; `vision phone shortcut` shows a Yes / No in the chat before a Shortcut runs (`[phone] shortcuts`:
+  `"ask"`, `"allow"` or `"off"`).
+
+`vision serve` prints the address, the token and a QR code
 the app scans to pair (`vision pair` shows it again, and so does the desktop app: Settings › Computer ›
 Pair a phone, where **Use Tailscale for anywhere** runs that `tailscale serve` for you when the code
 would only work on this Wi-Fi); the code also carries the computer's name, which is what the app lists the

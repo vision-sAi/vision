@@ -26,6 +26,14 @@ class WebTests(unittest.TestCase):
         self.app = web.create_app(key=KEY, state=self.state)
         self.client = TestClient(self.app)
         self.addCleanup(self.client.close)
+        # The made-up computers here are who they say they are: each address is used as it is, unless a test says
+        # otherwise (`self.way`). What proven.route itself decides is tests/test_proven.py's.
+        from vision import proven
+
+        self.way = lambda url: proven.Route(url)
+        routed = patch.object(proven, "route", lambda url, key, **_: self.way(url))
+        routed.start()
+        self.addCleanup(routed.stop)
 
     def login(self):
         response = self.client.post("/web/login", json={"key": KEY}, headers=ORIGIN)
@@ -94,6 +102,43 @@ class WebTests(unittest.TestCase):
 
     def test_serve_and_web_on_one_machine_keep_separate_files(self):
         self.assertNotEqual(web.Gateway(lambda: KEY, local=True).path, web.Gateway(lambda: KEY).path)
+
+    def test_a_key_is_never_sent_to_an_address_that_didnt_prove_it_is_the_computer(self):
+        self.login()
+        sent = []
+        real_client = httpx.AsyncClient
+        def factory(**kw):
+            return real_client(**{**kw, "transport": httpx.MockTransport(lambda request: sent.append(request) or httpx.Response(200, json={"type": "health"}))})
+        with patch.object(web.httpx, "AsyncClient", factory):
+            ident = self.client.post("/web/computers", headers=ORIGIN, json={"url": "http://192.168.1.20:8765", "token": "machine-secret"}).json()["id"]
+            self.assertEqual(len(sent), 1)
+            self.way = lambda url: None  # from now on what answers there can't prove it
+            again = self.client.post("/web/computers", headers=ORIGIN, json={"url": "http://192.168.1.30:8765", "token": "another-secret"})
+            self.assertEqual(again.status_code, 502)
+            self.assertIn("didn't prove", again.json()["detail"])
+            asked = self.client.get(f"/web/api/{ident}/chats")
+            self.assertEqual((asked.status_code, asked.headers.get("x-vision-unreached")), (502, "1"))
+            self.assertEqual(len(sent), 1)  # neither key went anywhere
+            def gone(url):
+                raise ConnectionRefusedError
+            self.way = gone  # nothing there at all: said as that
+            self.assertIn("Couldn't reach", self.client.get(f"/web/api/{ident}/chats").json()["detail"])
+
+    def test_a_proven_computer_is_asked_over_its_own_https(self):
+        from vision import proven
+
+        self.login()
+        ident = self.save_peer("http://192.168.1.20:8765")["id"]
+        asked, verified = [], []
+        real_client = httpx.AsyncClient
+        def factory(**kw):
+            verified.append(kw.get("verify"))
+            return real_client(**{**kw, "verify": True, "transport": httpx.MockTransport(lambda request: asked.append(str(request.url)) or httpx.Response(200, json=[]))})
+        self.way = lambda url: proven.Route(url.replace("http://192.168.1.20:8765", "https://192.168.1.20:8764"), "its-certificate-and-no-other")
+        with patch.object(web.httpx, "AsyncClient", factory):
+            self.assertEqual(self.client.get(f"/web/api/{ident}/chats?x=1").status_code, 200)
+        self.assertEqual((asked, verified), (["https://192.168.1.20:8764/chats?x=1"], ["its-certificate-and-no-other"]))
+        self.assertEqual(self.client.get("/web/computers").json()[0]["url"], "http://192.168.1.20:8765")  # saved as it was paired
 
     def test_pairing_falls_back_to_the_address_on_the_local_network(self):
         self.login()

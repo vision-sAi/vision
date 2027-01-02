@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import time
 
 ACTIONS = ("play", "music", "timer", "alarm", "open", "shortcut")
 ANSWER_S = 25  # under the 30 seconds `vision phone` waits for the server
@@ -20,8 +21,33 @@ class PhoneUnavailable(Exception):
     """No phone can do it now; the message is for the model to pass on."""
 
 
+APPROVED_S = 600  # how long a yes to running a Shortcut holds
+
+
+def shortcut_of(action: str, args: dict) -> str | None:
+    """The Shortcut a phone action would run, None when it runs none. ValueError, worded for the model, when it
+    would open a link that is neither a web address nor that: an app's own link (`tel:`, `sms:`, a bank's
+    `pay?to=…`, `shortcuts://import-shortcut`) does things, and nothing here should be talked into following one."""
+    from urllib.parse import parse_qs, urlsplit
+
+    name = str(args.get("name") or "").strip()
+    if action == "shortcut":
+        return name
+    if action != "open" or "://" not in name:
+        return None
+    link = urlsplit(name)
+    scheme = link.scheme.lower()
+    if scheme in ("http", "https"):
+        return None
+    if scheme == "shortcuts" and link.netloc.lower() == "run-shortcut":
+        return (parse_qs(link.query).get("name") or [""])[0].strip()
+    raise ValueError(f"`vision phone open` opens an app by its name or a web address (http, https). A {scheme or 'such a'}: link isn't "
+                     "opened from here. Don't work around it")
+
+
 class PhoneActions:
     def __init__(self):
+        self._approved: dict[str, tuple[float, object]] = {}  # a Shortcut's name → (until when, or the chat whose reply it holds for)
         self._can: dict = {}  # phone socket → the actions it said it can do, the last one heard from at the end
         self._talking: dict[str, object] = {}  # chat id → the phone that last wrote in it
         self._waiting: dict[str, asyncio.Future] = {}
@@ -29,6 +55,20 @@ class PhoneActions:
     def ready(self, ws, can) -> None:
         self._can.pop(ws, None)
         self._can[ws] = {str(a) for a in can} if isinstance(can, list) else set()
+
+    def approve(self, shortcut: str, for_turn_of=None, now: float | None = None) -> None:
+        """The user said yes to running `shortcut`: for APPROVED_S, or (`for_turn_of`, a chat) until that chat's reply ends.
+        Kept in memory only: nothing on disk says yes for them."""
+        self._approved[shortcut.casefold()] = ((time.time() if now is None else now) + APPROVED_S, for_turn_of)
+
+    def approved(self, shortcut: str, now: float | None = None) -> bool:
+        until, chat = self._approved.get(shortcut.casefold(), (0.0, None))
+        if chat is not None and getattr(chat, "busy", False):
+            return True
+        if until > (time.time() if now is None else now) and chat is None:
+            return True
+        self._approved.pop(shortcut.casefold(), None)
+        return False
 
     def phones(self) -> list[tuple[object, set[str]]]:
         """Those that are connected and what each can do, the last one heard from at the end."""

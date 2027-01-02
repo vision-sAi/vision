@@ -5001,6 +5001,8 @@ dependencies = [
  "futures-util",
  "png",
  "reqwest 0.12.28",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
@@ -5012,6 +5014,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "tokio-tungstenite",
+ "webpki-roots 1.0.10",
  "winreg",
  "zbus",
 ]

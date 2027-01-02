@@ -25,6 +25,10 @@ tokio = { version = "1", features = ["sync", "time", "macros"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+# Checking who answers (src/proven.rs): the same TLS the two above already bring, named so that its verifier can be ours.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+ring = "0.17"
 dirs = "6"
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }  # pasting a picture or copied files
 png = "0.18"

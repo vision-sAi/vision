@@ -30,6 +30,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import AsyncIterable, Awaitable, Callable
@@ -330,9 +331,16 @@ async def call_app(app, token: str, method: str, path: str, query: str = "", bod
 
 
 def _post(url: str, token: str, body: dict) -> dict:
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+    """The key goes to an http address only once what answers there has proved it is that computer, and then to its own
+    HTTPS port (proven.py). One that can't prove it is not dialled: PermissionError."""
+    from vision import proven
+
+    way = proven.route(url, token)
+    if way is None:
+        raise PermissionError(f"{urllib.parse.urlsplit(url).hostname} didn't prove it is that computer, so its key wasn't sent")
+    req = urllib.request.Request(way.url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=8) as resp:  # noqa: S310  (an address the user's own app gave)
+    with urllib.request.urlopen(req, timeout=8, context=way.ssl) as resp:  # noqa: S310  (an address the user's own app gave)
         return json.loads(resp.read().decode())
 
 
@@ -470,9 +478,15 @@ class Computer:
         from websockets.asyncio.client import connect
 
         last: Exception = OSError("no address")
+        from vision import proven
+
         for url in list(self.link["urls"]):
             try:
-                ws = await connect("ws" + url.removeprefix("http") + "/link", additional_headers={"Authorization": f"Bearer {self.link['key']}"},
+                # Proved first, then over its own HTTPS port: the link's key and all Conductor says never cross in the clear.
+                way = await asyncio.to_thread(proven.route, "ws" + url.removeprefix("http") + "/link", self.link["key"])
+                if way is None:
+                    raise PermissionError(f"{url} didn't prove it is {self.name}, so nothing was sent to it")
+                ws = await connect(way.url, additional_headers={"Authorization": f"Bearer {self.link['key']}"}, ssl=way.ssl,
                                    open_timeout=8, close_timeout=2, ping_interval=15, ping_timeout=15, max_size=MAX_BYTES)
             except Exception as e:  # noqa: BLE001
                 last = e
