@@ -319,6 +319,22 @@
   const PHOTO = (more = {}) => DARK({ id: "question:q9", place: "Website", title: "Front page", agent: "", text: "Which photo goes on the front page?", options: [], ...more });
   const ANSWERED = (one, two = "") => [...TALK.slice(0, 5), { role: "assistant", text: "Two things for you.", duration_ms: 21000, cards: [DARK({ settled: one }), PHOTO({ settled: two })] },
     ...Array.from({ length: 24 }, (_, n) => ({ role: n % 2 ? "assistant" : "user", text: `Reading note ${n + 1}. ${"It takes a line or two of the window. ".repeat(6)}` }))];
+  /** How a job of Conductor's goes, as it says so itself. */
+  const POST = (agent, place, title, text, minutes, kind = "point") => ({ agent, chat: "co", place, title, text, at: now - minutes * 60, kind });
+  const IMPORTS = (text, minutes, kind) => POST("w3", "Budget", "Import bank statements", text, minutes, kind);
+  const POSTS = (list) => ({ role: "note", text: list.slice(-5).map((u) => `${u.place}, ${u.title}: ${u.text}`).join("\n"), updates: list });
+  const NEWS = () => [
+    IMPORTS("The bank writes its dates without a year, so I take that from the file's name.", 24), IMPORTS("The import itself works with the sample file.", 17),
+    IMPORTS("2 tests failed: entries that were there already came in twice.", 12), POST("w4", "Notes", "Weekly reminders", "Reminders can repeat now. The page for it is next.", 9),
+    IMPORTS("Entries are told apart by date, amount and name now.", 4), IMPORTS("Still at it after 30 minutes: running the tests again", 2, "still")];
+  const STARTED = (i, more = {}) => ({ ...i, started: now - 1860, after: 0, ...more });
+  const ONGOING = (more = {}, news = NEWS()) => [
+    { role: "user", text: "Import bank statements from a CSV into the budget, and let the notes remind me every week." },
+    { role: "assistant", text: "On it, one agent on each.", duration_ms: 9200, cards: [STARTED(IMPORT({ since: now - 1860, ...more })), STARTED(CHORES({ since: now - 550 }))] },
+    ...(news.length ? [POSTS(news)] : []),
+  ];
+  const AT_WORK = (more = {}) => STAND({ needs: [], working: [IMPORT({ since: now - 1860, ...more }), CHORES({ since: now - 550 })] });
+  const postedLines = () => [...document.querySelectorAll("#transcript .posted-line > span")].map((n) => n.textContent);
   const LOGIN_FILES = [
     { path: "auth/session.py", added: 6, removed: 4, patch: "@@ -18,9 +18,11 @@ class Session:\n     def __init__(self, user):\n         self.user = user\n-        self.ends = time.time() + LIFETIME\n+        self.ends = time.time() + LIFETIME_DAYS * 86400\n \n     def cookie(self):\n-        return Cookie(max_age=LIFETIME)\n+        # The browser counts in seconds, as the store does.\n+        return Cookie(max_age=LIFETIME_DAYS * 86400)" },
     { path: "tests/test_session.py", added: 12, removed: 0, patch: "@@ -40,3 +40,8 @@\n+def test_a_session_outlives_its_first_hour(clock):\n+    session = Session(\"sam\")\n+    clock.forward(hours=2)\n+    assert session.alive()" },
@@ -1686,6 +1702,66 @@
       { wait: 200, check: "a settled job still opens", fn: () => panel("h2").textContent === "Login bug" },
     ] },
     // A merge and an answer, from the click to the server's word on them.
+    // ------------------------------------------------ being kept posted (vision/posted.py)
+    conductorposted: { size: "1440,900", ...withConductor({ conductor: AT_WORK(), history: { ...HISTORY, co: ONGOING() } }), steps: [
+      { wait: 500, check: "a job has its card where it was started, with what it is on and for how long", fn: () => cardOf("job:co/w3").classList.contains("live") && cardOf("job:co/w3").textContent === "Budget: Import bank statements31 minRunning the tests again" && !!cardOf("job:co/w3").querySelector(".cond-ring") },
+      { check: "what they said stands below, each job's under its name", fn: () => [...document.querySelectorAll(".posted-name")].map((n) => n.textContent).join("|") === "Budget: Import bank statements|Notes: Weekly reminders|Budget: Import bank statements" },
+      { check: "the newest few of it", fn: () => postedLines().length === 4 && postedLines()[0].startsWith("2 tests failed") && document.querySelector(".posted-more").textContent === "2 earlier" },
+      { frame: { type: "note", chat: "co", text: "Budget, Import bank statements: All 31 tests pass.", update: IMPORTS("All 31 tests pass.", 0) } },
+      { wait: 200, check: "one that comes joins them", fn: () => document.querySelectorAll("#transcript .posted").length === 1 && postedLines().length === 4 && postedLines()[3] === "All 31 tests pass." && document.querySelector(".posted-more").textContent === "3 earlier" },
+      { frame: { type: "note", chat: "co", text: "Budget, Import bank statements: All 31 tests pass.", update: IMPORTS("All 31 tests pass.", 0) } },
+      { wait: 150, check: "once, though it is told twice", fn: () => postedLines().filter((t) => t === "All 31 tests pass.").length === 1 },
+      { check: "and notifies nobody", fn: () => !window.__notified.length },
+      { frame: AT_WORK({ line: "Writing down how it works" }) },
+      { wait: 150, check: "the card goes on with it, the other as it was", fn: () => cardOf("job:co/w3").querySelector(".cond-how").textContent === "Writing down how it works" && cardOf("job:co/w4").querySelector(".cond-how").textContent === "Reading the calendar code" },
+      { wait: 400 },
+    ] },
+    conductorpostedall: { size: "940,900", ...withConductor({ conductor: AT_WORK(), history: { ...HISTORY, co: ONGOING() } }), steps: [
+      { wait: 500, click: ".posted-more" },
+      { wait: 100, check: "the earlier ones open", fn: () => postedLines().length === 6 && postedLines()[0].startsWith("The bank writes") && document.querySelector(".posted-more").textContent === "Show fewer" },
+      { frame: { type: "note", chat: "co", text: "x", update: IMPORTS("All 31 tests pass.", 0) } },
+      { wait: 150, check: "and stay so as more comes", fn: () => postedLines().length === 7 },
+      { run: () => document.querySelectorAll(".posted-name")[1].click() },
+      { wait: 400, check: "a job's name leads to what it is doing", fn: () => visible("#activity") && panel(".act-title, h3, .act-page")?.textContent.includes("Weekly reminders") },
+    ] },
+    conductorpostedover: { size: "1440,900", ...withConductor({ conductor: STAND({ needs: [LOGIN()], working: [], done: ENDED() }), history: { ...HISTORY, co: [
+      { role: "user", text: "Fix the login bug on the website, and export my notes to PDF." },
+      { role: "assistant", text: "On it.", duration_ms: 5200, cards: [STARTED(LOGIN({ settled: "Finished after 14 minutes" })), STARTED(JOB("w7", "Notes", "Export to PDF", "stopped", "Stopped", { settled: "Stopped after 3 minutes" }))] },
+      POSTS([POST("w1", "Website", "Login bug", "Found the cause: a session lasts an hour where it should last 30 days.", 12), POST("w1", "Website", "Login bug", "It lasts 30 days now, and a test makes sure of it.", 6)]),
+      { role: "note", text: "Login bug reported back" },
+      { role: "assistant", text: "The login bug is fixed and ready for you.", duration_ms: 21000, cards: [LOGIN()] },
+    ] } }), steps: [
+      { wait: 500, check: "a job that is over says how it went where it was started", fn: () => [...document.querySelectorAll(".cond-card:not(.open) .cond-line")].map((l) => l.textContent).join("|") === "Website: Login bugFinished after 14 minutes|Notes: Export to PDFStopped after 3 minutes" },
+      { check: "and what there is to do about it is under the report", fn: () => document.querySelectorAll(".cond-card.open").length === 1 && buttonsIn(cardOf("job:co/w1")) === "Merge,See the changes,Not yet" },
+      { check: "two lines need no folding", fn: () => postedLines().length === 2 && !document.querySelector(".posted-more") },
+    ] },
+    conductorpostedduring: { size: "940,700", ...withConductor({ conductor: AT_WORK(), history: { ...HISTORY, co: ONGOING({}, NEWS().slice(0, 2)) } }), steps: [
+      { wait: 500, frame: { type: "start", chat: "co", text: "What's the capital of Peru?" } },
+      { frame: { type: "delta", chat: "co", text: "It is " } },
+      { wait: 300, frame: { type: "note", chat: "co", text: "x", update: IMPORTS("2 tests failed: entries came in twice.", 1) } },
+      { wait: 150, check: "one that comes during a reply stands after it", fn: () => [...document.querySelectorAll("#transcript > .msg")].slice(-3).map((n) => n.className.split(" ")[1]).join() === "user,assistant,note" && postedLines().length === 3 },
+      { frame: { type: "delta", chat: "co", text: "Lima." } },
+      { wait: 400, check: "and the reply goes on above", fn: () => [...document.querySelectorAll("#transcript > .msg.assistant")].at(-1).textContent.includes("It is Lima.") },
+      // The connection drops and is back: the history has what came meanwhile, though not the running reply.
+      { run: () => { const h = sceneNow().history; h.co = [...h.co, { ...POSTS([IMPORTS("2 tests failed: entries came in twice.", 1), IMPORTS("Entries are told apart now.", 0)]), late: true }]; } },
+      { frame: { type: "hello", name: "studio", protocol: 1, conductor: AT_WORK(), chats: [CO({ busy: true, user_text: "What's the capital of Peru?", partial: "It is Lima." }), ...CHATS] } },
+      { wait: 400, check: "fetched during that reply, they still stand after it", fn: () => [...document.querySelectorAll("#transcript > .msg")].slice(-3).map((n) => n.className.split(" ")[1]).join() === "user,assistant,note" && postedLines().length === 4 },
+      { run: () => { const h = sceneNow().history; h.co = [...h.co.slice(0, -1), { role: "user", text: "What's the capital of Peru?" }, { role: "assistant", text: "It is Lima.", duration_ms: 2100 }, POSTS(h.co.at(-1).updates)]; } },
+      { frame: { type: "done", chat: "co", text: "It is Lima.", duration_ms: 2100 } },
+      { wait: 400, check: "where the history has it too, once", fn: () => [...document.querySelectorAll("#transcript > .msg")].slice(-3).map((n) => n.className.split(" ")[1]).join() === "user,assistant,note" && postedLines().join("|").endsWith("2 tests failed: entries came in twice.|Entries are told apart now.") && postedLines().length === 4 },
+    ] },
+    conductorupdates: { size: "1100,800", ...withConductor({ conductor: { ...AT_WORK(), updates: "points" } }), http: CO_HTTP({ "POST conductor/updates": (_, { level }) => { const c = { ...AT_WORK(), updates: level }; sceneNow().http["GET conductor"] = c; setTimeout(() => window.__frame(c), 50); return { level }; } }), steps: [
+      { wait: 400, click: "[data-action=settings]" }, { wait: 100, click: ".set-nav-item[data-page=general]" },
+      { wait: 150, check: "how much to hear of a job is a setting, as it is now", fn: () => document.querySelector(".set-updates .on").textContent === "Turning points" },
+      { run: () => [...document.querySelectorAll(".set-updates button")].find((b) => b.textContent === "Everything").click() },
+      { wait: 400, check: "it is the computer's to keep", fn: () => postsTo("conductor/updates")[0]?.body.level === "all" && document.querySelector(".set-updates .on").textContent === "Everything" && document.querySelector(".set-updates").closest(".set-row").textContent.includes("Every step of a job") },
+      { frame: { ...AT_WORK(), updates: "end" } },
+      { wait: 200, check: "set on the phone meanwhile, it follows", fn: () => document.querySelector(".set-updates .on").textContent === "Only the end" },
+      { frame: AT_WORK() },
+      { wait: 200, check: "a Vision from before it has no such setting", fn: () => !document.querySelector(".set-updates") },
+      { frame: { ...AT_WORK(), updates: "points" } },
+      { wait: 200 },
+    ] },
     conductormerged: { size: "1440,900", ...withConductor(), http: CO_HTTP({ "POST chats/co/agents/w1/merge": soon(FIXED({ state: "finished", merged: true, to_merge: false }), 100), "POST conductor/questions/q1/answer": soon({ id: "q1", state: "answered" }, 100) }), steps: [
       { wait: 500, run: () => { cardOf("job:co/w1").querySelector(".go").focus(); cardOf("job:co/w1").querySelector(".go").click(); } },
       { wait: 400, check: "merged: the card is a line at once", fn: () => !cardOf("job:co/w1").classList.contains("open") && cardOf("job:co/w1").textContent.endsWith("Merged") },

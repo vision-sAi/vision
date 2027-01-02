@@ -15,7 +15,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::{Link, Pairing};
+use crate::{proven, Link, Pairing};
 
 /// The previews carried here: a preview's id, the port on this computer that answers for it, and its listener.
 #[derive(Default)]
@@ -39,10 +39,13 @@ fn is_id(id: &str) -> bool {
 
 /// One connection of the frame's, carried to the preview until either end hangs up.
 async fn carry(mut stream: TcpStream, pairing: Pairing, id: String) {
-    let Ok(mut request) = tunnel_url(&pairing.url, &id).into_client_request() else { return };
+    // The key goes only to what has proved it is that computer, over its own HTTPS port (proven.rs).
+    let Ok(base) = proven::route(&pairing.url, &pairing.token).await else { return };
+    let Ok(mut request) = tunnel_url(&base, &id).into_client_request() else { return };
     let Ok(key) = format!("Bearer {}", pairing.token).parse() else { return };
     request.headers_mut().insert("Authorization", key);
-    let Ok(Ok((socket, _))) = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(request)).await else { return };
+    let secure = Some(tokio_tungstenite::Connector::Rustls(proven::tls_config()));
+    let Ok(Ok((socket, _))) = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async_tls_with_config(request, None, false, secure)).await else { return };
     let (mut sink, mut far) = socket.split();
     let (mut read, mut write) = stream.split();
     let up = async {

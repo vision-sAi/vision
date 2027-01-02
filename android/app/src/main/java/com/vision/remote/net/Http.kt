@@ -35,6 +35,9 @@ class Http {
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .followSslRedirects(false)  // an https address never turns into an http one on the way
+        .addInterceptor(Proven)     // …and the key goes to an http one only once it has proved it is the paired computer,
+        .sslSocketFactory(Proven.sockets, Proven.trust)  // and then to that computer's own HTTPS port, whose self-made
+        .hostnameVerifier(Proven.names)                  // certificate is taken by the fingerprint it signed
         .build()
 
     /** A video is digested before the computer answers, so an upload waits longer. */

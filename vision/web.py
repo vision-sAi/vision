@@ -12,7 +12,6 @@ import json
 import os
 import re
 import secrets
-import tempfile
 import time
 from collections import deque
 from pathlib import Path
@@ -24,7 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 
 from vision import __version__
-from vision.config import CONFIG_DIR
+from vision.config import CONFIG_DIR, write_private  # noqa: F401  (write_private: also asked for from here)
 
 COOKIE = "vision_web_session"
 SESSION_SECONDS = 30 * 24 * 3600
@@ -45,18 +44,6 @@ SECURITY = {
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
-
-
-def write_private(path: Path, value: str) -> None:
-    """Replace credentials atomically, without ever creating a world-readable temporary file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(value)
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
 
 
 def normalize(address: str) -> str:
@@ -252,7 +239,9 @@ class Gateway:
             entry["open"] += 1
             tasks: list = []
             try:
-                async with connect(url, additional_headers=headers, proxy=None, open_timeout=10, max_size=None, compression=None) as far:
+                # The key goes only to what has proved it is that computer (proven.py), asked for each connection.
+                dial, _, secure = await way(url, computer["token"])
+                async with connect(dial, additional_headers=headers, ssl=secure, proxy=None, open_timeout=10, max_size=None, compression=None) as far:
                     async def up() -> None:
                         while data := await reader.read(64 * 1024):
                             await far.send(data)
@@ -288,6 +277,21 @@ class Gateway:
         clients = list(self.sockets.get(session, ())) if session else [ws for clients in self.sockets.values() for ws in clients]
         for ws in clients:
             await hang_up(ws, 4401, "Signed out")
+
+
+async def way(url: str, token: str, who: str = "1"):
+    """Where a saved computer's key really goes (proven.py): an http address is used only once what answers there has
+    proved it is that computer, and then over its own HTTPS port. (url, what httpx takes as `verify`, its ssl context)."""
+    from vision import proven
+
+    try:
+        found = await asyncio.to_thread(proven.route, url, token)
+    except OSError:
+        raise HTTPException(502, "Couldn't reach that computer. Check its connection and try again.", headers={"X-Vision-Unreached": who}) from None
+    if found is None:
+        raise HTTPException(502, "What answers at that address didn't prove it is that computer, so its key wasn't sent.",
+                            headers={"X-Vision-Unreached": who})
+    return found.url, found.verify, found.ssl
 
 
 def mount(app: FastAPI, gateway: Gateway) -> None:
@@ -365,8 +369,13 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
             raise HTTPException(400, "Give it the computer's pairing key.")
         for url in addresses:
             try:
-                async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(10, connect=5)) as client:
-                    check = await client.get(url + "/health", headers={"Authorization": f"Bearer {token}"})
+                try:
+                    dial, verify, _ = await way(url, token)  # the key is shown only to what proves it already holds it
+                except HTTPException as refused:
+                    problem = HTTPException(refused.status_code, refused.detail)
+                    continue
+                async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(10, connect=5), verify=verify) as client:
+                    check = await client.get(dial + "/health", headers={"Authorization": f"Bearer {token}"})
                 if check.status_code == 401:
                     raise HTTPException(400, "That computer didn't accept the key.")
                 if check.is_success and isinstance(check.json(), dict) and check.json().get("type") == "health":
@@ -415,10 +424,12 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
 
     async def ask(computer: dict, who: str, method: str, path: str, body: dict | None = None) -> dict:
         """What a computer answers. Its no is passed on; where none came, the error says from whom (`who`)."""
+        local = computer["id"] == "local"
+        dial, verify, _ = (computer["url"], True, None) if local else await way(computer["url"], computer["token"], who)
         try:
-            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(ANSWER_S, connect=10),
-                                         transport=httpx.ASGITransport(app=app) if computer["id"] == "local" else None) as client:
-                answer = await client.request(method, f"{computer['url']}/{path}", json=body, headers={"Authorization": f"Bearer {computer['token']}"})
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(ANSWER_S, connect=10), verify=verify,
+                                         transport=httpx.ASGITransport(app=app) if local else None) as client:
+                answer = await client.request(method, f"{dial}/{path}", json=body, headers={"Authorization": f"Bearer {computer['token']}"})
                 said = answer.json() if answer.content else {}
         except (httpx.HTTPError, OSError, ValueError):
             raise HTTPException(502, "Couldn't reach that computer. Check its connection and try again.", headers={"X-Vision-Unreached": who}) from None
@@ -463,10 +474,11 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
             if header in request.headers:
                 headers[header] = request.headers[header]
         wait = MERGE_S if request.method == "POST" and path.endswith("/merge") else ANSWER_S
-        client = httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(wait, connect=10),
+        dial, verify, _ = (computer["url"], True, None) if ident == "local" else await way(computer["url"], computer["token"])
+        client = httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(wait, connect=10), verify=verify,
                                    transport=httpx.ASGITransport(app=app) if ident == "local" else None)
         try:
-            req = client.build_request(request.method, f"{computer['url']}/{path}", params=request.query_params.multi_items(),
+            req = client.build_request(request.method, f"{dial}/{path}", params=request.query_params.multi_items(),
                                        headers=headers, content=request.stream())
             upstream = await client.send(req, stream=True)
         except (httpx.HTTPError, OSError):
@@ -522,7 +534,14 @@ def mount(app: FastAPI, gateway: Gateway) -> None:
             from websockets.exceptions import ConnectionClosed
 
             url = computer["url"].replace("https://", "wss://", 1).replace("http://", "ws://", 1) + "/ws"
-            async with connect(url, additional_headers={"Authorization": f"Bearer {computer['token']}"},
+            secure = None
+            if ident != "local":
+                try:
+                    url, _, secure = await way(url, computer["token"])
+                except HTTPException:
+                    await hang_up(ws, 1013, "Computer unavailable")
+                    return
+            async with connect(url, additional_headers={"Authorization": f"Bearer {computer['token']}"}, ssl=secure,
                                proxy=None, open_timeout=10, max_size=32 * 1024 * 1024) as upstream:
                 async def send():
                     while True:

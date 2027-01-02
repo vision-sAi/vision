@@ -934,6 +934,7 @@ class ProjectThreads:
                                        "Never return needs_input: decide, or skip it and say so."])
 
     def _hooks(self, thread: dict) -> dict:
+        from vision import posted
         from vision.models import model_label
         from vision.supervisor import progress_label
         from vision.worklog import call_of, words_of
@@ -962,12 +963,14 @@ class ProjectThreads:
                 calls = [*calls[-19:], now]
             else:
                 calls[at] = now
-            said, words = words_of(words), ""
+            (updates, rest), words = posted.split(words), ""
+            said = words_of(rest)
             activity = progress_label(label, call).split(" is ", 1)[-1].rstrip("…")
             steps = t.get("steps") or []
             if steps[-1:] != [activity]:
                 steps = [*steps[-19:], activity]
             t = self.store.update(tid, activity=activity, steps=steps, calls=calls, said=said or t.get("said") or "",
+                                  **({"updates": posted.kept(t, updates)} if updates else {}),
                                   tools=int(t.get("tools") or 0) + (at is None), **self._live_tokens(t))
             self._changed(t)
             if t.get("worktree") and time.monotonic() - last_check > 30:

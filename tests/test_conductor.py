@@ -1756,10 +1756,10 @@ class EverythingTests(_Conducts):
             await asyncio.sleep(0.15)
             self.assertEqual(len(frames()), 2)
             self.assertEqual(frames()[-1], hub.hello()["conductor"])
-            self.assertEqual(set(frames()[-1]), {"type", "chat", "counts", "needs", "working", "background", "done", "home", "computers"})
+            self.assertEqual(set(frames()[-1]), {"type", "chat", "updates", "counts", "needs", "working", "background", "done", "home", "computers"})
             self.assertEqual(set(frames()[-1]["needs"][0]), {
                 "id", "kind", "place", "title", "state", "line", "chat", "chat_title", "agent", "mine", "began", "at", "next", "model", "files", "text", "options",
-                "later", "settled", "machine", "computer", "away"})
+                "later", "settled", "since", "machine", "computer", "away"})
         self.run_async(go())
 
     def test_the_projects_the_chats_work_in_are_known(self):
@@ -1944,6 +1944,12 @@ class CommandTests(unittest.TestCase):
             (["decide", "Dates", "in", "full", "--place", "Website"], {"id": "d1", "place": "Website"}, "/conductor/decisions",
              {"text": "Dates in full", "place": "Website", "by": "c1"}, "kept d1 for Website"),
             (["forget", "d1"], {"id": "d1"}, "/conductor/forget", {"id": "d1", "by": "c1"}, "forgot d1"),
+            (["updates"], {"updates": "points"}, "/conductor", None, "turning points"),
+            (["updates", "only", "the", "end"], {"level": "end"}, "/conductor/updates", {"level": "only the end", "job": "", "by": "c1"}, "only the end"),
+            (["updates", "everything", "--job", "ab12"], {"level": "all", "job": "ab12", "title": "Menu"}, "/conductor/updates",
+             {"level": "everything", "job": "ab12", "by": "c1"}, "Menu: every step"),
+            (["updates", "usual", "--job", "ab12"], {"level": "points", "job": "ab12", "title": "Menu"}, "/conductor/updates",
+             {"level": "", "job": "ab12", "by": "c1"}, "Menu: turning points"),
             (["ask", "Blue or green?", "--option", "Blue | calm", "-o", "Green", "--job", "ab12"], q, "/conductor/questions",
              {"text": "Blue or green?", "options": [{"label": "Blue", "detail": "calm"}, {"label": "Green", "detail": ""}], "job": "ab12", "place": "", "by": "c1"}, "asked q1"),
             (["answered", "q1", "blue", "please"], q, "/conductor/questions/q1/answered", {"text": "blue please", "by": "c1"}, "vision agent --continue ab12"),

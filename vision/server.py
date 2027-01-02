@@ -63,7 +63,10 @@ a phone → machine frame without one goes to the most recently active chat.
                      (`flow`: the workflow it belongs to, whose id `stop_agent` takes to stop the lot; `replaced`: it was cut off
                      and that workflow has been resumed since)
                    audio {seq, wav} (base64 WAV per sentence) · audio_end
-                   question {questions} · done {text, error, session_id, duration_ms} · note {text}
+                   question {questions} · done {text, error, session_id, duration_ms} · note {text, update?}
+                     (`update`: {agent, chat, place, title, text, at, kind}, how a job of Conductor's goes (posted.py). GET /history
+                     has those that came one after the other as one {role: "note", text, updates: [...]} row, with `late` while it
+                     belongs after the reply that is under way)
                    error {text} · toast {text} (to the asker only; a scheduled run toasts everyone) · pong
                    voice_setup {state, step, detail, elapsed_s, fetched, error} while an app's Set up voice runs (voicesetup.py)
                    server_update {state, detail, error} while an app's Update runs (selfupdate.Upgrade)
@@ -376,6 +379,35 @@ def image_path_allowed(path: Path) -> bool:
     return any(path.is_relative_to(root.resolve()) for root in roots)
 
 
+# What GET /file never hands over, wherever it is: the things that sign in as the user. /file is what the browser app
+# downloads through, and a browser's session is meant to be worth less than the computer's key (web.py).
+SECRET_FOLDERS = (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", ".config/gh", ".config/gcloud",
+                  ".config/op", "AppData/Roaming/gcloud", "AppData/Local/Microsoft/Credentials", "AppData/Roaming/Microsoft/Credentials",
+                  "AppData/Roaming/Microsoft/Protect", "Library/Keychains")
+SECRET_NAMES = (".credentials.json", "auth.json", "accounts.json", "push_devices.json", "push_held.json", "devices.json", "remote_token",
+                "web_token", "computers.json", ".netrc", "_netrc", ".git-credentials", ".npmrc",
+                ".pypirc", "keystore.properties", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "login data", "cookies", "key4.db", "logins.json")
+SECRET_ENDINGS = (".p8", ".p12", ".pfx", ".pem", ".key", ".jks", ".keystore", ".kdbx", ".ppk", ".ovpn")
+
+
+def secret_file(path: Path) -> bool:
+    """Whether `path` (resolved) is a credential: a login a CLI keeps, a key file, a `.env`, Vision's own config and
+    accounts, the folders SSH, cloud tools and the system keep theirs in."""
+    from vision.config import DATA_DIR
+
+    name = path.name.lower()
+    if name in SECRET_NAMES or name.endswith(SECRET_ENDINGS) or name == ".env" or name.startswith(".env.") or name.endswith(".env"):
+        return True
+    own = (CONFIG_DIR, DATA_DIR / "accounts", DATA_DIR / "conductor", *(Path.home() / folder for folder in SECRET_FOLDERS))
+    for folder in own:
+        try:
+            if path.is_relative_to(folder.resolve()):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def clock(seconds: float) -> str:
     s = int(round(seconds or 0))
     return f"{s // 60}:{s % 60:02d}"
@@ -621,10 +653,20 @@ def load_token(regenerate: bool = False) -> str:
         except OSError:
             pass
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    from vision.config import write_private
+
     tok = secrets.token_urlsafe(24)
-    TOKEN_FILE.write_text(tok + "\n", encoding="utf-8")
-    TOKEN_FILE.chmod(0o600)
+    write_private(TOKEN_FILE, tok + "\n")  # private from its first byte, never readable for a moment first
     return tok
+
+
+def prove_answer(token: str, nonce: str) -> str:
+    """What POST /prove answers: HMAC-SHA256 of "vision prove\\n" + nonce under the pairing key, in hex. The apps
+    work out the same (Proven in the iPhone app) and send their key to an http:// address only when it matches."""
+    import hashlib
+    import hmac
+
+    return hmac.new(token.encode(), b"vision prove\n" + nonce.encode(), hashlib.sha256).hexdigest()
 
 
 def bearer_token(headers) -> str | None:
@@ -882,6 +924,7 @@ class Chat:
         # A remote transcript includes typed and spoken turns, never the private worker's JSON.
         # Kept for the lifetime of the chat so reconnecting phones recover voice-only turns too.
         self._transcript: list[dict] | None = None
+        self._late: list[dict] | None = None  # rows that came while a turn is under way (posted): they stand after its own
         self.history_id = secrets.token_hex(12)
         # This turn's subagent rows as agent frames (with `at`, where in the reply each started): in the
         # summary while busy, so a phone that (re)connects mid-turn rebuilds them with their real timers.
@@ -1053,6 +1096,20 @@ class Chat:
             self._transcript.append({"role": "note", "text": text, **extra})
         self.updated = time.time()
         self.post({"type": "note", "text": text, **extra})
+
+    def posted(self, update: dict) -> None:
+        """How a job of Conductor's goes (posted.py): a row of /history, which a restart brings back, and a `note` frame with the
+        `update`. No model runs and no phone is notified. One that comes during a reply stands after it."""
+        from vision.posted import add, line_of
+
+        self.history()
+        with self._lock:
+            if self.closed:
+                return
+            add(self._transcript if self._late is None else self._late, update)
+            if self.journal:
+                self.journal.append("posted", update=update)
+        self.post({"type": "note", "text": line_of(update), "update": update})
 
     # -- checkpoints: what each turn changed in the chat's folder, for /diff, /undo and /rewind once resumed in a terminal
 
@@ -1232,6 +1289,12 @@ class Chat:
         self._previews_in = False
         self.history_id = secrets.token_hex(12)
 
+    def _keep_late(self) -> None:
+        """The rows that came while a turn was under way join the transcript, as that is over. Call with `_lock` held."""
+        late, self._late = self._late, None
+        if late:
+            self._transcript = [*(self._transcript or []), *late]
+
     def history(self, limit: int = 60) -> list[dict]:
         from vision.sessions import session_history
 
@@ -1248,7 +1311,7 @@ class Chat:
             if not self.title:
                 first = next((m["text"] for m in self._transcript if m.get("role") == "user" and m.get("text")), "")
                 self.title = _title_from(first)
-            rows = list(self._transcript[-max(1, min(limit, 200)):])
+            rows = [*self._transcript, *({**r, "late": True} for r in self._late or [])][-max(1, min(limit, 200)):]
         if self.project and any(r.get("role") == "checkin" for r in rows):
             from vision.projects import CHECKIN_NOTE
 
@@ -2287,6 +2350,8 @@ class Chat:
                     return
                 text, speak, voice, talk, push_title = self._pending.popleft()
         finally:
+            with self._lock:
+                self._keep_late()  # (one that broke off left them)
             self.busy = self._over = False
             self.user_text = ""  # (busy for another reason later, a switch of model, isn't that turn still running: runs_task)
             if self._turn_task is asyncio.current_task():
@@ -2407,6 +2472,9 @@ class Chat:
         if not self.title:
             self.title = _title_from(wanted or (note.split(": ", 1)[-1] if standing else text))
         await loop.run_in_executor(None, self.history)  # seed from the typed session before it advances
+        with self._lock:
+            self._keep_late()
+            self._late = []
         if self.journal:
             if not self._journal_has_base:
                 self.journal.append("base", history=self._transcript or [])
@@ -2602,6 +2670,7 @@ class Chat:
             if self._transcript is None:
                 self._transcript = []
             self._transcript.extend(entries)
+            self._keep_late()
             self._transcript = self._transcript[-200:]
         _record_agents(self.brain.provider, session_id or self.brain.session_id, entries)
         if self._turn_cp is not None or self._recorder is not None:
@@ -3131,6 +3200,7 @@ class Hub:
         self.follow_defaults = follow_defaults
         self.journal_enabled = journal_enabled
         self.token = token
+        self.tls: dict | None = None  # {port, pin}: the same server over HTTPS, when `serve` opened that port (secure_listener)
         self.log = log
         self.clients: set = set()
         self.phones: set = set()  # the clients that are the app, not a terminal following a chat (/health counts them)
@@ -3895,6 +3965,32 @@ class Hub:
             except Exception as e:  # noqa: BLE001
                 self.log(f"waiting chats not pushed: {e}")
 
+    def ask_shortcut(self, cid: str, shortcut: str) -> bool:
+        """Put the Yes / No about running `shortcut` on the phone to the user, in the chat that asked (else the one
+        last at work), and note a yes (phoneactions.approve). Not waited for: the model is told it is being asked.
+        False when no chat could show it (none open, or one already showing a form)."""
+        from vision.toolrules import ASK_QUESTION, YES_FOR_TURN
+
+        chat = self.chats.get(cid)
+        if chat is None:
+            chats = [c for c in self.chats.values() if getattr(c, "ask_user", None)]
+            chat = max(chats, key=lambda c: (bool(c.busy), getattr(c, "updated", 0) or 0), default=None)
+        if chat is None or not getattr(chat, "ask_user", None) or getattr(chat, "_question", None) is not None:
+            return False
+        question = {**ASK_QUESTION, "question": f"Run this? (a Shortcut on your phone needs your say-so)\n\nShortcut: {shortcut}"}
+
+        async def go() -> None:
+            answers = await chat.ask_user([question])
+            said = next(iter((answers or {}).values()), "")
+            if said == YES_FOR_TURN:
+                self.phone_actions.approve(shortcut, for_turn_of=chat)
+            elif said == "Yes":
+                self.phone_actions.approve(shortcut)
+            self.log(f"chat {chat.id[:4]}: Shortcut {shortcut!r} {'approved' if said in ('Yes', YES_FOR_TURN) else 'not approved'}")
+
+        asyncio.ensure_future(go())
+        return True
+
     def answer_ask(self, cid: str, token: str, decision: str, choice: str = "") -> str:
         """A button's answer to a chat's Yes / No form: `decision` allow | turn | deny; or to a question of its own, one of
         whose options is `choice`. Returns the answer given.
@@ -4123,7 +4219,45 @@ class Hub:
 
     # -- auth
     def authorized(self, token: str | None) -> bool:
-        return bool(token) and secrets.compare_digest(token, self.token)
+        """The computer's own pairing key, or the key of a device that was given one (devices.py)."""
+        if not token:
+            return False
+        if secrets.compare_digest(token.encode(), self.token.encode()):
+            return True
+        from vision import devices
+
+        dev = devices.holder(token)
+        if dev is None:
+            return False
+        devices.seen(dev["id"])
+        return True
+
+    def proving_key(self, tagged: str = "") -> str:
+        """What POST /prove signs with: the key the app says it holds (by its tag), else the pairing key."""
+        from vision import devices
+
+        if not tagged:
+            return self.token
+        # …a device's own, or the one the Conductor of another computer was given to work here with (computers.Helping.grant)
+        helping = getattr(getattr(self, "conductor", None), "helping", None)
+        link = str((getattr(helping, "home", None) or {}).get("key") or "")
+        if link and secrets.compare_digest(devices.tag(link), tagged):
+            return link
+        return devices.key_tagged(tagged) or self.token
+
+    async def revoke_device(self, ident: str) -> bool:
+        """Take a device's key away and hang up on it."""
+        from vision import devices
+
+        gone = next((d["id"] for d in devices.listing() if d["id"] == ident or str(d.get("name", "")).casefold().startswith(ident.casefold())), "")
+        if not gone or not devices.remove(gone):
+            return False
+        for ws in list(self.clients):
+            if getattr(getattr(ws, "state", None), "device", "") == gone:
+                with contextlib.suppress(Exception):
+                    await ws.close(code=4401, reason="bad token")
+        self.log(f"device {gone}: its key was taken away")
+        return True
 
     # -- models (lazy, thread-safe)
     def speaker(self) -> Speaker:
@@ -4402,6 +4536,8 @@ class Hub:
             "threads_live": self.live and self.live.last,  # the Lock Screen card as it stands; None before there was one
             "name": machine_name(),
             "machine": machine_id(),  # this install's id: a phone paired with several computers tells them apart by it
+            "devices": True,  # POST /devices: an app asks for a key of its own and keeps that, not the pairing key
+            "prove": True,  # POST /prove: an app that has heard this over HTTPS never again trusts an address that can't prove itself
             "continue": True,  # POST /chats/continue and /chats/{id}/note: an app offers Continue on… only then
             "shell": True,  # runs the phone's shell-mode commands (`shell` frames): the app offers `!` only then
             "read_aloud": True,  # POST /speak/pieces: the app puts a read-aloud button under a reply only then
@@ -6105,6 +6241,49 @@ def create_app(hub: Hub) -> FastAPI:
         hub.update_cli(provider)
         return {"ok": True}
 
+    @app.post("/prove")
+    async def prove(body: dict) -> dict:
+        """Proof that this is the computer an app was paired with, asked for before the app sends its key over an
+        address that isn't HTTPS: {nonce} → {proof}, the nonce signed with the pairing key (prove_answer). The one
+        route that takes no key, since the point is to be asked by an app that won't give it yet. On a Wi-Fi that
+        isn't the computer's own, whatever has its address there can't answer, so the key is never sent to it.
+        What is learnt from asking is nothing: the proof of a nonce says nothing of the key or of any other nonce.
+        With it comes where this server answers over HTTPS and its certificate's fingerprint (`tls`), and that signed too
+        (`tls_proof`, tls.signed): the app goes there, and the key never crosses plain http."""
+        nonce = body.get("nonce")
+        if not isinstance(nonce, str) or not 16 <= len(nonce) <= 128 or not nonce.isascii():
+            raise HTTPException(status_code=400, detail="nonce must be 16 to 128 characters")
+        from vision import tls
+
+        secure = getattr(hub, "tls", None)  # {port, pin}: the same server over HTTPS (serve), which the app then uses
+        key = hub.proving_key(str(body.get("key") or "")[:64]) if hasattr(hub, "proving_key") else hub.token  # `key`: the tag of the app's own
+        return {"proof": prove_answer(key, nonce), **({"tls": secure} if secure else {}), "tls_proof": tls.signed(key, nonce, secure)}
+
+    @app.post("/devices", dependencies=[Depends(bearer)])
+    async def device_add(body: dict) -> dict:
+        """A key of its own for the app that asks ({name, kind?}), which then keeps that and not the pairing key:
+        {id, name, key}. The key is said this once."""
+        from vision import devices
+
+        dev = await asyncio.to_thread(devices.add, str(body.get("name") or ""), str(body.get("kind") or ""))
+        hub.log(f"device {dev['id']}: {dev['name']} has a key of its own")
+        return {"id": dev["id"], "name": dev["name"], "key": dev["key"]}
+
+    @app.get("/devices", dependencies=[Depends(bearer)])
+    async def device_list(request: Request) -> dict:
+        """The devices that hold a key of their own: {devices: [{id, name, kind, made, seen, here}]} (`here`: the one asking)."""
+        from vision import devices
+
+        mine = (devices.holder(bearer_token(request.headers)) or {}).get("id")
+        return {"devices": [{**d, "here": d["id"] == mine} for d in await asyncio.to_thread(devices.listing)]}
+
+    @app.delete("/devices/{ident}", dependencies=[Depends(bearer)])
+    async def device_remove(ident: str) -> dict:
+        """Take a device's key away (by its id, or the start of its name): it is hung up on and has to pair again."""
+        if not await hub.revoke_device(ident):
+            raise HTTPException(status_code=404, detail="no such device")
+        return {"ok": True}
+
     @app.get("/health", dependencies=[Depends(bearer)])
     async def health() -> dict:
         h = hub.hello()
@@ -6334,6 +6513,13 @@ def create_app(hub: Hub) -> FastAPI:
         c = conductor_or_404()
         by_conductor(body)
         return await conductor_call(c.later, str(body.get("id") or ""), body.get("on") is not False)
+
+    @app.post("/conductor/updates", dependencies=[Depends(bearer)])
+    async def conductor_updates(body: dict) -> dict:
+        """How much the user hears of work under way: {level: all | points | end, job?: for that one alone, "" takes it back}."""
+        c = conductor_or_404()
+        by_conductor(body)
+        return await conductor_call(c.set_updates, str(body.get("level") or ""), str(body.get("job") or ""))
 
     @app.post("/conductor/questions", dependencies=[Depends(bearer)])
     async def conductor_ask(body: dict) -> dict:
@@ -7244,11 +7430,27 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/phone/action", dependencies=[Depends(bearer)])
     async def phone_action(body: dict) -> dict:
         """`vision phone …`: {action, args, chat?}, done on the phone that chat is held on; answers once it has."""
-        from vision.phoneactions import ACTIONS, PhoneUnavailable
+        from vision.phoneactions import ACTIONS, PhoneUnavailable, shortcut_of
 
         action, args = str(body.get("action") or ""), body.get("args")
         if action not in ACTIONS or not isinstance(args, dict):
             raise HTTPException(status_code=400, detail=f"action is one of {', '.join(ACTIONS)}, with args")
+        # Checked here, where the model that asked can't reach: what is opened, and the user's yes to a Shortcut.
+        try:
+            shortcut = shortcut_of(action, args)
+        except ValueError as e:
+            hub.log(f"phone {action}: refused ({str(args.get('name'))[:60]})")
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        how = hub.cfg.phone.shortcuts if getattr(hub.cfg, "phone", None) else "ask"
+        if shortcut is not None and how != "allow" and not hub.phone_actions.approved(shortcut):
+            if how == "off":
+                raise HTTPException(status_code=403, detail="Running Shortcuts on the phone is switched off ([phone] shortcuts). Don't work around it.")
+            asked = hub.ask_shortcut(str(body.get("chat") or ""), shortcut)
+            hub.log(f"phone {action}: {shortcut!r} waits for the user's yes")
+            raise HTTPException(status_code=409, detail=f'Running the Shortcut "{shortcut}" on the phone needs the user\'s yes first. ' + (
+                "They are being asked in the chat now: say so, stop there, and run it again only after they say yes."
+                if asked else "Ask them in your reply, and run it again once a chat has shown them the question and they said yes.")
+                + " Don't work around it.")
         try:
             text = await hub.phone_actions.ask(action, args, str(body.get("chat") or ""))
         except PhoneUnavailable as e:
@@ -8057,12 +8259,12 @@ def create_app(hub: Hub) -> FastAPI:
     @app.get("/file", dependencies=[Depends(bearer)])
     async def download_file(path: str) -> FileResponse:
         """Any file a reply links to, for the browser app to download: the folders /image may read, never opened in the page.
-        Not Vision's own config folder: this computer's key and those of the computers the website knows are in it."""
+        Never a credential (secret_file): this computer's key, the accounts' logins and keys, SSH and cloud keys, a `.env`."""
         try:
             real = Path(path).expanduser().resolve(strict=True)
         except (OSError, RuntimeError):
             raise HTTPException(status_code=404, detail="no such file")
-        if not real.is_file() or not image_path_allowed(real) or real.is_relative_to(CONFIG_DIR.resolve()):
+        if not real.is_file() or not image_path_allowed(real) or secret_file(real):
             raise HTTPException(status_code=404, detail="no such file")
         return FileResponse(real, filename=real.name, media_type="application/octet-stream")
 
@@ -8126,6 +8328,9 @@ def create_app(hub: Hub) -> FastAPI:
             return
         if (far := helping()) is not None:
             await far.fresh()  # how Conductor's chat stands on its home, for hello
+        from vision import devices as _devices
+
+        websocket.state.device = (_devices.holder(token) or {}).get("id", "")  # whose key it is, for when that is taken away
         hub.clients.add(websocket)
         who = "terminal" if websocket.query_params.get("client") == "terminal" else "phone"
         # A terminal window following one chat (remote.py) says which, and its pid: one window per chat.
@@ -8522,6 +8727,65 @@ def watch_keys(hub: "Hub", on_clear, on_pair=lambda: None):
     return restore
 
 
+def secure_listener(hub, cfg: Config, info: dict, log=print):
+    """The second, HTTPS port (vision/tls.py), bound and noted on the hub as `tls` {port, pin} for POST /prove to tell
+    the apps: (socket, certificate, key), or None when there is none (switched off, bound to this computer only, no
+    `cryptography`, the port taken)."""
+    from vision import tls
+
+    port = int(getattr(cfg.remote, "tls_port", 0) or 0)
+    if not port or port == info["port"] or info["host"] in ("127.0.0.1", "localhost", "::1"):
+        return None  # nothing on the network reaches it: what is in front (Tailscale Serve, a tunnel) is the HTTPS
+    pin = tls.ensure(name=machine_name())
+    if not pin:
+        log("no HTTPS on the Wi-Fi: its certificate couldn't be made (the `serve` extra brings what it needs)")
+        return None
+    sock = tls.listen(info["host"], port)
+    if sock is None:
+        log(f"no HTTPS on the Wi-Fi: port {port} is taken ([remote] tls_port picks another)")
+        return None
+    hub.tls = {"port": port, "pin": pin}
+    return sock, tls.CERT, tls.KEY
+
+
+def serve_both(app, info: dict, sock, cert, key) -> None:
+    """The app on its plain port and, once that is up, the same app over HTTPS on `sock`. The plain one is the server
+    proper (its start-up, its signals); the other stops with it."""
+    import uvicorn
+
+    common = {"log_level": "warning", "ws_ping_interval": 20, "ws_ping_timeout": 20}
+    plain = uvicorn.Server(uvicorn.Config(app, host=info["host"], port=info["port"], **common))
+
+    class Beside(uvicorn.Server):
+        @contextmanager
+        def capture_signals(self):  # Ctrl-C is the plain server's to hear
+            yield
+
+    tls_server = Beside(uvicorn.Config(app, ssl_certfile=str(cert), ssl_keyfile=str(key), lifespan="off", **common))
+
+    async def both() -> None:
+        async def after() -> None:
+            while not plain.started and not plain.should_exit:
+                await asyncio.sleep(0.05)
+            if not plain.should_exit:
+                await tls_server.serve(sockets=[sock])
+
+        beside = asyncio.ensure_future(after())
+        try:
+            await plain.serve()
+        finally:
+            tls_server.should_exit = True
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.wait_for(beside, 5)
+
+    if hasattr(plain.config, "get_loop_factory"):  # the event loop uvicorn.run would have made
+        with asyncio.Runner(loop_factory=plain.config.get_loop_factory()) as runner:  # (asyncio.run takes one only from 3.12)
+            runner.run(both())
+    else:
+        plain.config.setup_event_loop()
+        asyncio.run(both())
+
+
 def serve(cfg: Config, brain, info: dict, log=print, follow_defaults: bool = True,
           open_initial: bool = False, on_clear=None, on_pair=None) -> None:
     import uvicorn
@@ -8556,8 +8820,13 @@ def serve(cfg: Config, brain, info: dict, log=print, follow_defaults: bool = Tru
         write_serve_descriptor(info["host"], info["port"])
     except OSError as e:
         log(f"terminals cannot find this server (serve.json): {e}")
+    app = create_app(hub)
+    secure = secure_listener(hub, cfg, info, log)
     try:
-        uvicorn.run(create_app(hub), host=info["host"], port=info["port"], log_level="warning", ws_ping_interval=20, ws_ping_timeout=20)
+        if secure is None:
+            uvicorn.run(app, host=info["host"], port=info["port"], log_level="warning", ws_ping_interval=20, ws_ping_timeout=20)
+        else:
+            serve_both(app, info, *secure)
     finally:
         restore_keys()
         remove_serve_descriptor()

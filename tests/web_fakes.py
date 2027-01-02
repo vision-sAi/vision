@@ -28,7 +28,7 @@ def peer(name: str, token: str) -> FastAPI:
         own = {"machine": name, "name": name, "home": True, "online": True, "trouble": "", "places": 1}
         working = [{"id": "job:conductor/w1", "kind": "job", "place": "Notes", "title": "Faster search", "state": "working", "line": "Timing it.", "chat": "conductor",
                     "agent": "w1", "mine": True, "began": time.time() - 90}] if app.state.job else []
-        return {"type": "conductor", "chat": "conductor", "counts": {"needs": 0, "working": len(working)}, "needs": [], "working": working, "background": [], "done": [],
+        return {"type": "conductor", "chat": "conductor", "updates": "points", "counts": {"needs": 0, "working": len(working)}, "needs": [], "working": working, "background": [], "done": [],
                 "home": {"machine": name, "name": name, "here": True, "online": True}, "computers": [own, *works_on] if works_on else []}
 
     def hello():
@@ -115,6 +115,10 @@ def peer(name: str, token: str) -> FastAPI:
             await tell({"type": "chat", "chat": "conductor", "title": "Conductor", "conductor": True, "pinned": True, "model": "test", "provider": "test", "mode": "auto",
                         "workdir": "/tmp/vision-web-test", "busy": False, "updated": 3, "crew": [{"id": "w1", "title": "Faster search", "state": "working", "updated": 1}]})
             await tell(conductor())
+            return {"ok": True}
+        if path == "__posted":
+            await tell({"type": "note", "chat": "conductor", "text": "Notes, Faster search: It answers in 20 ms now.",
+                        "update": {"agent": "w1", "chat": "conductor", "place": "Notes", "title": "Faster search", "text": "It answers in 20 ms now.", "at": time.time(), "kind": "point"}})
             return {"ok": True}
         if path == "chats/conductor/agents/w1": return {"id": "w1", "title": "Faster search", "state": "working", "task": "Make search answer as you type.", "updated": 1}
         if path == "chats/conductor/agents/w1/session":

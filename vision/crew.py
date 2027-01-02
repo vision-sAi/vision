@@ -286,6 +286,10 @@ class Crew(ProjectThreads):
                      "`changes` and `checks`: one short line each. `decisions` holds what the chat must know to go on (a choice you made, an "
                      "approach you ruled out and why). `artifacts` lists the absolute paths of files made for the user to look at.")
         lines += followed(thread)
+        if thread.get("may_ask") and followed(thread):  # one of Conductor's, whose chat says how it goes (posted.py)
+            from vision.posted import ASKED
+
+            lines.append(ASKED)
         return "AGENT\n" + "\n".join(lines)
 
     def _factory(self, thread: dict) -> Callable:
@@ -905,6 +909,7 @@ class Crews:
                 t = there.start({"task": task, "title": label, "folder": folder, "model": model, "effort": str(body.get("effort") or "").lower(),
                                  "edits": body.get("edits") is not False, "own": body.get("own") is not False, "named": bool(body.get("model"))})
                 chat.log(f"agent {t['id']} started {t['title']!r} on {there.name}")
+                conductor.began(t["id"])
                 return t
             body = {**body, "folder": folder}
         if provider != chat.brain.provider and (provider not in {p.name for p in providers.enabled(self.hub.cfg)} or not providers.ready(provider, self.hub.cfg)):
@@ -917,6 +922,7 @@ class Crews:
         chat.log(f"agent {t['id']} started {t['title']!r}" + (f" on {t['branch']}" if t.get("branch") else ""))
         if conductor:
             conductor.job_started(t)
+            conductor.began(t["id"])
         return t
 
     def _conductor(self, chat):
@@ -940,7 +946,10 @@ class Crews:
         """`by_chat`: in the words of the chat's model. A yes of its own allows an agent nothing: only one it passes on in a
         turn that is the user's."""
         t = self.find(chat, ref)
+        was_at_it, stopped = t["state"] == "working", float(((t.get("runs") or [{}])[-1]).get("at") or 0)
         t = self.hands(chat, t).tell(t["id"], text, users=not by_chat or chat.users_turn())
+        if by_chat and not was_at_it and (conductor := self._conductor(chat)):
+            conductor.began(t["id"], stopped)
         chat.log(f"agent {t['id']} told: {text.strip()[:80]}")
         return t
 

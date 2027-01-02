@@ -57,6 +57,8 @@ export interface SettingsHost {
   hasTray(): boolean;
   /** Whether this Vision has a Conductor. */
   conductor(): boolean;
+  /** How much it lets the user hear of work under way: "all", "points" or "end"; "" when this Vision can't. */
+  jobUpdates(): string;
   /** Ask how Conductor stands now, rather than wait to be told. */
   readConductor(): Promise<void>;
   applyAppearance(): void;
@@ -208,7 +210,9 @@ export function openLinking() {
 
 /** How Conductor stands changed, and where it works with it. */
 export function conductorChanged() {
-  if (isOpen()) linking.refresh();
+  if (!isOpen()) return;
+  linking.refresh();
+  general.conductorChanged();
 }
 
 /** An update of the computer's Vision, started from a page, went a step further. */

@@ -692,6 +692,13 @@ class Site:
 
     # ------------------------------------------------------------ a folder of files
     def _resolve(self, path: str) -> Path | None:
+        """The file at `path`. Never a credential lying in the folder (a `.env`, a key): as GET /file has it."""
+        from vision.server import secret_file  # (the server imports this module)
+
+        file = self._at(path)
+        return None if file is None or secret_file(file.resolve()) else file
+
+    def _at(self, path: str) -> Path | None:
         root = Path(self.preview.target)
         try:
             file = (root / unquote(path).lstrip("/")).resolve()

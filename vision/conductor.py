@@ -36,6 +36,7 @@ from pathlib import Path
 
 from vision.computers import Away, Computers, Helping, refused, slug_of
 from vision.config import DATA_DIR
+from vision.posted import Posted, level_of, minutes
 from vision.projects import users_own
 
 FOLDER = DATA_DIR / "conductor"
@@ -133,9 +134,12 @@ replaces the old one.
 - `vision conductor status` prints it all when the block says there is more.
 
 Staying quiet
-- The user is told when something is done, stuck or needs them, and only then. No progress reports, no "I'll let you know", no summary of what \
-they can see. What else waits for them or is at work stands in the app beside this chat: bring it up only when they ask, or when it bears on \
-what you are saying. Starting work takes one or two sentences.
+- Vision keeps the user posted while work is under way: a card under the reply that started a job shows what it is on, and what its agent says at \
+a turning point appears in this chat by itself. So don't tell of progress yourself, don't look in on a job for it, and no "I'll let you know". You \
+speak when something is done, stuck or needs them. What else waits for them or is at work stands in the app beside this chat: bring it up only \
+when they ask, or when it bears on what you are saying. Starting work takes one or two sentences.
+- How much they hear of work under way is theirs to say: `vision conductor updates everything` (each step), `points` (turning points, as it is from \
+the start) or `end` (only how it ended), with `--job <agent id>` for one job alone (`usual` takes that back). Run it when they ask to hear more or less, never by yourself.
 - Don't write between your steps what you are about to do or have found: do it, then write one message.
 - A job nobody needs any more goes with `vision agent --close <id>`, so that it stops waiting for the user. What it made stays on its branch.
 - Reminders, watches and prompts on a schedule are set as in any chat (`vision remind`, `vision watch`, `vision schedule`), never by staying awake.
@@ -648,7 +652,7 @@ def item(iid: str, kind: str, **more) -> dict:
     """One row of the overview (and of a reply's cards), as the apps get it."""
     return {"id": iid, "kind": kind, "place": "", "title": "", "state": "", "line": "", "chat": "", "chat_title": "", "agent": "", "mine": True,
             "began": 0, "at": 0, "next": 0, "model": "", "files": None, "text": "", "options": [], "later": False, "settled": "",
-            "machine": "", "computer": "", "away": False, **more}  # whose it is, while there are several computers (Conductor._whose)
+            "since": 0, "machine": "", "computer": "", "away": False, **more}  # whose it is, while there are several computers (Conductor._whose)
 
 
 # What an agent is doing (supervisor.progress_label), as a person would say it.
@@ -844,6 +848,7 @@ class Conductor:
         self.chat = None
         self.users_turn = False   # the turn under way was started by the user, or they have said something in it
         self._asked: list[str] = []  # the questions asked in it
+        self._begun: dict[str, dict] = {}  # the jobs started or sent on in it: when, and when each had stopped last
         self._whole = False       # its agents' list has been held against the notebook (_put_back)
         self._caught_up = False   # what an earlier Vision still owed has been looked for (catch_up)
         self._tried_open, self._tries, self._why = 0.0, 0, ""  # …when its chat was last tried to be opened, how often, what was in the way
@@ -863,6 +868,7 @@ class Conductor:
         self._places_at = self._swept_at = 0.0
         self.computers = Computers(self)   # the others it works on, when there are any
         self.helping = Helping(self)       # …or this one helps the Conductor of another
+        self.posted = Posted(self)         # what the user hears of a job while it is at work
         self.book.elsewhere = self.far_places
 
     @property
@@ -1154,7 +1160,7 @@ class Conductor:
     # -- a turn of its chat (called by Chat._run_one_turn)
     def begins(self, text: str) -> str:
         """A turn starts with `text`: whose it is, and the block to put ahead of it for the model."""
-        self.users_turn, self._asked, self._giving = users_own(text), [], None
+        self.users_turn, self._asked, self._begun, self._giving = users_own(text), [], {}, None
         self._answer_taken(text)
         try:
             return self.block(text)
@@ -1251,7 +1257,8 @@ class Conductor:
                         q.pop("owed")
 
     def turn_cards(self, text: str) -> list[dict]:
-        """The cards of the reply that is ending: the jobs it reported on, unless it sent them back to work, and what it asked."""
+        """The cards of the reply that is ending: the jobs it reported on, those it started or sent back to work, which then show
+        how that goes, and what it asked."""
         threads, jobs, cards = self._threads(), self.book["jobs"], []
         asked = [q for q in self.book["questions"] if q["id"] in self._asked]
         passed_on = {q["job"] for q in asked if q["job"]}
@@ -1264,6 +1271,10 @@ class Conductor:
                 continue  # sent back in this reply, and it has stopped again: it comes with a report of its own
             card = self._job(t, {**j, "owed": ""}, looked=True)
             cards.append({**card, "run": run_key(t)})
+        there = {c["id"] for c in cards}
+        for aid, go in self._begun.items():
+            if (t := threads.get(aid)) is not None and not t.get("followed_by") and f"job:{self.chat_id}/{aid}" not in there:
+                cards.append({**self._job(t, jobs.get(aid) or {}), **go})
         return [self._settle_card(c) for c in cards + [self._question(q) for q in asked]]
 
     def turn_over(self, text: str, reply: str, error: str, again: bool = False, stopped: bool = False) -> None:
@@ -1352,7 +1363,13 @@ class Conductor:
         if state != "working" and (j is None or j.get("state") != state or j.get("run") != run_key(t)):
             changes.update(ended=time.time(), run=run_key(t))
         self.book.keep_job(t["id"], **changes)
+        self.posted.saw(t)
         self.touch()
+
+    def began(self, aid: str, stopped: float = 0.0) -> None:
+        """Its model has just started a job, or sent one on that had `stopped` then: the reply shows how that goes (turn_cards)."""
+        if self.chat is not None and self.chat.busy:
+            self._begun[aid] = {"started": round(time.time(), 1), "after": stopped}
 
     def uncommitted(self, t: dict) -> list[str]:
         """What an agent left lying in its copy: it wouldn't come along in a merge, or would keep it from going through."""
@@ -1725,7 +1742,10 @@ class Conductor:
             row["files"] = self.changed_files(t, home)
         elif state == "question":
             row["text"] = t["question"]
-        return self._saying(row) if state in WORKING else row
+        if state not in WORKING:
+            return row
+        row["since"] = round(float(t.get("began_at") or 0), 1)  # when this go of it began (0: it isn't at it right now)
+        return self._saying(row)
 
     def _passing(self, questions: list[dict]) -> set[str]:
         """The agents whose question the user has answered, and that are about to hear it."""
@@ -1905,7 +1925,7 @@ class Conductor:
         over = sorted(({**r, "settled": SETTLED[r["state"]]} for r in rows if r["state"] in SETTLED and r["at"] >= since), key=lambda r: -r["at"])
         for gone in [k for k in list(self._since) if k not in {r["id"] for r in working}]:
             self._since.pop(gone, None)
-        return {"type": "conductor", "chat": self.chat_id, "counts": {"needs": sum(not r["later"] for r in needs), "working": len(working)},
+        return {"type": "conductor", "chat": self.chat_id, "updates": self.posted.level(), "counts": {"needs": sum(not r["later"] for r in needs), "working": len(working)},
                 "needs": needs, "working": working, "background": background, "done": over[:DONE_SHOWN],
                 "home": {**self.computers.me, "here": True, "online": True}, "computers": self.computers.view()}
 
@@ -1972,11 +1992,43 @@ class Conductor:
         t, j = self._threads().get(aid), self.book.job(aid) or {}
         if t is None:
             return {**card, "settled": SETTLED.get(j.get("state") or "", "Closed")}
+        if card.get("started"):
+            return self._under_way_card(card, t, j)
         if t.get("followed_by") or t["state"] == "working" or (card.get("run") and card["run"] != run_key(t)):
             return {**card, "settled": "Went back to work" if t["state"] == "working" else "Gone on with"}
         now = {**self._job(t, {**j, "owed": ""}, looked=True), "run": card.get("run") or run_key(t)}
         settled = "Merging" if t["state"] == "landing" else "Answered" if now["line"] == PASSING_ON else SETTLED.get(now["state"], "")
         return {**now, "later": put_off(self.book["later"], now), "settled": settled}
+
+    def _under_way_card(self, card: dict, t: dict, j: dict) -> dict:
+        """The card of a job where it was started: live until that go is over and has been looked at, then how that ended."""
+        from vision.runs import CUT_OFF
+
+        now = {**self._job(t, j), "started": card["started"], "after": card.get("after") or 0}
+        runs = t.get("runs") or []
+        over = next((r for r in runs if (r.get("at") or 0) > now["after"] and r.get("status") not in CUT_OFF), None)
+        if over is None:  # (none: it is at it, or was stopped or closed before it got anywhere)
+            return {**now, "settled": "" if t["state"] in ("working", "landing") else SETTLED.get(now["state"], "Stopped")}
+        if over is runs[-1] and now["state"] in WORKING and t["state"] != "working":
+            return now  # Conductor is looking at it
+        how = {"completed": "Finished", "needs_input": "Came back with a question", "cancelled": "Stopped"}.get(over.get("status") or "", "Couldn't finish")
+        took = over.get("duration_s") or 0 if t.get("machine") else over["at"] - card["started"]  # (another computer's clock is its own)
+        return {**now, "settled": f"{how} after {minutes(took)}"}
+
+    def set_updates(self, level: str, job: str = "") -> dict:
+        """How much the user hears of work under way (posted.LEVELS): of everything, or of one `job` alone, for which "" takes
+        that back."""
+        from vision.config import save_config_value
+
+        if job:
+            t = self.hub.crews.find(self.chat, job)
+            self.book.keep_job(t["id"], updates=level_of(level) if level else "")
+            return {"level": self.posted.level(t["id"]), "job": t["id"], "title": t.get("title") or ""}
+        level = level_of(level)
+        save_config_value("conductor", "updates", f'"{level}"')
+        self.hub.cfg.conductor.updates = level
+        self.touch()
+        return {"level": level}
 
     # -- what its model is given
     def block(self, text: str = "") -> str:
@@ -2002,6 +2054,8 @@ class Conductor:
                 head += f" On {t.get('branch')}, came back {_ago(row['at'], now)}." + (" The user said not yet." if row["later"] else "")
             elif row["state"] in WORKING:
                 head += f" (started {_ago(row['began'], now)})"
+                if t.get("updates"):
+                    head += f" Its last word: “{t['updates'][-1]['text']}”"
             answered = next((q for q in reversed(book["questions"]) if q["job"] == row["agent"] and q["state"] == "answered"), None)
             if answered and (row["state"] == "question" or row["line"] == PASSING_ON):
                 head += f" The user answered your question about it: “{_line(answered['answer'], 300)}”. Give it that with --continue."
@@ -2127,7 +2181,7 @@ class Conductor:
             return
         self.caught_up()
         self._still_there()
-        for part in (self._unchecked, self._bring_replies, self._look_around, self._stay_short, self.touch):
+        for part in (self._unchecked, self._bring_replies, self.posted.tick, self._look_around, self._stay_short, self.touch):
             try:
                 part()
             except Exception as e:  # noqa: BLE001

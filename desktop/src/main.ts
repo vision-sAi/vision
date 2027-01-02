@@ -109,6 +109,7 @@ function row(r: Json): Msg {
     tools: Array.isArray(r.tools) ? r.tools.map(toolOf) : [],
     agents: Array.isArray(r.agents) ? r.agents.map(agentOf) : [],
     cards: Array.isArray(r.cards) && r.cards.length ? r.cards : undefined,
+    updates: role === "note" && Array.isArray(r.updates) && r.updates.length ? r.updates : undefined,
   };
 }
 
@@ -151,12 +152,15 @@ async function loadHistory(chat: string, { rejoined = false, still = false } = {
     fetched.set(chat, next);
     const was = transcripts.get(chat);
     const c = chats.get(chat);
+    // What Conductor's jobs said during the running reply stands after it, and that isn't among the rows yet.
+    const late = c?.busy ? list.filter((_, at) => rows[at].late) : [];
     if (c?.busy) {
+      if (late.length) list.splice(0, list.length, ...list.filter((m) => !late.includes(m)));
       const have = transcripts.get(chat) ?? [];
       const from = liveStart.get(chat);
       const held = from !== undefined && from < have.length && have.slice(from).some((m) => m.streaming) ? have.slice(from) : [];
       liveStart.set(chat, list.length);
-      list.push(...(held.length && !rejoined ? held : liveFrom(c)));
+      list.push(...(held.length && !rejoined ? held.filter((m) => !m.updates) : liveFrom(c)), ...late);
     } else liveStart.delete(chat);
     const same = !!was && was.length === list.length && list.every((m, i) => m === was[i]);
     if (!same) transcripts.set(chat, list);
@@ -545,9 +549,16 @@ function handle(ev: Json) {
       if (chat === active) { drawQuestion(); drawDock(); }
       break;
     }
-    case "note":
-      list?.push(blank("note", ev.text ?? ""));
+    case "note": {
+      const last = list?.[list.length - 1], update = ev.update as Json | undefined;
+      // How a job of Conductor's goes: those that come one after the other are one row, as in /history.
+      if (update && last?.updates) {
+        if (last.updates.some((u) => u.agent === update.agent && u.at === update.at)) return;  // (the history had it first)
+        last.updates = [...last.updates, { ...update, fresh: true }].slice(-60);
+        rendered.delete(last);
+      } else list?.push({ ...blank("note", ev.text ?? ""), updates: update && [update] });
       break;
+    }
     case "shell": {
       // A `!` command: a frame when it starts, then one with what it printed when it ends.
       if (!list) break;
@@ -1376,7 +1387,7 @@ function msgActions() {
     stopShell: () => active && send({ type: "shell_stop", chat: active }),
     editable: (m: Msg) => rowAt.has(m) && !conductor.is(rowAt.get(m)!.chat),  // (Conductor's is one conversation: it has no branches)
     resend: resendEdited,
-    card: conductor.card,
+    card: conductor.card, updates: conductor.updates,
   };
 }
 
@@ -2742,6 +2753,7 @@ settings.setHost({
   setVoiceWarm: (on) => { voiceWarm = on; },
   hasTray: () => hasTray,
   conductor: () => conductor.on(),
+  jobUpdates: conductor.jobUpdates,
   readConductor: async () => { const c = await http("GET", "conductor"); if (c?.chat) handle({ ...c, type: "conductor" }); },
   defaultsChanged: () => { if (draft && !$<HTMLTextAreaElement>("input").value.trim()) { draft.workdir = ""; startDraft(); } },
   folderMenu: (anchor, current, pick) => folderMenu(anchor, current, pick),

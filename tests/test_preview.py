@@ -477,6 +477,42 @@ class Relays(Case):
                 await c.get(f"http://127.0.0.1:{relay}/")
         self.assertEqual(list(gateway.relays), [("stranger", p.id)])
 
+    async def test_the_key_goes_only_where_the_computer_proved_itself(self):
+        """Each connection asks proven.py first: unproven, nothing is dialled; proven, it goes to the address given."""
+        from unittest.mock import patch
+
+        from vision import proven, web
+
+        keys: list = []
+        api = FastAPI()
+
+        @api.websocket("/previews/{pid}/tunnel")
+        async def route(ws: WebSocket, pid: str):
+            keys.append(ws.headers.get("authorization"))
+            await ws.accept()
+            await ws.close()
+
+        far = await self.serve(api)
+        gateway = web.Gateway(lambda: "k" * 20, state=Path(self.tmp.name) / "web.json")
+        self.addCleanup(gateway.drop_relays)
+        computer = {"id": "far", "url": f"http://127.0.0.1:{far}", "token": "far-key"}
+        relay = await gateway.relay(computer, "abcdef", "127.0.0.1")
+        asked: list = []
+
+        async def knock(way) -> None:
+            with patch.object(proven, "route", lambda url, key, **_: asked.append((url, key)) or way):
+                async with httpx.AsyncClient(trust_env=False) as c:
+                    with self.assertRaises(httpx.HTTPError):
+                        await c.get(f"http://127.0.0.1:{relay}/")
+
+        await knock(None)
+        self.assertEqual((asked, keys), ([(f"ws://127.0.0.1:{far}/previews/abcdef/tunnel", "far-key")], []))
+        # Saved under an address nothing answers at, proven to be at another: only the second is dialled.
+        gateway.drop_relays()
+        relay = await gateway.relay({**computer, "url": "http://127.0.0.1:9"}, "abcdef", "127.0.0.1")
+        await knock(proven.Route(f"ws://127.0.0.1:{far}/previews/abcdef/tunnel"))
+        self.assertEqual(keys, ["Bearer far-key"])
+
 
 class Folders(Case):
     async def asyncSetUp(self):
@@ -522,6 +558,16 @@ class Folders(Case):
         for path in ("/../secret.txt", "/%2e%2e/secret.txt", "/css/../../secret.txt", "/..%5csecret.txt"):
             r = await c.get(path)
             self.assertNotIn("not yours", r.text, path)
+
+    async def test_a_credential_in_the_folder_is_not_served(self):
+        for name in (".env", ".env.local", "server.key"):
+            (self.root / name).write_text("hush")
+        p = await self.previews.open("c1", str(self.root))
+        c = self.client(p)
+        for name in (".env", ".env.local", "server.key", "css/../.env"):
+            r = await c.get(f"/{name}")
+            self.assertEqual(r.status_code, 404, name)
+            self.assertNotIn("hush", (await c.get(f"/{name}", headers=NAV)).text, name)
 
     async def test_a_part_of_a_file(self):
         p = await self.previews.open("c1", str(self.root))

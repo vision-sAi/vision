@@ -23,6 +23,7 @@ use tokio_tungstenite::tungstenite::Message;
 mod mic;
 mod dictation;
 mod preview;
+mod proven;
 
 /// A Vision to talk to: the address the pairing code names and its key.
 #[derive(Clone, Serialize, Deserialize)]
@@ -50,6 +51,7 @@ impl Default for Link {
         let http = reqwest::Client::builder()
             .connect_timeout(ANSWER_WAIT)
             .tcp_keepalive(Duration::from_secs(30))
+            .use_preconfigured_tls((*proven::tls_config()).clone()) // a computer's own certificate, by its fingerprint
             .build()
             .unwrap_or_default();
         Self { pairing: Default::default(), outbox: Default::default(), generation: Default::default(), http }
@@ -190,7 +192,18 @@ async fn run_socket(app: AppHandle, pairing: Pairing, generation: u64, mut outbo
     let mut wait = 1u64;
     while current() {
         status(&app, "connecting", "");
-        let mut request = match socket_url(&pairing.url).into_client_request() {
+        // Another computer's http address gets the key only once what answers there has proved it is that computer,
+        // and then over its own HTTPS port (proven.rs).
+        let base = match proven::route(&pairing.url, &pairing.token).await {
+            Ok(base) => base,
+            Err(why) => {
+                status(&app, "offline", &why);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                wait = (wait * 2).min(15);
+                continue;
+            }
+        };
+        let mut request = match socket_url(&base).into_client_request() {
             Ok(r) => r,
             Err(e) => {
                 status(&app, "error", &format!("bad address: {e}"));
@@ -198,7 +211,8 @@ async fn run_socket(app: AppHandle, pairing: Pairing, generation: u64, mut outbo
             }
         };
         request.headers_mut().insert("Authorization", format!("Bearer {}", pairing.token).parse().unwrap());
-        let socket = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(request)).await;
+        let secure = Some(tokio_tungstenite::Connector::Rustls(proven::tls_config()));
+        let socket = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async_tls_with_config(request, None, false, secure)).await;
         let (mut sink, mut stream) = match socket {
             Ok(Ok((ws, _))) => ws.split(),
             Ok(Err(e)) => {
@@ -479,8 +493,9 @@ async fn call(
 ) -> Result<Value, Value> {
     let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes()).map_err(|e| e.to_string())?;
     let wait = answer_wait(&method, path);
+    let base = proven::route(&pairing.url, &pairing.token).await?;
     let mut req = client
-        .request(method, format!("{}/{}", pairing.url, path.trim_start_matches('/')))
+        .request(method, format!("{}/{}", base, path.trim_start_matches('/')))
         .bearer_auth(&pairing.token)
         .timeout(wait);
     if let Some(query) = query {
@@ -570,9 +585,10 @@ fn png_of(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
 async fn send_upload(link: &Link, name: String, bytes: Vec<u8>) -> Result<String, String> {
     let pairing = link.pairing.lock().unwrap().clone().ok_or("Not paired.")?;
     let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
+    let base = proven::route(&pairing.url, &pairing.token).await?;
     let resp = link
         .http
-        .post(format!("{}/upload", pairing.url))
+        .post(format!("{base}/upload"))
         .bearer_auth(&pairing.token)
         .multipart(reqwest::multipart::Form::new().part("file", part))
         .timeout(Duration::from_secs(300))
@@ -609,9 +625,10 @@ fn percent_decode(s: &str) -> String {
 #[tauri::command]
 async fn fetch_bytes(link: State<'_, Link>, path: String, query: Option<HashMap<String, String>>) -> Result<tauri::ipc::Response, String> {
     let pairing = link.pairing.lock().unwrap().clone().ok_or("Not paired.")?;
+    let base = proven::route(&pairing.url, &pairing.token).await?;
     let mut req = link
         .http
-        .get(format!("{}/{}", pairing.url, path.trim_start_matches('/')))
+        .get(format!("{}/{}", base, path.trim_start_matches('/')))
         .bearer_auth(&pairing.token)
         .timeout(Duration::from_secs(60));
     if let Some(query) = query {
@@ -668,9 +685,10 @@ fn open_file(app: AppHandle, path: String) -> Result<(), String> {
 #[tauri::command]
 async fn speak(link: State<'_, Link>, text: String) -> Result<tauri::ipc::Response, String> {
     let pairing = link.pairing.lock().unwrap().clone().ok_or("Not paired.")?;
+    let base = proven::route(&pairing.url, &pairing.token).await?;
     let resp = link
         .http
-        .post(format!("{}/speak", pairing.url))
+        .post(format!("{base}/speak"))
         .bearer_auth(&pairing.token)
         .json(&json!({"text": text, "spoken": true}))
         .timeout(Duration::from_secs(180)) // the first line after a start waits for the voice to load
@@ -1275,6 +1293,9 @@ pub fn run() {
             let _ = app.emit("menu", event.id().as_ref());
         })
         .setup(|app| {
+            if let Ok(folder) = app.path().app_config_dir() {
+                proven::keep_in(folder); // which computers have proved themselves, across launches
+            }
             // Off a Mac the menu would be a bar of its own across the top of the window, which the page's
             // sidebar and Settings already cover. Hidden, it stays attached, so its keys (Ctrl+N, Ctrl+K…) work.
             #[cfg(not(target_os = "macos"))]

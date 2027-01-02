@@ -736,7 +736,7 @@ def format_transcript(messages: list[dict], max_chars: int | None = None) -> str
     blocks = []
     for m in messages:
         text = (m.get("text") or "").strip()
-        if text:
+        if text and not m.get("updates"):  # (how a job of Conductor's went was told by Vision, not said by its model)
             role = "User" if m.get("role") == "user" else "Vision"
             blocks.append(f"{role}: {text}")
     if not blocks:
