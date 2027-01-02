@@ -78,9 +78,11 @@ for (const spec of wanted) {
   const size = scenesSrc.match(new RegExp(`^    "?${scene}"?: \\{[^\\n]*size: "(\\d+,\\d+)"`, "m"))?.[1] ?? "1280,860";
   // One for somebody who asked their system for less motion: `reduced: true` there.
   const reduced = new RegExp(`^    "?${scene}"?: \\{[^\\n]*reduced: true`, "m").test(scenesSrc);
+  // No extensions: one that a program on this computer adds to every profile (a VPN does) would be downloaded on each
+  // launch, and left half installed in the temp folder when the browser exits.
   // No crash reporter: where it can't reach its server (a VPN that blocks it) the browser hangs a minute and a half as it exits.
   const common = [`--headless=new`, `--user-data-dir=${profile}`, "--disable-gpu", "--hide-scrollbars", "--autoplay-policy=no-user-gesture-required", "--no-first-run",
-    "--disable-breakpad", "--disable-crash-reporter",
+    "--disable-breakpad", "--disable-crash-reporter", "--disable-extensions",
     ...(reduced ? ["--force-prefers-reduced-motion"] : []), `--window-size=${size}`, "--force-device-scale-factor=1", "--virtual-time-budget=6000"];
   await run([...common, `--screenshot=${join(out, name + ".png")}`, url]);
   const dom = await run([...common, "--dump-dom", url]);
