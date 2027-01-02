@@ -27,6 +27,8 @@ struct MessageBubble: View {
         switch message.role {
         case .shell:
             ShellRow(message: message)
+        case .note where !message.updates.isEmpty:
+            JobNews(updates: message.updates, client: client)
         case .note:
             VStack(alignment: .leading, spacing: 8) {
                 Text(message.text)
@@ -2194,6 +2196,7 @@ struct BubbleSlot: View {
     private static func key(_ m: Message, _ typeSize: DynamicTypeSize) -> String {
         [m.role.rawValue, m.text, m.picture ?? "", m.imagePaths.joined(separator: ","), m.files.joined(separator: ","), m.shellOutput,
          m.cards.map { "\($0.id) \($0.headline) \($0.settled)" }.joined(separator: ","),
+         "\(m.updates.count) \(m.updates.last?.at ?? 0)",   // `text` has the last few of them
          "\(m.durationMs ?? -1)", "\(m.tools.count)", "\(m.agents.count)", "\(m.answered.count)", "\(m.isError)", "\(m.held)",
          "\(typeSize)"].joined(separator: "\u{1F}")
     }

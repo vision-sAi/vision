@@ -27,24 +27,28 @@ The UI tests drive it over plain HTTP (the test runner can make requests; the ap
                 One for several computers: "home": {machine, name, here, online} and "computers": [{machine, name, home, online,
                 trouble, places}…] beside them (no "home": a Vision from before that, which each have their own), and an item's
                 "machine", "computer" and "away". With a home that isn't "online" nothing about Conductor is answered (503),
+                "updates": how much its jobs say in its chat, "all", "points" or "end" (none: a Vision from before they did),
                 "joins": {machine, name, places, decisions, jobs, questions} (the computer POST /conductor/computers links next),
                 "pairing": {url, local, name} (GET /pairing; some made-up addresses unless given),
                 "agents": {"<chat>/<agent>": agent (task, steps, result, question: vision/crew.py agent_full)} (its chat's crew too),
                 "worklogs": {"<chat>/<agent>": {"rows": [{role, text, tools}…], "older": "its computer's name"}} (GET …/session, as
                 vision/worklog.py answers it; an agent without one: a Vision from before it, 405),
                 "places": [{"name": …}] (GET /conductor/places),
-                "refuse": {action: "why not"} (the next answer, dismiss, later, cancel, merge, tell, stop, close, link or unlink: a
+                "refuse": {action: "why not"} (the next answer, dismiss, later, updates, cancel, merge, tell, stop, close, link or unlink: a
                 409, once)}
                                                                      reset: what the next hello and /health carry
 An agent's changes are in "diffs" under its key, as a thread's are under its id. What the app asks of Conductor lands in
 /_frames as "_conductor_…" and "_agent_…" frames and moves the item as the real server would: a merge says "Merging" first,
 and the `conductor` frame comes a moment after the answer, once a second at most. A question's title and line are the
 server's (its job's title, or its own first words), whatever the test called it. A card is worked out each time the history
-is read; one whose thing is on no list stays as the test gave it.
+is read; one whose thing is on no list stays as the test gave it. One with `started` is the card of a job where it was
+started: how it goes, then how it went.
 Two of these on two ports stand for two paired computers (the app's light links, Continue on…). HTTP calls the
 app makes that a test checks (push/register, chats/continue, chats/{id}/note) land in /_frames as "_http" frames.
   POST /_push  {frame}                                               send a frame to every connected app (a `conductor` one is the list from
-                                                                     then on; of a `hello` the type is enough)
+                                                                     then on; of a `hello` the type is enough; a `note` with an
+                                                                     `update` is a job's word, kept in the chat's history too: as
+                                                                     `late` from a `start` pushed there until its `done`)
   POST /_merged {"agent": "<chat>/<agent>", "why": "…"}              end a merge the scene began with (an agent that is `merging`): refused, or done without a why
   POST /_history {"chat": id, "rows": [item…]}                       add rows to a chat's history, telling no app
   POST /_worklog {"agent": "<chat>/<agent>", "rows": [row…], "last": row}   its worker says and does more: rows added, or the last one as it is now
@@ -65,7 +69,7 @@ from fastapi.responses import JSONResponse, Response
 
 app = FastAPI()
 PROTOCOL = 1  # the app's VisionClient.protocolVersion: a scene that says nothing fits the app
-scene: dict = {"chats": [], "history": {}, "status": None, "agents": {}, "ended": {}, "refuse": {}}
+scene: dict = {"chats": [], "history": {}, "status": None, "agents": {}, "ended": {}, "refuse": {}, "late": {}}
 frames: list[dict] = []
 sockets: set[WebSocket] = set()
 
@@ -140,7 +144,8 @@ async def set_scene(request: Request) -> dict:
     scene["computers"] = (board or {}).get("computers") or []
     scene["joins"] = body.get("joins") or {}  # the computer the next POST /conductor/computers links
     scene["pairing"] = body.get("pairing") or {}  # GET /pairing
-    scene["conductor"] = None if board is None else {"chat": board["chat"], **{
+    scene["late"] = {}  # chat → what its jobs said since a reply there began
+    scene["conductor"] = None if board is None else {"chat": board["chat"], "updates": board.get("updates"), **{
         part: [_item(board["chat"], i) for i in board.get(part) or []] for part in PARTS}}
     posting.update(at=0.0, last=None)
     for rows in scene["history"].values() if board else ():
@@ -186,7 +191,7 @@ def _item(chat: str, given: dict) -> dict:
     item = {"id": given["id"], "kind": "prompt" if kind == "scheduled" else kind, "place": "", "title": "", "state": "",
             "line": "", "chat": owner, "chat_title": "Conductor" if owner == chat else "", "agent": agent, "mine": owner == chat,
             "began": 0.0, "at": 0.0, "next": 0.0, "model": "Opus", "files": None, "text": "", "options": [], "later": False,
-            "settled": ""}
+            "settled": "", "since": 0.0}
     if scene.get("home"):
         item.update(machine="", computer="", away=False)
     item.update(given)
@@ -197,7 +202,7 @@ def _item(chat: str, given: dict) -> dict:
     elif item["kind"] == "job" and item["state"] == "question":
         words = item["text"] or (scene["agents"].get(f"{owner}/{agent}") or {}).get("question", "")
         item.update(text=words, line=f"Asks: {_line(words, 160)}")
-    if item["kind"] == "job" and item["state"] in ENDS:
+    if item["kind"] == "job" and item["state"] in ENDS and not item.get("started"):
         item["settled"] = ENDS[item["state"]]
     return item
 
@@ -351,9 +356,27 @@ async def add_history(request: Request) -> dict:
     return {"rows": len(rows)}
 
 
+def _said(cid: str, update: dict) -> dict:
+    """A job's word (vision/posted.py), kept as the server keeps it: in the chat's last row when that is more of the same. The
+    frame that says it."""
+    update = {"agent": "", "chat": cid, "place": "", "title": "", "text": "", "at": round(time.time(), 1), "kind": "point", **update}
+    late = scene["late"].get(cid)
+    rows = scene["history"].setdefault(cid, []) if late is None else late
+    before = (rows[-1].get("updates") or []) if rows else []
+    words = [f"{u['place']}, {u['title']}: {u['text']}" for u in [*before, update]]
+    rows[len(rows) - bool(before):] = [{"role": "note", "text": "\n".join(words[-5:]), "updates": [*before, update]}]
+    return {"type": "note", "chat": cid, "text": words[-1], "update": update}
+
+
 @app.post("/_push")
 async def push(request: Request) -> dict:
     frame = await request.json()
+    if frame.get("type") == "note" and frame.get("update"):
+        frame = _said(frame["chat"], frame["update"])
+    elif frame.get("type") == "start":
+        scene["late"][frame.get("chat")] = []
+    elif frame.get("type") == "done":
+        scene["history"].setdefault(frame.get("chat"), []).extend(scene["late"].pop(frame.get("chat"), None) or [])
     if frame.get("type") == "hello":  # everything anew, as when this computer is linked to another's Conductor, or let go
         frame = _hello()
     if frame.get("cards") and scene.get("conductor"):
@@ -362,6 +385,8 @@ async def push(request: Request) -> dict:
         chat = scene["conductor"]["chat"] = frame.get("chat") or scene["conductor"]["chat"]  # another computer's, once linked to it
         scene.update({key: frame[key] for key in ("home", "computers") if key in frame})
         scene["conductor"].update({part: [_item(chat, i) for i in frame.get(part) or []] for part in PARTS})
+        if "updates" in frame:
+            scene["conductor"]["updates"] = frame["updates"]
         frame = posting["last"] = copy.deepcopy(_board())
     agent = scene["agents"].get(f"{frame.get('chat')}/{(frame.get('agent') or {}).get('id')}") if frame.get("type") == "crew" else None
     if agent is not None:  # one the scene has: that is how it stands from now on
@@ -460,6 +485,7 @@ async def chat_close(cid: str) -> dict:
 @app.get("/history")
 async def history(chat: str = "", limit: int = 60) -> list[dict]:
     rows = [{**row, "cards": [_card(c) for c in row["cards"]]} if row.get("cards") else row for row in scene["history"].get(chat, [])]
+    rows += [{**row, "late": True} for row in scene["late"].get(chat) or []]
     frames.append({"type": "_history_read", "chat": chat, "rows": len(rows)})
     return rows[-limit:] if scene.get("history_limit") else rows
 
@@ -1095,7 +1121,7 @@ def _board() -> dict | None:
     if board is None:
         return None
     return {"type": "conductor", **({"home": scene["home"], "computers": scene["computers"]} if scene.get("home") else {}),
-            "chat": board["chat"], **{part: board[part] for part in PARTS},
+            "chat": board["chat"], **({"updates": board["updates"]} if board.get("updates") else {}), **{part: board[part] for part in PARTS},
             "counts": {"needs": sum(not i["later"] for i in board["needs"]), "working": len(board["working"])}}
 
 
@@ -1155,6 +1181,11 @@ def _card(card: dict) -> dict:
     part, now = _find(card["id"])
     if now is None or card.get("settled", "") not in ("", "Merging"):
         return card
+    if card.get("started"):
+        how = {"question": "Came back with a question", "failed": "Couldn't finish", "stopped": "Stopped"}.get(now["state"], "Finished")
+        minutes = max(1, round((now["at"] - card["started"]) / 60))
+        over = "" if part == "working" else f"{how} after {minutes} minute{'s' if minutes > 1 else ''}"
+        return {**card, **now, "started": card["started"], "settled": over}
     if part == "working" and card["kind"] == "job":
         if now["line"] == "Merging":
             return {**card, **now, "settled": "Merging"}
@@ -1286,6 +1317,17 @@ async def conductor_question(qid: str, action: str, request: Request) -> JSONRes
         _move(key, "working", state="working", place=asked["place"], line=PASSING_ON, began=time.time())
     _touch()
     return JSONResponse({"ok": True})
+
+
+@app.post("/conductor/updates")
+async def conductor_updates(request: Request) -> JSONResponse:
+    body = await request.json()
+    frames.append({"type": "_conductor_updates", **body})
+    if refused := _refusal("updates"):
+        return refused
+    scene["conductor"]["updates"] = body["level"]
+    _touch()
+    return JSONResponse({"level": body["level"]})
 
 
 @app.post("/conductor/later")

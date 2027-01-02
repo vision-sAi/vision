@@ -1414,6 +1414,8 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
         for turn in turns:
             if turn["role"] == "user":
                 screen.add(user_grid(turn["text"]), gap_before=True)
+            elif turn.get("updates"):  # how a job of Conductor's went
+                note(escape(turn["text"]))
             else:
                 marks = past_marks(turn)
                 if marks:
@@ -2146,7 +2148,7 @@ def chat(speak: bool, model: Optional[str], effort: Optional[str], voice: Option
             enqueue_turn(text, follow=True)
 
         def on_note(text: str, kind: str):
-            note(f"[err]{text}[/err]" if kind == "error" else text)
+            note(f"[err]{text}[/err]" if kind == "error" else escape(text))
 
         def closed(reason: str):
             if state["guest"] != info["chat"] or reason != CLOSED_ON_PHONE:
@@ -5509,6 +5511,25 @@ def watches(cancel: str = typer.Option("", "--cancel", help="Remove the watch wi
 
 
 @app.command()
+def devices(revoke: str = typer.Option("", "--revoke", help="Take this one's key away: its id, or the start of its name.")):
+    """The phones and other devices that hold a key of their own, with when each last connected; --revoke takes one's
+    key away, so a lost phone is cut off without pairing the others again."""
+    from datetime import datetime
+
+    if revoke:
+        if _serve_call(f"/devices/{revoke}", method="DELETE", why="it hangs up on the device", none_on=(404,)) is None:
+            raise SystemExit(f"no device {revoke}")
+        print(f"{revoke} has no key any more: pair it again to use it")
+        return
+    listed = _serve_call("/devices", why="it knows which are connected")["devices"]
+    if not listed:
+        print("no device has a key of its own yet (an app asks for one the first time it connects after updating)")
+    for d in listed:
+        seen = datetime.fromtimestamp(d["seen"]).strftime("%b %d %I:%M %p").replace(" 0", " ") if d.get("seen") else "never"
+        print(f"{d['id']}  {d.get('kind') or 'device':<8} last seen {seen:<16} {d['name']}")
+
+
+@app.command()
 def phones(remove: str = typer.Option("", "--remove", help="Forget one: its number in the list, or the start of its token.")):
     """The phones that get notifications, each with how it is reached and when it last connected;
     --remove forgets one (a phone you no longer have). A phone comes back by opening the app on it."""
@@ -5651,6 +5672,22 @@ def conductor_answered(ref: str = typer.Argument(..., help="The question's id.")
     """Settle a question the user answered in the conversation."""
     q = _conductor_call(f"/questions/{ref}/answered", {"text": " ".join(answer or [])})
     print(f"settled {q['id']}" + (f". Job {q['job']} waits for it: vision agent --continue {q['job']} \"<the answer>\"" if q.get("job") else ""))
+
+
+@conductor_app.command("updates")
+def conductor_updates(level: list[str] = typer.Argument(None, help="everything, points (its turning points) or end (only how it ended)."),
+                      job: str = typer.Option("", "--job", "-j", help="For this one job alone; `usual` takes that back.")):
+    """How much you hear in Conductor's chat while a job is at work. Without a word: how it is now."""
+    from vision.posted import SAYS, level_of
+
+    said = " ".join(level or [])
+    if not said:
+        if job:
+            raise SystemExit("how much of that job: everything, points, end, or usual (as for every other)")
+        print(SAYS[level_of(_conductor_call().get("updates"), "points")])
+        return
+    got = _conductor_call("/updates", {"level": "" if job and said == "usual" else said, "job": job})
+    print((f"{got['title']}: " if job else "") + SAYS[got["level"]])
 
 
 @conductor_app.command("chats")

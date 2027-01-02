@@ -31,6 +31,27 @@ async function until(fn, label, seconds = 12) {
   throw new Error(`Timed out: ${label}`);
 }
 
+/** Start the browser and answer its debugging port. A busy machine may take long over a first start, or have it hang:
+ *  it gets a second go in a profile of its own, and what it printed is shown when that fails too. */
+async function startBrowser(tries = 2, seconds = 30) {
+  let said = "";
+  for (let i = 1; i <= tries; i++) {
+    const profile = join(scratch, `profile-${i}`), active = join(profile, "DevToolsActivePort");
+    const port = () => existsSync(active) ? readFileSync(active, "utf8").match(/^(\d+)\n/)?.[1] : undefined;
+    let failed = "";
+    const child = chrome = spawn(browser, ["--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--disable-extensions", "--disable-gpu",
+      "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--window-size=1280,900", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    child.stderr.on("data", (data) => { said = (said + data).slice(-4000); });
+    child.on("error", (error) => { failed = String(error); });
+    child.on("exit", (code, signal) => { failed ||= `it ended by itself (${signal ?? code})`; });
+    await until(() => port() || failed, "browser startup", seconds).catch((error) => { failed = error.message; });
+    if (!failed) return port();
+    console.error(`The browser didn't start (try ${i} of ${tries}): ${failed}`);
+    child.kill("SIGKILL");
+  }
+  throw new Error(`The browser didn't start. It said:\n${said || "(nothing)"}`);
+}
+
 async function page(url) {
   const socket = new WebSocket(url);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
@@ -76,11 +97,7 @@ try {
   await until(() => fixtureOutput.includes("\n") || fixture.exitCode !== null, "fixture startup");
   if (fixture.exitCode !== null) throw new Error(fixtureErrors);
   const sites = JSON.parse(fixtureOutput.trim().split("\n")[0]);
-  const profile = join(scratch, "profile");
-  chrome = spawn(browser, ["--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--disable-extensions", "--disable-gpu",
-    "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--window-size=1280,900", "about:blank"], { stdio: "ignore" });
-  await until(() => existsSync(join(profile, "DevToolsActivePort")), "browser startup");
-  const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
+  const port = await startBrowser();
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const first = await page(targets.find((p) => p.type === "page").webSocketDebuggerUrl);
   inspected = first;
@@ -116,7 +133,8 @@ try {
 
   const open = async (url) => page((await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json()).webSocketDebuggerUrl);
   const second = await open(sites.url);
-  await second.wait('document.querySelector("#machine")?.textContent === "First"');
+  // The chat as well as the computer's name: until it is here a message only stays in the box.
+  await second.wait('document.querySelector("#machine")?.textContent === "First" && document.querySelector("#chat-title").textContent.includes("First")');
   await message(second, "Other tab");
   await second.wait('document.querySelector("#transcript").textContent.includes("First heard: Other tab")');
   assert.equal(await first.evaluate('document.querySelector("#machine").textContent'), "Second");
@@ -298,6 +316,10 @@ try {
   await phone.evaluate('document.querySelector("#conductor-row").click()');
   const inPanel = (what) => `[...document.querySelectorAll("#activity button, #activity [role=button]")].find((b) => b.textContent.includes(${JSON.stringify(what)}))`;
   await phone.wait(`!(${drawer})`);
+  // What a job says at a turning point comes into the chat by itself.
+  await tellSecond("/__posted");
+  await phone.wait('document.querySelector(".posted-line")?.textContent.startsWith("It answers in 20 ms now.")', "how a job goes, in the chat");
+  assert.equal(await phone.evaluate('document.scrollingElement.scrollWidth <= innerWidth && document.querySelector(".posted").getBoundingClientRect().right <= innerWidth'), true, "and it fits a phone");
   if (!await phone.evaluate(`!!${inPanel("Faster search")}`)) await phone.evaluate('document.querySelector("#activity-btn")?.click()');
   await phone.wait(inPanel("Faster search"), "the job is on Activity");
   await phone.evaluate(`${inPanel("Faster search")}.click()`);
@@ -421,5 +443,5 @@ try {
   chrome?.kill("SIGTERM");
   fixture.kill("SIGTERM");
   await pause(500);
-  rmSync(scratch, { recursive: true, force: true });
+  rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
