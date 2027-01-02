@@ -31,7 +31,8 @@ struct Message: Identifiable, Equatable {
     var shellCode: Int?                  // …its exit code; nil while it runs, or when it was stopped
     var shellRunning = false
     var picture: String?                 // a note with a picture: a scout's thread showing its work so far (a file on the machine)
-    var cards: [ConductorItem] = []      // what a reply of Conductor's reported on or asked, drawn under it (Conductor.swift)
+    var cards: [ConductorItem] = []      // what a reply of Conductor's started, reported on or asked, drawn under it (Conductor.swift)
+    fileprivate(set) var updates: [JobUpdate] = []   // a note of Conductor's chat: what its jobs said one after the other, oldest first (`hear`)
 
     init(id: UUID = UUID(), role: Role, text: String, status: String = "", streaming: Bool = false, isError: Bool = false,
          images: [UIImage] = [], imagePaths: [String] = [], files: [String] = []) {
@@ -54,9 +55,11 @@ struct Message: Identifiable, Equatable {
         return message
     }
 
-    /// Same user turn as another, ignoring the photo note and surrounding whitespace.
+    /// Same user turn as another, ignoring the photo note and surrounding whitespace. What jobs said is the same row for as
+    /// long as they share a line, as more joins it.
     func sameTurn(as other: Message) -> Bool {
-        role == other.role && trimmedText == other.trimmedText && imagePaths == other.imagePaths && files == other.files
+        if !updates.isEmpty, !other.updates.isEmpty { return shares(other.updates) }
+        return role == other.role && trimmedText == other.trimmedText && imagePaths == other.imagePaths && files == other.files
     }
 
     var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -114,6 +117,77 @@ struct Message: Identifiable, Equatable {
         }
         guard !(paths.isEmpty && files.isEmpty) else { return (text, [], [], []) }
         return (kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), paths, files, order)
+    }
+}
+
+/// What Conductor's jobs say while they are at work, in its chat: lines that came one after the other are one message, so
+/// that a long job doesn't push the conversation out of it.
+extension Message {
+    private static let mostUpdates = 60   // the machine's own cap (vision/posted.py ROW_KEEPS)
+
+    init(news: [JobUpdate], id: UUID = UUID()) {
+        self.init(id: id, role: .note, text: "")
+        hear(news)
+    }
+
+    /// Take in what isn't here yet, in the order it was said.
+    mutating func hear(_ more: [JobUpdate]) {
+        let had = Set(updates.map(\.key))
+        let all = (updates + more.filter { !had.contains($0.key) }).enumerated()
+        updates = all.sorted { ($0.element.at, $0.offset) < ($1.element.at, $1.offset) }.suffix(Self.mostUpdates).map(\.element)
+        text = updates.suffix(5).map(\.line).joined(separator: "\n")   // as the machine's own words for it
+    }
+
+    func shares(_ others: [JobUpdate]) -> Bool {
+        let here = Set(updates.map(\.key))
+        return others.contains { here.contains($0.key) }
+    }
+
+    /// One that has just come: it joins the chat's last message when that is more of the same. Messages that wait for their
+    /// turn stay under it.
+    static func add(_ news: [JobUpdate], to list: inout [Message]) {
+        let end = list.endIndex - list.reversed().prefix(while: \.queued).count
+        if end > 0, !list[end - 1].updates.isEmpty {
+            list[end - 1].hear(news)
+        } else {
+            list.insert(Message(news: news), at: end)
+        }
+    }
+
+    /// Two in a row, as what stood between them moved or the machine's own joined what was here, become one.
+    static func joinNews(_ list: inout [Message]) {
+        var i = list.startIndex + 1
+        while i < list.endIndex {
+            if !list[i].updates.isEmpty, !list[i - 1].updates.isEmpty {
+                let next = list.remove(at: i)
+                list[i - 1].hear(next.updates)
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    /// What the machine has and a transcript that otherwise stays as it is hasn't: into the message that has its neighbours,
+    /// or one of its own under the row it follows there.
+    static func takeNews(from rows: [Message], into list: inout [Message]) {
+        var have = Set(list.flatMap(\.updates).map(\.key))
+        var after: UUID?
+        for row in rows {
+            if row.role != .note { after = row.id }
+            let missing = row.updates.filter { !have.contains($0.key) }
+            guard !missing.isEmpty else { continue }
+            if let i = list.lastIndex(where: { $0.shares(row.updates) }) {
+                list[i].hear(missing)
+            } else if let after, var at = list.firstIndex(where: { $0.id == after }) {
+                at += 1
+                while at < list.endIndex, list[at].role == .note { at += 1 }
+                list.insert(Message(news: missing), at: at)
+            } else {
+                continue   // from before what is on screen
+            }
+            have.formUnion(missing.map(\.key))
+        }
+        joinNews(&list)
     }
 }
 
@@ -1370,7 +1444,12 @@ struct HistoryItem: Decodable {
     let code: Int?             // …and its exit code (null: stopped)
     let running: Bool?
     let picture: String?       // a note: the picture a scout's thread showed with it
-    let cards: [ConductorItem]?   // a reply of Conductor's: what it reported on or asked, and how each ended
+    let cards: [ConductorItem]?   // a reply of Conductor's: what it started, reported on or asked, and how each ended
+    let updates: [JobUpdate]?     // a note of its chat: what its jobs said on the way
+    let late: Bool?               // …while a reply is under way, which isn't among the rows yet and which it stands after
+
+    /// What its jobs said, where it is that.
+    var news: Message? { updates.flatMap { $0.isEmpty ? nil : Message(news: $0) } }
 }
 
 /// A tool call as the machine keeps it with a past reply (the same fields as a live `tool` frame).

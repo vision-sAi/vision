@@ -3703,6 +3703,174 @@ final class FakeServerTests: XCTestCase {
         XCTAssertEqual(app.buttons["conductor-strip"].value as? String, "1 needs you")
     }
 
+    /// While a job is at work its card says what it is on, and what it says on the way stands in the chat: together, each
+    /// once, after the reply it came during, older lines folded. At the end the card says how it went.
+    func testAConductorJobSaysHowItGoes() throws {
+        let now = Date().timeIntervalSince1970
+        let job: [String: Any] = ["id": "job:k0/a2", "place": "Notes", "title": "Faster search", "state": "working", "began": now - 370, "since": now - 370,
+                                  "line": "Reading how the search works now"]
+        let board: [String: Any] = ["needs": [], "working": [job], "background": [], "done": [], "updates": "points"]
+        func going(_ part: String, _ change: [String: Any]) -> [String: Any] {
+            board.merging(["type": "conductor", "chat": "k0", "working": []]) { $1 }.merging([part: [job.merging(change) { $1 }]]) { $1 }
+        }
+        func says(_ text: String, _ ago: Double, kind: String = "point", of other: [String: Any] = [:]) throws {
+            let update: [String: Any] = ["agent": "a2", "place": "Notes", "title": "Faster search", "text": text, "at": (now - ago).rounded(), "kind": kind]
+            try call("_push", ["type": "note", "chat": "k0", "update": update.merging(other) { $1 }])
+        }
+        try call("_scene", conductorScene(["history": ["k0": [
+            ["role": "user", "text": "Make the search in my notes app faster"],
+            ["role": "assistant", "text": "On it. One agent is looking into the search.", "cards": [job.merging(["started": now - 370]) { $1 }]]]]], board: board))
+        var app = launch(["--no-push", "-activeChatID", "k0"])
+        let card = app.buttons["conductor-under-way"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        for part in ["Notes", "Faster search", "for 6 minutes", "Reading how the search works now"] { XCTAssertTrue(card.label.contains(part), card.label) }
+
+        try says("Found the cause: every letter typed searched all the notes again.", 200)
+        let news = app.buttons.matching(identifier: "job-news")
+        XCTAssertTrue(news.firstMatch.waitForExistence(timeout: 5))
+        try says("The new search is in. Now its tests.", 120)
+        func heard(_ text: String) { expectation(for: NSPredicate(format: "label CONTAINS %@", text), evaluatedWith: news.firstMatch) ; waitForExpectations(timeout: 5) }
+        heard("Now its tests.")
+        XCTAssertEqual(news.count, 1, "one after the other is one message")
+        XCTAssertEqual(news.firstMatch.label.components(separatedBy: "Faster search").count, 2, "its name is there once: \(news.firstMatch.label)")
+        try call("_push", going("working", ["line": "Running the tests"]))
+        expectation(for: NSPredicate(format: "label CONTAINS 'Running the tests'"), evaluatedWith: card)
+        waitForExpectations(timeout: 5)
+        shoot(app, "job-news")
+
+        // Conductor is free to talk meanwhile, and what comes during its reply stands after it.
+        try call("_push", ["type": "start", "chat": "k0", "text": "What's the capital of Peru?"])
+        try call("_push", ["type": "delta", "chat": "k0", "text": "Lima."])
+        XCTAssertTrue(text(app, containing: "Lima.").waitForExistence(timeout: 5))
+        try says("2 of the 40 tests failed, so it looks at those first.", 60)
+        XCTAssertTrue(news.element(boundBy: 1).waitForExistence(timeout: 5))
+        try call("_history", ["chat": "k0", "rows": [["role": "user", "text": "What's the capital of Peru?"], ["role": "assistant", "text": "Lima."]]])
+        try call("_push", ["type": "done", "chat": "k0", "text": "Lima.", "error": "", "busy": false, "duration_ms": 900])
+        Thread.sleep(forTimeInterval: 2)   // the chat was read again
+        XCTAssertEqual(news.count, 2, "each is there once")
+        XCTAssertGreaterThan(news.element(boundBy: 1).frame.minY, text(app, containing: "Lima.").frame.maxY)
+
+        // Many of them fold, and each job has its own under its name.
+        try says("Both failed on notes without a title. Fixed.", 50)
+        try says("The footer stands, in three plain columns.", 40, of: ["agent": "a5", "place": "Website", "title": "New footer"])
+        try says("Running all the tests once more", 30, kind: "step")
+        try says("Its plan has usage again, so it goes on", 20, kind: "wait")
+        try says("All 42 tests pass, and a search takes a tenth of a second.", 10)
+        let earlier = app.buttons["job-news-earlier"]
+        XCTAssertTrue(earlier.waitForExistence(timeout: 5))
+        XCTAssertEqual(earlier.label, "2 earlier")
+        shoot(app, "job-news-folded")
+        earlier.tap()
+        expectation(for: NSPredicate(format: "label CONTAINS '2 of the 40 tests failed'"), evaluatedWith: news.element(boundBy: 1))
+        waitForExpectations(timeout: 5)
+
+        XCTAssertEqual(news.count, 4, "three in the last message: one job, the other, and the first again")
+
+        // A tap opens the job.
+        news.element(boundBy: 1).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["conductor-job-state"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Close"].firstMatch.tap()
+
+        // Over: the card says how it went. Merging it is for the card of the reply that reports on it.
+        try call("_push", going("needs", ["state": "merge", "line": "It searches as you type now.", "at": now - 10]))
+        let over = app.buttons.matching(identifier: "conductor-line-done").firstMatch
+        XCTAssertTrue(over.waitForExistence(timeout: 5))
+        expectation(for: NSPredicate(format: "label CONTAINS 'Finished after 6 minutes'"), evaluatedWith: over)
+        waitForExpectations(timeout: 5)
+        XCTAssertFalse(app.buttons["Merge"].exists)
+        let report: [String: Any] = job.merging(["state": "merge", "line": "It searches as you type now.", "at": now - 10, "files": ["n": 2, "added": 40, "removed": 12]]) { $1 }
+        try call("_history", ["chat": "k0", "rows": [["role": "assistant", "text": "The search is fast now.", "cards": [report]]]])
+        app.terminate()
+
+        app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(conductorCard(app, "Notes: Faster search").waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: "job-news").count, 3, "the chat's history has them the same way, folded")
+        XCTAssertTrue(app.buttons.matching(identifier: "conductor-line-done").firstMatch.label.contains("Finished after 6 minutes"))
+        XCTAssertTrue(app.buttons["Merge"].exists)
+        shoot(app, "job-news-after")
+        app.swipeDown()
+        shoot(app, "job-news-over")
+    }
+
+    /// What a job says comes into view while the end of the chat is in sight, and doesn't move a chat that is being read
+    /// further up.
+    func testWhatAJobSaysLeavesAReaderWhereTheyAre() throws {
+        let rows = (1...14).flatMap { i in [["role": "user", "text": "Question \(i)"], ["role": "assistant", "text": "Answer \(i).\n\nWith a second line to it."]] }
+        try call("_scene", conductorScene(["history": ["k0": rows]], board: ["needs": [], "background": [], "done": [], "updates": "points"]))
+        func says(_ text: String) throws {
+            try call("_push", ["type": "note", "chat": "k0", "update": ["agent": "a2", "place": "Notes", "title": "Faster search", "text": text]])
+        }
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(text(app, containing: "Answer 14.").waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 4)   // let go of the bottom by now
+        let news = app.buttons["job-news"].firstMatch, composer = app.textViews["messageInput"]
+        for i in 1...4 {
+            try says("Turning point number \(i) of this job, with words enough for a second line.")
+            expectation(for: NSPredicate(format: "label CONTAINS 'number \(i) '"), evaluatedWith: news)
+            waitForExpectations(timeout: 5)
+            Thread.sleep(forTimeInterval: 0.6)
+            XCTAssertLessThan(news.frame.maxY, composer.frame.minY, "number \(i) is in view")
+        }
+        shoot(app, "job-news-end")
+        app.swipeDown()
+        Thread.sleep(forTimeInterval: 1.5)
+        let here = onScreen(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Answer'")))
+        let words = here.label, y = here.frame.minY
+        try says("One more, while an earlier answer is being read.")
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(app.staticTexts[words].firstMatch.frame.minY, y, accuracy: 1, "the page stays")
+        XCTAssertTrue(app.buttons["Jump to latest"].exists)
+    }
+
+    /// Joining in the middle of a reply: what a job said during it is under it, and not above the question.
+    func testWhatAJobSaidDuringAReplyStandsUnderIt() throws {
+        try call("_scene", conductorScene(["history": ["k0": [["role": "user", "text": "Hello"], ["role": "assistant", "text": "Hello."]]]],
+                                          board: ["needs": [], "background": [], "done": [], "updates": "points"]))
+        try call("_push", ["type": "start", "chat": "k0", "text": "What's the capital of Peru?"])   // (to nobody yet)
+        try call("_push", ["type": "note", "chat": "k0", "update": ["agent": "a2", "place": "Notes", "title": "Faster search", "text": "Found the cause."]])
+        let app = launch(["--no-push", "-activeChatID", "k0"])
+        XCTAssertTrue(text(app, containing: "Hello.").waitForExistence(timeout: 10))
+        let chat: [String: Any] = ["type": "chat", "chat": "k0", "title": "Conductor", "conductor": true, "pinned": true, "history_id": "h1", "busy": true,
+                                   "user_text": "What's the capital of Peru?", "partial": "Let me think."]
+        try call("_push", chat)
+        let reply = text(app, containing: "Let me think."), news = app.buttons.matching(identifier: "job-news")
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertEqual(news.count, 1)
+        XCTAssertGreaterThan(news.firstMatch.frame.minY, reply.frame.maxY)
+    }
+
+    /// How much of it there is, is picked in Settings. One from before that has nothing to pick.
+    func testHowMuchJobsSayIsPickedInSettings() throws {
+        try call("_scene", conductorScene(["refuse": ["updates": "the settings file can't be written"]], board: ["updates": "points"]))
+        var app = launch(["--no-push", "--open", "settings"])
+        let row = app.buttons["job-updates"]
+        XCTAssertTrue(waitUntilHittable(row))
+        XCTAssertTrue(row.label.contains("Turning points"), row.label)
+        shoot(app, "job-updates-settings")
+        row.tap()
+        let all = app.buttons["job-updates-all"], points = app.buttons["job-updates-points"]
+        XCTAssertTrue(waitUntilHittable(all))
+        XCTAssertTrue(points.isSelected)
+        all.tap()
+        XCTAssertTrue(text(app, containing: "The settings file can't be written.").waitForExistence(timeout: 5))
+        XCTAssertTrue(points.isSelected, "refused, it is as it was")
+        all.tap()
+        expectation(for: NSPredicate(format: "isSelected == true"), evaluatedWith: all)
+        waitForExpectations(timeout: 5)
+        XCTAssertEqual(try sent("_conductor_updates").compactMap { $0["level"] as? String }, ["all", "all"])
+        Thread.sleep(forTimeInterval: 1.5)   // the computer's own list says so by now
+        XCTAssertTrue(all.isSelected)
+        XCTAssertFalse(text(app, containing: "can't be written").exists)
+        shoot(app, "job-updates-page")
+        app.terminate()
+
+        try call("_scene", conductorScene())
+        app = launch(["--no-push", "--open", "settings"])
+        XCTAssertTrue(app.staticTexts["Notifications"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["job-updates"].exists)
+    }
+
     /// Before anything was said it says what it is for, and an example goes into the composer.
     func testConductorsFirstOpen() throws {
         try call("_scene", conductorScene(["history": ["k0": []]], board: ["needs": [], "working": [], "background": [], "done": []]))

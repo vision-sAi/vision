@@ -316,6 +316,10 @@ try {
   await phone.evaluate('document.querySelector("#conductor-row").click()');
   const inPanel = (what) => `[...document.querySelectorAll("#activity button, #activity [role=button]")].find((b) => b.textContent.includes(${JSON.stringify(what)}))`;
   await phone.wait(`!(${drawer})`);
+  // What a job says at a turning point comes into the chat by itself.
+  await tellSecond("/__posted");
+  await phone.wait('document.querySelector(".posted-line")?.textContent.startsWith("It answers in 20 ms now.")', "how a job goes, in the chat");
+  assert.equal(await phone.evaluate('document.scrollingElement.scrollWidth <= innerWidth && document.querySelector(".posted").getBoundingClientRect().right <= innerWidth'), true, "and it fits a phone");
   if (!await phone.evaluate(`!!${inPanel("Faster search")}`)) await phone.evaluate('document.querySelector("#activity-btn")?.click()');
   await phone.wait(inPanel("Faster search"), "the job is on Activity");
   await phone.evaluate(`${inPanel("Faster search")}.click()`);

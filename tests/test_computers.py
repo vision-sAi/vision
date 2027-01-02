@@ -393,6 +393,28 @@ class JobTests(_Two):
             await self.until(lambda: not home.conductor.overview()["needs"])
         self.run_async(go())
 
+    def test_how_an_agent_there_goes_is_told_here(self):
+        from test_posted import _Says
+
+        async def go():
+            home, far = await self.two()
+            self.workers.append(worker := _Says("Update: The old shelf is out.\nNow the new one.", "Update: The new one holds."))
+            home.conductor.chat.brain.does = [lambda text: self.job(home, f"studio:{self.shop}", "Shelf", "Build the shelf") and "On it."]
+            home.conductor.chat.queue("Build a shelf in the shop", False, False)
+            await self.turns(home, 1)
+            rows = lambda hub: [(u["place"], u["title"], u["text"]) for r in hub.conductor.chat.history(200) for u in r.get("updates") or []]  # noqa: E731
+            card = lambda: next(r["cards"][0] for r in home.conductor.chat.history(200) if r.get("cards"))  # noqa: E731
+            worker.go.release()
+            await self.until(lambda: rows(home) == [("Shop", "Shelf", "The old shelf is out.")])
+            self.assertEqual((card()["settled"], card()["line"], card()["computer"], card()["since"] > 0), ("", "Now the new one.", "Studio", True))
+            worker.go.release()
+            await self.until(lambda: len(rows(home)) == 2)
+            worker.go.release()
+            await self.turns(home, 2)
+            self.assertEqual((rows(home)[1:], rows(far)), ([("Shop", "Shelf", "The new one holds.")], []))  # in the one chat there is
+            self.assertEqual(card()["settled"], "Finished after 1 minute")
+        self.run_async(go())
+
     def test_its_model_merges_only_what_the_user_asked_for_there_too(self):
         async def go():
             home, far = await self.two()

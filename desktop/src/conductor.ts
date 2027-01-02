@@ -427,11 +427,12 @@ export function refreshCards() {
   restoreFocus(held);
 }
 
-interface Stand { open: boolean; item: Json; text: string; glyph: "Check" | "X" | "Clock" | "ChevronDown" | "ring" }
+interface Stand { open: boolean; item: Json; text: string; glyph: "Check" | "X" | "Clock" | "ChevronDown" | "CircleAlert" | "ring"; live?: boolean }
 
 /** How a card stands: from the server's live word when it has one, else from the reply's own copy. */
 function standing(copy: Json, older: boolean): Stand {
   const now = live(copy.id), item = now ? { ...copy, ...now } : copy;
+  if (copy.started) return underWay(copy, item, older);
   const here = settledAs(item);
   const line = (text: string, glyph: Stand["glyph"] = "Check"): Stand => ({ open: false, item, text, glyph });
   if (here) return line(here, here === "Trying again" ? "ring" : "Check");
@@ -443,15 +444,37 @@ function standing(copy: Json, older: boolean): Stand {
   return line(stateWord(item) || "Done", item.state === "stopped" ? "X" : "Check");
 }
 
+/** The card of a job where it was started: what it is on, for as long as it takes, and then how that ended. What there is
+ *  to do about it stands under the reply that reports on it. */
+function underWay(copy: Json, item: Json, older: boolean): Stand {
+  const line = (text: string, glyph: Stand["glyph"]): Stand => ({ open: false, item, text, glyph });
+  if (copy.settled) return line(copy.settled, /^(stopped|closed)/i.test(copy.settled) ? "X" : /^couldn't/i.test(copy.settled) ? "CircleAlert" : "Check");
+  if (older) return line("More on this below", "ChevronDown");
+  if (!["working", "queued", "usage"].includes(item.state)) return line(settledAs(item) || item.settled || stateWord(item) || "Done", item.state === "stopped" ? "X" : "Check");
+  return { ...line(lineOf(item), item.state === "working" && !item.away ? "ring" : "Clock"), live: true };
+}
+
+/** "under a minute", "14 min", "1 h 5 min". */
+export function lasted(since: number): string {
+  const m = Math.floor((Date.now() / 1000 - since) / 60);
+  return m < 1 ? "under a minute" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`;
+}
+window.setInterval(() => {
+  for (const n of document.querySelectorAll<HTMLElement>("#transcript .cond-for")) {
+    const text = lasted(Number(n.dataset.since));
+    if (n.textContent !== text) n.textContent = text;
+  }
+}, 10000);
+
 function drawCard(box: HTMLElement, older: boolean) {
   const d = drawn.get(box);
   if (!d) return;
   const s = standing(d.copy, older), i = s.item;
   const sig = JSON.stringify([s, busy(i.id), refusal(i.id), offline, homeAway(), writing.has(i.id)]);
   if (d.sig === sig) return;
-  const was = d.sig ? box.classList.contains("open") : s.open;
+  const was = d.sig ? box.classList.contains("open") || box.classList.contains("live") && !s.live : s.open;
   d.sig = sig;
-  box.className = `cond-card tone-${toneOf(i)}` + (s.open ? " open" : "") + (was && !s.open ? " settling" : "");
+  box.className = `cond-card tone-${toneOf(i)}` + (s.open ? " open" : s.live ? " live" : "") + (was && !s.open ? " settling" : "");
   box.setAttribute("role", "group");
   box.setAttribute("aria-label", `${nameOf(i)}: ${s.open ? stateWord(i) : s.text}`);
   if (s.open) {
@@ -475,12 +498,65 @@ function drawCard(box: HTMLElement, older: boolean) {
   name.append(...nameParts(i));
   line.append(s.glyph === "ring" ? el("span", "cond-ring") : icon(s.glyph, 13), name, how);
   line.title = `${nameOf(i)}: ${s.text}`;
+  if (s.live && i.since) {
+    const long = el("span", "cond-for", lasted(i.since));
+    long.dataset.since = String(i.since);
+    how.before(long);
+  }
   box.replaceChildren(line);
   if (s.text !== "Not yet") return;
   // Put off, not gone: what it came with is a click away.
   if (i.state === "merge") box.append(button(i, "merge", "Merge", () => merge(i), { cls: "small", going: "Merging…" }));
   else box.append(button(i, "reopen", i.state === "question" ? "Answer" : "Open", () => { reopened.add(i.id); refreshCards(); }, { cls: "small" }));
   if (refusal(i.id)) box.append(refusalLine(i.id));
+}
+
+// ---------------------------------------------------------------- how its jobs go, in its chat (vision/posted.py)
+
+/** How much of that the user hears: "all", "points" or "end"; "" on a Vision from before it. */
+export const jobUpdates = (): string => now?.updates ?? "";
+
+const SHOWN = 4;  // of a row of them, the newest; the rest is a click away
+const unfolded = new Set<string>();
+
+/** Updates that came one after the other, each job's under its name. */
+export function updates(list: Json[]): HTMLElement {
+  const box = el("div", "posted"), first = `${list[0]?.agent}:${list[0]?.at}`;
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "How the work is going");
+  const draw = () => {
+    const more = list.length - SHOWN, all = more <= 1 || unfolded.has(first);  // (one alone is shown rather than counted)
+    box.replaceChildren();
+    if (more > 1) {
+      const b = el("button", "posted-more");
+      b.append(icon(all ? "ChevronDown" : "ChevronRight", 13), all ? "Show fewer" : `${more} earlier`);
+      b.setAttribute("aria-expanded", String(all));
+      b.onclick = () => { if (!unfolded.delete(first)) unfolded.add(first); draw(); box.querySelector<HTMLElement>(".posted-more")?.focus({ preventScroll: true }); };
+      box.append(b);
+    }
+    let job: HTMLElement | null = null, of = "";
+    for (const u of all ? list : list.slice(-SHOWN)) {
+      if (!job || of !== u.agent) {
+        of = u.agent;
+        job = el("div", "posted-job");
+        const name = el("button", "posted-name");
+        name.append(...nameParts({ kind: "job", ...u }));
+        name.title = "See what it is doing";
+        const i = { ...u, id: `job:${u.chat}/${u.agent}`, kind: "job", state: "", line: "", text: "" };
+        name.onclick = () => opener.item(i.id, i);
+        job.append(name);
+        box.append(job);
+      }
+      const line = el("div", `posted-line ${u.kind ?? "point"}`), at = new Date(u.at * 1000), time = el("time", "", at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })) as HTMLTimeElement;
+      time.dateTime = at.toISOString();
+      time.title = at.toLocaleString([], { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" });
+      line.append(el("span", "", u.text), time);
+      if (u.fresh) { line.classList.add("fresh"); delete u.fresh; }
+      job.append(line);
+    }
+  };
+  draw();
+  return box;
 }
 
 export function refusalLine(id: string, text = refusal(id)): HTMLElement {

@@ -41,6 +41,7 @@ struct SettingsView: View {
                     } label: {
                         SettingsLabel("Notifications", systemImage: "bell.badge", tint: .red)
                     }
+                    JobUpdatesRow(conductor: client.conductor)
                 }
 
                 if client.connection == .online {

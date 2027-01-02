@@ -63,7 +63,10 @@ a phone → machine frame without one goes to the most recently active chat.
                      (`flow`: the workflow it belongs to, whose id `stop_agent` takes to stop the lot; `replaced`: it was cut off
                      and that workflow has been resumed since)
                    audio {seq, wav} (base64 WAV per sentence) · audio_end
-                   question {questions} · done {text, error, session_id, duration_ms} · note {text}
+                   question {questions} · done {text, error, session_id, duration_ms} · note {text, update?}
+                     (`update`: {agent, chat, place, title, text, at, kind}, how a job of Conductor's goes (posted.py). GET /history
+                     has those that came one after the other as one {role: "note", text, updates: [...]} row, with `late` while it
+                     belongs after the reply that is under way)
                    error {text} · toast {text} (to the asker only; a scheduled run toasts everyone) · pong
                    voice_setup {state, step, detail, elapsed_s, fetched, error} while an app's Set up voice runs (voicesetup.py)
                    server_update {state, detail, error} while an app's Update runs (selfupdate.Upgrade)
@@ -875,6 +878,7 @@ class Chat:
         # A remote transcript includes typed and spoken turns, never the private worker's JSON.
         # Kept for the lifetime of the chat so reconnecting phones recover voice-only turns too.
         self._transcript: list[dict] | None = None
+        self._late: list[dict] | None = None  # rows that came while a turn is under way (posted): they stand after its own
         self.history_id = secrets.token_hex(12)
         # This turn's subagent rows as agent frames (with `at`, where in the reply each started): in the
         # summary while busy, so a phone that (re)connects mid-turn rebuilds them with their real timers.
@@ -1046,6 +1050,20 @@ class Chat:
             self._transcript.append({"role": "note", "text": text, **extra})
         self.updated = time.time()
         self.post({"type": "note", "text": text, **extra})
+
+    def posted(self, update: dict) -> None:
+        """How a job of Conductor's goes (posted.py): a row of /history, which a restart brings back, and a `note` frame with the
+        `update`. No model runs and no phone is notified. One that comes during a reply stands after it."""
+        from vision.posted import add, line_of
+
+        self.history()
+        with self._lock:
+            if self.closed:
+                return
+            add(self._transcript if self._late is None else self._late, update)
+            if self.journal:
+                self.journal.append("posted", update=update)
+        self.post({"type": "note", "text": line_of(update), "update": update})
 
     # -- checkpoints: what each turn changed in the chat's folder, for /diff, /undo and /rewind once resumed in a terminal
 
@@ -1224,6 +1242,12 @@ class Chat:
         self._previews_in = False
         self.history_id = secrets.token_hex(12)
 
+    def _keep_late(self) -> None:
+        """The rows that came while a turn was under way join the transcript, as that is over. Call with `_lock` held."""
+        late, self._late = self._late, None
+        if late:
+            self._transcript = [*(self._transcript or []), *late]
+
     def history(self, limit: int = 60) -> list[dict]:
         from vision.sessions import session_history
 
@@ -1240,7 +1264,7 @@ class Chat:
             if not self.title:
                 first = next((m["text"] for m in self._transcript if m.get("role") == "user" and m.get("text")), "")
                 self.title = _title_from(first)
-            rows = list(self._transcript[-max(1, min(limit, 200)):])
+            rows = [*self._transcript, *({**r, "late": True} for r in self._late or [])][-max(1, min(limit, 200)):]
         if self.project and any(r.get("role") == "checkin" for r in rows):
             from vision.projects import CHECKIN_NOTE
 
@@ -2279,6 +2303,8 @@ class Chat:
                     return
                 text, speak, voice, talk, push_title = self._pending.popleft()
         finally:
+            with self._lock:
+                self._keep_late()  # (one that broke off left them)
             self.busy = self._over = False
             self.user_text = ""  # (busy for another reason later, a switch of model, isn't that turn still running: runs_task)
             if self._turn_task is asyncio.current_task():
@@ -2399,6 +2425,9 @@ class Chat:
         if not self.title:
             self.title = _title_from(wanted or (note.split(": ", 1)[-1] if standing else text))
         await loop.run_in_executor(None, self.history)  # seed from the typed session before it advances
+        with self._lock:
+            self._keep_late()
+            self._late = []
         if self.journal:
             if not self._journal_has_base:
                 self.journal.append("base", history=self._transcript or [])
@@ -2594,6 +2623,7 @@ class Chat:
             if self._transcript is None:
                 self._transcript = []
             self._transcript.extend(entries)
+            self._keep_late()
             self._transcript = self._transcript[-200:]
         _record_agents(self.brain.provider, session_id or self.brain.session_id, entries)
         if self._turn_cp is not None or self._recorder is not None:
@@ -6318,6 +6348,13 @@ def create_app(hub: Hub) -> FastAPI:
         c = conductor_or_404()
         by_conductor(body)
         return await conductor_call(c.later, str(body.get("id") or ""), body.get("on") is not False)
+
+    @app.post("/conductor/updates", dependencies=[Depends(bearer)])
+    async def conductor_updates(body: dict) -> dict:
+        """How much the user hears of work under way: {level: all | points | end, job?: for that one alone, "" takes it back}."""
+        c = conductor_or_404()
+        by_conductor(body)
+        return await conductor_call(c.set_updates, str(body.get("level") or ""), str(body.get("job") or ""))
 
     @app.post("/conductor/questions", dependencies=[Depends(bearer)])
     async def conductor_ask(body: dict) -> dict:

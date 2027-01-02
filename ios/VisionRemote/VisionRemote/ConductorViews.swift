@@ -410,8 +410,122 @@ struct ConductorCards: View {
     }
 }
 
+/// What Conductor's jobs said on the way, under each other as it came: each job's name once, its lines and when they were
+/// said, the newest to be read first and the older ones folded away. Nobody has to do anything about it, so it is quiet; a
+/// tap opens the job.
+struct JobNews: View {
+    let updates: [JobUpdate]
+    /// Held, not observed (see MessageBubble).
+    let client: VisionClient
+    @State private var unfolded = false
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var still
+    private static let shown = 4
+
+    /// Lines of one job with none of another's between them. `id`: its place among them, which it keeps as older ones fold.
+    private struct Run: Identifiable {
+        let id: Int
+        var said: [JobUpdate]
+    }
+
+    /// (A fold of one line would take the room of that line.)
+    private var folded: Int { unfolded || updates.count <= Self.shown + 1 ? 0 : updates.count - Self.shown }
+
+    private var runs: [Run] {
+        var runs: [Run] = []
+        var hidden = folded
+        for update in updates {
+            if runs.last?.said.last?.agent != update.agent || runs.isEmpty { runs.append(Run(id: runs.count, said: [])) }
+            runs[runs.count - 1].said.append(update)
+        }
+        return runs.compactMap { run in
+            let left = Array(run.said.dropFirst(hidden))
+            hidden = max(0, hidden - run.said.count)
+            return left.isEmpty ? nil : Run(id: run.id, said: left)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if folded > 0 {
+                Button { unfolded = true } label: {
+                    Label("\(folded) earlier", systemImage: "chevron.up")
+                        .labelStyle(.titleAndIcon)
+                        .themeFont(.footnote, weight: .medium)
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle().inset(by: -10))
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 30)
+                .accessibilityHint("Shows what was said before")
+                .accessibilityIdentifier("job-news-earlier")
+            }
+            ForEach(runs) { run in
+                Button { open(run.said[0]) } label: { lines(run) }
+                    .buttonStyle(PressScaleStyle())
+                    .accessibilityHint("Opens the job")
+                    .accessibilityIdentifier("job-news")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 2)
+        .animation(still ? nil : .snappy(duration: 0.28), value: updates.count)
+        .animation(still ? nil : .snappy(duration: 0.28), value: unfolded)
+    }
+
+    private func lines(_ run: Run) -> some View {
+        HStack(alignment: .top, spacing: 17) {
+            // Where a card's dot and a settled one's tick are, so the words stand in one column with theirs.
+            RoundedRectangle(cornerRadius: 1).fill(ConductorTone.violet.opacity(0.45)).frame(width: 2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                name(run.said[0]).lineLimit(1).foregroundStyle(.secondary)
+                ForEach(run.said, id: \.key) { update in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(update.text)
+                            .themeFont(.subheadline)
+                            .foregroundStyle(tone(update))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(ConductorWords.said(update.at))
+                            .themeFont(.caption, digits: true)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .multilineTextAlignment(.leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 11)
+        .padding(.trailing, 4)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private func name(_ update: JobUpdate) -> Text {
+        let title = update.title == update.place ? "" : update.title
+        return Text(update.place.isEmpty ? title : update.place).font(theme.font(.footnote, weight: .semibold))
+            + Text(update.place.isEmpty || title.isEmpty ? "" : "  " + title).font(theme.font(.footnote))
+    }
+
+    /// The last thing said stands out, and a turning point over a step or a word that it is still at it.
+    private func tone(_ update: JobUpdate) -> Color {
+        if update == updates.last { return Color.primary.opacity(update.kind == .point ? 0.9 : 0.72) }
+        return Color.secondary.opacity(update.kind == .point ? 1 : 0.8)
+    }
+
+    private func open(_ update: JobUpdate) {
+        // (The computer's list knows whose computer it is on, too.)
+        let job = client.conductor.state?.item(update.job.item)?.job ?? update.job
+        client.conductor.openActivity([.job(job)])
+    }
+}
+
 /// One thing that needs the user, with what can be done about it: a job to merge, a question, a worker that got stuck,
-/// another chat that waits. Settled, or not needing anyone, it is one quiet line.
+/// another chat that waits. A job where it was started shows how it goes. Settled, or not needing anyone, it is one quiet
+/// line.
 struct ConductorCard: View {
     let item: ConductorItem
     /// What its button is doing; the buttons wait meanwhile.
@@ -429,7 +543,9 @@ struct ConductorCard: View {
 
     var body: some View {
         Group {
-            if !item.needsYou || item.isSettled {
+            if item.isUnderWay {
+                underWay
+            } else if !item.needsYou || item.isSettled || item.started > 0 {
                 ConductorLine(item: item, open: closed ? nil : opener)
             } else if item.later, inWords == nil {
                 laterLine
@@ -442,7 +558,7 @@ struct ConductorCard: View {
     }
 
     /// What its look depends on, so a change of it moves and a new line of text doesn't.
-    private var shape: String { "\(item.state)|\(item.later)|\(item.settled)|\(item.away)|\(doing ?? "")|\(refused ?? "")" }
+    private var shape: String { "\(item.isUnderWay)|\(item.state)|\(item.later)|\(item.settled)|\(item.away)|\(doing ?? "")|\(refused ?? "")" }
 
     /// Its computer can't be reached, and its page has nothing to show without it: another chat's own screen is there.
     private var closed: Bool { item.away && item.job == nil }
@@ -455,6 +571,15 @@ struct ConductorCard: View {
         if let job = item.job { return { show([.job(job)]) } }
         if !item.mine, !item.chat.isEmpty { return { client.openChat(of: item) } }
         return nil
+    }
+
+    /// At work: what it is on and for how long, as Activity has it.
+    private var underWay: some View {
+        Button { opener?() } label: { WorkingRow(item: item, steady: true) }
+            .buttonStyle(PressScaleStyle())
+            .disabled(opener == nil || closed)
+            .accessibilityHint(opener == nil || closed ? "" : "Opens the job")
+            .accessibilityIdentifier("conductor-under-way")
     }
 
     private var card: some View {
@@ -702,7 +827,7 @@ struct ConductorLine: View {
                 if item.ending == nil {
                     PanesDot(color: ConductorTone.of(item.state)).dotOnText()
                 } else {
-                    Image(systemName: closed ? "xmark" : "checkmark")
+                    Image(systemName: closed ? "xmark" : item.settled.hasPrefix("Came back with a question") ? "questionmark" : "checkmark")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -719,19 +844,18 @@ struct ConductorLine: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
-                Spacer(minLength: 0)
             }
         }
         .themeFont(.subheadline)
         .padding(.horizontal, 4)
-        .frame(minHeight: 36)
+        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
     /// Over without coming to anything: a cross, where the rest get a tick.
     private var closed: Bool {
-        item.state == .stopped || ["Closed", "Stopped", "Put aside", "No longer needed"].contains { item.settled.hasPrefix($0) }
+        item.state == .stopped || ["Closed", "Stopped", "Put aside", "No longer needed", "Couldn't finish"].contains { item.settled.hasPrefix($0) }
     }
     private var standing: String { item.ending ?? item.line }
 }
@@ -1149,6 +1273,9 @@ private struct Elapsed: View {
 /// Something at work: where, what, for how long, and what it is doing now.
 private struct WorkingRow: View {
     let item: ConductorItem
+    /// In the chat: once it has taken two lines it keeps their room, or the chat would shift with each thing it goes on to.
+    var steady = false
+    @State private var tallest: CGFloat = 0
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -1161,7 +1288,7 @@ private struct WorkingRow: View {
                         if item.state == .usage, item.next > 0 {
                             Text(ConductorWords.when(item.next))
                         } else if item.state != .queued {
-                            Elapsed(since: item.began)
+                            Elapsed(since: item.since > 0 ? item.since : item.began)
                         }
                     }
                     .themeFont(.footnote)
@@ -1172,6 +1299,8 @@ private struct WorkingRow: View {
                         .themeFont(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if steady { tallest = max(tallest, $0) } }
+                        .frame(minHeight: tallest, alignment: .top)
                 }
             }
             .multilineTextAlignment(.leading)
@@ -2663,5 +2792,72 @@ struct ConductorComputersSection: View {
                 if !state.isShared { Text("Link your computers and they share one Conductor, which can work on all of them.") }
             }
         }
+    }
+}
+
+/// How much Conductor's jobs say in its chat while they are at work. Nothing where its Vision is from before they did.
+struct JobUpdatesRow: View {
+    @ObservedObject var conductor: ConductorModel
+
+    var body: some View {
+        if let level = conductor.state?.updates {
+            NavigationLink {
+                JobUpdatesPage(conductor: conductor)
+            } label: {
+                LabeledContent {
+                    Text(level.name)
+                } label: {
+                    SettingsLabel("Updates on jobs", systemImage: "text.bubble", tint: .purple)
+                }
+            }
+            .accessibilityIdentifier("job-updates")
+        }
+    }
+}
+
+private struct JobUpdatesPage: View {
+    @EnvironmentObject private var client: VisionClient
+    @ObservedObject var conductor: ConductorModel
+    @Environment(\.theme) private var theme
+    @State private var refused: String?
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(UpdatesLevel.allCases) { level in
+                    let chosen = conductor.state?.updates == level
+                    Button {
+                        Task { refused = await client.setUpdates(level) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(level.name)
+                                Text(level.says).themeFont(.footnote).foregroundStyle(.secondary)
+                            }
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "checkmark")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(theme.accent ?? Color.accentColor)
+                                .opacity(chosen ? 1 : 0)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .foregroundStyle(.primary)
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
+                    .accessibilityIdentifier("job-updates-\(level.rawValue)")
+                }
+            } header: {
+                Text("While a job is at work, Conductor's chat shows")
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let refused { Text(refused).foregroundStyle(ConductorTone.red) }
+                    Text("None of it makes your phone buzz. For one job, tell Conductor: “keep me posted on this one”, or “quiet until it's done”.")
+                }
+            }
+        }
+        .navigationTitle("Updates on jobs")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -76,10 +76,15 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
     var computer: String
     /// Its computer can't be reached now: nothing of it can be merged, stopped or looked at until it is back.
     var away: Bool
+    /// When this go of a job began (`began` is the job's own start); 0 when it isn't at work, or its Vision doesn't say.
+    var since: Double
+    /// On the card of a job under the reply that started it, or sent it on: when that was. Such a card shows how the job
+    /// goes, and at the end how it went; what it came back with has a card of its own, under the reply about that.
+    var started: Double
 
     enum CodingKeys: String, CodingKey {
         case id, kind, place, title, state, line, chat, agent, mine, began, at, next, model, files, text, options, later, settled
-        case machine, computer, away
+        case machine, computer, away, since, started
         case chatTitle = "chat_title"
     }
 
@@ -107,6 +112,8 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
         machine = c.lenient(.machine, "")
         computer = c.lenient(.computer, "")
         away = c.lenient(.away, false)
+        since = c.lenient(.since, 0)
+        started = c.lenient(.started, 0)
     }
 
     /// "Website: Login bug", and with several computers whose it is: "Website · Mac mini: Login bug".
@@ -136,6 +143,23 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
     /// On a card: over, and staying as it is.
     var isSettled: Bool { !settled.isEmpty && settled != "Merging" }
 
+    /// A job's card where it was started, and the job still at it (or Conductor, going over what it came back with).
+    var isUnderWay: Bool { started > 0 && settled.isEmpty }
+
+    /// Somebody is at it, or it goes on by itself.
+    var isAtWork: Bool { [.working, .queued, .usage].contains(state) && !isMerging }
+
+    /// How a go at a job went, going by where the job stands after it. The computer's own words for it say how long it took
+    /// too, and come with the chat's history in a moment.
+    var wentLikeThis: String {
+        switch state {
+        case .question: "Came back with a question"
+        case .failed: "Couldn't finish"
+        case .stopped: "Stopped"
+        default: "Finished"
+        }
+    }
+
     /// The computer's line on a merge it couldn't do says why; "" on anything else.
     var whyNotMerged: String { state == .merge && line.hasPrefix("Couldn't be merged") ? ConductorWords.sentence(line) : "" }
 
@@ -161,6 +185,74 @@ struct ConductorItem: Identifiable, Equatable, Decodable {
 
     /// A watch's or a scheduled task's own id, without the prefix that says which it is.
     var ownID: String { id.split(separator: ":", maxSplits: 1).last.map(String.init) ?? id }
+}
+
+/// One thing a job of Conductor's said, or its computer about it, while it is at work (vision/posted.py). No model of
+/// Conductor's wrote it and no notification goes out for it.
+struct JobUpdate: Equatable, Decodable {
+    /// A turning point; each new step, for who wants to hear everything; out of usage or back; nothing heard for a while.
+    enum Kind: String { case point, step, wait, still }
+
+    var agent: String
+    var chat: String
+    var place: String
+    var title: String
+    var text: String
+    var at: Double
+    var kind: Kind
+
+    enum CodingKeys: String, CodingKey { case agent, chat, place, title, text, at, kind }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agent = c.lenient(.agent, "")
+        chat = c.lenient(.chat, "")
+        place = c.lenient(.place, "")
+        title = c.lenient(.title, "")
+        text = c.lenient(.text, "")
+        at = c.lenient(.at, 0)
+        kind = Kind(rawValue: c.lenient(.kind, "")) ?? .point
+    }
+
+    /// From a frame's own object.
+    static func from(_ raw: Any?) -> JobUpdate? {
+        guard let dict = raw as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: dict),
+              let update = try? JSONDecoder().decode(JobUpdate.self, from: data), !update.text.isEmpty else { return nil }
+        return update
+    }
+
+    /// Which one it is, in a frame and in the chat's history alike.
+    var key: String { "\(agent) \(Int((at * 10).rounded())) \(text)" }
+
+    /// "Website, Menu: Found the cause": one line, where it isn't drawn.
+    var line: String {
+        let name = [place, title].filter { !$0.isEmpty }.joined(separator: ", ")
+        return name.isEmpty ? text : "\(name): \(text)"
+    }
+
+    var job: ConductorJobRef { ConductorJobRef(chat: chat, agent: agent, place: place, title: title) }
+}
+
+/// How much of that comes into the chat (`[conductor] updates`, or for one job the user's word to Conductor).
+enum UpdatesLevel: String, CaseIterable, Identifiable {
+    case all, points, end
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .all: "Everything"
+        case .points: "Turning points"
+        case .end: "Only the end"
+        }
+    }
+
+    var says: String {
+        switch self {
+        case .all: "Each new step as well, in the worker's own words."
+        case .points: "When it has found the cause, has the main part done or the tests have run, and when something takes longer."
+        case .end: "Nothing in between. The card under the reply still shows what it is on."
+        }
+    }
 }
 
 /// Everything going on (`hello.conductor`, `GET /conductor` and the `conductor` frame).
@@ -222,13 +314,15 @@ struct ConductorState: Equatable, Decodable {
     var done: [ConductorItem]
     var needsCount: Int
     var workingCount: Int
+    /// How much its jobs say in the chat on the way; nil from a Vision from before they said anything.
+    var updates: UpdatesLevel?
 
     private struct Counts: Decodable {
         let needs: Int?
         let working: Int?
     }
 
-    enum CodingKeys: String, CodingKey { case home, computers, chat, needs, working, background, done, counts }
+    enum CodingKeys: String, CodingKey { case home, computers, chat, needs, working, background, done, counts, updates }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -243,6 +337,7 @@ struct ConductorState: Equatable, Decodable {
         let counts: Counts? = c.lenient(.counts)
         needsCount = counts?.needs ?? needs.filter { !$0.later }.count
         workingCount = counts?.working ?? working.count
+        updates = UpdatesLevel(rawValue: c.lenient(.updates, ""))
     }
 
     /// From a frame's own object; nil when there is no Conductor in it.
@@ -663,11 +758,11 @@ struct WorkLog: Equatable {
         let at: Double
     }
 
-    /// Take the computer's list. Returns the ids that needed the user and are now in none of its sections (answered or
-    /// closed, here or elsewhere): the cards about them have an ending to fetch.
+    /// Take the computer's list. Returns the ids whose cards have an ending to fetch: those that needed the user and are now
+    /// in none of its sections (answered or closed, here or elsewhere), and the jobs that were at work and no longer are.
     @discardableResult
-    func apply(_ new: ConductorState) -> Set<String> {
-        guard new != state else { return [] }
+    func apply(_ new: ConductorState) -> (gone: Set<String>, over: Set<String>) {
+        guard new != state else { return ([], []) }
         let old = state
         state = new
         let marks = settled.filter { id, mark in
@@ -681,8 +776,12 @@ struct WorkLog: Equatable {
             return now.state == was.state || (was.isMerging && now.state == .merge)
         }
         if still != refused { refused = still }
-        return Set((old?.needs ?? []).map(\.id)).filter { new.item($0) == nil }
+        return (Set((old?.needs ?? []).map(\.id)).filter { new.item($0) == nil },
+                Set((old?.working ?? []).map(\.id)).subtracting(new.working.map(\.id)))
     }
+
+    /// Picked in Settings, ahead of the list that says so.
+    func hear(_ level: UpdatesLevel) { if state?.updates != nil { state?.updates = level } }
 
     func reset() {
         state = nil
@@ -769,6 +868,14 @@ struct WorkLog: Equatable {
     func current(_ card: ConductorItem) -> ConductorItem {
         guard !card.isSettled else { return card }
         let live = state?.item(card.id)
+        if card.started > 0 {
+            // Where the job was started: how it goes, and then how it went. What can be done about that (merge it, answer it)
+            // is on the card of the reply that reports on it.
+            guard var item = live else { return card }
+            item.started = card.started
+            item.settled = item.isAtWork ? "" : item.wentLikeThis
+            return item
+        }
         var item = live ?? card
         if live == nil { item.away = isAway(card.machine) }   // the card has it as it was when the reply was written
         if let mark = settled[card.id] {
@@ -893,6 +1000,14 @@ enum ConductorWords {
         Date(timeIntervalSince1970: ts).formatted(date: .omitted, time: .shortened)
     }
 
+    /// When a job said something: the time, and before today the day too.
+    static func said(_ ts: Double, now: Date = .now, calendar: Calendar = .current) -> String {
+        let date = Date(timeIntervalSince1970: ts)
+        if calendar.isDate(date, inSameDayAs: now) { return time(ts) }
+        let recent = now.timeIntervalSince(date) < 6 * 86_400
+        return recent ? date.formatted(.dateTime.weekday(.abbreviated).hour().minute()) : date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+    }
+
     /// "2 files", which the lines added and removed follow in their own colours.
     static func files(_ f: ConductorItem.Files) -> String { "\(f.n) file\(f.n == 1 ? "" : "s")" }
 
@@ -920,13 +1035,19 @@ enum ConductorWords {
 
 extension Message {
     /// Each thing has one open card, under the newest reply about it: an older copy still open goes, and one that says
-    /// how it ended stays as the line it is.
+    /// how it ended stays as the line it is. So does a job's where it was started: a newer card means that go is over.
     static func oneCardEach(_ list: inout [Message]) {
-        var seen: Set<String> = []
+        var seen: [String: ConductorItem] = [:]
         for i in list.indices.reversed() where !list[i].cards.isEmpty {
-            let kept = list[i].cards.filter { !seen.contains($0.id) || $0.isSettled }
-            seen.formUnion(list[i].cards.map(\.id))
-            if kept.count != list[i].cards.count { list[i].cards = kept }
+            let kept = list[i].cards.compactMap { card -> ConductorItem? in
+                guard let newer = seen[card.id], !card.isSettled else { return card }
+                guard card.started > 0 else { return nil }
+                var over = card
+                over.settled = newer.wentLikeThis
+                return over
+            }
+            seen.merge(list[i].cards.map { ($0.id, $0) }) { newer, _ in newer }
+            if kept != list[i].cards { list[i].cards = kept }
         }
     }
 }

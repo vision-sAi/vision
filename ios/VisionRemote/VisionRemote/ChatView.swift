@@ -1007,10 +1007,13 @@ struct ChatView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                         if glideGeneration == generation { gliding = false }
                     }
-                } else if pinnedTurn == nil {
+                } else if pinnedTurn == nil, shown.last?.updates.isEmpty ?? true {
                     scrollToBottom(proxy)
                 }
             }
+            // What a job says comes into view for a reader who has the end of the chat in sight, and leaves one who is
+            // further up where they are.
+            .onChange(of: shown.last?.updates) { _, _ in newsLands(proxy) }
             .onChange(of: shown.last?.id) { _, _ in
                 if opening { scrollToBottom(proxy, animated: false) }
             }
@@ -1253,6 +1256,8 @@ struct ChatView: View {
     private func endMoved(_ proxy: ScrollViewProxy) {
         guard composerFrame.height > 0 else { return }
         let below = endMark.y - composerFrame.minY
+        newsLands(proxy)   // (what moved it may be news this hears of before the view does)
+        if endMark.landing { return }
         if following && !gliding {
             // Each new line lands as a short glide, not a hop: a reply arrives a line at a time, so an instant
             // scroll made the ride stutter at every wrap.
@@ -1261,6 +1266,26 @@ struct ChatView: View {
         }
         let hidden = below > 16
         if hidden != endHidden { endHidden = hidden }
+    }
+
+    /// A job has said something at the end of the chat: with the end in sight, it is brought into view once it is laid
+    /// out. Once for each thing said.
+    private func newsLands(_ proxy: ScrollViewProxy) {
+        let news = shown.last?.updates.last
+        guard news != endMark.news else { return }
+        endMark.news = news
+        endMark.landing = news != nil && !opening && !endHidden && !following && !gliding && dragFrom == nil
+        guard endMark.landing else { return }
+        let generation = glideGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard glideGeneration == generation, endMark.y - composerFrame.minY > 2 else { return }
+            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard endMark.news == news else { return }   // the next one is landing
+            endMark.landing = false
+            endMoved(proxy)
+        }
     }
 
     /// Glides to the latest line, then follows the reply from there if it is still coming.
@@ -2739,6 +2764,9 @@ final class ProbeLog {
 /// Where the transcript's latest line ends on screen.  A plain box, so writing it on every scroll frame redraws nothing.
 final class EndMark {
     var y: CGFloat = 0
+    /// The last thing a job said there, and whether it is coming into view just now (see `newsLands`).
+    var news: JobUpdate?
+    var landing = false
 }
 
 extension View {

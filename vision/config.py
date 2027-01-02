@@ -474,6 +474,10 @@ titles = true
 # something is done, stuck or needs you. `vision serve` opens it by itself. false = it is gone from the apps; what it
 # keeps (~/.local/share/vision/conductor) stays, and it is all there again when you turn it back on.
 enabled = true
+# What you hear in its chat while a job is at work: "points" = its turning points (the cause found, the tests passed),
+# "all" = each new step too, "end" = only how it ended. None of it notifies a phone. Tell Conductor to have it
+# otherwise for one job, or set it in an app or with `vision conductor updates`.
+updates = "points"
 
 [weather]
 # Live weather. When a spoken request is about the weather, Vision fetches the report while the voice
@@ -784,6 +788,7 @@ class PushConfig:
 @dataclass
 class ConductorConfig:
     enabled: bool = True
+    updates: str = "points"  # all | points | end (vision/posted.py)
 
 
 @dataclass
